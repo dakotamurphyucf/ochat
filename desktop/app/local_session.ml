@@ -9,6 +9,7 @@ type t =
   ; mutable first_message_may_start : bool
   ; mutable accepted_revision : int64
   ; mutable accepted_sequence : int64
+  ; mutable fenced_command : bool
   }
 
 let controller t = t.controller
@@ -38,6 +39,7 @@ let open_ ~clock host ~selection =
       ; first_message_may_start
       ; accepted_revision = 0L
       ; accepted_sequence = 0L
+      ; fenced_command = false
       }
   | Error failure ->
     Controller.close controller;
@@ -87,11 +89,20 @@ let crossed_accepted_work t projection =
     && fields.latest_event_sequence >= t.accepted_sequence)
 ;;
 
+let awaits_receipt_projection t projection =
+  if crossed_accepted_work t projection
+  then (
+    t.accepted_revision <- 0L;
+    t.accepted_sequence <- 0L;
+    false)
+  else true
+;;
+
 let awaiting_work t =
   match state t with
   | Some state ->
     (match Controller.State.view state with
-     | Ready { projection; _ } -> not (crossed_accepted_work t projection)
+     | Ready { projection; _ } -> awaits_receipt_projection t projection
      | _ -> true)
   | None -> false
 ;;
@@ -121,28 +132,36 @@ let may_send t =
 ;;
 
 let may_own_work t =
-  Option.exists (state t) ~f:(fun state ->
-    (not (List.is_empty (Controller.State.pending state)))
+  t.fenced_command
+  || Option.exists (state t) ~f:(fun state ->
+    Controller.State.observed_work state
+    || Controller.State.fenced_command state
+    || (not (List.is_empty (Controller.State.pending state)))
     ||
-    let work (session : P.Session.t) =
-      Option.is_some session.active_operation
-      ||
-      match session.observed_state with
-      | Queued_for_slot
-      | Starting
-      | Recovering
-      | Waiting_for_permission _
-      | Stopping
-      | Running_turn _
-      | Compacting _ -> true
-      | Stopped | Idle | Failed _ -> false
-    in
     match Controller.State.view state with
-    | Ready { projection; _ } ->
-      let snapshot = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
-      (not (crossed_accepted_work t projection)) || work snapshot.session
-    | Opening | Recovering _ -> true
-    | Unattached _ | Created_unattached _ | Failed _ | Access_fenced _ | Detached -> false)
+    | Ready { projection; _ } -> awaits_receipt_projection t projection
+    | Opening | Recovering (_, (Connected | Disconnected | Reconnecting _)) -> true
+    | Unattached _ | Created_unattached _
+    | Recovering (_, Failed _)
+    | Failed _ | Access_fenced _ | Detached ->
+      Int64.(t.accepted_revision > 0L || t.accepted_sequence > 0L))
+;;
+
+let carry_work t ~from =
+  t.first_message_may_start <- from.first_message_may_start;
+  t.accepted_revision <- from.accepted_revision;
+  t.accepted_sequence <- from.accepted_sequence;
+  t.fenced_command
+  <- from.fenced_command || Option.exists (state from) ~f:Controller.State.fenced_command
+;;
+
+let needs_reopen t =
+  Option.exists (state t) ~f:(fun state ->
+    match Controller.State.view state with
+    | Access_fenced _ -> true
+    | Failed _ | Recovering (_, Failed _) ->
+      List.is_empty (Controller.State.pending state)
+    | _ -> false)
 ;;
 
 type submit_result =

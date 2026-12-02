@@ -35,6 +35,7 @@ val pick_definition : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbenc
 val submit_form : t -> string -> Workbench.action
 val active : t -> Agent_protocol.Session_ref.t -> Desktop_conversation.t option
 val mounted : t -> Desktop_conversation.t option
+val reconnect : t -> Desktop_conversation.t -> Workbench.action
 
 val select_retained
   :  t

@@ -13,7 +13,9 @@ val create
   -> 'action Gpuio.View.t
 
 (** The same native modal with a structured body and optional decorative
-    leading view. The caller supplies the desired panel width in points. *)
+    leading view. The caller supplies the desired panel width in points.
+    [promote_cancel] places the highlighted safe action at the trailing edge,
+    with the quiet confirmation to its left. *)
 val create_with_content
   :  key:Gpuio.Key.t
   -> title:string
@@ -21,6 +23,7 @@ val create_with_content
   -> width:float
   -> content:'action Gpuio.View.t
   -> ?cancel_label:string
+  -> ?promote_cancel:bool
   -> cancel:(unit -> 'action)
   -> confirm_label:string
   -> confirm:(unit -> 'action)

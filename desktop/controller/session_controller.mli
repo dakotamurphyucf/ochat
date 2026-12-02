@@ -44,6 +44,14 @@ module State : sig
   val session : t -> Agent_protocol.Session_ref.t option
   val view : t -> view
   val pending : t -> Pending.t list
+
+  (** A custody-only signal. A failed observation or access fence does not
+      clear previously observed work. It discloses no session or operation. *)
+  val observed_work : t -> bool
+
+  (** An authority fence prevented verification of an in-flight mutation or
+      original receipt. No receipt data is retained in the observation. *)
+  val fenced_command : t -> bool
 end
 
 type t

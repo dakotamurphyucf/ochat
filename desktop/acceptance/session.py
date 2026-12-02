@@ -588,7 +588,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         panel_key(mac, KEY_Q, COMMAND)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"), "keyboard Quit from the focused composer", restored)
         if not pressure:
-            wait(lambda: transcript_contains(mac, "Quitting stops the embedded runtime"),
+            wait(lambda: transcript_contains(mac, "Quitting ends the runtime owned by this Mac app"),
                  "quit copy for active work with an empty draft store", restored)
         mac.press(TITLE, "Quit OChat")
         if restored.wait(timeout=20) != 0:
@@ -728,8 +728,10 @@ def drive_background(binary, output, endpoint, arrivals, dimensions, sandbox):
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
              "safe initial Quit focus from the Dock", child)
-        wait(lambda: transcript_contains(mac, "Quitting stops the embedded runtime"),
+        wait(lambda: transcript_contains(mac, "Quitting ends the runtime owned by this Mac app"),
              "the original background operation contributes to Quit", child)
+        wait(lambda: transcript_contains(mac, "Quit while a local turn is running?"),
+             "the contextual background turn question", child)
         screenshot(mac, run_dir / "quit-background-work.png", title=TITLE)
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: not find(mac, "Keep OChat open"), "Escape keeps the application open", child)

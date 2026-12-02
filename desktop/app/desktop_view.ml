@@ -189,7 +189,12 @@ let conversation t window reference context resources editors =
            else None)
       ; cancel = action Mounted.can_cancel Mounted.cancel
       ; start = action Mounted.can_start Mounted.start
-      ; reconnect = action Mounted.can_reattach Mounted.reattach
+      ; reconnect =
+          action
+            (fun mounted ->
+               Mounted.can_reattach mounted
+               || Mounted.needs_reopen (Mounted.owner mounted))
+            (State.reconnect t)
       ; reconcile = action Mounted.can_reconcile Mounted.reconcile
       ; load_older = action Mounted.can_read_older Mounted.read_older
       ; jump_to_latest =
@@ -274,6 +279,7 @@ let component t ~app ~resources ~window ~width ~height graph =
              ~width:468.
              ~content:(Desktop_theme.text ~tone:Secondary description)
              ~cancel_label:"Keep OChat open"
+             ~promote_cancel:true
              ~cancel:(fun () -> State.keep_open t)
              ~confirm_label:"Quit OChat"
              ~confirm:(fun () -> State.confirm_quit t)

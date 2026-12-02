@@ -26,7 +26,7 @@ type submission =
   }
 
 type owned =
-  { local : Local_session.t
+  { mutable local : Local_session.t
   ; reference : P.Session_ref.t
   ; agent : string
   ; workspace : string
@@ -162,6 +162,26 @@ let may_own_work owned =
   || Local_session.may_own_work owned.local
 ;;
 
+let has_active_turn owned =
+  Option.exists (Local_session.current owned.local) ~f:(fun (session, _) ->
+    match session.observed_state with
+    | Running_turn _ | Waiting_for_permission _ -> true
+    | _ -> false)
+;;
+
+let needs_reopen owned =
+  (not owned.submitting) && owned.commands = 0 && Local_session.needs_reopen owned.local
+;;
+
+let renew owned session =
+  let previous = owned.local in
+  Local_session.carry_work session ~from:previous;
+  owned.local <- session;
+  owned.notice <- None;
+  owned.uncertain_submission <- None;
+  previous
+;;
+
 let notice t =
   match state t with
   | None -> None
@@ -190,7 +210,6 @@ let can_show_draft t =
 ;;
 
 let draft t = if can_show_draft t then D.Entry.text t.draft else ""
-let restore_reading t = Reading.restore (D.Entry.reading t.draft)
 let reading_presentation t = Reading.current (D.Entry.reading t.draft)
 let has_draft t = not (String.is_empty (String.strip (draft t)))
 let is_submitting mounted = mounted.owned.submitting

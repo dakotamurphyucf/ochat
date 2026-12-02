@@ -36,6 +36,7 @@ type t =
   ; joined : unit Eio.Promise.t
   ; intents : Session_intent.t
   ; mutable work : work
+  ; mutable command_in_flight : bool
   ; mutable reference : P.Session_ref.t option
   ; mutable manager : C.Reconnect.t option
   }
@@ -52,7 +53,16 @@ let is_access_error (failure : P.Error.t) =
 ;;
 
 let is_fenced t = Session_view.is_fenced t.view
-let fence t failure = Session_view.fence t.view failure
+
+let fence t failure =
+  Session_view.fence t.view ~command_in_flight:t.command_in_flight failure
+;;
+
+let run_mutation t f =
+  t.command_in_flight <- true;
+  Exn.protect ~f ~finally:(fun () -> t.command_in_flight <- false)
+;;
+
 let current t = Session_view.current t.view
 let has_pending t = Session_intent.has_mutation t.intents
 
@@ -67,7 +77,11 @@ let set_view t view =
 let settle_command t mutation ?key ~before ~pending result =
   let originals = Session_intent.all t.intents in
   let outcome = Session_intent.settle t.intents mutation ?key ~before ~pending result in
-  if not (phys_equal originals (Session_intent.all t.intents)) then set_view t (current t);
+  let pending = Session_intent.all t.intents in
+  if not (phys_equal originals pending) then set_view t (current t);
+  (match outcome with
+   | Rejected _ when List.is_empty pending -> Session_view.clear_fenced_command t.view
+   | _ -> ());
   outcome
 ;;
 
@@ -393,6 +407,7 @@ let open_session
     ; joined
     ; intents = Session_intent.create ()
     ; work = Running
+    ; command_in_flight = false
     ; reference = None
     ; manager = None
     }
@@ -439,13 +454,14 @@ let command t ~binding mutation ~prepare run =
       | Error failure -> Outcome.Rejected failure
       | Ok manager ->
         let before = C.Reconnect.pending_commands manager in
-        let result = run manager in
-        settle_command
-          t
-          mutation
-          ~before
-          ~pending:(fun () -> C.Reconnect.pending_commands manager)
-          result))
+        run_mutation t (fun () ->
+          let result = run manager in
+          settle_command
+            t
+            mutation
+            ~before
+            ~pending:(fun () -> C.Reconnect.pending_commands manager)
+            result)))
 ;;
 
 let submit t ~binding content =
@@ -706,14 +722,15 @@ module Selected = struct
       let key = Client.key prepared in
       admit t.controller ~binding ?still_current (fun _ ->
         let before = Client.pending_commands t.client in
-        let result = Client.execute prepared in
-        settle_command
-          t.controller
-          kind
-          ~key
-          ~before
-          ~pending:(fun () -> Client.pending_commands t.client)
-          result))
+        run_mutation t.controller (fun () ->
+          let result = Client.execute prepared in
+          settle_command
+            t.controller
+            kind
+            ~key
+            ~before
+            ~pending:(fun () -> Client.pending_commands t.client)
+            result)))
   ;;
 
   let goals t = Client.goals t.client

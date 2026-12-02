@@ -24,6 +24,13 @@ val own
   -> owned
 
 val may_own_work : owned -> bool
+val has_active_turn : owned -> bool
+val needs_reopen : owned -> bool
+
+(** Replace an inaccessible controller after verifying the same authority and
+    session. Return the old controller for the caller to join. *)
+val renew : owned -> Local_session.t -> Local_session.t
+
 val close : owned -> unit
 
 (** Each mount authorizes a fresh window/route view. A retired mount can

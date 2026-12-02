@@ -30,7 +30,10 @@ App-owned turns and unresolved receipts remain with their original sessions.
 Returning to a conversation restores its authorized history and draft. The
 app keeps a bounded set of controllers and reclaims idle ones to open other
 sessions. If all retained controllers still have work to settle, an existing
-conversation remains available.
+conversation remains available. Loss of access hides the transcript and
+receipt details while preserving the app's responsibility for unresolved
+work. Reconnect verifies the original host, principal and session before
+showing the conversation again.
 
 The Dock reopens the app. Quit asks for confirmation when local work or unsent
 text remains, including in background sessions. Confirmed Quit releases the

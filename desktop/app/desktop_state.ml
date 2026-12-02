@@ -208,14 +208,14 @@ let retire_view t =
 
 let draft_pressure =
   P.Error.invalid_request
-    "Draft storage is full. Open a conversation with an unsent draft and send or \
-     clear      it before opening another session."
+    "Draft storage is full. Open a conversation with an unsent draft and send or clear \
+     it before opening another session."
 ;;
 
 let owner_pressure =
   P.Error.invalid_request
-    "Local work is still running or awaiting confirmation in your open sessions.      \
-     Return to one of those conversations to check its progress or its original receipt."
+    "Local work is still running or awaiting confirmation in your open sessions. Return \
+     to one of those conversations to check its progress or its original receipt."
 ;;
 
 let retain t host session ~reference ~agent ~workspace =
@@ -267,6 +267,8 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
         reference, owned))
   in
   match existing with
+  | Some (reference, owned) when (not t.selecting) && Conversation.needs_reopen owned ->
+    reopen_owned t host reference owned ~finish
   | Some (reference, owned) ->
     Pool.add t.owned ~principal reference owned;
     mount t host reference owned;
@@ -355,6 +357,56 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
                 | Some _ -> superseded ())));
        Effect.Ignore)
 
+and reopen_owned t host reference owned ~finish =
+  let still_selected () =
+    same host t.host && Workbench.Route.equal t.route (Conversation reference)
+  in
+  let route_epoch = t.route_epoch in
+  t.selecting <- true;
+  publish t;
+  run
+    t
+    ~f:(fun () ->
+      let open Result.Let_syntax in
+      let%bind retained = Local_host.retained host reference in
+      match
+        Creation.select
+          host
+          ~clock:(Eio.Stdenv.clock t.env)
+          ~selection:(Select_retained retained.expected)
+      with
+      | Ok (Selected (session, selected))
+        when P.Session_ref.equal reference selected
+             && Option.is_some (Local_session.current session) -> Ok session
+      | Ok (Selected (session, _) | Pending (session, _)) ->
+        Local_session.close session;
+        Error (runtime_failure "Could not verify a fresh attachment for this session.")
+      | Error error -> Error error)
+    ~deliver:(fun result ->
+      t.selecting <- false;
+      publish t;
+      let current_route () = still_selected () && phys_equal t.route_epoch route_epoch in
+      match
+        Result.join
+          (Result.map_error result ~f:(fun _ ->
+             runtime_failure "Could not recheck this session on the original runtime."))
+      with
+      | Error error -> if current_route () then finish (Error error) else Effect.Ignore
+      | Ok session when same host t.host ->
+        Option.iter (active t reference) ~f:(fun _ -> retire_view t);
+        let previous = Conversation.renew owned session in
+        Pool.add t.owned ~principal:(Local_host.principal host) reference owned;
+        if still_selected () then mount t host reference owned;
+        run
+          t
+          ~f:(fun () -> Local_session.close previous)
+          ~deliver:(fun _ -> Effect.Ignore);
+        finish (Ok reference)
+      | Ok session ->
+        run t ~f:(fun () -> Local_session.close session) ~deliver:(fun _ -> Effect.Ignore);
+        Effect.Ignore);
+  Effect.Ignore
+
 and select_retained t ~window ?expected_generation reference =
   Effect.bind
     (Effect.of_thunk (fun () ->
@@ -378,9 +430,8 @@ and select_retained t ~window ?expected_generation reference =
              then
                Error
                  (P.Error.invalid_request
-                    "This conversation changed while the previous view was \
-                     closed.                      Review its current state before \
-                     acting.")
+                    "This conversation changed while the previous view was closed. \
+                     Review its current state before acting.")
              else
                Ok
                  { selection = Controller.Selection.Select_retained retained.expected
@@ -396,6 +447,24 @@ and select_retained t ~window ?expected_generation reference =
              | Some window, Conversation latest -> select_retained t ~window latest
              | _ -> Effect.Ignore)
        | _ -> Effect.Ignore))
+    ~f:Fn.id
+;;
+
+let reconnect t mounted =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       let owned = Conversation.owner mounted in
+       match t.host with
+       | Some host
+         when Conversation.current mounted
+              && (not t.selecting)
+              && Conversation.needs_reopen owned ->
+         reopen_owned t host (Conversation.reference mounted) owned ~finish:(function
+           | Ok _ -> Effect.Ignore
+           | Error error ->
+             Effect.of_thunk (fun () ->
+               failed t ~title:"Session access unavailable" error))
+       | _ -> Conversation.reattach mounted))
     ~f:Fn.id
 ;;
 
@@ -609,17 +678,27 @@ let has_owned_work t =
 let quit_confirmation t =
   if Windows.confirming_quit t.windows
   then (
-    let detail =
+    let title, detail =
       match has_owned_work t, Drafts.has_unsent t.drafts with
       | true, true ->
-        "Quitting interrupts local work that is still running and discards unsent drafts."
+        ( "Quit with local work and unsent drafts?"
+        , "Quitting ends the runtime owned by this Mac app. Local work can be \
+           interrupted, and unsent drafts will be discarded." )
       | true, false ->
-        "Quitting stops the embedded runtime and interrupts work that is still running."
+        let title =
+          if Pool.exists t.owned ~f:Conversation.has_active_turn
+          then "Quit while a local turn is running?"
+          else "Quit while local work is unresolved?"
+        in
+        ( title
+        , "Quitting ends the runtime owned by this Mac app. Local work can be \
+           interrupted." )
       | false, true ->
-        "Quitting discards unsent drafts. Keep OChat open to return to them."
-      | false, false -> "Your local session work has finished."
+        ( "Quit with unsent drafts?"
+        , "Quitting discards unsent drafts. Keep OChat open to return to them." )
+      | false, false -> "Quit OChat?", "Your local session work has finished."
     in
-    Some ("Quit OChat?", detail))
+    Some (title, detail))
   else None
 ;;
 

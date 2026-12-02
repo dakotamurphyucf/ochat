@@ -11,6 +11,7 @@ let create_with_content
       ~width
       ~content
       ?(cancel_label = "Cancel")
+      ?(promote_cancel = false)
       ~cancel
       ~confirm_label
       ~confirm
@@ -68,11 +69,14 @@ let create_with_content
            ])
       [ content ]
   in
+  (* The safe action remains the first native focus candidate even when the
+     footer presents it on the trailing edge. *)
   let footer =
     View.row
       ~style:
         (Style.create_exn
-           [ Justify_content End
+           [ Direction (if promote_cancel then Row_reverse else Row)
+           ; Justify_content (if promote_cancel then Start else End)
            ; Gap (px 8.)
            ; Padding_top (px 13.)
            ; Padding_bottom (px 17.)
@@ -83,13 +87,19 @@ let create_with_content
            ])
       [ Desktop_theme.button
           ~key:(Key.of_string_exn "cancel")
+          ~kind:(if promote_cancel then Primary_button else Default)
           ~label:cancel_label
           ~compact
           ~on_press:cancel
           ()
       ; Desktop_theme.button
           ~key:(Key.of_string_exn "confirm")
-          ~kind:(if destructive then Danger_button else Primary_button)
+          ~kind:
+            (if promote_cancel
+             then Quiet
+             else if destructive
+             then Danger_button
+             else Primary_button)
           ~label:confirm_label
           ~on_press:confirm
           ~compact

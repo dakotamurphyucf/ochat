@@ -14,9 +14,19 @@ val open_
 val controller : t -> Controller.t
 val binding : t -> Controller.Binding.t
 val state : t -> Controller.State.t option
+
+val current
+  :  t
+  -> (Agent_protocol.Session.t * Agent_protocol.Session.attachment_mode) option
+
 val may_send : t -> bool
 val may_start : t -> bool
 val may_own_work : t -> bool
+val needs_reopen : t -> bool
+
+(** Transfer numerical custody only after a fresh, verified attach of this
+    exact session by the same principal. No earlier receipt or view is reused. *)
+val carry_work : t -> from:t -> unit
 
 (** A receipt can arrive ahead of its durable projection. Keep the accepted
     work in app custody until the verified observation reaches that result. *)

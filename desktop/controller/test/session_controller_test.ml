@@ -958,7 +958,7 @@ let selected_pending_workflow () =
 let authority_fence () =
   let run ~change_principal =
     Harness.with_host
-      ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+      ~post_stream:(fun ~sw:_ ~inputs:_ -> Eio.Fiber.await_cancel ())
       (fun env options peer ->
          let foreign = ref false in
          let target_requests = ref 0 in
@@ -997,14 +997,26 @@ let authority_fence () =
                Read_write
            in
            let binding = Controller.bind controller |> ok in
+           ignore (idle binding : C.Projection.t);
            let latest, _ = ready binding in
+           let reference = State.session latest |> Option.value_exn in
            let selected = Controller.Selected.acquire controller ~binding |> ok in
-           assert (Option.is_some (State.session latest));
            let queued_completion =
              Controller.history_page controller ~binding ~position:Latest |> ok
            in
            ignore (await binding queued_completion |> ok : C.Session_handle.history_page);
            assert (Controller.Request.is_current queued_completion ~for_binding:binding);
+           Controller.submit controller ~binding (content "held during authority change")
+           |> ok
+           |> await binding
+           |> accepted
+           |> ignore;
+           let operation =
+             current_session binding ~find:(fun _ (session : P.Session.t) ->
+               session.active_operation)
+           in
+           assert (
+             Controller.Binding.read binding |> Option.value_exn |> State.observed_work);
            foreign := true;
            Harness.drop_notifications peer;
            let fenced, error =
@@ -1015,6 +1027,8 @@ let authority_fence () =
            [%test_eq: P.Error.code] error.code Permission_denied;
            assert (Option.is_none (State.session fenced));
            assert (List.is_empty (State.pending fenced));
+           assert (State.observed_work fenced);
+           assert (not (State.fenced_command fenced));
            expect_code Permission_denied (Controller.Selected.acquire controller ~binding);
            expect_code
              Interrupted
@@ -1027,12 +1041,38 @@ let authority_fence () =
            expect_code
              Permission_denied
              (Controller.submit controller ~binding (content "blocked"));
-           [%test_eq: int] !target_requests 0);
+           [%test_eq: int] !target_requests 0;
+           Controller.close controller;
+           foreign := false;
+           let reopened = start_controller env runtime (Attach reference) Read_write in
+           let reopened_binding = Controller.bind reopened |> ok in
+           let original =
+             current_session reopened_binding ~find:(fun _ (session : P.Session.t) ->
+               session.active_operation)
+           in
+           [%test_eq: P.Id.Operation.t] operation.id original.id;
+           Controller.cancel
+             reopened
+             ~binding:reopened_binding
+             ~generation:original.generation
+             ~operation_id:original.id
+           |> ok
+           |> await reopened_binding
+           |> accepted
+           |> ignore;
+           ignore (idle reopened_binding : C.Projection.t);
+           assert (
+             not
+               (Controller.Binding.read reopened_binding
+                |> Option.value_exn
+                |> State.observed_work)));
          [%test_eq: int] peer.open_clients 0)
   in
   run ~change_principal:false;
   run ~change_principal:true;
-  print_endline "wrong host and wrong principal fence stale views and queued effects"
+  print_endline
+    "wrong host and wrong principal fence stale views while a held turn survives until \
+     verified reattachment"
 ;;
 
 let detach_and_borrowed_quit () =
