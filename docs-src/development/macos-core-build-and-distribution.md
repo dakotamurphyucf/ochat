@@ -261,19 +261,49 @@ has `normal`, `e2e` and `git-native` tiers. `git-native` covers
 `@test/chatml_git_host/runtest`, `@test/bounded_process/runtest` and
 `@test/private_storage/runtest`. The normal tier also requires a pinned Git
 test input. Its existing [provisioner](https://github.com/dakotamurphyucf/ochat/blob/83e72b290b1e03d2597a5d9b0cf1ca71beedca9a/.github/scripts/provision-git-host.sh)
-fails early on Darwin. Earlier native Git qualification built Git 2.56.0
-and `git-remote-https` for ARM64 against Apple's libcurl 8.4.0 and passed
-real local and HTTPS tests. Reuse that source profile and fixture design
-when producing the reproducible Darwin provisioning step. Exercise
-`@test/helper_qualification/runtest` with the real
-macOS sandbox as well. If any native fixture or platform behavior is
-temporarily unavailable, report its exact targets and reason separately
-from passing tests. Preserve Ubuntu CI and the existing protected website
-publisher.
+remains specific to Ubuntu. Exercise `@test/helper_qualification/runtest`
+with the real macOS sandbox as well. Report unavailable native targets and
+their reasons alongside passing tests.
+
+### Darwin Git test fixture
+
+Use an existing private work directory without whitespace or shell
+metacharacters in its path. Supply the absolute developer directory for the
+selected Xcode or Command Line Tools. The provisioner stages the pinned
+Git 2.56.0 source, builds only the required C executables and checks their
+arm64 Mach-O load commands and Apple system libraries. An optional third
+argument points to a retained source archive. Both input paths check the same
+SHA-256 before extraction. [Upstream archive checksums](https://www.kernel.org/pub/software/scm/git/sha256sums.asc)
+
+```sh
+helpers=$(.github/scripts/provision-git-host-darwin.sh \
+  "$private_work_root" "$developer_dir")
+(
+  cd "${helpers%/*}"
+  LC_ALL=C /usr/bin/shasum -a 256 -c SHA256SUMS
+  test "$(/usr/bin/readlink helpers/git-upload-pack)" = git
+)
+
+env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$test_home" TMPDIR="$test_tmp" \
+  DEVELOPER_DIR="$developer_dir" DUNE_CACHE=disabled \
+  OCHAT_TEST_GIT_2_56_DIRECTORY="$helpers" \
+  "$opam_binary" exec --root "$opam_root" --switch "$opam_switch" -- \
+  dune build --root "$PWD" --build-dir "$private_dune_build" --force -j 2 \
+  @test/chatml_git_host/runtest @test/bounded_process/runtest \
+  @test/private_storage/runtest @test/project_source_host/runtest
+```
+
+The helper directory contains read-only `git` and `git-remote-https` plus
+`git-upload-pack` linked to `git`. Use its absolute path for tests. Git's
+compiled default helper directory is empty. The fixture receipt in the parent
+directory identifies the archive, compiler, SDK, deployment target, effective
+flags, executable hashes and link target. Keep those files with the test
+result. A new attempt builds into a fresh directory. A source archive can be
+reused by digest. Build and runtime receipts are tied to the private path.
 
 The remaining build choices are the reproducible Darwin native dependency
-source or bottle intake, exact CI image and SDK selection, a clean build and
-test of the CPU/OS baseline, and the admitted Darwin Git tool inventory.
+source or bottle intake, exact CI image and SDK selection, and a clean build and
+test of the CPU/OS baseline with the admitted Darwin Git tool inventory.
 Staging owns the final dylib and resource manifest. Release preparation owns
 the signing identity, signing service access and verification of the selected
 download format. The minimum OS remains provisional until installed evidence
