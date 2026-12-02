@@ -53,6 +53,18 @@ def verify_focus(mac, node):
         mac.release(focused)
 
 
+def enabled(mac, node):
+    value = mac.attr(node, "AXEnabled")
+    if not value:
+        raise RuntimeError("Native button has no AXEnabled state")
+    try:
+        get_bool = mac.cf.CFBooleanGetValue
+        get_bool.restype, get_bool.argtypes = C.c_bool, [C.c_void_p]
+        return bool(get_bool(value))
+    finally:
+        mac.release(value)
+
+
 def window_dimensions(mac):
     window = mac.window(TITLE)
     if not window:
@@ -100,6 +112,8 @@ def exercise(binary, width, height, output, mac_class, screenshot, sandbox):
             actual = wait(lambda: window_dimensions(mac), "the native window size", child)
             if any(abs(observed - expected) > 2 for observed, expected in zip(actual, (width, height))):
                 raise RuntimeError(f"Native window size {actual} did not match {label} logical points")
+            if width >= 390:
+                require_disabled_history(mac)
             screenshot(mac, output / f"native-sessions-{label}.png", title=TITLE)
             search = mac.wait_find(TITLE, "Search or run a command", "AXButton")
             try:
@@ -120,6 +134,8 @@ def exercise(binary, width, height, output, mac_class, screenshot, sandbox):
                         raise RuntimeError("Compact sidebar was visible before opening the drawer")
                     mac.perform(sidebar, "AXPress")
                     wait(lambda: find(mac, "Close", "AXButton"), "the compact drawer", child)
+                    if width == 320:
+                        require_disabled_history(mac)
                     screenshot(mac, output / f"native-drawer-{label}.png", title=TITLE)
                     mac.key(KEY_ESCAPE)
                     wait(lambda: not find(mac, "Close", "AXButton"), "the drawer to close", child)
@@ -149,6 +165,16 @@ def exercise(binary, width, height, output, mac_class, screenshot, sandbox):
         if line not in log:
             raise RuntimeError(f"Missing bundle resource evidence: {line}")
     return {"requestedContentSize": [width, height], "observedWindowSize": list(actual)}
+
+
+def require_disabled_history(mac):
+    for label in ("Go back", "Go forward"):
+        button = mac.wait_find(TITLE, label, "AXButton")
+        try:
+            if enabled(mac, button):
+                raise RuntimeError(f"Unexpected {label} action in a new Sessions window")
+        finally:
+            mac.release(button)
 
 
 def main():
@@ -187,7 +213,7 @@ def main():
     if loaded != manifest["nativeDependencies"]:
         raise ValueError("Extracted loader dependencies differ from the package receipt")
     layouts = [exercise(binary, *dimensions, output, Mac, screenshot, sandbox)
-               for dimensions in [(1280, 800), (390, 760)]]
+               for dimensions in [(1280, 800), (390, 760), (320, 640)]]
     if digest(binary) != manifest["files"][BINARY]:
         raise ValueError("The tested executable bytes changed")
     write_json(output / "smoke.json", {
@@ -199,7 +225,8 @@ def main():
         "executableSha256": manifest["files"][BINARY],
         "layouts": layouts,
         "checks": ["sessions", "catalog-status", "native-launcher-keyboard", "escape-focus-return",
-                   "native-sidebar", "native-close", "reopen-same-process", "native-quit", "bundled-fonts"],
+                   "native-sidebar", "disabled-history", "native-close", "reopen-same-process",
+                   "native-quit", "bundled-fonts"],
         "outcome": "pass",
         "revision": manifest["revision"],
     })

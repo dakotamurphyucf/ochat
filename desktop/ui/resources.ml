@@ -77,10 +77,16 @@ let icon_style size extra =
   Style.create_exn ([ Style.Property.Width length; Height length; Shrink 0. ] @ extra)
 ;;
 
-let icon t name ~size ~color ?on_change () =
+let icon t name ~size ~color ?on_change ?fallback () =
   let description = Image.Description.decorative in
   match List.Assoc.find t name ~equal:Icon.equal with
-  | None -> View.row ~style:(icon_style size []) []
+  | None ->
+    (match fallback with
+     | None -> View.row ~style:(icon_style size []) []
+     | Some glyph ->
+       View.text
+         ~style:(Style.create_exn [ Font_size size; Foreground color; Text_align Center ])
+         glyph)
   | Some asset ->
     (match name with
      | Brand ->
@@ -93,10 +99,4 @@ let icon t name ~size ~color ?on_change () =
          ?on_change
          ~style:(icon_style size [ Foreground color ])
          (Gpuio.Icon.Config.create ~asset ~description () |> Or_error.ok_exn))
-;;
-
-let decoration t name ~size =
-  List.Assoc.find t name ~equal:Icon.equal
-  |> Option.map ~f:(fun asset ->
-    Gpuio.Icon.Decoration.create ~asset ~style:(icon_style size []) () |> Or_error.ok_exn)
 ;;

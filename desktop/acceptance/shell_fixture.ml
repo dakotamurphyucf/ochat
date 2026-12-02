@@ -21,7 +21,7 @@ module Confirmation = struct
   ;;
 end
 
-let shell_fixture ~app ~resources ~window graph =
+let shell_fixture ~app ~resources ~window ~width ~height graph =
   let selected, select = Cont.state (None : Confirmation.t option) graph in
   let result, set_result = Cont.state "Draft unchanged" graph in
   let open Agent_protocol in
@@ -100,14 +100,16 @@ let shell_fixture ~app ~resources ~window graph =
     ~app
     ~resources
     ~window
-    ~initial_width:960.
-    ~initial_height:700.
+    ~initial_width:width
+    ~initial_height:height
     ~slots
     graph
 ;;
 
 let () =
   let directory = Stdlib.Sys.argv.(1) in
+  let width = Float.of_string Stdlib.Sys.argv.(2) in
+  let height = Float.of_string Stdlib.Sys.argv.(3) in
   let (_ : Desktop_theme.mono_face) =
     Desktop_theme.configure_mono ~resource_directory:directory
   in
@@ -117,9 +119,9 @@ let () =
       app
       ~chrome:Custom
       ~title:"OChat shell qualification"
-      ~width:960.
-      ~height:700.
-      (fun window -> shell_fixture ~app ~resources ~window)
+      ~width
+      ~height
+      (fun window -> shell_fixture ~app ~resources ~window ~width ~height)
     |> Or_error.ok_exn
     |> (ignore : App.Window.t -> unit))
 ;;

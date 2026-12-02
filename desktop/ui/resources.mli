@@ -34,7 +34,6 @@ val icon
   -> size:float
   -> color:Gpuio.Color.t
   -> ?on_change:(Gpuio.Image.State.t -> 'action)
+  -> ?fallback:string
   -> unit
   -> 'action Gpuio.View.t
-
-val decoration : registered -> Icon.t -> size:float -> Gpuio.Icon.Decoration.t option

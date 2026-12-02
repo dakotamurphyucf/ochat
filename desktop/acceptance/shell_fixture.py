@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 
-from smoke import COMMAND, KEY_ESCAPE, verify_focus, wait
+from smoke import COMMAND, KEY_ESCAPE, enabled, verify_focus, wait
 
 
 TITLE = "OChat shell qualification"
@@ -68,6 +68,96 @@ def check_routes(mac, child):
         breadcrumb("Sessions")
 
 
+def check_compact_routes(mac, child, width, output):
+    from test_canvas import screenshot
+    from test_gallery import GalleryMouse, element_rect
+
+    window = wait(lambda: mac.window(TITLE), "the native pointer-test window", child)
+    try:
+        mac.set(mac.app, "AXFrontmost", mac.true)
+        mac.perform(window, "AXRaise")
+    finally:
+        mac.release(window)
+    mouse = GalleryMouse(mac)
+
+    def click(node):
+        x, y, w, h = element_rect(mac, node)
+        if w <= 0 or h <= 0:
+            raise RuntimeError("History button has no pointer bounds")
+        center = (x + w / 2, y + h / 2)
+        mouse.check_owner(center)
+        for event in (5, 1, 2):
+            mouse.send(event, center)
+
+    def show_history():
+        if width == 320:
+            toggle = mac.wait_find(TITLE, "Toggle sidebar", "AXButton")
+            try:
+                mac.set(toggle, "AXFocused", mac.true)
+                click(toggle)
+            finally:
+                mac.release(toggle)
+            mac.release(mac.wait_find(TITLE, "Close", "AXButton"))
+
+    def history(label, expected, *, press=False):
+        node = mac.wait_find(TITLE, label, "AXButton")
+        try:
+            wait(lambda: enabled(mac, node) == expected, f"{label} enabled={expected}", child)
+            if press:
+                click(node)
+        finally:
+            mac.release(node)
+
+    def focused(label):
+        node = mac.wait_find(TITLE, label, "AXButton")
+        try:
+            wait(lambda: verify_focus(mac, node), f"native focus on {label}", child)
+        finally:
+            mac.release(node)
+
+    show_history()
+    history("Go back", False)
+    history("Go forward", False)
+    if width == 320:
+        mac.key(KEY_ESCAPE)
+        focused("Toggle sidebar")
+    mac.press(TITLE, "Open Host A session")
+    focused("Open Agent Studio from Host A")
+    mac.release(mac.wait_find(TITLE, "Host A conversation", "AXStaticText"))
+
+    show_history()
+    history("Go forward", False)
+    screenshot(mac, output / f"history-before-back-{width}.png", title=TITLE)
+    history("Go back", True, press=True)
+    focused("Open Host A session")
+    mac.release(mac.wait_find(TITLE, "Sessions", "AXStaticText"))
+
+    show_history()
+    history("Go back", False)
+    history("Go forward", True, press=True)
+    focused("Open Agent Studio from Host A")
+    print(f"Native {width}-point Back/Forward pointer clicks and route focus passed", flush=True)
+
+
+def run_fixture(args, width, height, exercise):
+    from test_agent_chat import Mac
+
+    with (args.output / f"shell-fixture-{width}.log").open("xb") as log:
+        child = subprocess.Popen([args.fixture.resolve(strict=True), args.resources.resolve(strict=True),
+                                  str(width), str(height)], cwd=args.output, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            mac = Mac(child.pid, child)
+            exercise(mac, child)
+            mac.close(TITLE)
+            if child.wait(timeout=15) != 0:
+                raise RuntimeError(f"Native fixture exited {child.returncode}")
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", required=True, type=Path)
@@ -80,25 +170,20 @@ def main():
 
     Mac.require_accessibility()
     args.output.mkdir()
-    with (args.output / "shell-fixture.log").open("xb") as log:
-        child = subprocess.Popen([args.fixture.resolve(strict=True), args.resources.resolve(strict=True)],
-                                 cwd=args.output, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            mac = Mac(child.pid, child)
-            check_confirmation(mac, child, "Show save confirmation", "Save draft", KEY_SPACE)
-            check_confirmation(mac, child, "Show delete confirmation", "Delete draft", KEY_ESCAPE)
-            check_routes(mac, child)
-            mac.press(TITLE, "Show delete confirmation")
-            mac.press(TITLE, "Delete draft")
-            mac.release(mac.wait_find(TITLE, "Delete draft accepted", "AXStaticText"))
-            mac.close(TITLE)
-            if child.wait(timeout=15) != 0:
-                raise RuntimeError(f"Native fixture exited {child.returncode}")
-        finally:
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.wait(timeout=5)
+
+    def regular(mac, child):
+        check_confirmation(mac, child, "Show save confirmation", "Save draft", KEY_SPACE)
+        check_confirmation(mac, child, "Show delete confirmation", "Delete draft", KEY_ESCAPE)
+        check_routes(mac, child)
+        mac.press(TITLE, "Show delete confirmation")
+        mac.press(TITLE, "Delete draft")
+        mac.release(mac.wait_find(TITLE, "Delete draft accepted", "AXStaticText"))
+
+    run_fixture(args, 960, 700, regular)
     print("Native confirmations and host-qualified route history passed")
+    for width, height in [(390, 760), (320, 640)]:
+        run_fixture(args, width, height,
+                    lambda mac, child: check_compact_routes(mac, child, width, args.output))
 
 
 if __name__ == "__main__":

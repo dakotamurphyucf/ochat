@@ -18,6 +18,10 @@ module Layout = struct
   let height t = t.height
   let compact t = Float.(t.width <= 660.)
 
+  let toolbar_history t =
+    (not (compact t)) || Float.(t.width >= if t.fullscreen then 312. else 380.)
+  ;;
+
   let rail_width t =
     if Float.(t.width <= 800.)
     then 178.
@@ -197,79 +201,107 @@ let content_for slots = function
   | Runtime_hosts -> slots.runtime_hosts
 ;;
 
-let title_controls resources layout breadcrumb ~toggle ~launch ~back ~forward =
+let history_buttons history ~style ~label =
+  List.map history ~f:(fun (id, glyph, name, (enabled, on_click)) ->
+    View.button
+      ~key:(key (Command.Id.to_string id))
+      ~style
+      ~accessible_name:name
+      ~disabled:(not enabled)
+      ~on_click
+      (label ~glyph ~name))
+;;
+
+let title_controls resources layout breadcrumb ~toggle ~launch ~history =
   let compact = Layout.compact layout in
-  let size = if compact then 44. else 32. in
-  let square kind =
+  let icon_size = if compact then 44. else 32. in
+  let square kind width =
     Style.merge
       [ Theme.button_style ~kind ~compact
-      ; style [ Width (px size); Padding (px 0.); Shrink 0. ]
+      ; style
+          [ Width (px width)
+          ; Padding (px 0.)
+          ; Shrink 0.
+          ; Display Flex
+          ; Direction Row
+          ; Align_items Center
+          ; Justify_content Center
+          ; Text_align Center
+          ]
       ]
   in
-  let toolbar_icon ~kind ~label name on_click =
-    let square = square kind in
-    match Resources.decoration resources name ~size:16. with
-    | Some decoration -> View.icon_button ~style:square ~label ~on_click decoration
-    | None ->
-      View.button
-        ~style:square
-        ~accessible_name:label
-        ~on_click
-        (if String.equal label "Toggle sidebar" then "☰" else "⌕")
+  let toolbar_icon ~kind ~label ~fallback name on_click =
+    let icon =
+      Resources.icon resources name ~size:16. ~color:(Theme.color Secondary) ~fallback ()
+    in
+    View.button_with_content
+      ~style:(square kind icon_size)
+      ~accessible_name:label
+      ~on_click
+      icon
+    |> Or_error.ok_exn
   in
+  let brand_name = Float.(Layout.width layout > 280.) in
   let brand =
     View.row
       ~style:
         (style
            [ Align_items Center
-           ; Gap (px 8.)
+           ; Gap (px (if compact then 5. else 8.))
            ; Shrink 0.
-           ; Width (px (if compact then 86. else Layout.rail_width layout -. 72.))
+           ; Width
+               (px
+                  (if compact
+                   then if brand_name then 70. else 24.
+                   else Layout.rail_width layout -. 72.))
            ])
       ([ Resources.icon
            resources
            Brand
-           ~size:(if compact then 23. else 26.)
+           ~size:(if compact then 21. else 26.)
            ~color:(Theme.color Accent)
            ~on_change:(function
              | Ready _ ->
                Effect.of_thunk (fun () -> Eio.traceln "OChat Desktop brand: decoded")
              | Loading | Failed _ -> Effect.Ignore)
            ()
-       ; Theme.text ~size:(if compact then 16. else 19.) ~weight:730 "OChat"
        ]
+       @ (if brand_name
+          then [ Theme.text ~size:(if compact then 15. else 19.) ~weight:730 "OChat" ]
+          else [])
        @
        if Float.(Layout.width layout > 800.)
        then [ Theme.text ~size:12. ~weight:550 ~tone:Secondary "Desktop" ]
        else [])
   in
   let nav_buttons =
-    if compact
-    then []
-    else
-      List.map
-        [ back_id, "‹", "Go back", back; forward_id, "›", "Go forward", forward ]
-        ~f:(fun (id, glyph, name, (enabled, on_click)) ->
-          View.button
-            ~key:(key (Command.Id.to_string id))
-            ~style:(square Quiet)
-            ~accessible_name:name
-            ~disabled:(not enabled)
-            ~on_click
-            glyph)
+    if Layout.toolbar_history layout
+    then
+      history_buttons history ~style:(square Quiet 32.) ~label:(fun ~glyph ~name:_ ->
+        glyph)
+    else []
   in
   let location =
     View.text
       ~style:
         (style
-           (Theme.text_style ~size:13. ~weight:600 ~tone:Primary
+           (Theme.text_style
+              ~size:(if compact then 12. else 13.)
+              ~weight:600
+              ~tone:Primary
             @ [ Min_width (px 0.); Grow 1.; White_space No_wrap; Text_overflow Ellipsis ]
            ))
       (if compact then breadcrumb else "OChat / " ^ breadcrumb)
   in
   let search =
     if compact
-    then toolbar_icon ~kind:Default ~label:"Search or run a command" Search launch
+    then
+      toolbar_icon
+        ~kind:Default
+        ~label:"Search or run a command"
+        ~fallback:"⌕"
+        Search
+        launch
     else (
       let control =
         View.row
@@ -296,18 +328,20 @@ let title_controls resources layout breadcrumb ~toggle ~launch ~back ~forward =
          ; Min_height (px 54.)
          ; Shrink 0.
          ; Align_items Center
-         ; Gap (px (if compact then 5. else 4.))
-         ; Padding_right (px 12.)
+         ; Gap (px 4.)
+         ; Padding_right (px (if compact then 8. else 12.))
          ; Border_bottom_width 1.
          ; Border_color Theme.line
          ; Background (Theme.gradient ~angle:100. 0x20212d 0x1c1e29)
          ])
-    ([ brand; toolbar_icon ~kind:Quiet ~label:"Toggle sidebar" Sidebar toggle ]
+    ([ brand
+     ; toolbar_icon ~kind:Quiet ~label:"Toggle sidebar" ~fallback:"☰" Sidebar toggle
+     ]
      @ nav_buttons
      @ [ location; search ])
 ;;
 
-let sidebar resources slots destinations destination layout ~drawer ~nav ~close =
+let sidebar resources slots destinations destination layout ~drawer ~nav ~close ~history =
   let compact = Layout.compact layout in
   let workspace =
     View.row
@@ -391,6 +425,18 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
         View.with_accessibility button metadata |> Or_error.ok_exn)
       else button)
   in
+  let history =
+    if drawer && not (Layout.toolbar_history layout)
+    then
+      [ View.row
+          ~style:(style [ Gap (px 6.); Align_items Center ])
+          (history_buttons
+             history
+             ~style:(Theme.button_style ~kind:Default ~compact:true)
+             ~label:(fun ~glyph:_ ~name -> name))
+      ]
+    else []
+  in
   View.column
     ~key:(key "sidebar")
     ~style:
@@ -408,14 +454,15 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
          ; Overflow_y Scroll
          ; Background (Theme.gradient ~angle:160. 0x22232f 0x191b25)
          ])
-    ([ workspace
-     ; ax
-         (View.column
-            ~style:(style [ Gap (px 3.) ])
-            (Theme.text ~size:12. ~weight:650 ~tone:Secondary "Workbench" :: navigation))
-         ~label:"Workbench"
-         Navigation
-     ]
+    ([ workspace ]
+     @ history
+     @ [ ax
+           (View.column
+              ~style:(style [ Gap (px 3.) ])
+              (Theme.text ~size:12. ~weight:650 ~tone:Secondary "Workbench" :: navigation))
+           ~label:"Workbench"
+           Navigation
+       ]
      @ Option.to_list slots.sidebar)
 ;;
 
@@ -478,6 +525,11 @@ let render ~app ~window resources layout model slots dispatch =
   let go_forward () = dispatch Model.Forward in
   let back = not (List.is_empty model.back) in
   let forward = not (List.is_empty model.ahead) in
+  let history =
+    [ back_id, "‹", "Go back", (back, go_back)
+    ; forward_id, "›", "Go forward", (forward, go_forward)
+    ]
+  in
   let route_commands =
     List.map destinations ~f:(fun route ->
       let shortcuts =
@@ -550,6 +602,7 @@ let render ~app ~window resources layout model slots dispatch =
       ~drawer
       ~nav:navigate
       ~close:close_overlay
+      ~history
   in
   let bars =
     if compact || not model.sidebar_visible then [] else [ rail ~drawer:false ]
@@ -657,8 +710,7 @@ let render ~app ~window resources layout model slots dispatch =
          content.title
          ~toggle
          ~launch:open_launcher
-         ~back:(back, go_back)
-         ~forward:(forward, go_forward)
+         ~history
      ; View.row
          ~key:(key "workspace")
          ~style:(style [ Grow 1.; Min_height (px 0.) ])
