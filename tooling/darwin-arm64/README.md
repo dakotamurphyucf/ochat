@@ -1,0 +1,63 @@
+# Darwin ARM64 development bootstrap
+
+Use native Apple Silicon Node.js 22 and the Command Line Tools configuration
+declared in [inputs.json](inputs.json). The local profile selects macOS SDK
+14.4 build 23E208, Apple clang 15.0.0 (clang-1500.3.9.4), Apple ld 1053.12
+and deployment target 14.0. The bootstrap uses process-local tool selection
+and checks the pinned digest of the selected SDK tree, compiler tools and
+compiler resource directory. The local receipt records the observed identity.
+
+From a clean, committed checkout, choose a new directory outside the checkout
+whose parent already exists. Use a path without spaces.
+
+```sh
+task_dir=/tmp/ochat-darwin-dev
+node scripts/bootstrap-darwin.mjs create "$task_dir"
+node scripts/bootstrap-darwin.mjs exec "$task_dir" -- dune build --root=. @check
+```
+
+`create` exports the exact Git commit and builds
+`dune build --root=. --profile=release -j 4 @install` in that snapshot.
+The opam root, local switch, native prefix, HOME, temporary files and
+qualification build all belong to the task directory. `exec` runs a command
+against your working checkout and gives it a separate `work-build` directory.
+It uses the qualified runtime/build switch and preserves the launched
+command's exit status. Use the dedicated formatter tooling for format checks.
+Pass a deliberate test input as part of the command, for example
+`exec "$task_dir" -- env OCHAT_TEST_GIT_2_56_DIRECTORY=/absolute/fixture dune …`.
+
+By default the bootstrap fetches the pinned opam executable and the pinned OCI
+bottle layers. You can use previously downloaded files for this phase by
+adding `--archives /absolute/archive/directory`. Name the opam file by its
+SHA-256 and each bottle file by its SHA-256 followed by `.tar.gz`. The bootstrap
+copies, size-checks and hashes each archive before consumption. The archive
+directory handles native inputs only. Opam still fetches the pinned repository,
+package archives and two exact Git source pins over the network.
+
+The local Sonoma bottle transform re-signs the selected ARM64 library images
+after relocation into the task directory. It provides verified private
+pkg-config metadata, the selected SDK's zlib and portable Owl C flags.
+The runtime probe performs a BLAS matrix multiplication and a LAPACKE inverse.
+The install receipt distinguishes scripts with their shebang and file mode
+from Mach-O executables with their architecture, deployment floor and native
+dependencies. It records installed files and generated authoring resources.
+
+`environment.json` is written last, after `native.json`,
+`dependencies.json` and `install.json`. Together they record the source
+commit, tree, exported content, lock and overlay identity, Git package pins,
+linked native images and sealed compiler inputs, including headers, static
+archives and aliases. Keep the task and checkout at their original paths.
+`exec` checks the receipts and selected inputs before running a command.
+If a create attempt fails, inspect its output and retain the partial directory
+as needed for diagnosis. For a retry, pass a different new directory. The
+bootstrap does not resume a partial create.
+
+This procedure qualifies the local development inputs and install build.
+Hosted cache and runner qualification, framework test tiers, the sealed Git
+fixture and installed release acceptance have their own checks.
+
+Local source-level tests can run without provisioning any dependencies.
+
+```sh
+node --test tooling/darwin-arm64/evidence.test.mjs .github/tests/toolchain.test.mjs
+```

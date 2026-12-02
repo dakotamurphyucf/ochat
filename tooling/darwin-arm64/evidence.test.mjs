@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { commandStatus, describeInstalled, fingerprintTree } from "./evidence.mjs";
+import { verifyArchive } from "./native.mjs";
+
+function fixture(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ochat-darwin-evidence-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  return directory;
+}
+
+test("input fingerprint covers changed headers, static archives, modes and alias identity", async (t) => {
+  const root = fixture(t);
+  fs.mkdirSync(path.join(root, "include"));
+  fs.mkdirSync(path.join(root, "lib"));
+  const header = path.join(root, "include/api.h");
+  const library = path.join(root, "lib/libapi.a");
+  const alias = path.join(root, "lib/libcurrent.a");
+  fs.writeFileSync(header, "#define ABI 1\n");
+  fs.writeFileSync(library, "archive");
+  fs.symlinkSync("libapi.a", alias);
+  const original = await fingerprintTree(root, ["include", "lib"]);
+  assert.deepEqual(original, await fingerprintTree(root, ["lib", "include"]));
+  assert.deepEqual([original.files, original.links], [2, 1]);
+
+  fs.writeFileSync(header, "#define ABI 2\n");
+  assert.notEqual((await fingerprintTree(root, ["include", "lib"])).sha256, original.sha256);
+  fs.writeFileSync(header, "#define ABI 1\n");
+  fs.writeFileSync(library, "another");
+  assert.notEqual((await fingerprintTree(root, ["include", "lib"])).sha256, original.sha256);
+  fs.writeFileSync(library, "archive");
+  fs.chmodSync(library, 0o700);
+  assert.notEqual((await fingerprintTree(root, ["include", "lib"])).sha256, original.sha256);
+
+  fs.unlinkSync(alias);
+  fs.symlinkSync("./libapi.a", alias);
+  assert.notEqual((await fingerprintTree(root, ["include", "lib"])).sha256, original.sha256);
+  fs.writeFileSync(path.join(root, "outside.a"), "archive");
+  fs.unlinkSync(alias);
+  fs.symlinkSync("../outside.a", alias);
+  await assert.rejects(fingerprintTree(root, ["include", "lib"]), /Unsealed input alias/);
+});
+
+test("installed scripts retain shebang and alias evidence without Mach-O tooling", async (t) => {
+  const root = fixture(t);
+  const script = path.join(root, "pretty.sh");
+  const alias = path.join(root, "pretty");
+  fs.writeFileSync(script, "#!/usr/bin/env bash\nprintf hello\\n\n", { mode: 0o644 });
+  fs.symlinkSync("pretty.sh", alias);
+  const result = await describeInstalled(alias, root, () => assert.fail("called Mach-O tool"), "14.0",
+    () => false);
+  assert.equal(result.kind, "script");
+  assert.equal(result.interpreter, "/usr/bin/env bash");
+  assert.equal(result.alias, "pretty.sh");
+  assert.equal(result.mode, 0o644);
+  fs.writeFileSync(script, "binary without a recognized header");
+  await assert.rejects(describeInstalled(alias, root, () => assert.fail("called Mach-O tool"),
+    "14.0", () => false), /Unrecognized installed bin entry/);
+});
+
+test("installed native binaries retain architecture, minimum OS and links", async (t) => {
+  const root = fixture(t);
+  const executable = path.join(root, "ochat");
+  fs.writeFileSync(executable, Buffer.from([0xcf, 0xfa, 0xed, 0xfe]));
+  const outputs = new Map([
+    ["/usr/bin/lipo", "arm64"],
+    ["/usr/bin/vtool", "          cmd LC_BUILD_VERSION\n        minos 14.0"],
+    ["/usr/bin/otool", "ochat:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"],
+  ]);
+  const image = await describeInstalled(executable, root, (command) => outputs.get(command),
+    "14.0", () => false);
+  assert.deepEqual([image.kind, image.arch, image.minimum, image.dependencies],
+    ["mach-o", "arm64", "14.0", ["/usr/lib/libSystem.B.dylib"]]);
+  outputs.set("/usr/bin/lipo", "x86_64");
+  await assert.rejects(describeInstalled(executable, root, (command) => outputs.get(command),
+    "14.0", () => false), /Expected native arm64/);
+});
+
+test("a launched command retains explicit exits and conventional signal exits", () => {
+  const node = (program) => spawnSync(process.execPath, ["-e", program]);
+  assert.equal(commandStatus(node("process.exit(0)")), 0);
+  assert.equal(commandStatus(node("process.exit(37)")), 37);
+  assert.equal(commandStatus(node("process.kill(process.pid, 'SIGTERM')")), 143);
+  assert.throws(() => commandStatus({ error: new Error("could not launch") }), /could not launch/);
+});
+
+test("archive checksum rejects different bytes of the same size", async (t) => {
+  const archive = path.join(fixture(t), "native.tar.gz");
+  const bytes = "abc";
+  fs.writeFileSync(archive, bytes);
+  const input = { archiveBytes: bytes.length, archiveSha256: createHash("sha256").update(bytes).digest("hex") };
+  await verifyArchive(archive, input);
+  fs.writeFileSync(archive, "bbc");
+  await assert.rejects(verifyArchive(archive, input), /size or SHA-256 mismatch/);
+});

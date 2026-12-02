@@ -11,8 +11,10 @@ interfaces and source documentation, and record validation commands and results
 in the PR. Draft PRs may be used for work in progress; skipped draft CI is not
 merge validation. Required CI checks must pass on the revision being merged.
 
-See the [macOS ARM64 core build and distribution contract](docs-src/development/macos-core-build-and-distribution.md)
-for the measured native dependencies and planned development and install checks.
+Use the [Darwin ARM64 development bootstrap](tooling/darwin-arm64/README.md)
+to create an isolated development environment. The
+[macOS core build and distribution contract](docs-src/development/macos-core-build-and-distribution.md)
+covers the measured native dependencies and installed release checks.
 
 ## Current agent-server and documentation workflow
 
