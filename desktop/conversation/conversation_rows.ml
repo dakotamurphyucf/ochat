@@ -114,8 +114,8 @@ let compact_prose ~size parts =
       let text, tone =
         match part with
         | Plain text -> text, None
-        | Strong text -> text, Some Primary
-        | Literal text -> text, Some Accent
+        | Strong text -> text, Some Theme.Primary
+        | Literal text -> text, Some Theme.Accent
       in
       let start_byte = Buffer.length buffer in
       Buffer.add_string buffer text;
