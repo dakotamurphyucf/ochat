@@ -295,8 +295,10 @@ let same_session_authority (previous : P.Session.t) (current : P.Session.t) =
        current.spec.permission_profile
 ;;
 
-(* Subscribed pages read canonical history. A visible moderator overlay can
-   change effective inference history without changing canonical page contents. *)
+(* The host publishes canonical edits, deletions, compaction and rollover
+   as History_replaced. Administrative generation changes also publish a
+   Session_updated. A visible moderator overlay updates effective inference
+   history, while subscribed pages read only canonical history. *)
 let preserves_canonical_history previous fields (event : Public.Durable.t) =
   let open P.Public.Snapshot.Fields in
   match event.body, event.replacement_snapshot with
