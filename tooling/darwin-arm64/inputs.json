@@ -1,0 +1,162 @@
+{
+  "sdk": {
+    "developerDirectory": "/Library/Developer/CommandLineTools",
+    "version": "14.4",
+    "build": "23E208",
+    "clang": "Apple clang version 15.0.0 (clang-1500.3.9.4)",
+    "deploymentTarget": "14.0",
+    "linker": "@(#)PROGRAM:ld PROJECT:ld-1053.12",
+    "sha256": "cf20f178b557151ea86dec110661bfdb545e46a880b92cf2f7d6850c669bb89d"
+  },
+  "opam": {
+    "version": "2.5.2",
+    "url": "https://github.com/ocaml/opam/releases/download/2.5.2/opam-2.5.2-arm64-macos",
+    "archiveSha256": "407e53416cfb49b41ce80e6d3c67a3df08df7f5028f407311f457f4e2a19004b",
+    "archiveBytes": 8585728
+  },
+  "opamLockSha256": "317f8fa60910452766aa511a4d7319b86a9c4594cf24522ae74b5ffcffaa1d71",
+  "opamSourceRepository": {
+    "repoSha256": "46eea2d7d1c174afb9bf12f9b4ea79a5cff857d02721c0fa7fc1851a1dc59e82",
+    "owl": {
+      "version": "1.2",
+      "upstream": "https://github.com/owlbarn/owl/releases/download/1.2/owl-1.2.tbz",
+      "upstreamOpamSha256": "1dee7e712f50d8c632231a50ddbc5484abeee315b0e088a52dc81b8ccbd40f28",
+      "opamSha256": "876f92d3ac05916f1ae7eca78cb9a583d37e941ed48ef9f9ff2b328607631d10",
+      "patchSha256": "71032fad7a09b46df0eb8eb84d6fac89e163db8a815403fe7c3d4bf671b396d8"
+    },
+    "packages": {
+      "piaf": {
+        "upstream": "git+https://github.com/anmonteiro/piaf.git#c7428ec14dc681e0ef13375cdf657b2727143678",
+        "tree": "1d71cd8094884d3f98451cfd1441f07f29139df6",
+        "opamSha256": "028f942081243950d49dbc4c96127471604d94e338ef010909136909ec763a3f",
+        "submodules": {
+          "vendor/multipart_form": {
+            "commit": "06a86ad395a4f09cdf1ac4fd1f15993521e7ac47",
+            "tree": "9cf9deea354bff00b1b2a843aa1ec2e0d73402b9"
+          }
+        }
+      },
+      "textmate-language": {
+        "upstream": "git+https://github.com/dakotamurphyucf/ocaml-textmate-language.git#964d53b7e404c329852d02a31d066b0807991c83",
+        "tree": "a334be3cc98eb956fc0bea5d44a23dc5550c746c",
+        "opamSha256": "45a463896ac0ac8d40bf6c7b0ba594939d41289d592c09e55dbfba83cab8316b",
+        "submodules": {}
+      }
+    }
+  },
+  "owlCFlags": "-O3 -march=armv8-a -funroll-loops -fno-math-errno -DSFMT_MEXP=19937 -fno-strict-aliasing",
+  "bottles": [
+    {
+      "formula": "pkgconf",
+      "packageVersion": "2.5.1",
+      "repository": "homebrew/core/pkgconf",
+      "manifestSha256": "01dca47f14df73f80f2fbb7d2acbb38f2ca435b8094422ed5c6346a1cbf602a8",
+      "archiveSha256": "bc7f9963756598248220da128a5f06ea0e6685aa7cd965a5ce357fcfaad2cdec",
+      "archiveBytes": 122445,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/a989fcc914fb7cc3dc8abf68a9db4815b739958d/Formula/p/pkgconf.rb",
+      "bottle": "2.5.1.arm64_sonoma",
+      "directDependencies": []
+    },
+    {
+      "formula": "gmp",
+      "packageVersion": "6.3.0",
+      "repository": "homebrew/core/gmp",
+      "manifestSha256": "da2d5d0e4e8161a3ce1d404eeb2d7c71872a3ee54033f3750fa65e578df29d21",
+      "archiveSha256": "78e4f40cba6419cf7e2d81e9c945d1e93744511bd5230bdfac1b69ed894914b4",
+      "archiveBytes": 1038733,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/d86e14bc8384a746d35be142938f429e90275790/Formula/g/gmp.rb",
+      "bottle": "6.3.0.arm64_sonoma",
+      "directDependencies": []
+    },
+    {
+      "formula": "libffi",
+      "packageVersion": "3.4.8",
+      "repository": "homebrew/core/libffi",
+      "manifestSha256": "965bc16c54bfeabb307a043bfe1793096f1a9abbf31152e5c970167bee5d2b14",
+      "archiveSha256": "651001f28aaff71f1e5a8a5972a0c5580fb62dd6ea090303864e5ebec60567bb",
+      "archiveBytes": 214707,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/b6f89fdecf2c4614681a1c2dd98f5a817d6ef767/Formula/lib/libffi.rb",
+      "bottle": "3.4.8.arm64_sonoma",
+      "directDependencies": []
+    },
+    {
+      "formula": "oniguruma",
+      "packageVersion": "6.9.10",
+      "repository": "homebrew/core/oniguruma",
+      "manifestSha256": "1e70bd5969463511132890d758f1ed8a6816f18a01597a3e6d3c2353436c930d",
+      "archiveSha256": "86beadf2205c134bfc642be07b663476532c10591743461c2c64bc85be51afc8",
+      "archiveBytes": 460694,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/d59c807a17e731022ba8cdaba22f37f6a130e2ac/Formula/o/oniguruma.rb",
+      "bottle": "6.9.10.arm64_sonoma",
+      "directDependencies": []
+    },
+    {
+      "formula": "pcre",
+      "packageVersion": "8.45",
+      "repository": "homebrew/core/pcre",
+      "manifestSha256": "0a6b1ab20bc5d3a45f7d5490740de95eda3aa07904d078667f7dc8ac99e2432d",
+      "archiveSha256": "fbc1ec29701c2c3f0eb750a0aecf03b90acb6d47f1bbf1dc07eb8a7c9340650e",
+      "archiveBytes": 1451680,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/0279e073086e2a2fd550dfc4ff6503117a17549e/Formula/pcre.rb",
+      "bottle": "8.45.arm64_sonoma",
+      "directDependencies": []
+    },
+    {
+      "formula": "openssl@3",
+      "packageVersion": "3.6.2",
+      "repository": "homebrew/core/openssl/3",
+      "manifestSha256": "89c5856032dc9f5a9d22b5700b8be37c3f67122d5728a639a738d2ee80995aa3",
+      "archiveSha256": "aaa5f4f3d87868ecd5f5fd6967da0c305eb335a58171faba193e9c7e39fbf35c",
+      "archiveBytes": 10885342,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/57710fb8ba1255ae42bc1d6563b5087425f66b3f/Formula/o/openssl@3.rb",
+      "bottle": "3.6.2.arm64_sonoma",
+      "directDependencies": [
+        "ca-certificates"
+      ]
+    },
+    {
+      "formula": "zstd",
+      "packageVersion": "1.5.7_1",
+      "repository": "homebrew/core/zstd",
+      "manifestSha256": "dbc638fdde5f4fdc1c8ae8b4ae42ab14ea1f707388115745db58119997507ab6",
+      "archiveSha256": "35b5150b27512a94ebaee7b4399aaa8adf42d247e6968319e4aeac3c05365281",
+      "archiveBytes": 806449,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/e66142c8e25c701965a3d14e567a770d94bab268/Formula/z/zstd.rb",
+      "bottle": "1.5.7_1.arm64_sonoma",
+      "directDependencies": [
+        "lz4",
+        "xz"
+      ]
+    },
+    {
+      "formula": "gcc",
+      "packageVersion": "15.2.0",
+      "repository": "homebrew/core/gcc",
+      "manifestSha256": "55752e1cf99cb68ed505e75fce8f2593585ad7072b1039ba92bd50570f06659e",
+      "archiveSha256": "ae72dbd9b2ba010e956db687b36fee950190dfaa5e33299aedb61c50ec2ebccf",
+      "archiveBytes": 172937698,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/f3d455ade5937b5d17c0d69984af7c8d6f020219/Formula/g/gcc.rb",
+      "bottle": "15.2.0.arm64_sonoma",
+      "directDependencies": [
+        "gmp",
+        "isl",
+        "mpfr",
+        "libmpc",
+        "zstd"
+      ]
+    },
+    {
+      "formula": "openblas",
+      "packageVersion": "0.3.31",
+      "repository": "homebrew/core/openblas",
+      "manifestSha256": "1fb0dca764f0f6361119e821c3125507c64f54884653b2f3a05e79e690e2125f",
+      "archiveSha256": "978353b2670e5ccb034c4b5c68fc75747bfc3c95b50bc1c412030f5c6d50637c",
+      "archiveBytes": 18052081,
+      "formulaUrl": "https://github.com/homebrew/homebrew-core/blob/844b86268bf3f1b490a0136a3646e05d69774436/Formula/o/openblas.rb",
+      "bottle": "0.3.31.arm64_sonoma",
+      "directDependencies": [
+        "gcc"
+      ]
+    }
+  ]
+}
