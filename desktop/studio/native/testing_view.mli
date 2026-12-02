@@ -10,6 +10,7 @@ end
 
 val render
   :  Studio_testing.Testing_model.t
+  -> resources:Ochat_desktop_ui.Resources.registered
   -> compact:bool
   -> host_name:(Agent_protocol.Id.Server.t -> string option)
   -> receipt_action:(Studio_testing.Testing_service.Receipt_link.t -> Receipt_action.t)

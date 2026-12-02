@@ -8,6 +8,7 @@ module Protocol = Agent_protocol
 module Receipt = Protocol.Developer_receipt
 module Theme = Ochat_desktop_ui.Desktop_theme
 module Confirmation_sheet = Ochat_desktop_ui.Confirmation_sheet
+module Resources = Ochat_desktop_ui.Resources
 
 module Receipt_action = struct
   type t =
@@ -215,13 +216,13 @@ let render_run t ~compact ~on_action =
     ("▷  " ^ label)
 ;;
 
-let status ?(color = attention) label =
+let status ?(color = attention) ?(weight = 620) label =
   let node =
     View.text
       ~key:(key "testing-status")
       ~style:
         (style
-           (Theme.text_style ~size:12. ~weight:620 ~tone:Attention @ [ Foreground color ]))
+           (Theme.text_style ~size:12. ~weight ~tone:Attention @ [ Foreground color ]))
       label
   in
   let semantics = Accessibility.create ~role:Status () |> Or_error.ok_exn in
@@ -335,19 +336,21 @@ let activity t ~host_name ~on_action =
        [ display label attempt actions ])
 ;;
 
-let outcome receipt =
+let outcome receipt : string * Resources.Icon.t * Color.t =
   match Receipt.value receipt with
   | Check Ready | Fixture (Completed { outcome = Succeeded _; _ }) | Live (Succeeded _) ->
-    "✓  Passed", repl
-  | Check Cancelled | Fixture Cancelled | Live Cancelled -> "Cancelled", attention
-  | Check Interrupted | Fixture Interrupted | Live Interrupted -> "Interrupted", attention
+    "Passed", Circle_check, repl
+  | Check Cancelled | Fixture Cancelled | Live Cancelled ->
+    "Cancelled", Circle_minus, attention
+  | Check Interrupted | Fixture Interrupted | Live Interrupted ->
+    "Interrupted", Circle_alert, attention
   | Check (Rejected _)
   | Fixture (Completed { outcome = Tool_failed _ | Failed _; _ })
-  | Live (Failed _) -> "Failed", problems
-  | Live (Limited _) -> "Limited", attention
+  | Live (Failed _) -> "Failed", Circle_x, problems
+  | Live (Limited _) -> "Limited", Circle_alert, attention
 ;;
 
-let result t ~receipt_action ~on_action =
+let result t ~resources ~receipt_action ~on_action =
   let%map.Option link, receipt = Service.Snapshot.last_receipt (Model.snapshot t) in
   let attempt = Service.Receipt_link.attempt link in
   let capture = Service.Attempt.capture attempt in
@@ -386,7 +389,7 @@ let result t ~receipt_action ~on_action =
         ~on_click:(fun () -> on_action (Model.Open_receipt link))
         (label ^ " ↗"))
   in
-  let label, color = outcome receipt in
+  let label, icon, color = outcome receipt in
   let receipt_id =
     Service.Receipt_link.command_id link |> Protocol.Developer_command_id.to_string
   in
@@ -397,7 +400,14 @@ let result t ~receipt_action ~on_action =
     Theme.mono ~size:11. (basis_text capture ^ " · " ^ String.prefix receipt_id 12)
     |> fun node -> View.with_accessibility node accessible_id |> Or_error.ok_exn
   in
-  let identity = wrapped_row ([ status ~color label; receipt_identity ] @ previous) in
+  let outcome =
+    View.row
+      ~style:(style [ Align_items Center; Gap (px 5.) ])
+      [ Resources.icon resources icon ~size:15. ~color ()
+      ; status ~color ~weight:650 label
+      ]
+  in
+  let identity = wrapped_row ([ outcome; receipt_identity ] @ previous) in
   wrapped_row
     ~key:(key "testing-result")
     ~properties:
@@ -504,7 +514,7 @@ let review_sheet t ~compact ~host_name ~on_action =
     ()
 ;;
 
-let render t ~compact ~host_name ~receipt_action ~on_action =
+let render t ~resources ~compact ~host_name ~receipt_action ~on_action =
   let controls =
     wrapped_row
       ~key:(key "testing-controls")
@@ -516,7 +526,7 @@ let render t ~compact ~host_name ~receipt_action ~on_action =
     View.column
       ~key:(key "testing-details")
       (activity t ~host_name ~on_action
-       @ Option.to_list (result t ~receipt_action ~on_action))
+       @ Option.to_list (result t ~resources ~receipt_action ~on_action))
   in
   let children =
     [ evidence t ~host_name

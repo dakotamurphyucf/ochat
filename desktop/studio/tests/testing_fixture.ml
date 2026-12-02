@@ -27,6 +27,8 @@ let main input =
   | `String(label) ->
       if label == "test exact cancellation"
       then Task.pure(`String(to_string(count(50000000, 0))))
+      else if label == "test exact failure"
+      then Task.fail("testing fixture operation failed")
       else Task.pure(input)
   | _ -> Task.pure(input)
 |}
@@ -251,7 +253,7 @@ let live_plan input =
     }
 ;;
 
-let admission connection capture =
+let admission ?(input = `String "saved fixture result") connection capture =
   let limits =
     C.Connection.developer_capabilities connection |> ok |> D.Capabilities.limits
   in
@@ -263,7 +265,6 @@ let admission connection capture =
       ~steps:[]
     |> ok
   in
-  let input = `String "saved fixture result" in
   let live = live_plan input in
   Model.Admission.Capture
     { capture

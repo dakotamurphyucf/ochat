@@ -2,6 +2,7 @@ open! Core
 open Gpuio
 open Dock_style
 module Theme = Ochat_desktop_ui.Desktop_theme
+module Resources = Ochat_desktop_ui.Resources
 
 module Panel = struct
   type t =
@@ -25,6 +26,13 @@ module Panel = struct
     | Testing -> testing
     | Traces -> traces
     | Repl -> repl
+  ;;
+
+  let icon : t -> Resources.Icon.t = function
+    | Problems -> Circle_alert
+    | Testing -> Flask_conical
+    | Traces -> Activity
+    | Repl -> Terminal
   ;;
 end
 
@@ -51,7 +59,7 @@ let tab_style (panel : Panel.t) =
     ]
 ;;
 
-let tab ~width ~selected ~expanded ~available ~tab_icon ~on_select ~on_toggle =
+let tab ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggle =
   let compact = Float.(width <= 570.) in
   let choice panel =
     Choice.create
@@ -83,19 +91,19 @@ let tab ~width ~selected ~expanded ~available ~tab_icon ~on_select ~on_toggle =
     |> Or_error.ok_exn
   in
   let content =
-    if Float.(width <= 420.)
-    then []
-    else
-      List.filter_map Panel.all ~f:(fun panel ->
-        let%map.Option icon = tab_icon panel in
-        let tone : Theme.tone = if Panel.equal selected panel then Primary else Muted in
-        let label =
-          View.row
-            ~style:(style [ Align_items Center; Gap (px 7.) ])
-            [ icon; Theme.text ~size:12. ~weight:550 ~tone (Panel.label panel) ]
-        in
-        ( Panel.id panel
-        , View.Tab_content.create ~label:(Custom label) () |> Or_error.ok_exn ))
+    List.map Panel.all ~f:(fun panel ->
+      let active = Panel.equal selected panel in
+      let accent = Panel.accent panel in
+      let color = if active then accent else opacity accent 0.75 in
+      let tone : Theme.tone = if active then Primary else Muted in
+      let label =
+        View.row
+          ~style:(style [ Align_items Center; Gap (px 7.) ])
+          [ Resources.icon resources (Panel.icon panel) ~size:15. ~color ()
+          ; Theme.text ~size:12. ~weight:550 ~tone (Panel.label panel)
+          ]
+      in
+      Panel.id panel, View.Tab_content.create ~label:(Custom label) () |> Or_error.ok_exn)
   in
   let tabs =
     View.tab_bar_with_content
@@ -143,7 +151,7 @@ let render
       ~window_height
       ~available
       ~content
-      ~tab_icon
+      ~resources
       ~on_select
       ~on_toggle
   =
@@ -160,7 +168,7 @@ let render
     else 42.
   in
   let header =
-    tab ~width ~selected ~expanded ~available ~tab_icon ~on_select ~on_toggle
+    tab ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggle
   in
   let children = if expanded then [ header; content ] else [ header ] in
   View.column

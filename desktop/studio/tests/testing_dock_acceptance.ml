@@ -12,6 +12,7 @@ module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 module Bonsai = Bonsai.Cont
 module Desktop_theme = Ochat_desktop_ui.Desktop_theme
+module Resources = Ochat_desktop_ui.Resources
 
 let verify_saved ~clock connection service capture =
   let admission = F.admission connection capture in
@@ -89,7 +90,7 @@ let verify_saved ~clock connection service capture =
     "Testing did not retain three compact result links"
 ;;
 
-let verify_cancel ~clock service capture =
+let cancel_admitted ~clock service capture =
   let plan = F.live_plan (`String "test exact cancellation") in
   Service.submit service ~capture plan |> F.ok;
   let attempt, original =
@@ -109,16 +110,20 @@ let verify_cancel ~clock service capture =
        (D.View.command_id original)
        (Service.Receipt_link.command_id link))
     "Cancel retargeted another receipt";
-  (match P.Developer_receipt.value receipt with
-   | Live Cancelled -> ()
-   | _ -> failwith "Host did not return a cancelled Live receipt");
+  match P.Developer_receipt.value receipt with
+  | Live Cancelled -> D.View.command_id original
+  | _ -> failwith "Host did not return a cancelled Live receipt"
+;;
+
+let verify_cancel ~clock service capture =
+  let cancelled_command = cancel_admitted ~clock service capture in
   let plan = F.live_plan (`String "fresh Live after cancellation") in
   Service.submit service ~capture plan |> F.ok;
   let fresh_link, fresh_receipt = F.await_receipt ~clock service Live_run in
   F.require
     (not
        (P.Developer_command_id.equal
-          (D.View.command_id original)
+          cancelled_command
           (Service.Receipt_link.command_id fresh_link)))
     "Fresh Live returned the cancelled command's receipt";
   match P.Developer_receipt.value fresh_receipt with
@@ -239,7 +244,7 @@ let dock_insets width =
   else 0., 0.
 ;;
 
-let viewport ~width ~height ~expanded ~on_toggle ~testing =
+let viewport ~resources ~width ~height ~expanded ~on_toggle ~testing =
   let open Gpuio in
   let px = Length.px_exn in
   let style = Style.create_exn in
@@ -267,7 +272,7 @@ let viewport ~width ~height ~expanded ~on_toggle ~testing =
       ~window_height:height
       ~available:(Dock.Panel.equal Testing)
       ~content:testing
-      ~tab_icon:(fun _ -> None)
+      ~resources
       ~on_select:(fun _ -> Effect.Ignore)
       ~on_toggle
   in
@@ -305,6 +310,8 @@ let native ~root ~width ~height ~resources scenario =
      failwith "Testing acceptance could not register the supplied IBM Plex Mono faces");
   let live = not (String.equal scenario "denied") in
   App.run (fun env app ->
+    let directory = resources in
+    let resources = Resources.load Eio.Path.(Eio.Stdenv.fs env / directory) in
     let scope = App.scope app in
     let start producer on_result =
       ignore (Scope.start scope ~f:producer ~on_result |> Or_error.ok_exn : Scope.Task.t)
@@ -317,14 +324,20 @@ let native ~root ~width ~height ~resources scenario =
              F.with_connection host (fun connection ->
                let service = Service.create connection |> F.ok in
                let capture = F.open_capture service connection in
-               let admission = F.admission connection capture in
+               let admission =
+                 if String.equal scenario "failed"
+                 then F.admission ~input:(`String "test exact failure") connection capture
+                 else F.admission connection capture
+               in
                let initial =
                  Model.select_capture (Model.create (Service.snapshot service)) admission
                in
                let initial =
                  match scenario with
-                 | "fixture" -> fst (Model.update initial (Select_mode Fixture))
-                 | "live" | "denied" -> fst (Model.update initial (Select_mode Live))
+                 | "fixture" | "failed" ->
+                   fst (Model.update initial (Select_mode Fixture))
+                 | "live" | "denied" | "cancelled" ->
+                   fst (Model.update initial (Select_mode Live))
                  | _ -> failwith "Unknown Testing native scenario"
                in
                let state = Bonsai.Expert.Var.create (initial, true) in
@@ -395,25 +408,53 @@ let native ~root ~width ~height ~resources scenario =
                  Option.some_if (P.Id.Server.equal id expected) "This Mac"
                in
                let left, right = dock_insets width in
-               let component _window _graph =
-                 Bonsai.Expert.Var.value state
-                 |> Bonsai.map ~f:(fun (model, expanded) ->
-                   let receipt_action link : Testing.Receipt_action.t =
-                     match Service.Attempt.kind (Service.Receipt_link.attempt link) with
-                     | Check -> Receipt
-                     | Fixture_run | Live_run -> Trace
+               let component window graph =
+                 let open Bonsai.Let_syntax in
+                 let registered, publish = Bonsai.state Resources.empty graph in
+                 let on_activate =
+                   let%arr publish = publish in
+                   let open Effect.Let_syntax in
+                   let%bind icons =
+                     Resources.register resources ~app ~scope:(App.Window.scope window)
                    in
-                   let testing =
-                     Testing.render
-                       model
-                       ~compact:Float.(width - left - right <= 570.)
-                       ~host_name
-                       ~receipt_action
-                       ~on_action
-                   in
-                   viewport ~width ~height ~expanded ~on_toggle ~testing)
+                   publish icons
+                 in
+                 Bonsai.Edge.lifecycle ~on_activate graph;
+                 let%arr model, expanded = Bonsai.Expert.Var.value state
+                 and resources = registered in
+                 let receipt_action link : Testing.Receipt_action.t =
+                   match Service.Attempt.kind (Service.Receipt_link.attempt link) with
+                   | Check -> Receipt
+                   | Fixture_run | Live_run -> Trace
+                 in
+                 let testing =
+                   Testing.render
+                     model
+                     ~resources
+                     ~compact:Float.(width - left - right <= 570.)
+                     ~host_name
+                     ~receipt_action
+                     ~on_action
+                 in
+                 viewport ~resources ~width ~height ~expanded ~on_toggle ~testing
                in
                F.with_observation ~clock connection service (fun () ->
+                 (match scenario with
+                  | "failed" ->
+                    let capture, plan =
+                      Model.Admission.plan admission Fixture |> Option.value_exn
+                    in
+                    Service.submit service ~capture plan |> F.ok;
+                    let _, receipt = F.await_receipt ~clock service Fixture_run in
+                    (match P.Developer_receipt.value receipt with
+                     | Fixture (Completed { outcome = Failed _; _ }) -> ()
+                     | _ -> failwith "Host did not return a failed Fixture receipt")
+                  | "cancelled" ->
+                    ignore
+                      (cancel_admitted ~clock service capture : P.Developer_command_id.t)
+                  | _ -> ());
+                 update_model (fun model ->
+                   Model.refresh model (Service.snapshot service));
                  observe (Service.snapshot service);
                  let window =
                    App.open_window
@@ -456,5 +497,6 @@ let () =
   | _ ->
     failwith
       "Usage: testing_dock_acceptance <--verify|--verify-cancel> <empty-root> | \
-       <fixture|live|denied> <empty-root> <width> <height> <resources-directory>"
+       <fixture|live|denied|failed|cancelled> <empty-root> <width> <height> \
+       <resources-directory>"
 ;;

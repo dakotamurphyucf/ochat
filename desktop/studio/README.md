@@ -32,11 +32,16 @@ workbench. See the [Testing design](../../docs-src/design/desktop-ui/studio.md#t
   binding. Hiding the dock dismisses its modal and leaves the service alive.
 - Mount `Testing_view.render` as the Testing content of
   `Developer_dock.render`. Supply configured names by verified host ID,
-  available tools and registered decorative icons. Keep the tab-strip expansion
-  and tool selection in Studio. Supply receipt and trace actions only for
+  available tools and the workbench's shared registered resources. Keep the
+  tab-strip expansion and tool selection in Studio. Supply receipt and trace actions only for
   installed read paths. Read the exact selected command under current host
   authorization using the typed link. The trace action remains subject to
   retention and may produce an unavailable or expired result.
+
+The seven dock and outcome SVGs are unchanged from [Lucide 0.552.0][lucide]
+and use the packaged [license notice](../resources/lucide-LICENSE.txt).
+
+[lucide]: https://github.com/lucide-icons/lucide/tree/265770857f26c4f9c4473ee71acac42547fa9611/icons
 
 ## Component acceptance
 
@@ -59,9 +64,10 @@ cancellation, a fresh Live preparation and clean host shutdown.
 Use `fixture DIR 1440 900 RESOURCES`, `fixture DIR 768 700 RESOURCES`,
 `live DIR 1440 900 RESOURCES` or `denied DIR 768 700 RESOURCES` instead of
 `--verify DIR` to open the corresponding native window. Supply a fresh private
-directory each time and the absolute resource-directory path containing
-`Fonts/`, such as `"$PWD/desktop/resources"`. Click **Run fixture** to see
+directory each time and the absolute resource directory with the packaged SVGs
+and `Fonts/`, such as `"$PWD/desktop/resources"`. Click **Run fixture** to see
 the real result and **View trace** to exercise the retained trace lookup.
 Click **Review Live run** to inspect the shared confirmation sheet, then use
 Cancel or Escape. In the denied scenario the unavailable reason stays in the
-dock.
+dock. The `failed` and `cancelled` scenarios open with a real terminal
+Fixture or Live receipt, respectively.

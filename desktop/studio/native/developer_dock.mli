@@ -1,5 +1,5 @@
 (** A keyed developer dock frame. Selection, expansion and tool lifetimes belong
-    to Studio. Supply only mounted tools and decorative, app-owned icons. *)
+    to Studio. Supply mounted tools and the workbench's registered resources. *)
 
 module Panel : sig
   type t =
@@ -17,7 +17,7 @@ val render
   -> window_height:float
   -> available:(Panel.t -> bool)
   -> content:'action Gpuio.View.t
-  -> tab_icon:(Panel.t -> 'action Gpuio.View.t option)
+  -> resources:Ochat_desktop_ui.Resources.registered
   -> on_select:(Panel.t -> 'action)
   -> on_toggle:(unit -> 'action)
   -> 'action Gpuio.View.t

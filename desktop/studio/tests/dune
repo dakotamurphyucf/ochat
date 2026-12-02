@@ -19,5 +19,5 @@
   studio_testing
   studio_testing_native)
  (preprocess
-  (pps ppx_jane))
+  (pps ppx_jane bonsai.ppx_bonsai))
  (modes exe))
