@@ -8,6 +8,9 @@ val load : _ Eio.Path.t -> t
 module Icon : sig
   type t =
     | Brand
+    | Bot
+    | Close
+    | User_round
     | Sessions
     | Sidebar
     | Search
