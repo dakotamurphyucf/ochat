@@ -377,6 +377,7 @@ let attach_with_lease
       ~sw
       ~clock
       ~connection
+      ?initialized_as
       ~session_id
       ~mode
       ?(subscribe = true)
@@ -408,26 +409,22 @@ let attach_with_lease
       ; idempotency_key
       }
   in
-  match Connection.request connection (Session_attach request) with
-  | Error _ as failure -> failure
-  | Ok (Session_attach response) ->
-    make_handle
-      ~notification_lease
-      ~sw
-      ~clock
-      ~connection
-      ~session_id
-      ~attachment:response.attachment
-      ~reclaim_token:response.reclaim_token
-      ~replay:response.replay
-      ~latest_event_sequence:response.latest_event_sequence
-      ?previous_projection
-      ?history_budget
-      ?on_update
-      ?on_error
-      ()
-  | Ok _ ->
-    Error (Agent_protocol.Error.invalid_request "unexpected session.attach result")
+  let%bind response = Connection.attach_session connection ?initialized_as request in
+  make_handle
+    ~notification_lease
+    ~sw
+    ~clock
+    ~connection
+    ~session_id
+    ~attachment:response.attachment
+    ~reclaim_token:response.reclaim_token
+    ~replay:response.replay
+    ~latest_event_sequence:response.latest_event_sequence
+    ?previous_projection
+    ?history_budget
+    ?on_update
+    ?on_error
+    ()
 ;;
 
 let create_with_lease
@@ -486,6 +483,7 @@ let attach
       ~sw
       ~clock
       ~connection
+      ?initialized_as
       ~session_id
       ~mode
       ?(subscribe = true)
@@ -503,6 +501,7 @@ let attach
       ~sw
       ~clock
       ~connection
+      ?initialized_as
       ~session_id
       ~mode
       ~subscribe

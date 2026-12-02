@@ -734,19 +734,27 @@ let obsolete_initialization () =
     ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
     (fun env _ peer ->
        let attach_calls = ref 0 in
+       let blocking_lane, block_lane = Eio.Promise.create () in
+       let release_lane, release = Eio.Promise.create () in
        peer.on_request
        <- (fun command ~forward ->
-            (match command with
-             | Session_attach _ -> Int.incr attach_calls
-             | _ -> ());
-            forward ());
+            match command with
+            | Session_attach _ ->
+              Int.incr attach_calls;
+              forward ()
+            | Server_info ->
+              Eio.Promise.resolve block_lane ();
+              Eio.Promise.await release_lane;
+              forward ()
+            | _ -> forward ());
        let connection = Harness.connect peer () |> ok in
        Exn.protect
          ~finally:(fun () -> C.Connection.close connection)
          ~f:(fun () ->
-           let initialize () =
+           let initialize max_inbound_event_bytes =
              C.Session_handle.initialize
                ~bounded_history:true
+               ~max_inbound_event_bytes
                connection
                ~implementation_name:"desktop-stale-proof-test"
                ~implementation_version:"dev"
@@ -754,25 +762,57 @@ let obsolete_initialization () =
              |> ignore;
              C.Connection.initialization connection |> Option.value_exn
            in
-           let obsolete = initialize () in
-           assert (not (phys_equal obsolete (initialize ())));
+           let reviewed = initialize (64 * 1024) in
+           let history_budget =
+             P.History_budget.create ~max_entries:1 ~max_bytes:4096 |> ok
+           in
            Eio.Switch.run (fun sw ->
-             let history_budget =
-               P.History_budget.create ~max_entries:1 ~max_bytes:4096 |> ok
+             let occupying_lane =
+               Eio.Fiber.fork_promise ~sw (fun () ->
+                 C.Connection.request connection Server_info)
              in
-             C.Reconnect.attach
-               ~sw
-               ~clock:(Eio.Stdenv.clock env)
-               ~connection
-               ~initialized_as:obsolete
-               ~reconnect:None
-               ~session_id:(P.Id.Session.create ())
-               ~mode:Read_only
-               ~history_budget
-               ()
-             |> expect_code Interrupted));
+             Eio.Promise.await blocking_lane;
+             let reinit_queued, queue_reinit = Eio.Promise.create () in
+             let reinitialized =
+               Eio.Fiber.fork_promise ~sw (fun () ->
+                 Eio.Promise.resolve queue_reinit ();
+                 initialize (128 * 1024))
+             in
+             Eio.Promise.await reinit_queued;
+             let attach_queued, queue_attach = Eio.Promise.create () in
+             let attached =
+               Eio.Fiber.fork_promise ~sw (fun () ->
+                 Eio.Promise.resolve queue_attach ();
+                 C.Reconnect.attach_initialized
+                   ~sw
+                   ~clock:(Eio.Stdenv.clock env)
+                   ~connection:(connection, reviewed)
+                   ~reconnect:None
+                   ~session_id:(P.Id.Session.create ())
+                   ~mode:Read_only
+                   ~history_budget
+                   ())
+             in
+             Eio.Promise.await attach_queued;
+             assert (
+               phys_equal
+                 reviewed
+                 (C.Connection.initialization connection |> Option.value_exn));
+             Eio.Promise.resolve release ();
+             ignore (Eio.Promise.await_exn occupying_lane |> ok : P.Public.Result.t);
+             let current = Eio.Promise.await_exn reinitialized in
+             assert (not (phys_equal reviewed current));
+             [%test_eq: P.Id.Principal.t] reviewed.principal.id current.principal.id;
+             [%test_eq: P.Id.Server.t] reviewed.server_id current.server_id;
+             assert (
+               not
+                 (Int.equal
+                    reviewed.limits.max_event_bytes
+                    current.limits.max_event_bytes));
+             Eio.Promise.await_exn attached |> expect_code Interrupted));
        [%test_eq: int] !attach_calls 0);
-  print_endline "obsolete initialization proof admits no session attach"
+  print_endline
+    "queued same-authority reinitialization invalidates an older attachment proof"
 ;;
 
 let quit_during_reconnect () =
@@ -788,13 +828,10 @@ let quit_during_reconnect () =
             match command with
             | Protocol_initialize _ when !retrying ->
               Int.incr retry_initializations;
-              if Int.equal !retry_initializations 1
-              then forward ()
-              else (
-                Eio.Promise.resolve stall ();
-                Exn.protect
-                  ~finally:(fun () -> cancelled := true)
-                  ~f:Eio.Fiber.await_cancel)
+              forward ()
+            | Session_attach _ when !retrying ->
+              Eio.Promise.resolve stall ();
+              Exn.protect ~finally:(fun () -> cancelled := true) ~f:Eio.Fiber.await_cancel
             | _ -> forward ());
        Harness.with_runtime peer ~f:(fun runtime ->
          let controller =
@@ -810,6 +847,7 @@ let quit_during_reconnect () =
          Harness.drop_notifications peer;
          Eio.Promise.await stalled);
        assert !cancelled;
+       [%test_eq: int] !retry_initializations 1;
        [%test_eq: int] peer.open_clients 0);
   print_endline "quit cancels and joins an in-flight reconnect candidate"
 ;;

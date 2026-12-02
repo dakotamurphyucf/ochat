@@ -415,6 +415,27 @@ let request t command =
 
 let initialization t = if Atomic.get t.closed then None else Atomic.get t.initialization
 
+let attach_session t ?initialized_as request =
+  with_request_lock t (fun () ->
+    let still_current =
+      Option.for_all initialized_as ~f:(fun expected ->
+        Option.exists (initialization t) ~f:(phys_equal expected))
+    in
+    if not still_current
+    then
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"connection initialization changed before session attach"
+           ~retryable:true
+           ())
+    else (
+      match request_locked t (Session_attach request) with
+      | Ok (Session_attach response) -> Ok response
+      | Error _ as failure -> failure
+      | Ok _ -> Error (P.Error.invalid_request "unexpected session.attach result")))
+;;
+
 let developer_error message =
   P.Error.create Incompatible_protocol ~message ~retryable:false ()
 ;;

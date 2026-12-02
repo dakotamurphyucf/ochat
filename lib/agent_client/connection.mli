@@ -41,6 +41,14 @@ val request_recovery
     connections expose None. Capability selection does not grant authority. *)
 val initialization : t -> Agent_protocol.Initialize.Response.t option
 
+(** On the ordinary serialized request lane, check any supplied exact
+    [initialized_as] proof before admitting the attachment. *)
+val attach_session
+  :  t
+  -> ?initialized_as:Agent_protocol.Initialize.Response.t
+  -> Agent_protocol.Session.Attach_request.t
+  -> (Agent_protocol.Public.Result.Attach.t, Agent_protocol.Error.t) result
+
 (** Fixed-bound bootstrap for the actual installed Developer handler inventory.
     A successful Initialize selecting developer.run is required; no peer-supplied
     limits govern decoding of this first response. *)

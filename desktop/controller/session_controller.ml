@@ -122,10 +122,7 @@ let new_connection t =
 let reconnect_client t () =
   match current t with
   | Access_fenced failure -> Error failure
-  | _ ->
-    if Session_view.is_stopping t.view
-    then Error (closed ())
-    else Result.map (new_connection t) ~f:fst
+  | _ -> if Session_view.is_stopping t.view then Error (closed ()) else new_connection t
 ;;
 
 let with_connection t f =
@@ -182,16 +179,14 @@ let attach t ~client_scope reference =
         in
         let on_error failure = if is_access_error failure then fence t failure in
         let result =
-          C.Reconnect.attach
+          C.Reconnect.attach_initialized
             ~sw:client_scope
             ~clock
-            ~connection
-            ~initialized_as
+            ~connection:(connection, initialized_as)
             ~reconnect:(Some (reconnect_client t))
             ~session_id:(P.Session_ref.session_id reference)
             ~mode:t.mode
             ~history_budget:t.history_budget
-            ?max_inbound_event_bytes:t.max_inbound_event_bytes
             ?policy:t.reconnect_policy
             ~on_status
             ~on_update

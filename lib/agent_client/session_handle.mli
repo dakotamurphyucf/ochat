@@ -28,10 +28,13 @@ val initialize_with_features
   -> features:string list
   -> (Agent_protocol.Initialize.Response.t, Agent_protocol.Error.t) result
 
+(** When supplied, [initialized_as] must still be the exact current proof
+    in the serialized request lane when attach is admitted. *)
 val attach
   :  sw:Eio.Switch.t
   -> clock:_ Eio.Time.clock
   -> connection:Connection.t
+  -> ?initialized_as:Agent_protocol.Initialize.Response.t
   -> session_id:Agent_protocol.Id.Session.t
   -> mode:Agent_protocol.Session.attachment_mode
   -> ?subscribe:bool
@@ -259,6 +262,7 @@ val delete
 
 (** Explicit detach attempts on this handle share one idempotency key. *)
 val detach : t -> (unit, Agent_protocol.Error.t) result
+
 val close : t -> unit
 
 (** Revision-aware organization edit using the handle's retained command identity.
