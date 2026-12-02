@@ -483,8 +483,8 @@ let render organizer library form ~layout ~resources ~name ~tags =
                  Explicit_resume_required
           in
           List.filter_map
-            [ can_archive, ("Archive session", Confirm_archive row)
-            ; can_resume, ("Resume eligibility", Confirm_resume row)
+            [ can_archive, ("Archive session", Form.Confirm_archive row)
+            ; can_resume, ("Resume eligibility", Form.Confirm_resume row)
             ]
             ~f:(fun (available, (name, request)) ->
               Option.some_if available (action name request)))
