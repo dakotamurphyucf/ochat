@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution } from "./evidence.mjs";
-import { verifyArchive } from "./native.mjs";
+import { checkPackageSearchDirectories, relocatePackageConfig, verifyArchive } from "./native.mjs";
 import { checkSourceRepository, sourceRepository } from "./opam-sources.mjs";
 
 function fixture(t) {
@@ -147,4 +147,28 @@ test("Darwin repository admits only the reviewed Git equivalents and Owl patch",
   fs.unlinkSync(piaf);
   fs.symlinkSync(path.join(checkout, sourceRepository.path, "packages/piaf/piaf.0.2.0/opam"), piaf);
   assert.throws(check, /Unexpected Darwin archive repository entry/);
+});
+
+test("package-config opt prefixes resolve to the selected keg and only sealed search directories", (t) => {
+  const temporary = fixture(t);
+  const native = path.join(temporary, "private native");
+  const sdk = path.join(temporary, "sdk");
+  const zstd = path.join(native, "Cellar/zstd/1.5.7_1");
+  const include = path.join(zstd, "include");
+  const lib = path.join(zstd, "lib");
+  for (const directory of [include, lib, sdk]) fs.mkdirSync(directory, { recursive: true });
+  const kegs = new Map([["zstd", zstd]]);
+  const original = "prefix=@@HOMEBREW_PREFIX@@/opt/zstd\nLibs: -L${prefix}/lib -lzstd\n";
+  assert.equal(relocatePackageConfig(original, kegs, native),
+    `prefix=${zstd}\nLibs: -L\${prefix}/lib -lzstd\n`);
+  assert.throws(() => relocatePackageConfig(original.replace("opt/zstd", "opt/zstd-dev"), kegs, native),
+    /Unselected opt keg.*zstd-dev/);
+  const escape = (directory) => directory.replaceAll(" ", "\\ ");
+  const verify = (flags) => checkPackageSearchDirectories("libzstd", flags, [native, sdk]);
+  assert.doesNotThrow(() => verify(`-I${escape(include)} -L${escape(lib)} -L${sdk} -lzstd`));
+  assert.throws(() => verify(`-L${escape(path.join(native, "opt/zstd/lib"))}`),
+    /Unapproved pkg-config search directory/);
+  const escapingAlias = path.join(native, "escaping");
+  fs.symlinkSync(temporary, escapingAlias);
+  assert.throws(() => verify(`-L${escape(escapingAlias)}`), /Unapproved pkg-config search directory/);
 });

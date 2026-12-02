@@ -53,8 +53,10 @@ compressed archive bytes. A changed digest requires fresh verification. See
 [GitHub archive stability](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives#stability-of-source-code-archives).
 
 The local Sonoma bottle transform re-signs the selected ARM64 library images
-after relocation into the task directory. It provides verified private
-pkg-config metadata, the selected SDK's zlib and portable Owl C flags.
+after relocation into the task directory. Package-config prefixes resolve
+to the pinned bottles, and their search directories resolve inside the
+private native tree or the selected SDK. The toolchain also selects the
+SDK's zlib and portable Owl C flags.
 Bootstrap checks that the probe and the installed Owl stub link the private
 OpenBLAS library. The probe verifies a BLAS matrix multiplication and a
 finite LAPACKE inverse.

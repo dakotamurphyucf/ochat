@@ -154,6 +154,36 @@ function rebaseNative(images, native, run, target) {
   });
 }
 
+export function relocatePackageConfig(original, kegs, native) {
+  return original
+    .replaceAll(/@@HOMEBREW_PREFIX@@\/opt\/([^/\s"']+)/g, (_, formula) => {
+      const keg = kegs.get(formula);
+      if (!keg) throw new Error(`Unselected opt keg in package-config metadata: ${formula}`);
+      return keg;
+    })
+    .replaceAll("@@HOMEBREW_CELLAR@@", path.join(native, "Cellar"))
+    .replaceAll("@@HOMEBREW_PREFIX@@", native)
+    .replace(/^omp_opt=-fopenmp$/m, "omp_opt=");
+}
+
+export function checkPackageSearchDirectories(name, flags, roots) {
+  const within = (root, directory) =>
+    directory === root || directory.startsWith(root + path.sep);
+  const allowed = (directory) => roots.some((root) => within(root, path.normalize(directory)));
+  const realRoots = roots.map((root) => fs.realpathSync(root));
+
+  // pkgconf backslash-escapes whitespace in a compiler argument.
+  for (const flag of flags.match(/(?:\\.|[^\\\s])+/g) ?? []) {
+    if (!/^-[ILF]/.test(flag)) continue;
+    const directory = flag.slice(2).replace(/\\(.)/g, "$1");
+    if (!path.isAbsolute(directory) || !allowed(directory) ||
+        !fs.statSync(directory, { throwIfNoEntry: false })?.isDirectory() ||
+        !realRoots.some((root) => within(root, fs.realpathSync(directory)))) {
+      throw new Error(`Unapproved pkg-config search directory for ${name}: ${directory}`);
+    }
+  }
+}
+
 function writePackageConfigs(kegs, native, sdk) {
   const destination = path.join(native, "pkgconfig");
   for (const [formula, keg] of kegs) {
@@ -161,9 +191,7 @@ function writePackageConfigs(kegs, native, sdk) {
     const source = path.join(keg, "lib/pkgconfig");
     for (const entry of fs.readdirSync(source).filter((name) => name.endsWith(".pc"))) {
       const original = fs.readFileSync(path.join(source, entry), "utf8");
-      const relocated = original.replaceAll("@@HOMEBREW_CELLAR@@", path.join(native, "Cellar"))
-        .replaceAll("@@HOMEBREW_PREFIX@@", native)
-        .replace(/^omp_opt=-fopenmp$/m, "omp_opt=");
+      const relocated = relocatePackageConfig(original, kegs, native);
       if (/@@HOMEBREW_|\/opt\/homebrew/.test(relocated))
         throw new Error(`Ambient package-config setting in ${entry}`);
       fs.writeFileSync(path.join(destination, entry), relocated, { flag: "wx" });
@@ -198,15 +226,19 @@ export async function provisionNative(entries, ctx, run) {
   }
   const nativeImages = rebaseNative(images(kegs, native), native, run, sku.target);
   const zlib = writePackageConfigs(kegs, native, sku.path);
+  const pkgConfig = path.join(native, "bin/pkg-config");
   const versions = {};
-  for (const name of packageConfigs) {
-    versions[name] = run("pkg-config", ["--modversion", name]);
-    const flags = run("pkg-config", ["--cflags", "--libs", name]);
-    if (flags.includes("/opt/homebrew") || flags.includes("@@HOMEBREW_"))
-      throw new Error(`Ambient linker flags for ${name}: ${flags}`);
-  }
+  for (const name of packageConfigs) versions[name] = run(pkgConfig, ["--modversion", name]);
+  const env = { ...ctx.env, PKG_CONFIG_ALLOW_SYSTEM_CFLAGS: "1", PKG_CONFIG_ALLOW_SYSTEM_LIBS: "1" };
   const configs = {};
   for (const file of fs.readdirSync(path.join(native, "pkgconfig")).sort()) {
+    const name = path.basename(file, ".pc");
+    for (const mode of [[], ["--static"]]) {
+      const flags = run(pkgConfig, [...mode, "--cflags", "--libs", name], { env });
+      if (flags.includes("/opt/homebrew") || flags.includes("@@HOMEBREW_"))
+        throw new Error(`Ambient pkg-config flags for ${name}: ${flags}`);
+      checkPackageSearchDirectories(name, flags, [native, sku.path]);
+    }
     configs[file] = await sha256(path.join(native, "pkgconfig", file));
   }
   for (const entry of nativeImages) entry.sha256 = await sha256(path.join(native, entry.path));
