@@ -1,0 +1,7 @@
+(library
+ (name ochat_desktop_ui)
+ (modules desktop_theme confirmation_sheet)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core gpuio)
+ (preprocess
+  (pps ppx_jane)))
