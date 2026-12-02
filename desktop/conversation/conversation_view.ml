@@ -72,8 +72,21 @@ let access_fenced = function
   | _ -> false
 ;;
 
-let status_line label ~tone =
-  let node = Theme.text ~size:12. ~weight:610 ~tone label in
+let status_line ~resources label ~tone =
+  let icon =
+    match tone with
+    | Theme.Success -> Resources.Icon.Circle_check
+    | Danger -> Circle_x
+    | Attention -> Circle_minus
+    | Primary | Secondary | Muted | Accent -> Activity
+  in
+  let node =
+    View.row
+      ~style:(style [ Align_items Center; Gap (px 7.); Padding_left (px 3.) ])
+      [ Resources.icon resources icon ~size:13. ~color:(Theme.color tone) ()
+      ; Theme.text ~size:12. ~weight:610 ~tone label
+      ]
+  in
   let accessibility = Accessibility.create ~role:Status () |> Or_error.ok_exn in
   View.with_accessibility node accessibility |> Or_error.ok_exn
 ;;
@@ -387,17 +400,13 @@ let timeline ~resources ~identity ~view ~reading ~compact ~actions ~page ~projec
       in
       let rows =
         (key "conversation-history-divider", header)
-        :: List.map entries ~f:(fun row ->
-          let item =
-            Conversation_rows.render
-              ~resources
-              ~agent:identity.agent
-              ~compact
-              ~expanded:(Reading.is_open reading row.key)
-              ~toggle:(fun () -> Reading.toggle reading row.key)
-              row
-          in
-          key row.key, item)
+        :: Conversation_rows.rows
+             ~resources
+             ~agent:identity.agent
+             ~compact
+             ~expanded:(Reading.is_open reading)
+             ~toggle:(Reading.toggle reading)
+             entries
       in
       let timeline, list_key =
         if loading
@@ -494,8 +503,8 @@ let notice_view (notice : notice) =
     ]
 ;;
 
-let composer_shelf ~layout ~view ~projection ~composer ~actions ~notice =
-  let compact = Workbench.Layout.compact layout in
+let composer_shelf ~resources ~layout ~view ~projection ~composer ~actions ~notice =
+  let compact = Float.(Workbench.Layout.width layout <= 440.) in
   let fenced = access_fenced view in
   let writable = can_write view in
   let field_style =
@@ -520,13 +529,27 @@ let composer_shelf ~layout ~view ~projection ~composer ~actions ~notice =
       then actions.submit
       else None
     in
-    Theme.button
+    let enabled = Option.is_some action in
+    let primary = Theme.button_style ~kind:Primary_button ~compact:false in
+    let style =
+      Style.merge [ primary; style [ Min_height (px (if compact then 36. else 32.)) ] ]
+      |> fun button_style ->
+      Style.with_state_exn
+        button_style
+        Disabled
+        [ Opacity 1.
+        ; fill (rgb 0x35384b)
+        ; Border_color (rgb 0x35384b)
+        ; Foreground (Theme.color Secondary)
+        ]
+    in
+    View.button
       ~key:(key "conversation-send")
-      ~kind:Primary_button
-      ~enabled:(Option.is_some action)
-      ~label:send_label
-      ~on_press:(Option.value action ~default:(fun () -> Effect.Ignore))
-      ()
+      ~style
+      ~disabled:(not enabled)
+      ~accessible_name:send_label
+      ~on_click:(Option.value action ~default:(fun () -> Effect.Ignore))
+      (send_label ^ "  ↑")
   in
   let available label callback =
     Option.map callback ~f:(fun on_press -> Theme.button ~label ~on_press ())
@@ -569,20 +592,45 @@ let composer_shelf ~layout ~view ~projection ~composer ~actions ~notice =
   in
   let status =
     Option.map (operation_status view projection composer) ~f:(fun (label, tone) ->
-      status_line label ~tone)
+      status_line ~resources label ~tone)
+  in
+  let operation_notice =
+    match view, projection with
+    | Some (Controller.State.Ready _), Some projection ->
+      Option.bind (Projection.terminal_operation projection) ~f:(fun operation ->
+        match operation.state with
+        | Failed error ->
+          Some { title = "Turn failure"; detail = error.message; tone = Danger }
+        | Interrupted { reason; _ } ->
+          Some { title = "Turn interruption"; detail = reason; tone = Attention }
+        | Starting | Running | Cancelling | Completed | Cancelled -> None)
+    | _ -> None
   in
   let notices =
     if fenced
     then Option.to_list (connection_notice view)
-    else List.filter_opt [ connection_notice view; notice ]
+    else List.filter_opt [ connection_notice view; notice; operation_notice ]
   in
   let help =
-    if
-      Float.(Workbench.Layout.width layout <= 440.)
-      || (not writable)
-      || Option.is_none actions.submit
+    if compact || (not writable) || Option.is_none actions.submit
     then []
-    else [ Theme.text ~size:11.5 ~tone:Muted "⌘ Return to send" ]
+    else (
+      let keycap =
+        View.row
+          ~style:
+            (style
+               [ Border_width 1.
+               ; Border_color Theme.line
+               ; Radius 4.
+               ; Padding_left (px 4.)
+               ; Padding_right (px 4.)
+               ])
+          [ Theme.text ~size:11. ~tone:Muted "⌘ ↵" ]
+      in
+      [ View.row
+          ~style:(style [ Justify_content End; Align_items Center; Gap (px 7.) ])
+          [ keycap; Theme.text ~size:11.5 ~tone:Muted "to send" ]
+      ])
   in
   View.column
     ~key:(key "conversation-composer-shelf")
@@ -667,7 +715,14 @@ let render
                   ~actions
                   ~page:history_page
                   ~projection
-              ; composer_shelf ~layout ~view ~projection ~composer ~actions ~notice
+              ; composer_shelf
+                  ~resources
+                  ~layout
+                  ~view
+                  ~projection
+                  ~composer
+                  ~actions
+                  ~notice
               ]
           ]
       ]

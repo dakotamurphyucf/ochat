@@ -212,23 +212,34 @@ let rows (window : Public.Window.t) ~live =
         | Some (Message _ | Result { relation = Unresolved; _ } | Reasoning _ | Unknown _)
         | None -> ids, calls, results)
   in
-  let by_call, live_tools =
+  let by_call, live_tools, identified_tools =
     List.fold
       activities
-      ~init:(String.Map.empty, [])
-      ~f:(fun (by_call, standalone) (terminal, activity) ->
+      ~init:(String.Map.empty, [], String.Set.empty)
+      ~f:(fun (by_call, standalone, identified_tools) (terminal, activity) ->
         let tool = activity_tool ~terminal activity in
-        match
+        let canonical =
           Option.bind activity.descriptor ~f:(fun descriptor -> descriptor.call_entry_id)
-        with
+        in
+        match canonical with
         | Some id when Set.mem call_ids (history_id id) ->
-          Map.set by_call ~key:(history_id id) ~data:tool, standalone
+          Map.set by_call ~key:(history_id id) ~data:tool, standalone, identified_tools
+        | Some id when Set.mem canonical_ids (history_id id) ->
+          (* A withheld or oversized canonical identity may not be reopened by
+             supplementary observations for the same occurrence. *)
+          by_call, standalone, identified_tools
         | _ ->
+          let key =
+            Option.value_map
+              canonical
+              ~f:history_key
+              ~default:
+                (scoped_key "activity-" (Protocol.Activity.Key.sexp_of_t activity.key))
+          in
           ( by_call
-          , { key = scoped_key "activity-" (Protocol.Activity.Key.sexp_of_t activity.key)
-            ; content = Tool tool
-            }
-            :: standalone ))
+          , { key; content = Tool tool } :: standalone
+          , Option.fold canonical ~init:identified_tools ~f:(fun known id ->
+              Set.add known (history_id id)) ))
   in
   let canonical =
     List.filter_map window.entries ~f:(fun entry ->
@@ -240,16 +251,18 @@ let rows (window : Public.Window.t) ~live =
         let content =
           match window_row entry with
           | Tool tool ->
-            let retained = Map.find related_results id |> Option.value ~default:[] in
-            let retained = List.rev retained |> List.concat in
+            let retained = Map.find related_results id in
             let observed = Map.find by_call id |> Option.value ~default:tool in
             let status =
               match observed.status with
-              | (Awaiting_result | Running) when not (List.is_empty retained) ->
-                Result_received
+              | (Awaiting_result | Running | Outcome_unavailable)
+                when Option.is_some retained -> Result_received
               | status -> status
             in
-            let results = if List.is_empty retained then observed.results else retained in
+            let results =
+              Option.value_map retained ~default:observed.results ~f:(fun body ->
+                List.concat (List.rev body))
+            in
             Tool { tool with status; results }
           | content -> content
         in
@@ -266,16 +279,26 @@ let rows (window : Public.Window.t) ~live =
         | Nested _ -> true
         | Root ->
           Option.exists descriptor.entry_id ~f:(fun id ->
-            Set.mem canonical_ids (history_id id))
+            Set.mem canonical_ids (history_id id)
+            || Set.mem identified_tools (history_id id))
       then None
       else
         Option.map (draft_row item) ~f:(fun content ->
           { key =
-              scoped_key
-                "draft-"
-                (Transcript.Item.Key.sexp_of_t (Transcript.Item.key descriptor))
+              Option.value_map
+                descriptor.entry_id
+                ~f:history_key
+                ~default:
+                  (scoped_key
+                     "draft-"
+                     (Transcript.Item.Key.sexp_of_t (Transcript.Item.key descriptor)))
           ; content
           }))
   in
-  canonical @ List.take draft 24 @ List.take (List.rev live_tools) 24
+  let unique =
+    List.stable_dedup
+      (List.take draft 24 @ List.take (List.rev live_tools) 24)
+      ~compare:(fun left right -> String.compare left.key right.key)
+  in
+  canonical @ unique
 ;;

@@ -7,6 +7,7 @@
   core
   digestif
   gpuio
+  jsonaf
   ochat.agent_client
   ochat.agent_protocol
   ochat.markdown_fences

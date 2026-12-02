@@ -16,7 +16,9 @@ let preview text ~bytes =
   then text, false
   else (
     let rec boundary index =
-      if Char.to_int text.[index] land 0xc0 = 0x80 then boundary (index - 1) else index
+      if index > 0 && Char.to_int text.[index] land 0xc0 = 0x80
+      then boundary (index - 1)
+      else index
     in
     String.prefix text (boundary bytes), true)
 ;;
@@ -175,7 +177,14 @@ let prose_block ~size value =
 let text_parts ~assistant ~size value =
   let value, clipped = preview value ~bytes:12_288 in
   let contents =
-    if (not assistant) || clipped || String.count value ~f:(Char.equal '\n') > 120
+    if
+      (not (String.Utf8.is_valid value))
+      || (not assistant)
+      || clipped
+      || String.count value ~f:(function
+           | '\r' | '\n' -> true
+           | _ -> false)
+         > 120
     then [ selectable ~size value ]
     else
       List.concat_map (Markup.split value) ~f:(function
@@ -270,18 +279,36 @@ let message ~resources ~agent ~compact ~author ~parts ~edited ~incomplete =
     ]
 ;;
 
-let tool ~resources ~expanded ~toggle (tool : Transcript.tool) =
-  let label, tone =
+let tool_target name arguments =
+  if not (List.mem [ "read_file"; "read_directory" ] name ~equal:String.equal)
+  then None
+  else
+    Option.bind arguments ~f:(fun value ->
+      if String.length value > 2048
+      then None
+      else (
+        match Or_error.try_with (fun () -> Jsonaf.of_string value) with
+        | Ok (`Object fields) ->
+          (match List.Assoc.find fields "file" ~equal:String.equal with
+           | Some (`String path) when String.Utf8.is_valid path -> Some path
+           | _ -> None)
+        | Ok _ | Error _ -> None))
+;;
+
+let tool ~resources ~compact ~expanded ~toggle (tool : Transcript.tool) =
+  let label, tone, outcome_icon =
     match tool.status with
-    | Awaiting_result -> "Awaiting result", Theme.Muted
-    | Running -> "Running", Accent
-    | Result_received -> "Result received", Secondary
-    | Returned -> "Completed", Success
-    | Failed -> "Failed", Danger
-    | Cancelled -> "Cancelled", Attention
-    | Outcome_unavailable -> "Outcome unavailable", Muted
+    | Awaiting_result -> "Awaiting result", Theme.Muted, None
+    | Running -> "Running", Accent, Some Resources.Icon.Activity
+    | Result_received -> "Result received", Secondary, None
+    | Returned -> "Completed", Success, Some Circle_check
+    | Failed -> "Failed", Danger, Some Circle_x
+    | Cancelled -> "Cancelled", Attention, Some Circle_minus
+    | Outcome_unavailable -> "Outcome unavailable", Muted, None
   in
-  let name, _ = preview tool.name ~bytes:128 in
+  let name, _ = preview tool.name ~bytes:256 in
+  let name = if String.Utf8.is_valid name then name else "Tool call" in
+  let target = tool_target tool.name tool.arguments in
   let column_label text = Theme.text ~size:12.5 ~weight:610 ~tone:Secondary text in
   let tool_payload ?language value =
     let text, clipped = preview value ~bytes:8192 in
@@ -291,9 +318,12 @@ let tool ~resources ~expanded ~toggle (tool : Transcript.tool) =
             clipped
             (Theme.text ~size:12. ~tone:Muted "Tool preview is limited."))
   in
-  let details =
+  let details () =
     Option.value_map tool.arguments ~default:[] ~f:(fun arguments ->
-      column_label "Arguments" :: tool_payload ~language:"Input" arguments)
+      let language =
+        if String.is_prefix (String.lstrip arguments) ~prefix:"{" then "JSON" else "Input"
+      in
+      column_label "Arguments" :: tool_payload ~language arguments)
     @
     match tool.results with
     | [] -> [ Theme.text ~size:12. ~tone:Muted "Tool result unavailable" ]
@@ -304,66 +334,163 @@ let tool ~resources ~expanded ~toggle (tool : Transcript.tool) =
         | Unavailable text -> [ Theme.text ~size:12. ~tone:Muted text ])
   in
   let trigger =
-    Theme.button
-      ~kind:Quiet
-      ~label:((if expanded then "⌄ " else "› ") ^ name)
-      ~on_press:toggle
-      ()
+    let size = if compact then 10.5 else 11.5 in
+    let label = (if expanded then "⌄ " else "› ") ^ name in
+    let accessible_name =
+      Option.value_map target ~default:(name ^ " tool detail") ~f:(fun target ->
+        let target, _ = preview target ~bytes:640 in
+        name ^ " tool detail, " ^ target)
+    in
+    let properties =
+      Theme.mono_style ~size ~weight:500 ~tone:Accent
+      @ [ Style.Property.Min_height (px 34.)
+        ; Min_width (px 0.)
+        ; Padding_left (px 2.)
+        ; Padding_right (px 3.)
+        ; White_space No_wrap
+        ; Text_overflow Ellipsis
+        ]
+    in
+    View.button
+      ~style:
+        (Style.merge [ Theme.button_style ~kind:Quiet ~compact:false; style properties ])
+      ~accessible_name
+      ~on_click:toggle
+      label
   in
-  let disclosure =
-    View.disclosure_with_header
-      ~label:(name ^ " tool detail")
-      ~expanded
-      ~hidden:Unmount
-      ~header_style:
-        (style
-           [ Padding_left (px 8.)
-           ; Padding_right (px 10.)
-           ; Align_items Center
-           ; Wrap Wrap
-           ; Justify_content Space_between
-           ])
-      ~panel_style:
-        (style
-           [ Padding (px 12.); Gap (px 7.); Border_top_width 1.; Border_color Theme.line ])
-      ~header:[ Theme.text ~size:11.5 ~tone label ]
-      ~trigger
-      (if expanded then details else [])
-    |> Or_error.ok_exn
-  in
-  View.column
-    ~style:
-      (style
-         [ fill (rgb 0x1c1e2a); Radius 10.; Border_width 1.; Border_color Theme.line ])
-    [ View.row
+  let trailing =
+    let status =
+      View.row
+        ~style:(style [ Shrink 0.; Align_items Center; Gap (px 4.) ])
+        (Option.to_list
+           (Option.map outcome_icon ~f:(fun icon ->
+              Resources.icon resources icon ~size:13. ~color:(Theme.color tone) ()))
+         @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~tone label ])
+    in
+    let target =
+      let text = Option.value target ~default:"" in
+      View.text
         ~style:
           (style
-             [ fill (rgb 0x222433)
-             ; Align_items Center
-             ; Gap (px 7.)
-             ; Padding (px 7.)
-             ; Padding_left (px 11.)
-             ; Border_bottom_width 1.
-             ; Border_color Theme.line
-             ])
-        [ Resources.icon resources Terminal ~size:14. ~color:(Theme.color Accent) ()
-        ; Theme.text ~size:12.5 ~weight:610 "Tool activity"
-        ]
-    ; disclosure
-    ]
+             (Theme.text_style ~size:11.5 ~weight:500 ~tone:Muted
+              @ [ Grow 1.
+                ; Min_width (px 0.)
+                ; White_space No_wrap
+                ; Text_overflow Ellipsis
+                ]))
+        text
+    in
+    View.row
+      ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 8.); Align_items Center ])
+      [ target; status ]
+  in
+  View.disclosure_with_header
+    ~label:(name ^ " tool detail")
+    ~expanded
+    ~hidden:Unmount
+    ~header_style:
+      (style
+         [ Padding_left (px (if compact then 5. else 9.))
+         ; Padding_right (px (if compact then 6. else 11.))
+         ; Align_items Center
+         ; Gap (px (if compact then 4. else 8.))
+         ; Border_top_width 1.
+         ; Border_color Theme.line
+         ])
+    ~panel_style:
+      (style
+         [ Padding (px 12.); Gap (px 7.); Border_top_width 1.; Border_color Theme.line ])
+    ~header:[ trailing ]
+    ~trigger
+    (if expanded then details () else [])
+  |> Or_error.ok_exn
 ;;
 
-let render ~resources ~agent ~compact ~expanded ~toggle (row : Transcript.row) =
-  let body =
-    match row.content with
-    | Message { author; parts; edited; incomplete } ->
-      message ~resources ~agent ~compact ~author ~parts ~edited ~incomplete
-    | Tool value -> tool ~resources ~expanded ~toggle value
-    | Notice text -> Theme.text ~size:12. ~tone:Muted text
-  in
+let container ~compact ~key:identity contents =
   View.column
-    ~key:(key row.key)
+    ~key:(key identity)
     ~style:
       (style [ Min_width (px 0.); Padding_bottom (px (if compact then 19. else 25.)) ])
-    [ body ]
+    [ contents ]
+;;
+
+let tool_group ~resources ~compact ~expanded ~toggle first rest =
+  let calls = first :: rest in
+  let count = List.length calls in
+  let card =
+    View.column
+      ~style:
+        (style
+           [ fill (rgb 0x1c1e2a)
+           ; Radius 10.
+           ; Border_width 1.
+           ; Border_color Theme.line
+           ; Margin_left (px (if compact then 34. else 44.))
+           ; Min_width (px 0.)
+           ])
+      (View.row
+         ~style:
+           (style
+              [ fill (rgb 0x222433)
+              ; Align_items Center
+              ; Gap (px 7.)
+              ; Padding (px 7.)
+              ; Padding_left (px 11.)
+              ; Padding_right (px 11.)
+              ])
+         [ Resources.icon resources Terminal ~size:14. ~color:(Theme.color Accent) ()
+         ; View.column
+             ~style:(style [ Grow 1.; Min_width (px 0.) ])
+             [ Theme.text ~size:12.5 ~weight:610 "Tool activity" ]
+         ; Theme.text
+             ~size:11.5
+             ~tone:Muted
+             (sprintf "%d %s" count (if count = 1 then "call" else "calls"))
+         ]
+       :: List.map calls ~f:(fun (identity, value) ->
+         View.column
+           ~key:(key ("tool-" ^ identity))
+           [ tool
+               ~resources
+               ~compact
+               ~expanded:(expanded identity)
+               ~toggle:(fun () -> toggle identity)
+               value
+           ]))
+  in
+  container ~compact ~key:(fst first) card
+;;
+
+let rows ~resources ~agent ~compact ~expanded ~toggle entries =
+  let rec group acc = function
+    | [] -> List.rev acc
+    | ({ key = identity; content = Message { author; parts; edited; incomplete } } :
+        Transcript.row)
+      :: rest ->
+      let message =
+        message ~resources ~agent ~compact ~author ~parts ~edited ~incomplete
+      in
+      group ((key identity, container ~compact ~key:identity message) :: acc) rest
+    | { key = identity; content = Notice text } :: rest ->
+      let notice = Theme.text ~size:12. ~tone:Muted text in
+      group ((key identity, container ~compact ~key:identity notice) :: acc) rest
+    | { key = identity; content = Tool value } :: rest ->
+      let tools, remaining =
+        List.split_while rest ~f:(fun entry ->
+          match entry.content with
+          | Tool _ -> true
+          | Message _ | Notice _ -> false)
+      in
+      let tools =
+        List.filter_map tools ~f:(fun entry ->
+          match entry.content with
+          | Tool value -> Some (entry.key, value)
+          | _ -> None)
+      in
+      let card =
+        tool_group ~resources ~compact ~expanded ~toggle (identity, value) tools
+      in
+      group ((key identity, card) :: acc) remaining
+  in
+  group [] entries
 ;;
