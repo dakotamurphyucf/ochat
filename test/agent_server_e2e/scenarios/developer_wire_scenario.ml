@@ -889,13 +889,15 @@ let qualify_guarded_close repl peer ~limits created =
       "second connection did not replace the epoch";
     let stale_key = key "guard-stale" in
     let stale_request = guarded_close created stale_key in
-    let require_stale = function
+    let require_stale (outcome : (_, P.Error.t) result) =
+      match outcome with
       | Error error when R.Observed_close_rejection.is_epoch_changed error -> error
       | Error error ->
         raise_s [%sexp "unexpected guarded Close rejection", (error : P.Error.t)]
       | Ok _ -> fail "old Close settled the successor"
     in
-    let require_generic_stale = function
+    let require_generic_stale (outcome : (_, P.Error.t) result) =
+      match outcome with
       | Error ({ code = Lease_stale; _ } as error) ->
         require
           (not (R.Observed_close_rejection.is_epoch_changed error))
