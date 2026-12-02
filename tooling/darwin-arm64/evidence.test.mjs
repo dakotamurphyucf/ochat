@@ -5,8 +5,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution } from "./evidence.mjs";
 import { verifyArchive } from "./native.mjs";
+import { checkSourceRepository, sourceRepository } from "./opam-sources.mjs";
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ochat-darwin-evidence-"));
@@ -108,4 +110,32 @@ test("archive checksum rejects different bytes of the same size", async (t) => {
   await verifyArchive(archive, input);
   fs.writeFileSync(archive, "bbc");
   await assert.rejects(verifyArchive(archive, input), /size or SHA-256 mismatch/);
+});
+
+
+test("archive repository admits only the reviewed equivalents of the shared Git pins", (t) => {
+  const temporary = fixture(t);
+  const checkout = fileURLToPath(new URL("../../", import.meta.url));
+  const root = path.join(temporary, sourceRepository.path);
+  fs.mkdirSync(path.dirname(root), { recursive: true });
+  fs.cpSync(path.join(checkout, sourceRepository.path), root, { recursive: true });
+  const { sourcePins, packages } = JSON.parse(fs.readFileSync(path.join(checkout, ".github/ci-toolchain.json")));
+  const { opamSourceRepository } = JSON.parse(fs.readFileSync(new URL("./inputs.json", import.meta.url)));
+  const check = (pins = sourcePins) => checkSourceRepository(temporary, opamSourceRepository, pins, packages);
+  assert.deepEqual(check().map(({ id }) => id), ["piaf.0.2.0", "textmate-language.0.4.0"]);
+  assert.throws(() => check({ ...sourcePins, piaf: "git+https://example.org/piaf.git#other" }),
+    /must match the shared source pin: piaf/);
+
+  const piaf = path.join(root, "packages/piaf/piaf.0.2.0/opam");
+  const original = fs.readFileSync(piaf);
+  fs.appendFileSync(piaf, "\n");
+  assert.throws(check, /repository SHA-256 mismatch/);
+  fs.writeFileSync(piaf, original);
+  const extra = path.join(root, "packages/piaf/piaf.0.2.0/extra");
+  fs.writeFileSync(extra, "");
+  assert.throws(check, /Unexpected Darwin archive repository entry/);
+  fs.unlinkSync(extra);
+  fs.unlinkSync(piaf);
+  fs.symlinkSync(path.join(checkout, sourceRepository.path, "packages/piaf/piaf.0.2.0/opam"), piaf);
+  assert.throws(check, /Unexpected Darwin archive repository entry/);
 });

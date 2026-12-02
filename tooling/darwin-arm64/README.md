@@ -32,7 +32,21 @@ adding `--archives /absolute/archive/directory`. Name the opam file by its
 SHA-256 and each bottle file by its SHA-256 followed by `.tar.gz`. The bootstrap
 copies, size-checks and hashes each archive before consumption. The archive
 directory handles native inputs only. Opam still fetches the pinned repository,
-package archives and two exact Git source pins over the network.
+package archives over the network. The Darwin lock selects two
+[archive-backed package definitions](opam-sources/packages) at the same
+commits used by the shared Git pins. Opam checks SHA-256 for each archive
+and runs its normal sandbox. The Piaf recipe adds the exact Multipart Form
+submodule from a second checksummed archive before running the upstream build
+commands. Both package definitions are checked against the installed metadata.
+
+When updating these package definitions, compare every file and executable
+mode in each downloaded archive against the reviewed Git tree. For Piaf,
+check its Git link and the submodule tree separately. Update the archive
+checksums, repository digests and Darwin lock together. The
+[opam repository manual](https://opam.ocaml.org/doc/Manual.html#Repositories)
+describes ranked repositories and archive checksums. GitHub may regenerate
+compressed archive bytes. A changed digest requires fresh verification. See
+[GitHub archive stability](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives#stability-of-source-code-archives).
 
 The local Sonoma bottle transform re-signs the selected ARM64 library images
 after relocation into the task directory. It provides verified private

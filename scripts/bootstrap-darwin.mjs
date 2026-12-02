@@ -12,6 +12,7 @@ import {
   commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution,
 } from "../tooling/darwin-arm64/evidence.mjs";
 import { acquireArchive, describeImage, provisionNative, sha256 } from "../tooling/darwin-arm64/native.mjs";
+import { checkSourceRepository, sourceRepository } from "../tooling/darwin-arm64/opam-sources.mjs";
 import { bootstrapCommands } from "./bootstrap-opam.mjs";
 
 const checkout = path.resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -56,11 +57,14 @@ function readInputs() {
   if (shared.opam !== platform.opam.version) throw new Error("Shared and Darwin opam versions disagree");
   if (digest(read(opamFile)) !== shared.opamFileSha256)
     throw new Error("ochat.opam changed: regenerate and verify the Darwin lock");
-  if (digest(read(lock)) !== platform.opamLockSha256)
+  const locked = read(lock);
+  if (digest(locked) !== platform.opamLockSha256)
     throw new Error(`Darwin lock SHA-256 mismatch: ${lock}`);
+  if (/^pin-depends\s*:/m.test(locked.toString()))
+    throw new Error("Darwin lock cannot override archive-backed sources with pins");
   const packagePins = Object.fromEntries(Object.entries(shared.packages)
     .filter(([name]) => !linuxOnly.includes(name)));
-  const pairs = [...read(lock).toString().matchAll(/^  "([^"]+)" \{= "([^"]+)"\}$/gm)]
+  const pairs = [...locked.toString().matchAll(/^  "([^"]+)" \{= "([^"]+)"\}$/gm)]
     .map(([, name, version]) => [name, version]);
   if (pairs.length !== Object.keys(packagePins).length ||
       JSON.stringify(Object.fromEntries(pairs.sort())) !==
@@ -69,18 +73,15 @@ function readInputs() {
   }
   checkOverlayInventory(overlayInventory(checkout));
   const overlay = checkOverlay(shared, read);
+  const archives = checkSourceRepository(checkout, platform.opamSourceRepository, shared.sourcePins, packagePins);
   const identity = Object.fromEntries([
     ciInputs, nativeInputs, lock, opamFile, "scripts/bootstrap-darwin.mjs", "scripts/bootstrap-opam.mjs",
     ".github/scripts/toolchain.mjs", "tooling/darwin-arm64/native.mjs",
     "tooling/darwin-arm64/evidence.mjs", "tooling/darwin-arm64/owl_probe.ml",
+    "tooling/darwin-arm64/opam-sources.mjs", `${sourceRepository.path}/repo`,
+    ...archives.map(({ file }) => `${sourceRepository.path}/${file}`),
   ].map((file) => [file, digest(read(file))]));
-  const pinIds = Object.entries(shared.sourcePins).map(([name, url]) => {
-    const version = packagePins[name];
-    const rev = new URL(url).hash.slice(1);
-    if (!version || !/^[0-9a-f]{40}$/.test(rev)) throw new Error(`Invalid source pin: ${name}`);
-    return { name, id: `${name}.${version}`, url, rev };
-  });
-  return { shared, platform, packagePins, overlay, identity, pinIds };
+  return { shared, platform, packagePins, overlay, identity, archives };
 }
 
 async function validateHost(sdk) {
@@ -175,22 +176,6 @@ function git(ctx, repository, ...args) {
   return ctx.execute("/usr/bin/git", ["--no-optional-locks", "-C", repository, ...args]);
 }
 
-function verifyPinnedSources(ctx, inputs) {
-  const pins = ctx.inSwitch(["pin", "list", "--color=never"]);
-  const shortPins = ctx.inSwitch(["pin", "list", "--short", "--color=never"]);
-  const names = new Map(inputs.pinIds.map(({ name, id }) => [id, name]));
-  const selected = shortPins.split(/\s+/).filter(Boolean).map((pin) => names.get(pin) ?? pin);
-  assertSet(Object.keys(inputs.shared.sourcePins), selected, "Unexpected source pins");
-  for (const { name, id, url, rev } of inputs.pinIds) {
-    const row = pins.split("\n").find((line) => line.trim().split(/\s+/)[0] === id);
-    const source = path.join(ctx.prefix, ".opam-switch/sources", name);
-    if (!row?.split(/\s+/).includes(url) || git(ctx, source, "rev-parse", "HEAD") !== rev ||
-        git(ctx, source, "status", "--porcelain=v1", "--untracked-files=all")) {
-      throw new Error(`Wrong or modified ${id} source at ${source}; expected ${url}`);
-    }
-  }
-}
-
 function verifyBaseRepository(ctx, url) {
   const directory = path.join(ctx.root, "repo/default");
   if (git(ctx, directory, "rev-parse", "HEAD") !== new URL(url).hash.slice(1) ||
@@ -211,15 +196,19 @@ function verifySwitch(ctx, inputs) {
   const names = installed.split("\n").filter((line) => line.trim() && !line.startsWith("#"))
     .map((line) => line.trim().split(/\s+/)[0]);
   assertSet(Object.keys(packagePins), names, "Unexpected installed packages");
-  verifyPinnedSources(ctx, inputs);
+  const pins = inSwitch(["pin", "list", "--short", "--safe", "--color=never"]);
+  if (pins) throw new Error(`Unexpected opam source pins: ${pins}`);
   verifyBaseRepository(ctx, shared.repository);
   const repositories = inSwitch(["repository", "list", "--short", "--color=never"]).split(/\s+/);
-  if (repositories.join(" ") !== `${shared.eioOverlay.name} default`)
-    throw new Error("Reviewed Eio overlay and base must be the only selected repositories, in that order");
+  if (repositories.join(" ") !== `${shared.eioOverlay.name} ${sourceRepository.name} default`)
+    throw new Error("Expected Eio, Darwin archive and base repositories in that order");
   const repositoryListing = inSwitch(["repository", "list", "--all", "--safe", "--color=never"]);
   const base = repositoryListing.split("\n").find((line) => line.trim().startsWith("default "));
   if (!base?.split(/\s+/).includes(shared.repository)) throw new Error("Wrong base opam repository revision");
   checkOverlayRepository(shared.eioOverlay.name, path.join(ctx.source, overlayRoot), repositoryListing);
+  const archiveRoot = path.join(ctx.source, sourceRepository.path);
+  const archiveRepository = checkOverlayRepository(sourceRepository.name, archiveRoot, repositoryListing);
+  checkSourceRepository(ctx.source, inputs.platform.opamSourceRepository, shared.sourcePins, packagePins);
   const metadata = {};
   const canonical = (file) => ctx.execute(ctx.opam, ["show", "--safe", "--just-file", "--raw", "--normalise", "--sort", file]);
   for (const name of darwinEio) {
@@ -229,10 +218,16 @@ function verifySwitch(ctx, inputs) {
     checkOverlayMetadata(name, expected, actual);
     metadata[id] = digest(actual);
   }
+  const archives = inputs.archives.map(({ file, id, upstream, tree, submodules }) => {
+    const expected = canonical(path.join(archiveRoot, file));
+    const installed = canonical(path.join(prefix, ".opam-switch", "packages", id, "opam"));
+    if (expected !== installed) throw new Error(`Installed Darwin archive metadata differs: ${id}`);
+    return { id, upstream, tree, submodules, metadataSha256: digest(installed) };
+  });
   const osDistribution = reportedOsDistribution(() => ctx.execute(ctx.opam,
     ["var", "--global", `--root=${ctx.root}`, "--safe", "--color=never"]));
-  return { versions, packages: packagePins, pins: shared.sourcePins, repository: shared.repository,
-    overlay: { ...overlay, metadata }, osDistribution };
+  return { versions, packages: packagePins, repository: shared.repository,
+    overlay: { ...overlay, metadata }, archiveRepository, archives, osDistribution };
 }
 
 async function qualifyInstall(ctx, inputs, native) {
@@ -320,6 +315,7 @@ async function create(directory, archives) {
       throw new Error(`Live toolchain input differs from source snapshot: ${file}`);
   }
   checkOverlay(inputs.shared, (file) => fs.readFileSync(path.join(ctx.source, file)));
+  checkSourceRepository(ctx.source, inputs.platform.opamSourceRepository, inputs.shared.sourcePins, inputs.packagePins);
   const opamArchive = path.join(ctx.downloads, inputs.platform.opam.archiveSha256);
   await acquireArchive(inputs.platform.opam, opamArchive, archives);
   fs.copyFileSync(opamArchive, ctx.opam, fs.constants.COPYFILE_EXCL);
@@ -337,9 +333,8 @@ async function create(directory, archives) {
         'archive-mirrors=["https://opam.ocaml.org/cache"]']);
     }
   }
-  for (const { id, url } of inputs.pinIds)
-    ctx.inSwitch(["pin", "add", id, url, "--no-action", "--yes"], { stdio: "inherit" });
-  verifyPinnedSources(ctx, inputs);
+  ctx.inSwitch(["repository", "add", sourceRepository.name, path.join(ctx.source, sourceRepository.path),
+    "--this-switch", "--rank=2", "--yes"], { stdio: "inherit" });
   const transaction = ["install", ".", "--deps-only", "--with-test", "--locked",
     `--lock-suffix=${lockSuffix}`, "--no-depexts", "--require-checksums", "--keep-build-dir", "--yes"];
   ctx.inSwitch(transaction, { cwd: ctx.source, stdio: "inherit" });
