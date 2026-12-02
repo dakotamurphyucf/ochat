@@ -17,6 +17,7 @@ val with_local
   :  sw:Eio.Switch.t
   -> env:Eio_unix.Stdenv.base
   -> ?daemon_options:Agent_server.Daemon.options
+  -> ?local_policy:Agent_server.Config_validator.Embedded_local.t
   -> Agent_server.Embedded.options
   -> f:(t -> ('a, Agent_protocol.Error.t) result)
   -> ('a, Agent_protocol.Error.t) result
@@ -28,6 +29,7 @@ val with_local_catalog
   :  sw:Eio.Switch.t
   -> env:Eio_unix.Stdenv.base
   -> ?daemon_options:Agent_server.Daemon.options
+  -> ?local_policy:Agent_server.Config_validator.Embedded_local.t
   -> Agent_server.Embedded.Local_catalog.t
   -> f:(t -> ('a, Agent_protocol.Error.t) result)
   -> ('a, Agent_protocol.Error.t) result
@@ -35,8 +37,8 @@ val with_local_catalog
 (** [connect] supplies a fresh, exclusively owned client on every successful
     call, closing any partially opened connection if it is cancelled.
     [authority] comes from trusted discovery or an earlier verified connection.
-    A callback may supply an already initialized physical connection. Its exact
-    host, account and negotiated limits are checked without a second Initialize. *)
+    A callback may supply an already initialized physical connection. [connect]
+    verifies its exact host, account and limits without a second Initialize. *)
 val with_borrowed
   :  authority:Authority.t
   -> connect:(unit -> (Agent_client.Connection.t, Agent_protocol.Error.t) result)
@@ -61,6 +63,16 @@ type connection_failure =
 val connect
   :  t
   -> max_inbound_event_bytes:int option
+  -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
+       , connection_failure )
+       result
+
+(** Open a distinct Studio connection on this runtime with the same verified
+    server, principal and authentication kind. Negotiate Studio features on
+    this fresh, exclusively owned connection. The caller closes the connection
+    and owns its notification lease. *)
+val connect_studio
+  :  t
   -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
        , connection_failure )
        result

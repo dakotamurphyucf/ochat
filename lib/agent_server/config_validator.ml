@@ -2645,7 +2645,53 @@ let validate ~env raw =
 module Local_policy_file = struct
   let maximum_file_bytes = 9 * 1024 * 1024
 
-  let load ~env ~path =
+  let read_stream ~env ~path =
+    try
+      Eio.Switch.run (fun sw ->
+        let flow = Eio.Path.open_in ~sw Eio.Path.(Eio.Stdenv.fs env / path) in
+        Ok (Eio.Buf_read.(parse_exn take_all) flow ~max_size:maximum_file_bytes))
+    with
+    | Eio.Cancel.Cancelled _ as cancelled -> raise cancelled
+    | exn -> Error (Exn.to_string exn)
+  ;;
+
+  let read_regular ~env:_ ~path =
+    let regular_file = "local policy must be a readable regular file" in
+    Eio_unix.run_in_systhread ~label:"read local Developer policy" (fun () ->
+      let module Unix = Caml_unix in
+      try
+        match (Unix.stat path).st_kind with
+        | S_REG ->
+          (* Open nonblocking and check the exact descriptor before reading. An
+             operator file can be replaced between the path check and open. *)
+          let file = Unix.openfile path [ O_RDONLY; O_NONBLOCK; O_CLOEXEC ] 0 in
+          Exn.protect
+            ~finally:(fun () -> Unix.close file)
+            ~f:(fun () ->
+              let { Unix.LargeFile.st_kind; st_size; _ } = Unix.LargeFile.fstat file in
+              match st_kind with
+              | S_REG when Int64.(st_size >= 0L && st_size <= of_int maximum_file_bytes)
+                ->
+                let size = Int64.to_int_exn st_size in
+                let contents = Bytes.create (size + 1) in
+                let rec read offset =
+                  if offset > size
+                  then Error "local policy changed during the read"
+                  else (
+                    match Unix.read file contents offset (size + 1 - offset) with
+                    | 0 when offset = size -> Ok (Stdlib.Bytes.sub_string contents 0 size)
+                    | 0 -> Error "local policy changed during the read"
+                    | count -> read (offset + count))
+                in
+                read 0
+              | S_REG -> Error "local policy exceeds the 9 MiB file limit"
+              | _ -> Error regular_file)
+        | _ -> Error regular_file
+      with
+      | Unix.Unix_error _ -> Error regular_file)
+  ;;
+
+  let load_with ~read ~env ~path =
     let context = { env; source_file = path; source_directory = Filename.dirname path } in
     let invalid message =
       fail
@@ -2657,35 +2703,30 @@ module Local_policy_file = struct
     in
     if not (Filename.is_absolute path)
     then invalid "local policy path must be absolute"
-    else
-      Eio.Switch.run (fun sw ->
-        let contents =
-          try
-            let flow = Eio.Path.open_in ~sw Eio.Path.(Eio.Stdenv.fs env / path) in
-            Ok (Eio.Buf_read.(parse_exn take_all) flow ~max_size:maximum_file_bytes)
-          with
-          | Eio.Cancel.Cancelled _ as cancelled -> raise cancelled
-          | exn -> Error (Exn.to_string exn)
-        in
-        let open Result.Let_syntax in
-        let%bind contents =
-          Result.map_error contents ~f:(fun message ->
-            [ diagnostic
-                context
-                ~code:"config.embedded_local"
-                ~path:"$"
-                ~message
-                ~remediation:"Use a readable local policy below 9 MiB."
-            ])
-        in
-        let%bind () =
-          if Embedded_local_template.finite_syntax contents
-          then Ok ()
-          else invalid "local policy exceeds its syntax depth or node budget"
-        in
-        let%map raw = Config_parser.parse_string ~source_file:path contents in
-        context, raw.forms)
+    else (
+      let contents = read ~env ~path in
+      let open Result.Let_syntax in
+      let%bind contents =
+        Result.map_error contents ~f:(fun message ->
+          [ diagnostic
+              context
+              ~code:"config.embedded_local"
+              ~path:"$"
+              ~message
+              ~remediation:"Use a readable local policy below 9 MiB."
+          ])
+      in
+      let%bind () =
+        if Embedded_local_template.finite_syntax contents
+        then Ok ()
+        else invalid "local policy exceeds its syntax depth or node budget"
+      in
+      let%map raw = Config_parser.parse_string ~source_file:path contents in
+      context, raw.forms)
   ;;
+
+  let load = load_with ~read:read_stream
+  let load_regular = load_with ~read:read_regular
 end
 
 let load_local_catalog ~env ~path =
@@ -2739,9 +2780,9 @@ module Embedded_local = struct
     ; developer_scopes : Agent_protocol.Scope.Set.t
     }
 
-  let load ~env ~path =
+  let load_with ~read ~env ~path =
     let open Result.Let_syntax in
-    let%bind context, forms = Local_policy_file.load ~env ~path in
+    let%bind context, forms = read ~env ~path in
     let%bind sections = top_fields context forms in
     let%bind () =
       ensure_allowed
@@ -2761,6 +2802,9 @@ module Embedded_local = struct
     let%map _ = required context "$" sections "developer_scopes" in
     { context; sections }
   ;;
+
+  let load = load_with ~read:Local_policy_file.load
+  let load_regular_file = load_with ~read:Local_policy_file.load_regular
 
   let bind (t : t) ~env ~operator_id =
     let open Result.Let_syntax in
@@ -2888,15 +2932,21 @@ module Embedded_local = struct
       then Error (invalid "local policy conflicts with an existing configured section")
       else Ok ()
     in
-    let%bind prompt =
-      match config.prompts with
-      | [ prompt ] when String.equal prompt.id "embedded.prompt" -> Ok prompt
+    let is_embedded_prompt (prompt : Config.Prompt.t) =
+      String.equal prompt.id "embedded.prompt"
+    in
+    let%bind prompt, catalog_prompts =
+      match List.partition_tf config.prompts ~f:is_embedded_prompt with
+      | [ prompt ], catalog_prompts -> Ok (prompt, catalog_prompts)
       | _ -> Error (invalid "local policy requires the generated embedded prompt")
     in
     let%bind () =
-      match config.workspaces with
-      | [ workspace ] when String.equal workspace.id "embedded.workspace" -> Ok ()
-      | _ -> Error (invalid "local policy requires the generated embedded workspace")
+      let is_embedded_workspace (workspace : Config.Workspace.t) =
+        String.equal workspace.id "embedded.workspace"
+      in
+      if List.count config.workspaces ~f:is_embedded_workspace = 1
+      then Ok ()
+      else Error (invalid "local policy requires the generated embedded workspace")
     in
     let%bind permission_profiles, prompts =
       match t.permission_profile with
@@ -2904,7 +2954,30 @@ module Embedded_local = struct
       | Some profile ->
         (match config.permission_profiles with
          | [ original ] when String.equal original.id prompt.permission_profile ->
-           Ok ([ profile ], [ { prompt with permission_profile = profile.id } ])
+           let uses_original (prompt : Config.Prompt.t) =
+             String.equal prompt.permission_profile original.id
+           in
+           let%map profiles =
+             if not (List.exists catalog_prompts ~f:uses_original)
+             then Ok [ profile ]
+             else if String.equal profile.id original.id
+             then
+               Error
+                 (invalid
+                    (sprintf
+                       "Local Developer policy overrides permission profile %s, which is \
+                        used by the local catalog. Give the policy profile a distinct \
+                        ID."
+                       original.id))
+             else Ok [ original; profile ]
+           in
+           let prompts =
+             List.map config.prompts ~f:(fun prompt ->
+               if is_embedded_prompt prompt
+               then { prompt with permission_profile = profile.id }
+               else prompt)
+           in
+           profiles, prompts
          | _ -> Error (invalid "local policy conflicts with the embedded profile"))
     in
     let%bind () =

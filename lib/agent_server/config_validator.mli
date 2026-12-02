@@ -59,6 +59,14 @@ module Embedded_local : sig
     -> path:string
     -> (t, Config.Diagnostic.t list) result
 
+  (** Apply the same parser to an explicitly selected absolute host file. The
+      opened descriptor must be a regular file within the policy byte limit.
+      This entry does not accept streams. *)
+  val load_regular_file
+    :  env:Eio_unix.Stdenv.base
+    -> path:string
+    -> (t, Config.Diagnostic.t list) result
+
   (** Bind every principal occurrence in project read grants, upload grants and
       selections, manifest grants and Developer selections to the one exact
       Store-owned local ID. The authentication kind is [embedded.local]. Empty
@@ -74,7 +82,9 @@ module Embedded_local : sig
   (** Change only the existing project source/read/upload, Developer, selected
       embedded Prompt profile and exact manifest-grant fields. Reject an
       explicit base-field conflict and require the real [embedded.prompt] and
-      [embedded.workspace] identities. All other Config fields are preserved.
+      [embedded.workspace] identities. An explicit catalog keeps its added rows
+      and base permission profile. A replacement profile must have a distinct
+      ID if catalog prompts use the original profile. Other fields are preserved.
       Daemon repeats admission for the final Config before source/catalog work. *)
   val apply : bound -> config:Config.t -> (Config.t, Agent_protocol.Error.t) result
 

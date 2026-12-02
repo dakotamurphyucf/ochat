@@ -560,6 +560,37 @@ let cleanup_root env = function
   | Some path -> Eio.Path.rmtree ~missing_ok:true Eio.Path.(Eio.Stdenv.fs env / path)
 ;;
 
+let configuration_diagnostics ~configuration diagnostics =
+  let message =
+    match diagnostics with
+    | [] -> "Check the " ^ configuration ^ " configuration."
+    | (diagnostic : Config.Diagnostic.t) :: remaining ->
+      let field ~fallback text =
+        if String.length text <= 280 && String.Utf8.is_valid text then text else fallback
+      in
+      let other =
+        match remaining with
+        | [] -> ""
+        | remaining ->
+          sprintf " %d other configuration problems found." (List.length remaining)
+      in
+      sprintf
+        "%s (%s): %s %s%s"
+        configuration
+        (field ~fallback:"entry" diagnostic.config_path)
+        (field ~fallback:"An entry is invalid." diagnostic.message)
+        (field ~fallback:"Review the file." diagnostic.remediation)
+        other
+  in
+  Agent_protocol.Error.create Configuration_invalid ~message ~retryable:false ()
+;;
+
+let load_local_policy ~env ~path =
+  Config_validator.Embedded_local.load_regular_file ~env ~path
+  |> Result.map_error
+       ~f:(configuration_diagnostics ~configuration:"Local Developer policy")
+;;
+
 let open_owned_host
       ~sw
       ~env
@@ -607,9 +638,8 @@ let open_owned_host
     in
     let%map bound =
       Config_validator.Embedded_local.bind policy ~env ~operator_id:id
-      |> Result.map_error ~f:(fun diagnostics ->
-        Agent_protocol.Error.invalid_request
-          (Sexp.to_string_hum ([%sexp_of: Config.Diagnostic.t list] diagnostics)))
+      |> Result.map_error
+           ~f:(configuration_diagnostics ~configuration:"Local Developer policy")
     in
     bound_local := Some bound;
     bound
@@ -703,6 +733,7 @@ let open_configured_host
       ~env
       ?(daemon_options = Daemon.default_options)
       ?required_catalog_prompts
+      ?local_policy
       ~startup_mode
       ~config
       ~tool_dir
@@ -722,6 +753,7 @@ let open_configured_host
     ~event_capacity
     ~temporary_root:None
     ?required_catalog_prompts
+    ?local_policy
     ()
 ;;
 
@@ -770,31 +802,7 @@ module Local_catalog = struct
     Agent_protocol.Error.create Configuration_invalid ~message ~retryable:false ()
   ;;
 
-  let invalid_config diagnostics =
-    let message =
-      match diagnostics with
-      | [] -> "Check the local catalog configuration."
-      | diagnostic :: remaining ->
-        let field ~fallback text =
-          if String.length text <= 280 && String.Utf8.is_valid text
-          then text
-          else fallback
-        in
-        let other =
-          match remaining with
-          | [] -> ""
-          | remaining ->
-            sprintf " %d other configuration problems found." (List.length remaining)
-        in
-        sprintf
-          "%s: %s %s%s"
-          (field ~fallback:"Local catalog" diagnostic.Config.Diagnostic.config_path)
-          (field ~fallback:"An entry is invalid." diagnostic.message)
-          (field ~fallback:"Review the catalog file." diagnostic.remediation)
-          other
-    in
-    configuration_error message
-  ;;
+  let invalid_config = configuration_diagnostics ~configuration:"Local catalog"
 
   let create ~env ?project_sources ~(legacy : options) ~prompts ~workspaces () =
     let open Result.Let_syntax in
@@ -840,13 +848,22 @@ module Local_catalog = struct
     { catalog with required_catalog_prompts }
   ;;
 
-  let with_host t ~sw ~env ?daemon_options ~f () =
+  let with_host t ~sw ~env ?daemon_options ?local_policy ~f () =
     let open Result.Let_syntax in
+    let%bind () =
+      if Option.is_some local_policy && Option.is_some t.config.server.project_sources
+      then
+        Error
+          (configuration_error
+             "Local policy and separate project sources cannot both be configured.")
+      else Ok ()
+    in
     let%bind host =
       open_configured_host
         ~sw
         ~env
         ?daemon_options
+        ?local_policy
         ~required_catalog_prompts:t.required_catalog_prompts
         ~startup_mode:On_demand
         ~config:t.config

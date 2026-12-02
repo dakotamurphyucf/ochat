@@ -12,7 +12,7 @@ type notice = Desktop_conversation.notice =
 val create
   :  env:Eio_unix.Stdenv.base
   -> app:Gpuio_eio.App.t
-  -> local_catalog_path:string option
+  -> local_startup:Local_host.startup
   -> t
 
 val changes : t -> int Bonsai.Cont.t

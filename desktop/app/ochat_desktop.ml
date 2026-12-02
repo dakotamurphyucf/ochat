@@ -15,6 +15,7 @@ let () =
   let executable_dir = Filename.dirname Stdlib.Sys.executable_name in
   let resources = ref (Filename.concat (Filename.dirname executable_dir) "Resources") in
   let local_catalog_path = ref None in
+  let developer_policy_path = ref None in
   let width = ref 1360.
   and height = ref 900. in
   let usage = "OChat Desktop [--content-width POINTS --content-height POINTS]" in
@@ -28,6 +29,9 @@ let () =
     ; ( "--local-catalog"
       , Stdlib.Arg.String (fun path -> local_catalog_path := Some path)
       , "Use an explicitly trusted absolute catalog file when connecting This Mac" )
+    ; ( "--developer-policy"
+      , Stdlib.Arg.String (fun path -> developer_policy_path := Some path)
+      , "Use an explicitly trusted absolute Developer policy file for This Mac" )
     ; ( "--resources"
       , Stdlib.Arg.Set_string resources
       , "Use a development resource directory" )
@@ -46,7 +50,13 @@ let () =
      | System_mono -> Eio.traceln "OChat Desktop fonts: system monospace");
     let resource_dir = Eio.Path.(Eio.Stdenv.fs env / !resources) in
     let resources = Resources.load resource_dir in
-    let state = Desktop_state.create ~env ~app ~local_catalog_path:!local_catalog_path in
+    let local_startup =
+      Local_host.
+        { catalog_path = !local_catalog_path
+        ; developer_policy_path = !developer_policy_path
+        }
+    in
+    let state = Desktop_state.create ~env ~app ~local_startup in
     let current_window = ref None in
     let open_window () =
       App.open_window

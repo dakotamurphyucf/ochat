@@ -1,0 +1,306 @@
+open! Core
+module C = Agent_client
+module P = Agent_protocol
+module A = P.Authoring
+module Runtime = Ochat_desktop_session.Session_runtime
+module Testing = Studio_testing.Testing_service
+module Capture = Studio_testing.Run_capture
+
+let get = function
+  | Ok value -> value
+  | Error error -> raise_s [%sexp (error : P.Error.t)]
+;;
+
+let require condition message = if not condition then failwith message
+
+let with_studio host f =
+  let connection, initialized =
+    Runtime.connect_studio (Local_host.runtime host)
+    |> Result.map_error ~f:(function Unavailable error | Authority_changed error -> error)
+    |> get
+  in
+  Exn.protect
+    ~f:(fun () -> f connection initialized)
+    ~finally:(fun () -> Eio.Cancel.protect (fun () -> C.Connection.close connection))
+;;
+
+let policy ~root =
+  let root = Sexp.to_string_mach (Sexp.Atom root) in
+  let module Capacity = Agent_server.Developer_startup_configuration.Capacity in
+  sprintf
+    {|(project_sources ((external_roots (%s))))
+(authoring_project_access
+ ((read_grants (((root %s) (principal_id Embedded_operator)
+                (authentication_kind embedded.local))))
+  (selections (((root %s) (project chatml.project.json)
+                (request (entry ((name main)))) (target one_off_v1))))))
+(developer
+ ((selections
+   (((source (Authoring_project (Host_project (root %s) (project chatml.project.json)
+               (request (Entry (name main) (environment ()))))))
+     (target One_off_v1)
+     (principals (((principal_id Embedded_operator) (authentication_kind embedded.local)))))))
+  (capacity %s) (model Disabled) (approvals Disabled) (repl Disabled) (portable true)))
+(developer_scopes (developer.check))|}
+    root
+    root
+    root
+    root
+    (Capacity.sexp_of_t Capacity.standard_v1 |> Sexp.to_string_mach)
+;;
+
+let project =
+  {|{"schema_version":1,"namespace":"office","source_dirs":["src"],
+  "default_environment":"office","environments":{"office":{"modules":{"Helpers":"self.Helpers"}}},
+  "entries":{"main":{"source":"src/main.chatml","target":"one_off_v1"}}}|}
+;;
+
+let unexpected_host () = failwith "invalid Developer policy opened a desktop host"
+
+let run_check ~clock connection =
+  let authoring = C.Authoring.create connection |> get in
+  let roots = (C.Authoring.roots authoring |> get).roots in
+  let root =
+    match roots with
+    | [ root ] -> root.id
+    | _ -> failwith "expected just the policy-granted authoring root"
+  in
+  let selection =
+    A.Context.Selection.create ~target:(Entry "main") ~environment:None |> get
+  in
+  let request =
+    A.Context.Open_request.create_host_project
+      ~root
+      ~dependency_roots:[]
+      ~project_member:"chatml.project.json"
+      ~selection
+    |> get
+  in
+  let escaped =
+    A.Source_read.Host_read_request.create ~root ~member:"outside.chatml" |> get
+  in
+  (match C.Authoring.read_host_member authoring escaped with
+   | Error failure ->
+     require
+       (P.Error.equal_code failure.code Permission_denied
+        || (P.Error.equal_code failure.code Invalid_request
+            && String.equal failure.message "authoring source unavailable"))
+       "outside-root source returned an unrelated failure"
+   | Ok _ -> failwith "outside-root source was disclosed through the symlink");
+  let service = Testing.create connection |> get in
+  require (Testing.can_submit service Check) "explicit policy did not authorize Check";
+  require
+    (not (Testing.can_submit service Fixture_run || Testing.can_submit service Live_run))
+    "a Check-only policy exposed additional Studio execution";
+  let capture =
+    Testing.open_capture
+      service
+      ~request
+      ~selection:Project
+      ~target:One_off_v1
+      ~entrypoint:"main"
+    |> get
+  in
+  Exn.protect
+    ~finally:(fun () -> Capture.close capture |> get)
+    ~f:(fun () ->
+      Testing_fixture.with_observation ~clock connection service (fun () ->
+        Testing.submit service ~capture Check |> get;
+        let link, receipt = Testing_fixture.await_receipt ~clock service Check in
+        match Testing.Receipt_link.outcome link, P.Developer_receipt.value receipt with
+        | Passed, Check Ready -> ()
+        | _ -> failwith "the actual multi-file Developer Check did not pass"))
+;;
+
+let create_workspace_session connection ~key ~workspace_name ~prompt_name ~name =
+  let prompt = C.Catalog.resolve_prompt connection ~name:prompt_name |> get in
+  let workspace = C.Catalog.resolve_workspace connection ~name:workspace_name |> get in
+  let spec =
+    P.Session.Spec.create
+      ~execution_host:Embedded
+      ~prompt:(Catalog prompt.id)
+      ~workspace:(Configured workspace.id)
+      ~liveness:Process_bound
+      ~persistence:Durable
+      ~display_name:name
+      ~start_immediately:false
+      ~labels:[]
+      ()
+    |> get
+  in
+  let request =
+    P.Session.Create_request.
+      { spec
+      ; requested_mode = None
+      ; subscribe = false
+      ; idempotency_key = P.Idempotency_key.of_string key |> get
+      }
+  in
+  match C.Connection.request connection (Session_create request) |> get with
+  | Session_create result -> result.session
+  | _ -> failwith "the desktop-owned runtime returned a different creation method"
+;;
+
+let verify env root =
+  let home = Filename.concat root "home" in
+  require
+    (Option.equal String.equal (Sys.getenv "HOME") (Some home))
+    "set HOME to the private fixture home";
+  let path name = Filename.concat root name in
+  let file name = Eio.Path.(Eio.Stdenv.fs env / path name) in
+  let save name text = Eio.Path.save ~create:(`Exclusive 0o600) (file name) text in
+  List.iter [ "design"; "operations"; "operations/src" ] ~f:(fun name ->
+    Eio.Path.mkdir ~perm:0o700 (file name));
+  let prompt = "<developer>Retain the selected office session.</developer>\n" in
+  save "design/notes.chatmd" prompt;
+  save "operations/report.chatmd" prompt;
+  save "design/private.chatml" "let confidential = 42\n";
+  Eio.Path.symlink ~link_to:"../design/private.chatml" (file "operations/outside.chatml");
+  save "operations/chatml.project.json" project;
+  save "operations/src/helpers.chatml" "let label = \"approved office project\"\n";
+  save "operations/src/main.chatml" "let main input = Task.pure(`String(Helpers.label))\n";
+  save
+    "catalog.sexp"
+    {|(workspaces (((id operations) (source (physical ./operations)) (access shared_write))))
+      (prompts (((id operations.report) (path ./operations/report.chatmd)
+                  (allowed_workspaces (operations)) (permission_profile embedded.interactive))))|};
+  let policy_with_profile id =
+    policy ~root:(path "operations")
+    ^ sprintf
+        "\n\
+         (permission_profiles (((id %s) (tool_default deny) (manifest_authorization \
+         require_grant))))\n"
+        id
+  in
+  let good_policy = policy_with_profile "office.interactive" in
+  save "policy.sexp" good_policy;
+  save "invalid-policy.sexp" (good_policy ^ "\n(server ())\n");
+  save "conflicting-policy.sexp" (policy_with_profile "embedded.interactive");
+  let source =
+    Local_host.Source.create
+      ~env
+      ~workspace:(path "design")
+      ~prompt_file:(path "design/notes.chatmd")
+    |> Result.ok_or_failwith
+  in
+  let startup = Local_host.{ catalog_path = None; developer_policy_path = None } in
+  let open_ startup f = Local_host.with_open ~env startup source ~f in
+  let scope (proof : P.Initialize.Response.t) scope =
+    P.Principal.has_scope proof.principal scope
+  in
+  let same_identity (server, principal) (proof : P.Initialize.Response.t) =
+    P.Id.Server.equal server proof.server_id
+    && P.Id.Principal.equal principal proof.principal.id
+    && String.equal proof.principal.authentication_kind "embedded.local"
+  in
+  let default_identity, default_session =
+    open_ startup (fun host ->
+      with_studio host (fun connection proof ->
+        require (not (scope proof Developer_check)) "ordinary launch granted Check";
+        let legacy =
+          create_workspace_session
+            connection
+            ~key:"office-design-retained"
+            ~workspace_name:"embedded.workspace"
+            ~prompt_name:"embedded.prompt"
+            ~name:"Design meeting notes"
+        in
+        Ok ((proof.server_id, proof.principal.id), legacy)))
+    |> get
+  in
+  let startup = { startup with catalog_path = Some (path "catalog.sexp") } in
+  let configured = { startup with developer_policy_path = Some (path "policy.sexp") } in
+  let invalid =
+    { startup with developer_policy_path = Some (path "invalid-policy.sexp") }
+  in
+  let policy_session =
+    open_ configured (fun host ->
+      with_studio host (fun connection proof ->
+        require
+          (same_identity default_identity proof)
+          "configured launch changed the durable operator identity";
+        let profile name =
+          (C.Catalog.resolve_prompt connection ~name |> get).permission_profile
+        in
+        require
+          (String.equal (profile "embedded.prompt") "office.interactive"
+           && String.equal (profile "operations.report") "embedded.interactive")
+          "the prompt profile override was applied outside the generated prompt";
+        let session =
+          create_workspace_session
+            connection
+            ~key:"office-operations-retained"
+            ~workspace_name:"operations"
+            ~prompt_name:"operations.report"
+            ~name:"Quarterly operations review"
+        in
+        run_check ~clock:(Eio.Stdenv.clock env) connection;
+        Ok session))
+    |> get
+  in
+  (match open_ invalid (fun _ -> unexpected_host ()) with
+   | Error error when P.Error.equal_code error.code Configuration_invalid -> ()
+   | Error error -> raise_s [%sexp (error : P.Error.t)]
+   | Ok _ -> unexpected_host ());
+  let directory = { startup with developer_policy_path = Some (path "operations") } in
+  Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 3.0 (fun () ->
+    match open_ directory (fun _ -> unexpected_host ()) with
+    | Error error
+      when P.Error.equal_code error.code Configuration_invalid
+           && String.is_substring error.message ~substring:"readable regular file" -> ()
+    | Error error -> raise_s [%sexp (error : P.Error.t)]
+    | Ok _ -> unexpected_host ());
+  let collision =
+    { startup with developer_policy_path = Some (path "conflicting-policy.sexp") }
+  in
+  (match open_ collision (fun _ -> unexpected_host ()) with
+   | Error error ->
+     require
+       (String.is_substring
+          error.message
+          ~substring:"Give the policy profile a distinct ID")
+       "the profile collision did not identify the recovery"
+   | Ok _ -> unexpected_host ());
+  open_ startup (fun host ->
+    let sessions = Local_host.sessions host |> get in
+    require
+      (List.exists sessions.items ~f:(fun row ->
+         P.Id.Session.equal row.session.id default_session.id))
+      "the legacy session disappeared while configuring Studio";
+    let original =
+      List.find_exn sessions.items ~f:(fun row ->
+        P.Id.Session.equal row.session.id policy_session.id)
+    in
+    require
+      (Option.equal
+         P.Id.Prompt_revision.equal
+         original.session.prompt_revision
+         policy_session.prompt_revision
+       && Option.is_some original.session.prompt_revision
+       && Option.equal
+            P.Id.Workspace_instance.equal
+            original.session.workspace_instance
+            policy_session.workspace_instance)
+      "reopening after policy failure changed the saved source or workspace";
+    with_studio host (fun _ proof ->
+      require
+        (not (scope proof Developer_check))
+        "the catalog or retained session enabled Check";
+      require
+        (same_identity default_identity proof)
+        "reopening after policy failure changed the durable operator identity";
+      Ok ()))
+  |> get;
+  Eio.Flow.copy_string
+    "Default denied Check. Explicit policy checked the two-file project. Outside-root \
+     read and additional methods denied. Durable catalog session and operator survived \
+     policy failure and reopen.\n"
+    (Eio.Stdenv.stdout env)
+;;
+
+let () =
+  match Sys.get_argv () with
+  | [| _; root |] when Filename.is_absolute root ->
+    Eio_main.run (fun env -> verify env root)
+  | _ -> failwith "usage: local_policy_acceptance.exe ABSOLUTE_PRIVATE_FIXTURE_ROOT"
+;;

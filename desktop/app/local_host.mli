@@ -15,20 +15,35 @@ module Source : sig
   val agent_name : t -> string
 end
 
+(** Explicit operator launch inputs. The selected source and catalog do not
+    confer developer authority. *)
+type startup =
+  { catalog_path : string option
+  ; developer_policy_path : string option
+  }
+
 type t
 
 val source : t -> Source.t
 val principal : t -> Agent_protocol.Id.Principal.t
 val runtime : t -> Ochat_desktop_session.Session_runtime.t
 
+(** Open the app's ordinary local runtime and join its clients when the
+    callback returns. Invalid launch configuration fails before publishing a host. *)
+val with_open
+  :  env:Eio_unix.Stdenv.base
+  -> startup
+  -> Source.t
+  -> f:(t -> ('a, Agent_protocol.Error.t) Result.t)
+  -> ('a, Agent_protocol.Error.t) Result.t
+
 (** Own a durable Embedded host for the committed application lifetime. On
     scope cancellation, join the controller clients before closing the host.
-    [catalog_path], when supplied, is an operator-selected bounded catalog file.
     [on_open] runs in the active UI scheduler after successful admission. *)
 val run_scoped
   :  scope:Gpuio_eio.Scope.t
   -> env:Eio_unix.Stdenv.base
-  -> catalog_path:string option
+  -> startup
   -> Source.t
   -> on_open:(t -> unit)
   -> (unit, Agent_protocol.Error.t) Result.t
