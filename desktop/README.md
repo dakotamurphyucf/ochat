@@ -12,6 +12,10 @@ Open **Runtime hosts** to inspect **This Mac** or pair a named daemon. **Pair ru
 
 A named profile saves the credential file reference and the verified server, principal and authentication kind. **Reconnect** checks that authority again and shows the scope granted by the daemon. If the identity or account changes, review the expected and received facts before pairing the new authority. **Forget profile** removes the local profile and leaves work on the daemon running. Selecting a host for inspection leaves local sessions running. **Browse sessions** on **This Mac** opens the local Sessions library.
 
+In Sessions, choose a verified named runtime in **Runtime host**. With the required catalog and session grants, use **New session** to select a workspace and agent definition from that runtime. A retained conversation opens under the current approval and attachment mode. A read-only attachment includes the authorized transcript. The composer requires the daemon's send grant.
+
+Drafts and unresolved requests belong to the original approval and session. A new pairing cannot open those drafts or adopt those requests. If an approval changes in another process, an open conversation checks for the change once per second while idle and validates the approval separately when publishing new results. **Quit** closes OChat's borrowed connections. The daemon continues to own its running sessions and operations.
+
 ## Build and open
 
 Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO preview alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256, builds the OCaml libraries and Rust bridge, and records the installed SDK digest in `stage.json`. Packaging reads this receipt alongside `prefix/`. The package records the verified GPUIO revision. A local prefix without a complete staging receipt can still produce a development build with an unverified SDK. Integrated qualification requires the pinned SDK receipt.
@@ -73,6 +77,21 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --package "$work/package" --gpuio-scripts "$source/scripts" --gpuio-prefix "$work/gpuio/prefix" \
   --runtime-fixture _build/default/desktop/hosts/test/runtime_hosts_test.exe \
   --output "$work/runtime-hosts"
+```
+
+The borrowed Conversation drive uses the same loopback daemon and an
+independent Embedded provider fixture. It opens local and named conversations
+through Sessions, sends real requests, replaces a named approval while its
+original connection remains open, and verifies that the daemon completed its
+held operation after OChat quit by reopening the retained conversation.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/acceptance/borrowed_conversation.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" \
+  --gpuio-prefix "$work/gpuio/prefix" \
+  --runtime-fixture _build/default/desktop/hosts/test/runtime_hosts_test.exe \
+  --output "$work/borrowed-conversation"
 ```
 
 To exercise the local session independently, launch the same extracted package with the session harness. The harness provisions the existing provider CLI in a private home and connects only to its loopback inference fixture. It creates through the native file pickers, submits Unicode from the focused composer, observes real streaming and tool activity, cancels the exact operation, then reconnects to retained history after an app restart. Its output directory holds both native captures and `session.json`.

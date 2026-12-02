@@ -27,11 +27,11 @@ CREDENTIALS = {
 
 
 @contextmanager
-def daemon(fixture, directory):
+def daemon(fixture, directory, *, mode="--serve"):
     directory.mkdir(mode=0o700)
     with (directory / "daemon.log").open("wb") as log:
         child = subprocess.Popen(
-            [fixture, "--serve", directory],
+            [fixture, mode, directory],
             cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=log, start_new_session=True,
             env={"HOME": str(directory), "TMPDIR": str(directory), "PATH": "/usr/bin:/bin"},
