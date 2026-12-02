@@ -249,7 +249,15 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
         ~style:(Style.merge [ Theme.button_style ~kind:Quiet ~compact:false; frame ])
         ~accessible_name:"Session overview"
         ~on_click:overview
-        (Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) ())
+        (View.row
+           ~style:
+             (style
+                [ Width (px 38.)
+                ; Height (px 38.)
+                ; Align_items Center
+                ; Justify_content Center
+                ])
+           [ Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) () ])
       |> Or_error.ok_exn
     in
     View.row
@@ -545,8 +553,10 @@ let composer_shelf
     in
     let enabled = Option.is_some action in
     let primary = Theme.button_style ~kind:Primary_button ~compact:false in
+    let height = px (if compact then 36. else 32.) in
     let style =
-      Style.merge [ primary; style [ Min_height (px (if compact then 36. else 32.)) ] ]
+      Style.merge
+        [ primary; style [ Height height; Min_height height; Max_height height ] ]
       |> fun button_style ->
       Style.with_state_exn
         button_style
