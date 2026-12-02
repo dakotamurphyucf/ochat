@@ -1,0 +1,53 @@
+# OChat Desktop
+
+The workbench is an opt-in native macOS arm64 application. Open the package to see the Sessions library. When no runtime is connected, the library shows that status and an empty catalog. Runtime-backed session actions appear when the application mounts an authorized session client.
+
+## Build and open
+
+Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO preview alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256 and builds the OCaml libraries and Rust bridge in the isolated directory.
+
+```sh
+work=$(mktemp -d "${TMPDIR:-/tmp}/ochat-desktop.XXXXXXXX")
+work=$(cd "$work" && pwd -P)
+node scripts/bootstrap-darwin.mjs create "$work/bootstrap"
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/qualification.py stage-gpuio \
+  --output "$work/gpuio" --rustup "$(command -v rustup)"
+bridge=$(node -p 'require(process.argv[1]).bridgeSha256' "$work/gpuio/stage.json")
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/qualification.py package \
+  --output "$work/package" --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
+/usr/bin/open -a "$work/package/OChat.app"
+```
+
+`package` enables `OCHAT_DESKTOP` for its own build and finds the GPUIO libraries through the supplied prefix. Regular OChat builds use the existing toolchain without GPUIO. The resulting archive is `OChat.app.zip`. Its `package.json` records the executable and bundle resource digests, the GPUIO source and bridge, the macOS minimum, and the Mach-O loader dependencies. The package is intended for development and qualification on the recorded host. Installed-workflow qualification, signing and distribution are separate milestones.
+
+Use **⌘K** to search commands, **⌘1** for Sessions, and **⌘[** and **⌘]** to move through available route history. The rail moves into a sidebar drawer on narrow windows. Escape closes the launcher or drawer. Closing the last window keeps the app running, so clicking the Dock icon reopens the workbench. Bundled resources include IBM Plex Mono Regular and Medium with the upstream SIL Open Font License and the Lucide icon license. The app verifies the fonts through CoreText and falls back to Menlo if either face fails to load.
+
+## Native qualification
+
+Quit the open workbench before the test so the extracted candidate receives its own activation and reopen events. Run in an active graphical session with Accessibility and Screen Recording allowed for the terminal or automation process.
+
+```sh
+source_name=$(node -p 'require("./desktop/pins.json").gpuio.directory')
+source="$work/gpuio/$source_name"
+/usr/bin/python3 -B desktop/qualification.py qualify --profile smoke \
+  --package "$work/package" --gpuio-source "$source" --prefix "$work/gpuio/prefix" \
+  --output "$work/qualification"
+```
+
+Smoke extracts the exact archive outside the checkout, verifies file digests, and runs the app with a private home and temp directory. The child is denied access to the checkout and staging directories. The receipt records the loader dependencies and bundled resources of the extracted executable and the native 1280 × 800 and 390 × 760 captures. It verifies launcher keyboard input and focus return, sidebar visibility, native Close, same-process reopen, and Quit. The native loader can still use the host’s platform frameworks and any declared development-host libraries. A successful shell smoke is evidence for this artifact on this host. The installed authoring workflow exercises its own consumer environment.
+
+The optional shared-shell fixture exercises actual native keyboard and accessibility behavior for the ordinary and destructive confirmation sheets. It also drives Library → Conversation → Agent Studio → Return, Back and Forward with a test session ID shared by two separate hosts. The fixture is never copied into the application bundle.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/env OCHAT_DESKTOP=true OCAMLPATH="$work/gpuio/prefix/lib" \
+  dune build --build-dir _build --no-config --cache=disabled desktop/acceptance/shell_fixture.exe
+/usr/bin/python3 -B desktop/acceptance/shell_fixture.py \
+  --fixture _build/default/desktop/acceptance/shell_fixture.exe \
+  --resources desktop/resources --gpuio-scripts "$source/scripts" \
+  --output "$work/shell-fixture"
+```
+
+CI routes desktop smoke and integrated profiles through the same producer. The integrated profile additionally requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. A draft or unrelated change does not run native desktop qualification.

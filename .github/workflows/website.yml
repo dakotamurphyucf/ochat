@@ -527,9 +527,92 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+  desktop-qualify:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'smoke' || needs.changes.outputs.desktop == 'integrated'
+    runs-on: macos-15
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      OCHAT_DARWIN_PROFILE: github
+      OCHAT_DARWIN_JOBS: '2'
+      CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DESKTOP_PROFILE: ${{ needs.changes.outputs.desktop }}
+    outputs:
+      revision: ${{ steps.qualify.outputs.revision }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+      profile: ${{ steps.qualify.outputs.profile }}
+      artifactSha256: ${{ steps.qualify.outputs.artifactSha256 }}
+      smokeSha256: ${{ steps.qualify.outputs.smokeSha256 }}
+      sessionSha256: ${{ steps.qualify.outputs.sessionSha256 }}
+      authoringSha256: ${{ steps.qualify.outputs.authoringSha256 }}
+      evidenceId: ${{ steps.evidence.outputs.artifact-id }}
+      evidenceSha256: ${{ steps.evidence.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ env.CI_HEAD_SHA }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: website/.nvmrc
+      - id: candidate
+        name: Validate the candidate and stage the pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
+          git diff-index --quiet HEAD --
+          if [[ "$DESKTOP_PROFILE" == integrated ]]; then
+            test -f desktop/acceptance/session.py
+            test -f desktop/acceptance/authoring.py
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/ochat-desktop.XXXXXXXX")
+          printf 'root=%s\n' "$work" >> "$GITHUB_OUTPUT"
+          node scripts/bootstrap-darwin.mjs create "$work/bootstrap"
+          rustup=$(command -v rustup)
+          node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+            /usr/bin/python3 -B desktop/qualification.py stage-gpuio \
+            --output "$work/gpuio" --rustup "$rustup"
+          bridge=$(node -p 'require(process.argv[1]).bridgeSha256' "$work/gpuio/stage.json")
+          node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+            /usr/bin/python3 -B desktop/qualification.py package --output "$work/package" \
+            --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
+      - id: qualify
+        name: Run selected scenarios against the exact extracted macOS bundle
+        env:
+          DESKTOP_WORK: ${{ steps.candidate.outputs.root }}
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_name=$(node -p 'require("./desktop/pins.json").gpuio.directory')
+          source="$DESKTOP_WORK/gpuio/$source_name"
+          xcrun swift -module-cache-path "$DESKTOP_WORK/swift-cache" "$source/scripts/ci_macos_display.swift" --apply
+          xcrun swift -module-cache-path "$DESKTOP_WORK/swift-cache" "$source/scripts/ci_macos_display.swift" --check
+          /usr/bin/python3 -B desktop/qualification.py qualify --profile "$DESKTOP_PROFILE" \
+            --package "$DESKTOP_WORK/package" --gpuio-source "$source" \
+            --prefix "$DESKTOP_WORK/gpuio/prefix" --output "$DESKTOP_WORK/qualification"
+      - id: evidence
+        name: Upload the exact workbench archive and native evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-native-${{ github.run_id }}-${{ github.run_attempt }}
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            ${{ steps.candidate.outputs.root }}/gpuio/stage.json
+            ${{ steps.candidate.outputs.root }}/package/OChat.app.zip
+            ${{ steps.candidate.outputs.root }}/package/package.json
+            ${{ steps.candidate.outputs.root }}/qualification/**/*.json
+            ${{ steps.candidate.outputs.root }}/qualification/**/*.log
+            ${{ steps.candidate.outputs.root }}/qualification/**/*.png
   release-gate:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    needs: [changes, semantics, framework-plan, framework, website, browser, website-qualification, darwin-prepare, darwin-qualify]
+    needs: [changes, semantics, framework-plan, framework, website, browser, website-qualification, darwin-prepare, darwin-qualify, desktop-qualify]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

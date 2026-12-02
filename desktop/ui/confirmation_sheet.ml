@@ -32,6 +32,7 @@ let create
       ; Border_width 1.
       ; Radius 18.
       ; Shadows [ shadow ]
+      ; Max_width (Length.percent_exn (if compact then 92. else 100.))
       ; Max_height (Length.percent_exn (if compact then 95. else 85.))
       ; Overflow_y Scroll
       ]

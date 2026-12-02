@@ -1,0 +1,7 @@
+(executable
+ (name ochat_desktop)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries core eio eio.unix gpuio gpuio.eio bonsai ochat_desktop_ui)
+ (preprocess
+  (pps ppx_jane)))

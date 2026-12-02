@@ -1,0 +1,125 @@
+open! Core
+open Gpuio
+open Ochat_desktop_ui
+module App = Gpuio_eio.App
+module Cont = Bonsai.Cont
+open Cont.Let_syntax
+
+module Confirmation = struct
+  type t =
+    | Save
+    | Delete
+
+  let title = function
+    | Save -> "Save test draft?"
+    | Delete -> "Delete test draft?"
+  ;;
+
+  let action = function
+    | Save -> "Save draft"
+    | Delete -> "Delete draft"
+  ;;
+end
+
+let shell_fixture ~app ~resources ~window graph =
+  let selected, select = Cont.state (None : Confirmation.t option) graph in
+  let result, set_result = Cont.state "Draft unchanged" graph in
+  let open Agent_protocol in
+  let generator byte = Id.Generator.create ~bytes:(fun size -> String.make size byte) in
+  let session_id = Id.Session.create_with (generator 's') in
+  let host byte =
+    Session_ref.create ~server_id:(Id.Server.create_with (generator byte)) ~session_id
+  in
+  let host_a = host 'a' in
+  let host_b = host 'b' in
+  let label session = if Session_ref.equal session host_a then "Host A" else "Host B" in
+  let slots =
+    let%arr selected = selected
+    and select = select
+    and result = result
+    and set_result = set_result in
+    let content title body =
+      { Workbench.title; body; inspector = None; developer_dock = None }
+    in
+    let button label on_press = Desktop_theme.button ~label ~on_press () in
+    let library (context : Workbench.context) =
+      let controls =
+        [ button "Open Host A session" (fun () -> context.navigate (Conversation host_a))
+        ; button "Open Host B session" (fun () -> context.navigate (Conversation host_b))
+        ; button "Show save confirmation" (fun () -> select (Some Save))
+        ; button "Show delete confirmation" (fun () -> select (Some Delete))
+        ; View.text result
+        ]
+      in
+      let alert =
+        Option.map selected ~f:(fun selection ->
+          let dismiss outcome () =
+            Bonsai.Effect.Many [ set_result outcome; select None ]
+          in
+          Confirmation_sheet.create
+            ~key:(Key.of_string_exn "fixture-confirmation")
+            ~title:(Confirmation.title selection)
+            ~description:"Change the local fixture draft."
+            ~cancel:(dismiss "Draft unchanged")
+            ~confirm_label:(Confirmation.action selection)
+            ~confirm:(dismiss (Confirmation.action selection ^ " accepted"))
+            ~confirm_enabled:true
+            ~destructive:
+              (match selection with
+               | Delete -> true
+               | Save -> false)
+            ~compact:(Workbench.Layout.compact context.layout))
+      in
+      content "Sessions" (View.column (controls @ Option.to_list alert))
+    in
+    let conversation session (context : Workbench.context) =
+      let title = label session ^ " conversation" in
+      content
+        title
+        (button
+           ("Open Agent Studio from " ^ label session)
+           (fun () -> context.navigate (Studio { origin = Some session })))
+    in
+    let studio ~origin (_ : Workbench.context) =
+      let title =
+        Option.value_map origin ~default:"Agent Studio" ~f:(fun session ->
+          "Agent Studio from " ^ label session)
+      in
+      content title (View.text title)
+    in
+    fun ~layout:_ ~resources:_ ->
+      { Workbench.library
+      ; conversation = Some conversation
+      ; studio = Some studio
+      ; runtime_hosts = None
+      ; sidebar = None
+      ; status = "Shell fixture"
+      }
+  in
+  Workbench.component
+    ~app
+    ~resources
+    ~window
+    ~initial_width:960.
+    ~initial_height:700.
+    ~slots
+    graph
+;;
+
+let () =
+  let directory = Stdlib.Sys.argv.(1) in
+  let (_ : Desktop_theme.mono_face) =
+    Desktop_theme.configure_mono ~resource_directory:directory
+  in
+  App.run ~motion:System (fun env app ->
+    let resources = Resources.load Eio.Path.(Eio.Stdenv.fs env / directory) in
+    App.open_window
+      app
+      ~chrome:Custom
+      ~title:"OChat shell qualification"
+      ~width:960.
+      ~height:700.
+      (fun window -> shell_fixture ~app ~resources ~window)
+    |> Or_error.ok_exn
+    |> (ignore : App.Window.t -> unit))
+;;

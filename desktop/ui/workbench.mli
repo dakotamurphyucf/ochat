@@ -1,0 +1,60 @@
+open! Core
+
+type action = unit Bonsai.Effect.t
+
+module Layout : sig
+  type t
+
+  val width : t -> float
+  val height : t -> float
+  val compact : t -> bool
+end
+
+module Route : sig
+  type t =
+    | Library
+    | Conversation of Agent_protocol.Session_ref.t
+    | Studio of { origin : Agent_protocol.Session_ref.t option }
+    | Runtime_hosts
+  [@@deriving equal]
+end
+
+type content =
+  { title : string
+  ; body : action Gpuio.View.t
+  ; inspector : action Gpuio.View.t option
+  ; developer_dock : action Gpuio.View.t option
+  }
+
+type context =
+  { layout : Layout.t
+  ; navigate : Route.t -> action
+  }
+
+type slots =
+  { library : context -> content
+  ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
+  ; studio : (origin:Agent_protocol.Session_ref.t option -> context -> content) option
+  ; runtime_hosts : (context -> content) option
+  ; sidebar : action Gpuio.View.t option
+  ; status : string
+  }
+
+(** Mount the workbench for one exact window. A slot navigates by sending a route
+    through its context. Conversation and originating Studio preserve the exact
+    host-qualified reference. A destination rechecks authorization before any
+    operation, including on Back or return to the originating session. Library
+    and conversation controllers keep their saved query, drafts and scroll state
+    outside the view. Shell route entry focuses the first eligible native control
+    in that route's surface. A slot with a specific surviving focus target can use
+    its widget's public focus controller once mounted. Modal focus restoration
+    uses GPUIO's native policy. *)
+val component
+  :  app:Gpuio_eio.App.t
+  -> resources:Resources.t
+  -> window:Gpuio_eio.App.Window.t
+  -> initial_width:float
+  -> initial_height:float
+  -> slots:(layout:Layout.t -> resources:Resources.registered -> slots) Bonsai.Cont.t
+  -> Bonsai.Cont.graph
+  -> action Gpuio.View.t Bonsai.Cont.t

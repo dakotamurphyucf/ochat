@@ -1,0 +1,20 @@
+{
+  "gpuio": {
+    "commit": "ac6f67de76be298e7e79f4796d1292c0a4b1bb83",
+    "tree": "acbaf63d53ad7e987d4ce875ab6038645883303d",
+    "epoch": 3,
+    "source": "https://github.com/dakotamurphyucf/gpuio/releases/download/v0.1.0-preview.2/gpuio-v0.1.0-preview.2-source.tar.gz",
+    "directory": "gpuio-v0.1.0-preview.2",
+    "sha256": "3da36ff2120051f805221a124b787190333efaf7c79a81e9e3675db552c12365",
+    "rust": "1.97.1",
+    "vendor": ["abstract_algebra", "bonsai", "incr_dom", "incr_map", "incr_select", "incremental", "ppx_pattern_bind", "virtual_dom"]
+  },
+  "fonts": {
+    "commit": "ba3013d72a8419a22c758cc51c44e04ac7ea565b",
+    "files": {
+      "Fonts/IBMPlexMono-Regular.otf": "372fe8f8a459baef84ee346b0a478084e80c46bd299a0c27bcb0f3412f5a9d28",
+      "Fonts/IBMPlexMono-Medium.otf": "f7db820bddfbf7fce52946e69fee89a150938d401d82850cdf975b2c4c31b97b",
+      "Fonts/OFL.txt": "7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da"
+    }
+  }
+}

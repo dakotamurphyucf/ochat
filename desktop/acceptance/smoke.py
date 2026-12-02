@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Exercise the exact extracted workbench using native macOS events and AX."""
+
+import argparse
+import ctypes as C
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from qualification import BINARY, BUNDLE, REPO, check_host, digest, extract, run, write_json
+
+TITLE = "OChat Desktop"
+COMMAND = 1 << 20
+KEY_K = 40
+KEY_Q = 12
+KEY_ESCAPE = 53
+
+
+def wait(condition, description, child, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            raise RuntimeError(f"Desktop closed prematurely ({child.returncode}): {description}")
+        result = condition()
+        if result:
+            return result
+        time.sleep(0.05)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def find(mac, label, role=None):
+    node = mac.find(TITLE, label, role)
+    if node:
+        mac.release(node)
+    return bool(node)
+
+
+def verify_focus(mac, node):
+    focused = mac.attr(mac.app, "AXFocusedUIElement")
+    if not focused:
+        return False
+    try:
+        equal = mac.cf.CFEqual
+        equal.restype, equal.argtypes = C.c_bool, [C.c_void_p, C.c_void_p]
+        return bool(equal(focused, node))
+    finally:
+        mac.release(focused)
+
+
+def window_dimensions(mac):
+    window = mac.window(TITLE)
+    if not window:
+        return None
+    size = None
+    try:
+        size = mac.attr(window, "AXSize")
+        read = mac.ax.AXValueGetValue
+        read.restype, read.argtypes = C.c_bool, [C.c_void_p, C.c_int, C.c_void_p]
+        dimensions = (C.c_double * 2)()
+        if size and read(size, 2, dimensions):
+            return tuple(dimensions)
+        return None
+    finally:
+        if size:
+            mac.release(size)
+        mac.release(window)
+
+
+def deny_profile(paths):
+    return '(version 1)\n(allow default)\n' + ''.join(
+        f'(deny file-read* file-write* (subpath {json.dumps(str(path))}))\n'
+        for path in paths
+    )
+
+
+def exercise(binary, width, height, output, mac_class, screenshot, sandbox):
+    label = f"{width}x{height}"
+    launch = output / f"launch-{label}"
+    launch.mkdir(mode=0o700)
+    for name in ("home", "tmp"):
+        (launch / name).mkdir(mode=0o700)
+    environment = {"HOME": str(launch / "home"), "TMPDIR": str(launch / "tmp"),
+                   "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+    with (output / f"native-{label}.log").open("xb") as log:
+        child = subprocess.Popen([*sandbox, binary, "--content-width", str(width), "--content-height", str(height)],
+                                 cwd=launch, env=environment, start_new_session=True,
+                                 stdout=log, stderr=subprocess.STDOUT)
+        try:
+            mac = mac_class(child.pid, child)
+            wait(lambda: find(mac, "Session overview"), "the Sessions heading", child)
+            wait(lambda: find(mac, "No runtime connected"), "the empty catalog's status", child)
+            wait(lambda: find(mac, "Connect a runtime"), "the unavailable catalog heading", child)
+            wait(lambda: find(mac, "Session library"), "the Sessions library", child)
+            actual = wait(lambda: window_dimensions(mac), "the native window size", child)
+            if any(abs(observed - expected) > 2 for observed, expected in zip(actual, (width, height))):
+                raise RuntimeError(f"Native window size {actual} did not match {label} logical points")
+            screenshot(mac, output / f"native-sessions-{label}.png", title=TITLE)
+            search = mac.wait_find(TITLE, "Search or run a command", "AXButton")
+            try:
+                mac.set(search, "AXFocused", mac.true)
+                wait(lambda: verify_focus(mac, search), "the native Search button focus", child)
+                mac.key(KEY_K, COMMAND)
+                wait(lambda: find(mac, "Search or run a command", "AXComboBox"),
+                     "the keyboard launcher", child)
+                mac.key(KEY_ESCAPE)
+                wait(lambda: verify_focus(mac, search), "Escape to restore launcher focus", child)
+            finally:
+                mac.release(search)
+
+            sidebar = mac.wait_find(TITLE, "Toggle sidebar", "AXButton")
+            try:
+                if width <= 660:
+                    if find(mac, "Sessions", "AXButton"):
+                        raise RuntimeError("Compact sidebar was visible before opening the drawer")
+                    mac.perform(sidebar, "AXPress")
+                    wait(lambda: find(mac, "Close", "AXButton"), "the compact drawer", child)
+                    screenshot(mac, output / f"native-drawer-{label}.png", title=TITLE)
+                    mac.key(KEY_ESCAPE)
+                    wait(lambda: not find(mac, "Close", "AXButton"), "the drawer to close", child)
+                else:
+                    wait(lambda: find(mac, "Sessions", "AXButton"), "the regular sidebar", child)
+                    mac.perform(sidebar, "AXPress")
+                    wait(lambda: not find(mac, "Sessions", "AXButton"), "the sidebar to hide", child)
+                    mac.perform(sidebar, "AXPress")
+                    wait(lambda: find(mac, "Sessions", "AXButton"), "the sidebar to show again", child)
+            finally:
+                mac.release(sidebar)
+
+            mac.close(TITLE)
+            wait(lambda: not mac.has_window(TITLE), "native Close to retire the window", child)
+            subprocess.run(["/usr/bin/open", "-a", binary.parents[2]], check=True, timeout=15)
+            wait(lambda: find(mac, "Session overview"), "Dock reopen in the same process", child)
+            mac.key(KEY_Q, COMMAND)
+            if child.wait(timeout=15) != 0:
+                raise RuntimeError(f"Desktop quit failed ({child.returncode})")
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=5)
+    log = (output / f"native-{label}.log").read_text(errors="replace")
+    for line in ("OChat Desktop fonts: IBM Plex Mono Regular and Medium",
+                 "OChat Desktop resources: 7 SVGs published", "OChat Desktop brand: decoded"):
+        if line not in log:
+            raise RuntimeError(f"Missing bundle resource evidence: {line}")
+    return {"requestedContentSize": [width, height], "observedWindowSize": list(actual)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--gpuio-scripts", type=Path, required=True)
+    parser.add_argument("--gpuio-prefix", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    check_host()
+    sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+
+    Mac.require_accessibility()
+    output = args.output.resolve()
+    output.mkdir()
+    extracted = output / "extracted"
+    extracted.mkdir()
+    package_dir = args.package.resolve(strict=True)
+    manifest = extract(package_dir, extracted)
+    binary = extracted / BINARY
+    source = args.gpuio_scripts.resolve(strict=True).parent
+    prefix = args.gpuio_prefix.resolve(strict=True)
+    stage = {source.parent} if source.parent == prefix.parent else {source, prefix}
+    denied = sorted({REPO, package_dir, *stage})
+    if any(path == Path("/") or binary.is_relative_to(path) for path in denied):
+        raise ValueError("Extract the test package outside all development roots")
+    sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(denied)]
+    for path in denied:
+        check = subprocess.run([*sandbox, "/usr/bin/stat", "-f", "%N", path], capture_output=True,
+                               text=True, timeout=10)
+        if check.returncode != 1 or "Operation not permitted" not in check.stderr:
+            raise RuntimeError(f"Could not verify the development-root read denial: {path}")
+    loaded = run("/usr/bin/otool", "-L", binary, capture=True).splitlines()[1:]
+    if loaded != manifest["nativeDependencies"]:
+        raise ValueError("Extracted loader dependencies differ from the package receipt")
+    layouts = [exercise(binary, *dimensions, output, Mac, screenshot, sandbox)
+               for dimensions in [(1280, 800), (390, 760)]]
+    if digest(binary) != manifest["files"][BINARY]:
+        raise ValueError("The tested executable bytes changed")
+    write_json(output / "smoke.json", {
+        "artifactSha256": manifest["artifactSha256"],
+        "bundle": BUNDLE,
+        "loaderDependencies": loaded,
+        "resourceFiles": [file for file in manifest["files"] if "/Resources/" in file],
+        "deniedDevelopmentRoots": [str(path) for path in denied],
+        "executableSha256": manifest["files"][BINARY],
+        "layouts": layouts,
+        "checks": ["sessions", "catalog-status", "native-launcher-keyboard", "escape-focus-return",
+                   "native-sidebar", "native-close", "reopen-same-process", "native-quit", "bundled-fonts"],
+        "outcome": "pass",
+        "revision": manifest["revision"],
+    })
+
+
+if __name__ == "__main__":
+    main()
