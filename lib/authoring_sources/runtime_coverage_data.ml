@@ -1190,7 +1190,7 @@ let implementation_sources =
   ; ( "lib/agent_client/developer_trace_connection.ml"
     , "a737c2bc921e42546ae3ae8165eae078a409861563acbb61782db870dcf4adf6" )
   ; ( "lib/agent_client/connection.ml"
-    , "dacddb53fd650d1819f2158a359a787753bf211951fb3b4165268967375e59b5" )
+    , "17a0af102beb1432d9d97aa8d3dc1f419391f29b88b37b20cadf89eaa9e08686" )
   ; ( "lib/agent_client/transport.ml"
     , "d39a1097e48c06192980ded2c44f4d268d7f93d333a3fe2227f30fb8ac0c6ab6" )
   ; ( "lib/agent_client/in_memory.ml"

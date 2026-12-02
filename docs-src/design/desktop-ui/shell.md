@@ -23,7 +23,7 @@ Use a centered dialog with the shared surface. Search row insets 13×16, search 
 
 - A blank search exposes navigation and commands. Typing searches available command descriptions and the authorized library, including matching conversation text. Show a short excerpt and retain the source hit. Enter from the field opens the first match; arrows move through the field/results and Return activates the focused result.
 - Scope search by host and workspace policy. Keep the specific host and original message locator through display and activation; revalidate when results change. More than 12 session hits offers a route to the full paginated library. A stale result refreshes instead of opening another session.
-- Inspector commands operate on the visible conversation after rechecking host/session identity. Studio REPL and Testing commands open the corresponding panel. Navigation itself never issues a model turn.
+- The launcher takes command labels, help and availability from the [shared command registry](../../../lib/agent_client/session_commands.mli). Inspector commands operate on the visible conversation after rechecking host/session identity. Studio REPL and Testing commands open the corresponding panel. Navigation itself never issues a model turn.
 - The first launch opens Sessions. Restore the last available route and retained drafts thereafter. An offline, changed-identity, missing, archived or explicitly stopped destination presents the recovery path for that original session. Window restoration, reconnect and retry are separate actions. Opening a source from a conversation gives Studio an origin-aware return link and keeps that conversation’s source pinned.
 
 ## New Session

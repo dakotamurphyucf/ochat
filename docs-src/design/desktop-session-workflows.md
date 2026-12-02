@@ -41,7 +41,45 @@ remote host selection and full session management can ship independently.
 | Effective model, configuration and provider login | The installed provider CLI uses selected host login/status/challenge/cancel/logout operations. Session configuration reports effective values and accepts a validated patch. [Provider CLI](../../bin/provider_commands.ml) · [Configuration](../../lib/agent_protocol/session_configuration.mli) | Surface effective settings and next-request changes separately. Initiate the host's login flow and present only shared nonsecret status and authorized challenge data. TUI private client-side typeahead execution is outside the selected desktop scope. |
 | Goals, Runs and automation | Managed completion uses shared Run admission/status. Goal and recurrence clients expose existing sessions and authored fresh runs; the service owns due times, occurrence history and late/missed policy. [Run views](../../lib/agent_client/run_views.mli) · [Goals](../../lib/agent_client/goal_controls.mli) · [Recurrence](../agent-server/recurring-automation.md) | Reuse exact plan/source admission and typed results. Expose selected goal and interval/calendar controls and host availability policy through the shared scheduler. IDE run/test tools retain their developer-specific source and execution views. |
 | Skills, instruction packages and context | Existing instruction APIs expose selection, availability and control. Recovery APIs expose scoped bounded reads, transition/rollover status and explicit note shares. [Instruction controls](../../lib/agent_client/instruction_controls.mli) · [Recovery windows](../../lib/agent_client/recovery_windows.mli) | Reflect effective capability state under current host scope. A per-session note share is an explicit owner operation with a selected note basis, recipient, expiry and revocation. Package selection confers no tool permissions. |
-| Discover commands | The TUI has a small modal command set and individual CLI entry points. It lowercases whole command lines and includes draft editing, deletion, compaction, work and shell-security actions. [Terminal command dispatch](../../lib/chat_tui/controller_cmdline.ml) | Share command IDs, typed arguments, context availability and help with the terminal work. The approved desktop design will choose presentation and resolve text-input/command entry behavior. |
+| Discover commands | The TUI has a small modal command set and individual CLI entry points. Its legacy parser lowercases whole command lines. [Terminal command dispatch](../../lib/chat_tui/controller_cmdline.ml) | Share stable command IDs, typed arguments, context availability, help and guarded dispatch. [Session command contract](../../lib/agent_client/session_commands.mli) |
+
+## Shared commands
+
+`Agent_client.Session_commands` is the shared contract for the
+[Workbench launcher](desktop-ui/shell.md) and
+[Conversation composer](desktop-ui/conversation.md#commands-in-session-context). The launcher combines its command rows
+with separate authorized session search results. The composer offers the ten
+session rows in a conversation. [OCH-795](https://linear.app/ochat/issue/och-795)
+owns desktop presentation and native keyboard, draft and focus acceptance.
+[OCH-113](https://linear.app/ochat/issue/och-113) owns terminal adoption and
+input-mode behavior.
+
+| Surface | Registered commands |
+| --- | --- |
+| Session | `find`, `details`, `runs`, `goals`, `schedules`, `skills`, `recovery`, `source`, `continue`, `cancel` |
+| Launcher destinations | `sessions`, `attention`, `new`, `hosts`, `organize`, `studio`, `testing`, `repl` |
+| Terminal additions | `compact` (`c`, `cmp`) and `work` (`jobs`) |
+
+A selected surface chooses literal input or explicit command mode. Explicit
+commands accept a leading slash and the terminal also accepts colon aliases.
+Only command names and aliases match case-insensitively. `find` optionally
+seeds the existing Find query with the original bytes. `source` takes its exact path and revision
+from the currently authorized source pin. Completion lists command metadata and
+availability from the current observation. It performs no reads, mutations or
+inference. The registry rejects unknown commands, arguments on other commands,
+and multiline or malformed command input. Terminal editor commands, submit,
+quit, shell-security controls and destructive history edits retain their existing
+entry points. Account and model changes use the existing provider and session
+configuration services.
+
+The activation captures the observed Initialize, frontend route epoch and exact
+host-qualified session, generation and attachment when selected. The next
+observation must still authorize the same target. Selected continuation,
+cancellation and compaction enter the existing authorized client operation with
+the shown revision or operation ID and verify the selection at serialized request
+admission. Source and inspector navigation enter their destination's ordinary
+authorized read path. A command outcome that arrives after the route changes
+stays with the original invocation and its receipt.
 
 ## State and recovery
 

@@ -1060,6 +1060,34 @@ let non_history_response = function
 
 let request_without_history t command = non_history_response (request t command)
 
+module Selection_guard = struct
+  type t =
+    { initialized_as : P.Initialize.Response.t
+    ; still_selected : unit -> bool
+    }
+
+  let create ~initialized_as ~still_selected = { initialized_as; still_selected }
+end
+
+let request_selected_control t ~(guard : Selection_guard.t) command =
+  match command with
+  | P.Command.Session_continue_history _ | Session_cancel_operation _ | Session_compact _
+    ->
+    with_request_lock t (fun () ->
+      if
+        Option.exists (initialization t) ~f:(phys_equal guard.initialized_as)
+        && guard.still_selected ()
+      then non_history_response (request_locked t command)
+      else
+        Error
+          (P.Error.create
+             Interrupted
+             ~message:"session command selection or connection changed"
+             ~retryable:false
+             ()))
+  | _ -> Error (P.Error.invalid_request "expected selected session control")
+;;
+
 type recovery_command =
   | Enable of P.Recovery_query.Enable.t
   | List_windows of P.Recovery_query.List_windows.t

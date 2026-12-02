@@ -199,6 +199,35 @@ val cancel_operation
   -> Agent_protocol.Id.Operation.t
   -> (Agent_protocol.Session.t, Agent_protocol.Error.t) result
 
+(** These variants retain ordinary command receipts while checking selection and
+    authority at serialized admission. They do not create an attachment. *)
+module Selected_control : sig
+  module Request : sig
+    type t =
+      | Continue of
+          { generation : int
+          ; revision : int64
+          }
+      | Cancel of Agent_protocol.Id.Operation.t
+      | Compact of { revision : int64 }
+    [@@deriving equal]
+  end
+
+  module Outcome : sig
+    type t =
+      | Continued of Agent_protocol.Method_result.History_continue.t
+      | Cancellation_requested of Agent_protocol.Session.t
+      | Compacted of Agent_protocol.Session.t
+  end
+
+  val execute
+    :  t
+    -> guard:Connection.Selection_guard.t
+    -> attachment_id:Agent_protocol.Id.Attachment.t
+    -> Request.t
+    -> (Outcome.t, Agent_protocol.Error.t) result
+end
+
 val respond_permission
   :  t
   -> permission_id:Agent_protocol.Id.Permission.t

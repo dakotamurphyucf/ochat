@@ -17,6 +17,26 @@ val request_without_history
   -> Agent_protocol.Command.t
   -> (Agent_protocol.Method_result.t, Agent_protocol.Error.t) result
 
+(** A preflight for a selected session control. [still_selected] must be a
+    read-only, non-yielding check of the caller's current observation. *)
+module Selection_guard : sig
+  type t
+
+  val create
+    :  initialized_as:Agent_protocol.Initialize.Response.t
+    -> still_selected:(unit -> bool)
+    -> t
+end
+
+(** Recheck the exact Initialize and current selection on the serialized request
+    lane. Only continue-history, cancel-operation and compact are accepted. The
+    ordinary receipt and authorization paths remain in effect. *)
+val request_selected_control
+  :  t
+  -> guard:Selection_guard.t
+  -> Agent_protocol.Command.t
+  -> (Agent_protocol.Method_result.t, Agent_protocol.Error.t) result
+
 type recovery_command =
   | Enable of Agent_protocol.Recovery_query.Enable.t
   | List_windows of Agent_protocol.Recovery_query.List_windows.t

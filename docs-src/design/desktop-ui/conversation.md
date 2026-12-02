@@ -364,8 +364,8 @@ available action. Escape dismisses the list and keeps the typed draft. A
 successful command consumes its one-line slash input. Opening via the
 button preserves ordinary draft text and caret. On choosing a navigation
 command transfer focus to its destination and restore the editor caret on
-return. Forward the existing action and context to the typed command
-registry. The workbench launcher can expose the same available capability
+return. Forward the existing action and context to the [shared command
+registry](../../../lib/agent_client/session_commands.mli). The workbench launcher can expose the same available capability
 destinations in the selected session and still verifies the host/session
 context at invocation. [Workbench launcher](shell.md)
 

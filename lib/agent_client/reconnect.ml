@@ -577,6 +577,11 @@ let cancel_operation t operation_id =
   with_handle t (fun handle -> Session_handle.cancel_operation handle operation_id)
 ;;
 
+let execute_selected_control t ~guard ~attachment_id request =
+  with_handle t (fun handle ->
+    Session_handle.Selected_control.execute handle ~guard ~attachment_id request)
+;;
+
 let respond_permission t ~permission_id ~permission_generation ~choice ~reason =
   with_handle t (fun handle ->
     Session_handle.respond_permission

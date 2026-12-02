@@ -28,10 +28,12 @@
   goal_controls
   recurrence_controls
   session_handle
+  session_commands
+  session_command_catalog
   completion_view
   canonical_export
   reconnect)
  (libraries core eio base64 digestif ochat.agent_protocol ochat.transcript ochat.document_schema ochat.chatml_source)
- (private_modules authoring_connection)
+ (private_modules authoring_connection session_command_catalog)
  (preprocess
   (pps ppx_jane)))

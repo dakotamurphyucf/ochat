@@ -124,6 +124,15 @@ val cancel_operation
   -> Agent_protocol.Id.Operation.t
   -> (Agent_protocol.Session.t, Agent_protocol.Error.t) result
 
+(** Use the already-owned handle under a selected command's exact physical
+    initialization/attachment guard. A reattach never retargets this command. *)
+val execute_selected_control
+  :  t
+  -> guard:Connection.Selection_guard.t
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> Session_handle.Selected_control.Request.t
+  -> (Session_handle.Selected_control.Outcome.t, Agent_protocol.Error.t) result
+
 val respond_permission
   :  t
   -> permission_id:Agent_protocol.Id.Permission.t

@@ -599,10 +599,16 @@ let last_error t = Eio.Mutex.use_ro t.mutex (fun () -> t.last_error)
 let await_closed t = Eio.Promise.await t.closed_signal
 let is_closed t = Eio.Mutex.use_ro t.mutex (fun () -> t.closed)
 
-let mutation_command t make extract =
+let mutation_command t ?guard make extract =
   let open Result.Let_syntax in
   let%bind idempotency_key = key () in
-  match Connection.request_without_history t.connection (make idempotency_key) with
+  let command = make idempotency_key in
+  let response =
+    match guard with
+    | None -> Connection.request_without_history t.connection command
+    | Some guard -> Connection.request_selected_control t.connection ~guard command
+  in
+  match response with
   | Ok result -> extract result
   | Error _ as failure -> failure
 ;;
@@ -793,9 +799,10 @@ let edit_history t ~expected_generation ~expected_revision edit =
           (Agent_protocol.Error.invalid_request "unexpected session.edit_history result"))
 ;;
 
-let continue_history t ~expected_generation ~expected_revision =
+let continue_history_with_guard t ~guard ~expected_generation ~expected_revision =
   mutation_command
     t
+    ?guard
     (fun idempotency_key ->
        Session_continue_history
          { session_id = t.session_id
@@ -829,9 +836,10 @@ let delete_history t ~expected_revision history_id =
         Error (Agent_protocol.Error.invalid_request "unexpected history deletion result"))
 ;;
 
-let compact t ~expected_revision =
+let compact_with_guard t ~guard ~expected_revision =
   mutation_command
     t
+    ?guard
     (fun idempotency_key ->
        Session_compact
          { session_id = t.session_id
@@ -844,9 +852,10 @@ let compact t ~expected_revision =
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected compact result"))
 ;;
 
-let cancel_operation t operation_id =
+let cancel_operation_with_guard t ~guard operation_id =
   mutation_command
     t
+    ?guard
     (fun idempotency_key ->
        Session_cancel_operation
          { session_id = t.session_id
@@ -858,6 +867,65 @@ let cancel_operation t operation_id =
       | Session_cancel_operation result -> Ok result.session
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected cancel result"))
 ;;
+
+let continue_history t ~expected_generation ~expected_revision =
+  continue_history_with_guard t ~guard:None ~expected_generation ~expected_revision
+;;
+
+let compact t ~expected_revision = compact_with_guard t ~guard:None ~expected_revision
+
+let cancel_operation t operation_id =
+  cancel_operation_with_guard t ~guard:None operation_id
+;;
+
+module Selected_control = struct
+  module Request = struct
+    type t =
+      | Continue of
+          { generation : int
+          ; revision : int64
+          }
+      | Cancel of Agent_protocol.Id.Operation.t
+      | Compact of { revision : int64 }
+    [@@deriving equal]
+  end
+
+  module Outcome = struct
+    type t =
+      | Continued of Agent_protocol.Method_result.History_continue.t
+      | Cancellation_requested of Agent_protocol.Session.t
+      | Compacted of Agent_protocol.Session.t
+  end
+
+  let execute t ~guard ~attachment_id request =
+    if not (Agent_protocol.Id.Attachment.equal (attachment t).id attachment_id)
+    then
+      Error
+        (Agent_protocol.Error.invalid_request
+           "session command requires the selected attachment")
+    else (
+      let guard = Some guard in
+      let open Result.Let_syntax in
+      match (request : Request.t) with
+      | Continue { generation; revision } ->
+        let%map receipt =
+          continue_history_with_guard
+            t
+            ~guard
+            ~expected_generation:generation
+            ~expected_revision:revision
+        in
+        Outcome.Continued receipt
+      | Cancel operation ->
+        let%map session = cancel_operation_with_guard t ~guard operation in
+        Outcome.Cancellation_requested session
+      | Compact { revision } ->
+        let%map session =
+          compact_with_guard t ~guard ~expected_revision:(Some revision)
+        in
+        Outcome.Compacted session)
+  ;;
+end
 
 let respond_permission t ~permission_id ~permission_generation ~choice ~reason =
   mutation_command
