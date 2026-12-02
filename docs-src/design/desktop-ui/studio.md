@@ -205,6 +205,8 @@ The service keeps a 24-entry transcript projection and one original unresolved a
 
 The focused fixture mounts a real saved Embedded capture in the native Studio shell. Its `--verify` entry covers the typed service and its native acceptance uses the same executable for the approved dock, tab and expanded sequence. Production Studio editor and project routing are integrated separately. [Fixture](../../../desktop/studio/tests/repl_acceptance.ml) · [Native exercise](../../../desktop/studio/tests/repl_acceptance.py)
 
+Run the native exercise from the logged-in macOS GUI session with its user `HOME`, Darwin `TMPDIR` and UTF-8 locale so AppKit can activate Japanese Romaji/Hiragana in the fixture. The runner keeps the Embedded store under its supplied `--output` directory and restores the original input-source selection and enabled sources.
+
 Reference anchors `studio.js` functions `renderRepl`, `rememberReplView`, `setReplPlacement`, `focusRepl`, `createRepl`, `resetRepl` and `submitRepl`. Also see `.st-repl-*` in `studio-beauty.css` and `.frame:has(.st-workarea.st-repl-expanded)` in `shell-beauty.css`.
 
 ## Native implementation boundaries

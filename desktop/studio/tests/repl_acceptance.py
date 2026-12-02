@@ -271,12 +271,21 @@ def exercise(mac, log, output, width, height):
 
     # No direct-to-PID shortcuts during IME. The borrowed helper proves each
     # global key still belongs to this exact foreground child and restores TIS.
-    draft(mac, "Task.pure(17)")
+    draft(mac, DRAFT)
     press(mac, "Expand REPL")
     mac.release(mac.wait_find(TITLE, "Return to tab", "AXButton"))
     native_input(log, text=DRAFT)
     ime_output = output / "ime"
     ime_output.mkdir()
+    expected_preedit = DRAFT + "に"
+
+    def romaji_observation():
+        state = latest(log, "composer")
+        observed = state.get("text"), state.get("marked")
+        if observed in ((expected_preedit, True), (DRAFT + "ni", False)):
+            return state
+        return None
+
     sources = Sources(mac)
     try:
         with japanese_source(sources, ime_output):
@@ -313,9 +322,9 @@ def exercise(mac, log, output, width, height):
                     mac.key(code)
                     time.sleep(.15)
                 state = wait_for(
-                    lambda: (state if (state := latest(log, "composer")).get("marked")
-                             or state.get("text") == DRAFT + "ni" else None),
-                    "AppKit did not receive the Romaji keys",
+                    romaji_observation,
+                    f"AppKit did not produce marked Japanese text {expected_preedit!r} "
+                    "or deliver the literal Romaji keys",
                 )
                 if state["marked"]:
                     break
@@ -326,7 +335,7 @@ def exercise(mac, log, output, width, height):
             press(mac, "Return to tab")
             mac.wait_text(TITLE, "Finish composition or press Escape")
             assert visible(mac, "Return to tab", "AXButton")
-            preedit = native_input(log, marked=True)
+            preedit = native_input(log, text=expected_preedit, marked=True)
             for _ in range(3):
                 mac.key(53)
                 time.sleep(.3)
