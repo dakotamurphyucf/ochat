@@ -32,6 +32,32 @@ def digest(file):
     return sha256.hexdigest()
 
 
+def sdk_digest(prefix):
+    """Hash the staged SDK's relative filenames and contents, including OCaml libraries."""
+    entries = []
+    for file in sorted(prefix.rglob("*")):
+        if file.is_symlink() or not (file.is_dir() or file.is_file()):
+            raise ValueError("Unexpected SDK entry: " + str(file.relative_to(prefix)))
+        if file.is_file():
+            entries.append([file.relative_to(prefix).as_posix(), digest(file)])
+    return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()
+
+
+def verified_sdk(prefix, bridge):
+    receipt = prefix.parent / "stage.json"
+    if not receipt.exists():
+        return None
+    data = json.loads(receipt.read_text())
+    if data.get("source") != PINS["gpuio"] or data.get("bridgeSha256") != bridge:
+        raise ValueError("SDK staging receipt does not match the reviewed GPUIO pin and bridge")
+    recorded = data.get("sdkSha256")
+    if recorded is None:
+        return None  # Earlier staging receipts recorded only the native bridge.
+    if recorded != sdk_digest(prefix):
+        raise ValueError("Installed GPUIO SDK differs from the staged libraries")
+    return recorded
+
+
 def run(*command, capture=False, timeout=60, **kwargs):
     return subprocess.run(command, check=True, text=True, capture_output=capture,
                           timeout=timeout, **kwargs).stdout
@@ -91,7 +117,8 @@ def stage(output, archive, rustup):
     installed = digest(prefix / BRIDGE)
     if installed != digest(source / "_build/default/lib/native_default/libgpuio_native.a"):
         raise ValueError("Installed GPUIO bridge differs from the native producer")
-    write_json(output / "stage.json", {"source": pin, "bridgeSha256": installed, "rustc": version,
+    write_json(output / "stage.json", {"source": pin, "bridgeSha256": installed,
+                                      "sdkSha256": sdk_digest(prefix), "rustc": version,
                                       "ocaml": run("ocamlc", "-version", capture=True).strip()})
 
 
@@ -101,6 +128,7 @@ def package(output, prefix, expected_bridge):
     bridge = digest(prefix / BRIDGE)
     if bridge != expected_bridge:
         raise ValueError("Installed GPUIO bridge differs from the staged producer")
+    sdk = verified_sdk(prefix, bridge)
     for name, sha256 in PINS["fonts"]["files"].items():
         if digest(DESKTOP / "resources" / name) != sha256:
             raise ValueError(f"Bundled font input mismatch: {name}")
@@ -139,7 +167,8 @@ def package(output, prefix, expected_bridge):
     run("/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent", bundle, archive, timeout=180)
     worktree_changes = run("/usr/bin/git", "status", "--porcelain", cwd=REPO, capture=True)
     write_json(output / "package.json", {
-        "artifactSha256": digest(archive), "bridgeSha256": bridge, "gpuio": PINS["gpuio"]["commit"],
+        "artifactSha256": digest(archive), "bridgeSha256": bridge, "sdkSha256": sdk,
+        "gpuio": PINS["gpuio"]["commit"] if sdk is not None else None,
         "files": files, "minimumMacos": minimum.group(1),
         "nativeDependencies": run("/usr/bin/otool", "-L", target, capture=True).splitlines()[1:],
         "revision": run("/usr/bin/git", "rev-parse", "HEAD", cwd=REPO, capture=True).strip(),
@@ -186,8 +215,15 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
     package_receipt = json.loads((package_dir / "package.json").read_text())
     revision = package_receipt["revision"]
     artifact = package_receipt["artifactSha256"]
-    if profile == "integrated" and package_receipt.get("sourceClean") is not True:
-        raise ValueError("Integrated qualification requires a clean worktree candidate")
+    if profile == "integrated":
+        if package_receipt.get("sourceClean") is not True:
+            raise ValueError("Integrated qualification requires a clean worktree candidate")
+        bridge = digest(prefix / BRIDGE)
+        sdk = verified_sdk(prefix, bridge)
+        if (sdk is None or package_receipt.get("sdkSha256") != sdk
+                or package_receipt.get("gpuio") != PINS["gpuio"]["commit"]
+                or package_receipt.get("bridgeSha256") != bridge):
+            raise ValueError("Integrated qualification requires the matching pinned and staged GPUIO SDK")
     if digest(package_dir / "OChat.app.zip") != artifact:
         raise ValueError("Native candidate archive does not match its receipt")
     for scenario, script in scripts.items():
