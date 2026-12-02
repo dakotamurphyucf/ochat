@@ -8,6 +8,8 @@ session history, live messages and tool activity, submit, cancel, reconnect, and
 shutdown. Complete macOS acceptance precedes final Linux x86-64 and ARM64
 qualification. [GPUIO preview qualification](../development/gpuio-preview-qualification.md)
 
+The [desktop interface specification](desktop-ui/README.md) defines the approved visual and interaction targets for the native workbench.
+
 ## Execution and resource ownership
 
 ```text
