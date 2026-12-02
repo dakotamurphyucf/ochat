@@ -156,8 +156,12 @@ and the Developer execution targets. List only the Developer method scopes you
 intend to grant, such as `developer.check` for compilation. Fixture, Live and
 REPL require their own scopes and policy. Use `embedded.local` for the
 operator's authentication kind. An optional prompt permission-profile override
-applies to the original selected definition. Use a distinct profile ID when
-catalog definitions reference the original profile.
+applies to the original selected definition. An existing session still needs
+its pinned profile revision. If a standalone override replaces that profile,
+the session remains listed and opening it reports that the pinned revision is
+unavailable. To reopen it with the original profile, omit the optional
+`permission_profiles` section or use an explicitly trusted catalog definition
+that references the original profile and give the override a distinct ID.
 
 The runtime binds this policy to its durable local operator. Catalog definitions,
 workspace paths, ChatMD files and retained sessions carry no Developer grants.
@@ -170,7 +174,9 @@ pins and workspaces remain with their original host.
 From the repository root, use the bootstrap and SDK from **Build and open**.
 This opt-in check uses a private home and a loopback-only provider
 configuration. It compiles a real two-file ChatML project through Studio’s
-Check service without sending a provider request.
+Check service without sending a provider request. It also reopens the original
+session with a Check-only policy and with a catalog that explicitly keeps its
+pinned profile available. A standalone replacement is refused for that session.
 
 ```sh
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \

@@ -174,6 +174,7 @@ let verify env root =
   in
   let good_policy = policy_with_profile "office.interactive" in
   save "policy.sexp" good_policy;
+  save "check-only-policy.sexp" (policy ~root:(path "operations"));
   save "invalid-policy.sexp" (good_policy ^ "\n(server ())\n");
   save "conflicting-policy.sexp" (policy_with_profile "embedded.interactive");
   let source =
@@ -208,8 +209,45 @@ let verify env root =
         Ok ((proof.server_id, proof.principal.id), legacy)))
     |> get
   in
-  let developer_policy_path = Some (path "policy.sexp") in
-  open_ { startup with developer_policy_path } (fun host ->
+  let original_expected host =
+    let original =
+      (Local_host.sessions host |> get).items
+      |> List.find_exn ~f:(fun row ->
+        P.Id.Session.equal row.session.id default_session.id)
+    in
+    original.expected
+  in
+  let open_original host ~key =
+    let runtime = Local_host.runtime host in
+    Runtime.select_retained runtime (original_expected host) |> get;
+    let connection, initialized_as =
+      Runtime.connect runtime ~max_inbound_event_bytes:None
+      |> Result.map_error ~f:(function Unavailable error | Authority_changed error ->
+          error)
+      |> get
+    in
+    Exn.protect
+      ~finally:(fun () -> Eio.Cancel.protect (fun () -> C.Connection.close connection))
+      ~f:(fun () ->
+        let attached =
+          C.Connection.attach_session
+            connection
+            ~initialized_as
+            { session_id = default_session.id
+            ; requested_mode = Read_write
+            ; subscribe = false
+            ; after_sequence = None
+            ; history_budget = None
+            ; reclaim_token = None
+            ; idempotency_key = P.Idempotency_key.of_string key |> get
+            }
+          |> get
+        in
+        require
+          (P.Id.Session.equal attached.attachment.session_id default_session.id)
+          "policy-only launch attached to a different session")
+  in
+  let check_studio host =
     with_studio host (fun connection proof ->
       require
         (same_identity default_identity proof)
@@ -218,7 +256,30 @@ let verify env root =
       require
         (scope proof Developer_check && Testing.can_submit service Check)
         "policy-only launch did not authorize Studio Check";
-      Ok ()))
+      Ok ())
+  in
+  let developer_policy_path = Some (path "policy.sexp") in
+  open_ { startup with developer_policy_path } (fun host ->
+    (match Runtime.select_retained (Local_host.runtime host) (original_expected host) with
+     | Error error when P.Error.equal_code error.code Configuration_invalid ->
+       require
+         (String.is_substring
+            error.message
+            ~substring:"pinned permission profile revision is unavailable."
+          && String.is_substring
+               error.message
+               ~substring:"original authorized permission profile"
+          && String.is_substring error.message ~substring:"choose another session.")
+         "profile replacement did not explain the exact missing pin"
+     | Error error -> raise_s [%sexp (error : P.Error.t)]
+     | Ok () -> failwith "standalone replacement restored a removed permission profile");
+    check_studio host)
+  |> get;
+  open_
+    { startup with developer_policy_path = Some (path "check-only-policy.sexp") }
+    (fun host ->
+       open_original host ~key:"original-under-check-only";
+       check_studio host)
   |> get;
   let startup = { startup with catalog_path = Some (path "catalog.sexp") } in
   let configured = { startup with developer_policy_path } in
@@ -227,6 +288,7 @@ let verify env root =
   in
   let policy_session =
     open_ configured (fun host ->
+      open_original host ~key:"original-under-catalog-profile";
       with_studio host (fun connection proof ->
         require
           (same_identity default_identity proof)
@@ -315,7 +377,9 @@ let verify env root =
   Eio.Flow.copy_string
     "Default denied Check. Explicit policy checked the two-file project. Outside-root \
      read and additional methods denied. Durable catalog session and operator survived \
-     policy failure and reopen.\n"
+     policy failure and reopen. Check-only and explicitly retained catalog profile \
+     opened the original session. Standalone profile replacement refused the unavailable \
+     pin.\n"
     (Eio.Stdenv.stdout env)
 ;;
 
