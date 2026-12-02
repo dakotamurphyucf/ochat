@@ -115,7 +115,7 @@ let create_with_content
        ; Max_height (Length.percent_exn (if compact && not host_access then 95. else 85.))
        ; Overflow_y (if fixed_actions then Hidden else Scroll)
        ]
-       @ if host_access then [ Padding (px 0.) ] else [])
+       @ if host_access || fixed_actions then [ Padding (px 0.) ] else [])
   in
   let inset = px (measure ~ordinary:(if compact then 17. else 25.) ~quit:22. ~host:24.) in
   let header =

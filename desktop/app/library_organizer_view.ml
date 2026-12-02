@@ -624,8 +624,11 @@ let render organizer library form ~layout ~resources ~name ~tags =
   let body_max_height =
     match Form.page form with
     | Organize _ | Membership _ ->
-      (* Reserve space for the wrapped heading, actions, and native window inset. *)
-      Some (Float.max 80. ((Workbench.Layout.height layout *. 0.84) -. 166.))
+      let width = Workbench.Layout.width layout in
+      let height = Workbench.Layout.height layout in
+      (* Short, narrow dialogs need room for a wrapping heading and footer. *)
+      let chrome = if Float.(width <= 360.) then 220. else 166. in
+      Some (Float.max 80. ((height *. 0.84) -. chrome))
     | _ -> None
   in
   Confirmation_sheet.create_with_content
