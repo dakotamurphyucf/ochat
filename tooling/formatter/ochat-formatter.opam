@@ -1,0 +1,8 @@
+opam-version: "2.0"
+synopsis: "Pinned OCaml formatter for OChat development"
+maintainer: "OChat maintainers"
+authors: "OChat contributors"
+license: "MIT"
+homepage: "https://github.com/dakotamurphyucf/ochat"
+bug-reports: "https://github.com/dakotamurphyucf/ochat/issues"
+depends: [ "ocamlformat" {= "0.28.1"} ]
