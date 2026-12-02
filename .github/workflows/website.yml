@@ -478,6 +478,7 @@ jobs:
       OCHAT_DARWIN_PROFILE: github
       OCHAT_DARWIN_JOBS: '2'
       CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      CI_HEAD_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id }}
       CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     outputs:
       revision: ${{ steps.qualify.outputs.revision }}

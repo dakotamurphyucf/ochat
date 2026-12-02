@@ -21,17 +21,27 @@ export function cacheKey(identity) {
   return `darwin-dependencies-v1-${digest}`;
 }
 
-export function artifactDigest(artifact, { id, name, run, repository }) {
+export function handoffName(attempt) {
+  if (!/^[1-9][0-9]*$/.test(attempt)) throw new Error("Invalid Darwin handoff attempt");
+  return `darwin-handoff-attempt-${attempt}`;
+}
+
+export function artifactDigest(artifact, {
+  id, name, run, repository, headRepository = repository, expectedDigest,
+}) {
   const provenance = artifact?.workflow_run;
-  if (artifact?.id !== id || artifact.name !== name || artifact.expired !== false ||
+  if (![id, run, repository, headRepository].every((value) => Number.isSafeInteger(value) && value > 0) ||
+      artifact?.id !== id || artifact.name !== name || artifact.expired !== false ||
       !Number.isSafeInteger(artifact.size_in_bytes) || artifact.size_in_bytes <= 0 ||
       artifact.size_in_bytes > limit ||
       provenance?.id !== run || provenance.repository_id !== repository ||
-      provenance.head_repository_id !== repository)
+      provenance.head_repository_id !== headRepository)
     throw new Error("Unexpected Darwin artifact identity, repository or size");
   const digest = artifact.digest?.slice(7);
   if (!artifact.digest?.startsWith("sha256:") || !sha.test(digest))
     throw new Error("Missing authenticated Darwin artifact digest");
+  if (expectedDigest !== undefined && digest !== expectedDigest)
+    throw new Error("Darwin artifact handoff digest changed");
   return digest;
 }
 

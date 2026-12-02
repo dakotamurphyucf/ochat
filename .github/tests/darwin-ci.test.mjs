@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { artifactDigest, cacheKey, findProtected, protectedProducer, saveVerifiedArchive } from "../scripts/darwin-cache.mjs";
+import { artifactDigest, cacheKey, findProtected, handoffName, protectedProducer, saveVerifiedArchive } from "../scripts/darwin-cache.mjs";
 import { requireDarwin, selectDarwin } from "../scripts/darwin-policy.mjs";
 import { verifyEnvironment } from "../scripts/darwin-qualification.mjs";
 import { prScenarios } from "../scripts/darwin-tiers.mjs";
@@ -75,6 +75,22 @@ test("main cache lookup admits only an exact, successful, same-repository audit 
     { reason: "exact-key-seed-expired" });
   assert.deepEqual(await findProtected(key, warehouse, get([artifact]), () => false),
     { reason: "exact-key-seed-ineligible" });
+});
+
+test("a fork PR cold fallback admits only its own repository, run, attempt and digest", async () => {
+  const fork = 89;
+  const name = handoffName("3");
+  const handoff = { ...artifact, name, workflow_run: { ...artifact.workflow_run, head_repository_id: fork } };
+  const expected = { id: 34, name, run: 56, repository: 12, headRepository: fork, expectedDigest: digest };
+  assert.equal(artifactDigest(handoff, expected), digest);
+  assert.equal(artifactDigest(artifact, { ...expected, name: key, headRepository: 12 }), digest);
+  for (const changed of [
+    { repository: fork }, { headRepository: 12 }, { headRepository: 0 },
+    { run: 57 }, { name: handoffName("2") }, { id: 35 }, { expectedDigest: "c".repeat(64) },
+  ]) assert.throws(() => artifactDigest(handoff, { ...expected, ...changed }));
+  assert.throws(() => handoffName(""), /Invalid Darwin handoff attempt/);
+  const get = async () => Response.json({ artifacts: [{ ...handoff, name: key }] });
+  assert.deepEqual(await findProtected(key, warehouse, get, warehouse.isAncestor), { reason: "no-exact-key-seed" });
 });
 
 test("identity keys are canonical and a restored report depends on literal host, path, inputs and source", () => {

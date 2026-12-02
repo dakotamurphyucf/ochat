@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  artifactDigest, cacheKey, downloadArchive, findProtected, request,
+  artifactDigest, cacheKey, downloadArchive, findProtected, handoffName, request,
 } from "./darwin-cache.mjs";
 import { selectDarwin } from "./darwin-policy.mjs";
 import { sha256 } from "../../tooling/darwin-arm64/native.mjs";
@@ -148,7 +148,8 @@ async function prepare(selection) {
   const payload = path.join(working, "darwin-environment.tar.gz");
   archive(["pack", directory, payload]);
   writeOutputs({ ...head, key, cache: "same-run",
-    artifactName: selection === "audit" ? key : `darwin-handoff-attempt-${head.attempt}`,
+    artifactName: selection === "audit" ? key : handoffName(head.attempt),
+    ...(selection === "pair" ? { producerRun: String(githubContext().run) } : {}),
     ...(selection === "audit" ? { coldAudit: "pass" } : {}),
   });
 }
@@ -161,16 +162,21 @@ async function warm() {
   const cache = process.env.CI_DARWIN_CACHE;
   const sameRun = cache === "same-run";
   const artifact = Number(process.env.CI_DARWIN_ARTIFACT);
-  const producer = sameRun ? run : Number(process.env.CI_DARWIN_PRODUCER_RUN);
-  const name = sameRun ? `darwin-handoff-attempt-${head.attempt}` : key;
+  const producer = Number(process.env.CI_DARWIN_PRODUCER_RUN);
+  const name = sameRun ? handoffName(head.attempt) : key;
+  // Only this attempt's cold build can have a fork as its head repository.
+  // A protected-main producer always has the workflow repository as its head.
+  const headRepository = sameRun ? Number(process.env.CI_HEAD_REPOSITORY_ID) : repository;
   if ((!sameRun && cache !== "protected-main") || key !== process.env.CI_DARWIN_KEY ||
-      process.env.CI_DARWIN_ATTEMPT !== head.attempt ||
-      ![artifact, producer].every((value) => Number.isSafeInteger(value) && value > 0))
+      process.env.CI_DARWIN_ATTEMPT !== head.attempt || (sameRun && producer !== run) ||
+      ![artifact, producer, headRepository].every((value) => Number.isSafeInteger(value) && value > 0))
     throw new Error("Darwin warm VM has incompatible identity or artifact handoff");
   const metadata = await get(`artifacts/${artifact}`);
   if (metadata.status !== 200) throw new Error("Selected Darwin artifact expired or disappeared");
-  const digest = artifactDigest(await metadata.json(), { id: artifact, name, run: producer, repository });
-  if (digest !== process.env.CI_DARWIN_DIGEST) throw new Error("Darwin artifact handoff digest changed");
+  const digest = artifactDigest(await metadata.json(), {
+    id: artifact, name, run: producer, repository, headRepository,
+    expectedDigest: process.env.CI_DARWIN_DIGEST ?? "",
+  });
   const downloaded = path.join(working, "authenticated.zip");
   const transferStarted = Date.now();
   await downloadArchive(get, artifact, digest, downloaded);
