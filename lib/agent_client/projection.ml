@@ -306,9 +306,6 @@ let preserves_canonical_history previous fields (event : Public.Durable.t) =
     &&
       (match event.kind with
       | Session_updated -> same_session_authority previous.session fields.session
-      | Moderator_overlay_changed ->
-        Option.is_none previous.effective_history
-        && Option.is_none fields.effective_history
       | Session_state_changed
       | History_message_deferred
       | History_appended
