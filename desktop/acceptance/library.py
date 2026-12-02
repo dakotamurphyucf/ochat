@@ -121,7 +121,82 @@ def membership(mac, child, name, project, collection, *, capture=None):
     session.wait(lambda: not session.find(mac, "Save membership"), "membership readback", child)
 
 
-def drive(app, out, dimensions, endpoint, arrivals, sandbox):
+def qualify_organizer(mac, child, run_dir, first, *others):
+    from test_canvas import screenshot
+
+    pointer_press(mac, child, "Manage collection")
+    session.wait(lambda: session.find(mac, "Organize sessions"), "Organizer opened", child)
+    pointer_press(mac, child, "Close Organizer")
+    session.wait(lambda: not session.find(mac, "Organize sessions")
+                 and session.focused(mac, "Manage collection", "AXButton"),
+                 "header Close restores focus to the collection action", child)
+    screenshot(mac, run_dir / "collection.png", title=session.TITLE)
+    press(mac, child, "Manage collection")
+    session.wait(lambda: session.find(mac, "Organize sessions")
+                 and all(session.transcript_contains(mac, name) for name in (first, *others)),
+                 "the organizer independently read back the selected collection members", child)
+    screenshot(mac, run_dir / "organization.png", title=session.TITLE)
+    pointer_press(mac, child, "View in library")
+    session.wait(lambda: not session.find(mac, "Organize sessions")
+                 and session.find(mac, "Collection sessions")
+                 and session.enabled_button(mac, first),
+                 "visible Organizer primary action keeps the selected collection", child)
+    press(mac, child, "Manage collection")
+    pointer_press(mac, child, "Cancel")
+    session.wait(lambda: not session.find(mac, "Organize sessions")
+                 and session.focused(mac, "Manage collection", "AXButton"),
+                 "visible Organizer Cancel restores focus to the collection action", child)
+
+
+def qualify_lifecycle(mac, child, run_dir):
+    from test_canvas import screenshot
+
+    enter_library(mac, child)
+    add_group(mac, child, "project", "Editor project")
+    add_group(mac, child, "collection", COLLECTION)
+    enter_library(mac, child)
+    membership(mac, child, FIRST, "Editor project", COLLECTION,
+               capture=lambda: screenshot(mac, run_dir / "membership.png", title=session.TITLE))
+    in_sidebar(mac, child, COLLECTION)
+    qualify_organizer(mac, child, run_dir, FIRST)
+
+    def manage(action):
+        press(mac, child, f"Manage {FIRST}")
+        press(mac, child, action)
+
+    manage("Archive session")
+    session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
+                 "Cancel is the safe initial archive action", child)
+    screenshot(mac, run_dir / "archive-confirmation.png", title=session.TITLE)
+    press(mac, child, "Cancel")
+    session.wait(lambda: session.find(mac, "Manage session"),
+                 "cancelling Archive returns to these exact session settings", child)
+    press(mac, child, "Archive session")
+    press(mac, child, "Archive session")
+    session.wait(lambda: not session.find(mac, f"Manage {FIRST}"),
+                 "archive removes the stopped session from All", child)
+    press(mac, child, "Archived")
+    session.wait(lambda: session.enabled_button(mac, f"Manage {FIRST}"),
+                 "archived session remains in its collection", child)
+    assert not session.enabled_button(mac, FIRST)
+    manage("Restore session")
+    press(mac, child, "Restore session")
+    session.wait(lambda: not session.find(mac, f"Manage {FIRST}"),
+                 "restored identity leaves Archived", child)
+    press(mac, child, "All")
+    session.wait(lambda: session.enabled_button(mac, f"Manage {FIRST}")
+                 and session.transcript_contains(mac, "Resume required"),
+                 "restored identity returns with the explicit resume gate", child)
+    assert not session.enabled_button(mac, FIRST)
+    manage("Resume eligibility")
+    press(mac, child, "Allow resume")
+    session.wait(lambda: session.enabled_button(mac, FIRST)
+                 and not session.transcript_contains(mac, "Resume required"),
+                 "intentional resume restores selection eligibility", child)
+    screenshot(mac, run_dir / "resume-eligible.png", title=session.TITLE)
+
+
+def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -150,6 +225,13 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         mac = Mac(child.pid, child)
         session.connect_local(mac, child, workspace, definition, expected="New session")
         choose_session(mac, child, FIRST)
+        if lifecycle_only:
+            qualify_lifecycle(mac, child, run_dir)
+            assert arrivals.empty()
+            session.dock_quit(Mac, app, child)
+            assert child.wait(timeout=20) == 0
+            return {"size": list(dimensions), "loadedArchiveRestoreResume": True,
+                    "sheetPointerActionsAndFocus": True, "providerCalls": 0}
         active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
         active.perform(lambda stream: stream.message("Original partial response.", finalize=False))
         session.wait(lambda: session.transcript_contains(mac, "Original partial response."),
@@ -187,30 +269,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         session.wait(lambda: session.enabled_button(mac, FIRST)
                      and session.enabled_button(mac, SECOND),
                      "both project sessions in one independent collection", child)
-        pointer_press(mac, child, "Manage collection")
-        session.wait(lambda: session.find(mac, "Organize sessions"), "Organizer opened", child)
-        pointer_press(mac, child, "Close Organizer")
-        session.wait(lambda: not session.find(mac, "Organize sessions")
-                     and session.focused(mac, "Manage collection", "AXButton"),
-                     "header Close restores focus to the collection action", child)
-        screenshot(mac, run_dir / "collection.png", title=session.TITLE)
-        press(mac, child, "Manage collection")
-        session.wait(lambda: session.find(mac, "Organize sessions")
-                     and session.transcript_contains(mac, FIRST)
-                     and session.transcript_contains(mac, SECOND),
-                     "the organizer independently read back both members of the selected collection",
-                     child)
-        screenshot(mac, run_dir / "organization.png", title=session.TITLE)
-        pointer_press(mac, child, "View in library")
-        session.wait(lambda: not session.find(mac, "Organize sessions")
-                     and session.find(mac, "Collection sessions")
-                     and session.enabled_button(mac, FIRST),
-                     "visible Organizer primary action keeps the selected collection", child)
-        press(mac, child, "Manage collection")
-        pointer_press(mac, child, "Cancel")
-        session.wait(lambda: not session.find(mac, "Organize sessions")
-                     and session.focused(mac, "Manage collection", "AXButton"),
-                     "visible Organizer Cancel restores focus to the collection action", child)
+        qualify_organizer(mac, child, run_dir, FIRST, SECOND)
         press(mac, child, "Manage collection")
         press(mac, child, "Rename")
         session.set_field(mac, "Name", "AXTextField", RENAMED_COLLECTION)
@@ -302,6 +361,7 @@ def main():
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--size", action="append", required=True)
+    parser.add_argument("--lifecycle-only", action="store_true")
     args = parser.parse_args()
     session.check_host()
     scripts = args.gpuio_scripts.resolve(strict=True)
@@ -324,7 +384,8 @@ def main():
     for size in args.size:
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
-            outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox))
+            outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox,
+                                  lifecycle_only=args.lifecycle_only))
     session.write_json(output / "library.json", {
         "revision": package["revision"], "artifactSha256": package["artifactSha256"],
         "journeys": outcomes,
