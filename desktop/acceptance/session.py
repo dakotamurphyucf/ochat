@@ -611,7 +611,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
                 raise RuntimeError("An idle runtime with no drafts did not quit immediately")
         finally:
             stop_owned(catalog_check)
-    return {"contentSize": [width, height], "unicodeSubmit": True, "ownedWindowReopen": True,
+    return {"contentSize": list(dimensions), "unicodeSubmit": True, "ownedWindowReopen": True,
             "streamFailurePreservesDraft": True,
             "scopedTool": True, "exactCancel": True, "lateCompletionRejected": True,
             "draftRetained": True, "windowlessSafeQuit": True, "unsentDraftQuit": True, "confirmedActiveQuit": True,
