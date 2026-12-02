@@ -22,7 +22,7 @@ val confirming_quit : t -> bool
 
 val request_quit
   :  t
-  -> has_work:bool
+  -> needs_confirmation:bool
   -> reveal:(unit -> bool Bonsai.Effect.t)
   -> changed:(unit -> unit)
   -> Gpuio.Window.Close_decision.t Bonsai.Effect.t

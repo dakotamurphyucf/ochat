@@ -27,6 +27,8 @@ type t
     and host-qualified session references. *)
 val create : unit -> t
 
+val has_unsent : t -> bool
+
 val can_open
   :  t
   -> principal:Agent_protocol.Id.Principal.t

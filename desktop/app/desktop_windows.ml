@@ -87,9 +87,9 @@ let confirming_quit t = Option.is_some t.quit
 let keep_open t = Effect.of_thunk (fun () -> settle_quit t Keep_open)
 let confirm_quit t = Effect.of_thunk (fun () -> settle_quit t Allow)
 
-let request_quit t ~has_work ~reveal ~changed =
+let request_quit t ~needs_confirmation ~reveal ~changed =
   Effect.Expert.of_fun ~f:(fun ~callback ->
-    if has_work
+    if needs_confirmation
     then (
       let pending = { complete = callback; changed } in
       t.quit <- Some pending;

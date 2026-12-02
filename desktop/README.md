@@ -2,7 +2,7 @@
 
 The workbench is an opt-in native macOS arm64 application with a local Sessions library. Use **New session** to name a conversation, choose a workspace folder and select the ChatMD definition for **This Mac**. The app opens the same embedded runtime and provider configuration as the local terminal client. Set up a provider with the existing `ochat provider` commands before sending. Use **Connect This Mac** with the authorized workspace and definition to open retained sessions without creating another session.
 
-The first message can start a new session. Use **Start** explicitly when opening a previously stopped session. Return inserts a newline in the composer. **⌘Return** sends from the focused composer, and **Send** is available from the conversation. Closing the window retains this process’s unsent draft and leaves local work running. The Dock reopens the workbench. Quitting while the embedded runtime owns active work asks for confirmation, including after the last window closes.
+The first message can start a new session. Use **Start** explicitly when opening a previously stopped session. Return inserts a newline in the composer. **⌘Return** sends from the focused composer, and **Send** is available from the conversation. Closing the window retains this process’s unsent draft and leaves local work running. The Dock reopens the workbench. Quitting with active local work or an unsent draft asks for confirmation, including after the last window closes.
 
 The app keeps up to eight draft and reading positions for verified local sessions in memory. If all eight contain unsent text, open an existing conversation and send or clear its draft before opening another session.
 

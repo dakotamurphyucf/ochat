@@ -117,6 +117,12 @@ module Retained = struct
     }
 end
 
+type selected =
+  { expected : P.Session_lifecycle.Expected.t
+  ; agent : string
+  ; workspace : string
+  }
+
 let with_connection t f =
   let open Result.Let_syntax in
   let%bind connection, initialized =
@@ -164,6 +170,44 @@ let sessions t =
     { P.Page.items; next_cursor = read.next_cursor })
 ;;
 
+let retained_agent connection (session : P.Session.t) =
+  let fallback =
+    if Option.is_some session.prompt_revision
+    then "Pinned agent definition"
+    else "Agent definition unavailable"
+  in
+  match session.spec.prompt with
+  | Catalog id ->
+    (match C.Catalog.get_prompt connection id with
+     | Ok prompt
+       when Option.is_some session.prompt_revision
+            && Option.equal
+                 P.Id.Prompt_revision.equal
+                 prompt.current_revision
+                 session.prompt_revision
+            && not (String.equal prompt.name "embedded.prompt") -> prompt.name
+     | Ok _ | Error _ -> fallback)
+  | Generated _ -> "Generated agent definition"
+  | Local_path _ -> fallback
+;;
+
+let retained_workspace connection (session : P.Session.t) =
+  let fallback =
+    match session.workspace_instance with
+    | Some instance ->
+      let id = P.Id.Workspace_instance.to_string instance in
+      "Workspace " ^ String.prefix id 14 ^ "…"
+    | None -> "Workspace unavailable"
+  in
+  match session.spec.workspace with
+  | Configured id ->
+    (match C.Catalog.get_workspace connection id with
+     | Ok workspace when not (String.equal workspace.name "embedded.workspace") ->
+       workspace.name
+     | Ok _ | Error _ -> fallback)
+  | Current | Local_path _ -> fallback
+;;
+
 let retained t reference =
   with_connection t (fun connection server_id ->
     let open Result.Let_syntax in
@@ -203,9 +247,12 @@ let retained t reference =
                   reference
              && P.Session_lifecycle.Observation.matches_session lifecycle fields.session
         ->
+        let agent = retained_agent connection fields.session in
+        let workspace = retained_workspace connection fields.session in
         Ok
-          { Retained.expected = P.Session_lifecycle.Observation.expected lifecycle
-          ; session = fields.session
+          { expected = P.Session_lifecycle.Observation.expected lifecycle
+          ; agent
+          ; workspace
           }
       | Some _ | None ->
         Error

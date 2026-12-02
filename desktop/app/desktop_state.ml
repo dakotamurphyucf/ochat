@@ -244,7 +244,13 @@ let mount t host session ~reference ~agent ~workspace =
   reference
 ;;
 
-let choose t host ~reference ~selection ~agent ~workspace ~finish =
+type choice =
+  { selection : Controller.Selection.t
+  ; agent : string
+  ; workspace : string
+  }
+
+let choose t host ~reference ~choose_session ~finish =
   if t.selecting
   then Effect.Ignore
   else if Option.is_some t.pending_creation
@@ -274,8 +280,14 @@ let choose t host ~reference ~selection ~agent ~workspace ~finish =
           let open Result.Let_syntax in
           Option.iter previous ~f:(fun current ->
             Local_session.close (Conversation.local current));
-          let%bind selection = selection () in
-          Creation.select host ~clock:(Eio.Stdenv.clock t.env) ~selection)
+          let%bind choice = choose_session () in
+          let%map outcome =
+            Creation.select
+              host
+              ~clock:(Eio.Stdenv.clock t.env)
+              ~selection:choice.selection
+          in
+          choice, outcome)
         ~deliver:(fun result ->
           t.selecting <- false;
           match
@@ -286,7 +298,7 @@ let choose t host ~reference ~selection ~agent ~workspace ~finish =
           | Error error ->
             publish t;
             finish (Error error)
-          | Ok (Pending (session, pending)) ->
+          | Ok ({ agent; workspace; _ }, Pending (session, pending)) ->
             t.pending_creation
             <- Some (Creation.original session pending ~agent ~workspace);
             finish
@@ -294,7 +306,7 @@ let choose t host ~reference ~selection ~agent ~workspace ~finish =
                  (runtime_failure
                     "Creation outcome unknown. Check the original receipt before trying \
                      again."))
-          | Ok (Selected (session, reference)) ->
+          | Ok ({ agent; workspace; _ }, Selected (session, reference)) ->
             finish (mount t host session ~reference ~agent ~workspace));
       Effect.Ignore)
 ;;
@@ -322,11 +334,12 @@ let create_with_host t form ~name host =
     t
     host
     ~reference:None
-    ~selection:(fun () ->
+    ~choose_session:(fun () ->
       Result.map (Local_host.new_session host ~name) ~f:(fun spec ->
-        Controller.Selection.Create spec))
-    ~agent:(Local_host.Source.agent_name source)
-    ~workspace:(Local_host.Source.workspace_name source)
+        { selection = Controller.Selection.Create spec
+        ; agent = Local_host.Source.agent_name source
+        ; workspace = Local_host.Source.workspace_name source
+        }))
     ~finish:(complete_creation t form)
 ;;
 
@@ -460,11 +473,12 @@ let select_retained t reference =
            t
            host
            ~reference:(Some reference)
-           ~selection:(fun () ->
+           ~choose_session:(fun () ->
              Result.map (Local_host.retained host reference) ~f:(fun retained ->
-               Controller.Selection.Select_retained retained.expected))
-           ~agent:"Retained definition"
-           ~workspace:"Retained workspace"
+               { selection = Controller.Selection.Select_retained retained.expected
+               ; agent = retained.agent
+               ; workspace = retained.workspace
+               }))
            ~finish:(function
              | Ok _ -> Effect.Ignore
              | Error error ->
@@ -491,13 +505,27 @@ let visit t route =
   | Runtime_hosts | Studio _ -> Effect.Ignore
 ;;
 
+let has_owned_work t =
+  t.selecting
+  || t.host_opening
+  || Option.is_some t.pending_creation
+  || Option.exists t.active ~f:Conversation.may_own_work
+;;
+
 let quit_confirmation t =
   if Windows.confirming_quit t.windows
-  then
-    Some
-      ( "Quit OChat?"
-      , "This Mac is running local session work. Quitting stops the embedded runtime and \
-         interrupts work that is still running." )
+  then (
+    let detail =
+      match has_owned_work t, Drafts.has_unsent t.drafts with
+      | true, true ->
+        "Quitting interrupts local work that is still running and discards unsent drafts."
+      | true, false ->
+        "Quitting stops the embedded runtime and interrupts work that is still running."
+      | false, true ->
+        "Quitting discards unsent drafts. Keep OChat open to return to them."
+      | false, false -> "Your local session work has finished."
+    in
+    Some ("Quit OChat?", detail))
   else None
 ;;
 
@@ -506,11 +534,7 @@ let confirm_quit t = Windows.confirm_quit t.windows
 let close_window t = Windows.close_window t.windows
 
 let request_quit t ~reveal =
-  let has_work =
-    t.selecting
-    || t.host_opening
-    || Option.is_some t.pending_creation
-    || Option.exists t.active ~f:Conversation.may_own_work
-  in
-  Windows.request_quit t.windows ~has_work ~reveal ~changed:(fun () -> publish t)
+  let needs_confirmation = has_owned_work t || Drafts.has_unsent t.drafts in
+  Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->
+    publish t)
 ;;

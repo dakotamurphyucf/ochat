@@ -27,6 +27,7 @@ TOOL_MESSAGE = "Open the isolated workspace file."
 HELD_MESSAGE = "Keep this turn open for the close and quit checks."
 PAGED_MESSAGE = "Create a deterministic sequence of history receipts."
 QUIT_MESSAGE = "Keep this turn open for a confirmed quit."
+BLOCKED_NAME = "Creation must wait for a draft slot"
 RETURN = 36
 
 
@@ -205,6 +206,14 @@ def reopen(binary, mac, child):
     wait(lambda: enabled_button(mac, "Cancel operation"), "the same owned operation after reopen", child)
 
 
+def open_library(mac, child):
+    if not enabled_button(mac, "Sessions"):
+        mac.press(TITLE, "Toggle sidebar")
+        wait(lambda: enabled_button(mac, "Sessions"), "the compact Sessions destination", child)
+    mac.press(TITLE, "Sessions")
+    wait(lambda: enabled_button(mac, "New session"), "the Sessions library", child)
+
+
 def stop_owned(child):
     if child.poll() is None:
         os.killpg(child.pid, signal.SIGKILL)
@@ -221,6 +230,33 @@ def send_message(mac, child, arrivals, text):
     return stream
 
 
+def scroll_to_history_controls(mac, child, label):
+    from test_gallery import GalleryMouse, element_rect
+
+    with retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
+        x, y, width, height = element_rect(mac, timeline)
+    point = (x + width / 2, y + height / 2)
+    mouse = GalleryMouse(mac)
+    create = mac.cg.CGEventCreateScrollWheelEvent
+    create.restype, create.argtypes = C.c_void_p, [C.c_void_p, C.c_uint, C.c_uint, C.c_int]
+    locate = mac.cg.CGEventSetLocation
+    locate.restype, locate.argtypes = None, [C.c_void_p, GalleryMouse.Point]
+    mouse.check_owner(point)
+    mouse.send(5, point)
+    for _ in range(20):
+        if enabled_button(mac, label):
+            return
+        mouse.check_owner(point)
+        event = create(None, 0, 1, round(height))
+        if not event:
+            raise RuntimeError("Could not create an owned timeline scroll event")
+        with retained(mac, event):
+            locate(event, GalleryMouse.Point(*point))
+            mouse.post(0, event)
+        time.sleep(0.08)
+    wait(lambda: enabled_button(mac, label), f"{label} at the top of the native timeline", child)
+
+
 def exercise_history(mac, child, arrivals):
     if enabled_button(mac, "Start"):
         mac.press(TITLE, "Start")
@@ -235,10 +271,12 @@ def exercise_history(mac, child, arrivals):
     paged.perform(None)
     wait(lambda: find(mac, "Turn completed") and transcript_contains(mac, "History receipt 33"),
          "the completed bounded tail showing the latest item", child, timeout=30)
-    if transcript_contains(mac, "History receipt 01"):
+    scroll_to_history_controls(mac, child, "Load older history")
+    if transcript_contains(mac, FIRST_LINE):
         raise RuntimeError("The live tail showed history outside its bounded window")
     mac.press(TITLE, "Load older history")
     wait(lambda: enabled_button(mac, "Jump to latest"), "an independent earlier history window", child)
+    wait(lambda: transcript_contains(mac, FIRST_LINE), "the original content in the earlier window", child)
     if transcript_contains(mac, "History receipt 33"):
         raise RuntimeError("The independent earlier page included an item from the live tail")
     mac.press(TITLE, "Jump to latest")
@@ -264,14 +302,13 @@ def exercise_draft_pressure(mac, child, arrivals):
     wait(lambda: enabled_button(mac, "New session"), "the Sessions library at draft capacity", child)
     mac.press(TITLE, "New session")
     wait(lambda: focused(mac, "Session name", "AXTextField"), "the blocked creation form", child)
-    blocked = "Creation must wait for a draft slot"
-    set_field(mac, "Session name", "AXTextField", blocked)
+    set_field(mac, "Session name", "AXTextField", BLOCKED_NAME)
     mac.press(TITLE, "Create session")
     wait(lambda: transcript_contains(mac, "Draft storage is full."), "the draft-pressure notice", child)
     mac.press(TITLE, "Close new session")
     wait(lambda: not find(mac, "Close new session"), "the creation form to dismiss", child)
-    if find(mac, blocked, "AXButton"):
-        raise RuntimeError("Draft pressure admitted an extra session on the host")
+    wait(lambda: enabled_button(mac, "Saved draft 7") and enabled_button(mac, NAME),
+         "the original authorized catalog after the blocked creation", child)
     mac.press(TITLE, NAME)
     wait(lambda: field_equals(mac, "Message", "AXTextArea", original), "the original exact draft", child)
     if not arrivals.empty():
@@ -291,6 +328,17 @@ def launch(binary, launch_dir, environment, suffix, dimensions, sandbox):
         log.close()
 
 
+def connect_local(mac, child, workspace, definition):
+    wait(lambda: find(mac, "Connect This Mac"), "the explicit fresh-process runtime connection", child)
+    mac.set(mac.app, "AXFrontmost", mac.true)
+    mac.press(TITLE, "Connect This Mac")
+    choose(mac, child, workspace, label="Choose workspace…", accept="Choose workspace")
+    choose(mac, child, definition, label="Choose agent definition…", accept="Choose definition")
+    wait(lambda: enabled_button(mac, "Connect"), "the configured local runtime", child)
+    mac.press(TITLE, "Connect")
+    wait(lambda: enabled_button(mac, NAME), "the authorized retained catalog row", child, timeout=30)
+
+
 def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -299,7 +347,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     width, height = dimensions
     run_dir = output / f"session-{width}x{height}"
     run_dir.mkdir(mode=0o700)
-    for name in ("home", "tmp", "Fixture workspace"):
+    for name in ("home", "tmp", "Fixture workspace", "Alternate workspace"):
         (run_dir / name).mkdir(mode=0o700)
     workspace = run_dir / "Fixture workspace"
     (workspace / "evidence.txt").write_text("workspace-ok\n")
@@ -308,6 +356,9 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         '<developer>Read only the isolated acceptance fixture.</developer>\n'
         '<tool name="read_file"><read id="workspace" path="${workspace}"/></tool>\n'
     )
+    alternate_workspace = run_dir / "Alternate workspace"
+    alternate_definition = alternate_workspace / "other.chatmd"
+    alternate_definition.write_text("<developer>This is a different local definition.</developer>\n")
     environment = {
         "HOME": str(run_dir / "home"), "TMPDIR": str(run_dir / "tmp"),
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
@@ -414,6 +465,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
              "safe initial quit focus on a real reopened workbench", child)
+        wait(lambda: transcript_contains(mac, "interrupts local work that is still running and discards unsent drafts"),
+             "both real quit consequences", child)
         screenshot(mac, run_dir / "quit-owned-work.png", title=TITLE)
         mac.close(TITLE)
         wait(lambda: not mac.has_window(TITLE), "close-box denial to retire only the window", child)
@@ -434,7 +487,23 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
             raise RuntimeError("The provider did not attempt its late completion")
         if transcript_contains(mac, LATE_TEXT):
             raise RuntimeError("Cancelled provider text appeared as a new authoritative result")
+        open_library(mac, child)
+        mac.close(TITLE)
+        wait(lambda: not mac.has_window(TITLE), "zero windows while a background draft remains", child)
         dock_quit(Mac, binary, child)
+        wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
+             "safe quit focus with a background draft and no active operation", child)
+        wait(lambda: transcript_contains(mac, "Quitting discards unsent drafts. Keep OChat open to return to them."),
+             "draft-only quit copy", child)
+        screenshot(mac, run_dir / "quit-unsent-draft.png", title=TITLE)
+        mac.press(TITLE, "Keep OChat open")
+        wait(lambda: not find(mac, "Keep OChat open"), "draft-only quit denial", child)
+        mac.press(TITLE, NAME)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", LATER_DRAFT),
+             "returning to the untouched background draft", child)
+        dock_quit(Mac, binary, child)
+        wait(lambda: focused(mac, "Keep OChat open", "AXButton"), "repeat draft-only quit", child)
+        mac.press(TITLE, "Quit OChat")
         if child.wait(timeout=20) != 0:
             raise RuntimeError("Embedded host did not close cleanly")
     finally:
@@ -443,17 +512,15 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     restored = launch(binary, run_dir, environment, "restored", dimensions, sandbox)
     try:
         mac = Mac(restored.pid, restored)
-        wait(lambda: find(mac, "Connect This Mac"), "the explicit fresh-process runtime connection", restored)
-        mac.set(mac.app, "AXFrontmost", mac.true)
-        mac.press(TITLE, "Connect This Mac")
-        choose(mac, restored, workspace, label="Choose workspace…", accept="Choose workspace")
-        choose(mac, restored, definition, label="Choose agent definition…", accept="Choose definition")
-        wait(lambda: enabled_button(mac, "Connect"), "the configured local runtime", restored)
-        mac.press(TITLE, "Connect")
-        wait(lambda: enabled_button(mac, NAME), "the authorized retained catalog row", restored, timeout=30)
+        connect_local(mac, restored, alternate_workspace, alternate_definition)
         mac.press(TITLE, NAME)
         wait(lambda: find(mac, "Message", "AXTextArea"), "the reattached retained session", restored)
         wait(lambda: transcript_contains(mac, "workspace-ok"), "the restored same-session transcript", restored)
+        wait(lambda: transcript_contains(mac, "Pinned agent definition"), "the retained definition identity", restored)
+        if width >= 1000:
+            wait(lambda: transcript_contains(mac, "Workspace wsi_"), "the exact retained workspace identity", restored)
+        if transcript_contains(mac, alternate_definition.name) or transcript_contains(mac, alternate_workspace.name):
+            raise RuntimeError("Reattachment labelled the conversation with the new runtime selection")
         if not arrivals.empty() or transcript_contains(mac, LATE_TEXT):
             raise RuntimeError("Reattaching started inference or projected a cancelled late response")
         screenshot(mac, run_dir / "conversation-reattached.png", title=TITLE)
@@ -471,16 +538,33 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         wait(lambda: focused(mac, "Message", "AXTextArea"), "the precise editor focus before quitting", restored)
         panel_key(mac, KEY_Q, COMMAND)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"), "keyboard Quit from the focused composer", restored)
+        if width < 1000:
+            wait(lambda: transcript_contains(mac, "Quitting stops the embedded runtime"),
+                 "quit copy for active work with an empty draft store", restored)
         mac.press(TITLE, "Quit OChat")
         if restored.wait(timeout=20) != 0:
             raise RuntimeError("The reattached Embedded host did not close cleanly")
         active_at_quit.perform(None)
     finally:
         stop_owned(restored)
+    if width >= 1000:
+        catalog_check = launch(binary, run_dir, environment, "after-capacity", dimensions, sandbox)
+        try:
+            mac = Mac(catalog_check.pid, catalog_check)
+            connect_local(mac, catalog_check, alternate_workspace, alternate_definition)
+            wait(lambda: enabled_button(mac, "Saved draft 7"), "the retained host catalog", catalog_check)
+            if find(mac, BLOCKED_NAME, "AXButton"):
+                raise RuntimeError("Draft pressure admitted an extra session on the host")
+            dock_quit(Mac, binary, catalog_check)
+            if catalog_check.wait(timeout=20) != 0:
+                raise RuntimeError("An idle runtime with no drafts did not quit immediately")
+        finally:
+            stop_owned(catalog_check)
     return {"contentSize": [width, height], "unicodeSubmit": True, "ownedWindowReopen": True,
             "scopedTool": True, "exactCancel": True, "lateCompletionRejected": True,
-            "draftRetained": True, "windowlessSafeQuit": True, "confirmedActiveQuit": True,
-            "durableReattach": True, "boundedHistory": True, "draftPressure": width >= 1000}
+            "draftRetained": True, "windowlessSafeQuit": True, "unsentDraftQuit": True, "confirmedActiveQuit": True,
+            "durableReattach": True, "distinctRuntimeSelection": True, "boundedHistory": True,
+            "draftPressure": width >= 1000}
 
 
 def main():

@@ -70,6 +70,7 @@ type t = { mutable recent : (Key.t * Entry.t) list }
 let placements = 8
 let create () = { recent = [] }
 let is_empty entry = String.is_empty (Entry.text entry)
+let has_unsent t = List.exists t.recent ~f:(fun (_, entry) -> not (is_empty entry))
 
 let can_open t ~principal ~reference =
   List.length t.recent < placements
