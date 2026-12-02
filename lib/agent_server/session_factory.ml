@@ -14050,6 +14050,7 @@ let recover_open_handle_with_selection
       ?original_actor
       ?(prepare_parent_policy = fun () -> Ok Loaded_only)
       ?(selection = Explicit_recovery Ordinary_recovery)
+      ?before_recovery
       t
       handle
   =
@@ -14062,6 +14063,11 @@ let recover_open_handle_with_selection
       ~capacity:None
   in
   Session_registry.with_recovered_owner t.registry owner (fun () ->
+    let%bind () =
+      match before_recovery with
+      | None -> Ok ()
+      | Some check -> check handle
+    in
     let%bind () = require_seed_success t handle in
     let%bind parent_policy = prepare_parent_policy () in
     let%bind lifecycle_observation =
@@ -14374,7 +14380,7 @@ type archive_validation =
   | Validate_archives
   | Defer_archive_reads
 
-let read_owned_session_with_archives t handle archive_validation =
+let read_owned_session_with_archives ?(check_source = true) t handle archive_validation =
   let open Result.Let_syntax in
   let%bind metadata =
     Agent_store.Session_store.Handle.metadata_checked handle
@@ -14420,8 +14426,9 @@ let read_owned_session_with_archives t handle archive_validation =
   let state = Agent_session.Session_persistence.Restored.state restored in
   let%map () =
     match state.spec.protocol.prompt with
-    | Generated _ -> lookup_state_source t state |> Result.map ~f:(fun _ -> ())
-    | Catalog _ | Local_path _ -> Ok ()
+    | Generated _ when check_source ->
+      lookup_state_source t state |> Result.map ~f:(fun _ -> ())
+    | Generated _ | Catalog _ | Local_path _ -> Ok ()
   in
   state
 ;;
@@ -15868,7 +15875,7 @@ let recover_owned_session t handle ~actor =
     handle
 ;;
 
-let recover_index_entry_with_selection t ~selection index_entry =
+let recover_index_entry_with_selection t ~selection ?before_recovery index_entry =
   let session_id = index_entry.Agent_store.Session_index.Entry.session.id in
   let handle_result =
     Agent_store.Session_store.open_session
@@ -15882,11 +15889,27 @@ let recover_index_entry_with_selection t ~selection index_entry =
   in
   match handle_result with
   | Error _ as failure -> failure
-  | Ok handle -> recover_open_handle_with_selection ~selection t handle
+  | Ok handle ->
+    let before_recovery =
+      Option.map before_recovery ~f:(fun check handle ->
+        check handle ~read_state:(fun () ->
+          (* Establish the exact incarnation before seed reconciliation or tail
+             repair. Ordinary recovery then validates archives and source. *)
+          read_owned_session_with_archives
+            ~check_source:false
+            t
+            handle
+            Defer_archive_reads))
+    in
+    recover_open_handle_with_selection ~selection ?before_recovery t handle
 ;;
 
-let recover_registered_session t index_entry =
-  recover_index_entry_with_selection t ~selection:Registered_recovery index_entry
+let recover_registered_session t ?before_recovery index_entry =
+  recover_index_entry_with_selection
+    t
+    ~selection:Registered_recovery
+    ?before_recovery
+    index_entry
 ;;
 
 let recover_session t index_entry =

@@ -1505,7 +1505,7 @@ let compose
          : (int, Agent_store.Store_error.t) result));
   if execute
   then
-    Session_registry.install_recovery_loader
+    Session_registry.install_guarded_recovery_loader
       registry
       (Session_factory.recover_registered_session factory);
   let%bind () =
@@ -2131,6 +2131,7 @@ let compose
       | Instructions _
       | Session_configuration_update _
       | Session_attach _
+      | Session_attach_observed _
       | Session_detach _
       | Session_renew_owner _
       | Session_start _

@@ -43,6 +43,41 @@ module Request : sig
   val of_json : Jsonaf.t -> (t, Protocol_error.t) Result.t
 end
 
+(** A bounded, nonowner attachment to an observed active incarnation. Session
+    revision is a floor. Ordinary content advances within the same lifecycle do
+    not invalidate selection. *)
+module Observed_attach : sig
+  val feature : string
+
+  module Mode : sig
+    type t =
+      | Read_only
+      | Read_write
+    [@@deriving sexp]
+
+    val attachment_mode : t -> Session.attachment_mode
+  end
+
+  type t = private
+    { expected : Expected.t
+    ; mode : Mode.t
+    ; history_budget : History_budget.t
+    ; idempotency_key : Idempotency_key.t
+    }
+  [@@deriving sexp]
+
+  val create
+    :  expected:Expected.t
+    -> mode:Mode.t
+    -> history_budget:History_budget.t
+    -> idempotency_key:Idempotency_key.t
+    -> t
+
+  val reference : t -> Session_ref.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) Core.Result.t
+end
+
 module Result : sig
   module Status : sig
     type t =

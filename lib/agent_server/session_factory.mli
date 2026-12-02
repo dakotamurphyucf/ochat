@@ -638,6 +638,7 @@ val fold_indexed_retained_states
     and must publish with [Session_registry.add_recovered] or the recovery loader. *)
 val recover_registered_session
   :  t
+  -> ?before_recovery:Session_registry.recovery_admission
   -> Agent_store.Session_index.Entry.t
   -> (Session_registry.Recovered.t, Agent_protocol.Error.t) result
 

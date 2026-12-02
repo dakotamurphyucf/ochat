@@ -43,6 +43,38 @@ provides complete offline setup, commands and expected results. The
 shows how exact editor revisions, Developer Check/Fixture/Live, REPL actions
 and trace pages compose without treating source identity as authority.
 
+### Attach to an observed retained session
+
+For reopening a selected durable session, negotiate
+`sessions.attach_observed_lifecycle.v1` and `sessions.bounded_history.v1` on
+the same physical connection. Read `session.get` for the current lifecycle
+observation, then submit `session.attach_observed` with that host-qualified
+observation, `read_only` or `read_write`, a history budget and an original
+idempotency key. A guarded client reports unavailable if either feature is absent.
+
+The host checks mode authorization and visibility before comparing the observed
+incarnation. It compares the generation and lifecycle revision under the session's
+reservation before attachment. For an indexed session, it checks eligibility and
+then reads the locked durable journal before recovery. A refreshed observation can
+follow a committed generation even if the cached metadata still trails the journal.
+The observed session revision is a lower bound on the state before the attach.
+Ordinary appends can advance it. The attachment's own revision does not satisfy
+that bound.
+An archived or explicitly gated session needs its separate lifecycle action.
+Visibility for an authorized receipt uses the immutable creator from the healthy
+durable index. The cold guard reads committed journal state without repairs or
+archive validation. Ordinary recovery handles those operations after admission.
+
+A successful reply contains one bounded snapshot, its current lifecycle
+observation and a nonowner attachment. No owner lease or reclaim credential is
+issued. The typed client validates the reply against the selected host, session,
+mode, generation, lifecycle revision and minimum session revision. An original-key retry on the same
+owning connection returns the same attachment while it is still present. A caller
+on a replacement connection can use `command.receipt` to inspect the prior outcome
+under its granted scope. Opening a new subscription requires a fresh observation
+and a new key. Closing the client releases its attachment while host-owned work
+continues independently.
+
 ## Method reference
 
 Methods below use typed `Command` and `Method_result` variants in the
@@ -140,6 +172,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.inference_summary` | `Inference_query.Summary_request` | Authentication plus session visibility | Safe retained totals, coverage and host turns; not lifetime totals or pricing. |
 | `session.inference_observations` | `Inference_query.Request` | `session.transcript.read`; configuration and diagnostics also require `diagnostics.read` | Ordered, paginated retained attempts, with scoped disclosure. |
 | `session.attach` | `Session.Attach_request` | `session.transcript.read` plus requested mode | Attachment, replay decision, sequence and optional reclaim token. |
+| `session.attach_observed` | `Session_lifecycle.Observed_attach` | Current session visibility and `session.transcript.read`; write mode also requires `session.message.send` | Bounded nonowner attachment to a specific observed retained incarnation. |
 | `session.detach` | `Session.Detach_request` | `session.transcript.read` | Detach an attachment owned by this connection. A temporary lifecycle reservation returns a retryable conflict before recording a receipt. Retry on the same connection with the original key. A successful replay returns the original acknowledgement. |
 | `session.renew_owner` | `Session.Renew_owner_request` | `session.transcript.read` plus valid owner lease | Renew matching generation; owner lease and mutation result. |
 | `session.start` | `Session.Start_request` | `session.message.send` | Writable attachment; start or queue if permitted. |

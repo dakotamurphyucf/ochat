@@ -435,6 +435,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary.t
   | Session_inference_observations of Inference_query.Response.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_detach of Mutation_result.t
   | Session_renew_owner of Session.Owner_lease.t * Mutation_result.t
   | Session_start of Session_mutation.t
@@ -535,6 +536,7 @@ let method_name = function
   | Session_inference_summary _ -> "session.inference_summary"
   | Session_inference_observations _ -> "session.inference_observations"
   | Session_attach _ -> "session.attach"
+  | Session_attach_observed _ -> "session.attach_observed"
   | Session_detach _ -> "session.detach"
   | Session_renew_owner _ -> "session.renew_owner"
   | Session_start _ -> "session.start"
@@ -637,7 +639,7 @@ let to_json = function
   | Session_get value -> Snapshot.to_json value
   | Session_inference_summary value -> Inference_query.Summary.to_json value
   | Session_inference_observations value -> Inference_query.Response.to_json value
-  | Session_attach value -> Attach.to_json value
+  | Session_attach value | Session_attach_observed value -> Attach.to_json value
   | Session_detach value -> Mutation_result.to_json value
   | Session_renew_owner (lease, mutation) ->
     `Object
@@ -763,6 +765,7 @@ let decoders =
         (fun json -> Inference_query.Response.of_json json ~max_bytes:(16 * 1024 * 1024))
         (fun x -> Session_inference_observations x) )
   ; "session.attach", map Attach.of_json (fun x -> Session_attach x)
+  ; "session.attach_observed", map Attach.of_json (fun x -> Session_attach_observed x)
   ; "session.detach", map Mutation_result.of_json (fun x -> Session_detach x)
   ; "session.renew_owner", renew_owner_of_json
   ; ( "project.create"
