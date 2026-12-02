@@ -29,7 +29,7 @@ vendor adaptations are part of the pin, including the patches already carried
 by GPUIO. Ochat's Eio package is its repository overlay, including the
 `Switch.run_reported` release reporting patch. The qualification used separate,
 existing isolated switches read-only and wrote artifacts to private build and
-installation directories. [GPUIO release](https://github.com/dakotamurphyucf/gpuio/releases/tag/v0.1.0-preview.1), [GPUIO source and vendor pins](https://github.com/dakotamurphyucf/gpuio/blob/v0.1.0-preview.1/third_party/sources.json), [Ochat toolchain](../../.github/ci-toolchain.json)
+installation directories. [GPUIO release](https://github.com/dakotamurphyucf/gpuio/releases/tag/v0.1.0-preview.1), [GPUIO source and vendor pins](https://github.com/dakotamurphyucf/gpuio/blob/v0.1.0-preview.1/third_party/sources.json), [Ochat toolchain](https://github.com/dakotamurphyucf/ochat/blob/83e72b290b1e03d2597a5d9b0cf1ca71beedca9a/.github/ci-toolchain.json)
 
 ## Official starter build and install
 
