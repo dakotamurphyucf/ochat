@@ -61,7 +61,10 @@ let catalog_authority t ~current =
       run ();
       Ok ())
     ~connect:(fun ~sw:_ ->
-      Runtime.connect t.runtime ~max_inbound_event_bytes:None
+      Runtime.connect
+        t.runtime
+        ~features:Library_service.features
+        ~max_inbound_event_bytes:None
       |> Result.map ~f:fst
       |> Result.map_error ~f:(function Unavailable error | Authority_changed error ->
           error))

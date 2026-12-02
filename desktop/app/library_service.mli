@@ -1,6 +1,9 @@
 open! Core
 module P = Agent_protocol
 
+(** Capabilities offered on dedicated physical Library connections. *)
+val features : string list
+
 module Scope : sig
   type t
 

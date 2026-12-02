@@ -105,7 +105,7 @@ type connection_failure =
   | Unavailable of P.Error.t
   | Authority_changed of P.Error.t
 
-let connect t ~max_inbound_event_bytes =
+let connect t ?features ~max_inbound_event_bytes =
   check_domain t;
   let classify_error (failure : P.Error.t) =
     match failure.code with
@@ -128,9 +128,13 @@ let connect t ~max_inbound_event_bytes =
         match C.Connection.initialization connection with
         | Some initialized -> Ok initialized
         | None ->
+          let initialize =
+            match features with
+            | None -> C.Session_handle.initialize ~bounded_history:true
+            | Some features -> C.Session_handle.initialize_with_features ~features
+          in
           let%bind _ =
-            C.Session_handle.initialize
-              ~bounded_history:true
+            initialize
               ?max_inbound_event_bytes
               connection
               ~implementation_name:"ochat-desktop"

@@ -3,6 +3,7 @@ module P = Agent_protocol
 module C = Agent_client
 
 let denied message = P.Error.create Permission_denied ~message ~retryable:false ()
+let features = [ P.History_budget.feature; P.Session_lifecycle.Observed_attach.feature ]
 
 module Scope = struct
   type approval =

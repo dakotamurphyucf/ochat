@@ -96,7 +96,7 @@ let authority t profile ~current =
         ~still_current:current
         ~recheck
         ~notification_capacity:32
-        ~features:[ P.History_budget.feature ]
+        ~features:Library_service.features
         ()
     in
     match verified with

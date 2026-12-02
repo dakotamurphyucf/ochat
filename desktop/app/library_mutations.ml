@@ -30,6 +30,17 @@ let key () =
 let changed message = P.Error.create Conflict ~message ~retryable:true ()
 let history_budget = lazy (P.History_budget.create ~max_entries:1 ~max_bytes:8192)
 
+let expected scope (row : P.Session_catalog.t) =
+  let reference =
+    P.Session_ref.create ~server_id:(Authority.server_id scope) ~session_id:row.session.id
+  in
+  P.Session_lifecycle.Expected.create
+    ~reference
+    ~generation:row.session.generation
+    ~session_revision:row.session.revision
+    ~lifecycle_revision:row.lifecycle_revision
+;;
+
 let with_attachment scope ~clock connection (row : P.Session_catalog.t) f =
   let open Result.Let_syntax in
   let%bind initialized_as =
@@ -38,25 +49,23 @@ let with_attachment scope ~clock connection (row : P.Session_catalog.t) f =
       ~error:(P.Error.invalid_request "The connection has no verified authority.")
   in
   let%bind history_budget = Lazy.force history_budget in
+  let%bind expected = expected scope row in
+  let%bind idempotency_key = key () in
+  let request =
+    P.Session_lifecycle.Observed_attach.create
+      ~expected
+      ~mode:Read_write
+      ~history_budget
+      ~idempotency_key
+  in
   let%bind () = Authority.check scope in
   Eio.Switch.run
   @@ fun sw ->
   let%bind handle =
-    H.attach
-      ~sw
-      ~clock
-      ~connection
-      ~initialized_as
-      ~session_id:row.session.id
-      ~mode:Read_write
-      ~history_budget
-      ()
+    H.attach_observed ~sw ~clock ~connection ~initialized_as ~request ()
   in
   Exn.protect
-    ~finally:(fun () ->
-      Eio.Cancel.protect (fun () ->
-        if Authority.is_current scope then ignore (H.detach handle);
-        H.close handle))
+    ~finally:(fun () -> Eio.Cancel.protect (fun () -> H.close handle))
     ~f:(fun () ->
       let fields =
         P.Public.Snapshot.fields (C.Projection.snapshot (H.projection handle))
@@ -82,19 +91,9 @@ let selected_write scope handle request =
   Selected.execute prepared |> Result.map ~f:ignore
 ;;
 
-let lifecycle_request scope (row : P.Session_catalog.t) idempotency_key =
-  let open Result.Let_syntax in
-  let reference =
-    P.Session_ref.create ~server_id:(Authority.server_id scope) ~session_id:row.session.id
-  in
-  let%map expected =
-    P.Session_lifecycle.Expected.create
-      ~reference
-      ~generation:row.session.generation
-      ~session_revision:row.session.revision
-      ~lifecycle_revision:row.lifecycle_revision
-  in
-  P.Session_lifecycle.Request.create ~expected ~idempotency_key
+let lifecycle_request scope row idempotency_key =
+  Result.map (expected scope row) ~f:(fun expected ->
+    P.Session_lifecycle.Request.create ~expected ~idempotency_key)
 ;;
 
 let dispatch_admin scope command =
@@ -167,15 +166,21 @@ let execute scope ~clock request =
     scoped ~method_name:"session.delete" row (fun handle session ->
       let open Result.Let_syntax in
       let%bind () = Authority.check scope in
-      match session.observed_state with
-      | Stopped ->
-        H.delete
-          handle
-          ~expected_revision:session.revision
-          ~policy:Archive
-          ~confirmation:(P.Id.Session.to_string session.id)
-        |> Result.map ~f:ignore
-      | _ -> Error (changed "Stop this session before archiving."))
+      let reviewed = row.session.revision in
+      (* The new attachment accounts for exactly one durable revision. Any
+         other change requires a new confirmation against the current state. *)
+      if not Int64.(reviewed < max_value && equal session.revision (succ reviewed))
+      then Error (changed "This session changed. Refresh and review before archiving.")
+      else (
+        match session.observed_state, session.active_operation with
+        | Stopped, None ->
+          H.delete
+            handle
+            ~expected_revision:session.revision
+            ~policy:Archive
+            ~confirmation:(P.Id.Session.to_string row.session.id)
+          |> Result.map ~f:ignore
+        | _ -> Error (changed "Stop this session before archiving.")))
   | (Restore row | Resume row) as action ->
     admin (fun idempotency_key ->
       let open Result.Let_syntax in
