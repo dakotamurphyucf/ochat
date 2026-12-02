@@ -9,7 +9,7 @@ import {
   checkOverlayMetadata, checkOverlayRepository, overlayInventory, overlayRoot,
 } from "../.github/scripts/toolchain.mjs";
 import {
-  commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution,
+  commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution, stagedHelpPrograms, trustedApplePath,
 } from "../tooling/darwin-arm64/evidence.mjs";
 import { acquireArchive, describeImage, provisionNative, sha256 } from "../tooling/darwin-arm64/native.mjs";
 import { checkSourceRepository, sourceRepository } from "../tooling/darwin-arm64/opam-sources.mjs";
@@ -101,41 +101,66 @@ async function validateHost({ sdk, profile, jobs }) {
   const options = { env: baseEnvironment("/var/empty", "/tmp", sdk) };
   const system = (command, ...args) => run(command, args, options);
   if (system("/usr/bin/uname", "-m") !== "arm64") throw new Error("Expected macOS arm64 host");
+  const developer = sdk.developerDirectory;
+  if (fs.realpathSync(developer) !== developer)
+    throw new Error("Apple developer directory must use its selected canonical path");
+  const hosted = profile === "github";
+  const owners = new Set(hosted ? [0, process.getuid()] : [0]);
+  const ownedApp = hosted ? path.dirname(path.dirname(developer)) : developer;
+  // The runner image installs Xcode before the job. Its Apple-signed bundle may
+  // be owned by the image user. The outer /Applications directory is root/admin.
+  trustedApplePath(ownedApp, developer, "directory", owners);
+  for (let item = path.dirname(ownedApp); ; item = path.dirname(item)) {
+    const info = fs.lstatSync(item);
+    const writable = hosted && item === "/Applications" && info.gid === 80 ? 0o002 : 0o022;
+    if (!info.isDirectory() || info.uid !== 0 || (info.mode & writable) !== 0)
+      throw new Error(`Untrusted Apple developer directory ancestor: ${item}`);
+    if (item === "/") break;
+  }
+  const verifySignature = (file) =>
+    system("/usr/bin/codesign", "--verify", "--strict", "-R=anchor apple", file);
+  let runner;
+  let xcodebuild;
+  if (hosted) {
+    xcodebuild = path.join(developer, "usr/bin/xcodebuild");
+    verifySignature(trustedApplePath(developer, xcodebuild, "executable", owners));
+    const xcode = system(xcodebuild, "-version");
+    if (xcode !== `Xcode ${sdk.xcode}\nBuild version ${sdk.xcodeBuild}` ||
+        !/^[0-9]{8}\.[0-9]{4}\.[0-9]+$/.test(process.env.ImageVersion ?? ""))
+      throw new Error("Unapproved hosted Xcode or missing runner image version");
+    runner = { image: process.env.ImageOS, version: process.env.ImageVersion, xcode,
+      architecture: process.arch };
+  }
+
   const tool = (...args) => system("/usr/bin/xcrun", "--sdk", "macosx", ...args);
   const version = tool("--show-sdk-version");
   const build = tool("--show-sdk-build-version");
-  if (!/^[0-9]{2}[A-Z][0-9]+[a-z]?$/.test(build)) throw new Error("Unexpected macOS SDK build identity");
+  if (version !== sdk.version || (sdk.build && build !== sdk.build) ||
+      !/^[0-9]{2}[A-Z][0-9]+[a-z]?$/.test(build))
+    throw new Error(`Unapproved Apple SDK: ${version} (${build})`);
   const sdkPath = tool("--show-sdk-path");
+  trustedApplePath(developer, sdkPath, "directory", owners);
   const cc = tool("--find", "clang");
   const cxx = tool("--find", "clang++");
   const ld = tool("--find", "ld");
+  const verified = new Set([cc, cxx, ld].map((file) => trustedApplePath(developer, file, "executable", owners)));
+  for (const file of verified) verifySignature(file);
+
   const clang = system(cc, "--version").split("\n")[0];
   // Apple ld reports its version on stderr.
   const linkerCommand = spawnSync(ld, ["-v"], { ...options, encoding: "utf8" });
   if (linkerCommand.error) throw linkerCommand.error;
   const linker = linkerCommand.stderr?.trim().split("\n")[0];
   const resourceDir = system(cc, "--print-resource-dir");
-  const developer = fs.realpathSync(sdk.developerDirectory);
-  if (version !== sdk.version || (sdk.build && build !== sdk.build) ||
-      (sdk.clang && clang !== sdk.clang) || !clang.startsWith("Apple clang version ") ||
+  trustedApplePath(developer, resourceDir, "directory", owners);
+  if ((sdk.clang && clang !== sdk.clang) || !clang.startsWith("Apple clang version ") ||
       linkerCommand.status !== 0 || (sdk.linker && linker !== sdk.linker) ||
-      !linker?.startsWith("@(#)PROGRAM:ld ") ||
-      ![sdkPath, cc, cxx, ld, resourceDir].every((file) => fs.realpathSync(file).startsWith(`${developer}/`))) {
-    throw new Error(`Unapproved Apple SDK/compiler: SDK ${version} (${build}), ${clang}, ${linker}, ${sdkPath}`);
+      !linker?.startsWith("@(#)PROGRAM:ld ")) {
+    throw new Error(`Unapproved Apple compiler or linker: ${clang}, ${linker}`);
   }
-  let runner;
-  if (profile === "github") {
-    const xcode = system("/usr/bin/xcodebuild", "-version");
-    if (xcode !== `Xcode ${sdk.xcode}\nBuild version ${sdk.xcodeBuild}` ||
-        developer !== sdk.developerDirectory ||
-        !/^[0-9]{8}\.[0-9]{4}\.[0-9]+$/.test(process.env.ImageVersion ?? ""))
-      throw new Error("Unapproved hosted Xcode or missing runner image version");
-    for (const file of new Set([cc, cxx, ld].map((file) => fs.realpathSync(file))))
-      system("/usr/bin/codesign", "--verify", "--strict", "-R=anchor apple", file);
-    runner = { image: process.env.ImageOS, version: process.env.ImageVersion, xcode };
-  }
+  const measured = [sdkPath, cc, cxx, ld, resourceDir, ...(xcodebuild ? [xcodebuild] : [])];
   const fingerprint = await fingerprintTree(developer, [
-    ...new Set([sdkPath, cc, cxx, ld, resourceDir].flatMap((file) =>
+    ...new Set(measured.flatMap((file) =>
       [path.relative(developer, file), path.relative(developer, fs.realpathSync(file))])),
   ]);
   if (sdk.sha256 && fingerprint.sha256 !== sdk.sha256)
@@ -294,12 +319,18 @@ async function qualifyInstall(ctx, inputs, native) {
   const owlResult = opamExec([binary], { cwd: probe });
   console.log(owlResult);
   const invocation = ["dune", "build", "--root=.", "--profile=release", "-j", ctx.env.OPAMJOBS, "@install"];
+  if (sku.runner) invocation.push("@check");
   opamExec(invocation, { cwd: source, env: { ...ctx.env, DUNE_BUILD_DIR: build }, stdio: "inherit" });
   const bins = path.join(build, "install/default/bin");
   const executables = [];
   for (const name of fs.readdirSync(bins).sort()) {
     executables.push(await describeInstalled(path.join(bins, name), directory, ctx.execute, sku.target, allowed));
   }
+  const smoke = sku.runner ? stagedHelpPrograms.map((name) => {
+    const exit = ctx.execute(path.join(bins, name), ["--help"], { cwd: ctx.tmp, returnStatus: true, timeout: 60_000 });
+    if (exit !== 0) throw new Error(`Cold installed ${name} --help failed with exit ${exit}`);
+    return { name, args: ["--help"], exit };
+  }) : undefined;
   const resources = {};
   const collect = async (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -320,6 +351,7 @@ async function qualifyInstall(ctx, inputs, native) {
   const installedManifest = path.join(build, "default/ochat.install");
   return {
     invocation, manifestSha256: await sha256(installedManifest), executables, resources, embeddedResources,
+    ...(smoke ? { smoke } : {}),
     owl: { compilerFlags, linkerFlags, image: owlImage, stub: { ...stubImage, id: stubId }, result: owlResult,
       openblas: native.versions.openblas },
   };

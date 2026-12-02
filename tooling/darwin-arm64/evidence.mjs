@@ -9,6 +9,42 @@ function within(root, file) {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+export const stagedHelpPrograms = [
+  "ochat", "chat-tui", "chatml-repl", "ochat-agent-server", "ochat-agent-stdio",
+];
+
+export function trustedApplePath(developer, file, kind, owners) {
+  if (!path.isAbsolute(file) || path.normalize(file) !== file || !within(developer, file))
+    throw new Error(`Apple tool path is outside the selected developer directory: ${file}`);
+  const canonical = fs.realpathSync(file);
+  if (!within(developer, canonical))
+    throw new Error(`Apple tool path resolves outside the selected developer directory: ${file}`);
+
+  const pending = new Set([file, canonical]);
+  const checked = new Set();
+  for (const leaf of pending) {
+    for (let item = leaf; within(developer, item); item = path.dirname(item)) {
+      if (checked.has(item)) break;
+      checked.add(item);
+      const info = fs.lstatSync(item);
+      const isAlias = info.isSymbolicLink();
+      if (!owners.has(info.uid) || (!isAlias && (info.mode & 0o022) !== 0))
+        throw new Error(`Untrusted owner or permissions on Apple tool path: ${item}`);
+      if (isAlias) {
+        const next = path.resolve(path.dirname(item), fs.readlinkSync(item));
+        if (!within(developer, next))
+          throw new Error(`Apple tool alias escapes the selected developer directory: ${item}`);
+        pending.add(next);
+      }
+      if (item === developer) break;
+    }
+  }
+  const info = fs.statSync(canonical);
+  if (kind === "executable" ? (!info.isFile() || (info.mode & 0o111) === 0) : !info.isDirectory())
+    throw new Error(`Unexpected Apple tool path object: ${file}`);
+  return canonical;
+}
+
 // Bind both the link spelling and its final destination. All targets must be
 // inside the hashed set. Directory aliases and hard links need no special trust.
 export async function fingerprintTree(directory, roots = ["."]) {

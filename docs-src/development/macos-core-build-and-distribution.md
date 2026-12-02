@@ -312,9 +312,11 @@ exists.
 ## Protected Darwin development checks
 
 On ready-for-review changes that select framework tests, the Website workflow
-qualifies Darwin ARM64 alongside its existing Ubuntu jobs. Drafts allocate no
-runners. The Darwin jobs select GitHub's hosted `macos-15` runner, Xcode 16.4
-build `16F6` and macOS SDK 15.5 for a deployment target of 14.0. They verify
+qualifies Darwin ARM64 alongside its existing Ubuntu jobs. Darwin skips proven
+prose and strictly Ubuntu-only changes, and qualifies changes to the Node
+version file as toolchain changes. Drafts allocate no runners. The Darwin jobs
+select GitHub's hosted `macos-15` runner, Xcode 16.4 build `16F6` and macOS
+SDK 15.5 for a deployment target of 14.0. They verify
 the Apple compiler and linker signatures and measure the selected tools, SDK
 and aliases. Each job records the actual runner image and toolchain fingerprint.
 The local Command Line Tools profile still uses its pinned SDK fingerprint.
@@ -323,13 +325,23 @@ Runtime qualification on macOS 14 is a separate release check.
 A ready pull request can reuse an exact dependency setup from a successful
 manual cold audit on an ancestor of its `main` base. Both jobs independently
 check the host, dependency inputs and canonical paths. The warm job verifies
-the source of the dependency artifact and checks GitHub's archive digest before
-opening it. It always builds the selected source in a fresh Dune directory
-with the Dune cache disabled. The combined gate requires current-attempt
+the source and attempt of the dependency artifact and checks GitHub's archive
+digest before parsing ZIP or tar metadata. Each successful audit attempt has
+its own artifact name. The warm job builds the selected source in a fresh Dune
+directory with the Dune cache disabled. The combined gate requires current-attempt
 results for the selected jobs, including normal and deterministic E2E tests,
 installation and documentation, the sealed Git 2.56.0 fixture, helper
-confinement and the pinned formatter. Retry both Darwin jobs together if an
-attempt changes.
+confinement and the pinned formatter. Pull requests provision the formatter
+when tracked OCaml sources, formatter settings or its toolchain inputs change.
+The explicit audit always provisions it. The cold producer first passes its
+own `@check`, `@install`, and staged executable smoke checks. The evidence
+records results for each selected normal Dune alias and small sanitized
+diagnostics on failure. Retry both Darwin jobs together if an attempt changes.
+
+The warm script has a 165-minute shared deadline within a 180-minute hosted
+job. Cache transfer and test tiers consume the same budget. The separate cold
+preparation and audit budgets are 125 and 210 minutes. Authoritative elapsed
+times appear in the `budget.json` and tier reports for each run.
 
 A missing or ineligible seed starts a checked cold bootstrap and an
 authenticated same-attempt handoff to the warm job. The preparation report

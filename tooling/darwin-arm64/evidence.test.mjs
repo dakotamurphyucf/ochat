@@ -6,9 +6,39 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution } from "./evidence.mjs";
+import { commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution, trustedApplePath } from "./evidence.mjs";
 import { checkPackageSearchDirectories, relocatePackageConfig, verifyArchive } from "./native.mjs";
 import { checkSourceRepository, sourceRepository } from "./opam-sources.mjs";
+
+test("Apple tool admission checks custody, executable type and alias confinement", (t) => {
+  const directory = fs.realpathSync(fixture(t));
+  const owner = process.getuid();
+  const tools = path.join(directory, "Tools");
+  fs.mkdirSync(tools, { mode: 0o755 });
+  const compiler = path.join(tools, "clang");
+  fs.writeFileSync(compiler, "fixture", { mode: 0o555 });
+  const alias = path.join(tools, "clang++");
+  fs.symlinkSync("clang", alias);
+  assert.equal(trustedApplePath(directory, alias, "executable", new Set([owner])), compiler);
+  assert.throws(() => trustedApplePath(directory, compiler, "executable", new Set([owner + 1])), /Untrusted owner/);
+  assert.throws(() => trustedApplePath(directory, tools, "executable", new Set([owner])), /Unexpected Apple tool path object/);
+  fs.chmodSync(compiler, 0o775);
+  assert.throws(() => trustedApplePath(directory, alias, "executable", new Set([owner])), /Untrusted owner or permissions/);
+  fs.chmodSync(compiler, 0o555);
+  fs.chmodSync(tools, 0o777);
+  assert.throws(() => trustedApplePath(directory, alias, "executable", new Set([owner])), /Untrusted owner or permissions/);
+  fs.chmodSync(tools, 0o755);
+  const staging = path.join(directory, "staging");
+  fs.mkdirSync(staging);
+  fs.chmodSync(staging, 0o777);
+  fs.symlinkSync("../Tools/clang", path.join(staging, "intermediate"));
+  fs.symlinkSync("../staging/intermediate", path.join(tools, "indirect"));
+  assert.throws(() => trustedApplePath(directory, path.join(tools, "indirect"), "executable", new Set([owner])),
+    /Untrusted owner or permissions/);
+  fs.symlinkSync("/usr/bin/true", path.join(tools, "outside"));
+  assert.throws(() => trustedApplePath(directory, path.join(tools, "outside"), "executable", new Set([owner])),
+    /resolves outside/);
+});
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ochat-darwin-evidence-"));

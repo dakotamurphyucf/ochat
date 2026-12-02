@@ -5,11 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { artifactDigest, cacheKey, findProtected, handoffName, protectedProducer, saveVerifiedArchive } from "../scripts/darwin-cache.mjs";
-import { requireDarwin, selectDarwin } from "../scripts/darwin-policy.mjs";
+import { artifactDigest, auditName, cacheKey, findProtected, handoffName, protectedProducer, saveVerifiedArchive } from "../scripts/darwin-cache.mjs";
+import { darwinInputs, requireDarwin, selectDarwin } from "../scripts/darwin-policy.mjs";
 import { verifyEnvironment } from "../scripts/darwin-qualification.mjs";
-import { prScenarios } from "../scripts/darwin-tiers.mjs";
-import { parseDune } from "../scripts/framework-inventory.mjs";
+import { diagnosticExcerpt, formatterInputs, normalTargets, prScenarios, remainingBudget } from "../scripts/darwin-tiers.mjs";
+import { discoverInventory, parseDune } from "../scripts/framework-inventory.mjs";
 
 const revision = "a".repeat(40);
 const key = cacheKey({ input: "test" });
@@ -22,7 +22,7 @@ const artifact = {
 const producer = {
   id: 56, event: "workflow_dispatch", head_branch: "main", head_sha: revision,
   repository: { id: 12 }, head_repository: { id: 12 }, status: "completed", conclusion: "success",
-  path: ".github/workflows/website.yml",
+  path: ".github/workflows/website.yml", run_attempt: 3,
 };
 
 test("Darwin qualifies selected PRs and only opts into cold main audits", () => {
@@ -44,6 +44,11 @@ test("the gate binds both results to the revision, attempt and compatible cache"
   };
   assert.match(requireDarwin(needs, "pair", revision, "3"), /pair/);
   assert.throws(() => requireDarwin(needs, "pair", revision, "4"), /current revision and attempt/);
+  needs["darwin-prepare"].outputs.cache = "same-run";
+  needs["darwin-qualify"].outputs.cache = "same-run";
+  assert.throws(() => requireDarwin(needs, "pair", revision, "3"), /Missing independent cold/);
+  needs["darwin-prepare"].outputs.coldSmoke = "pass";
+  assert.match(requireDarwin(needs, "pair", revision, "3"), /pair/);
   needs["darwin-qualify"].outputs.key = cacheKey({ input: "old" });
   assert.throws(() => requireDarwin(needs, "pair", revision, "3"), /Missing verified/);
   needs["darwin-qualify"].result = "skipped";
@@ -61,20 +66,34 @@ test("main cache lookup admits only an exact, successful, same-repository audit 
     { conclusion: "cancelled" }, { repository: { id: 11 } }, { head_sha: "c".repeat(40) },
   ]) assert.equal(protectedProducer({ ...producer, ...changed }, artifact, warehouse), false);
   assert.equal(protectedProducer(producer, artifact, { ...warehouse, isAncestor: () => false }), false);
-  assert.equal(artifactDigest(artifact, { id: 34, name: key, run: 56, repository: 12 }), digest);
+  const expected = { id: 34, name: key, run: 56, repository: 12, protectedRevision: revision };
+  assert.equal(artifactDigest(artifact, expected), digest);
+  assert.throws(() => artifactDigest(artifact, { ...expected, protectedRevision: "c".repeat(40) }),
+    /Protected Darwin artifact revision or branch changed/);
   for (const changed of [{ expired: true }, { size_in_bytes: 0 }, { digest: "no" }])
     assert.throws(() => artifactDigest({ ...artifact, ...changed }, { id: 34, name: key, run: 56, repository: 12 }));
 
-  const get = (objects) => async (route) => Response.json(route.startsWith("artifacts") ? { artifacts: objects } : producer);
-  assert.deepEqual(await findProtected(key, warehouse, get([artifact]), warehouse.isAncestor), {
-    artifact: { id: 34, digest, run: 56, revision },
+  const current = { ...artifact, name: auditName(key, 3) };
+  const get = (objects, runs = [producer]) => async (route) => {
+    if (route.startsWith("workflows/")) return Response.json({ workflow_runs: runs });
+    assert.equal(route, `runs/56/artifacts?name=${current.name}&per_page=2`);
+    return Response.json({ artifacts: objects });
+  };
+  assert.deepEqual(await findProtected(key, warehouse, get([current]), warehouse.isAncestor), {
+    artifact: { id: 34, digest, run: 56, attempt: 3, revision },
   });
   assert.deepEqual(await findProtected(key, warehouse, get([]), warehouse.isAncestor),
     { reason: "no-exact-key-seed" });
-  assert.deepEqual(await findProtected(key, warehouse, get([{ ...artifact, expired: true }]), warehouse.isAncestor),
+  assert.deepEqual(await findProtected(key, warehouse, get([{ ...current, expired: true }]), warehouse.isAncestor),
     { reason: "exact-key-seed-expired" });
-  assert.deepEqual(await findProtected(key, warehouse, get([artifact]), () => false),
+  assert.deepEqual(await findProtected(key, warehouse, get([current]), () => false),
+    { reason: "no-exact-key-seed" });
+  const old = { ...current, name: auditName(key, 2) };
+  assert.deepEqual(await findProtected(key, warehouse, get([old]), warehouse.isAncestor),
     { reason: "exact-key-seed-ineligible" });
+  assert.deepEqual(await findProtected(key, warehouse, get([current, current]), warehouse.isAncestor),
+    { reason: "exact-key-seed-ineligible" });
+  assert.notEqual(auditName(key, 2), auditName(key, 3));
 });
 
 test("a fork PR cold fallback admits only its own repository, run, attempt and digest", async () => {
@@ -89,8 +108,10 @@ test("a fork PR cold fallback admits only its own repository, run, attempt and d
     { run: 57 }, { name: handoffName("2") }, { id: 35 }, { expectedDigest: "c".repeat(64) },
   ]) assert.throws(() => artifactDigest(handoff, { ...expected, ...changed }));
   assert.throws(() => handoffName(""), /Invalid Darwin handoff attempt/);
-  const get = async () => Response.json({ artifacts: [{ ...handoff, name: key }] });
-  assert.deepEqual(await findProtected(key, warehouse, get, warehouse.isAncestor), { reason: "no-exact-key-seed" });
+  const get = async (route) => route.startsWith("workflows/")
+    ? Response.json({ workflow_runs: [producer] })
+    : Response.json({ artifacts: [{ ...handoff, name: auditName(key, 3) }] });
+  assert.deepEqual(await findProtected(key, warehouse, get, warehouse.isAncestor), { reason: "exact-key-seed-ineligible" });
 });
 
 test("identity keys are canonical and a restored report depends on literal host, path, inputs and source", () => {
@@ -132,9 +153,13 @@ test("archive round trip keeps modes and internal aliases and omits scratch stat
   const source = path.join(root, "source");
   const target = path.join(root, "restored");
   const tool = "tooling/darwin-arm64/cache-archive.py";
-  for (const dir of ["native", "root", "source", "switch/_opam/bin", "build", "tmp"])
-    fs.mkdirSync(path.join(source, dir), { recursive: true });
-  for (const name of ["environment.json", "dependencies.json", "native.json", "install.json", "root/config", "source.tar", "build/omit"])
+  const state = "switch/_opam/.opam-switch";
+  for (const dir of ["native", "root/opam-init", "root/repo", "source", "switch/_opam/bin",
+    "switch/_opam/lib", "switch/_opam/share", ...["config", "install", "packages"].map((name) => `${state}/${name}`),
+    "build", "tmp"]) fs.mkdirSync(path.join(source, dir), { recursive: true });
+  for (const name of ["environment.json", "dependencies.json", "native.json", "install.json",
+    "root/config", "source.tar", "build/omit", ...["environment", "switch-config", "switch-state"]
+      .map((name) => `${state}/${name}`)])
     fs.writeFileSync(path.join(source, name), "receipt");
   const file = path.join(source, "switch/_opam/bin/compiler");
   fs.writeFileSync(file, "compiler");
@@ -166,6 +191,83 @@ test("archive round trip keeps modes and internal aliases and omits scratch stat
     assert.match(String(result.stderr), /Invalid cache archive path|Cache alias leaves/);
     assert.equal(fs.existsSync(rejected), false);
   }
+});
+
+test("archive rejects oversized raw metadata, sparse entries and incorrect root types", (t) => {
+  const root = fixture(t);
+  const tool = "tooling/darwin-arm64/cache-archive.py";
+  const generate = [
+    "import gzip, struct, sys, tarfile, zipfile",
+    "zip_path, mode = sys.argv[1:]",
+    "if mode == 'zip-directory':",
+    "    with open(zip_path, 'wb') as output:",
+    "        output.write(struct.pack('<4s4H2LH', b'PK\\x05\\x06', 0, 0, 1, 1, 2**31, 0, 0))",
+    "else:",
+    "    info = tarfile.TarInfo('source.tar')",
+    "    if mode == 'pax': info.type, info.size = tarfile.XHDTYPE, 2**31",
+    "    if mode == 'sparse': info.type = tarfile.GNUTYPE_SPARSE",
+    "    if mode == 'regular': info.size = 2**31",
+    "    if mode == 'type': info.type = tarfile.DIRTYPE",
+    "    with zipfile.ZipFile(zip_path, 'w') as zipped:",
+    "        entry = zipfile.ZipInfo('darwin-environment.tar.gz')",
+    "        if mode == 'zip-link': entry.external_attr = 0o120777 << 16",
+    "        zipped.writestr(entry, gzip.compress(info.tobuf() + bytes(1024)))",
+  ].join("\n");
+  for (const [kind, error] of [
+    ["zip-directory", /Unexpected cache ZIP directory/], ["zip-link", /Unexpected cache ZIP payload/],
+    ["pax", /sparse or special entry/],
+    ["sparse", /sparse or special entry/], ["regular", /cache entry size/], ["type", /Unexpected cache entry/],
+  ]) {
+    const bad = path.join(root, `${kind}.zip`);
+    execFileSync("python3", ["-c", generate, bad, kind]);
+    const rejected = path.join(root, "rejected");
+    const result = spawnSync("python3", [tool, "hydrate", bad, rejected], { timeout: 5000 });
+    assert.notEqual(result.status, 0);
+    assert.match(String(result.stderr), error);
+    assert.equal(fs.existsSync(rejected), false);
+  }
+});
+
+test("diagnostics emit bounded allowlisted details and all stages share a deadline", () => {
+  assert.equal(remainingBudget(50000, 10000, 45000), 5000);
+  assert.equal(remainingBudget(50000, 10000, 20000), 10000);
+  assert.throws(() => remainingBudget(50000, 10000, 50000), /budget exhausted/);
+  assert.deepEqual(diagnosticExcerpt([
+    'File "test/orchestrator/entry.ml", line 12, characters 3-7:',
+    'File "/Users/runner/private.key", line 1:',
+    "docker Authorization: Bearer secret",
+    "Error: failed with https://u:secret@example.invalid/private",
+    "Error: Unbound module Example",
+    "[ERROR] The compilation of eio.1.3 failed at run SECRET=prefix",
+  ].join("\n")), ['File "test/orchestrator/entry.ml", line 12, characters 3-7:',
+    "Dune or compiler reported an error", "Unbound module Example", "Compilation of eio.1.3 failed"]);
+});
+
+test("Darwin scope keeps tooling on the gate and excludes only established Linux and prose inputs", () => {
+  const select = (report, framework = "true") => selectDarwin({
+    event: "pull_request", framework, inputs: darwinInputs(report),
+  });
+  assert.equal(select({ paths: ["ochat.opam.locked", "docs-src/readme.md"],
+    documentationPaths: ["docs-src/readme.md"] }), "skip");
+  assert.equal(select({ paths: ["website/.nvmrc"] }, "false"), "pair");
+  assert.equal(select({ paths: ["ochat.opam.locked", "unknown/path"] }), "pair");
+  assert.equal(select({ paths: ["ochat.opam.locked"], fallback: "Cannot read base" }), "pair");
+});
+
+test("formatter provisioning is selected only for source and formatter inputs on PRs", () => {
+  assert.equal(formatterInputs(["docs/release.md", "scripts/bootstrap-darwin.mjs", "lib/dune"]), false);
+  for (const file of ["lib/model.ml", "lib/interface.mli", ".ocamlformat", "lib/.ocamlformat-ignore",
+    ".github/ci-toolchain.json", ".github/scripts/darwin-tiers.mjs", "tooling/formatter/formatter.opam",
+    "scripts/check-ocamlformat.py"]) assert.ok(formatterInputs([file]), file);
+});
+
+test("each real normal target belongs to exactly one native or normal invocation", () => {
+  const aliases = discoverInventory().map(({ alias }) => alias);
+  const plan = normalTargets(aliases);
+  assert.deepEqual(plan.map(({ alias }) => alias), aliases);
+  assert.equal(plan.filter(({ tier }) => tier === "native").length, 5);
+  assert.ok(plan.every((entry) => entry.result === "not-run"));
+  assert.throws(() => normalTargets([...aliases, aliases[0]]), /Normal inventory/);
 });
 
 test("deterministic E2E inventory follows the nested PR aliases and names explicit cases", () => {

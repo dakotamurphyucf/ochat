@@ -1,10 +1,27 @@
-export function selectDarwin({ event, ref, framework, mode, audit }) {
+const linuxOnly = new Set([
+  ".github/actions/setup-ochat/action.yml",
+  ".github/scripts/check-linux-sandbox.sh",
+  ".github/scripts/provision-git-host.sh",
+  "ochat.opam.locked",
+]);
+
+export function darwinInputs(report) {
+  const paths = report?.paths;
+  if (!Array.isArray(paths) || report.fallback) return "shared";
+  if (paths.includes("website/.nvmrc")) return "toolchain";
+  const prose = new Set(report.documentationPaths);
+  if (paths.length && paths.every((file) => linuxOnly.has(file) || prose.has(file))) return "linux-or-prose";
+  return "shared";
+}
+
+export function selectDarwin({ event, ref, framework, mode, audit, inputs }) {
   if (audit === "true") {
     if (event !== "workflow_dispatch" || ref !== "refs/heads/main" || mode !== "cold")
       throw new Error("Darwin audit requires main and manual cold validation");
     return "audit";
   }
-  return event === "pull_request" && framework === "true" ? "pair" : "skip";
+  const selected = inputs === "toolchain" || (framework === "true" && inputs !== "linux-or-prose");
+  return event === "pull_request" && selected ? "pair" : "skip";
 }
 
 export function requireDarwin(needs, selection, revision, attempt) {
@@ -23,6 +40,9 @@ export function requireDarwin(needs, selection, revision, attempt) {
   }
   if (selection === "audit" && needs["darwin-prepare"].outputs.coldAudit !== "pass")
     throw new Error("Missing no-cache Darwin audit result");
+  if ((selection === "audit" || needs["darwin-prepare"].outputs?.cache === "same-run") &&
+      needs["darwin-prepare"].outputs.coldSmoke !== "pass")
+    throw new Error("Missing independent cold Darwin check and executable smoke");
   if (selection === "pair") {
     const prepared = needs["darwin-prepare"].outputs;
     const qualified = needs["darwin-qualify"].outputs;

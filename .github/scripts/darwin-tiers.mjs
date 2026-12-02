@@ -3,26 +3,75 @@ import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { discoverInventory, parseDune } from "./framework-inventory.mjs";
-import { describeInstalled } from "../../tooling/darwin-arm64/evidence.mjs";
+import { describeInstalled, stagedHelpPrograms } from "../../tooling/darwin-arm64/evidence.mjs";
 import { sha256 } from "../../tooling/darwin-arm64/native.mjs";
 
-const [evidence, source, revision, key, base] = process.argv.slice(2);
+const [evidence, source, revision, key, base, deadlineValue] = process.argv.slice(2);
+const deadline = Number(deadlineValue);
 const task = path.dirname(process.env.OPAMROOT ?? "");
 const build = process.env.DUNE_BUILD_DIR;
 const gitFixture = process.env.OCHAT_TEST_GIT_2_56_DIRECTORY;
-const system = (command, args) => execFileSync(command, args, { encoding: "utf8" }).trim();
+const system = (command, args) => execFileSync(command, args,
+  { encoding: "utf8", timeout: remainingBudget(deadline, 60_000) }).trim();
 const summary = { revision, source, key, tiers: [] };
 const save = () => fs.writeFileSync(path.join(evidence, "tiers.json"),
   JSON.stringify(summary, null, 2) + "\n");
 
-function check(name, description, command, args, minutes, options = {}) {
+export function remainingBudget(deadline, cap, now = Date.now()) {
+  const budget = Math.min(deadline - now, cap);
+  if (!Number.isSafeInteger(budget) || budget <= 0) throw new Error("Darwin qualification budget exhausted");
+  return budget;
+}
+
+// Recognize only fixed diagnostic forms. Never include arbitrary test output,
+// compiler arguments, paths outside known roots, or environment values.
+export function diagnosticExcerpt(text) {
+  const diagnostic = new Set();
+  for (const line of text.split("\n")) {
+    if (line.length > 320) continue;
+    const sourceLocation = /^File "((?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+)", line (\d{1,6})(?:, characters (\d{1,6})-(\d{1,6}))?:$/.exec(line);
+    if (sourceLocation && !sourceLocation[1].split("/").includes("..")) {
+      diagnostic.add(line);
+    } else {
+      const module = /^Error: Unbound module ([A-Z][a-zA-Z0-9_]{0,48})$/.exec(line);
+      const library = /^(?:Error: Library|ld: library) ["']([a-zA-Z0-9_+.-]{1,48})["'] not found\.?$/.exec(line);
+      const packageFailure = /^\[ERROR\] The compilation of ([a-zA-Z0-9_.+-]{1,64}) failed/.exec(line);
+      if (module) diagnostic.add(`Unbound module ${module[1]}`);
+      else if (library) diagnostic.add(`Library ${library[1]} was not found`);
+      else if (packageFailure) diagnostic.add(`Compilation of ${packageFailure[1]} failed`);
+      else if (line.startsWith("Error: This expression has type ")) diagnostic.add("OCaml expression type mismatch");
+      else if (line.startsWith("Error: Syntax error")) diagnostic.add("OCaml syntax error");
+      else if (line.startsWith("Error:")) diagnostic.add("Dune or compiler reported an error");
+      else if (line.startsWith("Undefined symbols for architecture arm64:")) diagnostic.add("Undefined symbols for architecture arm64");
+      else if (line.startsWith("Needs formatting:")) diagnostic.add("Formatter reported source drift");
+      else if (line.startsWith("Error (warning ")) diagnostic.add("OCaml warning treated as an error");
+      else if (/^Cold installed [a-z-]+ --help failed with exit [0-9]{1,3}$/.test(line)) diagnostic.add(line);
+    }
+  }
+  return [...diagnostic].slice(-8);
+}
+
+export function failureDiagnostics(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, 48 * 1024));
+    const count = fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    return diagnosticExcerpt(buffer.toString("utf8", 0, count));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function check(name, description, command, args, minutes, options = {}, stageDeadline = deadline) {
+  const timeout = remainingBudget(stageDeadline, minutes * 60_000);
   const log = path.join(process.env.TMPDIR, `darwin-${name}.log`);
   const fd = fs.openSync(log, "wx", 0o600);
   const start = Date.now();
   let result;
   try {
     result = spawnSync(command, args, {
-      ...options, stdio: ["ignore", fd, fd], timeout: minutes * 60_000,
+      ...options, stdio: ["ignore", fd, fd], timeout,
     });
   } finally {
     fs.closeSync(fd);
@@ -30,24 +79,27 @@ function check(name, description, command, args, minutes, options = {}) {
   const outcome = { name, ...description, seconds: Math.round((Date.now() - start) / 1000),
     exit: result.status, signal: result.signal,
     ...(result.error ? { error: result.error.code } : {}) };
+  const failed = result.status !== 0 || result.error;
+  if (failed) outcome.diagnostics = failureDiagnostics(log);
   summary.tiers.push(outcome);
   save();
-  if (result.status !== 0 || result.error) throw new Error(`Darwin tier ${name} failed`);
+  if (failed) throw new Error(`Darwin tier ${name} failed`);
   console.log(`Darwin tier ${name} passed in ${outcome.seconds}s`);
   return { outcome, log };
 }
 
-function dune(name, args, minutes) {
+function dune(name, args, minutes, stageDeadline = deadline) {
   const flags = ["--root=.", "--force", "--display=verbose", "-j", "2"];
   return check(name, { command: ["dune", "build", ...flags, ...args] },
-    "dune", ["build", ...flags, ...args], minutes);
+    "dune", ["build", ...flags, ...args], minutes, {}, stageDeadline);
 }
 
 function verifySeatbelt() {
   const denied = path.join(process.env.TMPDIR, "seatbelt-sentry-denied");
   const profile = `(version 1) (allow default) (deny file-write* (literal "${denied}"))`;
   check("seatbelt-allow", {}, "/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/true"], 1);
-  const result = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/touch", denied]);
+  const result = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/touch", denied],
+    { timeout: remainingBudget(deadline, 60_000) });
   if (result.status !== 1 || fs.existsSync(denied) ||
       !result.stderr?.toString().includes("Operation not permitted"))
     throw new Error("Seatbelt did not deny the controlled write");
@@ -76,7 +128,7 @@ async function checkedInstall() {
     resources[file] = await sha256(path.join(build, "default", file));
   summary.install = { staged, resources, manifest: await sha256(path.join(build, "default/ochat.install")) };
   save();
-  for (const name of ["ochat", "chat-tui", "chatml-repl", "ochat-agent-server", "ochat-agent-stdio"])
+  for (const name of stagedHelpPrograms)
     check(`help-${name}`, {}, path.join(bin, name), ["--help"], 1, { cwd: process.env.TMPDIR });
 }
 
@@ -148,7 +200,23 @@ async function verifyE2e() {
     throw new Error("Darwin E2E command outcomes differ from the selected scenario/case inventory");
 }
 
+export function formatterInputs(paths) {
+  return paths.some((file) => /\.mli?$/.test(file) ||
+    /(?:^|\/)\.ocamlformat(?:-ignore|-enable)?$/.test(file) ||
+    file.startsWith("tooling/formatter/") ||
+    [".github/ci-toolchain.json", ".github/scripts/darwin-tiers.mjs", "scripts/check-ocamlformat.py"].includes(file));
+}
+
 function verifyFormatter() {
+  const mergeBase = source === "audit"
+    ? system("/usr/bin/git", ["rev-parse", `${revision}^1`])
+    : system("/usr/bin/git", ["merge-base", revision, base]);
+  if (source !== "audit" && !formatterInputs(system("/usr/bin/git",
+    ["diff", "--name-only", "--no-renames", "-z", mergeBase, revision, "--"]).split("\0"))) {
+    summary.tiers.push({ name: "formatter", result: "not-selected", baseline: mergeBase, seconds: 0 });
+    save();
+    return;
+  }
   const formatterRoot = path.join(path.dirname(task), "formatter-opam");
   const formatterSwitch = path.join(path.dirname(task), "formatter-switch");
   const repo = JSON.parse(fs.readFileSync(".github/ci-toolchain.json", "utf8"));
@@ -165,9 +233,6 @@ function verifyFormatter() {
   check("formatter-dependencies", {}, opam, ["install", ...args, "--deps-only", "--yes", "--no-depexts",
     "--require-checksums", "./tooling/formatter/"], 20, { env });
   const formatter = path.join(formatterSwitch, "_opam/bin/ocamlformat");
-  const mergeBase = source === "audit"
-    ? system("/usr/bin/git", ["rev-parse", `${revision}^1`])
-    : system("/usr/bin/git", ["merge-base", revision, base]);
   const version = system(formatter, ["--version"]);
   if (version !== "0.28.1") throw new Error("Unexpected Darwin formatter version");
   const { outcome, log } = check("formatter", { baseline: mergeBase, version },
@@ -176,19 +241,49 @@ function verifyFormatter() {
   save();
 }
 
+const nativeTargets = new Set([
+  "@@test/chatml_git_host/runtest", "@@test/project_source_host/runtest",
+  "@@test/bounded_process/runtest", "@@test/private_storage/runtest", "@@test/helper_qualification/runtest",
+]);
+
+export function normalTargets(normal) {
+  if (new Set(normal).size !== normal.length || [...nativeTargets].some((alias) => !normal.includes(alias)))
+    throw new Error("Normal inventory has duplicates or misses a required native fixture target");
+  return normal.map((alias) => ({
+    alias, tier: nativeTargets.has(alias) ? "native" : "normal", result: "not-run",
+  }));
+}
+
+function verifyNormalTargets() {
+  for (const [tier, limit] of [["native", 35], ["normal", 90]]) {
+    const stageDeadline = Math.min(deadline, Date.now() + limit * 60_000);
+    for (const [index, entry] of summary.normalTargets.entries()) {
+      if (entry.tier !== tier) continue;
+      const name = `${tier}-${index}`;
+      try {
+        dune(name, [entry.alias], limit, stageDeadline);
+        entry.result = "pass";
+      } catch (error) {
+        if (summary.tiers.at(-1)?.name === name) entry.result = "failed";
+        throw error;
+      } finally {
+        save();
+      }
+    }
+  }
+}
+
 async function main() {
   if (!/^[a-f0-9]{40}$/.test(revision ?? "") || !/^[a-f0-9]{40}$/.test(base ?? ""))
     throw new Error("Darwin tiers require immutable candidate and base revisions");
+  summary.normalTargets = normalTargets(discoverInventory().map(({ alias }) => alias));
+  save();
   verifySeatbelt();
   verifyBuild();
   await checkedInstall();
   dune("docs", ["@agent-docs-check"], 20);
-  const normal = discoverInventory().map(({ alias }) => alias);
-  if (!normal.length) throw new Error("Empty normal test inventory");
-  dune("normal", normal, 90);
   await verifyE2e();
-  dune("native", ["@test/chatml_git_host/runtest", "@test/project_source_host/runtest",
-    "@test/bounded_process/runtest", "@test/private_storage/runtest", "@test/helper_qualification/runtest"], 35);
+  verifyNormalTargets();
   verifyFormatter();
 }
 

@@ -39,6 +39,7 @@ jobs:
       deploy: ${{ steps.select.outputs.deploy }}
       cold: ${{ steps.select.outputs.cold }}
       darwin: ${{ steps.darwin.outputs.selection }}
+      darwinInputs: ${{ steps.darwin.outputs.inputs }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -415,7 +416,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.darwin == 'pair' || needs.changes.outputs.darwin == 'audit'
     runs-on: macos-15
-    timeout-minutes: 245
+    timeout-minutes: 225
     permissions:
       contents: read
       actions: read
@@ -432,8 +433,10 @@ jobs:
       artifactId: ${{ steps.prepare.outputs.artifactId || steps.bundle.outputs.artifact-id }}
       digest: ${{ steps.prepare.outputs.digest || steps.bundle.outputs.artifact-digest }}
       producerRun: ${{ steps.prepare.outputs.producerRun }}
+      producerAttempt: ${{ steps.prepare.outputs.producerAttempt }}
       producerRevision: ${{ steps.prepare.outputs.producerRevision }}
       coldAudit: ${{ steps.prepare.outputs.coldAudit }}
+      coldSmoke: ${{ steps.prepare.outputs.coldSmoke }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -470,7 +473,7 @@ jobs:
     needs: [changes, darwin-prepare]
     if: needs.changes.outputs.darwin == 'pair'
     runs-on: macos-15
-    timeout-minutes: 215
+    timeout-minutes: 180
     permissions:
       contents: read
       actions: read
@@ -506,6 +509,7 @@ jobs:
           CI_DARWIN_ARTIFACT: ${{ needs.darwin-prepare.outputs.artifactId }}
           CI_DARWIN_DIGEST: ${{ needs.darwin-prepare.outputs.digest }}
           CI_DARWIN_PRODUCER_RUN: ${{ needs.darwin-prepare.outputs.producerRun }}
+          CI_DARWIN_PRODUCER_ATTEMPT: ${{ needs.darwin-prepare.outputs.producerAttempt }}
           CI_DARWIN_PRODUCER_REVISION: ${{ needs.darwin-prepare.outputs.producerRevision }}
         run: node .github/scripts/darwin-qualification.mjs warm
       - if: always()
