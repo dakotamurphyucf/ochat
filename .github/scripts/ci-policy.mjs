@@ -3,9 +3,11 @@
 // Workflow, setup, toolchain and framework-runner changes still require all jobs.
 const selectionPolicyFiles = new Set([
   ".github/scripts/ci-policy.mjs",
+  ".github/scripts/desktop-policy.mjs",
   ".github/scripts/select-checks.mjs",
   ".github/scripts/docs-diff.mjs",
   ".github/tests/ci-policy.test.mjs",
+  ".github/tests/desktop-ci.test.mjs",
   ".github/tests/docs-diff.test.mjs",
 ]);
 

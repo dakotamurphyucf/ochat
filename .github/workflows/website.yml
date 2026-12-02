@@ -15,6 +15,10 @@ on:
         description: Add a cache-free Darwin ARM64 audit to a manual cold run on main
         type: boolean
         default: false
+      desktop_qualification:
+        description: Qualify the exact macOS desktop candidate with session and authoring workflows
+        type: boolean
+        default: false
   schedule:
     - cron: "17 8 * * 1"
 permissions:
@@ -40,6 +44,9 @@ jobs:
       cold: ${{ steps.select.outputs.cold }}
       darwin: ${{ steps.darwin.outputs.selection }}
       darwinInputs: ${{ steps.darwin.outputs.inputs }}
+      desktop: ${{ steps.select.outputs.desktop }}
+      desktopImpact: ${{ steps.select.outputs.desktopImpact }}
+      desktopProduct: ${{ steps.select.outputs.desktopProduct }}
     steps:
       - uses: actions/checkout@v4
         with:
