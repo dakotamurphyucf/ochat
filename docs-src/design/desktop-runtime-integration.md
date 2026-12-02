@@ -62,17 +62,19 @@ single-source store. Its configured names keep the existing definition and
 workspace identities, and the host checks each new source against the retained
 baseline for its own name. The same store, authenticated local operator and
 controller lifecycle are used through `Session_runtime.with_local_catalog`.
-An explicit durable storage root works without a home directory. Operators
-can also pass their existing validated project-source grants separately from
-the catalog entries.
+An explicit durable storage root supports opening, catalog discovery and
+reattaching to stopped sessions without a home directory. Creating or starting
+a session that needs native runtime paths still requires a configured runtime
+home. Operators can pass their existing validated project-source grants
+separately from the catalog entries.
 
 Read the authorized catalog from a verified initialized connection. Use returned
-prompt and workspace IDs for `Session_create` and use the prompt's availability
-to show when a configured selection cannot currently be used. The host still
-checks workspace eligibility and permissions when it admits a request. Reopen
-existing sessions by their exact host-qualified references and saved source
-revisions. A borrowed runtime supplies its own catalog and permissions through
-its existing connection. [Local catalog contract](../../lib/agent_server/embedded.mli)
+prompt and workspace IDs for `Session_create`. Use the prompt's availability
+and allowed workspace IDs to offer eligible choices and explain an unavailable
+definition. The host checks configured workspace paths and permissions at
+admission. Reopen existing sessions by their exact host-qualified references
+and saved source revisions. A borrowed runtime supplies its own catalog and
+permissions through its existing connection. [Local catalog contract](../../lib/agent_server/embedded.mli)
 
 ## Session controller
 

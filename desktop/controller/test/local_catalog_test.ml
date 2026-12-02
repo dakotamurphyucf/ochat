@@ -88,11 +88,9 @@ let check_pin (original : P.Session.t) (actual : P.Session.t) =
       P.Id.Prompt_revision.equal
       actual.prompt_revision
       original.prompt_revision);
-  assert (
-    Option.equal
-      P.Id.Workspace_instance.equal
-      actual.workspace_instance
-      original.workspace_instance)
+  [%test_eq: P.Id.Workspace_instance.t]
+    (Option.value_exn actual.workspace_instance)
+    (Option.value_exn original.workspace_instance)
 ;;
 
 let verify_retained env runtime (session : P.Session.t) =
@@ -120,7 +118,10 @@ let verify_retained env runtime (session : P.Session.t) =
         match Controller.State.view state with
         | Ready { projection; _ } ->
           let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
-          check_pin session fields.session
+          check_pin session fields.session;
+          (match fields.session.observed_state with
+           | Stopped -> ()
+           | _ -> failwith "retained stopped catalog session changed state")
         | Failed failure | Access_fenced failure | Unattached (_, Some failure) ->
           raise_s [%sexp (failure : P.Error.t)]
         | Opening | Unattached (_, None) | Created_unattached _ | Recovering _ | Detached
@@ -171,6 +172,14 @@ let borrowed_reader host ~f =
     ~f
 ;;
 
+type fixture =
+  { legacy : Embedded.options
+  ; alternate_prompt : Server.Config.Prompt.t
+  ; alternate_workspace : Server.Config.Workspace.t
+  ; project_sources : Server.Project_source_configuration.t
+  ; daemon_options : Server.Daemon.options
+  }
+
 let with_fixture f =
   Eio_main.run (fun env ->
     Mirage_crypto_rng_unix.use_default ();
@@ -192,7 +201,28 @@ let with_fixture f =
           source "original" "<developer>Original definition.</developer>"
         in
         let alternate_dir, alternate_file =
-          source "alternate" "<developer>Alternate definition.</developer>"
+          source
+            "alternate"
+            {|<developer>Alternate definition.</developer>
+<script id="catalog" language="chatml" kind="moderator" project="../external/chatml.project.json" environment="selected">
+let initial_state = Counter.seed
+let on_event = fun ctx state event -> Task.pure(state)
+</script>|}
+        in
+        let external_root = Filename.concat home "external" in
+        let fs = Eio.Stdenv.fs env in
+        Eio.Path.mkdir ~perm:0o700 Eio.Path.(fs / external_root);
+        Eio.Path.save
+          ~create:(`Exclusive 0o600)
+          Eio.Path.(fs / external_root / "chatml.project.json")
+          {|{"schema_version":1,"namespace":"catalog.fixture","modules":{"Seed":{"implementation":"seed.chatml"}},"environments":{"selected":{"modules":{"Counter":"self.Seed"}}},"default_environment":"selected"}|};
+        Eio.Path.save
+          ~create:(`Exclusive 0o600)
+          Eio.Path.(fs / external_root / "seed.chatml")
+          "let seed = 40";
+        let project_sources =
+          Server.Project_source_configuration.
+            { external_roots = [ external_root ]; git = None }
         in
         let storage =
           Server.Local_storage.Root.create ~path:(Filename.concat home "durable-store") ()
@@ -203,7 +233,7 @@ let with_fixture f =
             { workspace
             ; prompt_file
             ; tool_dir = workspace
-            ; home = None
+            ; home = Some home
             ; storage = Durable storage
             ; start_immediately = false
             ; permission_profile = default_permission_profile
@@ -244,11 +274,23 @@ let with_fixture f =
         in
         Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 20. (fun () ->
           Eio.Switch.run (fun sw ->
-            f env sw legacy alternate_prompt alternate_workspace daemon_options))))
+            f
+              env
+              sw
+              { legacy
+              ; alternate_prompt
+              ; alternate_workspace
+              ; project_sources
+              ; daemon_options
+              }))))
 ;;
 
 let%expect_test "explicit local catalog preserves first-slice store and source pins" =
-  with_fixture (fun env sw legacy alternate_prompt alternate_workspace daemon_options ->
+  with_fixture (fun env sw fixture ->
+    let { legacy; alternate_prompt; alternate_workspace; project_sources; daemon_options }
+      =
+      fixture
+    in
     let initial, original =
       Runtime.with_local ~sw ~env ~daemon_options legacy ~f:(fun runtime ->
         with_client runtime ~f:(fun connection initialized ->
@@ -261,21 +303,36 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
       [%test_eq: P.Id.Server.t] current.server_id initial.server_id;
       [%test_eq: P.Id.Principal.t] current.principal.id initial.principal.id
     in
-    let catalog prompt =
-      let project_sources =
-        Server.Project_source_configuration.
-          { external_roots = [ Filename.dirname alternate_prompt.path ]; git = None }
-      in
+    let catalog ?project_sources legacy prompt =
       Embedded.Local_catalog.create
         ~env
-        ~project_sources
+        ?project_sources
         ~legacy
         ~prompts:[ prompt ]
         ~workspaces:[ alternate_workspace ]
         ()
       |> ok
     in
-    let both = catalog alternate_prompt in
+    let ungranted = catalog legacy alternate_prompt in
+    Runtime.with_local_catalog ~sw ~env ~daemon_options ungranted ~f:(fun runtime ->
+      with_client runtime ~f:(fun connection initialized ->
+        same_authority initialized;
+        let _, (prompt, workspace) = choose_rows connection in
+        (match prompt.availability with
+         | Unavailable _ -> assert (Option.is_none prompt.current_revision)
+         | Available ->
+           failwith "the selected path implicitly granted the external project");
+        expect_error
+          Prompt_unavailable
+          (create_session
+             connection
+             ~key:"catalog-ungranted"
+             (selected_spec prompt workspace ~name:"Ungranted external project")));
+      Ok ())
+    |> ok;
+    print_endline
+      "The alternate definition requires a separately granted external project.";
+    let both = catalog ~project_sources legacy alternate_prompt in
     let secondary, prompt_id, workspace_id =
       Runtime.with_local_catalog ~sw ~env ~daemon_options both ~f:(fun runtime ->
         with_client runtime ~f:(fun connection initialized ->
@@ -326,7 +383,8 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
     print_endline
       "Same durable host and principal admitted both explicit pairs and denied a crossed \
        grant.";
-    Runtime.with_local_catalog ~sw ~env ~daemon_options both ~f:(fun runtime ->
+    let cold = catalog ~project_sources { legacy with home = None } alternate_prompt in
+    Runtime.with_local_catalog ~sw ~env ~daemon_options cold ~f:(fun runtime ->
       with_client runtime ~f:(fun connection current ->
         same_authority current;
         let _, (prompt, workspace) = choose_rows connection in
@@ -338,9 +396,11 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
       Ok ())
     |> ok;
     print_endline
-      "Cold restart retained both catalog identities and reopened the exact pinned \
-       sessions.";
-    let mutated = catalog { alternate_prompt with path = legacy.prompt_file } in
+      "Cold restart without a home retained both catalog identities and reopened the \
+       exact pinned sessions.";
+    let mutated =
+      catalog ~project_sources legacy { alternate_prompt with path = legacy.prompt_file }
+    in
     Embedded.Local_catalog.with_host
       mutated
       ~sw
@@ -392,14 +452,18 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
        kept only its workspace grant.");
   [%expect
     {|
+    The alternate definition requires a separately granted external project.
     Same durable host and principal admitted both explicit pairs and denied a crossed grant.
-    Cold restart retained both catalog identities and reopened the exact pinned sessions.
+    Cold restart without a home retained both catalog identities and reopened the exact pinned sessions.
     Changed source was unavailable and left both pins intact. The borrowed principal kept only its workspace grant.
     |}]
 ;;
 
 let%expect_test "local catalog validation preserves reserved and linked entries" =
-  with_fixture (fun env _ legacy prompt workspace _ ->
+  with_fixture (fun env _ fixture ->
+    let { legacy; alternate_prompt = prompt; alternate_workspace = workspace; _ } =
+      fixture
+    in
     let check ~prompts ~workspaces =
       Embedded.Local_catalog.create ~env ~legacy ~prompts ~workspaces ()
       |> expect_error Configuration_invalid

@@ -150,9 +150,12 @@ module Local_catalog : sig
       added sources. Keep names stable for the same configured sources across
       restarts. Each prompt's availability is established by the
       host on opening. [legacy] supplies the durable storage and host options.
-      An explicit durable root can be used without [legacy.home]. Additional
-      project sources require explicit trusted operator configuration. The
-      selected prompt and workspace paths confer no project-source grants. *)
+      With an explicit durable root, discovery and retained stopped-session
+      access work without [legacy.home]. Creating or starting a session that
+      needs native runtime paths still requires a configured runtime home.
+      Additional project sources require explicit trusted operator
+      configuration. The selected prompt and workspace paths confer no
+      project-source grants. *)
   val create
     :  env:Eio_unix.Stdenv.base
     -> ?project_sources:Project_source_configuration.t
