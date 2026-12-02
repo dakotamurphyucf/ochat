@@ -11,6 +11,9 @@ interfaces and source documentation, and record validation commands and results
 in the PR. Draft PRs may be used for work in progress; skipped draft CI is not
 merge validation. Required CI checks must pass on the revision being merged.
 
+See the [macOS ARM64 core build and distribution contract](docs-src/development/macos-core-build-and-distribution.md)
+for the measured native dependencies and planned development and install checks.
+
 ## Current agent-server and documentation workflow
 
 Start at [the documentation index](docs-src/README.md) and
