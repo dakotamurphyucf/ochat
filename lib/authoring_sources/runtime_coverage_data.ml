@@ -1196,7 +1196,7 @@ let implementation_sources =
   ; ( "lib/agent_client/in_memory.ml"
     , "c2729b79245910c4b772535bb5bc71028380b9ce01f57181b8078283e9e4f204" )
   ; ( "lib/agent_transport_http/client.ml"
-    , "3174a2469f4b2070b4e00f7e692ffc697e9ec82559dc00fb34a8513bb050e451" )
+    , "c65de81cb76b2cef7902d043e2a5bf725bb3a7c5b2e610153703398333d7c318" )
   ; ( "lib/agent_transport_ndjson/client.ml"
     , "d0455e5ec03f882f1dc249eee5d571df3cef7f916b0c6dfbb8447e825c2db0a4" )
   ; ( "lib/agent_transport_stdio/gateway.ml"

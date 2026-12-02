@@ -5,19 +5,21 @@ module C = Agent_client
 module Authority = struct
   type t =
     { server_id : P.Id.Server.t
-    ; principal_id : P.Id.Principal.t
+    ; principal : P.Principal.t
     }
 
   let of_initialized (response : P.Initialize.Response.t) =
-    { server_id = response.server_id; principal_id = response.principal.id }
+    { server_id = response.server_id; principal = response.principal }
   ;;
 
   let server_id t = t.server_id
-  let principal_id t = t.principal_id
+  let principal t = t.principal
+  let principal_id t = t.principal.id
 
   let matches t (response : P.Initialize.Response.t) =
     P.Id.Server.equal t.server_id response.server_id
-    && P.Id.Principal.equal t.principal_id response.principal.id
+    && P.Id.Principal.equal (principal_id t) response.principal.id
+    && String.equal t.principal.authentication_kind response.principal.authentication_kind
   ;;
 end
 
@@ -122,19 +124,22 @@ let connect t ~max_inbound_event_bytes =
       if not !transferred
       then Eio.Cancel.protect (fun () -> C.Connection.close connection))
     ~f:(fun () ->
-      let%bind _ =
-        C.Session_handle.initialize
-          ~bounded_history:true
-          ?max_inbound_event_bytes
-          connection
-          ~implementation_name:"ochat-desktop"
-          ~implementation_version:"dev"
-        |> Result.map_error ~f:classify_error
-      in
       let%bind initialized =
-        Result.of_option
-          (C.Connection.initialization connection)
-          ~error:(Unavailable (closing ()))
+        match C.Connection.initialization connection with
+        | Some initialized -> Ok initialized
+        | None ->
+          let%bind _ =
+            C.Session_handle.initialize
+              ~bounded_history:true
+              ?max_inbound_event_bytes
+              connection
+              ~implementation_name:"ochat-desktop"
+              ~implementation_version:"dev"
+            |> Result.map_error ~f:classify_error
+          in
+          Result.of_option
+            (C.Connection.initialization connection)
+            ~error:(Unavailable (closing ()))
       in
       if not (Authority.matches t.authority initialized)
       then
@@ -142,7 +147,7 @@ let connect t ~max_inbound_event_bytes =
           (Authority_changed
              (P.Error.create
                 Permission_denied
-                ~message:"the initialized host or authenticated principal changed"
+                ~message:"the initialized host or authenticated account changed"
                 ~retryable:false
                 ()))
       else if
@@ -157,6 +162,17 @@ let connect t ~max_inbound_event_bytes =
              (P.Error.create
                 Incompatible_protocol
                 ~message:"the host did not negotiate bounded session history"
+                ~retryable:false
+                ()))
+      else if
+        Option.exists max_inbound_event_bytes ~f:(fun limit ->
+          initialized.limits.max_event_bytes > limit)
+      then
+        Error
+          (Unavailable
+             (P.Error.create
+                Incompatible_protocol
+                ~message:"the initialized client exceeds the requested event byte ceiling"
                 ~retryable:false
                 ()))
       else (

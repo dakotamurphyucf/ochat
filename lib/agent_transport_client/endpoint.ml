@@ -1,3 +1,4 @@
+module Posix = Unix
 open! Core
 
 type t =
@@ -115,6 +116,30 @@ let kind = function
   | Http_endpoint _ -> Http
 ;;
 
+let is_loopback_literal host =
+  match Posix.inet_addr_of_string host with
+  | address ->
+    let canonical = Posix.string_of_inet_addr address in
+    String.equal canonical "::1"
+    || (String.equal canonical host && String.is_prefix canonical ~prefix:"127.")
+  | exception Failure _ -> false
+;;
+
+let uses_tls = function
+  | Socket_endpoint _ -> false
+  | Http_endpoint { uri; _ } ->
+    Option.exists (Uri.scheme uri) ~f:(fun scheme -> String.Caseless.equal scheme "https")
+;;
+
+let is_local_or_tls = function
+  | Socket_endpoint _ -> true
+  | Http_endpoint { uri; _ } ->
+    (match Option.map (Uri.scheme uri) ~f:String.lowercase, Uri.host uri with
+     | Some "https", _ -> true
+     | Some "http", Some host -> is_loopback_literal host
+     | _ -> false)
+;;
+
 let description = function
   | Socket_endpoint { path } -> "unix://" ^ path
   | Http_endpoint { uri; _ } -> Uri.to_string uri
@@ -131,12 +156,14 @@ let connect_socket ~sw ~env ~path ~notification_capacity =
   |> Result.map_error ~f:(interrupted ("daemon " ^ "unix://" ^ path))
 ;;
 
-let connect t ~sw ~env ~notification_capacity =
+let connect ?(probe_only = false) t ~sw ~env ~notification_capacity =
   if notification_capacity <= 0
   then Error (invalid "notification capacity must be positive")
   else (
     match t with
     | Socket_endpoint { path } -> connect_socket ~sw ~env ~path ~notification_capacity
+    | Http_endpoint { uri; bearer_token } when probe_only ->
+      Agent_transport_http.Client.connect_probe ~sw ~env ~uri ~bearer_token
     | Http_endpoint { uri; bearer_token } ->
       Agent_transport_http.Client.connect
         ~sw
