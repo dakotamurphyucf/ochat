@@ -11,3 +11,20 @@ val create
   -> destructive:bool
   -> compact:bool
   -> 'action Gpuio.View.t
+
+(** The same native modal with a structured body and optional decorative
+    leading view. The caller supplies the desired panel width in points. *)
+val create_with_content
+  :  key:Gpuio.Key.t
+  -> title:string
+  -> ?leading:'action Gpuio.View.t
+  -> width:float
+  -> content:'action Gpuio.View.t
+  -> cancel:(unit -> 'action)
+  -> confirm_label:string
+  -> confirm:(unit -> 'action)
+  -> confirm_enabled:bool
+  -> destructive:bool
+  -> compact:bool
+  -> unit
+  -> 'action Gpuio.View.t

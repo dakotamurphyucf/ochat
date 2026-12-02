@@ -4,16 +4,19 @@ open Gpuio
 let px = Length.px_exn
 let rgb = Color.rgb_exn
 
-let create
+let create_with_content
       ~key
       ~title
-      ~description
+      ?leading
+      ~width
+      ~content
       ~cancel
       ~confirm_label
       ~confirm
       ~confirm_enabled
       ~destructive
       ~compact
+      ()
   =
   let shadow =
     Shadow.create
@@ -42,14 +45,16 @@ let create
     View.row
       ~style:
         (Style.create_exn
-           [ Padding_top (px 23.)
+           [ Align_items Center
+           ; Gap (px 13.)
+           ; Padding_top (px 23.)
            ; Padding_bottom (px 19.)
            ; Padding_left inset
            ; Padding_right inset
            ; Border_bottom_width 1.
            ; Border_color Desktop_theme.line
            ])
-      [ Desktop_theme.text ~size:25. ~weight:680 title ]
+      (Option.to_list leading @ [ Desktop_theme.text ~size:25. ~weight:680 title ])
   in
   let body =
     View.column
@@ -60,7 +65,7 @@ let create
            ; Padding_left inset
            ; Padding_right inset
            ])
-      [ Desktop_theme.text ~tone:Secondary description ]
+      [ content ]
   in
   let footer =
     View.row
@@ -91,9 +96,7 @@ let create
           ()
       ]
   in
-  let config =
-    Alert_dialog.Config.create ~label:title ~width:468. () |> Or_error.ok_exn
-  in
+  let config = Alert_dialog.Config.create ~label:title ~width () |> Or_error.ok_exn in
   let backdrop = Color.rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 |> Or_error.ok_exn in
   View.alert_dialog
     ~key
@@ -102,4 +105,29 @@ let create
     ~config
     ~on_dismiss:(fun _ -> cancel ())
     (Some (View.column [ header; body; footer ]))
+;;
+
+let create
+      ~key
+      ~title
+      ~description
+      ~cancel
+      ~confirm_label
+      ~confirm
+      ~confirm_enabled
+      ~destructive
+      ~compact
+  =
+  create_with_content
+    ~key
+    ~title
+    ~width:468.
+    ~content:(Desktop_theme.text ~tone:Secondary description)
+    ~cancel
+    ~confirm_label
+    ~confirm
+    ~confirm_enabled
+    ~destructive
+    ~compact
+    ()
 ;;
