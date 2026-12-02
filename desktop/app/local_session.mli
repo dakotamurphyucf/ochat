@@ -14,21 +14,51 @@ val open_
 val controller : t -> Controller.t
 val binding : t -> Controller.Binding.t
 val state : t -> Controller.State.t option
+
+val current
+  :  t
+  -> (Agent_protocol.Session.t * Agent_protocol.Session.attachment_mode) option
+
 val may_send : t -> bool
 val may_start : t -> bool
 val may_own_work : t -> bool
+val needs_reopen : t -> bool
+
+(** Transfer numerical custody only after a fresh, verified attach of this
+    exact session by the same principal. No earlier receipt or view is reused. *)
+val carry_work : t -> from:t -> unit
+
+(** A receipt can arrive ahead of its durable projection. Keep the accepted
+    work in app custody until the verified observation reaches that result. *)
+val note_session : t -> Agent_protocol.Session.t -> unit
+
+val note_mutation : t -> Agent_protocol.Mutation_result.t -> unit
 val close : t -> unit
 
 type submit_result =
-  | Submitted of
-      Agent_protocol.Method_result.Send_message.t Controller.Outcome.t * (unit -> bool)
+  | Submitted of Agent_protocol.Method_result.Send_message.t Controller.Outcome.t
   | Start_failed of Agent_protocol.Error.t
   | Start_uncertain of Controller.Pending.t
+  | Send_unverified
   | Retired
 
 (** One calling fiber owns the submit action, with app-owned receipt bookkeeping.
     This may join the first explicit Start within the same original action. *)
-val submit : t -> string -> submit_result
+val submit
+  :  t
+  -> view:Controller.Binding.t
+  -> on_sent:(unit -> unit)
+  -> string
+  -> submit_result
+
+(** Require the mounted view at the physical request lane. A result from an
+    admitted command is settled through the retained owner's receipt binding. *)
+val selected
+  :  t
+  -> view:Controller.Binding.t
+  -> ?on_accept:('a -> unit)
+  -> 'a Agent_client.Reconnect.Selected.write
+  -> ('a Controller.Outcome.t Controller.Request.t, Agent_protocol.Error.t) result
 
 (** No page is verified while the controller is recovering. A definitive loss
     of attachment makes its retained page stale. *)

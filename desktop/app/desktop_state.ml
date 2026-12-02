@@ -12,8 +12,9 @@ module Windows = Desktop_windows
 module Catalog = Desktop_catalog
 module Conversation = Desktop_conversation
 module Drafts = Desktop_drafts
+module Pool = Desktop_session_pool
 
-type notice =
+type notice = Conversation.notice =
   { title : string
   ; detail : string
   ; tone : Desktop_theme.tone
@@ -31,10 +32,12 @@ type t =
   ; mutable form : Setup.t option
   ; mutable selecting : bool
   ; mutable pending_creation : Creation.t option
+  ; owned : Conversation.owned Pool.t
   ; mutable active : Conversation.t option
   ; drafts : Drafts.t
   ; windows : Windows.t
   ; mutable route : Workbench.Route.t
+  ; route_epoch : Pool.Selection.t
   }
 
 let create ~env ~app =
@@ -49,10 +52,12 @@ let create ~env ~app =
   ; form = None
   ; selecting = false
   ; pending_creation = None
+  ; owned = Pool.create ~capacity:Drafts.capacity
   ; active = None
   ; drafts = Drafts.create ()
   ; windows = Windows.create ()
   ; route = Library
+  ; route_epoch = Pool.Selection.create ()
   }
 ;;
 
@@ -195,11 +200,10 @@ let observe t window mounted =
     ~failed:(failed t ~title:"Session view unavailable")
 ;;
 
-let bind_window t window =
-  Windows.bind t.windows window ~on_close:(fun () -> t.form <- None);
-  Option.iter t.active ~f:(fun mounted ->
-    Conversation.restore_reading mounted;
-    observe t window mounted)
+let retire_view t =
+  Option.iter t.active ~f:Conversation.retire;
+  t.active <- None;
+  Windows.retire_observer t.windows
 ;;
 
 let draft_pressure =
@@ -208,42 +212,45 @@ let draft_pressure =
      it before opening another session."
 ;;
 
-let mount t host session ~reference ~agent ~workspace =
-  let open Result.Let_syntax in
-  let%map draft =
-    Drafts.open_entry
-      t.drafts
-      ~principal:(Local_host.principal host)
-      ~reference
-      ~on_change:(fun () -> publish t)
-    |> Result.of_option ~error:draft_pressure
-  in
-  let callbacks =
-    Conversation.
-      { changed = (fun () -> publish t)
-      ; is_current = (fun mounted -> same host t.host && current_session t mounted)
-      ; owns_window = Windows.is_current t.windows
-      ; notice = set_notice t
-      ; clear_notice = (fun () -> t.notice <- None)
-      ; describe_error = format_error
-      }
-  in
-  let mounted =
-    Conversation.create
+let owner_pressure =
+  P.Error.invalid_request
+    "Local work is still running or awaiting confirmation in your open sessions. Return \
+     to one of those conversations to check its progress or its original receipt."
+;;
+
+let retain t host session ~reference ~agent ~workspace =
+  let owned =
+    Conversation.own
       ~scope:(App.scope t.app)
       ~session
       ~reference
       ~agent
       ~workspace
-      ~draft
-      ~callbacks
+      ~changed:(fun () -> publish t)
+      ~describe_error:format_error
   in
-  t.active <- Some mounted;
-  t.notice <- None;
-  Option.iter (Windows.current t.windows) ~f:(fun window -> observe t window mounted);
+  Pool.add t.owned ~principal:(Local_host.principal host) reference owned;
   refresh_catalog t host;
-  publish t;
-  reference
+  owned
+;;
+
+let mount t host reference owned =
+  Option.iter (Windows.current t.windows) ~f:(fun window ->
+    let draft =
+      Drafts.open_entry
+        t.drafts
+        ~principal:(Local_host.principal host)
+        ~reference
+        ~on_change:(fun () -> publish t)
+    in
+    retire_view t;
+    match Conversation.mount owned ~window ~draft with
+    | Error error -> failed t ~title:"Session view unavailable" error
+    | Ok mounted ->
+      t.active <- Some mounted;
+      t.notice <- None;
+      observe t window mounted;
+      publish t)
 ;;
 
 type choice =
@@ -252,65 +259,240 @@ type choice =
   ; workspace : string
   }
 
-let choose t host ~reference ~choose_session ~finish =
-  if t.selecting
-  then Effect.Ignore
-  else if Option.is_some t.pending_creation
-  then
+let rec choose t host ~reference ~choose_session ~finish ~superseded =
+  let principal = Local_host.principal host in
+  let existing =
+    Option.bind reference ~f:(fun reference ->
+      Option.map (Pool.find t.owned ~principal reference) ~f:(fun owned ->
+        reference, owned))
+  in
+  match existing with
+  | Some (reference, owned) when (not t.selecting) && Conversation.needs_reopen owned ->
+    reopen_owned t host reference owned ~finish
+  | Some (reference, owned) ->
+    Pool.add t.owned ~principal reference owned;
+    mount t host reference owned;
+    finish (Ok reference)
+  | None when t.selecting -> Effect.Ignore
+  | None when Option.is_some t.pending_creation ->
     finish
       (Error
          (runtime_failure
             "Check the original creation receipt before opening another session."))
-  else if not (Drafts.can_open t.drafts ~principal:(Local_host.principal host) ~reference)
-  then finish (Error draft_pressure)
-  else (
-    match t.active with
-    | Some current
-      when Conversation.may_own_work current || Conversation.is_cancelling current ->
-      finish
-        (Error
-           (P.Error.invalid_request
-              "Wait for the current work to finish before opening another session."))
-    | previous ->
-      t.selecting <- true;
-      t.active <- None;
-      Windows.retire_observer t.windows;
+  | None when not (Drafts.can_open t.drafts ~principal ~reference) ->
+    finish (Error draft_pressure)
+  | None ->
+    (match Pool.reserve t.owned ~is_busy:Conversation.may_own_work with
+     | Full -> finish (Error owner_pressure)
+     | Place reclaim ->
+       let route_epoch = Pool.Selection.capture t.route_epoch in
+       let current_route () = Pool.Selection.is_current t.route_epoch route_epoch in
+       t.selecting <- true;
+       let original =
+         Option.bind t.active ~f:(fun view ->
+           if Option.exists reclaim ~f:(phys_equal (Conversation.owner view))
+           then (
+             let pinned = Conversation.reference view, Conversation.generation view in
+             retire_view t;
+             Some pinned)
+           else None)
+       in
+       let restore_original () =
+         match original, Windows.current t.windows with
+         | Some (reference, generation), Some window when current_route () ->
+           select_retained t ~window ?expected_generation:generation reference
+         | _ -> Effect.Ignore
+       in
+       let rejected error =
+         let open Effect.Let_syntax in
+         let%bind () = finish (Error error) in
+         restore_original ()
+       in
+       publish t;
+       run
+         t
+         ~f:(fun () ->
+           let open Result.Let_syntax in
+           Option.iter reclaim ~f:Conversation.close;
+           if Option.is_some reference && not (current_route ())
+           then Ok None
+           else (
+             let%bind choice = choose_session () in
+             let%map outcome =
+               Creation.select
+                 host
+                 ~clock:(Eio.Stdenv.clock t.env)
+                 ~selection:choice.selection
+             in
+             Some (choice, outcome)))
+         ~deliver:(fun result ->
+           t.selecting <- false;
+           publish t;
+           if not (same host t.host)
+           then Effect.Ignore
+           else (
+             match
+               Result.join
+                 (Result.map_error result ~f:(fun _ ->
+                    runtime_failure "The local session could not be opened."))
+             with
+             | Error error -> if current_route () then rejected error else superseded ()
+             | Ok None -> superseded ()
+             | Ok (Some ({ agent; workspace; _ }, Pending (session, pending))) ->
+               t.pending_creation
+               <- Some (Creation.original session pending ~agent ~workspace);
+               finish
+                 (Error
+                    (runtime_failure
+                       "Creation outcome unknown. Check the original receipt before \
+                        trying again."))
+             | Ok (Some ({ agent; workspace; _ }, Selected (session, selected))) ->
+               let owned = retain t host session ~reference:selected ~agent ~workspace in
+               (match reference with
+                | None -> finish (Ok selected)
+                | Some reference
+                  when current_route () && P.Session_ref.equal selected reference ->
+                  mount t host reference owned;
+                  finish (Ok reference)
+                | Some _ -> superseded ())));
+       Effect.Ignore)
+
+and reopen_owned t host reference owned ~finish =
+  let still_selected () =
+    same host t.host && Workbench.Route.equal t.route (Conversation reference)
+  in
+  let route_epoch = Pool.Selection.capture t.route_epoch in
+  t.selecting <- true;
+  publish t;
+  run
+    t
+    ~f:(fun () ->
+      let open Result.Let_syntax in
+      let%bind retained = Local_host.retained host reference in
+      match
+        Creation.select
+          host
+          ~clock:(Eio.Stdenv.clock t.env)
+          ~selection:(Select_retained retained.expected)
+      with
+      | Ok (Selected (session, selected))
+        when P.Session_ref.equal reference selected
+             && Option.is_some (Local_session.current session) ->
+        (match Conversation.take_receipts owned session with
+         | Ok () -> Ok session
+         | Error error ->
+           Local_session.close session;
+           Error error)
+      | Ok (Selected (session, _) | Pending (session, _)) ->
+        Local_session.close session;
+        Error (runtime_failure "Could not verify a fresh attachment for this session.")
+      | Error error -> Error error)
+    ~deliver:(fun result ->
+      t.selecting <- false;
       publish t;
-      run
-        t
-        ~f:(fun () ->
-          let open Result.Let_syntax in
-          Option.iter previous ~f:(fun current ->
-            Local_session.close (Conversation.local current));
-          let%bind choice = choose_session () in
-          let%map outcome =
-            Creation.select
-              host
-              ~clock:(Eio.Stdenv.clock t.env)
-              ~selection:choice.selection
-          in
-          choice, outcome)
-        ~deliver:(fun result ->
-          t.selecting <- false;
-          match
-            Result.join
-              (Result.map_error result ~f:(fun _ ->
-                 runtime_failure "The local session could not be opened."))
-          with
-          | Error error ->
-            publish t;
-            finish (Error error)
-          | Ok ({ agent; workspace; _ }, Pending (session, pending)) ->
-            t.pending_creation
-            <- Some (Creation.original session pending ~agent ~workspace);
-            finish
-              (Error
-                 (runtime_failure
-                    "Creation outcome unknown. Check the original receipt before trying \
-                     again."))
-          | Ok ({ agent; workspace; _ }, Selected (session, reference)) ->
-            finish (mount t host session ~reference ~agent ~workspace));
-      Effect.Ignore)
+      let finish_route result =
+        let superseded () = resume_selection t in
+        if still_selected ()
+        then
+          Pool.Selection.finish
+            t.route_epoch
+            route_epoch
+            ~current:(fun () -> finish result)
+            ~superseded
+        else superseded ()
+      in
+      match
+        Result.join
+          (Result.map_error result ~f:(fun _ ->
+             runtime_failure "Could not recheck this session on the original runtime."))
+      with
+      | Error error -> finish_route (Error error)
+      | Ok session when same host t.host ->
+        Option.iter (active t reference) ~f:(fun _ -> retire_view t);
+        let previous = Conversation.renew owned session in
+        Pool.add t.owned ~principal:(Local_host.principal host) reference owned;
+        if still_selected () then mount t host reference owned;
+        run
+          t
+          ~f:(fun () -> Local_session.close previous)
+          ~deliver:(fun _ -> Effect.Ignore);
+        finish_route (Ok reference)
+      | Ok session ->
+        run t ~f:(fun () -> Local_session.close session) ~deliver:(fun _ -> Effect.Ignore);
+        resume_selection t);
+  Effect.Ignore
+
+and resume_selection t =
+  match Windows.current t.windows, t.route with
+  | Some window, Conversation reference -> select_retained t ~window reference
+  | _ -> Effect.Ignore
+
+and select_retained t ~window ?expected_generation reference =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       match t.host, t.route, active t reference with
+       | Some host, Conversation target, None
+         when Windows.is_current t.windows window && P.Session_ref.equal target reference
+         ->
+         choose
+           t
+           host
+           ~reference:(Some reference)
+           ~choose_session:(fun () ->
+             let open Result.Let_syntax in
+             let%bind retained = Local_host.retained host reference in
+             if
+               Option.exists expected_generation ~f:(fun generation ->
+                 not
+                   (Int.equal
+                      generation
+                      (P.Session_lifecycle.Expected.generation retained.expected)))
+             then
+               Error
+                 (P.Error.invalid_request
+                    "This conversation changed while the previous view was closed. \
+                     Review its current state before acting.")
+             else
+               Ok
+                 { selection = Controller.Selection.Select_retained retained.expected
+                 ; agent = retained.agent
+                 ; workspace = retained.workspace
+                 })
+           ~finish:(function
+             | Ok _ -> Effect.Ignore
+             | Error error ->
+               Effect.of_thunk (fun () -> failed t ~title:"Session unavailable" error))
+           ~superseded:(fun () -> resume_selection t)
+       | _ -> Effect.Ignore))
+    ~f:Fn.id
+;;
+
+let reconnect t mounted =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       let owned = Conversation.owner mounted in
+       match t.host with
+       | Some host
+         when Conversation.current mounted
+              && (not t.selecting)
+              && Conversation.needs_reopen owned ->
+         reopen_owned t host (Conversation.reference mounted) owned ~finish:(function
+           | Ok _ -> Effect.Ignore
+           | Error error ->
+             Effect.of_thunk (fun () ->
+               failed t ~title:"Session access unavailable" error))
+       | _ -> Conversation.reattach mounted))
+    ~f:Fn.id
+;;
+
+let bind_window t window =
+  Windows.bind t.windows window ~on_close:(fun () ->
+    retire_view t;
+    t.form <- None;
+    Pool.Selection.invalidate t.route_epoch);
+  match t.route with
+  | Conversation reference -> Effect.Expert.handle (select_retained t ~window reference)
+  | _ -> ()
 ;;
 
 let complete_creation t form = function
@@ -329,12 +511,12 @@ let complete_creation t form = function
     publish t;
     Effect.Ignore
   | Ok reference ->
-    let navigate = current_form t form in
-    t.form <- None;
-    let route = Workbench.Route.Conversation reference in
-    t.route <- route;
-    publish t;
-    if navigate then Setup.navigate form route else Effect.Ignore
+    if current_form t form
+    then (
+      t.form <- None;
+      publish t;
+      Setup.navigate form (Workbench.Route.Conversation reference))
+    else Effect.Ignore
 ;;
 
 let create_with_host t form ~name host =
@@ -350,6 +532,7 @@ let create_with_host t form ~name host =
         ; workspace = Local_host.Source.workspace_name source
         }))
     ~finish:(complete_creation t form)
+    ~superseded:(fun () -> Effect.Ignore)
 ;;
 
 let check_creation t form host pending =
@@ -366,14 +549,16 @@ let check_creation t form host pending =
         match result with
         | Ok (Creation.Created recovered, fresh) when fresh () ->
           t.pending_creation <- None;
-          finish
-            (mount
+          ignore
+            (retain
                t
                host
                recovered.session
                ~reference:recovered.reference
                ~agent:recovered.agent
-               ~workspace:recovered.workspace)
+               ~workspace:recovered.workspace
+             : Conversation.owned);
+          finish (Ok recovered.reference)
         | Ok (Failed error, _) ->
           t.pending_creation <- None;
           finish (Error error)
@@ -413,6 +598,9 @@ let connect_and_create t form ~name source =
       ~deliver:(fun result ->
         t.host_opening <- false;
         t.host <- None;
+        retire_view t;
+        Pool.clear t.owned;
+        t.pending_creation <- None;
         Catalog.clear t.catalog;
         (match
            Result.join
@@ -474,69 +662,60 @@ let submit_form t raw_name =
     ~f:Fn.id
 ;;
 
-let select_retained t reference =
-  Effect.bind
-    (Effect.of_thunk (fun () ->
-       match t.host, active t reference with
-       | _, Some _ | None, _ -> Effect.Ignore
-       | Some host, None ->
-         choose
-           t
-           host
-           ~reference:(Some reference)
-           ~choose_session:(fun () ->
-             Result.map (Local_host.retained host reference) ~f:(fun retained ->
-               { selection = Controller.Selection.Select_retained retained.expected
-               ; agent = retained.agent
-               ; workspace = retained.workspace
-               }))
-           ~finish:(function
-             | Ok _ -> Effect.Ignore
-             | Error error ->
-               Effect.of_thunk (fun () -> failed t ~title:"Session unavailable" error))))
-    ~f:Fn.id
-;;
-
-let visit t route =
+let visit t ~window route =
   let open Effect.Let_syntax in
-  let%bind changed =
+  let%bind current =
     Effect.of_thunk (fun () ->
-      let changed = not (Workbench.Route.equal t.route route) in
-      t.route <- route;
-      changed)
+      let current = Windows.is_current t.windows window in
+      if current && not (Workbench.Route.equal t.route route)
+      then (
+        retire_view t;
+        t.route <- route;
+        Pool.Selection.invalidate t.route_epoch;
+        t.notice <- None;
+        publish t);
+      current)
   in
-  match route with
-  | Workbench.Route.Conversation reference ->
-    (match active t reference with
-     | Some mounted when changed ->
-       Effect.of_thunk (fun () -> Conversation.restore_reading mounted)
-     | Some _ -> Effect.Ignore
-     | None -> select_retained t reference)
-  | Library -> Effect.of_thunk (fun () -> Option.iter t.host ~f:(refresh_catalog t))
-  | Runtime_hosts | Studio _ -> Effect.Ignore
+  if not current
+  then Effect.Ignore
+  else (
+    match route with
+    | Workbench.Route.Conversation reference -> select_retained t ~window reference
+    | Library -> Effect.of_thunk (fun () -> Option.iter t.host ~f:(refresh_catalog t))
+    | Runtime_hosts | Studio _ -> Effect.Ignore)
 ;;
 
 let has_owned_work t =
   t.selecting
   || t.host_opening
   || Option.is_some t.pending_creation
-  || Option.exists t.active ~f:Conversation.may_own_work
+  || Pool.exists t.owned ~f:Conversation.may_own_work
 ;;
 
 let quit_confirmation t =
   if Windows.confirming_quit t.windows
   then (
-    let detail =
+    let title, detail =
       match has_owned_work t, Drafts.has_unsent t.drafts with
       | true, true ->
-        "Quitting interrupts local work that is still running and discards unsent drafts."
+        ( "Quit with local work and unsent drafts?"
+        , "Quitting ends the runtime owned by this Mac app. Local work can be \
+           interrupted, and unsent drafts will be discarded." )
       | true, false ->
-        "Quitting stops the embedded runtime and interrupts work that is still running."
+        let title =
+          if Pool.exists t.owned ~f:Conversation.has_active_turn
+          then "Quit while a local turn is running?"
+          else "Quit while local work is unresolved?"
+        in
+        ( title
+        , "Quitting ends the runtime owned by this Mac app. Local work can be \
+           interrupted." )
       | false, true ->
-        "Quitting discards unsent drafts. Keep OChat open to return to them."
-      | false, false -> "Your local session work has finished."
+        ( "Quit with unsent drafts?"
+        , "Quitting discards unsent drafts. Keep OChat open to return to them." )
+      | false, false -> "Quit OChat?", "Your local session work has finished."
     in
-    Some ("Quit OChat?", detail))
+    Some (title, detail))
   else None
 ;;
 

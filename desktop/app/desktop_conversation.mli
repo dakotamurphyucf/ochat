@@ -3,37 +3,63 @@ open Ochat_desktop_ui
 module Controller = Local_session.Controller
 module Input = Gpuio.Text_input
 
-type t
-
-type callbacks =
-  { changed : unit -> unit
-  ; is_current : t -> bool
-  ; owns_window : Gpuio_eio.App.Window.t -> bool
-  ; notice : title:string -> tone:Desktop_theme.tone -> string -> unit
-  ; clear_notice : unit -> unit
-  ; describe_error : Agent_protocol.Error.t -> string
+type notice =
+  { title : string
+  ; detail : string
+  ; tone : Desktop_theme.tone
   }
 
-val create
+(** App-owned working state. The controller, an admitted command and its
+    original receipt can outlive all views. *)
+type owned
+
+val own
   :  scope:Gpuio_eio.Scope.t
   -> session:Local_session.t
   -> reference:Agent_protocol.Session_ref.t
   -> agent:string
   -> workspace:string
-  -> draft:Desktop_drafts.Entry.t
-  -> callbacks:callbacks
-  -> t
+  -> changed:(unit -> unit)
+  -> describe_error:(Agent_protocol.Error.t -> string)
+  -> owned
 
+val may_own_work : owned -> bool
+val has_active_turn : owned -> bool
+val needs_reopen : owned -> bool
+val take_receipts : owned -> Local_session.t -> (unit, Agent_protocol.Error.t) result
+
+(** Replace an inaccessible controller after verifying the same authority and
+    session. Return the old controller for the caller to join. *)
+val renew : owned -> Local_session.t -> Local_session.t
+
+val close : owned -> unit
+
+(** Each mount authorizes a fresh window/route view. A retired mount can
+    never admit another action, even when the same session is mounted again. *)
+type t
+
+module Mount_id : Unique_id.Id
+
+val mount
+  :  owned
+  -> window:Gpuio_eio.App.Window.t
+  -> draft:Desktop_drafts.Entry.t option
+  -> (t, Agent_protocol.Error.t) result
+
+val id : t -> Mount_id.t
+val retire : t -> unit
+val owner : t -> owned
+val set_editor : t -> Gpuio_eio.Text_input.t -> unit
 val local : t -> Local_session.t
+val generation : t -> int option
 val reference : t -> Agent_protocol.Session_ref.t
 val agent : t -> string
 val workspace : t -> string
 val current : t -> bool
 val state : t -> Controller.State.t option
-val may_own_work : t -> bool
+val notice : t -> notice option
 val can_show_draft : t -> bool
 val draft : t -> string
-val restore_reading : t -> unit
 
 val reading_presentation
   :  t
@@ -51,12 +77,6 @@ val can_read_older : t -> bool
 val history_page : t -> Agent_client.Session_handle.history_page option
 val retire_stale_history : t -> unit
 
-type clear =
-  Desktop_drafts.Stamp.t
-  -> (Input.Snapshot.t, Input.Command_error.t) result Bonsai.Effect.t
-
-val clear_editor : Gpuio_eio.Text_input.t -> clear
-
 val observe_draft
   :  t
   -> window:Gpuio_eio.App.Window.t
@@ -64,16 +84,10 @@ val observe_draft
   -> Input.Event.t
   -> Workbench.action
 
-val submit
-  :  t
-  -> Input.Submission.t
-  -> window:Gpuio_eio.App.Window.t
-  -> clear:clear
-  -> Workbench.action
-
+val submit : t -> Input.Submission.t -> window:Gpuio_eio.App.Window.t -> Workbench.action
 val start : t -> Workbench.action
 val cancel : t -> Workbench.action
 val reattach : t -> Workbench.action
-val reconcile : t -> clear:clear -> Workbench.action
+val reconcile : t -> Workbench.action
 val read_older : t -> Workbench.action
 val latest : t -> Workbench.action

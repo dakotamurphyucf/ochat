@@ -24,6 +24,8 @@ module State = struct
     ; session : P.Session_ref.t option
     ; view : view
     ; pending : Pending.t list
+    ; observed_work : bool
+    ; fenced_command : bool
     }
 
   let revision t = t.revision
@@ -31,6 +33,8 @@ module State = struct
   let session t = t.session
   let view t = t.view
   let pending t = t.pending
+  let observed_work t = t.observed_work
+  let fenced_command t = t.fenced_command
 end
 
 module Signal = struct
@@ -64,7 +68,14 @@ let create () =
   ; authority_epoch = Signal.create ()
   ; fenced = false
   ; changed = Signal.create ()
-  ; latest = { revision = 0L; session = None; view = Opening; pending = [] }
+  ; latest =
+      { revision = 0L
+      ; session = None
+      ; view = Opening
+      ; pending = []
+      ; observed_work = false
+      ; fenced_command = false
+      }
   }
 ;;
 
@@ -77,27 +88,64 @@ let stopping t = t.stopping.promise
 let is_stopping t = Signal.resolved t.stopping
 let current t = State.view t.latest
 let is_fenced t = t.fenced
+let has_fenced_command t = State.fenced_command t.latest
 
-let replace t ~session ~pending view =
+let reports_work (session : P.Session.t) =
+  Option.is_some session.active_operation
+  ||
+  match session.observed_state with
+  | Queued_for_slot
+  | Starting
+  | Recovering
+  | Waiting_for_permission _
+  | Stopping
+  | Running_turn _
+  | Compacting _ -> true
+  | Stopped | Idle | Failed _ -> false
+;;
+
+let replace t ~session ~pending ~fenced_command view =
   let current = State.revision t.latest in
   if Int64.equal current Int64.max_value
   then failwith "session observation revision exhausted";
-  t.latest <- { revision = Int64.succ current; session; pending; view };
+  let observed_work =
+    match view with
+    | State.Ready { projection; _ } ->
+      reports_work (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
+    | _ -> State.observed_work t.latest
+  in
+  t.latest
+  <- { revision = Int64.succ current
+     ; session
+     ; pending
+     ; view
+     ; observed_work
+     ; fenced_command
+     };
   let changed = t.changed in
   t.changed <- Signal.create ();
   Signal.resolve changed
 ;;
 
-let publish t ~session ~pending view =
-  if not (is_stopping t || is_fenced t) then replace t ~session ~pending view
+let publish t ~session ~pending ~fenced_command view =
+  if not (is_stopping t || is_fenced t)
+  then replace t ~session ~pending ~fenced_command view
 ;;
 
-let fence t failure =
+let fence t ~command_in_flight failure =
   if not (is_stopping t || is_fenced t)
   then (
     t.fenced <- true;
     Signal.resolve t.authority_epoch;
-    replace t ~session:None ~pending:[] (Access_fenced failure))
+    let fenced_command =
+      command_in_flight || not (List.is_empty (State.pending t.latest))
+    in
+    replace t ~session:None ~pending:[] ~fenced_command (Access_fenced failure))
+;;
+
+let clear_fenced_command t =
+  if State.fenced_command t.latest
+  then replace t ~session:None ~pending:[] ~fenced_command:false (current t)
 ;;
 
 let stop t =
@@ -105,7 +153,7 @@ let stop t =
   then (
     Signal.resolve t.stopping;
     Signal.resolve t.authority_epoch;
-    replace t ~session:None ~pending:[] Detached)
+    replace t ~session:None ~pending:[] ~fenced_command:false Detached)
 ;;
 
 module Binding = struct

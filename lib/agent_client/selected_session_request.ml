@@ -13,6 +13,12 @@ type _ read =
   | Configuration : P.Session_configuration.t read
 
 type _ write =
+  | Start : { queue_if_limited : bool } -> P.Session.t write
+  | Cancel_operation :
+      { generation : int
+      ; operation_id : P.Id.Operation.t
+      }
+      -> P.Session.t write
   | Send :
       P.Pending_input.Timing.t * P.Session.Message_content.t
       -> P.Method_result.Send_message.t write

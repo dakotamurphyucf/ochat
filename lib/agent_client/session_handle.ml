@@ -696,9 +696,11 @@ let mutation_command t ?guard ?request_on ?idempotency_key make extract =
   | Error _ as failure -> failure
 ;;
 
-let start t ~queue_if_limited =
+let start_on t ~request_on ?idempotency_key ~queue_if_limited () =
   mutation_command
     t
+    ~request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_start
          { session_id = t.session_id
@@ -711,6 +713,8 @@ let start t ~queue_if_limited =
       | _ ->
         Error (Agent_protocol.Error.invalid_request "unexpected session.start result"))
 ;;
+
+let start t ~queue_if_limited = start_on t ~request_on:(request t) ~queue_if_limited ()
 
 let stop t ~mode =
   mutation_command
@@ -978,10 +982,12 @@ let compact_with_guard t ~guard ~expected_revision =
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected compact result"))
 ;;
 
-let cancel_operation_with_guard t ~guard operation_id =
+let cancel_operation_with_guard t ?request_on ?idempotency_key ~guard operation_id =
   mutation_command
     t
     ?guard
+    ?request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_cancel_operation
          { session_id = t.session_id
@@ -1428,10 +1434,24 @@ module Selected = struct
   let can_read t = Lane.require t.lane (Lane.read ())
 
   let can_write (type a) t (command : a write) =
+    let open Result.Let_syntax in
+    let%bind () =
+      match command with
+      | Cancel_operation { generation; _ } when not (Int.equal generation t.generation) ->
+        Error
+          (P.Error.create
+             Conflict
+             ~message:"the selected operation belongs to a different generation"
+             ~retryable:true
+             ())
+      | _ -> Ok ()
+    in
     let access =
       match command with
       | Respond_permission _ -> Lane.permission
       | Update_organization _ -> Lane.organize
+      | Start _
+      | Cancel_operation _
       | Send _
       | Cancel_pending _
       | Replace_pending _
@@ -1472,6 +1492,15 @@ module Selected = struct
     =
     let request_on = Lane.request t.lane in
     match command with
+    | Start { queue_if_limited } ->
+      start_on t.handle ~request_on ~idempotency_key ~queue_if_limited ()
+    | Cancel_operation { operation_id; _ } ->
+      cancel_operation_with_guard
+        t.handle
+        ~request_on
+        ~idempotency_key
+        ~guard:None
+        operation_id
     | Send (timing, content) ->
       send_message_on ~idempotency_key t.handle ~request_on ~timing content
     | Cancel_pending

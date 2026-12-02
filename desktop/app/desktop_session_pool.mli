@@ -1,0 +1,45 @@
+open! Core
+
+type 'a t
+
+type 'a reservation =
+  | Place of 'a option
+  | Full
+
+val create : capacity:int -> 'a t
+
+(** [Place (Some owner)] transfers a reclaimable owner to the caller for
+    cleanup before opening another controller. The caller serializes new
+    admission through installation. Exact lookup remains available at capacity. *)
+val reserve : 'a t -> is_busy:('a -> bool) -> 'a reservation
+
+val find
+  :  'a t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> Agent_protocol.Session_ref.t
+  -> 'a option
+
+val add
+  :  'a t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> Agent_protocol.Session_ref.t
+  -> 'a
+  -> unit
+
+val exists : 'a t -> f:('a -> bool) -> bool
+
+(** The runtime has already joined its controllers when it releases this index. *)
+val clear : 'a t -> unit
+
+(** An async selection must resume the latest route after the originating
+    view leaves, whether the original attachment succeeds or fails. *)
+module Selection : sig
+  type t
+  type stamp
+
+  val create : unit -> t
+  val capture : t -> stamp
+  val invalidate : t -> unit
+  val is_current : t -> stamp -> bool
+  val finish : t -> stamp -> current:(unit -> 'a) -> superseded:(unit -> 'a) -> 'a
+end

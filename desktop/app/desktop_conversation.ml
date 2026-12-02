@@ -9,74 +9,231 @@ module Effect = Bonsai.Effect
 module Input = Gpuio.Text_input
 module Controller = Local_session.Controller
 module D = Desktop_drafts
+module Mount_id = Unique_id.Int ()
 module Reading = Ochat_desktop_conversation.Conversation_view.Reading
 
-type t =
-  { local : Local_session.t
+type clear = D.Stamp.t -> (Input.Snapshot.t, Input.Command_error.t) result Effect.t
+
+type notice =
+  { title : string
+  ; detail : string
+  ; tone : Desktop_theme.tone
+  }
+
+type submission =
+  { draft : D.Entry.t
+  ; edit : D.Entry.edit
+  ; mutable sent : bool
+  }
+
+type owned =
+  { mutable local : Local_session.t
   ; reference : P.Session_ref.t
   ; agent : string
   ; workspace : string
-  ; draft : D.Entry.t
   ; scope : Scope.t
-  ; callbacks : callbacks
-  ; mutable submitting : D.Stamp.t option
-  ; mutable uncertain_submission : (Controller.Pending.t * D.Stamp.t) option
+  ; changed : unit -> unit
+  ; describe_error : P.Error.t -> string
+  ; mutable view : t option
+  ; mutable notice : notice option
+  ; mutable submitting : bool
+  ; mutable uncertain_submission : submission option
+  ; mutable commands : int
   ; mutable cancelling : bool
+  }
+
+and t =
+  { owned : owned
+  ; id : Mount_id.t
+  ; binding : Controller.Binding.t
+  ; editable : bool
+  ; draft : D.Entry.t
+  ; window : App.Window.t
+  ; mutable clear : clear option
+  ; mutable pending_clear : submission option
   ; mutable history_page : C.Session_handle.history_page option
   ; mutable history_pending : bool
   }
 
-and callbacks =
-  { changed : unit -> unit
-  ; is_current : t -> bool
-  ; owns_window : App.Window.t -> bool
-  ; notice : title:string -> tone:Desktop_theme.tone -> string -> unit
-  ; clear_notice : unit -> unit
-  ; describe_error : P.Error.t -> string
-  }
-
-type clear = D.Stamp.t -> (Input.Snapshot.t, Input.Command_error.t) result Effect.t
-
-let create ~scope ~session ~reference ~agent ~workspace ~draft ~callbacks =
+let own ~scope ~session ~reference ~agent ~workspace ~changed ~describe_error =
   { local = session
   ; reference
   ; agent
   ; workspace
-  ; draft
   ; scope
-  ; callbacks
-  ; submitting = None
+  ; changed
+  ; describe_error
+  ; view = None
+  ; notice = None
+  ; submitting = false
   ; uncertain_submission = None
+  ; commands = 0
   ; cancelling = false
-  ; history_page = None
-  ; history_pending = false
   }
 ;;
 
-let publish t = t.callbacks.changed ()
-let current t = t.callbacks.is_current t
-let set_notice t = t.callbacks.notice
-
-let failed t ~title error =
-  set_notice t ~title ~tone:Danger (t.callbacks.describe_error error)
+let mount owned ~window ~draft =
+  let open Result.Let_syntax in
+  let%map binding = Controller.bind (Local_session.controller owned.local) in
+  let editable, draft =
+    match draft with
+    | Some draft -> true, draft
+    | None -> false, D.Entry.create ~on_change:owned.changed
+  in
+  let view =
+    { owned
+    ; id = Mount_id.create ()
+    ; binding
+    ; editable
+    ; draft
+    ; window
+    ; clear = None
+    ; pending_clear = None
+    ; history_page = None
+    ; history_pending = false
+    }
+  in
+  owned.view <- Some view;
+  view
 ;;
 
-let run t ~f ~deliver =
-  match Scope.start t.scope ~f ~on_result:deliver with
+let current t = Option.exists t.owned.view ~f:(phys_equal t)
+
+let clear_saved { draft; edit; sent = _ } =
+  if D.Entry.matches_edit draft edit
+  then Option.iter (D.Entry.stamp draft) ~f:(D.Entry.clear_if_unchanged draft)
+;;
+
+let retire t =
+  if current t
+  then (
+    t.owned.view <- None;
+    Controller.Binding.close t.binding;
+    Option.iter t.pending_clear ~f:clear_saved);
+  t.clear <- None;
+  t.pending_clear <- None;
+  t.history_page <- None
+;;
+
+let publish t = t.owned.changed ()
+let id t = t.id
+
+let set_notice owned ~title ~tone detail =
+  owned.notice <- Some { title; detail; tone };
+  owned.changed ()
+;;
+
+let failed owned ~title error =
+  set_notice owned ~title ~tone:Danger (owned.describe_error error)
+;;
+
+let run owned ~f ~deliver =
+  match Scope.start owned.scope ~f ~on_result:deliver with
   | Ok _ -> ()
   | Error _ ->
-    set_notice t ~title:"Operation unavailable" ~tone:Danger "The application is closing."
+    set_notice
+      owned
+      ~title:"Operation unavailable"
+      ~tone:Danger
+      "The application is closing."
 ;;
 
-let local t = t.local
-let state t = if current t then Local_session.state t.local else None
-let reference t = t.reference
-let agent t = t.agent
-let workspace t = t.workspace
-let may_own_work t = Option.is_some t.submitting || Local_session.may_own_work t.local
+let owner t = t.owned
+let local t = t.owned.local
+let state t = if current t then Local_session.state (local t) else None
+
+let generation t =
+  Option.bind (state t) ~f:(fun state ->
+    match Controller.State.view state with
+    | Ready { projection; _ } | Recovering (Some projection, _) ->
+      let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+      Some fields.session.generation
+    | _ -> None)
+;;
+
+let reference t = t.owned.reference
+let agent t = t.owned.agent
+let workspace t = t.owned.workspace
+let close owned = Local_session.close owned.local
+
+let may_own_work owned =
+  owned.submitting
+  || owned.commands <> 0
+  || Option.is_some owned.uncertain_submission
+  || Local_session.may_own_work owned.local
+;;
+
+let has_active_turn owned =
+  Option.exists (Local_session.current owned.local) ~f:(fun (session, _) ->
+    match session.observed_state with
+    | Running_turn _ | Waiting_for_permission _ -> true
+    | _ -> false)
+;;
+
+let needs_reopen owned =
+  (not owned.submitting) && owned.commands = 0 && Local_session.needs_reopen owned.local
+;;
+
+let take_receipts owned session =
+  Controller.take_receipts
+    (Local_session.controller session)
+    ~from:(Local_session.controller owned.local)
+;;
+
+let renew owned session =
+  let previous = owned.local in
+  Local_session.carry_work session ~from:previous;
+  owned.local <- session;
+  owned.notice <- None;
+  Option.iter owned.uncertain_submission ~f:(fun original ->
+    if original.sent
+    then (
+      clear_saved original;
+      owned.uncertain_submission <- None)
+    else if
+      Option.exists (Local_session.state session) ~f:(fun state ->
+        let pending_send =
+          List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send
+        in
+        not (Controller.State.fenced_command state || pending_send))
+    then owned.uncertain_submission <- None);
+  previous
+;;
+
+let notice t =
+  match state t with
+  | None -> None
+  | Some state ->
+    (match Controller.State.view state with
+     | Access_fenced _ -> None
+     | _ when not t.editable ->
+       Some
+         { title = "Draft storage is full"
+         ; detail =
+             "To write here, send or clear an unsent draft in another conversation."
+         ; tone = Attention
+         }
+     | _ ->
+       (match t.owned.notice, t.owned.uncertain_submission with
+        | None, Some _ ->
+          let detail =
+            if List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send
+            then "Check the original receipt before sending again."
+            else "The original receipt is unavailable. The draft remains protected."
+          in
+          Some { title = "Message outcome unknown"; detail; tone = Attention }
+        | None, None when Controller.State.fenced_command state ->
+          Some
+            { title = "Original request outcome unknown"
+            ; detail = "The host has not confirmed the original request."
+            ; tone = Attention
+            }
+        | notice, _ -> notice))
+;;
 
 let can_show_draft t =
-  current t
+  t.editable
+  && current t
   && Option.exists (state t) ~f:(fun state ->
     match Controller.State.view state with
     | Ready _ | Recovering (Some _, _) -> true
@@ -86,17 +243,16 @@ let can_show_draft t =
 ;;
 
 let draft t = if can_show_draft t then D.Entry.text t.draft else ""
-let restore_reading t = Reading.restore (D.Entry.reading t.draft)
 let reading_presentation t = Reading.current (D.Entry.reading t.draft)
 let has_draft t = not (String.is_empty (String.strip (draft t)))
-let is_submitting mounted = Option.is_some mounted.submitting
-let is_cancelling mounted = mounted.cancelling
+let is_submitting mounted = mounted.owned.submitting
+let is_cancelling mounted = mounted.owned.cancelling
 
 let history_page mounted =
   if current mounted
   then
     Option.filter mounted.history_page ~f:(fun page ->
-      match Local_session.history_page_status mounted.local page with
+      match Local_session.history_page_status (local mounted) page with
       | Some Current -> true
       | Some (Awaiting_projection | Stale) | None -> false)
   else None
@@ -104,19 +260,24 @@ let history_page mounted =
 
 let retire_stale_history t =
   Option.iter t.history_page ~f:(fun page ->
-    match Local_session.history_page_status t.local page with
+    match Local_session.history_page_status (local t) page with
     | Some Stale -> t.history_page <- None
     | Some (Current | Awaiting_projection) | None -> ())
 ;;
 
 let can_send mounted =
-  (not (is_submitting mounted))
-  && Option.is_none mounted.uncertain_submission
-  && Local_session.may_send mounted.local
+  mounted.editable
+  && current mounted
+  && (not (is_submitting mounted))
+  && Option.is_none mounted.pending_clear
+  && Option.is_none mounted.owned.uncertain_submission
+  && Local_session.may_send (local mounted)
 ;;
 
 let can_start mounted =
-  (not (is_submitting mounted)) && Local_session.may_start mounted.local
+  current mounted
+  && (not (is_submitting mounted))
+  && Local_session.may_start (local mounted)
 ;;
 
 let active_operation mounted =
@@ -130,7 +291,7 @@ let active_operation mounted =
 ;;
 
 let can_cancel mounted =
-  (not mounted.cancelling) && Option.is_some (active_operation mounted)
+  (not (is_cancelling mounted)) && Option.is_some (active_operation mounted)
 ;;
 
 let can_reattach mounted =
@@ -147,7 +308,7 @@ let can_reconcile mounted =
 
 let can_read_older mounted =
   (not mounted.history_pending)
-  && Option.is_some (Local_session.older_position mounted.local mounted.history_page)
+  && Option.is_some (Local_session.older_position (local mounted) mounted.history_page)
 ;;
 
 let clear_editor editor expected =
@@ -157,11 +318,45 @@ let clear_editor editor expected =
   | _ -> Effect.return (Error Input.Command_error.Stale_editor)
 ;;
 
+let settle_pending_clear t =
+  match t.pending_clear with
+  | Some original when current t ->
+    let matches () = D.Entry.matches_edit t.draft original.edit in
+    if not (matches ())
+    then (
+      t.pending_clear <- None;
+      publish t;
+      Effect.Ignore)
+    else (
+      match t.clear, D.Entry.stamp t.draft with
+      | Some clear, Some stamp ->
+        let open Effect.Let_syntax in
+        let%map result = clear stamp in
+        (match result with
+         | Ok snapshot when current t && matches () ->
+           t.pending_clear <- None;
+           D.Entry.update t.draft snapshot;
+           publish t
+         | Ok _ | Error _ -> ())
+      | None, _ ->
+        (* Before the editor mounts, its initial value still comes from the draft. *)
+        t.pending_clear <- None;
+        clear_saved original;
+        publish t;
+        Effect.Ignore
+      | Some _, None -> Effect.Ignore)
+  | Some _ | None -> Effect.Ignore
+;;
+
 let observe_draft t ~window ~editor event =
   let open Effect.Let_syntax in
   let%bind restore =
     Effect.of_thunk (fun () ->
-      if current t && t.callbacks.owns_window window && can_show_draft t
+      if
+        current t
+        && phys_equal window t.window
+        && (not (App.Window.is_closed window))
+        && can_show_draft t
       then (
         match event with
         | Input.Event.Changed snapshot ->
@@ -183,117 +378,141 @@ let observe_draft t ~window ~editor event =
         | Submitted _ | Search_changed _ -> None)
       else None)
   in
-  match restore with
-  | None -> Effect.Ignore
-  | Some (snapshot, selection) ->
-    Effect.map
-      (Editor.replace_if_unchanged
-         editor
-         snapshot
-         ~selection:(Select selection)
-         ~undo:Reset
-         (Input.Snapshot.text snapshot))
-      ~f:ignore
+  let%bind () =
+    match restore with
+    | None -> Effect.Ignore
+    | Some (snapshot, selection) ->
+      Effect.map
+        (Editor.replace_if_unchanged
+           editor
+           snapshot
+           ~selection:(Select selection)
+           ~undo:Reset
+           (Input.Snapshot.text snapshot))
+        ~f:ignore
+  in
+  settle_pending_clear t
 ;;
 
-let clear_submission t stamp clear =
-  D.Entry.clear_if_unchanged t.draft stamp;
-  let open Effect.Let_syntax in
-  let%map result = clear stamp in
-  if current t
-  then (
-    (match result with
-     | Ok snapshot when Option.exists (D.Entry.stamp t.draft) ~f:(D.Stamp.equal stamp) ->
-       D.Entry.update t.draft snapshot
-     | Ok _ | Error _ -> ());
-    publish t)
+let set_editor t editor = if current t then t.clear <- Some (clear_editor editor)
+
+let clear_submission owned (original : submission) =
+  match owned.view with
+  | Some view when phys_equal view.draft original.draft ->
+    view.pending_clear <- Some original;
+    settle_pending_clear view
+  | _ ->
+    clear_saved original;
+    owned.changed ();
+    Effect.Ignore
 ;;
 
-let submit t submission ~window ~clear =
+let submit t submission ~window =
   Effect.of_thunk (fun () ->
-    if current t && t.callbacks.owns_window window && can_send t
+    if
+      current t
+      && phys_equal window t.window
+      && (not (App.Window.is_closed window))
+      && can_send t
     then (
+      let owned = t.owned in
       let text = Input.Submission.text submission in
       if not (String.is_empty (String.strip text))
       then (
         let snapshot = Input.Expert.submission_snapshot submission in
-        let stamp = D.Stamp.of_snapshot snapshot in
-        t.submitting <- Some stamp;
         D.Entry.update t.draft snapshot;
-        t.callbacks.clear_notice ();
+        let original = { draft = t.draft; edit = D.Entry.edit t.draft; sent = false } in
+        owned.submitting <- true;
+        owned.notice <- None;
         publish t;
         run
-          t
-          ~f:(fun () -> Local_session.submit t.local text)
+          owned
+          ~f:(fun () ->
+            (* The native submit event is queued. A retired view has not
+               admitted an action until this fiber starts. *)
+            if current t
+            then
+              Some
+                (Local_session.submit
+                   owned.local
+                   ~view:t.binding
+                   ~on_sent:(fun () -> original.sent <- true)
+                   text)
+            else None)
           ~deliver:(fun result ->
-            t.submitting <- None;
-            if not (current t)
-            then Effect.Ignore
-            else (
-              publish t;
-              match result with
-              | Ok (Submitted (Accepted _, is_current)) when is_current () ->
-                clear_submission t stamp clear
-              | Ok (Submitted (Uncertain pending, is_current)) when is_current () ->
-                t.uncertain_submission <- Some (pending, stamp);
-                set_notice
-                  t
-                  ~title:"Message outcome unknown"
-                  ~tone:Attention
-                  "Check the original receipt before sending again.";
-                Effect.Ignore
-              | Ok (Start_uncertain _) ->
-                set_notice
-                  t
-                  ~title:"Start outcome unknown"
-                  ~tone:Attention
-                  "The draft remains. Check the original start receipt.";
-                Effect.Ignore
-              | Ok (Submitted (Rejected error, _) | Start_failed error) ->
-                failed t ~title:"Message was not sent" error;
-                Effect.Ignore
-              | Ok (Retired | Submitted _) | Error _ ->
-                set_notice
-                  t
-                  ~title:"Message outcome unavailable"
-                  ~tone:Attention
-                  "The draft remains. Reopen this session to check the latest history.";
-                Effect.Ignore)))))
+            owned.submitting <- false;
+            owned.changed ();
+            match result with
+            | Ok None -> Effect.Ignore
+            | Ok (Some (Submitted (Accepted _) | Send_unverified)) when original.sent ->
+              clear_submission owned original
+            | Ok (Some (Submitted (Uncertain _) | Send_unverified)) ->
+              owned.uncertain_submission <- Some original;
+              set_notice
+                owned
+                ~title:"Message outcome unknown"
+                ~tone:Attention
+                "Check the original receipt before sending again.";
+              Effect.Ignore
+            | Ok (Some (Start_uncertain _)) ->
+              set_notice
+                owned
+                ~title:"Start outcome unknown"
+                ~tone:Attention
+                "The draft remains. Check the original start receipt.";
+              Effect.Ignore
+            | Ok (Some (Submitted (Rejected error) | Start_failed error)) ->
+              failed owned ~title:"Message was not sent" error;
+              Effect.Ignore
+            | Ok (Some (Retired | Submitted _)) | Error _ ->
+              set_notice
+                owned
+                ~title:"Message outcome unavailable"
+                ~tone:Attention
+                "The draft remains. Reopen this session to check the latest history.";
+              Effect.Ignore))))
 ;;
 
-let offer t ~request ~deliver =
-  let binding = Local_session.binding t.local in
-  match request (Local_session.controller t.local) ~binding with
+let offer t ~retain ~request ~deliver =
+  let owned = t.owned in
+  let binding = if retain then Local_session.binding owned.local else t.binding in
+  match request owned.local ~view:t.binding with
   | Error error -> deliver (Error error)
   | Ok request ->
+    if retain then owned.commands <- owned.commands + 1;
     run
-      t
+      owned
       ~f:(fun () -> Controller.Request.await request ~for_binding:binding)
-      ~deliver:(function
-        | Ok (Some value)
-          when current t && Controller.Request.is_current request ~for_binding:binding ->
-          deliver (Ok value)
-        | _ when current t ->
-          deliver
-            (Error
-               (P.Error.create
-                  Interrupted
-                  ~message:"The connection changed before the result was verified."
-                  ~retryable:true
-                  ()))
-        | _ -> Effect.Ignore);
+      ~deliver:(fun result ->
+        if retain then owned.commands <- owned.commands - 1;
+        if not (retain || current t)
+        then Effect.Ignore
+        else (
+          match result with
+          | Ok (Some value)
+            when Controller.Request.is_current request ~for_binding:binding ->
+            deliver (Ok value)
+          | _ ->
+            deliver
+              (Error
+                 (P.Error.create
+                    Interrupted
+                    ~message:"The connection changed before the result was verified."
+                    ~retryable:true
+                    ()))));
     Effect.Ignore
 ;;
 
-let handle_outcome t ~title = function
-  | Ok (Controller.Outcome.Accepted _) ->
-    publish t;
+let handle_outcome owned ~title ~accepted = function
+  | Ok (Controller.Outcome.Accepted value) ->
+    accepted value;
+    owned.changed ();
     Effect.Ignore
   | Ok (Uncertain _) ->
-    set_notice t ~title ~tone:Attention "Check the original request receipt.";
+    set_notice owned ~title ~tone:Attention "Check the original request receipt.";
     Effect.Ignore
   | Ok (Rejected error) | Error error ->
-    failed t ~title error;
+    failed owned ~title error;
     Effect.Ignore
 ;;
 
@@ -304,8 +523,17 @@ let start t =
        then
          offer
            t
-           ~request:(Controller.start ~queue_if_limited:false)
-           ~deliver:(handle_outcome t ~title:"Session start")
+           ~retain:true
+           ~request:(fun local ~view ->
+             Local_session.selected
+               local
+               ~view
+               (C.Reconnect.Selected.Start { queue_if_limited = false }))
+           ~deliver:
+             (handle_outcome
+                t.owned
+                ~title:"Session start"
+                ~accepted:(Local_session.note_session (local t)))
        else Effect.Ignore))
     ~f:Fn.id
 ;;
@@ -315,15 +543,24 @@ let cancel t =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match exact with
-       | Some (generation, operation_id) when current t && not t.cancelling ->
-         t.cancelling <- true;
+       | Some (generation, operation_id) when current t && not t.owned.cancelling ->
+         t.owned.cancelling <- true;
          publish t;
          offer
            t
-           ~request:(Controller.cancel ~generation ~operation_id)
+           ~retain:true
+           ~request:(fun local ~view ->
+             Local_session.selected
+               local
+               ~view
+               (C.Reconnect.Selected.Cancel_operation { generation; operation_id }))
            ~deliver:(fun result ->
-             t.cancelling <- false;
-             handle_outcome t ~title:"Cancellation outcome" result)
+             t.owned.cancelling <- false;
+             handle_outcome
+               t.owned
+               ~title:"Cancellation outcome"
+               ~accepted:(Local_session.note_session (local t))
+               result)
        | _ -> Effect.Ignore))
     ~f:Fn.id
 ;;
@@ -335,74 +572,96 @@ let reattach t =
        then
          offer
            t
-           ~request:Controller.retry_attachment
-           ~deliver:(handle_outcome t ~title:"Session attachment")
+           ~retain:true
+           ~request:(fun local ~view ->
+             Controller.retry_selected_attachment
+               (Local_session.controller local)
+               ~receipt_binding:(Local_session.binding local)
+               ~view)
+           ~deliver:(handle_outcome t.owned ~title:"Session attachment" ~accepted:ignore)
        else Effect.Ignore))
     ~f:Fn.id
 ;;
 
-let reconcile t ~clear =
+let reconcile t =
   Effect.bind
     (Effect.of_thunk (fun () ->
        let pending =
-         match t.uncertain_submission with
-         | Some (pending, _) -> Some pending
-         | None ->
-           Option.bind (state t) ~f:(fun state ->
-             List.hd (Controller.State.pending state))
+         Option.bind (state t) ~f:(fun state ->
+           let pending = Controller.State.pending state in
+           if Option.is_some t.owned.uncertain_submission
+           then
+             Option.first_some
+               (List.find pending ~f:Controller.Pending.is_send)
+               (List.hd pending)
+           else List.hd pending)
        in
        match pending with
        | Some pending when current t ->
          offer
            t
-           ~request:(fun controller ~binding ->
-             Controller.reconcile controller ~binding pending)
+           ~retain:true
+           ~request:(fun local ~view:_ ->
+             Controller.reconcile
+               (Local_session.controller local)
+               ~binding:(Local_session.binding local)
+               pending)
            ~deliver:(fun result ->
              match Result.join result with
              | Error error ->
-               failed t ~title:"Receipt unavailable" error;
+               failed t.owned ~title:"Receipt unavailable" error;
                Effect.Ignore
-             | Ok (Committed (Sent_message { session_id; _ }))
-               when P.Id.Session.equal session_id (P.Session_ref.session_id t.reference)
-               ->
-               let unresolved = t.uncertain_submission in
-               t.uncertain_submission <- None;
+             | Ok (Committed (Sent_message { session_id; mutation; _ }))
+               when P.Id.Session.equal
+                      session_id
+                      (P.Session_ref.session_id t.owned.reference) ->
+               Local_session.note_mutation (local t) mutation;
+               let unresolved = t.owned.uncertain_submission in
+               t.owned.uncertain_submission <- None;
                set_notice
-                 t
+                 t.owned
                  ~title:"Message accepted"
                  ~tone:Success
                  "The host confirmed the original message.";
                (match unresolved with
-                | Some (_, original) -> clear_submission t original clear
+                | Some original -> clear_submission t.owned original
                 | None -> Effect.Ignore)
-             | Ok (Committed _) ->
+             | Ok (Committed committed) ->
+               (match committed with
+                | Session_mutation { session_id; mutation }
+                  when P.Id.Session.equal
+                         session_id
+                         (P.Session_ref.session_id t.owned.reference) ->
+                  Local_session.note_mutation (local t) mutation
+                | _ -> ());
                set_notice
-                 t
+                 t.owned
                  ~title:"Request accepted"
                  ~tone:Success
                  "The host confirmed the original request.";
                Effect.Ignore
              | Ok (Failed error) ->
-               t.uncertain_submission <- None;
-               failed t ~title:"Original request failed" error;
+               if Controller.Pending.is_send pending
+               then t.owned.uncertain_submission <- None;
+               failed t.owned ~title:"Original request failed" error;
                Effect.Ignore
              | Ok (Pending _) ->
                set_notice
-                 t
+                 t.owned
                  ~title:"Request still pending"
                  ~tone:Attention
                  "Check this receipt again after the host settles.";
                Effect.Ignore
              | Ok Missing ->
                set_notice
-                 t
+                 t.owned
                  ~title:"No receipt found"
                  ~tone:Attention
                  "The original outcome remains unknown.";
                Effect.Ignore
              | Ok Unavailable ->
                set_notice
-                 t
+                 t.owned
                  ~title:"Receipt unavailable"
                  ~tone:Attention
                  "The original outcome remains unknown.";
@@ -414,19 +673,27 @@ let reconcile t ~clear =
 let read_older t =
   Effect.bind
     (Effect.of_thunk (fun () ->
-       match Local_session.older_position t.local t.history_page with
+       match Local_session.older_position (local t) t.history_page with
        | Some position when current t && not t.history_pending ->
          t.history_pending <- true;
          publish t;
-         offer t ~request:(Controller.history_page ~position) ~deliver:(fun result ->
-           t.history_pending <- false;
-           (match Result.join result with
-            | Ok page ->
-              t.history_page <- Some page;
-              retire_stale_history t;
-              publish t
-            | Error error -> failed t ~title:"Earlier history unavailable" error);
-           Effect.Ignore)
+         offer
+           t
+           ~retain:false
+           ~request:(fun local ~view ->
+             Controller.history_page
+               (Local_session.controller local)
+               ~binding:view
+               ~position)
+           ~deliver:(fun result ->
+             t.history_pending <- false;
+             (match Result.join result with
+              | Ok page ->
+                t.history_page <- Some page;
+                retire_stale_history t;
+                publish t
+              | Error error -> failed t.owned ~title:"Earlier history unavailable" error);
+             Effect.Ignore)
        | _ -> Effect.Ignore))
     ~f:Fn.id
 ;;

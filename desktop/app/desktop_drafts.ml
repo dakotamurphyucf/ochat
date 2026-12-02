@@ -25,18 +25,36 @@ module Stamp = struct
 end
 
 module Entry = struct
+  type edit = unit ref
+
   type t =
     { mutable text : string
+    ; mutable edit : edit
     ; mutable selection : Input.Selection.t option
     ; mutable stamp : Stamp.t option
     ; reading : Reading.t
     }
 
   let create ~on_change =
-    { text = ""; selection = None; stamp = None; reading = Reading.create ~on_change () }
+    { text = ""
+    ; edit = ref ()
+    ; selection = None
+    ; stamp = None
+    ; reading = Reading.create ~on_change ()
+    }
   ;;
 
   let text t = t.text
+  let edit t = t.edit
+  let matches_edit t edit = phys_equal t.edit edit
+
+  let set_text t text =
+    if not (String.equal t.text text)
+    then (
+      t.text <- text;
+      t.edit <- ref ())
+  ;;
+
   let selection t = t.selection
   let stamp t = t.stamp
   let reading t = t.reading
@@ -44,7 +62,7 @@ module Entry = struct
   let update t snapshot =
     if Option.is_none (Input.Snapshot.composition snapshot)
     then (
-      t.text <- Input.Snapshot.text snapshot;
+      set_text t (Input.Snapshot.text snapshot);
       t.selection <- Some (Input.Snapshot.selection snapshot);
       t.stamp <- Some (Stamp.of_snapshot snapshot))
   ;;
@@ -52,7 +70,7 @@ module Entry = struct
   let clear_if_unchanged t expected =
     if Option.exists t.stamp ~f:(Stamp.equal expected)
     then (
-      t.text <- "";
+      set_text t "";
       t.selection <- None)
   ;;
 end
@@ -67,13 +85,13 @@ end
 
 type t = { mutable recent : (Key.t * Entry.t) list }
 
-let placements = 8
+let capacity = 8
 let create () = { recent = [] }
 let is_empty entry = String.is_empty (Entry.text entry)
 let has_unsent t = List.exists t.recent ~f:(fun (_, entry) -> not (is_empty entry))
 
 let can_open t ~principal ~reference =
-  List.length t.recent < placements
+  List.length t.recent < capacity
   || List.exists t.recent ~f:(fun (key, entry) ->
     is_empty entry
     || Option.exists reference ~f:(fun reference ->
@@ -91,7 +109,7 @@ let open_entry t ~principal ~reference ~on_change =
   | Some (_, entry) ->
     Reading.restore (Entry.reading entry);
     keep entry (List.filter t.recent ~f:(Fn.non matches))
-  | None when List.length t.recent < placements -> keep (Entry.create ~on_change) t.recent
+  | None when List.length t.recent < capacity -> keep (Entry.create ~on_change) t.recent
   | None ->
     (match List.find (List.rev t.recent) ~f:(fun (_, entry) -> is_empty entry) with
      | Some (evicted, _) ->
@@ -120,7 +138,7 @@ let%expect_test "draft pressure preserves edits and keys exact principal ownersh
     in
     P.Session_ref.create ~server_id ~session_id
   in
-  let references = List.init placements ~f:make_reference in
+  let references = List.init capacity ~f:make_reference in
   let window =
     Gpuio_protocol.Window_id.create ~slot:1L ~generation:1L |> Or_error.ok_exn
   in
@@ -146,7 +164,7 @@ let%expect_test "draft pressure preserves edits and keys exact principal ownersh
     let entry = open_entry reference principal |> Option.value_exn in
     Entry.update entry (snapshot 1L "unsent α"));
   let first = List.hd_exn references in
-  let fresh = make_reference placements in
+  let fresh = make_reference capacity in
   assert (can_open t ~principal ~reference:(Some first));
   assert (not (can_open t ~principal ~reference:None));
   assert (Option.is_none (open_entry fresh principal));
@@ -158,6 +176,12 @@ let%expect_test "draft pressure preserves edits and keys exact principal ownersh
   Entry.clear_if_unchanged exact original;
   print_endline (Entry.text exact);
   [%expect {| still unsent β |}];
+  let submitted_edit = Entry.edit exact in
+  Entry.update exact (snapshot 3L "still unsent β");
+  assert (Entry.matches_edit exact submitted_edit);
+  Entry.update exact (snapshot 4L "a changed draft");
+  Entry.update exact (snapshot 5L "still unsent β");
+  assert (not (Entry.matches_edit exact submitted_edit));
   let last = List.last_exn references in
   let empty = open_entry last principal |> Option.value_exn in
   Entry.clear_if_unchanged empty (Entry.stamp empty |> Option.value_exn);

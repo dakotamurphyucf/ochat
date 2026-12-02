@@ -7,11 +7,6 @@ module Text = Gpuio.Text_input
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
 
-module Route_key = struct
-  include Agent_protocol.Session_ref
-  include Comparator.Make (Agent_protocol.Session_ref)
-end
-
 let px = Gpuio.Length.px_exn
 let pct = Gpuio.Length.percent_exn
 let key = Gpuio.Key.of_string_exn
@@ -56,7 +51,7 @@ let name_field state window graph =
   Input.create window ~config:(Cont.return config) ~on_submit graph
 ;;
 
-let context_button state ~layout reference =
+let context_button state ~window ~layout reference =
   let unavailable = State.notice state in
   let title, explanation =
     Option.value_map
@@ -72,7 +67,7 @@ let context_button state ~layout reference =
       Desktop_theme.button
         ~compact:(Workbench.Layout.compact layout)
         ~label:"Try again"
-        ~on_press:(fun () -> State.select_retained state reference)
+        ~on_press:(fun () -> State.select_retained state ~window reference)
         ())
   in
   { Workbench.title = "Conversation"
@@ -141,23 +136,23 @@ let exact_editors state window changes graph =
   let mounted =
     let%arr _revision = changes in
     match State.mounted state with
-    | None -> Map.empty (module Route_key)
-    | Some mounted -> Map.singleton (module Route_key) (Mounted.reference mounted) mounted
+    | None -> Map.empty (module Mounted.Mount_id)
+    | Some mounted -> Map.singleton (module Mounted.Mount_id) (Mounted.id mounted) mounted
   in
   Cont.assoc
-    (module Route_key)
+    (module Mounted.Mount_id)
     mounted
     ~f:(fun _reference mounted graph ->
-      let clear = ref (fun _ -> Effect.return (Error Text.Command_error.Not_mounted)) in
       let on_submit =
         let%arr mounted = mounted in
-        fun submission -> Mounted.submit mounted submission ~window ~clear:!clear
+        fun submission -> Mounted.submit mounted submission ~window
       in
       let editor =
         Input.create window ~config:(Cont.return composer_config) ~on_submit graph
       in
-      let%arr editor = editor in
-      clear := Mounted.clear_editor editor;
+      let%arr editor = editor
+      and mounted = mounted in
+      Mounted.set_editor mounted editor;
       editor)
     graph
 ;;
@@ -167,8 +162,9 @@ let conversation t window reference context resources editors =
   match State.active t reference with
   | Some mounted ->
     let editor =
-      Option.filter (Map.find editors reference) ~f:(fun _ ->
-        Mounted.can_show_draft mounted)
+      Option.filter
+        (Map.find editors (Mounted.id mounted))
+        ~f:(fun _ -> Mounted.can_show_draft mounted)
     in
     let action allowed run =
       if allowed mounted then Some (fun () -> run mounted) else None
@@ -193,16 +189,13 @@ let conversation t window reference context resources editors =
            else None)
       ; cancel = action Mounted.can_cancel Mounted.cancel
       ; start = action Mounted.can_start Mounted.start
-      ; reconnect = action Mounted.can_reattach Mounted.reattach
-      ; reconcile =
-          action Mounted.can_reconcile (fun mounted ->
-            let clear =
-              Option.value_map
-                editor
-                ~default:(fun _ -> Effect.return (Error Text.Command_error.Not_mounted))
-                ~f:Mounted.clear_editor
-            in
-            Mounted.reconcile mounted ~clear)
+      ; reconnect =
+          action
+            (fun mounted ->
+               Mounted.can_reattach mounted
+               || Mounted.needs_reopen (Mounted.owner mounted))
+            (State.reconnect t)
+      ; reconcile = action Mounted.can_reconcile Mounted.reconcile
       ; load_older = action Mounted.can_read_older Mounted.read_older
       ; jump_to_latest =
           (if Option.is_some (Mounted.history_page mounted)
@@ -217,8 +210,13 @@ let conversation t window reference context resources editors =
       }
     in
     let notice =
-      Option.map (State.notice t) ~f:(fun notice ->
-        { Conversation.title = notice.title; detail = notice.detail; tone = notice.tone })
+      Option.map
+        (Option.first_some (Mounted.notice mounted) (State.notice t))
+        ~f:(fun notice ->
+          { Conversation.title = notice.title
+          ; detail = notice.detail
+          ; tone = notice.tone
+          })
     in
     Conversation.render
       ~layout:context.layout
@@ -231,7 +229,7 @@ let conversation t window reference context resources editors =
       ~reading:(Mounted.reading_presentation mounted)
       ?history_page:(Mounted.history_page mounted)
       ()
-  | None -> context_button t ~layout:context.layout reference
+  | None -> context_button t ~window ~layout:context.layout reference
 ;;
 
 let component t ~app ~resources ~window ~width ~height graph =
@@ -278,9 +276,10 @@ let component t ~app ~resources ~window ~width ~height graph =
           (Confirmation_sheet.create_with_content
              ~key:(key "quit-owned-runtime")
              ~title
-             ~width:468.
+             ~width:490.
              ~content:(Desktop_theme.text ~tone:Secondary description)
              ~cancel_label:"Keep OChat open"
+             ~promote_cancel:true
              ~cancel:(fun () -> State.keep_open t)
              ~confirm_label:"Quit OChat"
              ~confirm:(fun () -> State.confirm_quit t)
@@ -319,7 +318,7 @@ let component t ~app ~resources ~window ~width ~height graph =
     ~window
     ~resources
     ~initial_route:(State.last_route t)
-    ~on_route:(State.visit t)
+    ~on_route:(State.visit t ~window)
     ~initial_width:width
     ~initial_height:height
     ~slots

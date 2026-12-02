@@ -392,11 +392,11 @@ let implementation_sources =
   ; ( "lib/agent_client/instruction_controls.mli"
     , "bbbd268702f7f7a3cdf95ddf740a4e5ff6526b9560f53a5829fa6daecfdefa6f" )
   ; ( "lib/agent_client/selected_session_policy.ml"
-    , "b4b6c0566ab456e137d39011782493b63b7bd23129159544435e0341ab5dd49e" )
+    , "c3e604db5701275be69657bd6d5e9285f565eaff4fef1f9d1547710bc9e921a2" )
   ; ( "lib/agent_client/session_handle.ml"
-    , "bd8820c632c3f737f30fedd5ff7b928411cf6c4c9f665b0ba65d9b1ce3b7eeec" )
+    , "4ea8d0821c16e02b048c48f1aa8fafb548495794d7e66f887eed6666fdff29f8" )
   ; ( "lib/agent_client/session_handle.mli"
-    , "35f382c4f10fbef6e6bf76674e762c8b1858664c8d0d16c1d1db638fc2cf50de" )
+    , "980452a35a29be8746344c669ad4ad666fcc54fa09f64ffa3808cdac6444d58c" )
   ; ( "lib/agent_protocol/command.ml"
     , "2350e634115525cf1382953a8bb3f05258891f1f5209b6e762d907e2937bd514" )
   ; ( "lib/agent_protocol/command.mli"

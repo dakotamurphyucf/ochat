@@ -13,6 +13,7 @@ module Pending : sig
   type t
 
   val identity : t -> Agent_client.Connection.Pending_identity.t
+  val is_send : t -> bool
 end
 
 module Outcome : sig
@@ -44,6 +45,14 @@ module State : sig
   val session : t -> Agent_protocol.Session_ref.t option
   val view : t -> view
   val pending : t -> Pending.t list
+
+  (** A custody-only signal. A failed observation or access fence does not
+      clear previously observed work. It discloses no session or operation. *)
+  val observed_work : t -> bool
+
+  (** An authority fence prevented verification of an in-flight mutation or
+      original receipt. No receipt data is retained in the observation. *)
+  val fenced_command : t -> bool
 end
 
 type t
@@ -85,6 +94,11 @@ val open_session
   -> unit
   -> (t, Agent_protocol.Error.t) result
 
+(** Move original opaque receipts only to a fresh verified attachment of the
+    same runtime and session. Wait for any active old mutation to settle
+    before transferring custody. Does not reissue a mutation. *)
+val take_receipts : t -> from:t -> (unit, Agent_protocol.Error.t) result
+
 val bind : t -> (Binding.t, Agent_protocol.Error.t) result
 
 val submit
@@ -119,6 +133,14 @@ val reconcile
 val retry_attachment
   :  t
   -> binding:Binding.t
+  -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
+
+(** Retry an unfinished attachment only while the originating view is selected.
+    Already admitted attach results and receipts remain in owner custody. *)
+val retry_selected_attachment
+  :  t
+  -> view:Binding.t
+  -> receipt_binding:Binding.t
   -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
 
 val detach
@@ -167,8 +189,15 @@ module Selected : sig
     -> 'a Agent_client.Reconnect.Selected.read
     -> (('a, Agent_protocol.Error.t) result Request.t, Agent_protocol.Error.t) result
 
+  (** Dispatch still requires this exact mounted selection. An optional
+      same-controller [receipt_binding] delivers settlement to its app owner
+      after view retirement. It grants no authority to send a command.
+      [on_accept] records the validated response for app custody before
+      presentation delivery. It must not yield or publish view state. *)
   val write
     :  t
+    -> ?receipt_binding:Binding.t
+    -> ?on_accept:('a -> unit)
     -> 'a Agent_client.Reconnect.Selected.write
     -> ('a Outcome.t Request.t, Agent_protocol.Error.t) result
 

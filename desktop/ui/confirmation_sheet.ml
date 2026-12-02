@@ -11,6 +11,7 @@ let create_with_content
       ~width
       ~content
       ?(cancel_label = "Cancel")
+      ?(promote_cancel = false)
       ~cancel
       ~confirm_label
       ~confirm
@@ -36,12 +37,25 @@ let create_with_content
       ; Border_width 1.
       ; Radius 18.
       ; Shadows [ shadow ]
-      ; Max_width (Length.percent_exn (if compact then 92. else 100.))
+      ; Max_width
+          (Length.percent_exn (if compact && not promote_cancel then 92. else 100.))
       ; Max_height (Length.percent_exn (if compact then 95. else 85.))
       ; Overflow_y Scroll
       ]
   in
-  let inset = px (if compact then 17. else 25.) in
+  let inset = px (if promote_cancel then 22. else if compact then 17. else 25.) in
+  let divider = if promote_cancel then 0. else 1. in
+  let title_view =
+    if promote_cancel
+    then
+      View.text
+        ~style:
+          (Style.create_exn
+             (Desktop_theme.text_style ~size:19. ~weight:680 ~tone:Primary
+              @ [ Min_width (px 0.); Shrink 1.; White_space Normal ]))
+        title
+    else Desktop_theme.text ~size:25. ~weight:680 title
+  in
   let header =
     View.row
       ~style:
@@ -49,47 +63,56 @@ let create_with_content
            [ Align_items Center
            ; Gap (px 13.)
            ; Padding_top (px 23.)
-           ; Padding_bottom (px 19.)
+           ; Padding_bottom (px (if promote_cancel then 11. else 19.))
            ; Padding_left inset
            ; Padding_right inset
-           ; Border_bottom_width 1.
+           ; Border_bottom_width divider
            ; Border_color Desktop_theme.line
            ])
-      (Option.to_list leading @ [ Desktop_theme.text ~size:25. ~weight:680 title ])
+      (Option.to_list leading @ [ title_view ])
   in
   let body =
     View.column
       ~style:
         (Style.create_exn
-           [ Padding_top (px 19.)
+           [ Padding_top (px (if promote_cancel then 0. else 19.))
            ; Padding_bottom (px 16.)
            ; Padding_left inset
            ; Padding_right inset
            ])
       [ content ]
   in
+  (* The safe action remains the first native focus candidate even when the
+     footer presents it on the trailing edge. *)
   let footer =
     View.row
       ~style:
         (Style.create_exn
-           [ Justify_content End
+           [ Direction (if promote_cancel then Row_reverse else Row)
+           ; Justify_content End
            ; Gap (px 8.)
-           ; Padding_top (px 13.)
-           ; Padding_bottom (px 17.)
+           ; Padding_top (px (if promote_cancel then 1. else 13.))
+           ; Padding_bottom (px (if promote_cancel then 21. else 17.))
            ; Padding_left inset
            ; Padding_right inset
-           ; Border_top_width 1.
+           ; Border_top_width divider
            ; Border_color Desktop_theme.line
            ])
       [ Desktop_theme.button
           ~key:(Key.of_string_exn "cancel")
+          ~kind:(if promote_cancel then Primary_button else Default)
           ~label:cancel_label
           ~compact
           ~on_press:cancel
           ()
       ; Desktop_theme.button
           ~key:(Key.of_string_exn "confirm")
-          ~kind:(if destructive then Danger_button else Primary_button)
+          ~kind:
+            (if promote_cancel
+             then Quiet
+             else if destructive
+             then Danger_button
+             else Primary_button)
           ~label:confirm_label
           ~on_press:confirm
           ~compact

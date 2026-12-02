@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify one native local session using the extracted workbench and loopback inference."""
+"""Qualify native local sessions using the extracted workbench and loopback inference."""
 
 import argparse
 from contextlib import contextmanager
@@ -352,7 +352,7 @@ def launch(binary, launch_dir, environment, suffix, dimensions, sandbox):
         log.close()
 
 
-def connect_local(mac, child, workspace, definition):
+def connect_local(mac, child, workspace, definition, *, expected=NAME):
     wait(lambda: find(mac, "Connect This Mac"), "the explicit fresh-process runtime connection", child)
     mac.set(mac.app, "AXFrontmost", mac.true)
     mac.press(TITLE, "Connect This Mac")
@@ -360,16 +360,13 @@ def connect_local(mac, child, workspace, definition):
     choose(mac, child, definition, label="Choose agent definition…", accept="Choose definition")
     wait(lambda: enabled_button(mac, "Connect"), "the configured local runtime", child)
     mac.press(TITLE, "Connect")
-    wait(lambda: enabled_button(mac, NAME), "the authorized retained catalog row", child, timeout=30)
+    wait(lambda: find(mac, "This Mac") and not find(mac, "Connect", "AXButton")
+         and enabled_button(mac, expected), "the authorized runtime catalog", child, timeout=30)
 
 
-def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
-    from test_agent_chat import Mac
-    from test_canvas import screenshot
-    from test_gallery_desktop_macos import panel_key
-
+def setup_run(output, endpoint, dimensions, scenario):
     width, height = dimensions
-    run_dir = output / f"session-{width}x{height}"
+    run_dir = output / f"{scenario}-{width}x{height}"
     run_dir.mkdir(mode=0o700)
     for name in ("home", "tmp", "Fixture workspace", "Alternate workspace"):
         (run_dir / name).mkdir(mode=0o700)
@@ -383,10 +380,6 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     alternate_workspace = run_dir / "Alternate workspace"
     alternate_definition = alternate_workspace / "other.chatmd"
     alternate_definition.write_text("<developer>This is a different local definition.</developer>\n")
-    pressure = width >= 1000
-    restore_workspace, restore_definition = (
-        (workspace, definition) if pressure else (alternate_workspace, alternate_definition)
-    )
     environment = {
         "HOME": str(run_dir / "home"), "TMPDIR": str(run_dir / "tmp"),
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
@@ -396,6 +389,21 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     for operation in ("setup", "configure-environment"):
         run(cli, "provider", operation, "-key", f"desktop-{operation}",
             cwd=run_dir, env=environment, timeout=30)
+    return run_dir, environment, workspace, definition, alternate_workspace, alternate_definition
+
+
+def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    run_dir, environment, workspace, definition, alternate_workspace, alternate_definition = setup_run(
+        output, endpoint, dimensions, "session"
+    )
+    pressure = dimensions[0] >= 1000
+    restore_workspace, restore_definition = (
+        (workspace, definition) if pressure else (alternate_workspace, alternate_definition)
+    )
     child = launch(binary, run_dir, environment, "initial", dimensions, sandbox)
     try:
         mac = Mac(child.pid, child)
@@ -504,7 +512,9 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
              "safe initial quit focus on a real reopened workbench", child)
-        wait(lambda: transcript_contains(mac, "interrupts local work that is still running and discards unsent drafts"),
+        wait(lambda: transcript_contains(mac, "Quit with local work and unsent drafts?"),
+             "the contextual question for work and an unsent draft", child)
+        wait(lambda: transcript_contains(mac, "Local work can be interrupted, and unsent drafts will be discarded"),
              "both real quit consequences", child)
         screenshot(mac, run_dir / "quit-owned-work.png", title=TITLE)
         mac.close(TITLE)
@@ -580,7 +590,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         panel_key(mac, KEY_Q, COMMAND)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"), "keyboard Quit from the focused composer", restored)
         if not pressure:
-            wait(lambda: transcript_contains(mac, "Quitting stops the embedded runtime"),
+            wait(lambda: transcript_contains(mac, "Quitting ends the runtime owned by this Mac app"),
                  "quit copy for active work with an empty draft store", restored)
         mac.press(TITLE, "Quit OChat")
         if restored.wait(timeout=20) != 0:
@@ -610,12 +620,170 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
             "draftPressure": pressure}
 
 
+def create_saved(mac, child, name):
+    mac.press(TITLE, "New session")
+    wait(lambda: focused(mac, "Session name", "AXTextField"), "initial New Session focus", child)
+    set_field(mac, "Session name", "AXTextField", name)
+    mac.press(TITLE, "Create session")
+    wait(lambda: transcript_contains(mac, name) and find(mac, "Message", "AXTextArea"),
+         "the exact new conversation", child)
+
+
+def open_saved(mac, child, name):
+    open_library(mac, child)
+    wait(lambda: enabled_button(mac, name), f"the authorized row for {name}", child)
+    mac.press(TITLE, name)
+    wait(lambda: transcript_contains(mac, name) and find(mac, "Message", "AXTextArea"),
+         f"the exact conversation for {name}", child)
+
+
+def drive_background(binary, output, endpoint, arrivals, dimensions, sandbox):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    second = "Inspect the release checklist"
+    first_draft = "A private draft for the editor review 🧪"
+    second_draft = "B has its own release notes"
+    first_message = "Run the editor review in the background."
+    first_result = "Editor review finished while the checklist was open."
+    partial = "Reviewing the editor changes now."
+    next_message = "Hold the next editor review through window close."
+    cancelled_name = "An uncommitted session name"
+    run_dir, environment, workspace, definition, _, _ = setup_run(
+        output, endpoint, dimensions, "background"
+    )
+    child = launch(binary, run_dir, environment, "initial", dimensions, sandbox)
+    try:
+        mac = Mac(child.pid, child)
+        connect_local(mac, child, workspace, definition, expected="New session")
+        create_saved(mac, child, second)
+        open_library(mac, child)
+        create_saved(mac, child, NAME)
+        held = send_message(mac, child, arrivals, first_message)
+        held.perform(lambda stream: stream.message(partial, finalize=False))
+        wait(lambda: transcript_contains(mac, partial) and enabled_button(mac, "Cancel operation"),
+             "the first real session streaming", child)
+        set_field(mac, "Message", "AXTextArea", first_draft)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", first_draft),
+             "the original session's distinct unsent draft", child)
+
+        open_library(mac, child)
+        mac.press(TITLE, "New session")
+        wait(lambda: focused(mac, "Session name", "AXTextField"), "opening a cancellable form", child)
+        set_field(mac, "Session name", "AXTextField", cancelled_name)
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not find(mac, "Close new session"), "the discarded creation form", child)
+        if enabled_button(mac, cancelled_name) or not arrivals.empty():
+            raise RuntimeError("Dismissal admitted a session or dispatched a provider request")
+
+        open_saved(mac, child, second)
+        if not field_equals(mac, "Message", "AXTextArea", ""):
+            raise RuntimeError("The second session inherited the original draft")
+        set_field(mac, "Message", "AXTextArea", second_draft)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", second_draft),
+             "the second session's draft", child)
+        screenshot(mac, run_dir / "second-session.png", title=TITLE)
+        wait(lambda: enabled_button(mac, "Send"), "an explicit second-session action", child)
+        mac.press(TITLE, "Send")
+        wait(lambda: transcript_contains(mac, "Message was not sent"),
+             "the real host's refusal to start another session under the same quota", child)
+        if not field_equals(mac, "Message", "AXTextArea", second_draft) or not arrivals.empty():
+            raise RuntimeError("A refused start lost its draft or admitted another turn")
+        held.perform(lambda stream: stream.append_text(" " + first_result, finalize=True))
+        held.perform(lambda stream: stream.complete())
+        held.perform(None)
+        if not held.finished.wait(timeout=5) or held.error:
+            raise RuntimeError("The first session's provider request did not complete after switching")
+        if (transcript_contains(mac, partial) or transcript_contains(mac, first_result)
+                or enabled_button(mac, "Cancel operation")
+                or not field_equals(mac, "Message", "AXTextArea", second_draft)):
+            raise RuntimeError("The first session's operation, result or draft appeared in the second")
+        screenshot(mac, run_dir / "second-session-admission-refused.png", title=TITLE)
+
+        mac.press(TITLE, "Go back")
+        wait(lambda: enabled_button(mac, "New session"), "Back returns to the Sessions library", child)
+        mac.press(TITLE, "Go back")
+        wait(lambda: transcript_contains(mac, first_result) and find(mac, "Turn completed"),
+             "the first session's authoritative late result", child)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", first_draft),
+             "the exact first draft after remount", child)
+        screenshot(mac, run_dir / "first-session-restored.png", title=TITLE)
+
+        active = send_message(mac, child, arrivals, next_message)
+        active.perform(lambda stream: stream.message(CANCEL_TEXT, finalize=False))
+        wait(lambda: transcript_contains(mac, CANCEL_TEXT) and enabled_button(mac, "Cancel operation"),
+             "another active operation on the first session", child)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", ""),
+             "the first session's draft after accepted submission", child)
+        open_saved(mac, child, second)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", second_draft),
+             "the second session's own draft after remount", child)
+        if transcript_contains(mac, first_result) or enabled_button(mac, "Cancel operation"):
+            raise RuntimeError("The second session received authoritative state from the first")
+        set_field(mac, "Message", "AXTextArea", "")
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", ""),
+             "an empty second draft before the work-only Quit", child)
+        mac.close(TITLE)
+        wait(lambda: not mac.has_window(TITLE), "last-window close while only background work remains", child)
+
+        dock_quit(Mac, binary, child)
+        wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
+             "safe initial Quit focus from the Dock", child)
+        wait(lambda: transcript_contains(mac, "Quitting ends the runtime owned by this Mac app"),
+             "the original background operation contributes to Quit", child)
+        wait(lambda: transcript_contains(mac, "Quit while a local turn is running?"),
+             "the contextual background turn question", child)
+        screenshot(mac, run_dir / "quit-background-work.png", title=TITLE)
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not find(mac, "Keep OChat open"), "Escape keeps the application open", child)
+        wait(lambda: transcript_contains(mac, second) and not enabled_button(mac, "Cancel operation"),
+             "the same second conversation after denial", child)
+        open_saved(mac, child, NAME)
+        wait(lambda: transcript_contains(mac, CANCEL_TEXT) and enabled_button(mac, "Cancel operation"),
+             "the original background operation survived denial", child)
+        open_saved(mac, child, second)
+        dock_quit(Mac, binary, child)
+        wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
+             "repeated real Quit while the background operation is still active", child)
+        mac.press(TITLE, "Quit OChat")
+        if child.wait(timeout=20) != 0:
+            raise RuntimeError("Confirmed background Quit did not join the Embedded runtime")
+        active.perform(None)
+    finally:
+        stop_owned(child)
+
+    restored = launch(binary, run_dir, environment, "restored", dimensions, sandbox)
+    try:
+        mac = Mac(restored.pid, restored)
+        connect_local(mac, restored, workspace, definition)
+        if enabled_button(mac, cancelled_name):
+            raise RuntimeError("The dismissed name survived in the durable catalog")
+        mac.press(TITLE, NAME)
+        wait(lambda: transcript_contains(mac, first_result),
+             "the original session's committed late result after durable reopen", restored)
+        open_saved(mac, restored, second)
+        if transcript_contains(mac, first_result) or not arrivals.empty():
+            raise RuntimeError("Browsing the reopened catalog replayed inference or leaked the other session")
+        dock_quit(Mac, binary, restored)
+        if restored.wait(timeout=20) != 0:
+            raise RuntimeError("Idle Quit after reopen did not exit cleanly")
+    finally:
+        stop_owned(restored)
+    return {"contentSize": list(dimensions), "realSessions": 2, "backgroundCompletion": True,
+            "isolatedDrafts": True, "dismissedCreate": True, "hostAdmissionRefused": True,
+            "zeroWindowBackgroundQuit": True,
+            "safeEscape": True, "confirmedShutdown": True, "durableReopen": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--background", action="store_true",
+                        help="Run the two-session background ownership workflow")
     parser.add_argument("--size", action="append",
                         help="Capture one width x height for local review, e.g. 768x700")
     args = parser.parse_args()
@@ -645,9 +813,10 @@ def main():
         (1440, 900), (390, 760)
     )
     cases = []
+    exercise = drive_background if args.background else drive
     for size in dimensions:
         with serving() as (endpoint, arrivals):
-            cases.append(drive(binary, output, endpoint, arrivals, size, sandbox))
+            cases.append(exercise(binary, output, endpoint, arrivals, size, sandbox))
     write_json(output / "session.json", {
         "outcome": "pass", "revision": manifest["revision"], "artifactSha256": manifest["artifactSha256"],
         "cases": cases,
