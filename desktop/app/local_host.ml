@@ -49,7 +49,7 @@ let source t = t.source
 let runtime t = t.runtime
 let principal t = Runtime.Authority.principal_id (Runtime.authority t.runtime)
 
-let with_open ~env (source : Source.t) ~f =
+let with_open ~env ~catalog_path (source : Source.t) ~f =
   Eio.Switch.run
   @@ fun sw ->
   let options =
@@ -66,6 +66,13 @@ let with_open ~env (source : Source.t) ~f =
       }
   in
   let open Result.Let_syntax in
+  let%bind catalog =
+    match catalog_path with
+    | None -> Ok None
+    | Some path ->
+      Agent_server.Embedded.Local_catalog.load ~env ~legacy:options ~path ()
+      |> Result.map ~f:Option.some
+  in
   let%bind daemon_options =
     match
       Inference_composition.daemon_options_default
@@ -84,12 +91,17 @@ let with_open ~env (source : Source.t) ~f =
            ~retryable:true
            ())
   in
-  Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
+  let open_runtime runtime =
     f { source; options; runtime };
-    Ok ())
+    Ok ()
+  in
+  match catalog with
+  | None -> Runtime.with_local ~sw ~env ~daemon_options options ~f:open_runtime
+  | Some catalog ->
+    Runtime.with_local_catalog ~sw ~env ~daemon_options catalog ~f:open_runtime
 ;;
 
-let run_scoped ~scope ~env source ~on_open =
+let run_scoped ~scope ~env ~catalog_path source ~on_open =
   let stopping, stop = Eio.Promise.create () in
   let open Result.Let_syntax in
   let%bind unregister =
@@ -105,7 +117,7 @@ let run_scoped ~scope ~env source ~on_open =
     (* Scope cancellation signals the host to join its controllers while the
        daemon's fibers can still answer their final detach and close. *)
     Eio.Cancel.protect (fun () ->
-      with_open ~env source ~f:(fun host ->
+      with_open ~env ~catalog_path source ~f:(fun host ->
         Scope.Expert.enqueue scope (fun () -> on_open host);
         Eio.Promise.await stopping)))
 ;;

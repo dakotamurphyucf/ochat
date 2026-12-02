@@ -23,6 +23,7 @@ type notice = Conversation.notice =
 type t =
   { env : Eio_unix.Stdenv.base
   ; app : App.t
+  ; local_catalog_path : string option
   ; changes : int Cont.Expert.Var.t
   ; mutable revision : int
   ; mutable host : Local_host.t option
@@ -40,9 +41,10 @@ type t =
   ; route_epoch : Pool.Selection.t
   }
 
-let create ~env ~app =
+let create ~env ~app ~local_catalog_path =
   { env
   ; app
+  ; local_catalog_path
   ; changes = Cont.Expert.Var.create 0
   ; revision = 0
   ; host = None
@@ -581,6 +583,7 @@ let connect_and_create t form ~name source =
         Local_host.run_scoped
           ~scope:(App.scope t.app)
           ~env:t.env
+          ~catalog_path:t.local_catalog_path
           source
           ~on_open:(fun host ->
             t.host <- Some host;

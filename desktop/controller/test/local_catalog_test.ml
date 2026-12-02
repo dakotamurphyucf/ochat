@@ -313,6 +313,32 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
         ()
       |> ok
     in
+    let fixture_home = Option.value_exn legacy.home in
+    let catalog_path = Filename.concat fixture_home "desktop-catalog.sexp" in
+    let config =
+      {|
+      (workspaces (((id alternate)
+                    (source (physical alternate))
+                    (access shared_write)
+                    (prompt_limits (((prompt alternate) (max_root_agents 1)))))))
+      (prompts (((id alternate)
+                 (path alternate/agent.chatmd)
+                 (allowed_workspaces (alternate))
+                 (permission_profile embedded.interactive))))
+      |}
+    in
+    Eio.Path.save
+      ~create:(`Exclusive 0o600)
+      Eio.Path.(Eio.Stdenv.fs env / catalog_path)
+      config;
+    let load ?project_sources legacy =
+      Embedded.Local_catalog.load ~env ?project_sources ~legacy ~path:catalog_path ()
+      |> ok
+    in
+    Runtime.with_local_catalog ~sw ~env ~daemon_options (load legacy) ~f:(fun _ ->
+      failwith "denied source must not invoke the desktop host callback")
+    |> expect_error Configuration_invalid;
+    print_endline "A trusted file cannot grant external source access.";
     let ungranted = catalog legacy alternate_prompt in
     Runtime.with_local_catalog ~sw ~env ~daemon_options ungranted ~f:(fun runtime ->
       with_client runtime ~f:(fun connection initialized ->
@@ -332,7 +358,7 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
     |> ok;
     print_endline
       "The alternate definition requires a separately granted external project.";
-    let both = catalog ~project_sources legacy alternate_prompt in
+    let both = load ~project_sources legacy in
     let secondary, prompt_id, workspace_id =
       Runtime.with_local_catalog ~sw ~env ~daemon_options both ~f:(fun runtime ->
         with_client runtime ~f:(fun connection initialized ->
@@ -383,7 +409,7 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
     print_endline
       "Same durable host and principal admitted both explicit pairs and denied a crossed \
        grant.";
-    let cold = catalog ~project_sources { legacy with home = None } alternate_prompt in
+    let cold = load ~project_sources { legacy with home = None } in
     Runtime.with_local_catalog ~sw ~env ~daemon_options cold ~f:(fun runtime ->
       with_client runtime ~f:(fun connection current ->
         same_authority current;
@@ -452,6 +478,7 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
        kept only its workspace grant.");
   [%expect
     {|
+    A trusted file cannot grant external source access.
     The alternate definition requires a separately granted external project.
     Same durable host and principal admitted both explicit pairs and denied a crossed grant.
     Cold restart without a home retained both catalog identities and reopened the exact pinned sessions.
@@ -468,6 +495,26 @@ let%expect_test "local catalog validation preserves reserved and linked entries"
       Embedded.Local_catalog.create ~env ~legacy ~prompts ~workspaces ()
       |> expect_error Configuration_invalid
     in
+    let file =
+      Eio.Path.(Eio.Stdenv.fs env / Option.value_exn legacy.home / "invalid-catalog.sexp")
+    in
+    let file_path = Option.value_exn (Eio.Path.native file) in
+    List.iter
+      [ "(workspaces ()) (prompts ()) (permission_profiles ())"
+      ; "(workspaces (("
+      ; "(workspaces ()) (workspaces ()) (prompts ())"
+      ; {|
+        (workspaces ())
+        (prompts (((id embedded.prompt)
+                   (path original/agent.chatmd)
+                   (allowed_workspaces (embedded.workspace))
+                   (permission_profile embedded.interactive))))
+        |}
+      ]
+      ~f:(fun contents ->
+        Eio.Path.save ~create:(`Or_truncate 0o600) file contents;
+        Embedded.Local_catalog.load ~env ~legacy ~path:file_path ()
+        |> expect_error Configuration_invalid);
     check ~prompts:[ { prompt with id = "embedded.prompt" } ] ~workspaces:[ workspace ];
     check ~prompts:[ prompt ] ~workspaces:[ { workspace with id = "embedded.workspace" } ];
     check ~prompts:[ prompt ] ~workspaces:[];

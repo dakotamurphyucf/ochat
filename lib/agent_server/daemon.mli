@@ -772,6 +772,10 @@ val start
   -> ?home:string
   -> process_start_identity:string option
   -> ?options:options
+  -> ?required_catalog_prompts:Agent_protocol.Id.Prompt_definition.t list
+       (** A trusted composition can require its explicitly added, enabled
+           definitions to prepare successfully under this host's source
+           policy. Failure discards the prepared catalog before publication. *)
   -> ?before_activation:
        (Agent_store.Session_store.t -> (unit, Agent_protocol.Error.t) result)
        (** Trusted composition hook after exclusive root ownership and before

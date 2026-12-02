@@ -555,7 +555,7 @@ let project_error error =
   Agent_store.Store_error.Corrupt (Prompt_catalog_host.Error.message error)
 ;;
 
-let install_initial_catalog host prepared =
+let install_initial_catalog host prepared ~required_catalog_prompts =
   let installed = ref false in
   let cleanup () =
     Eio.Cancel.protect (fun () ->
@@ -567,14 +567,23 @@ let install_initial_catalog host prepared =
   in
   match
     let open Result.Let_syntax in
-    let%bind () = Prompt_catalog_host.publish prepared in
+    let%bind () =
+      Prompt_catalog_host.Prepared.require_ready prepared required_catalog_prompts
+    in
+    let%bind () =
+      Prompt_catalog_host.publish prepared
+      |> Result.map_error ~f:(fun error -> protocol_of_store (project_error error))
+    in
     let%bind () =
       Eio.Cancel.protect (fun () ->
         match Prompt_catalog_host.commit prepared with
         | Ok () ->
           installed := true;
           Ok ()
-        | Error error -> Error (Prompt_catalog_host.Error.Publication error))
+        | Error error ->
+          Error
+            (protocol_of_store
+               (project_error (Prompt_catalog_host.Error.Publication error))))
     in
     Ok host
   with
@@ -594,6 +603,7 @@ let build_catalog
       ~content_limits
       ~root_invocation
       ~origin
+      ~required_catalog_prompts
       store
       config
       reviewer_resolver
@@ -606,6 +616,7 @@ let build_catalog
       ?reviewer_resolver
       ?policy_evaluator_resolver
       config
+    |> Result.map_error ~f:protocol_of_store
   in
   let%bind sources =
     Project_source_host.open_owned
@@ -619,7 +630,7 @@ let build_catalog
       ~checkpoint:Eio.Fiber.check
       ()
     |> Result.map_error ~f:(fun error ->
-      project_error (Prompt_catalog_host.Error.Sources error))
+      protocol_of_store (project_error (Prompt_catalog_host.Error.Sources error)))
   in
   let%bind host =
     Prompt_catalog_host.create
@@ -630,7 +641,7 @@ let build_catalog
       ~sources
       ~content_limits
       ~checkpoint:Eio.Fiber.check
-    |> Result.map_error ~f:project_error
+    |> Result.map_error ~f:(fun error -> protocol_of_store (project_error error))
   in
   let%bind prepared =
     Prompt_catalog_host.prepare
@@ -640,11 +651,9 @@ let build_catalog
       ~created_at:(timestamp env)
       ~checkpoint:Eio.Fiber.check
       built.prompts
-    |> Result.map_error ~f:project_error
+    |> Result.map_error ~f:(fun error -> protocol_of_store (project_error error))
   in
-  let%map host =
-    install_initial_catalog host prepared |> Result.map_error ~f:project_error
-  in
+  let%map host = install_initial_catalog host prepared ~required_catalog_prompts in
   built, host, sources
 ;;
 
@@ -2243,6 +2252,7 @@ let start
       ?home
       ~process_start_identity
       ?(options = default_options)
+      ?(required_catalog_prompts = [])
       ?before_activation
       ?local_setup
       ?local_recovery_host
@@ -2412,13 +2422,13 @@ let start
         ~origin
         ~sw
         ~env
+        ~required_catalog_prompts
         ~content_limits:options.content_limits
         ~root_invocation:options.root_invocation
         store
         config
         options.reviewer_resolver
         options.policy_evaluator_resolver
-      |> Result.map_error ~f:protocol_of_store
     in
     compose
       ~startup_cleanup

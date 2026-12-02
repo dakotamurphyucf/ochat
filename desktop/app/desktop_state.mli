@@ -9,7 +9,12 @@ type notice = Desktop_conversation.notice =
   ; tone : Desktop_theme.tone
   }
 
-val create : env:Eio_unix.Stdenv.base -> app:Gpuio_eio.App.t -> t
+val create
+  :  env:Eio_unix.Stdenv.base
+  -> app:Gpuio_eio.App.t
+  -> local_catalog_path:string option
+  -> t
+
 val changes : t -> int Bonsai.Cont.t
 val status : t -> string
 val workspace : t -> string option

@@ -23,10 +23,12 @@ val runtime : t -> Ochat_desktop_session.Session_runtime.t
 
 (** Own a durable Embedded host for the committed application lifetime. On
     scope cancellation, join the controller clients before closing the host.
-    [on_open] runs in the active UI scheduler. *)
+    [catalog_path], when supplied, is an operator-selected bounded catalog file.
+    [on_open] runs in the active UI scheduler after successful admission. *)
 val run_scoped
   :  scope:Gpuio_eio.Scope.t
   -> env:Eio_unix.Stdenv.base
+  -> catalog_path:string option
   -> Source.t
   -> on_open:(t -> unit)
   -> (unit, Agent_protocol.Error.t) Result.t

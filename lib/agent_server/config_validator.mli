@@ -22,6 +22,14 @@ val extend_local_catalog
   -> workspaces:Config.Workspace.t list
   -> (Config.t, Config.Diagnostic.t list) result
 
+(** Decode only Workspace and Prompt sections from a bounded explicitly selected
+    file. Relative sources resolve against that file. The typed rows still need
+    [extend_local_catalog] against the actual embedded host configuration. *)
+val load_local_catalog
+  :  env:Eio_unix.Stdenv.base
+  -> path:string
+  -> (Config.Workspace.t list * Config.Prompt.t list, Config.Diagnostic.t list) result
+
 (** Read one explicitly selected local file containing the value of the daemon's
     [recovery_capacity] setting. Uses the same target and reserve validation,
     with bounded input and syntax. [off] yields [None]. *)

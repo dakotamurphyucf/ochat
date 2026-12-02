@@ -165,6 +165,18 @@ module Local_catalog : sig
     -> unit
     -> (t, Agent_protocol.Error.t) Result.t
 
+  (** Load explicitly selected additional named rows through the bounded
+      desktop catalog grammar. Enabled added definitions must prepare under
+      this host's actual source policy before catalog publication. The legacy
+      pair and intentionally disabled rows retain their existing behavior. *)
+  val load
+    :  env:Eio_unix.Stdenv.base
+    -> ?project_sources:Project_source_configuration.t
+    -> legacy:options
+    -> path:string
+    -> unit
+    -> (t, Agent_protocol.Error.t) Result.t
+
   (** Open with the regular on-demand embedded owner and close it when the
       callback returns. Discover admitted or unavailable entries with the
       initialized connection and the shared [Agent_client.Catalog] methods.
