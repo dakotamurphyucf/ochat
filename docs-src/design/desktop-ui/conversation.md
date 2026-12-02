@@ -455,6 +455,25 @@ typed status label. An unavailable section reveals an authorized explanation
 and, when useful, a way to reconnect or revisit access. Current authority
 comes from a fresh host observation.
 
+### Native inspector ownership
+
+The Conversation mounts one inspector beneath its stable header. The existing
+bounded draft placement keeps the open choice, selected section and panel
+scroll anchors for the exact verified principal and host-qualified session.
+The transcript and composer stay mounted during narrow coverage. Their track
+is inert while the inspector covers it. The middle placement covers only the
+right side of that track and leaves its layout intact.
+
+Details uses the current synchronized snapshot for the selected attachment.
+The attachment mode supplies the Owner, Read/write or Read-only value. The
+runtime name belongs to the verified server, with its server ID as a fallback.
+The pinned revision chip exposes the full revision through accessibility.
+Friendly agent and workspace names apply only to the observed revision and
+workspace instance that supplied them. Recovery can identify the disconnected
+runtime while withholding the pin, workspace and session facts until a fresh
+observation. The frame accepts authorized section rows from the active
+Conversation.
+
 ### Details
 
 **Runtime host** then **Pinned agent** are the first items. The host card

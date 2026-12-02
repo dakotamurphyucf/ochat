@@ -24,6 +24,12 @@ module Icon : sig
     | Circle_check
     | Circle_x
     | Circle_minus
+    | Inspector_panel_right
+    | Inspector_sliders_horizontal
+    | Inspector_target
+    | Inspector_calendar_clock
+    | Inspector_layers
+    | Inspector_history
 end
 
 type registered

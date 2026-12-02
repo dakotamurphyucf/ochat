@@ -20,6 +20,12 @@ module Icon = struct
     | Circle_check
     | Circle_x
     | Circle_minus
+    | Inspector_panel_right
+    | Inspector_sliders_horizontal
+    | Inspector_target
+    | Inspector_calendar_clock
+    | Inspector_layers
+    | Inspector_history
   [@@deriving enumerate, equal]
 
   let file = function
@@ -40,6 +46,12 @@ module Icon = struct
     | Circle_check -> "circle-check.svg"
     | Circle_x -> "circle-x.svg"
     | Circle_minus -> "circle-minus.svg"
+    | Inspector_panel_right -> "inspector-panel-right.svg"
+    | Inspector_sliders_horizontal -> "inspector-sliders-horizontal.svg"
+    | Inspector_target -> "inspector-target.svg"
+    | Inspector_calendar_clock -> "inspector-calendar-clock.svg"
+    | Inspector_layers -> "inspector-layers.svg"
+    | Inspector_history -> "inspector-history.svg"
   ;;
 end
 
@@ -120,22 +132,7 @@ let icon t name ~size ~color ?on_change () =
          ?on_change
          ~style:(icon_style size [])
          (Image.Config.create ~asset ~description ())
-     | Bot
-     | Close
-     | User_round
-     | Sessions
-     | Sidebar
-     | Search
-     | Workspace
-     | Messages
-     | Runtime
-     | Circle_alert
-     | Flask_conical
-     | Activity
-     | Terminal
-     | Circle_check
-     | Circle_x
-     | Circle_minus ->
+     | _ ->
        View.icon
          ?on_change
          ~style:(icon_style size [ Foreground color ])

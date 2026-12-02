@@ -71,3 +71,11 @@ session, verifies both drafts and the original result on Back, then confirms
 the consequences of Quit after the last window closes. It reopens the durable
 store to verify the original result. Run both default sizes for visual and
 native accessibility review.
+
+Add `--inspector` and use a fresh output path to exercise the Conversation
+inspector through the same real Embedded fixture. The default 1440 × 900,
+768 × 760 and 390 × 760 windows cover inline, right overlay and full-track
+placements. The driver checks selected native tabs, physical keyboard
+navigation, focus return, exact attachment data, a retained draft and text
+selection, and window resizing and session switching. Compare each native
+Details capture with its matching approved Conversation reference.

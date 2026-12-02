@@ -57,6 +57,12 @@ val agent : t -> string
 val workspace : t -> string
 val current : t -> bool
 val state : t -> Controller.State.t option
+
+val inspector
+  :  t
+  -> Controller.State.t option
+  -> Ochat_desktop_conversation.Conversation_inspector.t
+
 val notice : t -> notice option
 val can_show_draft : t -> bool
 val draft : t -> string

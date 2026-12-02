@@ -24,6 +24,7 @@ module Entry : sig
   val update : t -> Gpuio.Text_input.Snapshot.t -> unit
   val clear_if_unchanged : t -> Stamp.t -> unit
   val reading : t -> Ochat_desktop_conversation.Conversation_view.Reading.t
+  val inspector : t -> Ochat_desktop_conversation.Conversation_inspector_state.t
 end
 
 type t

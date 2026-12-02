@@ -2,6 +2,7 @@ open! Core
 module P = Agent_protocol
 module Input = Gpuio.Text_input
 module Reading = Ochat_desktop_conversation.Conversation_view.Reading
+module Inspector = Ochat_desktop_conversation.Conversation_inspector_state
 
 module Stamp = struct
   type t =
@@ -33,6 +34,7 @@ module Entry = struct
     ; mutable selection : Input.Selection.t option
     ; mutable stamp : Stamp.t option
     ; reading : Reading.t
+    ; inspector : Inspector.t
     }
 
   let create ~on_change =
@@ -41,6 +43,7 @@ module Entry = struct
     ; selection = None
     ; stamp = None
     ; reading = Reading.create ~on_change ()
+    ; inspector = Inspector.create ()
     }
   ;;
 
@@ -58,6 +61,7 @@ module Entry = struct
   let selection t = t.selection
   let stamp t = t.stamp
   let reading t = t.reading
+  let inspector t = t.inspector
 
   let update t snapshot =
     if Option.is_none (Input.Snapshot.composition snapshot)

@@ -166,7 +166,8 @@ let status_capsule ~compact ~show_host identity (label, tone) =
      @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone label ])
 ;;
 
-let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
+let header ~resources ~identity ~title ~revision ~status ~fenced ~overview ~inspector =
+  let inspector_inset = if Option.is_some inspector then 35. else 0. in
   let compact_id = Container_query.Branch_id.of_string "compact" |> Or_error.ok_exn in
   let narrow_id = Container_query.Branch_id.of_string "narrow" |> Or_error.ok_exn in
   let medium_id = Container_query.Branch_id.of_string "medium" |> Or_error.ok_exn in
@@ -267,7 +268,7 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
         (style
            [ Height (pc 100.)
            ; Padding_left (px padding)
-           ; Padding_right (px padding)
+           ; Padding_right (px (padding +. inspector_inset))
            ; Gap (px gap)
            ; Align_items Center
            ])
@@ -298,29 +299,37 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
                ; Justify_content Space_between
                ; Gap (px 8.)
                ; Padding_left (px 33.)
+               ; Padding_right (px inspector_inset)
                ])
           [ meta ~compact:true
           ; status_capsule ~compact:true ~show_host:false identity status
           ]
       ]
   in
-  View.container_query
+  let layout =
+    View.container_query
+      ~key:(key "conversation-header-layout")
+      ~style:(style [ Height (px 73.) ])
+      config
+      [ wide_id, regular ~padding:23. ~gap:13. ~show_host:true
+      ; medium_id, regular ~padding:15. ~gap:9. ~show_host:true
+      ; narrow_id, regular ~padding:10. ~gap:9. ~show_host:false
+      ; compact_id, compact
+      ]
+    |> Or_error.ok_exn
+  in
+  View.column
     ~key:(key "conversation-header")
     ~style:
       (style
-         [ Height (px 73.)
+         [ Position Relative
+         ; Height (px 73.)
          ; Shrink 0.
          ; Border_bottom_width 1.
          ; Border_color Theme.line
          ; Background (Theme.gradient ~angle:106. 0x232533 0x1c1e2a)
          ])
-    config
-    [ wide_id, regular ~padding:23. ~gap:13. ~show_host:true
-    ; medium_id, regular ~padding:15. ~gap:9. ~show_host:true
-    ; narrow_id, regular ~padding:10. ~gap:9. ~show_host:false
-    ; compact_id, compact
-    ]
-  |> Or_error.ok_exn
+    (layout :: Option.to_list inspector)
 ;;
 
 let empty_timeline ~resources ~identity view =
@@ -705,6 +714,8 @@ let render
       ~reading
       ~notice
       ?history_page
+      ?inspector
+      ?inspector_rows
       ()
   =
   let view = state_view state in
@@ -724,6 +735,74 @@ let render
   in
   let status = session_status view composer in
   let fenced = access_fenced view in
+  let trigger =
+    Option.map inspector ~f:(fun inspector ->
+      Conversation_inspector.trigger inspector ~width:content_width ~resources)
+  in
+  let pane =
+    Option.filter inspector ~f:(fun inspector ->
+      Conversation_inspector.is_open inspector ~width:content_width)
+  in
+  let covered =
+    Option.is_some pane
+    && Conversation_inspector.equal_placement
+         (Conversation_inspector.placement ~width:content_width)
+         Full_track
+  in
+  let track =
+    View.column
+      ~key:(key "conversation-track")
+      ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.); Inert covered ])
+      [ View.column
+          ~style:
+            (style
+               [ Grow 1.
+               ; Min_height (px 0.)
+               ; Align_items Center
+               ; Padding_left (px inset)
+               ; Padding_right (px inset)
+               ])
+          [ View.column
+              ~style:
+                (style
+                   [ Grow 1.
+                   ; Min_height (px 0.)
+                   ; Min_width (px 0.)
+                   ; Width (pc 100.)
+                   ; Max_width (px 725.)
+                   ])
+              [ timeline
+                  ~resources
+                  ~identity
+                  ~view
+                  ~reading
+                  ~compact
+                  ~actions
+                  ~page:history_page
+                  ~projection
+              ]
+          ]
+      ; composer_shelf
+          ~resources
+          ~inset
+          ~compact
+          ~view
+          ~projection
+          ~composer
+          ~actions
+          ~notice
+      ]
+  in
+  let inspector =
+    Option.map pane ~f:(fun pane ->
+      Conversation_inspector.pane
+        pane
+        ~width:content_width
+        ~resources
+        ~activity:(fst status)
+        ?section_rows:inspector_rows
+        ())
+  in
   let body =
     View.column
       ~key:(key "conversation")
@@ -736,47 +815,12 @@ let render
           ~status
           ~fenced
           ~overview:actions.overview
-      ; View.column
-          ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.) ])
-          [ View.column
-              ~style:
-                (style
-                   [ Grow 1.
-                   ; Min_height (px 0.)
-                   ; Align_items Center
-                   ; Padding_left (px inset)
-                   ; Padding_right (px inset)
-                   ])
-              [ View.column
-                  ~style:
-                    (style
-                       [ Grow 1.
-                       ; Min_height (px 0.)
-                       ; Min_width (px 0.)
-                       ; Width (pc 100.)
-                       ; Max_width (px 725.)
-                       ])
-                  [ timeline
-                      ~resources
-                      ~identity
-                      ~view
-                      ~reading
-                      ~compact
-                      ~actions
-                      ~page:history_page
-                      ~projection
-                  ]
-              ]
-          ; composer_shelf
-              ~resources
-              ~inset
-              ~compact
-              ~view
-              ~projection
-              ~composer
-              ~actions
-              ~notice
-          ]
+          ~inspector:trigger
+      ; View.row
+          ~key:(key "conversation-reading-area")
+          ~style:
+            (style [ Position Relative; Grow 1.; Min_height (px 0.); Min_width (px 0.) ])
+          (track :: Option.to_list inspector)
       ]
   in
   { Workbench.title; body; inspector = None; developer_dock = None }
