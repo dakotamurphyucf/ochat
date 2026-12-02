@@ -203,13 +203,38 @@ module Retained_delete = struct
     }
   [@@deriving sexp]
 
+  let decoded_of_sexp = t_of_sexp
+
   let create ~expected ~policy ~confirmation ~idempotency_key =
-    let session_id = Session_ref.session_id (Expected.reference expected) in
-    if String.equal confirmation (Id.Session.to_string session_id)
-    then Ok { expected; policy; confirmation; idempotency_key }
+    let open Result.Let_syntax in
+    let reference = Expected.reference expected in
+    let%bind _ =
+      Id.Server.of_string (Id.Server.to_string (Session_ref.server_id reference))
+    in
+    let session_id = Id.Session.to_string (Session_ref.session_id reference) in
+    let%bind _ = Id.Session.of_string session_id in
+    if String.equal confirmation session_id
+    then (
+      let%map idempotency_key =
+        Idempotency_key.of_string (Idempotency_key.to_string idempotency_key)
+      in
+      { expected; policy; confirmation; idempotency_key })
     else
       Error
         (Protocol_error.invalid_request "deletion confirmation must equal the session ID")
+  ;;
+
+  let t_of_sexp sexp =
+    let decoded = decoded_of_sexp sexp in
+    match
+      create
+        ~expected:decoded.expected
+        ~policy:decoded.policy
+        ~confirmation:decoded.confirmation
+        ~idempotency_key:decoded.idempotency_key
+    with
+    | Ok t -> t
+    | Error failure -> Sexplib.Conv.of_sexp_error failure.message sexp
   ;;
 
   let reference t = Expected.reference t.expected

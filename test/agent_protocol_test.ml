@@ -34,6 +34,60 @@ let%expect_test "opaque identifiers are typed and deterministic generators are i
     invalid_request |}]
 ;;
 
+let%test_unit "retained lifecycle validates exact confirmation at every command ingress" =
+  let module L = Session_lifecycle in
+  let module D = L.Retained_delete in
+  let server_id = Id.Server.of_string "srv_retained_fixture" |> ok_or_fail in
+  let session_id = Id.Session.of_string "ses_retained_fixture" |> ok_or_fail in
+  let expected =
+    L.Expected.create
+      ~reference:(Session_ref.create ~server_id ~session_id)
+      ~generation:1
+      ~session_revision:10L
+      ~lifecycle_revision:L.Revision.one
+    |> ok_or_fail
+  in
+  let create confirmation idempotency_key =
+    D.create ~expected ~policy:Remove ~confirmation ~idempotency_key
+  in
+  let confirmation = Id.Session.to_string session_id in
+  let key = Idempotency_key.of_string "retain-delete-test" |> ok_or_fail in
+  let wrong = "ses_another_session" in
+  assert (Result.is_error (create wrong key));
+  assert (Result.is_error (create confirmation (Idempotency_key.t_of_sexp (Atom ""))));
+  let request = create confirmation key |> ok_or_fail in
+  let json = D.to_json request in
+  assert (Jsonaf.exactly_equal json (D.of_json json |> ok_or_fail |> D.to_json));
+  let wrong_json =
+    match json with
+    | `Object fields ->
+      `Object
+        (List.map fields ~f:(function
+           | "confirmation", _ -> "confirmation", `String wrong
+           | field -> field))
+    | _ -> assert false
+  in
+  assert (
+    Result.is_error
+      (Command.of_method_and_params ~method_:D.method_name ~params:wrong_json));
+  let sexp = D.sexp_of_t request in
+  assert (Jsonaf.exactly_equal json (D.t_of_sexp sexp |> D.to_json));
+  let wrong_sexp =
+    match sexp with
+    | List fields ->
+      Sexp.List
+        (List.map fields ~f:(function
+           | Sexp.List [ Atom "confirmation"; _ ] ->
+             Sexp.List [ Atom "confirmation"; Atom wrong ]
+           | field -> field))
+    | Atom _ -> assert false
+  in
+  assert (
+    Result.is_error
+      (Result.try_with (fun () ->
+         Command.t_of_sexp (List [ Atom "Session_retained_delete"; wrong_sexp ]))))
+;;
+
 let%expect_test "version negotiation selects the highest compatible minor" =
   let version major minor =
     match Version.create ~major ~minor with
