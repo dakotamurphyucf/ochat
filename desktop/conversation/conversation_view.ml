@@ -39,33 +39,7 @@ type notice =
   ; tone : Theme.tone
   }
 
-module Reading = struct
-  module Var = Bonsai.Cont.Expert.Var
-
-  type t = { expanded : string list Var.t }
-
-  type presentation =
-    { is_open : string -> bool
-    ; toggle : string -> Workbench.action
-    }
-
-  let create () = { expanded = Var.create [] }
-
-  let toggle t row =
-    Effect.of_thunk (fun () ->
-      Var.update t.expanded ~f:(fun current ->
-        if List.mem current row ~equal:String.equal
-        then List.filter current ~f:(fun value -> not (String.equal row value))
-        else row :: List.take current 23))
-  ;;
-
-  let observe t =
-    Bonsai.Cont.map (Var.value t.expanded) ~f:(fun expanded ->
-      { is_open = (fun row -> List.mem expanded row ~equal:String.equal)
-      ; toggle = toggle t
-      })
-  ;;
-end
+module Reading = Conversation_reading
 
 let px = Length.px_exn
 let pc = Length.percent_exn
@@ -151,7 +125,7 @@ let display_revision fields =
     if String.length id <= 18 then id else String.prefix id 14 ^ "…")
 ;;
 
-let status_capsule ~compact identity (label, tone) =
+let status_capsule ~compact ~fenced identity (label, tone) =
   let ink = Theme.color tone in
   let border, background =
     match tone with
@@ -175,7 +149,9 @@ let status_capsule ~compact identity (label, tone) =
          ; fill background
          ])
     ([ View.row ~style:(style [ Width (px 6.); Height (px 6.); Radius 3.; fill ink ]) [] ]
-     @ (if compact then [] else [ Theme.text ~size:11.5 ~tone:Muted identity.host ])
+     @ (if compact || fenced
+        then []
+        else [ Theme.text ~size:11.5 ~tone:Muted identity.host ])
      @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone:Primary label
        ])
 ;;
@@ -225,8 +201,10 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
   in
   let meta ~compact =
     let segments =
-      if fenced || compact
+      if fenced
       then []
+      else if compact
+      then [ Theme.text ~size:11. ~tone:Muted identity.agent ]
       else
         [ Theme.text ~size:12. ~tone:Muted identity.agent
         ; Theme.text ~size:12. ~tone:Muted "·"
@@ -269,7 +247,7 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
       ; View.column
           ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 5.) ])
           [ headline ~compact:false; meta ~compact:false ]
-      ; status_capsule ~compact:false identity status
+      ; status_capsule ~compact:false ~fenced identity status
       ]
   in
   let compact =
@@ -293,7 +271,7 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
                ; Gap (px 8.)
                ; Padding_left (px 33.)
                ])
-          [ meta ~compact:true; status_capsule ~compact:true identity status ]
+          [ meta ~compact:true; status_capsule ~compact:true ~fenced identity status ]
       ]
   in
   View.container_query
@@ -415,17 +393,26 @@ let timeline ~resources ~identity ~view ~reading ~compact ~actions ~page ~projec
               ~resources
               ~agent:identity.agent
               ~compact
-              ~expanded:(reading.Reading.is_open row.key)
-              ~toggle:(fun () -> reading.toggle row.key)
+              ~expanded:(Reading.is_open reading row.key)
+              ~toggle:(fun () -> Reading.toggle reading row.key)
               row
           in
           key row.key, item)
       in
-      let list_key =
-        if loading then "conversation-older-history" else "conversation-live-history"
+      let timeline, list_key =
+        if loading
+        then (
+          let first = (List.hd_exn entries).key in
+          Reading.Timeline.Earlier (key first), key ("older-" ^ first))
+        else Reading.Timeline.Latest, key "conversation-live-history"
+      in
+      let contains row =
+        List.exists rows ~f:(fun (candidate, _) -> Key.equal candidate row)
       in
       View.virtual_list
-        ~key:(key list_key)
+        ~key:list_key
+        ?scroll:(Reading.scroll reading ~timeline ~contains)
+        ~on_viewport:(Reading.on_viewport reading ~timeline)
         ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.) ])
         ~config
         rows

@@ -76,15 +76,52 @@ let code ?language value =
     (Option.to_list caption @ [ contents ])
 ;;
 
+type inline =
+  | Plain of string
+  | Strong of string
+  | Literal of string
+
+let strong_parts text =
+  let rec find index =
+    match String.substr_index text ~pos:index ~pattern:"**" with
+    | Some marker when marker > 0 && Char.equal text.[marker - 1] '\\' -> find (marker + 2)
+    | marker -> marker
+  in
+  let rec loop index count acc =
+    match find index with
+    | Some start when count < 12 ->
+      (match find (start + 2) with
+       | Some stop when stop > start + 2 ->
+         let acc =
+           if start > index
+           then Plain (String.sub text ~pos:index ~len:(start - index)) :: acc
+           else acc
+         in
+         let strong = String.sub text ~pos:(start + 2) ~len:(stop - start - 2) in
+         loop (stop + 2) (count + 1) (Strong strong :: acc)
+       | _ -> List.rev (Plain (String.drop_prefix text index) :: acc))
+    | _ -> List.rev (Plain (String.drop_prefix text index) :: acc)
+  in
+  loop 0 0 []
+;;
+
 let inline_prose ~size value =
-  match Markup.split_inline value with
-  | [ Inline_text text ] -> selectable ~size text
+  let parts =
+    Markup.split_inline value
+    |> List.concat_map ~f:(function
+      | Inline_text text -> strong_parts text
+      | Inline_code code -> [ Literal code ])
+  in
+  match parts with
+  | [ Plain text ] -> selectable ~size text
+  | _ when List.length parts > 36 -> selectable ~size value
   | parts ->
     View.row
       ~style:(style [ Wrap Wrap; Align_items Center; Min_width (px 0.) ])
       (List.map parts ~f:(function
-         | Inline_text text -> selectable ~size text
-         | Inline_code code ->
+         | Plain text -> selectable ~size text
+         | Strong text -> selectable ~size ~weight:670 text
+         | Literal code ->
            View.text
              ~style:
                (style

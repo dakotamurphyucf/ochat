@@ -49,6 +49,15 @@ module Reading : sig
   val create : unit -> t
 
   val observe : t -> presentation Bonsai.Cont.t
+
+  (** Retain the last reported viewport across a route or window-tree remount.
+      Invoke on entry for an existing saved view. The current authorization and
+      current history rows still determine whether an anchor can be restored. *)
+  val restore : t -> unit
+
+  (** Place the live view at the canonical tail when an explicit return to
+      latest succeeds. *)
+  val latest : t -> unit
 end
 
 (** An older page is a read result for the same verified session and generation.
