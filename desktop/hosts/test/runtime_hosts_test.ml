@@ -276,6 +276,16 @@ let authenticate_fixture _ token =
       ; View_session_transcript
       ; Send_messages
       ]
+  | Some "fixture-daemon-conversation" ->
+    actor
+      "pri_named_fixture"
+      "synthetic.bearer"
+      [ List_prompts
+      ; List_workspaces
+      ; Create_sessions
+      ; View_session_transcript
+      ; Send_messages
+      ]
   | Some "fixture-daemon-control" ->
     actor "pri_named_fixture" "synthetic.bearer" [ Stop_sessions ]
   | Some "fixture-daemon-reader-control" ->
@@ -294,6 +304,182 @@ let authenticate_fixture _ token =
          ~message:"unexpected synthetic daemon credential source"
          ~retryable:false
          ())
+;;
+
+let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
+  let module Controller = Ochat_desktop_session.Session_controller in
+  let module Expected = P.Session_lifecycle.Expected in
+  let authority = Profile.authority profile in
+  let features =
+    [ P.History_budget.feature; P.Session_lifecycle.Observed_attach.feature ]
+  in
+  let open_physical profile ~sw ~max_inbound_event_bytes =
+    let recheck () = Runtime_profiles.check_current store ~env profile in
+    match
+      Profile.connect
+        profile
+        ~sw
+        ~env
+        ~still_current:live
+        ~recheck
+        ~notification_capacity:64
+        ?max_inbound_event_bytes
+        ~features
+        ()
+    with
+    | Ok (Verified opened) -> Ok opened
+    | Ok (Mismatch _) -> failwith "the paired authority unexpectedly changed"
+    | Error _ as failure -> failure
+  in
+  let with_runtime profile ~f =
+    let initialized =
+      Eio.Switch.run (fun sw ->
+        let opened = open_physical profile ~sw ~max_inbound_event_bytes:None |> ok in
+        C.Connection.close opened.connection;
+        opened.initialized)
+    in
+    Runtime.with_borrowed_scoped
+      ~authority:(Runtime.Authority.of_initialized initialized)
+      ~verify:(fun () -> Runtime_profiles.check_current store ~env profile)
+      ~connect:(fun ~sw ~max_inbound_event_bytes ->
+        Result.map (open_physical profile ~sw ~max_inbound_event_bytes) ~f:(fun opened ->
+          opened.connection))
+      ~f
+  in
+  let choose_catalog () =
+    Eio.Switch.run (fun sw ->
+      let opened = open_physical profile ~sw ~max_inbound_event_bytes:None |> ok in
+      Exn.protect
+        ~finally:(fun () -> C.Connection.close opened.connection)
+        ~f:(fun () ->
+          let prompt =
+            C.Catalog.get_prompt
+              opened.connection
+              (P.Id.Prompt_definition.of_string "restart.prompt" |> ok)
+            |> ok
+          in
+          let workspace =
+            C.Catalog.get_workspace
+              opened.connection
+              (P.Id.Workspace_definition.of_string "restart.workspace" |> ok)
+            |> ok
+          in
+          prompt, workspace))
+  in
+  let wait binding =
+    let rec wait state =
+      match Controller.State.view state with
+      | Opening ->
+        Controller.Binding.await_after binding (Controller.State.revision state)
+        |> Option.value_exn
+        |> wait
+      | settled -> settled
+    in
+    Controller.Binding.read binding |> Option.value_exn |> wait
+  in
+  let with_controller runtime selection ~f =
+    let owner =
+      Controller.open_session
+        ~runtime
+        ~clock:(Eio.Stdenv.clock env)
+        ~selection
+        ~mode:Read_write
+        ()
+      |> ok
+    in
+    Exn.protect
+      ~finally:(fun () -> Controller.close owner)
+      ~f:(fun () ->
+        let binding = Controller.bind owner |> ok in
+        f owner binding (wait binding))
+  in
+  save credential "fixture-daemon-conversation";
+  let prompt, workspace = choose_catalog () in
+  let spec =
+    P.Session.Spec.create
+      ~execution_host:Daemon
+      ~prompt:(Catalog prompt.id)
+      ~workspace:(Configured workspace.id)
+      ~liveness:Detached
+      ~persistence:Durable
+      ~start_immediately:false
+      ~display_name:"Borrowed fixture"
+      ~labels:[]
+      ()
+    |> ok
+  in
+  let expected =
+    with_runtime profile ~f:(fun runtime ->
+      let prompt_revision = Option.value_exn prompt.current_revision in
+      with_controller
+        runtime
+        (Create_verified { spec; prompt_revision })
+        ~f:(fun owner _ -> function
+          | Ready { mode = Read_write; projection } ->
+            let row =
+              (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
+            in
+            assert (
+              P.Id.Server.equal
+                authority.server
+                (Runtime.Authority.server_id (Runtime.authority runtime)));
+            (match row.observed_state with
+             | Stopped -> ()
+             | _ -> failwith "Create activated the remote session");
+            assert (
+              Option.equal
+                P.Id.Prompt_revision.equal
+                row.prompt_revision
+                (Some prompt_revision));
+            Controller.observed_incarnation owner |> Option.value_exn
+          | Unattached (_, Some error)
+          | Created_unattached (_, Some error)
+          | Failed error
+          | Access_fenced error -> raise_s [%sexp (error : P.Error.t)]
+          | _ -> failwith "borrowed create did not install the negotiated writer"))
+  in
+  save credential "fixture-daemon-reader";
+  let replacement =
+    with_runtime profile ~f:(fun runtime ->
+      let stale =
+        Expected.create
+          ~reference:(Expected.reference expected)
+          ~generation:(Expected.generation expected + 1)
+          ~session_revision:(Expected.session_revision expected)
+          ~lifecycle_revision:(Expected.lifecycle_revision expected)
+        |> ok
+      in
+      with_controller runtime (Attach_verified stale) ~f:(fun _ _ -> function
+        | Unattached (_, Some { code = Conflict; _ }) -> ()
+        | _ -> failwith "changed incarnation was not rejected before publication");
+      with_controller runtime (Attach_verified expected) ~f:(fun owner binding -> function
+        | Ready { mode = Read_only; _ } ->
+          let replacement = replace_approval () in
+          let request = Controller.history_page owner ~binding ~position:Latest |> ok in
+          (* The old physical Initialize and subscription are still alive at
+             revocation. A read must fence rather than returning its contents. *)
+          assert (Option.is_none (Controller.Request.await request ~for_binding:binding));
+          (match wait binding with
+           | Access_fenced { code = Conflict; _ } -> ()
+           | _ -> failwith "the live old projection survived durable revocation");
+          replacement
+        | Unattached (_, Some error) | Failed error | Access_fenced error ->
+          raise_s [%sexp (error : P.Error.t)]
+        | _ ->
+          failwith "the actual fresh account did not reduce the attachment to read only"))
+  in
+  with_runtime replacement ~f:(fun runtime ->
+    with_controller runtime (Attach_verified expected) ~f:(fun _ _ -> function
+      | Ready { projection; mode = Read_only } ->
+        let row = (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session in
+        assert (
+          P.Id.Session.equal
+            row.id
+            (P.Session_ref.session_id (Expected.reference expected)))
+      | _ -> failwith "closing the retired clients changed the host-owned session"));
+  print_endline
+    "borrowed guarded Create, stale selection, fresh read-only mode, live revocation and \
+     re-pair passed"
 ;;
 
 let check_http env ~root ~prompt ~sw ~runtime =
@@ -632,6 +818,16 @@ let check_http env ~root ~prompt ~sw ~runtime =
      | Retired -> ()
      | _ -> failwith "a retired pairing sheet regained its original completion");
     assert (List.length (restart_read ()) = 1);
+    exercise_borrowed
+      env
+      ~credential:(path "daemon.fixture")
+      ~store
+      ~profile:b_approval
+      ~replace_approval:(fun () ->
+        ignore
+          (publish other_store (Forget b_approval) |> publication
+           : Runtime_profiles.publication);
+        (publish other_store pair |> publication).paired |> Option.value_exn);
     assert (!admissions > 0));
   print_endline
     "HTTP probe/close, restricted grant, session authentication kind, approval \

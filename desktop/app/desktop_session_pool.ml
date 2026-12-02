@@ -1,12 +1,31 @@
 open! Core
 module P = Agent_protocol
 
+module Origin = struct
+  type t =
+    | Embedded
+    | Named_approval of unit ref
+
+  let embedded = Embedded
+  let named_approval () = Named_approval (ref ())
+
+  let equal t other =
+    match t, other with
+    | Embedded, Embedded -> true
+    | Named_approval left, Named_approval right -> phys_equal left right
+    | Embedded, Named_approval _ | Named_approval _, Embedded -> false
+  ;;
+end
+
 module Key = struct
   type t =
-    { principal : P.Id.Principal.t
+    { origin : Origin.t
+    ; principal : P.Id.Principal.t
     ; reference : P.Session_ref.t
     }
   [@@deriving equal]
+
+  let create ~origin ~principal ~reference = { origin; principal; reference }
 end
 
 type 'a t =
@@ -23,20 +42,34 @@ let create ~capacity =
   { capacity; recent = [] }
 ;;
 
-let find t ~principal reference =
-  let key = Key.{ principal; reference } in
+let find t ~origin ~principal reference =
+  let key = Key.create ~origin ~principal ~reference in
   List.find_map t.recent ~f:(fun (current, owner) ->
     Option.some_if (Key.equal current key) owner)
 ;;
 
-let exists t ~f = List.exists t.recent ~f:(fun (_, owner) -> f owner)
+let exists t ~origin ~f =
+  List.exists t.recent ~f:(fun (key, owner) -> Origin.equal key.origin origin && f owner)
+;;
+
+let retire_origin t ~origin ~retain =
+  t.recent
+  <- List.filter t.recent ~f:(fun (key, owner) ->
+       (not (Origin.equal key.origin origin)) || retain owner)
+;;
+
 let clear t = t.recent <- []
 
-let add t ~principal reference owner =
-  let key = Key.{ principal; reference } in
+let add t ~origin ~principal reference owner =
+  let key = Key.create ~origin ~principal ~reference in
   let rest = List.filter t.recent ~f:(fun (current, _) -> not (Key.equal key current)) in
   if List.length rest >= t.capacity then failwith "session owner slot was not reserved";
   t.recent <- (key, owner) :: rest
+;;
+
+let can_reserve t ~is_busy =
+  List.length t.recent < t.capacity
+  || List.exists t.recent ~f:(fun (_, owner) -> not (is_busy owner))
 ;;
 
 let reserve t ~is_busy =
@@ -113,19 +146,23 @@ let%expect_test "return to a busy owner, reclaim idle, never drop unresolved wor
     | Idle -> false
   in
   let reserve () = reserve pool ~is_busy in
-  add pool ~principal a State.Running;
-  add pool ~principal b State.Unresolved;
-  assert (Option.is_none (find pool ~principal:other a));
-  (match find pool ~principal a, reserve () with
+  let origin = Origin.embedded in
+  add pool ~origin ~principal a State.Running;
+  add pool ~origin ~principal b State.Unresolved;
+  let separate_approval = Origin.named_approval () in
+  assert (Option.is_none (find pool ~origin:separate_approval ~principal a));
+  assert (not (exists pool ~origin:separate_approval ~f:is_busy));
+  assert (Option.is_none (find pool ~origin ~principal:other a));
+  (match find pool ~origin ~principal a, reserve () with
    | Some Running, Full ->
      print_endline "running and uncertain entries remain accessible at capacity"
    | _ -> assert false);
-  add pool ~principal a State.Idle;
+  add pool ~origin ~principal a State.Idle;
   (match reserve () with
    | Place (Some Idle) ->
-     add pool ~principal c State.Idle;
-     assert (Option.is_none (find pool ~principal a));
-     assert (Option.is_some (find pool ~principal b));
+     add pool ~origin ~principal c State.Idle;
+     assert (Option.is_none (find pool ~origin ~principal a));
+     assert (Option.is_some (find pool ~origin ~principal b));
      print_endline "a terminal owner makes space and leaves the original receipt"
    | _ -> assert false);
   [%expect

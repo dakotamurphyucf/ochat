@@ -46,6 +46,26 @@ module Scope = struct
     }
   ;;
 
+  let embedded runtime ~current =
+    let module Runtime = Ochat_desktop_session.Session_runtime in
+    let authority = Runtime.authority runtime in
+    let principal = Runtime.Authority.principal authority in
+    create
+      ~server_id:(Runtime.Authority.server_id authority)
+      ~principal_id:principal.id
+      ~authentication_kind:principal.authentication_kind
+      ~approval:Embedded
+      ~current
+      ~with_approval:(fun run ->
+        run ();
+        Ok ())
+      ~connect:(fun ~sw:_ ->
+        Runtime.connect_with_features runtime ~features ~max_inbound_event_bytes:None
+        |> Result.map ~f:fst
+        |> Result.map_error ~f:(function Unavailable error | Authority_changed error ->
+            error))
+  ;;
+
   let server_id t = t.server_id
   let is_current t = t.current ()
   let restrict t ~current = { t with current = (fun () -> t.current () && current ()) }

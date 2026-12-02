@@ -7,7 +7,7 @@ module Scope = Gpuio_eio.Scope
 module Editor = Gpuio_eio.Text_input
 module Effect = Bonsai.Effect
 module Input = Gpuio.Text_input
-module Controller = Local_session.Controller
+module Controller = Desktop_session.Controller
 module D = Desktop_drafts
 module Mount_id = Unique_id.Int ()
 module Reading = Ochat_desktop_conversation.Conversation_view.Reading
@@ -16,6 +16,9 @@ module Inspector = Ochat_desktop_conversation.Conversation_inspector
 module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
 type clear = D.Stamp.t -> (Input.Snapshot.t, Input.Command_error.t) result Effect.t
+
+type verify_read =
+  still_selected:(unit -> bool) -> apply:((unit, P.Error.t) result -> unit) -> unit
 
 type notice =
   { title : string
@@ -30,10 +33,11 @@ type submission =
   }
 
 type owned =
-  { mutable local : Local_session.t
+  { mutable local : Desktop_session.t
   ; reference : P.Session_ref.t
   ; agent : string
   ; workspace : string
+  ; host_name : string
   ; inspector_labels : Details.labels
   ; scope : Scope.t
   ; changed : unit -> unit
@@ -46,6 +50,13 @@ type owned =
   ; mutable cancelling : bool
   }
 
+and observation =
+  | Live
+  | Borrowed of
+      { state : Controller.State.t option ref
+      ; verify_read : verify_read
+      }
+
 and t =
   { owned : owned
   ; id : Mount_id.t
@@ -53,6 +64,7 @@ and t =
   ; editable : bool
   ; draft : D.Entry.t
   ; window : App.Window.t
+  ; observation : observation
   ; mutable clear : clear option
   ; mutable pending_clear : submission option
   ; mutable history_page : C.Session_handle.history_page option
@@ -60,13 +72,14 @@ and t =
   ; mutable history_pending : bool
   }
 
-let own ~scope ~session ~reference ~agent ~workspace ~changed ~describe_error =
+let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~describe_error =
   { local = session
   ; reference
   ; agent
   ; workspace
+  ; host_name
   ; inspector_labels =
-      Details.labels ~reference ~agent ~workspace (Local_session.state session)
+      Details.labels ~reference ~agent ~workspace (Desktop_session.state session)
   ; scope
   ; changed
   ; describe_error
@@ -79,9 +92,9 @@ let own ~scope ~session ~reference ~agent ~workspace ~changed ~describe_error =
   }
 ;;
 
-let mount owned ~window ~draft =
+let mount owned ~window ~verify_read ~draft =
   let open Result.Let_syntax in
-  let%map binding = Controller.bind (Local_session.controller owned.local) in
+  let%map binding = Controller.bind (Desktop_session.controller owned.local) in
   let editable, draft =
     match draft with
     | Some draft -> true, draft
@@ -95,6 +108,11 @@ let mount owned ~window ~draft =
     ; editable
     ; draft
     ; window
+    ; observation =
+        (match verify_read with
+         | None -> Live
+         | Some verify_read ->
+           Borrowed { state = ref (Desktop_session.state owned.local); verify_read })
     ; clear = None
     ; pending_clear = None
     ; history_page = None
@@ -149,8 +167,36 @@ let run owned ~f ~deliver =
 ;;
 
 let owner t = t.owned
+let session owned = owned.local
 let local t = t.owned.local
-let state t = if current t then Local_session.state (local t) else None
+
+let state t =
+  if not (current t)
+  then None
+  else (
+    match t.observation with
+    | Live -> Desktop_session.state (local t)
+    | Borrowed { state; _ } -> !state)
+;;
+
+let refresh_observation t =
+  match t.observation with
+  | Live -> ()
+  | Borrowed { state; _ } -> state := Desktop_session.state (local t)
+;;
+
+let suspend_observation t =
+  match t.observation with
+  | Live -> ()
+  | Borrowed { state; _ } -> state := None
+;;
+
+let publish_read t ~apply =
+  match t.observation with
+  | Live -> apply (Ok ())
+  | Borrowed { verify_read; _ } ->
+    verify_read ~still_selected:(fun () -> current t) ~apply
+;;
 
 let generation t =
   Option.bind (state t) ~f:(fun state ->
@@ -164,13 +210,14 @@ let generation t =
 let reference t = t.owned.reference
 let agent t = t.owned.agent
 let workspace t = t.owned.workspace
+let host_name t = t.owned.host_name
 
 let inspector t observation =
   let details =
     Details.observe
       ~reference:(reference t)
       ~labels:t.owned.inspector_labels
-      ~host_name:(P.Session_ref.server_id (reference t), "This Mac")
+      ~host_name:(P.Session_ref.server_id (reference t), host_name t)
       observation
   in
   Inspector.create
@@ -180,35 +227,42 @@ let inspector t observation =
     ~changed:t.owned.changed
 ;;
 
-let close owned = Local_session.close owned.local
+let close owned = Desktop_session.close owned.local
 
 let may_own_work owned =
   owned.submitting
   || owned.commands <> 0
   || Option.is_some owned.uncertain_submission
-  || Local_session.may_own_work owned.local
+  || Desktop_session.may_own_work owned.local
+;;
+
+let has_receipt_custody owned =
+  owned.submitting
+  || owned.commands <> 0
+  || Option.is_some owned.uncertain_submission
+  || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
 
 let has_active_turn owned =
-  Option.exists (Local_session.current owned.local) ~f:(fun (session, _) ->
+  Option.exists (Desktop_session.current owned.local) ~f:(fun (session, _) ->
     match session.observed_state with
     | Running_turn _ | Waiting_for_permission _ -> true
     | _ -> false)
 ;;
 
 let needs_reopen owned =
-  (not owned.submitting) && owned.commands = 0 && Local_session.needs_reopen owned.local
+  (not owned.submitting) && owned.commands = 0 && Desktop_session.needs_reopen owned.local
 ;;
 
 let take_receipts owned session =
   Controller.take_receipts
-    (Local_session.controller session)
-    ~from:(Local_session.controller owned.local)
+    (Desktop_session.controller session)
+    ~from:(Desktop_session.controller owned.local)
 ;;
 
 let renew owned session =
   let previous = owned.local in
-  Local_session.carry_work session ~from:previous;
+  Desktop_session.carry_work session ~from:previous;
   owned.local <- session;
   owned.notice <- None;
   Option.iter owned.uncertain_submission ~f:(fun original ->
@@ -217,7 +271,7 @@ let renew owned session =
       clear_saved original;
       owned.uncertain_submission <- None)
     else if
-      Option.exists (Local_session.state session) ~f:(fun state ->
+      Option.exists (Desktop_session.state session) ~f:(fun state ->
         let pending_send =
           List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send
         in
@@ -262,7 +316,8 @@ let can_show_draft t =
   && current t
   && Option.exists (state t) ~f:(fun state ->
     match Controller.State.view state with
-    | Ready _ | Recovering (Some _, _) -> true
+    | Ready { mode = Owner_read_write | Read_write; _ } | Recovering (Some _, _) -> true
+    | Ready { mode = Read_only; _ } -> false
     | Opening | Unattached _ | Created_unattached _
     | Recovering (None, _)
     | Failed _ | Access_fenced _ | Detached -> false)
@@ -275,10 +330,10 @@ let is_submitting mounted = mounted.owned.submitting
 let is_cancelling mounted = mounted.owned.cancelling
 
 let history_page mounted =
-  if current mounted
+  if Option.is_some (state mounted)
   then
     Option.filter mounted.history_page ~f:(fun page ->
-      match Local_session.history_page_status (local mounted) page with
+      match Desktop_session.history_page_status (local mounted) page with
       | Some Current -> true
       | Some (Awaiting_projection | Stale) | None -> false)
   else None
@@ -286,7 +341,7 @@ let history_page mounted =
 
 let reconcile_history_page t =
   Option.iter t.history_page ~f:(fun page ->
-    match Local_session.history_page_status (local t) page with
+    match Desktop_session.history_page_status (local t) page with
     | Some Stale ->
       t.history_page <- None;
       t.history_reveal <- None
@@ -301,17 +356,18 @@ let retire_stale_history = reconcile_history_page
 
 let can_send mounted =
   mounted.editable
-  && current mounted
+  && can_show_draft mounted
   && (not (is_submitting mounted))
   && Option.is_none mounted.pending_clear
   && Option.is_none mounted.owned.uncertain_submission
-  && Local_session.may_send (local mounted)
+  && Desktop_session.may_send (local mounted)
 ;;
 
 let can_start mounted =
   current mounted
+  && Option.is_some (state mounted)
   && (not (is_submitting mounted))
-  && Local_session.may_start (local mounted)
+  && Desktop_session.may_start (local mounted)
 ;;
 
 let active_operation mounted =
@@ -342,7 +398,8 @@ let can_reconcile mounted =
 
 let can_read_older mounted =
   (not mounted.history_pending)
-  && Option.is_some (Local_session.older_position (local mounted) mounted.history_page)
+  && Option.is_some (state mounted)
+  && Option.is_some (Desktop_session.older_position (local mounted) mounted.history_page)
 ;;
 
 let clear_editor editor expected =
@@ -467,7 +524,7 @@ let submit t submission ~window =
             if current t
             then
               Some
-                (Local_session.submit
+                (Desktop_session.submit
                    owned.local
                    ~view:t.binding
                    ~on_sent:(fun () -> original.sent <- true)
@@ -509,7 +566,7 @@ let submit t submission ~window =
 
 let offer t ~retain ~request ~deliver =
   let owned = t.owned in
-  let binding = if retain then Local_session.binding owned.local else t.binding in
+  let binding = if retain then Desktop_session.binding owned.local else t.binding in
   match request owned.local ~view:t.binding with
   | Error error -> deliver (Error error)
   | Ok request ->
@@ -559,7 +616,7 @@ let start t =
            t
            ~retain:true
            ~request:(fun local ~view ->
-             Local_session.selected
+             Desktop_session.selected
                local
                ~view
                (C.Reconnect.Selected.Start { queue_if_limited = false }))
@@ -567,7 +624,7 @@ let start t =
              (handle_outcome
                 t.owned
                 ~title:"Session start"
-                ~accepted:(Local_session.note_session (local t)))
+                ~accepted:(Desktop_session.note_session (local t)))
        else Effect.Ignore))
     ~f:Fn.id
 ;;
@@ -584,7 +641,7 @@ let cancel t =
            t
            ~retain:true
            ~request:(fun local ~view ->
-             Local_session.selected
+             Desktop_session.selected
                local
                ~view
                (C.Reconnect.Selected.Cancel_operation { generation; operation_id }))
@@ -593,7 +650,7 @@ let cancel t =
              handle_outcome
                t.owned
                ~title:"Cancellation outcome"
-               ~accepted:(Local_session.note_session (local t))
+               ~accepted:(Desktop_session.note_session (local t))
                result)
        | _ -> Effect.Ignore))
     ~f:Fn.id
@@ -609,8 +666,8 @@ let reattach t =
            ~retain:true
            ~request:(fun local ~view ->
              Controller.retry_selected_attachment
-               (Local_session.controller local)
-               ~receipt_binding:(Local_session.binding local)
+               (Desktop_session.controller local)
+               ~receipt_binding:(Desktop_session.binding local)
                ~view)
            ~deliver:(handle_outcome t.owned ~title:"Session attachment" ~accepted:ignore)
        else Effect.Ignore))
@@ -637,8 +694,8 @@ let reconcile t =
            ~retain:true
            ~request:(fun local ~view:_ ->
              Controller.reconcile
-               (Local_session.controller local)
-               ~binding:(Local_session.binding local)
+               (Desktop_session.controller local)
+               ~binding:(Desktop_session.binding local)
                pending)
            ~deliver:(fun result ->
              match Result.join result with
@@ -649,7 +706,7 @@ let reconcile t =
                when P.Id.Session.equal
                       session_id
                       (P.Session_ref.session_id t.owned.reference) ->
-               Local_session.note_mutation (local t) mutation;
+               Desktop_session.note_mutation (local t) mutation;
                let unresolved = t.owned.uncertain_submission in
                t.owned.uncertain_submission <- None;
                set_notice
@@ -666,7 +723,7 @@ let reconcile t =
                   when P.Id.Session.equal
                          session_id
                          (P.Session_ref.session_id t.owned.reference) ->
-                  Local_session.note_mutation (local t) mutation
+                  Desktop_session.note_mutation (local t) mutation
                 | _ -> ());
                set_notice
                  t.owned
@@ -708,7 +765,7 @@ let read_history t ~position ~reveal ~failure =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match position () with
-       | Some position when current t && not t.history_pending ->
+       | Some position when Option.is_some (state t) && not t.history_pending ->
          t.history_pending <- true;
          publish t;
          offer
@@ -716,33 +773,34 @@ let read_history t ~position ~reveal ~failure =
            ~retain:false
            ~request:(fun local ~view ->
              Controller.history_page
-               (Local_session.controller local)
+               (Desktop_session.controller local)
                ~binding:view
                ~position)
            ~deliver:(fun result ->
-             t.history_pending <- false;
-             (match Result.join result with
-              | Ok page
-                when Option.for_all
-                       reveal
-                       ~f:(fun (anchor : P.History.Window_request.anchor) ->
-                         Int.equal page.generation anchor.generation
-                         && List.exists page.window.entries ~f:(fun entry ->
-                           P.History.Id.equal entry.id anchor.id
-                           && P.History.Content_revision.equal
-                                entry.content_revision
-                                anchor.content_revision)) ->
-                t.history_page <- Some page;
-                t.history_reveal <- reveal;
-                reconcile_history_page t;
-                publish t
-              | Ok _ ->
-                failed
-                  t.owned
-                  ~title:failure
-                  (P.Error.invalid_request
-                     "The exact search result is no longer available.")
-              | Error error -> failed t.owned ~title:failure error);
+             publish_read t ~apply:(fun allowed ->
+               t.history_pending <- false;
+               match Result.bind allowed ~f:(fun () -> Result.join result) with
+               | Ok page
+                 when Option.for_all
+                        reveal
+                        ~f:(fun (anchor : P.History.Window_request.anchor) ->
+                          Int.equal page.generation anchor.generation
+                          && List.exists page.window.entries ~f:(fun entry ->
+                            P.History.Id.equal entry.id anchor.id
+                            && P.History.Content_revision.equal
+                                 entry.content_revision
+                                 anchor.content_revision)) ->
+                 t.history_page <- Some page;
+                 t.history_reveal <- reveal;
+                 reconcile_history_page t;
+                 publish t
+               | Ok _ ->
+                 failed
+                   t.owned
+                   ~title:failure
+                   (P.Error.invalid_request
+                      "The exact search result is no longer available.")
+               | Error error -> failed t.owned ~title:failure error);
              Effect.Ignore)
        | _ -> Effect.Ignore))
     ~f:Fn.id
@@ -751,7 +809,7 @@ let read_history t ~position ~reveal ~failure =
 let read_older t =
   read_history
     t
-    ~position:(fun () -> Local_session.older_position (local t) t.history_page)
+    ~position:(fun () -> Desktop_session.older_position (local t) t.history_page)
     ~reveal:None
     ~failure:"Earlier history unavailable"
 ;;

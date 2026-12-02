@@ -28,11 +28,18 @@ type t =
   ; domain : Stdlib.Domain.id
   ; sw : Eio.Switch.t
   ; quitting : unit Eio.Promise.t
-  ; open_client : unit -> (C.Connection.t, P.Error.t) result
+  ; verify : unit -> (unit, P.Error.t) result
+  ; guarded_attachment : bool
+  ; open_client :
+      sw:Eio.Switch.t
+      -> max_inbound_event_bytes:int option
+      -> (C.Connection.t, P.Error.t) result
   ; select_retained : (P.Session_lifecycle.Expected.t -> (unit, P.Error.t) result) option
   }
 
 let authority t = t.authority
+let verify t = t.verify ()
+let guarded_attachment t = t.guarded_attachment
 
 let closing () =
   P.Error.create
@@ -42,11 +49,21 @@ let closing () =
     ()
 ;;
 
-let with_clients ~authority ~open_client ~select_retained ~f =
+let with_clients ~authority ~verify ~guarded_attachment ~open_client ~select_retained ~f =
   Eio.Switch.run (fun sw ->
     let quitting, quit = Eio.Promise.create () in
     let domain = Stdlib.Domain.self () in
-    let t = { authority; domain; sw; quitting; open_client; select_retained } in
+    let t =
+      { authority
+      ; domain
+      ; sw
+      ; quitting
+      ; verify
+      ; guarded_attachment
+      ; open_client
+      ; select_retained
+      }
+    in
     Exn.protect ~f:(fun () -> f t) ~finally:(fun () -> Eio.Promise.resolve quit ()))
 ;;
 
@@ -62,28 +79,53 @@ let with_embedded_clients host ~f =
   | Some initialized ->
     with_clients
       ~authority:(Authority.of_initialized initialized)
-      ~open_client:(fun () -> Agent_server.Embedded.connect_host host)
+      ~verify:(fun () -> Ok ())
+      ~guarded_attachment:false
+      ~open_client:(fun ~sw:_ ~max_inbound_event_bytes:_ ->
+        Agent_server.Embedded.connect_host host)
       ~select_retained:(Some (Agent_server.Embedded.select_session host))
       ~f
 ;;
 
-let with_local ~sw ~env ?daemon_options options ~f =
-  Agent_server.Embedded.with_local_host ~sw ~env ?daemon_options options ~f:(fun host ->
-    with_embedded_clients host ~f)
+let with_local ~sw ~env ?daemon_options ?local_policy options ~f =
+  Agent_server.Embedded.with_local_host
+    ~sw
+    ~env
+    ?daemon_options
+    ?local_policy
+    options
+    ~f:(fun host -> with_embedded_clients host ~f)
 ;;
 
-let with_local_catalog ~sw ~env ?daemon_options catalog ~f =
+let with_local_catalog ~sw ~env ?daemon_options ?local_policy catalog ~f =
   Agent_server.Embedded.Local_catalog.with_host
     catalog
     ~sw
     ~env
     ?daemon_options
+    ?local_policy
     ~f:(fun host -> with_embedded_clients host ~f)
     ()
 ;;
 
 let with_borrowed ~authority ~connect ~f =
-  with_clients ~authority ~open_client:connect ~select_retained:None ~f
+  with_clients
+    ~authority
+    ~verify:(fun () -> Ok ())
+    ~guarded_attachment:false
+    ~open_client:(fun ~sw:_ ~max_inbound_event_bytes:_ -> connect ())
+    ~select_retained:None
+    ~f
+;;
+
+let with_borrowed_scoped ~authority ~verify ~connect ~f =
+  with_clients
+    ~authority
+    ~verify
+    ~guarded_attachment:true
+    ~open_client:connect
+    ~select_retained:None
+    ~f
 ;;
 
 let check_domain t =
@@ -105,18 +147,37 @@ type connection_failure =
   | Unavailable of P.Error.t
   | Authority_changed of P.Error.t
 
-let connect_using t ~initialize ~max_inbound_event_bytes =
+let connect_initialized
+      t
+      ~max_inbound_event_bytes
+      ~reuse_initialized
+      ~initialize
+      ~validate
+  =
   check_domain t;
   let classify_error (failure : P.Error.t) =
     match failure.code with
     | Permission_denied | Unauthenticated -> Authority_changed failure
     | _ -> Unavailable failure
   in
+  let require_authority initialized =
+    if Authority.matches t.authority initialized
+    then Ok ()
+    else
+      Error
+        (Authority_changed
+           (P.Error.create
+              Permission_denied
+              ~message:"the initialized host or authenticated account changed"
+              ~retryable:false
+              ()))
+  in
   let open Result.Let_syntax in
   let%bind connection =
     if Eio.Promise.is_resolved t.quitting
     then Error (Unavailable (closing ()))
-    else Result.map_error (t.open_client ()) ~f:classify_error
+    else
+      Result.map_error (t.open_client ~sw:t.sw ~max_inbound_event_bytes) ~f:classify_error
   in
   let transferred = ref false in
   Exn.protect
@@ -126,71 +187,101 @@ let connect_using t ~initialize ~max_inbound_event_bytes =
     ~f:(fun () ->
       let%bind initialized =
         match C.Connection.initialization connection with
-        | Some initialized -> Ok initialized
-        | None ->
-          let%bind _ =
-            initialize
-              ?max_inbound_event_bytes
-              connection
-              ~implementation_name:"ochat-desktop"
-              ~implementation_version:"dev"
-            |> Result.map_error ~f:classify_error
-          in
+        | Some initialized when reuse_initialized -> Ok initialized
+        | existing ->
+          let%bind () = Option.value_map existing ~default:(Ok ()) ~f:require_authority in
+          let%bind _ = initialize connection |> Result.map_error ~f:classify_error in
           Result.of_option
             (C.Connection.initialization connection)
             ~error:(Unavailable (closing ()))
       in
-      if not (Authority.matches t.authority initialized)
-      then
-        Error
-          (Authority_changed
-             (P.Error.create
-                Permission_denied
-                ~message:"the initialized host or authenticated account changed"
-                ~retryable:false
-                ()))
-      else if
-        not
-          (List.mem
-             initialized.enabled_features
-             P.History_budget.feature
-             ~equal:String.equal)
-      then
-        Error
-          (Unavailable
-             (P.Error.create
-                Incompatible_protocol
-                ~message:"the host did not negotiate bounded session history"
-                ~retryable:false
-                ()))
-      else if
-        Option.exists max_inbound_event_bytes ~f:(fun limit ->
-          initialized.limits.max_event_bytes > limit)
-      then
-        Error
-          (Unavailable
-             (P.Error.create
-                Incompatible_protocol
-                ~message:"the initialized client exceeds the requested event byte ceiling"
-                ~retryable:false
-                ()))
+      let%bind () = require_authority initialized in
+      if Eio.Promise.is_resolved t.quitting
+      then Error (Unavailable (closing ()))
       else (
+        let%map () = validate initialized in
         transferred := true;
-        Ok (connection, initialized)))
+        connection, initialized))
+;;
+
+let connect_with_initializer t ~initialize ~max_inbound_event_bytes =
+  let validate (initialized : P.Initialize.Response.t) =
+    let incompatible message =
+      Error
+        (Unavailable (P.Error.create Incompatible_protocol ~message ~retryable:false ()))
+    in
+    if
+      not
+        (List.mem
+           initialized.enabled_features
+           P.History_budget.feature
+           ~equal:String.equal)
+    then incompatible "the host did not negotiate bounded session history"
+    else if
+      t.guarded_attachment
+      && not
+           (List.mem
+              initialized.enabled_features
+              P.Session_lifecycle.Observed_attach.feature
+              ~equal:String.equal)
+    then incompatible "the host did not negotiate observed session attachment"
+    else if
+      Option.exists max_inbound_event_bytes ~f:(fun limit ->
+        initialized.limits.max_event_bytes > limit)
+    then incompatible "the initialized client exceeds the requested event byte ceiling"
+    else Ok ()
+  in
+  connect_initialized
+    t
+    ~max_inbound_event_bytes
+    ~reuse_initialized:true
+    ~initialize:(fun connection ->
+      initialize
+        ?max_inbound_event_bytes
+        connection
+        ~implementation_name:"ochat-desktop"
+        ~implementation_version:"dev")
+    ~validate
 ;;
 
 let connect t ~max_inbound_event_bytes =
-  connect_using
+  connect_with_initializer
     t
     ~initialize:(C.Session_handle.initialize ~bounded_history:true)
     ~max_inbound_event_bytes
 ;;
 
 let connect_with_features t ~features ~max_inbound_event_bytes =
-  connect_using
+  connect_with_initializer
     t
     ~initialize:(C.Session_handle.initialize_with_features ~features)
     ~max_inbound_event_bytes
+;;
+
+let connect_studio t =
+  let features =
+    [ P.Authoring.Features.core
+    ; P.Authoring.Features.semantic
+    ; P.Developer_common.Features.run
+    ; P.Developer_common.Features.approvals
+    ; P.Developer_common.Features.events
+    ; P.Developer_repl_wire.Features.repl
+    ; P.Developer_repl_wire.Features.events
+    ; P.Developer_repl_wire.Features.close_observed_epoch
+    ; P.Developer_trace_wire.Features.trace
+    ]
+  in
+  connect_initialized
+    t
+    ~max_inbound_event_bytes:None
+    ~reuse_initialized:false
+    ~initialize:(fun connection ->
+      C.Session_handle.initialize_with_features
+        connection
+        ~implementation_name:"ochat-desktop-studio"
+        ~implementation_version:"dev"
+        ~features)
+    ~validate:(fun _ -> Ok ())
 ;;
 
 let select_retained t expected =

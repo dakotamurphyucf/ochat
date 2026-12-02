@@ -1,0 +1,17 @@
+(executable
+ (name local_policy_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core
+  eio
+  eio_main
+  agent_client
+  agent_protocol
+  agent_server
+  ochat_desktop_local_host
+  ochat_desktop_session
+  studio_testing
+  studio_test_fixture)
+ (preprocess
+  (pps ppx_jane)))

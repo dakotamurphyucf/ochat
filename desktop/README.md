@@ -135,6 +135,66 @@ failed admission before opening the local runtime. Correct the file and retry
 connecting, or quit and relaunch without the option to use the original pair.
 Opening a workspace or retained conversation never loads a catalog file.
 
+## Authorize Studio on This Mac
+
+Quit OChat and launch it with the absolute path to a regular Developer policy
+file you trust. Then use **Connect This Mac** with your usual workspace and
+ChatMD selection. OChat validates the file when opening the local runtime.
+Correct a reported policy error and retry, or quit and launch without the option
+to use the ordinary session scopes.
+
+```sh
+/usr/bin/open -a "/path/to/OChat.app" --args \
+  --developer-policy "/path/to/local-developer-policy.sexp" \
+  --local-catalog "/path/to/desktop-catalog.sexp"
+```
+
+The catalog option is independent and optional. Use the same local policy
+format as `ochat-agent-stdio --local --developer-policy`. Declare the intended
+source roots, the Authoring reads and project selections for `Embedded_operator`,
+and the Developer execution targets. List only the Developer method scopes you
+intend to grant, such as `developer.check` for compilation. Fixture, Live and
+REPL require their own scopes and policy. Use `embedded.local` for the
+operator's authentication kind. An optional prompt permission-profile override
+applies to the original selected definition. An existing session still needs
+its pinned profile revision. If a standalone override replaces that profile,
+the session remains listed and opening it reports that the pinned revision is
+unavailable. To reopen it with the original profile, omit the optional
+`permission_profiles` section or use an explicitly trusted catalog definition
+that references the original profile and give the override a distinct ID.
+
+The runtime binds this policy to its durable local operator. Catalog definitions,
+workspace paths, ChatMD files and retained sessions carry no Developer grants.
+Named daemon accounts and credentials are configured separately. Changing the
+launch policy affects current authorization. Saved session identities, source
+pins and workspaces remain with their original host.
+
+### Verify the local policy service
+
+From the repository root, use the bootstrap and SDK from **Build and open**.
+This opt-in check uses a private home and a loopback-only provider
+configuration. It compiles a real two-file ChatML project through Studio’s
+Check service without sending a provider request. It also reopens the original
+session with a Check-only policy and with a catalog that explicitly keeps its
+pinned profile available. A standalone replacement is refused for that session.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/env OCHAT_DESKTOP=true OCAMLPATH="$work/gpuio/prefix/lib" \
+  dune build --build-dir _build --no-config --cache=disabled \
+  bin/main.exe desktop/app/tests/local_policy_acceptance.exe
+fixture=$(mktemp -d "$work/desktop-policy.XXXXXXXX")
+mkdir -m 700 "$fixture/home" "$fixture/tmp"
+env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH=/usr/bin:/bin \
+  API_URL=http://127.0.0.1:9/v1 OPENAI_API_KEY=desktop-policy-test-only \
+  /bin/sh -eu -c '
+    "$1" provider setup -key local-policy-setup
+    "$1" provider configure-environment -key local-policy-configure
+    "$2" "$3"
+  ' fixture "$PWD/_build/default/bin/main.exe" \
+  "$PWD/_build/default/desktop/app/tests/local_policy_acceptance.exe" "$fixture"
+```
+
 ## Organize and search the Sessions library
 
 Select a runtime to browse its authorized sessions and catalog. **New session**

@@ -26,6 +26,9 @@ module Scope : sig
     -> connect:(sw:Eio.Switch.t -> (Agent_client.Connection.t, P.Error.t) Result.t)
     -> t
 
+  (** Browse the exact verified authority of a runtime already opened by this app. *)
+  val embedded : Ochat_desktop_session.Session_runtime.t -> current:(unit -> bool) -> t
+
   val server_id : t -> P.Id.Server.t
   val is_current : t -> bool
   val has_scope : t -> P.Scope.t -> bool

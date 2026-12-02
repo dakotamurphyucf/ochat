@@ -6,6 +6,7 @@ module Mutation = struct
   type t =
     | Create
     | Attach
+    | Guarded_attach
     | Start
     | Send
     | Cancel
@@ -27,6 +28,7 @@ module Mutation = struct
   let method_name = function
     | Create -> "session.create"
     | Attach -> "session.attach"
+    | Guarded_attach -> "session.attach_observed"
     | Start -> "session.start"
     | Send -> "session.send_message"
     | Cancel -> "session.cancel_operation"
@@ -135,7 +137,7 @@ let accept t (token : Pending.t) ~reference (receipt : P.Command_receipt.t) =
   | _, (Missing | Unavailable | Pending _) -> Ok Unresolved
   | mutation, Failed failure -> retire (Failed (mutation, failure))
   | Create, Committed (Created_session session_id) -> retire (Recovered_create session_id)
-  | Attach, Committed (Attached_session session_id) ->
+  | (Attach | Guarded_attach), Committed (Attached_session session_id) ->
     for_session session_id Recovered_attach
   | Detach, Committed (Session_mutation { session_id; _ }) ->
     for_session session_id Recovered_detach

@@ -12,7 +12,7 @@ val retire_observer : t -> unit
 val observe
   :  t
   -> window:App.Window.t
-  -> session:Local_session.t
+  -> session:Desktop_session.t
   -> is_current:(unit -> bool)
   -> changed:(unit -> unit)
   -> failed:(Agent_protocol.Error.t -> unit)

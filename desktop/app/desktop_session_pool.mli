@@ -1,5 +1,25 @@
 open! Core
 
+module Origin : sig
+  (** An app-owned runtime binding. Allocate a new token for every distinct
+      durable approval, and keep it stable until that approval is released. *)
+  type t
+
+  val embedded : t
+  val named_approval : unit -> t
+  val equal : t -> t -> bool
+end
+
+module Key : sig
+  type t [@@deriving equal]
+
+  val create
+    :  origin:Origin.t
+    -> principal:Agent_protocol.Id.Principal.t
+    -> reference:Agent_protocol.Session_ref.t
+    -> t
+end
+
 type 'a t
 
 type 'a reservation =
@@ -11,22 +31,27 @@ val create : capacity:int -> 'a t
 (** [Place (Some owner)] transfers a reclaimable owner to the caller for
     cleanup before opening another controller. The caller serializes new
     admission through installation. Exact lookup remains available at capacity. *)
+val can_reserve : 'a t -> is_busy:('a -> bool) -> bool
+
 val reserve : 'a t -> is_busy:('a -> bool) -> 'a reservation
 
 val find
   :  'a t
+  -> origin:Origin.t
   -> principal:Agent_protocol.Id.Principal.t
   -> Agent_protocol.Session_ref.t
   -> 'a option
 
 val add
   :  'a t
+  -> origin:Origin.t
   -> principal:Agent_protocol.Id.Principal.t
   -> Agent_protocol.Session_ref.t
   -> 'a
   -> unit
 
-val exists : 'a t -> f:('a -> bool) -> bool
+val exists : 'a t -> origin:Origin.t -> f:('a -> bool) -> bool
+val retire_origin : 'a t -> origin:Origin.t -> retain:('a -> bool) -> unit
 
 (** The runtime has already joined its controllers when it releases this index. *)
 val clear : 'a t -> unit

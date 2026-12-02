@@ -12,7 +12,7 @@ type notice = Desktop_conversation.notice =
 val create
   :  env:Eio_unix.Stdenv.base
   -> app:Gpuio_eio.App.t
-  -> local_catalog_path:string option
+  -> local_startup:Local_host.startup
   -> t
 
 val changes : t -> int Bonsai.Cont.t
@@ -49,6 +49,22 @@ val submit_form : t -> string -> Workbench.action
 val active : t -> Agent_protocol.Session_ref.t -> Desktop_conversation.t option
 val mounted : t -> Desktop_conversation.t option
 val reconnect : t -> Desktop_conversation.t -> Workbench.action
+val borrowed_profile_changed : t -> unit
+
+(** Bridge an exact selected Library admission into a named Conversation.
+    Late native callbacks cannot navigate over a different Library selection. *)
+val activate_named
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> profile:Borrowed_host.Profile.t
+  -> server_id:Agent_protocol.Id.Server.t
+  -> principal_id:Agent_protocol.Id.Principal.t
+  -> authentication_kind:string
+  -> subject:Borrowed_target.subject
+  -> still_selected:(unit -> bool)
+  -> navigate:(Agent_protocol.Session_ref.t -> Workbench.action)
+  -> failed:(Agent_protocol.Error.t -> Workbench.action)
+  -> Workbench.action
 
 val select_retained
   :  t

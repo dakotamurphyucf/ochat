@@ -133,7 +133,7 @@ let context_button state ~window ~layout reference =
   let title, explanation =
     Option.value_map
       unavailable
-      ~default:("Opening session", "Checking this session on This Mac.")
+      ~default:("Opening session", "Checking the selected session.")
       ~f:(fun message -> message.title, message.detail)
   in
   let children =
@@ -283,7 +283,7 @@ let conversation t window reference context resources editors =
     let identity =
       { Conversation.agent = Mounted.agent mounted
       ; workspace = Mounted.workspace mounted
-      ; host = "This Mac"
+      ; host = Mounted.host_name mounted
       }
     in
     let notice =
@@ -314,7 +314,10 @@ let conversation t window reference context resources editors =
 let component t ~env ~app ~resources ~window ~width ~height graph =
   let open Cont.Let_syntax in
   let changes = State.changes t in
-  let hosts = Desktop_hosts.create ~env ~app ~window in
+  let hosts =
+    Desktop_hosts.create ~env ~app ~window ~approval_changed:(fun () ->
+      State.borrowed_profile_changed t)
+  in
   let host_changes = Desktop_hosts.changes hosts in
   let host_overlay = Runtime_host_sheet.overlay hosts ~window graph in
   let editors = exact_editors t window changes graph in

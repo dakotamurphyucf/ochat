@@ -2,7 +2,7 @@ open! Core
 open Ochat_desktop_ui
 module P = Agent_protocol
 module Effect = Bonsai.Effect
-module Controller = Local_session.Controller
+module Controller = Desktop_session.Controller
 
 type t =
   { intent : New_session.intent
@@ -128,18 +128,18 @@ let pick_definition form window ~can_apply ~changed =
 
 module Creation = struct
   type t =
-    { session : Local_session.t
+    { session : Desktop_session.t
     ; pending : Controller.Pending.t
     ; agent : string
     ; workspace : string
     }
 
   type selection =
-    | Selected of Local_session.t * P.Session_ref.t
-    | Pending of Local_session.t * Controller.Pending.t
+    | Selected of Desktop_session.t * P.Session_ref.t
+    | Pending of Desktop_session.t * Controller.Pending.t
 
   type recovered =
-    { session : Local_session.t
+    { session : Desktop_session.t
     ; reference : P.Session_ref.t
     ; agent : string
     ; workspace : string
@@ -154,7 +154,7 @@ module Creation = struct
   let lifecycle_error message = P.Error.create Internal_error ~message ~retryable:true ()
 
   let rec await_selection local =
-    let binding = Local_session.binding local in
+    let binding = Desktop_session.binding local in
     let closed () =
       Error (lifecycle_error "The session view closed during attachment.")
     in
@@ -179,27 +179,29 @@ module Creation = struct
            ~error:(lifecycle_error "The host did not return a session identity."))
   ;;
 
-  let select host ~clock ~selection =
+  let select runtime ~clock ~selection ~mode ?can_dispatch () =
     let open Result.Let_syntax in
-    let%bind local = Local_session.open_ host ~clock ~selection in
+    let%bind local =
+      Desktop_session.open_ runtime ~clock ~selection ~mode ?can_dispatch ()
+    in
     match await_selection local with
     | Ok _ as result -> result
     | Error _ as result ->
-      Local_session.close local;
+      Desktop_session.close local;
       result
   ;;
 
   let check (t : t) =
     let always () = true in
-    let binding = Local_session.binding t.session in
-    let controller = Local_session.controller t.session in
+    let binding = Desktop_session.binding t.session in
+    let controller = Desktop_session.controller t.session in
     match Controller.reconcile controller ~binding t.pending with
     | Error error -> Unknown error, always
     | Ok request ->
       let still_current () = Controller.Request.is_current request ~for_binding:binding in
       (match Controller.Request.await request ~for_binding:binding with
        | Some (Ok (P.Command_receipt.Failed error)) ->
-         Local_session.close t.session;
+         Desktop_session.close t.session;
          Failed error, always
        | Some (Error error) -> Unknown error, still_current
        | Some (Ok (Committed (Created_session id))) ->

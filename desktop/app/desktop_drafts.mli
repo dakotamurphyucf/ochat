@@ -32,7 +32,7 @@ type t
 (** Keep at most eight session placements. Native text snapshots guarantee a
     256 KiB per-entry byte ceiling. An empty draft can make room for another
     placement; unsent text is never evicted. Keys are exact verified principals
-    and host-qualified session references. *)
+    and host-qualified session references, within one exact runtime approval. *)
 val create : unit -> t
 
 val capacity : int
@@ -40,6 +40,7 @@ val has_unsent : t -> bool
 
 val can_open
   :  t
+  -> origin:Desktop_session_pool.Origin.t
   -> principal:Agent_protocol.Id.Principal.t
   -> reference:Agent_protocol.Session_ref.t option
   -> bool
@@ -48,6 +49,7 @@ val can_open
     untouched. Opening an existing placement makes it most recently visited. *)
 val open_entry
   :  t
+  -> origin:Desktop_session_pool.Origin.t
   -> principal:Agent_protocol.Id.Principal.t
   -> reference:Agent_protocol.Session_ref.t
   -> on_change:(unit -> unit)
