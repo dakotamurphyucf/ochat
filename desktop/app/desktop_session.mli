@@ -3,12 +3,13 @@ module Controller = Ochat_desktop_session.Session_controller
 
 type t
 
-(** Own one controller independently of windows. Local creation starts on the first
-    admitted message. A retained session requires its explicit Start action. *)
+(** Own one controller independently of windows. A created session may start on
+    its first admitted message. A retained session requires an explicit Start. *)
 val open_
-  :  clock:_ Eio.Time.clock
-  -> Local_host.t
+  :  Ochat_desktop_session.Session_runtime.t
+  -> clock:_ Eio.Time.clock
   -> selection:Controller.Selection.t
+  -> mode:Agent_protocol.Session.attachment_mode
   -> (t, Agent_protocol.Error.t) Result.t
 
 val controller : t -> Controller.t

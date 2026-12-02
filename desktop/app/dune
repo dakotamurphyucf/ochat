@@ -3,7 +3,7 @@
  (wrapped false)
  (modules desktop_drafts)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
- (libraries core gpuio gpuio.protocol agent_protocol ochat_desktop_conversation)
+ (libraries core gpuio gpuio.protocol agent_protocol ochat_desktop_conversation ochat_desktop_session_pool)
  (inline_tests)
  (preprocess
   (pps ppx_jane)))

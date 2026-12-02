@@ -1,7 +1,7 @@
 open! Core
 module App = Gpuio_eio.App
 module Scope = Gpuio_eio.Scope
-module Controller = Local_session.Controller
+module Controller = Desktop_session.Controller
 module Effect = Bonsai.Effect
 
 type pending_quit =
@@ -49,7 +49,7 @@ let bind t window ~on_close =
 
 let observe t ~window ~session ~is_current:mounted ~changed ~failed =
   retire_observer t;
-  match Controller.bind (Local_session.controller session) with
+  match Controller.bind (Desktop_session.controller session) with
   | Error error -> failed error
   | Ok binding ->
     t.observer <- Some binding;

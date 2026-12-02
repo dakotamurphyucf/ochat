@@ -79,13 +79,7 @@ module Entry = struct
   ;;
 end
 
-module Key = struct
-  type t =
-    { principal : P.Id.Principal.t
-    ; reference : P.Session_ref.t
-    }
-  [@@deriving equal]
-end
+module Key = Desktop_session_pool.Key
 
 type t = { mutable recent : (Key.t * Entry.t) list }
 
@@ -94,16 +88,16 @@ let create () = { recent = [] }
 let is_empty entry = String.is_empty (Entry.text entry)
 let has_unsent t = List.exists t.recent ~f:(fun (_, entry) -> not (is_empty entry))
 
-let can_open t ~principal ~reference =
+let can_open t ~origin ~principal ~reference =
   List.length t.recent < capacity
   || List.exists t.recent ~f:(fun (key, entry) ->
     is_empty entry
     || Option.exists reference ~f:(fun reference ->
-      Key.equal key { principal; reference }))
+      Key.equal key (Key.create ~origin ~principal ~reference)))
 ;;
 
-let open_entry t ~principal ~reference ~on_change =
-  let key = Key.{ principal; reference } in
+let open_entry t ~origin ~principal ~reference ~on_change =
+  let key = Key.create ~origin ~principal ~reference in
   let matches (stored, _) = Key.equal stored key in
   let keep entry rest =
     t.recent <- (key, entry) :: rest;
@@ -161,19 +155,22 @@ let%expect_test "draft pressure preserves edits and keys exact principal ownersh
       ~focused:true
     |> Or_error.ok_exn
   in
-  let open_entry reference principal =
-    open_entry t ~reference ~principal ~on_change:ignore
+  let origin = Desktop_session_pool.Origin.embedded in
+  let open_local reference principal =
+    open_entry t ~origin ~reference ~principal ~on_change:ignore
   in
   List.iter references ~f:(fun reference ->
-    let entry = open_entry reference principal |> Option.value_exn in
+    let entry = open_local reference principal |> Option.value_exn in
     Entry.update entry (snapshot 1L "unsent α"));
   let first = List.hd_exn references in
   let fresh = make_reference capacity in
-  assert (can_open t ~principal ~reference:(Some first));
-  assert (not (can_open t ~principal ~reference:None));
-  assert (Option.is_none (open_entry fresh principal));
-  assert (Option.is_none (open_entry first other));
-  let exact = open_entry first principal |> Option.value_exn in
+  assert (can_open t ~origin ~principal ~reference:(Some first));
+  let another_approval = Desktop_session_pool.Origin.named_approval () in
+  assert (not (can_open t ~origin:another_approval ~principal ~reference:(Some first)));
+  assert (not (can_open t ~origin ~principal ~reference:None));
+  assert (Option.is_none (open_local fresh principal));
+  assert (Option.is_none (open_local first other));
+  let exact = open_local first principal |> Option.value_exn in
   let original = Entry.stamp exact |> Option.value_exn in
   let edited = snapshot 2L "still unsent β" in
   Entry.update exact edited;
@@ -187,13 +184,23 @@ let%expect_test "draft pressure preserves edits and keys exact principal ownersh
   Entry.update exact (snapshot 5L "still unsent β");
   assert (not (Entry.matches_edit exact submitted_edit));
   let last = List.last_exn references in
-  let empty = open_entry last principal |> Option.value_exn in
+  let empty = open_local last principal |> Option.value_exn in
   Entry.clear_if_unchanged empty (Entry.stamp empty |> Option.value_exn);
-  let isolated = open_entry first other |> Option.value_exn in
+  let isolated = open_local first other |> Option.value_exn in
   assert (String.is_empty (Entry.text isolated));
   assert (String.equal "still unsent β" (Entry.text exact));
   Entry.update isolated (snapshot 3L (String.make (256 * 1024) 'x'));
-  assert (not (can_open t ~principal ~reference:None));
+  assert (not (can_open t ~origin ~principal ~reference:None));
+  let named = create () in
+  let open_named origin =
+    open_entry named ~origin ~principal ~reference:first ~on_change:ignore
+    |> Option.value_exn
+  in
+  let approval = Desktop_session_pool.Origin.named_approval () in
+  let reapproval = Desktop_session_pool.Origin.named_approval () in
+  Entry.update (open_named approval) (snapshot 1L "private to the first pairing");
+  assert (String.is_empty (Entry.text (open_named reapproval)));
+  assert (String.equal (Entry.text (open_named approval)) "private to the first pairing");
   print_endline "another verified principal receives an empty editor";
   [%expect {| another verified principal receives an empty editor |}]
 ;;

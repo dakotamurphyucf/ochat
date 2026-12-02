@@ -15,7 +15,7 @@ let controller t = t.controller
 let binding t = t.binding
 let state t = Controller.Binding.read t.binding
 
-let open_ ~clock host ~selection =
+let open_ runtime ~clock ~selection ~mode =
   let open Result.Let_syntax in
   let first_message_may_start =
     match selection with
@@ -23,12 +23,7 @@ let open_ ~clock host ~selection =
     | Attach _ | Select_retained _ -> false
   in
   let%bind controller =
-    Controller.open_session
-      ~clock
-      ~runtime:(Local_host.runtime host)
-      ~selection
-      ~mode:Owner_read_write
-      ()
+    Controller.open_session ~clock ~runtime ~selection ~mode ()
   in
   match Controller.bind controller with
   | Ok binding ->

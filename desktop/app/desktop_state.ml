@@ -5,7 +5,7 @@ module App = Gpuio_eio.App
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 module Cont = Bonsai.Cont
-module Controller = Local_session.Controller
+module Controller = Desktop_session.Controller
 module Setup = Desktop_setup
 module Creation = Desktop_setup.Creation
 module Windows = Desktop_windows
@@ -13,6 +13,8 @@ module Catalog = Desktop_catalog
 module Conversation = Desktop_conversation
 module Drafts = Desktop_drafts
 module Pool = Desktop_session_pool
+
+let local_origin = Pool.Origin.embedded
 
 type notice = Conversation.notice =
   { title : string
@@ -221,7 +223,7 @@ let owner_pressure =
      to one of those conversations to check its progress or its original receipt."
 ;;
 
-let retain t host session ~reference ~agent ~workspace =
+let retain_owner t ~origin ~principal ~host_name session ~reference ~agent ~workspace =
   let owned =
     Conversation.own
       ~scope:(App.scope t.app)
@@ -229,22 +231,42 @@ let retain t host session ~reference ~agent ~workspace =
       ~reference
       ~agent
       ~workspace
+      ~host_name
       ~changed:(fun () -> publish t)
       ~describe_error:format_error
   in
-  Pool.add t.owned ~principal:(Local_host.principal host) reference owned;
+  Pool.add t.owned ~origin ~principal reference owned;
+  owned
+;;
+
+let retain t host session ~reference ~agent ~workspace =
+  let owned =
+    retain_owner
+      t
+      ~origin:local_origin
+      ~principal:(Local_host.principal host)
+      ~host_name:"This Mac"
+      session
+      ~reference
+      ~agent
+      ~workspace
+  in
   refresh_catalog t host;
   owned
 ;;
 
-let mount t host reference owned =
+let mount_owner t ~origin ~principal ~editable reference owned =
   Option.iter (Windows.current t.windows) ~f:(fun window ->
     let draft =
-      Drafts.open_entry
-        t.drafts
-        ~principal:(Local_host.principal host)
-        ~reference
-        ~on_change:(fun () -> publish t)
+      if editable
+      then
+        Drafts.open_entry
+          t.drafts
+          ~origin
+          ~principal
+          ~reference
+          ~on_change:(fun () -> publish t)
+      else None
     in
     retire_view t;
     match Conversation.mount owned ~window ~draft with
@@ -254,6 +276,10 @@ let mount t host reference owned =
       t.notice <- None;
       observe t window mounted;
       publish t)
+;;
+
+let mount t host reference owned =
+  mount_owner t ~origin:local_origin ~principal:(Local_host.principal host) ~editable:true reference owned
 ;;
 
 type choice =
@@ -266,14 +292,14 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
   let principal = Local_host.principal host in
   let existing =
     Option.bind reference ~f:(fun reference ->
-      Option.map (Pool.find t.owned ~principal reference) ~f:(fun owned ->
+      Option.map (Pool.find t.owned ~origin:local_origin ~principal reference) ~f:(fun owned ->
         reference, owned))
   in
   match existing with
   | Some (reference, owned) when (not t.selecting) && Conversation.needs_reopen owned ->
     reopen_owned t host reference owned ~finish
   | Some (reference, owned) ->
-    Pool.add t.owned ~principal reference owned;
+    Pool.add t.owned ~origin:local_origin ~principal reference owned;
     mount t host reference owned;
     finish (Ok reference)
   | None when t.selecting -> Effect.Ignore
@@ -282,7 +308,7 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
       (Error
          (runtime_failure
             "Check the original creation receipt before opening another session."))
-  | None when not (Drafts.can_open t.drafts ~principal ~reference) ->
+  | None when not (Drafts.can_open t.drafts ~origin:local_origin ~principal ~reference) ->
     finish (Error draft_pressure)
   | None ->
     (match Pool.reserve t.owned ~is_busy:Conversation.may_own_work with
@@ -323,9 +349,10 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
              let%bind choice = choose_session () in
              let%map outcome =
                Creation.select
-                 host
+                 (Local_host.runtime host)
                  ~clock:(Eio.Stdenv.clock t.env)
                  ~selection:choice.selection
+                 ~mode:Owner_read_write
              in
              Some (choice, outcome)))
          ~deliver:(fun result ->
@@ -374,20 +401,21 @@ and reopen_owned t host reference owned ~finish =
       let%bind retained = Local_host.retained host reference in
       match
         Creation.select
-          host
+          (Local_host.runtime host)
           ~clock:(Eio.Stdenv.clock t.env)
           ~selection:(Select_retained retained.expected)
+          ~mode:Owner_read_write
       with
       | Ok (Selected (session, selected))
         when P.Session_ref.equal reference selected
-             && Option.is_some (Local_session.current session) ->
+             && Option.is_some (Desktop_session.current session) ->
         (match Conversation.take_receipts owned session with
          | Ok () -> Ok session
          | Error error ->
-           Local_session.close session;
+           Desktop_session.close session;
            Error error)
       | Ok (Selected (session, _) | Pending (session, _)) ->
-        Local_session.close session;
+        Desktop_session.close session;
         Error (runtime_failure "Could not verify a fresh attachment for this session.")
       | Error error -> Error error)
     ~deliver:(fun result ->
@@ -413,15 +441,15 @@ and reopen_owned t host reference owned ~finish =
       | Ok session when same host t.host ->
         Option.iter (active t reference) ~f:(fun _ -> retire_view t);
         let previous = Conversation.renew owned session in
-        Pool.add t.owned ~principal:(Local_host.principal host) reference owned;
+        Pool.add t.owned ~origin:local_origin ~principal:(Local_host.principal host) reference owned;
         if still_selected () then mount t host reference owned;
         run
           t
-          ~f:(fun () -> Local_session.close previous)
+          ~f:(fun () -> Desktop_session.close previous)
           ~deliver:(fun _ -> Effect.Ignore);
         finish_route (Ok reference)
       | Ok session ->
-        run t ~f:(fun () -> Local_session.close session) ~deliver:(fun _ -> Effect.Ignore);
+        run t ~f:(fun () -> Desktop_session.close session) ~deliver:(fun _ -> Effect.Ignore);
         resume_selection t);
   Effect.Ignore
 
@@ -693,7 +721,7 @@ let has_owned_work t =
   t.selecting
   || t.host_opening
   || Option.is_some t.pending_creation
-  || Pool.exists t.owned ~f:Conversation.may_own_work
+  || Pool.exists t.owned ~origin:local_origin ~f:Conversation.may_own_work
 ;;
 
 let quit_confirmation t =
@@ -707,7 +735,7 @@ let quit_confirmation t =
            interrupted, and unsent drafts will be discarded." )
       | true, false ->
         let title =
-          if Pool.exists t.owned ~f:Conversation.has_active_turn
+          if Pool.exists t.owned ~origin:local_origin ~f:Conversation.has_active_turn
           then "Quit while a local turn is running?"
           else "Quit while local work is unresolved?"
         in

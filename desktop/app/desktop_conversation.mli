@@ -1,6 +1,6 @@
 open! Core
 open Ochat_desktop_ui
-module Controller = Local_session.Controller
+module Controller = Desktop_session.Controller
 module Input = Gpuio.Text_input
 
 type notice =
@@ -15,10 +15,11 @@ type owned
 
 val own
   :  scope:Gpuio_eio.Scope.t
-  -> session:Local_session.t
+  -> session:Desktop_session.t
   -> reference:Agent_protocol.Session_ref.t
   -> agent:string
   -> workspace:string
+  -> host_name:string
   -> changed:(unit -> unit)
   -> describe_error:(Agent_protocol.Error.t -> string)
   -> owned
@@ -26,11 +27,11 @@ val own
 val may_own_work : owned -> bool
 val has_active_turn : owned -> bool
 val needs_reopen : owned -> bool
-val take_receipts : owned -> Local_session.t -> (unit, Agent_protocol.Error.t) result
+val take_receipts : owned -> Desktop_session.t -> (unit, Agent_protocol.Error.t) result
 
 (** Replace an inaccessible controller after verifying the same authority and
     session. Return the old controller for the caller to join. *)
-val renew : owned -> Local_session.t -> Local_session.t
+val renew : owned -> Desktop_session.t -> Desktop_session.t
 
 val close : owned -> unit
 
@@ -50,11 +51,12 @@ val id : t -> Mount_id.t
 val retire : t -> unit
 val owner : t -> owned
 val set_editor : t -> Gpuio_eio.Text_input.t -> unit
-val local : t -> Local_session.t
+val local : t -> Desktop_session.t
 val generation : t -> int option
 val reference : t -> Agent_protocol.Session_ref.t
 val agent : t -> string
 val workspace : t -> string
+val host_name : t -> string
 val current : t -> bool
 val state : t -> Controller.State.t option
 

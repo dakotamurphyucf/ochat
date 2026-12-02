@@ -1,6 +1,6 @@
 open! Core
 open Ochat_desktop_ui
-module Controller = Local_session.Controller
+module Controller = Desktop_session.Controller
 
 type t
 
@@ -46,24 +46,25 @@ module Creation : sig
   type t
 
   type selection =
-    | Selected of Local_session.t * Agent_protocol.Session_ref.t
-    | Pending of Local_session.t * Controller.Pending.t
+    | Selected of Desktop_session.t * Agent_protocol.Session_ref.t
+    | Pending of Desktop_session.t * Controller.Pending.t
 
   val select
-    :  Local_host.t
+    :  Ochat_desktop_session.Session_runtime.t
     -> clock:_ Eio.Time.clock
     -> selection:Controller.Selection.t
+    -> mode:Agent_protocol.Session.attachment_mode
     -> (selection, Agent_protocol.Error.t) Result.t
 
   val original
-    :  Local_session.t
+    :  Desktop_session.t
     -> Controller.Pending.t
     -> agent:string
     -> workspace:string
     -> t
 
   type recovered =
-    { session : Local_session.t
+    { session : Desktop_session.t
     ; reference : Agent_protocol.Session_ref.t
     ; agent : string
     ; workspace : string
