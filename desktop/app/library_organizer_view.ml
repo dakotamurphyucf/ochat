@@ -622,14 +622,19 @@ let render organizer library form ~layout ~resources ~name ~tags =
     | _ -> None
   in
   let body_max_height =
-    match Form.page form with
-    | Organize _ | Membership _ ->
-      let width = Workbench.Layout.width layout in
-      let height = Workbench.Layout.height layout in
-      (* Short, narrow dialogs need room for a wrapping heading and footer. *)
-      let chrome = if Float.(width <= 360.) then 220. else 166. in
-      Some (Float.max 80. ((height *. 0.84) -. chrome))
-    | _ -> None
+    let narrow = Float.(Workbench.Layout.width layout <= 360.) in
+    let fixed_actions =
+      match Form.page form with
+      | Organize _ | Membership _ -> true
+      | Confirm_archive _ | Confirm_restore _ | Confirm_resume _ | Verify_delete _ ->
+        narrow
+      | _ -> false
+    in
+    Option.some_if fixed_actions
+      (let height = Workbench.Layout.height layout in
+       (* Reserve space for a wrapping heading and fixed, independently clickable actions. *)
+       let chrome = if narrow then 220. else 166. in
+       Float.max 80. ((height *. 0.84) -. chrome))
   in
   Confirmation_sheet.create_with_content
     ~key:(key ("organize-" ^ Form.Form_id.to_string (Form.id form)))

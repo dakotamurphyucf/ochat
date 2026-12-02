@@ -168,15 +168,26 @@ def qualify_lifecycle(mac, child, run_dir):
         press(mac, child, f"Manage {FIRST}")
         press(mac, child, action)
 
+    def confirm(title):
+        session.wait(
+            lambda: session.find(mac, title, "AXStaticText")
+            and not session.find(mac, "Manage session", "AXStaticText")
+            and session.enabled_button(mac, "Cancel"),
+            f"{title} confirmation has replaced Manage session",
+            child,
+        )
+
     manage("Archive session")
+    confirm("Archive session")
     session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
                  "Cancel is the safe initial archive action", child)
     screenshot(mac, run_dir / "archive-confirmation.png", title=session.TITLE)
-    press(mac, child, "Cancel")
+    pointer_press(mac, child, "Cancel")
     session.wait(lambda: session.find(mac, "Manage session"),
                  "cancelling Archive returns to these exact session settings", child)
     press(mac, child, "Archive session")
-    press(mac, child, "Archive session")
+    confirm("Archive session")
+    pointer_press(mac, child, "Archive session")
     session.wait(lambda: not session.find(mac, f"Manage {FIRST}"),
                  "archive removes the stopped session from All", child)
     press(mac, child, "Archived")
@@ -184,7 +195,8 @@ def qualify_lifecycle(mac, child, run_dir):
                  "archived session remains in its collection", child)
     assert not session.enabled_button(mac, FIRST)
     manage("Restore session")
-    press(mac, child, "Restore session")
+    confirm("Restore session")
+    pointer_press(mac, child, "Restore session")
     session.wait(lambda: not session.find(mac, f"Manage {FIRST}"),
                  "restored identity leaves Archived", child)
     press(mac, child, "All")
@@ -193,7 +205,8 @@ def qualify_lifecycle(mac, child, run_dir):
                  "restored identity returns with the explicit resume gate", child)
     assert not session.enabled_button(mac, FIRST)
     manage("Resume eligibility")
-    press(mac, child, "Allow resume")
+    confirm("Resume eligibility")
+    pointer_press(mac, child, "Allow resume")
     session.wait(lambda: session.enabled_button(mac, FIRST)
                  and not session.transcript_contains(mac, "Resume required"),
                  "intentional resume restores selection eligibility", child)
