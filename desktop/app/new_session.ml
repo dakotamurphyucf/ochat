@@ -91,6 +91,26 @@ let definition_name file =
   |> String.capitalize
 ;;
 
+let readiness_notice detail =
+  View.column
+    ~style:
+      (style
+         [ Width (pct 100.)
+         ; Min_width (px 0.)
+         ; Padding (px 9.)
+         ; solid (rgb 0x3a2f31)
+         ; Border_left_width 2.
+         ; Border_color (rgb 0xe7aa77)
+         ])
+    [ View.text
+        ~style:
+          (style
+             (Theme.text_style ~size:12. ~weight:500 ~tone:Attention
+              @ [ Width (pct 100.); Min_width (px 0.); White_space Normal ]))
+        detail
+    ]
+;;
+
 let render ~layout ~resources ~fields ~name ~actions =
   let compact = Workbench.Layout.compact layout in
   let title, confirmation =
@@ -131,7 +151,15 @@ let render ~layout ~resources ~fields ~name ~actions =
            ; Border_color Theme.line
            ])
       [ messages
-      ; View.row ~style:(style [ Grow 1. ]) [ Theme.text ~size:25. ~weight:680 title ]
+      ; View.text
+          ~style:
+            (style
+               (Theme.text_style
+                  ~size:(if compact then 21. else 25.)
+                  ~weight:680
+                  ~tone:Primary
+                @ [ Grow 1.; Min_width (px 0.); White_space Normal ]))
+          title
       ; View.button_with_content
           ~key:(key "close-new-session")
           ~config:(Button.Config.create ~focus:Preserve ())
@@ -141,6 +169,7 @@ let render ~layout ~resources ~fields ~name ~actions =
                [ Display Flex
                ; Width (px 28.)
                ; Height (px 28.)
+               ; Shrink 0.
                ; Align_items Center
                ; Justify_content Center
                ; Radius 6.
@@ -216,16 +245,7 @@ let render ~layout ~resources ~fields ~name ~actions =
   in
   let readiness =
     match fields.error with
-    | Some error ->
-      View.row
-        ~style:
-          (style
-             [ Padding (px 9.)
-             ; solid (rgb 0x3a2f31)
-             ; Border_left_width 2.
-             ; Border_color (rgb 0xe7aa77)
-             ])
-        [ Theme.text ~size:12. ~tone:Attention error ]
+    | Some error -> readiness_notice error
     | None ->
       let detail =
         if fields.checking_creation
@@ -244,16 +264,7 @@ let render ~layout ~resources ~fields ~name ~actions =
       if
         (not fields.busy)
         && (Option.is_none fields.workspace_name || Option.is_none fields.agent_name)
-      then
-        View.row
-          ~style:
-            (style
-               [ Padding (px 9.)
-               ; solid (rgb 0x3a2f31)
-               ; Border_left_width 2.
-               ; Border_color (rgb 0xe7aa77)
-               ])
-          [ Theme.text ~size:12. ~tone:Attention detail ]
+      then readiness_notice detail
       else Theme.text ~size:12. ~tone:Secondary detail
   in
   let body =
