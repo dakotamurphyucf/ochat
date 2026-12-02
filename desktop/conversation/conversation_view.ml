@@ -138,7 +138,7 @@ let display_revision fields =
     if String.length id <= 18 then id else String.prefix id 14 ^ "…")
 ;;
 
-let status_capsule ~compact ~fenced identity (label, tone) =
+let status_capsule ~compact ~show_host identity (label, tone) =
   let ink = Theme.color tone in
   let border, background =
     match tone with
@@ -162,25 +162,26 @@ let status_capsule ~compact ~fenced identity (label, tone) =
          ; fill background
          ])
     ([ View.row ~style:(style [ Width (px 6.); Height (px 6.); Radius 3.; fill ink ]) [] ]
-     @ (if compact || fenced
-        then []
-        else [ Theme.text ~size:11.5 ~tone:Muted identity.host ])
+     @ (if show_host then [ Theme.text ~size:11.5 ~tone:Muted identity.host ] else [])
      @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone label ])
 ;;
 
 let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
   let compact_id = Container_query.Branch_id.of_string "compact" |> Or_error.ok_exn in
+  let narrow_id = Container_query.Branch_id.of_string "narrow" |> Or_error.ok_exn in
   let medium_id = Container_query.Branch_id.of_string "medium" |> Or_error.ok_exn in
   let wide_id = Container_query.Branch_id.of_string "regular" |> Or_error.ok_exn in
-  let rule ?minimum ~maximum branch =
-    let width = Container_query.Range.create ?minimum ~maximum () |> Or_error.ok_exn in
+  let at_most limit branch =
+    (* The design includes the breakpoint. GPUIO's upper bounds are exclusive. *)
+    let maximum = Stdlib.Float.next_after limit Float.infinity in
+    let width = Container_query.Range.create ~maximum () |> Or_error.ok_exn in
     let condition = Container_query.Predicate.create ~width () in
     Container_query.Rule.create ~condition ~branch
   in
   let config =
     Container_query.Config.create
       ~default:wide_id
-      [ rule ~maximum:441. compact_id; rule ~minimum:541. ~maximum:761. medium_id ]
+      [ at_most 440. compact_id; at_most 540. narrow_id; at_most 760. medium_id ]
     |> Or_error.ok_exn
   in
   let overview_button =
@@ -225,7 +226,7 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
       ~style:(style [ Gap (px 8.); Align_items Center; Min_width (px 0.) ])
       (segments @ Option.to_list revision)
   in
-  let regular ~padding ~gap =
+  let regular ~padding ~gap ~show_host =
     let emblem =
       let frame =
         style
@@ -274,7 +275,7 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
       ; View.column
           ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 5.) ])
           [ headline ~compact:false; meta ~compact:false ]
-      ; status_capsule ~compact:false ~fenced identity status
+      ; status_capsule ~compact:false ~show_host:(show_host && not fenced) identity status
       ]
   in
   let compact =
@@ -298,7 +299,9 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
                ; Gap (px 8.)
                ; Padding_left (px 33.)
                ])
-          [ meta ~compact:true; status_capsule ~compact:true ~fenced identity status ]
+          [ meta ~compact:true
+          ; status_capsule ~compact:true ~show_host:false identity status
+          ]
       ]
   in
   View.container_query
@@ -312,8 +315,9 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
          ; Background (Theme.gradient ~angle:106. 0x232533 0x1c1e2a)
          ])
     config
-    [ wide_id, regular ~padding:23. ~gap:13.
-    ; medium_id, regular ~padding:15. ~gap:9.
+    [ wide_id, regular ~padding:23. ~gap:13. ~show_host:true
+    ; medium_id, regular ~padding:15. ~gap:9. ~show_host:true
+    ; narrow_id, regular ~padding:10. ~gap:9. ~show_host:false
     ; compact_id, compact
     ]
   |> Or_error.ok_exn
