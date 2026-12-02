@@ -1,0 +1,201 @@
+open! Core
+module P = Agent_protocol
+
+(* Mirror the requirements of the selected routes. The host reauthorizes
+   visibility, ownership and all revision/attachment preconditions. *)
+type attachment_requirement =
+  | Attached
+  | Writer
+  | Owner_writer
+
+type access =
+  { scopes : P.Scope.t list
+  ; feature : string option
+  ; attachment : attachment_requirement
+  ; writes : bool
+  }
+
+let read ?feature () =
+  { scopes = [ View_session_transcript ]; feature; attachment = Attached; writes = false }
+;;
+
+let write ?feature ?(attachment = Writer) () =
+  { scopes = [ Send_messages ]; feature; attachment; writes = true }
+;;
+
+let organize =
+  { scopes = [ Send_messages; Manage_organization ]
+  ; feature = None
+  ; attachment = Writer
+  ; writes = true
+  }
+;;
+
+let permission =
+  { scopes = [ Answer_approvals ]; feature = None; attachment = Writer; writes = true }
+;;
+
+let check access (initialized : P.Initialize.Response.t) mode =
+  let has_attachment =
+    match access.attachment, (mode : P.Session.attachment_mode) with
+    | Attached, _
+    | Writer, (Read_write | Owner_read_write)
+    | Owner_writer, Owner_read_write -> true
+    | Writer, Read_only | Owner_writer, (Read_write | Read_only) -> false
+  in
+  if
+    (not (List.for_all access.scopes ~f:(P.Principal.has_scope initialized.principal)))
+    || not has_attachment
+  then
+    Error
+      (P.Error.create
+         Permission_denied
+         ~message:"the current attachment and scopes do not permit this session action"
+         ~retryable:false
+         ())
+  else if
+    Option.exists access.feature ~f:(fun feature ->
+      not (List.mem initialized.enabled_features feature ~equal:String.equal))
+  then
+    Error
+      (P.Error.create
+         Incompatible_protocol
+         ~message:"the required session feature was not negotiated on this connection"
+         ~retryable:false
+         ())
+  else Ok ()
+;;
+
+let for_command ~session ~attachment_id command =
+  let same_session = P.Id.Session.equal (P.Session_ref.session_id session) in
+  let same_reference = P.Session_ref.equal session in
+  let same_attachment = P.Id.Attachment.equal attachment_id in
+  let optional_attachment = Option.for_all ~f:same_attachment in
+  let select access matches =
+    if matches
+    then Ok access
+    else Error (P.Error.invalid_request "request belongs to a different selected session")
+  in
+  let session_read id = select (read ()) (same_session id) in
+  let attachment_write ~session_id ~attachment_id =
+    select (write ()) (same_session session_id && same_attachment attachment_id)
+  in
+  match command with
+  | P.Command.Session_pending_input request -> session_read request.session_id
+  | Session_pending_inputs request -> session_read request.session_id
+  | Session_configuration_get request -> session_read request.session_id
+  | Session_runs request -> select (read ()) (same_reference request.session)
+  | Session_run request -> select (read ()) (same_reference request.session)
+  | Session_send_message { session_id; attachment_id; _ }
+  | Session_cancel_pending_input { session_id; attachment_id; _ }
+  | Session_replace_pending_input { target = { session_id; attachment_id; _ }; _ }
+  | Session_edit_history { session_id; attachment_id; _ }
+  | Session_continue_history { session_id; attachment_id; _ }
+  | Session_configuration_update { session_id; attachment_id; _ }
+  | Session_update_metadata { session_id; attachment_id; _ }
+  | Session_run_start { session_id; attachment_id; _ } ->
+    attachment_write ~session_id ~attachment_id
+  | Session_update_organization request ->
+    select
+      organize
+      (same_session request.session_id
+       && same_attachment request.attachment_id
+       && P.Id.Server.equal request.host_id (P.Session_ref.server_id session))
+  | Permission_respond request ->
+    select
+      permission
+      (same_session request.session_id && same_attachment request.attachment_id)
+  | Goal_query request ->
+    select
+      (read ~feature:P.Goal_query.Features.inspect ())
+      (same_reference request.session && optional_attachment request.attachment_id)
+  | Goal_control request ->
+    select
+      (write ~feature:P.Goal_control.Features.control ())
+      (same_reference (P.Goal_control.Request.session request)
+       && same_attachment (P.Goal_control.Request.attachment_id request))
+  | Recurrence_query request ->
+    select
+      (read ~feature:P.Recurrence_query.Features.inspect ())
+      (same_reference request.session && optional_attachment request.attachment_id)
+  | Recurrence_control request ->
+    select
+      (write ~feature:P.Recurrence_control.Features.control ())
+      (same_reference request.session && same_attachment request.attachment_id)
+  | Instructions (Inspect request) ->
+    select
+      (read ())
+      (same_session request.session_id && optional_attachment request.attachment_id)
+  | Instructions (Refresh request) -> session_read request.session_id
+  | Instructions (Capture request) -> session_read request.session_id
+  | Instructions
+      (Activate { session_id; attachment_id; _ } | Remove { session_id; attachment_id; _ })
+    -> attachment_write ~session_id ~attachment_id
+  | Recovery_windows request ->
+    select
+      (read ~feature:P.Recovery_query.Features.windows ())
+      (same_reference request.session)
+  | Recovery_enable request ->
+    select
+      (write ~feature:P.Recovery_query.Features.windows ~attachment:Owner_writer ())
+      (same_reference request.session && same_attachment request.attachment_id)
+  | Recovery_history request ->
+    select
+      (read ~feature:P.Recovery_history_request.feature ())
+      (same_reference request.session)
+  | Recovery_range request ->
+    select
+      (read ~feature:P.Recovery_text_range.feature ())
+      (same_reference (P.Recovery_text_range.session request))
+  | Recovery_asset_read request ->
+    select
+      (read ~feature:P.Recovery_asset_read.feature ())
+      (same_reference (P.Recovery_asset_read.session request))
+  | Recovery_status request ->
+    select
+      (read ~feature:P.Recovery_rollover_control.feature ())
+      (same_reference request.session && optional_attachment request.attachment_id)
+  | Recovery_rollover request ->
+    let scopes : P.Scope.t list =
+      if request.force
+      then [ Send_messages; Administer_configuration ]
+      else [ Send_messages ]
+    in
+    select
+      { scopes
+      ; feature = Some P.Recovery_rollover_control.feature
+      ; attachment = Owner_writer
+      ; writes = true
+      }
+      (same_reference (P.Recovery_rollover_control.Request.session request)
+       && same_attachment request.attachment_id)
+  | Recovery_followup request ->
+    let writes =
+      match request.selection with
+      | Inspect _ -> false
+      | Apply _ -> true
+    in
+    select
+      { scopes = [ Send_messages ]
+      ; feature = Some P.Recovery_followup.feature
+      ; attachment = Owner_writer
+      ; writes
+      }
+      (same_reference (P.Recovery_followup.session request)
+       && same_attachment request.attachment_id)
+  | Recovery_note_shares request ->
+    let source = P.Recovery_note_share_control.Request.source request in
+    let writes =
+      match request with
+      | P.Recovery_note_share_control.Request.Inspect _ -> false
+      | Share _ | Revoke _ -> true
+    in
+    select
+      { scopes = [ Manage_grants ]
+      ; feature = Some P.Recovery_note_share_control.feature
+      ; attachment = Owner_writer
+      ; writes
+      }
+      (same_reference source.session && same_attachment source.attachment_id)
+  | _ -> Error (P.Error.invalid_request "expected a selected session request")
+;;

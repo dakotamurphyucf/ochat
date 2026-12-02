@@ -13,6 +13,12 @@ val create
   -> attachment:(unit -> Agent_protocol.Id.Attachment.t)
   -> t
 
+val create_selected
+  :  Connection.Selected_session.t
+  -> session_id:Agent_protocol.Id.Session.t
+  -> attachment:(unit -> Agent_protocol.Id.Attachment.t)
+  -> t
+
 val inspect
   :  t
   -> (Agent_protocol.Instruction_control.View.t, Agent_protocol.Error.t) result

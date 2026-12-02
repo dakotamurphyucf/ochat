@@ -12,6 +12,12 @@ val create
   -> unit
   -> t
 
+val create_selected
+  :  Connection.Selected_session.t
+  -> session:Agent_protocol.Session_ref.t
+  -> attachment:(unit -> Agent_protocol.Id.Attachment.t)
+  -> t
+
 val list : t -> (Agent_protocol.Goal_query.Result.outcome, Agent_protocol.Error.t) result
 
 val get

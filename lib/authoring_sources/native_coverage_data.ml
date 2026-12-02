@@ -26,6 +26,7 @@ let features =
       ; "lib/agent_client/connection.ml"
       ; "lib/agent_client/instruction_controls.ml"
       ; "lib/agent_client/instruction_controls.mli"
+      ; "lib/agent_client/selected_session_policy.ml"
       ; "lib/agent_client/session_handle.ml"
       ; "lib/agent_client/session_handle.mli"
       ; "lib/agent_protocol/command.ml"
@@ -385,15 +386,17 @@ let features =
 
 let implementation_sources =
   [ ( "lib/agent_client/connection.ml"
-    , "a7dbf0e44e14c5305132117da19684a9277c6c8f9ae327c0e189dd4690cc65b1" )
+    , "7ffcc07e4b6f7d821fc0b96c993f4128b2c1228ba71413a1b013fb457837160d" )
   ; ( "lib/agent_client/instruction_controls.ml"
-    , "d0de8d5a069a3188af7ccb29cc548c876821a95ea20b8c483259a163cb6431b2" )
+    , "49a9d83196be1ca181654650aea20a10f7eaea6dbb6d386dfb42f86585384533" )
   ; ( "lib/agent_client/instruction_controls.mli"
-    , "37b662d93ec0b3861ca86143a790b2f181070eebaa4df3f5a1534247469b92b2" )
+    , "bbbd268702f7f7a3cdf95ddf740a4e5ff6526b9560f53a5829fa6daecfdefa6f" )
+  ; ( "lib/agent_client/selected_session_policy.ml"
+    , "b4b6c0566ab456e137d39011782493b63b7bd23129159544435e0341ab5dd49e" )
   ; ( "lib/agent_client/session_handle.ml"
-    , "ae3f280cdec7555e342cc232be55d351223cbf3b7e000021496c8f613585bfa4" )
+    , "bd8820c632c3f737f30fedd5ff7b928411cf6c4c9f665b0ba65d9b1ce3b7eeec" )
   ; ( "lib/agent_client/session_handle.mli"
-    , "782b61301a8cf8065788ddc8cbc6e8dcfcc17f6b25d872afb934cbf477b3db6d" )
+    , "35f382c4f10fbef6e6bf76674e762c8b1858664c8d0d16c1d1db638fc2cf50de" )
   ; ( "lib/agent_protocol/command.ml"
     , "2350e634115525cf1382953a8bb3f05258891f1f5209b6e762d907e2937bd514" )
   ; ( "lib/agent_protocol/command.mli"

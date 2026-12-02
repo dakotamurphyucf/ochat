@@ -173,3 +173,12 @@ val reconcile
   :  t
   -> Connection.pending_command
   -> (Agent_protocol.Command_receipt.t, Agent_protocol.Error.t) result
+
+module Selected = Session_handle.Selected
+
+(** Acquire a capability from the current attached handle. No future
+    reconnect can retarget this capability or an operation already queued on it. *)
+val select
+  :  t
+  -> still_selected:(unit -> bool)
+  -> (Selected.t, Agent_protocol.Error.t) result

@@ -2,17 +2,33 @@ open! Core
 module P = Agent_protocol
 
 type t =
-  { connection : Connection.t
+  { initialization : unit -> P.Initialize.Response.t option
+  ; request : P.Command.t -> (P.Method_result.t, P.Error.t) result
+  ; is_current : unit -> bool
   ; server_id : P.Id.Server.t
   }
 
-let create connection ~server_id = { connection; server_id }
+let create connection ~server_id =
+  { initialization = (fun () -> Connection.initialization connection)
+  ; request = Connection.request_without_history connection
+  ; is_current = (fun () -> true)
+  ; server_id
+  }
+;;
+
+let create_selected selected ~server_id =
+  { initialization = (fun () -> Some (Connection.Selected_session.admitted_as selected))
+  ; request = Connection.Selected_session.request selected
+  ; is_current = (fun () -> Connection.Selected_session.is_current selected)
+  ; server_id
+  }
+;;
 
 let check_host t reference =
   if not (P.Id.Server.equal t.server_id (P.Session_ref.server_id reference))
   then Error (P.Error.invalid_request "run query belongs to another host")
   else (
-    match Connection.initialization t.connection with
+    match t.initialization () with
     | Some initialized when P.Id.Server.equal initialized.server_id t.server_id -> Ok ()
     | Some _ -> Error (P.Error.invalid_request "run connection names another host")
     | None ->
@@ -21,7 +37,7 @@ let check_host t reference =
 
 let page t (request : P.Run_query.Request.t) =
   let%bind.Result () = check_host t request.session in
-  match Connection.request_without_history t.connection (Session_runs request) with
+  match t.request (Session_runs request) with
   | Ok (Session_runs page) ->
     if
       List.for_all page.items ~f:(fun view ->
@@ -34,7 +50,7 @@ let page t (request : P.Run_query.Request.t) =
 
 let lookup t (request : P.Run_query.Lookup_request.t) =
   let%bind.Result () = check_host t request.session in
-  match Connection.request_without_history t.connection (Session_run request) with
+  match t.request (Session_run request) with
   | Ok (Session_run outcome) ->
     let matches =
       match outcome with
@@ -70,23 +86,30 @@ let watch t ~sw ~(request : P.Run_query.Lookup_request.t) ~on_result ~on_error =
           Eio.Promise.await (fst !signal);
           pending := false;
           signal := Eio.Promise.create ();
-          let result =
-            match !synchronization_error with
-            | Some failure ->
-              synchronization_error := None;
-              Error failure
-            | None -> lookup t request
-          in
-          (match result with
-           | Ok outcome -> on_result outcome
-           | Error failure -> on_error failure);
-          refresh ()
+          if not (t.is_current ())
+          then `Stop_daemon
+          else (
+            let result =
+              match !synchronization_error with
+              | Some failure ->
+                synchronization_error := None;
+                Error failure
+              | None -> lookup t request
+            in
+            if not (t.is_current ())
+            then `Stop_daemon
+            else (
+              (match result with
+               | Ok outcome -> on_result outcome
+               | Error failure -> on_error failure);
+              refresh ()))
         in
         refresh ()));
   fun projection ->
     let snapshot = Projection.snapshot projection |> P.Public.Snapshot.fields in
     if
       (not !closed)
+      && t.is_current ()
       && P.Id.Session.equal snapshot.session.id (P.Session_ref.session_id request.session)
     then (
       match Projection.synchronization projection with

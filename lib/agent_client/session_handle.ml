@@ -4,6 +4,7 @@ type t =
   { sleep : float -> unit
   ; now : unit -> Time_ns.t
   ; connection : Connection.t
+  ; initialized_as : Agent_protocol.Initialize.Response.t option
   ; notification_lease : Connection.notification_lease option
   ; session_id : Agent_protocol.Id.Session.t
   ; mutex : Eio.Mutex.t
@@ -12,6 +13,7 @@ type t =
   ; mutable attachment : Agent_protocol.Session.Attachment.t
   ; reclaim_token : string option
   ; mutable projection : Projection.t
+  ; selected_generation : int option Atomic.t
   ; mutable last_error : Agent_protocol.Error.t option
   ; mutable closed : bool
   ; mutable release_hook : Eio.Switch.hook
@@ -192,10 +194,20 @@ let mark_closed t =
     if not t.closed
     then (
       t.closed <- true;
+      Atomic.set t.selected_generation None;
       Eio.Switch.remove_hook t.release_hook;
       t.release_hook <- Eio.Switch.null_hook;
       Option.iter t.notification_lease ~f:Connection.release_notifications;
       Eio.Promise.resolve t.closed_resolver ()))
+;;
+
+let current_generation projection =
+  match Projection.synchronization projection with
+  | Snapshot_required _ -> None
+  | Current ->
+    Some
+      (Agent_protocol.Public.Snapshot.fields (Projection.snapshot projection)).session
+        .generation
 ;;
 
 let install_projection t result =
@@ -209,6 +221,7 @@ let install_projection t result =
            t.last_error <- Some failure;
            t.projection <- Projection.mark_stale t.projection failure
          | Ok projection -> t.projection <- projection);
+        Atomic.set t.selected_generation (current_generation t.projection);
         true))
   in
   if accepted
@@ -313,6 +326,7 @@ let make_handle
       ~sw
       ~clock
       ~connection
+      ~initialized_as
       ~session_id
       ~attachment
       ~reclaim_token
@@ -346,6 +360,7 @@ let make_handle
               (fun () ->
                 Eio.Time.now clock |> Time_ns.Span.of_sec |> Time_ns.of_span_since_epoch)
           ; connection
+          ; initialized_as
           ; notification_lease
           ; session_id
           ; mutex = Eio.Mutex.create ()
@@ -354,6 +369,7 @@ let make_handle
           ; attachment
           ; reclaim_token
           ; projection
+          ; selected_generation = Atomic.make (current_generation projection)
           ; last_error = None
           ; closed = false
           ; release_hook = Eio.Switch.null_hook
@@ -409,12 +425,15 @@ let attach_with_lease
       ; idempotency_key
       }
   in
-  let%bind response = Connection.attach_session connection ?initialized_as request in
+  let%bind response, initialized_as =
+    Connection.attach_session_with_identity connection ?initialized_as request
+  in
   make_handle
     ~notification_lease
     ~sw
     ~clock
     ~connection
+    ~initialized_as
     ~session_id
     ~attachment:response.attachment
     ~reclaim_token:response.reclaim_token
@@ -445,14 +464,15 @@ let create_with_lease
     Agent_protocol.Session.Create_request.
       { spec; requested_mode = Some mode; subscribe; idempotency_key }
   in
-  match Connection.request connection (Session_create request) with
+  match Connection.create_session_with_identity connection request with
   | Error _ as failure -> failure
-  | Ok (Session_create { session; attachment = Some response; _ }) ->
+  | Ok ({ session; attachment = Some response; _ }, initialized_as) ->
     make_handle
       ~notification_lease
       ~sw
       ~clock
       ~connection
+      ~initialized_as
       ~session_id:session.id
       ~attachment:response.attachment
       ~reclaim_token:response.reclaim_token
@@ -461,10 +481,8 @@ let create_with_lease
       ?on_update
       ?on_error
       ()
-  | Ok (Session_create { attachment = None; _ }) ->
+  | Ok ({ attachment = None; _ }, _) ->
     Error (Agent_protocol.Error.invalid_request "session.create omitted its attachment")
-  | Ok _ ->
-    Error (Agent_protocol.Error.invalid_request "unexpected session.create result")
 ;;
 
 let with_notification_lease connection f =
@@ -652,14 +670,26 @@ let last_error t = Eio.Mutex.use_ro t.mutex (fun () -> t.last_error)
 let await_closed t = Eio.Promise.await t.closed_signal
 let is_closed t = Eio.Mutex.use_ro t.mutex (fun () -> t.closed)
 
-let mutation_command t ?guard make extract =
+type request_on =
+  Agent_protocol.Command.t
+  -> (Agent_protocol.Method_result.t, Agent_protocol.Error.t) result
+
+let request t = Connection.request_without_history t.connection
+
+let key_for = function
+  | Some key -> Ok key
+  | None -> key ()
+;;
+
+let mutation_command t ?guard ?request_on ?idempotency_key make extract =
   let open Result.Let_syntax in
-  let%bind idempotency_key = key () in
+  let%bind idempotency_key = key_for idempotency_key in
   let command = make idempotency_key in
   let response =
-    match guard with
-    | None -> Connection.request_without_history t.connection command
-    | Some guard -> Connection.request_selected_control t.connection ~guard command
+    match request_on, guard with
+    | Some request_on, _ -> request_on command
+    | None, None -> request t command
+    | None, Some guard -> Connection.request_selected_control t.connection ~guard command
   in
   match response with
   | Ok result -> extract result
@@ -697,9 +727,17 @@ let stop t ~mode =
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected session.stop result"))
 ;;
 
-let send_message t ?(timing = Agent_protocol.Pending_input.Timing.Safe_boundary) content =
+let send_message_on
+      ?idempotency_key
+      t
+      ~request_on
+      ?(timing = Agent_protocol.Pending_input.Timing.Safe_boundary)
+      content
+  =
   mutation_command
     t
+    ~request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_send_message
          { session_id = t.session_id
@@ -713,32 +751,33 @@ let send_message t ?(timing = Agent_protocol.Pending_input.Timing.Safe_boundary)
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected send result"))
 ;;
 
-let pending_inputs t page =
+let send_message t = send_message_on t ~request_on:(request t)
+
+let pending_inputs_on t ~(request_on : request_on) page =
   let open Result.Let_syntax in
   let%bind request =
     Agent_protocol.Pending_query.Request.create ~session_id:t.session_id ~page
   in
-  match
-    Connection.request_without_history t.connection (Session_pending_inputs request)
-  with
+  match request_on (Session_pending_inputs request) with
   | Ok (Session_pending_inputs view) -> Ok view
   | Ok _ ->
     Error (Agent_protocol.Error.invalid_request "unexpected pending inputs result")
   | Error _ as failure -> failure
 ;;
 
-let pending_input t history_id =
-  match
-    Connection.request_without_history
-      t.connection
-      (Session_pending_input { session_id = t.session_id; history_id })
-  with
+let pending_inputs t = pending_inputs_on t ~request_on:(request t)
+
+let pending_input_on t ~(request_on : request_on) history_id =
+  match request_on (Session_pending_input { session_id = t.session_id; history_id }) with
   | Ok (Session_pending_input outcome) -> Ok outcome
   | Ok _ -> Error (Agent_protocol.Error.invalid_request "unexpected pending input result")
   | Error _ as failure -> failure
 ;;
 
+let pending_input t = pending_input_on t ~request_on:(request t)
+
 let pending_target
+      ?idempotency_key
       t
       ~expected_generation
       ~expected_pending_revision
@@ -746,7 +785,7 @@ let pending_target
       ~expected_content_revision
   =
   let open Result.Let_syntax in
-  let%bind idempotency_key = key () in
+  let%bind idempotency_key = key_for idempotency_key in
   Agent_protocol.Pending_control.Cancel_request.create
     ~session_id:t.session_id
     ~attachment_id:(attachment t).id
@@ -757,8 +796,10 @@ let pending_target
     ~idempotency_key
 ;;
 
-let cancel_pending_input
+let cancel_pending_input_on
+      ?idempotency_key
       t
+      ~(request_on : request_on)
       ~expected_generation
       ~expected_pending_revision
       ~history_id
@@ -767,23 +808,26 @@ let cancel_pending_input
   let open Result.Let_syntax in
   let%bind target =
     pending_target
+      ?idempotency_key
       t
       ~expected_generation
       ~expected_pending_revision
       ~history_id
       ~expected_content_revision
   in
-  match
-    Connection.request_without_history t.connection (Session_cancel_pending_input target)
-  with
+  match request_on (Session_cancel_pending_input target) with
   | Ok (Session_cancel_pending_input result) -> Ok result
   | Ok _ ->
     Error (Agent_protocol.Error.invalid_request "unexpected pending cancellation result")
   | Error _ as failure -> failure
 ;;
 
-let replace_pending_input
+let cancel_pending_input t = cancel_pending_input_on t ~request_on:(request t)
+
+let replace_pending_input_on
+      ?idempotency_key
       t
+      ~(request_on : request_on)
       ~expected_generation
       ~expected_pending_revision
       ~history_id
@@ -793,6 +837,7 @@ let replace_pending_input
   let open Result.Let_syntax in
   let%bind target =
     pending_target
+      ?idempotency_key
       t
       ~expected_generation
       ~expected_pending_revision
@@ -802,20 +847,26 @@ let replace_pending_input
   let%bind request =
     Agent_protocol.Pending_control.Replace_request.create ~target ~text
   in
-  match
-    Connection.request_without_history
-      t.connection
-      (Session_replace_pending_input request)
-  with
+  match request_on (Session_replace_pending_input request) with
   | Ok (Session_replace_pending_input result) -> Ok result
   | Ok _ ->
     Error (Agent_protocol.Error.invalid_request "unexpected pending replacement result")
   | Error _ as failure -> failure
 ;;
 
-let start_run t ~generation ~expected_revision ~mode ~input =
+let replace_pending_input t = replace_pending_input_on t ~request_on:(request t)
+
+let start_run_on
+      ?idempotency_key
+      t
+      ~(request_on : request_on)
+      ~generation
+      ~expected_revision
+      ~mode
+      ~input
+  =
   let open Result.Let_syntax in
-  let%bind key = key () in
+  let%bind key = key_for idempotency_key in
   let%bind request =
     Agent_protocol.Run_start.create
       ~session_id:t.session_id
@@ -826,16 +877,27 @@ let start_run t ~generation ~expected_revision ~mode ~input =
       ~input
       ~key
   in
-  match Connection.request_without_history t.connection (Session_run_start request) with
+  match request_on (Session_run_start request) with
   | Ok (Session_run_start receipt) -> Ok receipt
   | Ok _ ->
     Error (Agent_protocol.Error.invalid_request "unexpected session.run.start result")
   | Error _ as failure -> failure
 ;;
 
-let edit_history t ~expected_generation ~expected_revision edit =
+let start_run t = start_run_on t ~request_on:(request t)
+
+let edit_history_on
+      ?idempotency_key
+      t
+      ~request_on
+      ~expected_generation
+      ~expected_revision
+      edit
+  =
   mutation_command
     t
+    ~request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_edit_history
          { session_id = t.session_id
@@ -852,10 +914,21 @@ let edit_history t ~expected_generation ~expected_revision edit =
           (Agent_protocol.Error.invalid_request "unexpected session.edit_history result"))
 ;;
 
-let continue_history_with_guard t ~guard ~expected_generation ~expected_revision =
+let edit_history t = edit_history_on t ~request_on:(request t)
+
+let continue_history_with_guard
+      ?request_on
+      ?idempotency_key
+      t
+      ~guard
+      ~expected_generation
+      ~expected_revision
+  =
   mutation_command
     t
     ?guard
+    ?request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_continue_history
          { session_id = t.session_id
@@ -980,9 +1053,19 @@ module Selected_control = struct
   ;;
 end
 
-let respond_permission t ~permission_id ~permission_generation ~choice ~reason =
+let respond_permission_on
+      ?idempotency_key
+      t
+      ~request_on
+      ~permission_id
+      ~permission_generation
+      ~choice
+      ~reason
+  =
   mutation_command
     t
+    ~request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Permission_respond
          { session_id = t.session_id
@@ -997,6 +1080,8 @@ let respond_permission t ~permission_id ~permission_generation ~choice ~reason =
       | Permission_respond result -> Ok result.permission
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected permission result"))
 ;;
+
+let respond_permission t = respond_permission_on t ~request_on:(request t)
 
 let revoke_grant t ~grant_id ~reason =
   mutation_command
@@ -1153,9 +1238,18 @@ let close t =
       if attempt then ignore (detach t : (unit, Agent_protocol.Error.t) result))
 ;;
 
-let update_organization t ~host_id ~expected_metadata_revision ~patch =
+let update_organization_on
+      ?idempotency_key
+      t
+      ~request_on
+      ~host_id
+      ~expected_metadata_revision
+      ~patch
+  =
   mutation_command
     t
+    ~request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_update_organization
          { host_id
@@ -1173,9 +1267,13 @@ let update_organization t ~host_id ~expected_metadata_revision ~patch =
              "unexpected session.update_organization result"))
 ;;
 
-let update_metadata t ~expected_metadata_revision ~patch =
+let update_organization t = update_organization_on t ~request_on:(request t)
+
+let update_metadata_on ?idempotency_key t ~request_on ~expected_metadata_revision ~patch =
   mutation_command
     t
+    ~request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_update_metadata
          { session_id = t.session_id
@@ -1192,17 +1290,19 @@ let update_metadata t ~expected_metadata_revision ~patch =
              "unexpected session.update_metadata result"))
 ;;
 
-let configuration t =
+let update_metadata t = update_metadata_on t ~request_on:(request t)
+
+let configuration_on t ~(request_on : request_on) =
   let open Result.Let_syntax in
   let%bind result =
-    Connection.request_without_history
-      t.connection
-      (Session_configuration_get { session_id = t.session_id })
+    request_on (Session_configuration_get { session_id = t.session_id })
   in
   match result with
   | Session_configuration_get view -> Ok view
   | _ -> Error (Agent_protocol.Error.invalid_request "unexpected configuration result")
 ;;
+
+let configuration t = configuration_on t ~request_on:(request t)
 
 let instructions t =
   Instruction_controls.create
@@ -1246,9 +1346,18 @@ let recurrences t =
          ())
 ;;
 
-let update_configuration t ~expected_generation ~expected_revision patch =
+let update_configuration_on
+      ?idempotency_key
+      t
+      ~request_on
+      ~expected_generation
+      ~expected_revision
+      patch
+  =
   mutation_command
     t
+    ~request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_configuration_update
          { session_id = t.session_id
@@ -1264,3 +1373,256 @@ let update_configuration t ~expected_generation ~expected_revision patch =
         Error
           (Agent_protocol.Error.invalid_request "unexpected configuration update result"))
 ;;
+
+let update_configuration t = update_configuration_on t ~request_on:(request t)
+
+module Selected = struct
+  include Selected_session_request
+  module Lane = Connection.Selected_session
+
+  type handle = t
+
+  type t =
+    { handle : handle
+    ; lane : Lane.t
+    ; reference : P.Session_ref.t
+    ; attachment_id : P.Id.Attachment.t
+    ; generation : int
+    }
+
+  let create handle ~still_selected =
+    let unavailable () =
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"a current initialized session attachment is required"
+           ~retryable:false
+           ())
+    in
+    match handle.initialized_as, Atomic.get handle.selected_generation with
+    | Some initialized_as, Some generation ->
+      let { P.Session.Attachment.id = attachment_id; mode; _ } = attachment handle in
+      let reference =
+        P.Session_ref.create
+          ~server_id:initialized_as.server_id
+          ~session_id:handle.session_id
+      in
+      let still_selected () =
+        Option.equal Int.equal (Atomic.get handle.selected_generation) (Some generation)
+        && still_selected ()
+      in
+      let guard = Connection.Selection_guard.create ~initialized_as ~still_selected in
+      let lane =
+        Lane.create handle.connection ~guard ~mode ~session:reference ~attachment_id
+      in
+      let%map.Result () = Lane.require lane (Lane.read ()) in
+      { handle; lane; reference; attachment_id; generation }
+    | Some _, None | None, _ -> unavailable ()
+  ;;
+
+  let reference t = t.reference
+  let generation t = t.generation
+  let attachment_id t = t.attachment_id
+  let is_current t = Lane.is_current t.lane
+  let pending_commands t = Lane.pending_commands t.lane
+  let can_read t = Lane.require t.lane (Lane.read ())
+
+  let can_write (type a) t (command : a write) =
+    let access =
+      match command with
+      | Respond_permission _ -> Lane.permission
+      | Update_organization _ -> Lane.organize
+      | Send _
+      | Cancel_pending _
+      | Replace_pending _
+      | Edit_history _
+      | Continue_history _
+      | Update_configuration _
+      | Update_metadata _
+      | Start_run _ -> Lane.write ()
+    in
+    Lane.require t.lane access
+  ;;
+
+  let read (type a) t (command : a read) : (a, P.Error.t) result =
+    let request_on = Lane.request t.lane in
+    match command with
+    | Pending_inputs page -> pending_inputs_on t.handle ~request_on page
+    | Pending_input id -> pending_input_on t.handle ~request_on id
+    | Configuration -> configuration_on t.handle ~request_on
+  ;;
+
+  type 'a prepared =
+    { selection : t
+    ; command : 'a write
+    ; key : P.Idempotency_key.t
+    }
+
+  let prepare t command =
+    let open Result.Let_syntax in
+    let%bind () = can_write t command in
+    let%map key = key () in
+    { selection = t; command; key }
+  ;;
+
+  let key t = t.key
+
+  let execute (type a) ({ selection = t; command; key = idempotency_key } : a prepared)
+    : (a, P.Error.t) result
+    =
+    let request_on = Lane.request t.lane in
+    match command with
+    | Send (timing, content) ->
+      send_message_on ~idempotency_key t.handle ~request_on ~timing content
+    | Cancel_pending
+        { expected_generation
+        ; expected_pending_revision
+        ; history_id
+        ; expected_content_revision
+        } ->
+      cancel_pending_input_on
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~expected_generation
+        ~expected_pending_revision
+        ~history_id
+        ~expected_content_revision
+    | Replace_pending
+        ( { expected_generation
+          ; expected_pending_revision
+          ; history_id
+          ; expected_content_revision
+          }
+        , text ) ->
+      replace_pending_input_on
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~expected_generation
+        ~expected_pending_revision
+        ~history_id
+        ~expected_content_revision
+        ~text
+    | Edit_history { generation; revision; edit } ->
+      edit_history_on
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~expected_generation:generation
+        ~expected_revision:revision
+        edit
+    | Continue_history { generation; revision } ->
+      continue_history_with_guard
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~guard:None
+        ~expected_generation:generation
+        ~expected_revision:revision
+    | Update_configuration { generation; revision; patch } ->
+      update_configuration_on
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~expected_generation:generation
+        ~expected_revision:revision
+        patch
+    | Update_metadata { metadata_revision; patch } ->
+      update_metadata_on
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~expected_metadata_revision:metadata_revision
+        ~patch
+    | Update_organization { metadata_revision; patch } ->
+      update_organization_on
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~host_id:(P.Session_ref.server_id t.reference)
+        ~expected_metadata_revision:metadata_revision
+        ~patch
+    | Respond_permission { id; generation; choice; reason } ->
+      respond_permission_on
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~permission_id:id
+        ~permission_generation:generation
+        ~choice
+        ~reason
+    | Start_run { generation; revision; mode; input } ->
+      start_run_on
+        ~idempotency_key
+        t.handle
+        ~request_on
+        ~generation
+        ~expected_revision:revision
+        ~mode
+        ~input
+  ;;
+
+  let require_family t features =
+    let%bind.Result () = can_read t in
+    let selected = (Lane.admitted_as t.lane).enabled_features in
+    if
+      List.exists features ~f:(fun feature ->
+        List.mem selected feature ~equal:String.equal)
+    then Ok ()
+    else
+      Error
+        (P.Error.create
+           Incompatible_protocol
+           ~message:"no feature for these session controls was negotiated"
+           ~retryable:false
+           ())
+  ;;
+
+  let goals t =
+    let%map.Result () =
+      require_family t [ P.Goal_query.Features.inspect; P.Goal_control.Features.control ]
+    in
+    Goal_controls.create_selected t.lane ~session:t.reference ~attachment:(fun () ->
+      t.attachment_id)
+  ;;
+
+  let recurrences t =
+    let%map.Result () =
+      require_family
+        t
+        [ P.Recurrence_query.Features.inspect; P.Recurrence_control.Features.control ]
+    in
+    Recurrence_controls.create_selected t.lane ~session:t.reference ~attachment:(fun () ->
+      t.attachment_id)
+  ;;
+
+  let instructions t =
+    let%map.Result () = can_read t in
+    Instruction_controls.create_selected
+      t.lane
+      ~session_id:t.handle.session_id
+      ~attachment:(fun () -> t.attachment_id)
+  ;;
+
+  let runs t =
+    let%map.Result () = can_read t in
+    Run_views.create_selected t.lane ~server_id:(P.Session_ref.server_id t.reference)
+  ;;
+
+  let recovery_windows t =
+    let%map.Result () =
+      require_family
+        t
+        [ P.Recovery_query.Features.windows
+        ; P.Recovery_history_request.feature
+        ; P.Recovery_text_range.feature
+        ; P.Recovery_asset_read.feature
+        ; P.Recovery_rollover_control.feature
+        ; P.Recovery_followup.feature
+        ; P.Recovery_note_share_control.feature
+        ]
+    in
+    Recovery_windows.Selected.create t.lane
+  ;;
+end

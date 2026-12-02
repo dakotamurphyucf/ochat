@@ -282,6 +282,7 @@ module Harness = struct
     ; mutable disconnect : unit Eio.Promise.u option
     ; mutable open_clients : int
     ; mutable last_client : C.Connection.t option
+    ; mutable on_forward : P.Command.t -> P.Command.t
     ; mutable on_request :
         P.Command.t
         -> forward:(unit -> (P.Public.Result.t, P.Error.t) result)
@@ -293,6 +294,7 @@ module Harness = struct
     ; disconnect = None
     ; open_clients = 0
     ; last_client = None
+    ; on_forward = Fn.id
     ; on_request = (fun _ ~forward -> forward ())
     }
   ;;
@@ -313,7 +315,7 @@ module Harness = struct
         C.Transport.create
           ~request:(fun request ->
             t.on_request request ~forward:(fun () ->
-              C.Connection.request connection request))
+              C.Connection.request connection (t.on_forward request)))
           ~next_notification:(fun () ->
             Eio.Fiber.first
               (fun () ->
@@ -569,6 +571,344 @@ let lost_send_reconnects () =
     "lost send reply, same-authority reconnect, and one original receipt and inference"
 ;;
 
+let selected_pending_workflow () =
+  let module Selected = Controller.Selected in
+  let module Commands = C.Reconnect.Selected in
+  let entered, enter = Eio.Promise.create () in
+  let provider_calls = ref 0 in
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ ->
+      Int.incr provider_calls;
+      Eio.Promise.resolve enter ();
+      Eio.Fiber.await_cancel ())
+    (fun env options peer ->
+       let hold_configuration, configuration_held = Eio.Promise.create () in
+       let release_configuration, free_configuration = Eio.Promise.create () in
+       let reinitialize_held, hold_reinitialize = Eio.Promise.create () in
+       let release_initialize, free_initialize = Eio.Promise.create () in
+       let run_response_held, hold_run_response = Eio.Promise.create () in
+       let release_run_response, free_run_response = Eio.Promise.create () in
+       let hold_read = ref false in
+       let attaches = ref 0 in
+       let narrow = ref false in
+       let replacements = ref [] in
+       let goal_reads = ref 0 in
+       let goal_writes = ref 0 in
+       let run_reads = ref 0 in
+       let organization_writes = ref 0 in
+       peer.on_forward
+       <- (function
+            | Protocol_initialize request when !narrow ->
+              let features =
+                List.filter request.features ~f:(fun feature ->
+                  not (String.equal feature P.Goal_query.Features.inspect))
+              in
+              Protocol_initialize { request with features }
+            | request -> request);
+       peer.on_request
+       <- (fun command ~forward ->
+            match command with
+            | Protocol_initialize _ when !narrow ->
+              Eio.Promise.resolve hold_reinitialize ();
+              Eio.Promise.await release_initialize;
+              (match forward () |> ok with
+               | Non_history result ->
+                 (match P.Public.Result.Non_history.value result with
+                  | Protocol_initialize initialized ->
+                    let principal =
+                      { initialized.principal with
+                        scopes =
+                          Set.remove initialized.principal.scopes Manage_organization
+                      }
+                    in
+                    assert (
+                      List.mem
+                        initialized.enabled_features
+                        P.Goal_control.Features.control
+                        ~equal:String.equal
+                      && not
+                           (List.mem
+                              initialized.enabled_features
+                              P.Goal_query.Features.inspect
+                              ~equal:String.equal));
+                    request_result (Protocol_initialize { initialized with principal })
+                  | _ -> failwith "unexpected reinitialize reply")
+               | _ -> failwith "unexpected reinitialize envelope")
+            | Session_attach _ ->
+              Int.incr attaches;
+              forward ()
+            | Session_configuration_get _ when !hold_read ->
+              Eio.Promise.resolve configuration_held ();
+              Eio.Promise.await release_configuration;
+              forward ()
+            | Session_update_organization _ ->
+              Int.incr organization_writes;
+              forward ()
+            | Goal_query _ ->
+              Int.incr goal_reads;
+              forward ()
+            | Session_run _ ->
+              Int.incr run_reads;
+              let result = forward () in
+              ignore (ok result : P.Public.Result.t);
+              Eio.Promise.resolve hold_run_response ();
+              Eio.Promise.await release_run_response;
+              result
+            | Goal_control _ ->
+              Int.incr goal_writes;
+              forward ()
+            | Session_replace_pending_input request ->
+              replacements := request.target.idempotency_key :: !replacements;
+              ignore (forward () |> ok : P.Public.Result.t);
+              narrow := true;
+              Harness.drop_notifications peer;
+              Error (Harness.lost_reply ())
+            | _ -> forward ());
+       Harness.with_runtime peer ~f:(fun runtime ->
+         let controller =
+           start_controller
+             env
+             runtime
+             (Create (Embedded.session_spec options |> ok))
+             Read_write
+         in
+         let binding = Controller.bind controller |> ok in
+         let retired = Controller.bind controller |> ok in
+         let projection = idle binding in
+         let old = Selected.acquire controller ~binding |> ok in
+         let retiring = Selected.acquire controller ~binding:retired |> ok in
+         let child = Selected.goals retiring |> ok in
+         ignore (C.Goal_controls.list child |> ok : P.Goal_query.Result.outcome);
+         [%test_eq: int] !goal_reads 1;
+         (* This valid command shape targets a disposable fixture ID. If it
+            reaches the daemon, even a host rejection would fail this test. *)
+         let goal_intent =
+           P.Goal_command.create
+             ~session_id:(P.Session_ref.session_id (Selected.reference retiring))
+             ~generation:(Selected.generation retiring)
+             ~source:None
+             ~expected_catalog_revision:0L
+             ~expected_goal_revision:(Some 0L)
+             ~key:(P.Idempotency_key.of_string "retired-desktop-goal-hold" |> ok)
+             ~mutation:(Hold (P.Id.Goal.create (), Operator_pause))
+           |> ok
+         in
+         hold_read := true;
+         let configuration = Selected.read retiring Commands.Configuration |> ok in
+         Eio.Promise.await hold_configuration;
+         Eio.Switch.run (fun sw ->
+           let runs = Selected.runs retiring |> ok in
+           let deliveries = ref 0 in
+           let watch () =
+             C.Run_views.watch
+               runs
+               ~sw
+               ~request:
+                 { session = Selected.reference retiring; run_id = P.Id.Run.create () }
+               ~on_result:(fun _ -> Int.incr deliveries)
+               ~on_error:(fun _ -> Int.incr deliveries)
+           in
+           let refresh = watch () in
+           let publish_sync_error = watch () in
+           refresh projection;
+           let queued, queue = Eio.Promise.create () in
+           let child_write =
+             Eio.Fiber.fork_promise ~sw (fun () ->
+               Eio.Promise.resolve queue ();
+               C.Goal_controls.command child goal_intent)
+           in
+           Eio.Promise.await queued;
+           Eio.Fiber.yield ();
+           let stale =
+             C.Projection.mark_stale
+               projection
+               (P.Error.create
+                  Snapshot_required
+                  ~message:"test stale projection"
+                  ~retryable:false
+                  ())
+           in
+           publish_sync_error stale;
+           Binding.close retired;
+           Eio.Promise.resolve free_configuration ();
+           expect_code Interrupted (Eio.Promise.await_exn child_write);
+           Eio.Fiber.yield ();
+           [%test_eq: int] !deliveries 0);
+         [%test_eq: int] !run_reads 0;
+         assert (
+           Option.is_none (Controller.Request.await configuration ~for_binding:retired));
+         [%test_eq: int] !goal_reads 1;
+         [%test_eq: int] !goal_writes 0;
+         hold_read := false;
+         Eio.Switch.run (fun sw ->
+           let retired = Controller.bind controller |> ok in
+           let selected = Selected.acquire controller ~binding:retired |> ok in
+           let views = Selected.runs selected |> ok in
+           let unexpected _ = failwith "retired Run watcher received a late reply" in
+           let refresh =
+             C.Run_views.watch
+               views
+               ~sw
+               ~request:
+                 { session = Selected.reference selected; run_id = P.Id.Run.create () }
+               ~on_result:unexpected
+               ~on_error:unexpected
+           in
+           refresh projection;
+           Eio.Promise.await run_response_held;
+           Binding.close retired;
+           Eio.Promise.resolve free_run_response ();
+           (* Wait for a separate binding's read through the same request lane. *)
+           ignore
+             (Selected.read old Commands.Configuration |> ok |> await binding |> ok
+              : P.Session_configuration.t));
+         [%test_eq: int] !run_reads 1;
+         Selected.write old (Send (Safe_boundary, content "hold the active root"))
+         |> ok
+         |> await binding
+         |> accepted
+         |> ignore;
+         Eio.Promise.await entered;
+         let root = admitted_operation binding in
+         let sent =
+           Selected.write
+             old
+             (Send (After_current_operation, content "original queue text"))
+           |> ok
+           |> await binding
+           |> accepted
+         in
+         [%test_eq: P.Method_result.Send_message.disposition] sent.disposition Deferred;
+         let page = P.Page.Request.create ~limit:8 () |> ok in
+         let pending =
+           Selected.read old (Pending_inputs page) |> ok |> await binding |> ok
+         in
+         let original = List.hd_exn pending.page.items in
+         [%test_eq: P.History.Id.t] original.history.id sent.history_id;
+         let target =
+           Commands.
+             { expected_generation = original.generation
+             ; expected_pending_revision = pending.pending_revision
+             ; history_id = original.history.id
+             ; expected_content_revision = original.history.content_revision
+             }
+         in
+         let replacement =
+           Selected.write old (Replace_pending (target, "edited queue text")) |> ok
+         in
+         Eio.Promise.await reinitialize_held;
+         assert (not (Selected.is_current old));
+         expect_code Interrupted (Selected.acquire controller ~binding);
+         expect_code Interrupted (Selected.read old (Pending_input original.history.id));
+         assert (
+           Option.is_none (Controller.Request.await replacement ~for_binding:binding));
+         Eio.Promise.resolve free_initialize ();
+         let _, (projection, _) = ready binding in
+         let current = Selected.acquire controller ~binding |> ok in
+         [%test_eq: int] !attaches 2;
+         [%test_eq: P.Session_ref.t] (Selected.reference current) (Selected.reference old);
+         let control_only = Selected.goals current |> ok in
+         expect_code Incompatible_protocol (C.Goal_controls.list control_only);
+         let control_intent =
+           P.Goal_command.create
+             ~session_id:(P.Session_ref.session_id (Selected.reference current))
+             ~generation:(Selected.generation current)
+             ~source:None
+             ~expected_catalog_revision:0L
+             ~expected_goal_revision:(Some 0L)
+             ~key:(P.Idempotency_key.of_string "desktop-control-only-goal-hold" |> ok)
+             ~mutation:goal_intent.mutation
+           |> ok
+         in
+         (* The exact test Goal does not exist. Only dispatch is required here. *)
+         ignore
+           (C.Goal_controls.command control_only control_intent
+            : (P.Goal_command_receipt.t, P.Error.t) result);
+         [%test_eq: int] !goal_writes 1;
+         [%test_eq: int] !goal_reads 1;
+         let update =
+           Commands.Update_organization
+             { metadata_revision = (fields projection).session.metadata_revision
+             ; patch =
+                 P.Session_organization.Patch.create
+                   ~project:Keep
+                   ~add_collections:[]
+                   ~remove_collections:[]
+                 |> ok
+             }
+         in
+         expect_code Permission_denied (Selected.can_write current update);
+         expect_code Permission_denied (Selected.write current update);
+         [%test_eq: int] !organization_writes 0;
+         let token =
+           Binding.read binding |> Option.value_exn |> State.pending |> List.hd_exn
+         in
+         let identity = Controller.Pending.identity token in
+         [%test_eq: string] identity.method_name "session.replace_pending_input";
+         [%test_eq: P.Idempotency_key.t option]
+           identity.idempotency_key
+           (List.hd !replacements);
+         let receipt =
+           Controller.reconcile controller ~binding token |> ok |> await binding |> ok
+         in
+         (match receipt with
+          | Committed (Session_mutation { session_id; _ }) ->
+            [%test_eq: P.Id.Session.t]
+              session_id
+              (P.Session_ref.session_id (Selected.reference current))
+          | _ -> raise_s [%sexp (receipt : P.Command_receipt.t)]);
+         let read =
+           Selected.read current (Pending_input original.history.id)
+           |> ok
+           |> await binding
+           |> ok
+         in
+         let item =
+           match read with
+           | Pending item ->
+             [%test_eq: P.History.Id.t] item.history.id original.history.id;
+             [%test_eq: int64]
+               (P.History.Content_revision.to_int64 item.history.content_revision)
+               (Int64.succ
+                  (P.History.Content_revision.to_int64 original.history.content_revision));
+             item
+           | _ -> raise_s [%sexp (read : P.Pending_query.Outcome.t)]
+         in
+         let pending =
+           Selected.read current (Pending_inputs page) |> ok |> await binding |> ok
+         in
+         let cancelled =
+           Selected.write
+             current
+             (Cancel_pending
+                { target with
+                  expected_pending_revision = pending.pending_revision
+                ; expected_content_revision = item.history.content_revision
+                })
+           |> ok
+           |> await binding
+           |> accepted
+         in
+         (match cancelled.outcome with
+          | Cancelled id -> [%test_eq: P.History.Id.t] id sent.history_id
+          | _ -> failwith "fresh selected cancellation did not settle the pending item");
+         [%test_eq: int] (List.length !replacements) 1;
+         [%test_eq: int] !provider_calls 1;
+         assert (List.is_empty (Binding.read binding |> Option.value_exn |> State.pending));
+         Controller.cancel
+           controller
+           ~binding
+           ~generation:root.generation
+           ~operation_id:root.id
+         |> ok
+         |> await binding
+         |> accepted
+         |> ignore);
+       [%test_eq: int] peer.open_clients 0);
+  print_endline
+    "selected pending CAS reconnects with the original key and retires old children"
+;;
+
 let authority_fence () =
   let run ~change_principal =
     Harness.with_host
@@ -612,6 +952,7 @@ let authority_fence () =
            in
            let binding = Controller.bind controller |> ok in
            let latest, _ = ready binding in
+           let selected = Controller.Selected.acquire controller ~binding |> ok in
            assert (Option.is_some (State.session latest));
            let queued_completion =
              Controller.history_page controller ~binding ~position:Latest |> ok
@@ -628,6 +969,10 @@ let authority_fence () =
            [%test_eq: P.Error.code] error.code Permission_denied;
            assert (Option.is_none (State.session fenced));
            assert (List.is_empty (State.pending fenced));
+           expect_code Permission_denied (Controller.Selected.acquire controller ~binding);
+           expect_code
+             Interrupted
+             (Controller.Selected.read selected C.Reconnect.Selected.Configuration);
            assert (
              not (Controller.Request.is_current queued_completion ~for_binding:binding));
            assert (
@@ -732,7 +1077,7 @@ let detach_and_borrowed_quit () =
 let obsolete_initialization () =
   Harness.with_host
     ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
-    (fun env _ peer ->
+    (fun env options peer ->
        let attach_calls = ref 0 in
        let blocking_lane, block_lane = Eio.Promise.create () in
        let release_lane, release = Eio.Promise.create () in
@@ -810,9 +1155,41 @@ let obsolete_initialization () =
                     reviewed.limits.max_event_bytes
                     current.limits.max_event_bytes));
              Eio.Promise.await_exn attached |> expect_code Interrupted));
-       [%test_eq: int] !attach_calls 0);
+       [%test_eq: int] !attach_calls 0;
+       let connection = Harness.connect peer () |> ok in
+       Exn.protect
+         ~finally:(fun () -> C.Connection.close connection)
+         ~f:(fun () ->
+           let initialize max_inbound_event_bytes =
+             C.Session_handle.initialize
+               ~max_inbound_event_bytes
+               connection
+               ~implementation_name:"desktop-stale-selection-test"
+               ~implementation_version:"dev"
+             |> ok
+           in
+           ignore (initialize (64 * 1024) : P.Initialize.Response.t);
+           Eio.Switch.run (fun sw ->
+             let handle =
+               C.Session_handle.create
+                 ~sw
+                 ~clock:(Eio.Stdenv.clock env)
+                 ~connection
+                 ~spec:(Embedded.session_spec options |> ok)
+                 ~mode:Read_write
+                 ~subscribe:false
+                 ()
+               |> ok
+             in
+             let select () =
+               C.Session_handle.Selected.create handle ~still_selected:(fun () -> true)
+             in
+             let selected = select () |> ok in
+             ignore (initialize (128 * 1024) : P.Initialize.Response.t);
+             assert (not (C.Session_handle.Selected.is_current selected));
+             expect_code Interrupted (select ()))));
   print_endline
-    "queued same-authority reinitialization invalidates an older attachment proof"
+    "same-authority reinitialization invalidates earlier attachment and selection proofs"
 ;;
 
 let quit_during_reconnect () =
@@ -1049,6 +1426,7 @@ let () =
   live_workflow ();
   create_receipt_and_exact_retry ();
   lost_send_reconnects ();
+  selected_pending_workflow ();
   authority_fence ();
   detach_and_borrowed_quit ();
   obsolete_initialization ();

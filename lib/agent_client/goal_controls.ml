@@ -4,15 +4,30 @@ module Q = P.Goal_query
 module W = P.Goal_control
 
 type t =
-  { connection : Connection.t
+  { initialization : unit -> P.Initialize.Response.t option
+  ; request : P.Command.t -> (P.Method_result.t, P.Error.t) result
   ; session : P.Session_ref.t
   ; attachment : (unit -> P.Id.Attachment.t) option
   }
 
-let create connection ~session ?attachment () = { connection; session; attachment }
+let create connection ~session ?attachment () =
+  { initialization = (fun () -> Connection.initialization connection)
+  ; request = Connection.request_without_history connection
+  ; session
+  ; attachment
+  }
+;;
+
+let create_selected selected ~session ~attachment =
+  { initialization = (fun () -> Some (Connection.Selected_session.admitted_as selected))
+  ; request = Connection.Selected_session.request selected
+  ; session
+  ; attachment = Some attachment
+  }
+;;
 
 let check_host t =
-  match Connection.initialization t.connection with
+  match t.initialization () with
   | None ->
     Error (P.Error.invalid_request "Goal operations require an initialized connection")
   | Some initialized ->
@@ -26,9 +41,7 @@ let matches_query t result = P.Session_ref.equal t.session (Q.Result.session res
 let query t target =
   let%bind.Result () = check_host t in
   let attachment_id = Option.map t.attachment ~f:(fun attachment -> attachment ()) in
-  Connection.request_without_history
-    t.connection
-    (P.Command.Goal_query { session = t.session; attachment_id; target })
+  t.request (P.Command.Goal_query { session = t.session; attachment_id; target })
 ;;
 
 let list t =
@@ -64,11 +77,11 @@ let control t create intent =
     | None -> Error (P.Error.invalid_request "Goal mutation requires a writer attachment")
   in
   let%bind.Result request = create ~session:t.session ~attachment_id intent in
-  Connection.request_without_history t.connection (P.Command.Goal_control request)
+  t.request (P.Command.Goal_control request)
 ;;
 
 let matches_principal t principal_id =
-  Option.exists (Connection.initialization t.connection) ~f:(fun initialized ->
+  Option.exists (t.initialization ()) ~f:(fun initialized ->
     P.Id.Principal.equal initialized.principal.id principal_id)
 ;;
 

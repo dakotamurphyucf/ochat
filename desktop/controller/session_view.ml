@@ -152,16 +152,18 @@ module Request = struct
     { binding : Binding.t
     ; authority_epoch : Signal.t
     ; response : 'a Eio.Promise.t
+    ; still_current : unit -> bool
     }
 
-  let create (binding : Binding.t) response =
-    { binding; authority_epoch = binding.source.authority_epoch; response }
+  let create ?(still_current = fun () -> true) (binding : Binding.t) response =
+    { binding; authority_epoch = binding.source.authority_epoch; response; still_current }
   ;;
 
   let is_current t ~for_binding =
     phys_equal t.binding for_binding
     && Binding.active for_binding
-    && not (Signal.resolved t.authority_epoch)
+    && (not (Signal.resolved t.authority_epoch))
+    && t.still_current ()
   ;;
 
   let await t ~for_binding =

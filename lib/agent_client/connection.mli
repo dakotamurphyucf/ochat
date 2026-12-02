@@ -2,6 +2,10 @@
 
 type t
 
+(** Uncertain original command identity, retained across lost replies. It may
+    contain private attachment data and is never a serializable public profile. *)
+type pending_command
+
 val create : Transport.t -> t
 
 val request
@@ -37,6 +41,44 @@ val request_selected_control
   -> Agent_protocol.Command.t
   -> (Agent_protocol.Method_result.t, Agent_protocol.Error.t) result
 
+(** A finite set of typed session clients can share the same guarded request
+    lane. The selected value carries no transport or lifecycle API. *)
+module Selected_session : sig
+  type connection = t
+  type t
+  type access
+
+  val read : ?feature:string -> unit -> access
+  val write : ?feature:string -> unit -> access
+  val permission : access
+  val organize : access
+
+  val create
+    :  connection
+    -> guard:Selection_guard.t
+    -> mode:Agent_protocol.Session.attachment_mode
+    -> session:Agent_protocol.Session_ref.t
+    -> attachment_id:Agent_protocol.Id.Attachment.t
+    -> t
+
+  val is_current : t -> bool
+
+  (** The immutable proof at attachment admission. It supplies reply affinity
+      and must never be used independently to admit a request. *)
+  val admitted_as : t -> Agent_protocol.Initialize.Response.t
+
+  val require : t -> access -> (unit, Agent_protocol.Error.t) result
+
+  val request
+    :  t
+    -> Agent_protocol.Command.t
+    -> (Agent_protocol.Method_result.t, Agent_protocol.Error.t) result
+
+  (** Intents remain in the physical owner's ledger even after retirement.
+      The caller settles them through the reconnecting owner. *)
+  val pending_commands : t -> pending_command list
+end
+
 type recovery_command =
   | Enable of Agent_protocol.Recovery_query.Enable.t
   | List_windows of Agent_protocol.Recovery_query.List_windows.t
@@ -47,6 +89,11 @@ type recovery_command =
   | Request_rollover of Agent_protocol.Recovery_rollover_control.Request.t
   | Control_followup of Agent_protocol.Recovery_followup.t
   | Note_shares of Agent_protocol.Recovery_note_share_control.Request.t
+
+val request_selected_recovery
+  :  Selected_session.t
+  -> recovery_command
+  -> (Agent_protocol.Method_result.t, Agent_protocol.Error.t) result
 
 (** Process a recovery command on the ordinary request lane under the same
     successful physical Initialize, including after a suspended reply. *)
@@ -68,6 +115,23 @@ val attach_session
   -> ?initialized_as:Agent_protocol.Initialize.Response.t
   -> Agent_protocol.Session.Attach_request.t
   -> (Agent_protocol.Public.Result.Attach.t, Agent_protocol.Error.t) result
+
+(** Return the exact physical Initialize present at serialized admission.
+    A handle derived from the returned attachment may only use that proof. *)
+val attach_session_with_identity
+  :  t
+  -> ?initialized_as:Agent_protocol.Initialize.Response.t
+  -> Agent_protocol.Session.Attach_request.t
+  -> ( Agent_protocol.Public.Result.Attach.t * Agent_protocol.Initialize.Response.t option
+       , Agent_protocol.Error.t )
+       result
+
+val create_session_with_identity
+  :  t
+  -> Agent_protocol.Session.Create_request.t
+  -> ( Agent_protocol.Public.Result.Create.t * Agent_protocol.Initialize.Response.t option
+       , Agent_protocol.Error.t )
+       result
 
 (** Fixed-bound bootstrap for the actual installed Developer handler inventory.
     A successful Initialize selecting developer.run is required; no peer-supplied
@@ -159,10 +223,6 @@ val release_notifications : notification_lease -> unit
 val next_notification : t -> Agent_protocol.Envelope.t option
 
 val close : t -> unit
-
-(** Uncertain original command identity, retained across lost replies. It may
-    contain private attachment data and is never a serializable public profile. *)
-type pending_command
 
 module Pending_identity : sig
   (** Non-authority recovery coordinates from the retained original request.

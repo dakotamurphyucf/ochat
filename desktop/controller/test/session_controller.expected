@@ -1,9 +1,10 @@
 bounded live Embedded session, exact submission, identified cancellation, and coalesced bindings
 lost create reply, one coalesced receipt, and exact create-then-attach retry
 lost send reply, same-authority reconnect, and one original receipt and inference
+selected pending CAS reconnects with the original key and retires old children
 wrong host and wrong principal fence stale views and queued effects
 retryable detach keeps the live handle and original key; borrowed quit closes only clients
-queued same-authority reinitialization invalidates an older attachment proof
+same-authority reinitialization invalidates earlier attachment and selection proofs
 quit cancels and joins an in-flight reconnect candidate
 owned quit releases durable storage and exact retained selection starts only on command
 reconnect releases the old bounded projection while the new session is live

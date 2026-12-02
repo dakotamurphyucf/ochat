@@ -415,11 +415,12 @@ let request t command =
 
 let initialization t = if Atomic.get t.closed then None else Atomic.get t.initialization
 
-let attach_session t ?initialized_as request =
+let session_admission t ?initialized_as command extract =
   with_request_lock t (fun () ->
+    let admitted_as = initialization t in
     let still_current =
       Option.for_all initialized_as ~f:(fun expected ->
-        Option.exists (initialization t) ~f:(phys_equal expected))
+        Option.exists admitted_as ~f:(phys_equal expected))
     in
     if not still_current
     then
@@ -429,11 +430,27 @@ let attach_session t ?initialized_as request =
            ~message:"connection initialization changed before session attach"
            ~retryable:true
            ())
-    else (
-      match request_locked t (Session_attach request) with
-      | Ok (Session_attach response) -> Ok response
-      | Error _ as failure -> failure
-      | Ok _ -> Error (P.Error.invalid_request "unexpected session.attach result")))
+    else
+      let open Result.Let_syntax in
+      let%bind result = request_locked t command in
+      let%map response = extract result in
+      response, admitted_as)
+;;
+
+let attach_session_with_identity t ?initialized_as request =
+  session_admission t ?initialized_as (Session_attach request) (function
+    | Session_attach response -> Ok response
+    | _ -> Error (P.Error.invalid_request "unexpected session.attach result"))
+;;
+
+let attach_session t ?initialized_as request =
+  attach_session_with_identity t ?initialized_as request |> Result.map ~f:fst
+;;
+
+let create_session_with_identity t request =
+  session_admission t (Session_create request) (function
+    | Session_create response -> Ok response
+    | _ -> Error (P.Error.invalid_request "unexpected session.create result"))
 ;;
 
 let developer_error message =
@@ -1074,24 +1091,82 @@ module Selection_guard = struct
   let create ~initialized_as ~still_selected = { initialized_as; still_selected }
 end
 
-let request_selected_control t ~(guard : Selection_guard.t) command =
+let selection_changed () =
+  P.Error.create
+    Interrupted
+    ~message:"session command selection or connection changed"
+    ~retryable:false
+    ()
+;;
+
+let selection_is_current t (guard : Selection_guard.t) =
+  Option.exists (initialization t) ~f:(phys_equal guard.initialized_as)
+  && guard.still_selected ()
+;;
+
+let request_selected_control t ~guard command =
   match command with
   | P.Command.Session_continue_history _ | Session_cancel_operation _ | Session_compact _
     ->
     with_request_lock t (fun () ->
-      if
-        Option.exists (initialization t) ~f:(phys_equal guard.initialized_as)
-        && guard.still_selected ()
+      if selection_is_current t guard
       then non_history_response (request_locked t command)
-      else
-        Error
-          (P.Error.create
-             Interrupted
-             ~message:"session command selection or connection changed"
-             ~retryable:false
-             ()))
+      else Error (selection_changed ()))
   | _ -> Error (P.Error.invalid_request "expected selected session control")
 ;;
+
+module Selected_session = struct
+  module Policy = Selected_session_policy
+
+  type access = Policy.access
+
+  let read = Policy.read
+  let write ?feature () = Policy.write ?feature ()
+  let permission = Policy.permission
+  let organize = Policy.organize
+
+  type connection = t
+
+  type t =
+    { connection : connection
+    ; guard : Selection_guard.t
+    ; mode : P.Session.attachment_mode
+    ; session : P.Session_ref.t
+    ; attachment_id : P.Id.Attachment.t
+    }
+
+  let create connection ~guard ~mode ~session ~attachment_id =
+    { connection; guard; mode; session; attachment_id }
+  ;;
+
+  let is_current t = selection_is_current t.connection t.guard
+  let admitted_as t = t.guard.initialized_as
+
+  let require t access =
+    if is_current t
+    then Policy.check access t.guard.initialized_as t.mode
+    else Error (selection_changed ())
+  ;;
+
+  let request t command =
+    let open Result.Let_syntax in
+    let%bind access =
+      Policy.for_command ~session:t.session ~attachment_id:t.attachment_id command
+    in
+    with_request_lock t.connection (fun () ->
+      let%bind () = require t access in
+      let result = non_history_response (request_locked t.connection command) in
+      (* Discard read results after selection retirement. Mutation results
+         still belong to the original admitted request and its receipt. *)
+      if access.Policy.writes || is_current t
+      then result
+      else Error (selection_changed ()))
+  ;;
+
+  let pending_commands t =
+    Eio.Mutex.use_ro t.connection.mutex (fun () -> t.connection.pending)
+  ;;
+end
 
 type recovery_command =
   | Enable of P.Recovery_query.Enable.t
@@ -1104,19 +1179,24 @@ type recovery_command =
   | Control_followup of P.Recovery_followup.t
   | Note_shares of P.Recovery_note_share_control.Request.t
 
+let recovery_command = function
+  | Enable request -> P.Command.Recovery_enable request
+  | List_windows request -> P.Command.Recovery_windows request
+  | Query_history request -> P.Command.Recovery_history request
+  | Read_text request -> P.Command.Recovery_range request
+  | Read_asset request -> P.Command.Recovery_asset_read request
+  | Inspect_rollover request -> P.Command.Recovery_status request
+  | Request_rollover request -> P.Command.Recovery_rollover request
+  | Control_followup request -> P.Command.Recovery_followup request
+  | Note_shares request -> P.Command.Recovery_note_shares request
+;;
+
+let request_selected_recovery selected command =
+  Selected_session.request selected (recovery_command command)
+;;
+
 let request_recovery t ~initialized_as command =
-  let command =
-    match command with
-    | Enable request -> P.Command.Recovery_enable request
-    | List_windows request -> P.Command.Recovery_windows request
-    | Query_history request -> P.Command.Recovery_history request
-    | Read_text request -> P.Command.Recovery_range request
-    | Read_asset request -> P.Command.Recovery_asset_read request
-    | Inspect_rollover request -> P.Command.Recovery_status request
-    | Request_rollover request -> P.Command.Recovery_rollover request
-    | Control_followup request -> P.Command.Recovery_followup request
-    | Note_shares request -> P.Command.Recovery_note_shares request
-  in
+  let command = recovery_command command in
   let check () =
     if Option.exists (initialization t) ~f:(phys_equal initialized_as)
     then Ok ()

@@ -138,3 +138,53 @@ val history_page
 (** Retire all bindings, settle client cleanup, and wait for the controller
     fibers to join. The app runtime also calls this lifecycle on quit. *)
 val close : t -> unit
+
+(** A selection issued to one mounted binding. Reacquire it after
+    an authorized reattach. Queued work stays on the original physical request
+    lane and reads are suppressed when their selected binding or basis retires.
+    Receipt custody remains with the controller even if a view closes. *)
+module Selected : sig
+  type controller = t
+  type t
+
+  val acquire : controller -> binding:Binding.t -> (t, Agent_protocol.Error.t) result
+  val reference : t -> Agent_protocol.Session_ref.t
+  val generation : t -> int
+
+  (** The admitted identifier for building recovery requests. The active
+      selected capability is still required at actual admission. *)
+  val attachment_id : t -> Agent_protocol.Id.Attachment.t
+
+  val is_current : t -> bool
+
+  val can_write
+    :  t
+    -> _ Agent_client.Reconnect.Selected.write
+    -> (unit, Agent_protocol.Error.t) result
+
+  val read
+    :  t
+    -> 'a Agent_client.Reconnect.Selected.read
+    -> (('a, Agent_protocol.Error.t) result Request.t, Agent_protocol.Error.t) result
+
+  val write
+    :  t
+    -> 'a Agent_client.Reconnect.Selected.write
+    -> ('a Outcome.t Request.t, Agent_protocol.Error.t) result
+
+  val goals : t -> (Agent_client.Goal_controls.t, Agent_protocol.Error.t) result
+
+  val recurrences
+    :  t
+    -> (Agent_client.Recurrence_controls.t, Agent_protocol.Error.t) result
+
+  val instructions
+    :  t
+    -> (Agent_client.Instruction_controls.t, Agent_protocol.Error.t) result
+
+  val runs : t -> (Agent_client.Run_views.t, Agent_protocol.Error.t) result
+
+  val recovery_windows
+    :  t
+    -> (Agent_client.Recovery_windows.Selected.t, Agent_protocol.Error.t) result
+end

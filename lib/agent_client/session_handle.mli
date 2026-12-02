@@ -348,3 +348,111 @@ val update_organization
   -> expected_metadata_revision:int64
   -> patch:Agent_protocol.Session_organization.Patch.t
   -> (Agent_protocol.Session.t, Agent_protocol.Error.t) result
+
+(** The selected handle is rooted in one verified physical Initialize and one
+    attachment generation. A successor attachment requires a new capability.
+    [still_selected] is checked under the OCH-790 request admission lane and
+    must never suspend. Typed child clients only use that lane. *)
+module Selected : sig
+  type handle = t
+  type t
+
+  type pending_target =
+    { expected_generation : int
+    ; expected_pending_revision : Agent_protocol.Pending_input.Revision.t
+    ; history_id : Agent_protocol.History.Id.t
+    ; expected_content_revision : Agent_protocol.History.Content_revision.t
+    }
+
+  type _ read =
+    | Pending_inputs :
+        Agent_protocol.Page.Request.t
+        -> Agent_protocol.Pending_query.View.t read
+    | Pending_input :
+        Agent_protocol.History.Id.t
+        -> Agent_protocol.Pending_query.Outcome.t read
+    | Configuration : Agent_protocol.Session_configuration.t read
+
+  type _ write =
+    | Send :
+        Agent_protocol.Pending_input.Timing.t * Agent_protocol.Session.Message_content.t
+        -> Agent_protocol.Method_result.Send_message.t write
+    | Cancel_pending : pending_target -> Agent_protocol.Pending_control.Result.t write
+    | Replace_pending :
+        pending_target * string
+        -> Agent_protocol.Pending_control.Result.t write
+    | Edit_history :
+        { generation : int
+        ; revision : int64
+        ; edit : Agent_protocol.History_edit.t
+        }
+        -> Agent_protocol.Method_result.History_edit.t write
+    | Continue_history :
+        { generation : int
+        ; revision : int64
+        }
+        -> Agent_protocol.Method_result.History_continue.t write
+    | Update_configuration :
+        { generation : int
+        ; revision : int64
+        ; patch : Agent_protocol.Session_configuration.Patch.t
+        }
+        -> Agent_protocol.Session_configuration.t write
+    | Update_metadata :
+        { metadata_revision : int64
+        ; patch : Agent_protocol.Session_metadata.Patch.t
+        }
+        -> Agent_protocol.Session.t write
+    | Update_organization :
+        { metadata_revision : int64
+        ; patch : Agent_protocol.Session_organization.Patch.t
+        }
+        -> Agent_protocol.Session.t write
+    | Respond_permission :
+        { id : Agent_protocol.Id.Permission.t
+        ; generation : int
+        ; choice : Agent_protocol.Permission.choice
+        ; reason : string option
+        }
+        -> Agent_protocol.Permission.t write
+    | Start_run :
+        { generation : int
+        ; revision : int64
+        ; mode : Agent_protocol.Run.Mode.t
+        ; input : Agent_protocol.Run_start.Input.t
+        }
+        -> Agent_protocol.Run_receipt.t write
+
+  val create
+    :  handle
+    -> still_selected:(unit -> bool)
+    -> (t, Agent_protocol.Error.t) result
+
+  val reference : t -> Agent_protocol.Session_ref.t
+  val generation : t -> int
+
+  (** The admitted identifier for building recovery requests. The active
+      selected capability is still required at actual admission. *)
+  val attachment_id : t -> Agent_protocol.Id.Attachment.t
+
+  val is_current : t -> bool
+  val can_read : t -> (unit, Agent_protocol.Error.t) result
+  val can_write : t -> 'a write -> (unit, Agent_protocol.Error.t) result
+  val read : t -> 'a read -> ('a, Agent_protocol.Error.t) result
+
+  type 'a prepared
+
+  (** A fresh user action fixes its key and exact selection before scheduling. *)
+  val prepare : t -> 'a write -> ('a prepared, Agent_protocol.Error.t) result
+
+  val key : _ prepared -> Agent_protocol.Idempotency_key.t
+  val execute : 'a prepared -> ('a, Agent_protocol.Error.t) result
+  val pending_commands : t -> Connection.pending_command list
+  (** A family is available when any of its features was negotiated. Each
+      operation independently checks its own feature and authority. *)
+  val goals : t -> (Goal_controls.t, Agent_protocol.Error.t) result
+  val recurrences : t -> (Recurrence_controls.t, Agent_protocol.Error.t) result
+  val instructions : t -> (Instruction_controls.t, Agent_protocol.Error.t) result
+  val runs : t -> (Run_views.t, Agent_protocol.Error.t) result
+  val recovery_windows : t -> (Recovery_windows.Selected.t, Agent_protocol.Error.t) result
+end
