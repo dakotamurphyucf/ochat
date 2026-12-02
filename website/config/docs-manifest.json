@@ -1883,6 +1883,14 @@
     "provenance": "authored"
   },
   {
+    "id": "development/gpuio-preview-qualification",
+    "source": "docs-src/development/gpuio-preview-qualification.md",
+    "disposition": "repository-only",
+    "title": "GPUIO developer preview qualification for Ochat",
+    "reviewNote": "Contributor evidence for a pinned experimental GPUIO release and its macOS dependency qualification.",
+    "provenance": "authored"
+  },
+  {
     "id": "development/library-reference-remediation",
     "source": "docs-src/development/library-reference-remediation.md",
     "disposition": "repository-only",

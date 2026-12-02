@@ -1,0 +1,6 @@
+(executable
+ (name macos_probe)
+ (libraries core eio eio.unix ochat.private_storage gpuio gpuio.bonsai gpuio.eio bonsai)
+ (preprocess
+  (pps ppx_jane))
+ (modes exe))
