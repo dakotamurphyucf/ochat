@@ -53,13 +53,15 @@ type slots =
     outside the view. Shell route entry focuses the first eligible native control
     in that route's surface. A slot with a specific surviving focus target can use
     its widget's public focus controller once mounted. Modal focus restoration
-    uses GPUIO's native policy. *)
+    uses GPUIO's native policy. [studio_expanded] temporarily hides the sidebar
+    and its toggle on the Studio route without changing saved sidebar state. *)
 val component
   :  ?initial_route:Route.t
   -> ?on_route:(Route.t -> action)
   -> ?overlay:
        (layout:Layout.t -> resources:Resources.registered -> action Gpuio.View.t option)
          Bonsai.Cont.t
+  -> ?studio_expanded:bool Bonsai.Cont.t
   -> app:Gpuio_eio.App.t
   -> resources:Resources.t
   -> window:Gpuio_eio.App.Window.t

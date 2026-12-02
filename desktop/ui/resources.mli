@@ -49,3 +49,6 @@ val icon
 (** Passive toolbar glyph. The same native presenter paints the text fallback
     while the SVG is loading, missing or invalid. Use inside the named button. *)
 val toolbar_glyph : registered -> Icon.t -> fallback:string -> 'action Gpuio.View.t
+
+(** Decorative full-canvas brush for the expanded REPL. *)
+val repl_glow : registered -> style:Gpuio.Style.t -> 'action Gpuio.View.t option

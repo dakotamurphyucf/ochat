@@ -10,6 +10,19 @@ module Panel : sig
   [@@deriving enumerate, equal, sexp_of]
 end
 
+val height : selected:Panel.t -> width:float -> window_height:float -> float
+
+(** The native tab strip when a retained body is mounted by the caller. *)
+val header
+  :  width:float
+  -> selected:Panel.t
+  -> expanded:bool
+  -> available:(Panel.t -> bool)
+  -> resources:Ochat_desktop_ui.Resources.registered
+  -> on_select:(Panel.t -> 'action)
+  -> on_toggle:(unit -> 'action)
+  -> 'action Gpuio.View.t
+
 val render
   :  selected:Panel.t
   -> expanded:bool

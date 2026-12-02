@@ -43,12 +43,24 @@ module Icon = struct
   ;;
 end
 
-type t = (Icon.t * Asset.Source.t) list
-type registered = (Icon.t * Asset.Handle.t) list
+type resource =
+  | Icon of Icon.t
+  | Repl_glow
+[@@deriving equal]
+
+type t = (resource * Asset.Source.t) list
+type registered = (resource * Asset.Handle.t) list
+
+let resource_file = function
+  | Icon icon -> Icon.file icon
+  | Repl_glow -> "repl-glow.svg"
+;;
 
 let load root =
-  List.filter_map Icon.all ~f:(fun icon ->
-    let file = Eio.Path.(root / Icon.file icon) in
+  let resources = Repl_glow :: List.map Icon.all ~f:(fun icon -> Icon icon) in
+  List.filter_map resources ~f:(fun resource ->
+    let name = resource_file resource in
+    let file = Eio.Path.(root / name) in
     let bytes =
       try
         Eio.Path.with_open_in
@@ -59,14 +71,14 @@ let load root =
     in
     match bytes with
     | Error (`Msg message) ->
-      Eio.traceln "OChat resource %s: %s" (Icon.file icon) message;
+      Eio.traceln "OChat resource %s: %s" name message;
       None
     | Ok bytes ->
       (match Asset.Source.of_bytes ~format:Svg bytes with
        | Error error ->
-         Eio.traceln "OChat resource %s: %s" (Icon.file icon) (Error.to_string_hum error);
+         Eio.traceln "OChat resource %s: %s" name (Error.to_string_hum error);
          None
-       | Ok source -> Some (icon, source)))
+       | Ok source -> Some (resource, source)))
 ;;
 
 let empty = []
@@ -76,14 +88,14 @@ let register t ~app ~scope =
   let open Bonsai.Effect.Let_syntax in
   let rec loop registered = function
     | [] -> return (List.rev registered)
-    | (icon, source) :: rest ->
+    | (resource, source) :: rest ->
       let%bind result = Native_asset.register app ~scope source in
       (match result with
-       | Ok asset -> loop ((icon, Native_asset.handle asset) :: registered) rest
+       | Ok asset -> loop ((resource, Native_asset.handle asset) :: registered) rest
        | Error error ->
          Eio.traceln
            "OChat could not register %s: %s"
-           (Icon.file icon)
+           (resource_file resource)
            (Sexp.to_string_hum (Native_asset.Error.sexp_of_t error));
          loop registered rest)
   in
@@ -99,7 +111,7 @@ let icon_style size extra =
 
 let icon t name ~size ~color ?on_change () =
   let description = Image.Description.decorative in
-  match List.Assoc.find t name ~equal:Icon.equal with
+  match List.Assoc.find t (Icon name) ~equal:equal_resource with
   | None -> View.row ~style:(icon_style size []) []
   | Some asset ->
     (match name with
@@ -131,7 +143,7 @@ let icon t name ~size ~color ?on_change () =
 ;;
 
 let toolbar_glyph t name ~fallback =
-  let asset = List.Assoc.find t name ~equal:Icon.equal in
+  let asset = List.Assoc.find t (Icon name) ~equal:equal_resource in
   let text = Avatar.Fallback.create fallback |> Or_error.ok_exn in
   let transparent = Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:0 |> Or_error.ok_exn in
   let foreground = Color.rgb_exn 0x858b9c in
@@ -157,4 +169,12 @@ let toolbar_glyph t name ~fallback =
        ())
     ~fallback
   |> Or_error.ok_exn
+;;
+
+let repl_glow t ~style =
+  List.Assoc.find t Repl_glow ~equal:equal_resource
+  |> Option.map ~f:(fun asset ->
+    View.image
+      ~style
+      (Image.Config.create ~asset ~description:Image.Description.decorative ~fit:Fill ()))
 ;;

@@ -1,5 +1,6 @@
 (executable
  (name testing_dock_acceptance)
+ (modules testing_dock_acceptance)
  (enabled_if
   (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
@@ -17,7 +18,53 @@
   ochat.chatml_source
   ochat_desktop_ui
   studio_testing
-  studio_testing_native)
+  studio_testing_native
+  studio_test_fixture)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai))
+ (modes exe))
+
+(library
+ (name studio_test_fixture)
+ (wrapped false)
+ (modules testing_fixture)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  agent_server_test_support
+  core
+  eio
+  jsonaf
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat.chatml_source
+  studio_testing)
+ (preprocess
+  (pps ppx_jane)))
+
+(executable
+ (name repl_acceptance)
+ (modules repl_acceptance repl_fixture)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  bonsai
+  core
+  eio
+  eio_main
+  gpuio
+  gpuio.eio
+  jsonaf
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat.chatml_source
+  ochat_desktop_ui
+  studio_repl
+  studio_repl_native
+  studio_test_fixture
+  studio_testing)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai))
  (modes exe))

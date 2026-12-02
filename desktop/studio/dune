@@ -13,3 +13,19 @@
   ochat.chatml_source)
  (preprocess
   (pps ppx_jane)))
+
+(library
+ (name studio_repl)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (modules repl_call repl_endpoint repl_service repl_transcript)
+ (private_modules repl_call repl_endpoint)
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source
+  studio_testing)
+ (preprocess
+  (pps ppx_jane)))

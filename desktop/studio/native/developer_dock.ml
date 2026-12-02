@@ -59,7 +59,7 @@ let tab_style (panel : Panel.t) =
     ]
 ;;
 
-let tab ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggle =
+let header ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggle =
   let compact = Float.(width <= 570.) in
   let choice panel =
     Choice.create
@@ -144,6 +144,17 @@ let tab ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggle =
   |> Or_error.ok_exn
 ;;
 
+let height ~selected ~width ~window_height =
+  let minimum, fraction, maximum =
+    if Float.(width <= 570.) && Panel.equal selected Repl
+    then 230., 0.36, 280.
+    else if Float.(window_height <= 700.)
+    then 182., 0.32, 230.
+    else 198., 0.30, 268.
+  in
+  Float.clamp_exn (fraction *. window_height) ~min:minimum ~max:maximum
+;;
+
 let render
       ~selected
       ~expanded
@@ -155,20 +166,9 @@ let render
       ~on_select
       ~on_toggle
   =
-  let minimum, fraction, maximum =
-    if Float.(width <= 570.) && Panel.equal selected Repl
-    then 230., 0.36, 280.
-    else if Float.(window_height <= 700.)
-    then 182., 0.32, 230.
-    else 198., 0.30, 268.
-  in
-  let height =
-    if expanded
-    then Float.clamp_exn (fraction *. window_height) ~min:minimum ~max:maximum
-    else 42.
-  in
+  let height = if expanded then height ~selected ~width ~window_height else 42. in
   let header =
-    tab ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggle
+    header ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggle
   in
   let children = if expanded then [ header; content ] else [ header ] in
   View.column

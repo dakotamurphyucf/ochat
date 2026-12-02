@@ -36,11 +36,14 @@ let main input =
 
 let dirty = "let main input = Task.pure(unbound_draft_value)\n"
 
-let policy ~project_root ~live =
+let policy ~project_root ~live ~repl =
   let module Capacity = S.Developer_startup_configuration.Capacity in
   let capacity = Capacity.sexp_of_t Capacity.standard_v1 |> Sexp.to_string_mach in
   let root = Sexp.to_string_mach (Sexp.Atom project_root) in
-  let scopes = if live then " developer.live.run" else "" in
+  let scopes =
+    (if live || repl then " developer.live.run" else "")
+    ^ if repl then " developer.repl" else ""
+  in
   sprintf
     {|(project_sources ((external_roots (%s))))
       (authoring_project_access
@@ -69,7 +72,7 @@ let policy ~project_root ~live =
     scopes
 ;;
 
-let with_host ~sw ~env ~root ~live f =
+let with_host ?(repl = false) ?(source = source) ~sw ~env ~root ~live f =
   let fs = Eio.Stdenv.fs env in
   let directory name = Filename.concat root name in
   let project_root = directory "project" in
@@ -85,7 +88,7 @@ let with_host ~sw ~env ~root ~live f =
   save (Filename.concat project_root "testing.project.json") project;
   save (Filename.concat project_root "src/main.chatml") source;
   save prompt_file "<developer>Use only the offline Testing fixture.</developer>";
-  save policy_path (policy ~project_root ~live);
+  save policy_path (policy ~project_root ~live ~repl);
   let local_policy =
     S.Config_validator.Embedded_local.load ~env ~path:policy_path
     |> Result.map_error ~f:(fun diagnostics ->

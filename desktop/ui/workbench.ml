@@ -230,7 +230,8 @@ let history_buttons history ~style ~label =
       (label ~glyph ~name))
 ;;
 
-let title_controls resources layout breadcrumb ~toggle ~launch ~history =
+let title_controls resources layout breadcrumb ~sidebar_available ~toggle ~launch ~history
+  =
   let compact = Layout.compact layout in
   let icon_size = if compact then 44. else 32. in
   let square kind width =
@@ -350,9 +351,12 @@ let title_controls resources layout breadcrumb ~toggle ~launch ~history =
          ; Border_color Theme.line
          ; Background (Theme.gradient ~angle:100. 0x20212d 0x1c1e29)
          ])
-    ([ brand
-     ; toolbar_icon ~kind:Quiet ~label:"Toggle sidebar" ~fallback:"◫" Sidebar toggle
-     ]
+    ([ brand ]
+     @ (if sidebar_available
+        then
+          [ toolbar_icon ~kind:Quiet ~label:"Toggle sidebar" ~fallback:"◫" Sidebar toggle
+          ]
+        else [])
      @ nav_buttons
      @ [ location; search ])
 ;;
@@ -520,9 +524,8 @@ let launcher layout destinations ~dismiss =
     ()
 ;;
 
-let render ~app ~window ~extra_overlay resources layout model slots dispatch =
+let render ~app ~window ~extra_overlay ~studio_expanded resources layout model slots dispatch =
   let compact = Layout.compact layout in
-  let rail_docked = (not compact) && model.Model.sidebar_visible in
   let destinations = destinations slots in
   let destination, render_route =
     match content_for slots model.Model.destination with
@@ -534,6 +537,12 @@ let render ~app ~window ~extra_overlay resources layout model slots dispatch =
     then dispatch (Model.Navigate route)
     else Effect.Ignore
   in
+  let sidebar_available =
+    match destination with
+    | Route.Studio _ -> not studio_expanded
+    | Library | Conversation _ | Runtime_hosts -> true
+  in
+  let rail_docked = sidebar_available && not compact && model.sidebar_visible in
   let content =
     render_route { layout = Layout.for_route layout ~rail_docked; navigate }
   in
@@ -568,6 +577,7 @@ let render ~app ~window ~extra_overlay resources layout model slots dispatch =
                 then Model.equal_overlay model.overlay Drawer
                 else model.sidebar_visible)
              sidebar_id
+             ~enabled:sidebar_available
              ~label:"Toggle sidebar"
              toggle
          ; command
@@ -696,7 +706,7 @@ let render ~app ~window ~extra_overlay resources layout model slots dispatch =
     match model.overlay with
     | None_open -> []
     | Launcher -> [ launcher layout destinations ~dismiss:close_overlay ]
-    | Drawer when compact ->
+    | Drawer when compact && sidebar_available ->
       let extent = Float.min 260. (Layout.width layout *. 0.84) in
       let insets = Sheet.Insets.create ~top:54. ~bottom:26. () |> Or_error.ok_exn in
       let config =
@@ -734,6 +744,7 @@ let render ~app ~window ~extra_overlay resources layout model slots dispatch =
          resources
          layout
          content.title
+         ~sidebar_available
          ~toggle
          ~launch:open_launcher
          ~history
@@ -751,6 +762,7 @@ let component
       ?(initial_route = Route.Library)
       ?(on_route = fun _ -> Effect.Ignore)
       ?(overlay = Cont.return (fun ~layout:_ ~resources:_ -> None))
+      ?(studio_expanded = Cont.return false)
       ~app
       ~resources
       ~window
@@ -809,10 +821,12 @@ let component
   and registered = registered
   and dispatch = dispatch
   and slots = slots
-  and overlay = overlay in
+  and overlay = overlay
+  and studio_expanded = studio_expanded in
   render
     ~app
     ~window
+    ~studio_expanded
     ~extra_overlay:(overlay ~layout:viewport ~resources:registered)
     registered
     viewport
