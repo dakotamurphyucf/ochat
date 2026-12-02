@@ -18,11 +18,14 @@ type t =
 module Request = struct
   type t =
     | Delete of P.Session.Delete_request.t
+    | Retained_delete of P.Session_lifecycle.Retained_delete.t
     | Restore of P.Session_lifecycle.Request.t
     | Resume of P.Session_lifecycle.Request.t
 
   let session_id = function
     | Delete request -> request.session_id
+    | Retained_delete request ->
+      P.Session_lifecycle.Retained_delete.reference request |> P.Session_ref.session_id
     | Restore request | Resume request ->
       P.Session_lifecycle.Request.expected request
       |> P.Session_lifecycle.Expected.reference
@@ -30,15 +33,23 @@ module Request = struct
   ;;
 
   let action = function
-    | Delete { policy = Archive; _ } -> R.Outcome.Archive
-    | Delete { policy = Remove; _ } -> Remove
+    | Delete { policy = Archive; _ } | Retained_delete { policy = Archive; _ } ->
+      R.Outcome.Archive
+    | Delete { policy = Remove; _ } | Retained_delete { policy = Remove; _ } -> Remove
     | Restore _ -> Restore
     | Resume _ -> Resume
   ;;
 
+  let is_remove t = R.Outcome.equal_action (action t) Remove
+
+  let retained_only = function
+    | Retained_delete _ -> true
+    | Delete _ | Restore _ | Resume _ -> false
+  ;;
+
   let attachment = function
     | Delete request -> Some request.attachment_id
-    | Restore _ | Resume _ -> None
+    | Retained_delete _ | Restore _ | Resume _ -> None
   ;;
 end
 
@@ -73,6 +84,34 @@ let create ~store ~registry ~idempotency ~now ~read_owned_session ~validate_remo
 
 let fail code message = Error (P.Error.create code ~message ~retryable:false ())
 let stored result = Result.map_error result ~f:Agent_store.Store_error.to_protocol_error
+let retained_conflict message = fail Conflict (message ^ ". Refresh the retained session.")
+
+let stopped (state : State.t) =
+  match state.lifecycle.observed with
+  | Stopped -> Option.is_none state.active_operation
+  | _ -> false
+;;
+
+let validate_expected t (summary : P.Session.t) expected ~changed =
+  let module L = P.Session_lifecycle in
+  if
+    not
+      (P.Id.Server.equal
+         (P.Session_ref.server_id (L.Expected.reference expected))
+         (S.server_id t.store))
+  then fail Invalid_request "lifecycle target belongs to another host"
+  else if
+    (not (Int.equal summary.generation (L.Expected.generation expected)))
+    || not (Int64.equal summary.revision (L.Expected.session_revision expected))
+  then changed ()
+  else Ok (L.Expected.lifecycle_revision expected)
+;;
+
+let authorize_retained request state ~authorize =
+  match request with
+  | Request.Retained_delete _ -> authorize (State.summary state)
+  | Delete _ | Restore _ | Resume _ -> Ok ()
+;;
 
 let validate_request t request state lifecycle =
   let summary = State.summary state in
@@ -96,23 +135,28 @@ let validate_request t request state lifecycle =
       | Waiting_for_permission _
       | Stopping
       | Failed _ -> fail Invalid_state "session must be stopped before deletion")
-  | Restore request | Resume request ->
-    let expected = P.Session_lifecycle.Request.expected request in
-    if
-      not
-        (P.Id.Server.equal
-           (P.Session_ref.server_id (P.Session_lifecycle.Expected.reference expected))
-           (S.server_id t.store))
-    then fail Invalid_request "lifecycle target belongs to another host"
+  | Retained_delete request ->
+    let open Result.Let_syntax in
+    let%bind expected =
+      validate_expected t summary request.expected ~changed:(fun () ->
+        retained_conflict "The session incarnation or revision changed")
+    in
+    if not (R.Revision.equal expected (R.revision lifecycle))
+    then retained_conflict "The session lifecycle changed"
+    else if not (stopped state)
+    then retained_conflict "The session is no longer stopped"
     else if
-      (not
-         (Int.equal summary.generation (P.Session_lifecycle.Expected.generation expected)))
-      || not
-           (Int64.equal
-              summary.revision
-              (P.Session_lifecycle.Expected.session_revision expected))
-    then fail Conflict "session lifecycle canonical anchor changed"
-    else Ok (P.Session_lifecycle.Expected.lifecycle_revision expected)
+      not
+        (R.Status.equal (R.status lifecycle) Archived
+         || R.Admission.equal (R.admission lifecycle) Explicit_resume_required)
+    then retained_conflict "The session no longer qualifies for retained deletion"
+    else Ok expected
+  | Restore request | Resume request ->
+    validate_expected
+      t
+      summary
+      (P.Session_lifecycle.Request.expected request)
+      ~changed:(fun () -> fail Conflict "session lifecycle canonical anchor changed")
 ;;
 
 let prepare t handle observation state ~expected ~action ~key ~request_digest =
@@ -276,7 +320,9 @@ let execute_indexed
       let lifecycle = S.Lifecycle.Observation.value observation in
       let%bind receipt = R.lookup lifecycle ~key ~request_digest ~now:(t.now ()) in
       match receipt with
-      | Some receipt -> replay t handle ~key ~request_digest receipt
+      | Some receipt ->
+        let%bind () = authorize_retained request state ~authorize in
+        replay t handle ~key ~request_digest receipt
       | None ->
         outcome_uncertain := false;
         let%bind () =
@@ -285,7 +331,7 @@ let execute_indexed
             when (not indexed.archived) && R.Admission.equal indexed.admission Automatic
             ->
             fail Invalid_state "active session deletion requires a live writer attachment"
-          | Delete _ | Restore _ | Resume _ -> Ok ()
+          | Delete _ | Retained_delete _ | Restore _ | Resume _ -> Ok ()
         in
         let%bind expected = validate_request t request state lifecycle in
         let action = Request.action request in
@@ -297,6 +343,7 @@ let execute_indexed
         let%bind _, prepared =
           prepare t handle observation state ~expected ~action ~key ~request_digest
         in
+        let%bind () = authorize_retained request state ~authorize in
         Eio.Cancel.protect (fun () ->
           publish
             t
@@ -347,6 +394,13 @@ let execute_loaded
   let lifecycle = S.Lifecycle.Observation.value observation in
   let%bind receipt = R.lookup lifecycle ~key ~request_digest ~now:(t.now ()) in
   match receipt with
+  | Some receipt when Request.retained_only request ->
+    (* Completing the generic receipt uses the already-published proof. The
+       loaded Actor retains its live admissions; do not fence it merely to mark
+       this old private proof acknowledged. *)
+    let%bind () = authorize (State.summary original_state) in
+    let%bind () = Receipts.complete_receipt t.receipts receipt |> stored in
+    Receipts.result t.receipts ~key receipt.outcome |> stored
   | Some receipt ->
     let%bind fence =
       Actor.begin_lifecycle
@@ -371,6 +425,11 @@ let execute_loaded
         (fun () -> replay t handle ~key ~request_digest receipt))
   | None ->
     outcome_uncertain := false;
+    let%bind () =
+      match request with
+      | Request.Retained_delete _ -> retained_conflict "The session is now loaded"
+      | Delete _ | Restore _ | Resume _ -> Ok ()
+    in
     let%bind () =
       match Request.attachment request with
       | None -> Ok ()
@@ -512,6 +571,12 @@ let execute t ~key ~request_digest ~authorize ~validate_attachment request =
           P.Id.Session.equal
           key.Agent_store.Idempotency_store.Key.session_id
           (Some session_id)))
+    || (not
+          (Bool.equal
+             (Request.retained_only request)
+             (String.equal
+                key.method_name
+                P.Session_lifecycle.Retained_delete.method_name)))
     || not
          (R.Outcome.accepts_method (Request.action request) ~method_name:key.method_name)
   then
@@ -555,7 +620,14 @@ let execute t ~key ~request_digest ~authorize ~validate_attachment request =
               ~cleanup_error
               request
               indexed
-          | Absent -> fail Session_not_found "session does not exist"
+          | Absent ->
+            (match request with
+             | Retained_delete _ ->
+               fail
+                 Session_not_found
+                 "Retained session is unavailable. Refresh the session."
+             | Delete _ | Restore _ | Resume _ ->
+               fail Session_not_found "session does not exist")
         in
         Ok
           (Result.map_error result ~f:(fun error ->

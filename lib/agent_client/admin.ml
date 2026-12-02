@@ -163,6 +163,8 @@ let enumerate_collections connection ~query ~max_groups ~max_pages =
     ~list_page:list_collections_page
 ;;
 
+let delete_retained_session = Connection.delete_retained_session
+
 let restore_session connection request =
   match Connection.request_without_history connection (Session_restore request) with
   | Ok (Session_restore value) -> Ok value

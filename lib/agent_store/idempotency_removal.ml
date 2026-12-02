@@ -39,14 +39,25 @@ module Evidence = struct
     ; generation : int
     }
 
-  let valid_result ~session_id ~generation (result : P.Method_result.Delete.t) =
-    generation >= 0
-    && P.Id.Session.equal result.session_id session_id
-    && Option.is_none result.archive
+  let valid_result ~session_id ~generation = function
+    | P.Method_result.Session_delete result ->
+      generation >= 0
+      && P.Id.Session.equal result.session_id session_id
+      && Option.is_none result.archive
+    | Session_retained_delete result ->
+      let module L = P.Session_lifecycle in
+      let expected = L.Result.expected result in
+      P.Id.Session.equal
+        (P.Session_ref.session_id (L.Expected.reference expected))
+        session_id
+      && Int.equal (L.Expected.generation expected) generation
+      && L.Result.Action.equal (L.Result.action result) Remove
+      && L.Result.Disposition.equal (L.Result.disposition result) Applied
+    | _ -> false
   ;;
 
-  let of_delete_json ~session_id ~generation json =
-    match P.Method_result.Delete.of_json json with
+  let of_json ~method_name ~session_id ~generation json =
+    match P.Method_result.of_json ~method_:method_name json with
     | Ok result when valid_result ~session_id ~generation result ->
       Ok { session_id; generation }
     | Ok _ | Error _ ->

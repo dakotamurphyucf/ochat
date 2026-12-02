@@ -197,6 +197,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.rebuild` | `Session.Rebuild_request` | `session.own` | Writable attachment; expected revision, pinned/current-catalog choice. |
 | `session.upgrade_prompt` | `Session.Upgrade_prompt_request` | `session.own` | Writable attachment; expected revision, target revision, migration flag. |
 | `session.delete` | `Session.Delete_request` | `session.delete` | Loaded active sessions require a writable attachment; retained archived/gated sessions use current management visibility. Expected revision, archive/remove policy; confirmation equals session ID. |
+| `session.retained_delete` | `Session_lifecycle.Retained_delete` | `session.delete` and current session visibility | Negotiated exact archive or remove of an eligible stopped retained incarnation without activating or attaching. |
 | `session.restore` | `Session_lifecycle.Request` | `session.delete` | Exact host/session, generation, canonical and lifecycle revision; restore to explicit resume admission without activation. |
 | `session.resume` | `Session_lifecycle.Request` | `session.message.send` | Same expected anchor; commit Automatic admission without starting a runtime or changing desired state. |
 | `permission.list` | `Permission.List_request` | `security.read` | Paged permission state. |
@@ -375,6 +376,18 @@ Copy the current inspection's lifecycle expected anchor: `reference` contains
 entries also expose lifecycle revision and admission, so management clients do
 not have to activate a session to construct requests. An observation is data,
 not permission to execute.
+
+Clients that negotiate `sessions.retained_lifecycle.v1` can invoke
+`session.retained_delete` with that exact `expected` anchor, an `archive` or
+`remove` policy, the session ID as explicit `confirmation`, and the original
+`idempotency_key`. The target must still be stopped, indexed without a loaded
+actor, and archived or gated by `explicit_resume_required`. A changed anchor,
+loaded target or newly ineligible lifecycle calls for refreshing the selected
+session. Active sessions with automatic admission retain the existing writer
+path. The response is `Session_lifecycle.Result`, which preserves the original
+host-qualified outcome, including the action, disposition and resulting
+lifecycle revision. The desktop Session Library and Manage session can use this
+method without acquiring a writer or starting retained work.
 
 Restore changes an archived session to `active` with admission
 `explicit_resume_required`. It preserves retained work and starts none of it.

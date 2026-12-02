@@ -388,7 +388,12 @@ let%expect_test "only a durably applied protected Remove provides a target fact"
         ~outcome
     in
     let complete_remove store (record : Store.record) ~request_digest result =
-      Store.complete_remove store ~key:record.key ~request_digest ~generation:17 ~result
+      Store.complete_remove
+        store
+        ~key:record.key
+        ~request_digest
+        ~generation:17
+        ~result:(Session_delete result)
     in
     let write () =
       let store = open_store () in
