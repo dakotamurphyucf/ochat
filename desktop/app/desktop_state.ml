@@ -386,8 +386,11 @@ let connect_and_create t form ~name source =
     run
       t
       ~f:(fun () ->
-        Local_host.with_open ~env:t.env source ~f:(fun host ->
-          Scope.Expert.enqueue (App.scope t.app) (fun () ->
+        Local_host.run_scoped
+          ~scope:(App.scope t.app)
+          ~env:t.env
+          source
+          ~on_open:(fun host ->
             t.host <- Some host;
             Catalog.clear t.catalog;
             t.host_opening <- false;
@@ -399,8 +402,7 @@ let connect_and_create t form ~name source =
               | None ->
                 t.form <- None;
                 publish t)
-            else publish t);
-          Eio.Fiber.await_cancel ()))
+            else publish t))
       ~deliver:(fun result ->
         t.host_opening <- false;
         t.host <- None;

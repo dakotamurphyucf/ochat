@@ -2,6 +2,7 @@ open! Core
 module C = Agent_client
 module P = Agent_protocol
 module Runtime = Ochat_desktop_session.Session_runtime
+module Scope = Gpuio_eio.Scope
 
 module Source = struct
   type t =
@@ -86,6 +87,27 @@ let with_open ~env (source : Source.t) ~f =
   Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
     f { source; options; runtime };
     Ok ())
+;;
+
+let run_scoped ~scope ~env source ~on_open =
+  let stopping, stop = Eio.Promise.create () in
+  let open Result.Let_syntax in
+  let%bind unregister =
+    Scope.on_cancel scope (fun () -> Eio.Promise.resolve stop ())
+    |> Result.map_error ~f:(fun _ ->
+      P.Error.create
+        Interrupted
+        ~message:"The application is closing."
+        ~retryable:false
+        ())
+  in
+  Exn.protect ~finally:unregister ~f:(fun () ->
+    (* Scope cancellation signals the host to join its controllers while the
+       daemon's fibers can still answer their final detach and close. *)
+    Eio.Cancel.protect (fun () ->
+      with_open ~env source ~f:(fun host ->
+        Scope.Expert.enqueue scope (fun () -> on_open host);
+        Eio.Promise.await stopping)))
 ;;
 
 let new_session t ~name =

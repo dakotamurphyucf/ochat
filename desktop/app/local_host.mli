@@ -21,12 +21,14 @@ val source : t -> Source.t
 val principal : t -> Agent_protocol.Id.Principal.t
 val runtime : t -> Ochat_desktop_session.Session_runtime.t
 
-(** One app-owned durable Embedded host. Provider composition uses the existing
-    local operator configuration and keeps credentials outside session state. *)
-val with_open
-  :  env:Eio_unix.Stdenv.base
+(** Own a durable Embedded host for the committed application lifetime. On
+    scope cancellation, join the controller clients before closing the host.
+    [on_open] runs in the active UI scheduler. *)
+val run_scoped
+  :  scope:Gpuio_eio.Scope.t
+  -> env:Eio_unix.Stdenv.base
   -> Source.t
-  -> f:(t -> unit)
+  -> on_open:(t -> unit)
   -> (unit, Agent_protocol.Error.t) Result.t
 
 val new_session
