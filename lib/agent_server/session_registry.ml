@@ -250,6 +250,11 @@ module Failed_cleanup = struct
     }
 end
 
+type recovery_admission =
+  Agent_store.Session_store.Handle.t
+  -> read_state:(unit -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result)
+  -> (unit, Agent_protocol.Error.t) result
+
 type t =
   { domain : int
   ; mutex : Eio.Mutex.t
@@ -279,7 +284,9 @@ type t =
        -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result)
         option
   ; mutable loader :
-      (Agent_store.Session_index.Entry.t -> (Recovered.t, Agent_protocol.Error.t) result)
+      (?before_recovery:recovery_admission
+       -> Agent_store.Session_index.Entry.t
+       -> (Recovered.t, Agent_protocol.Error.t) result)
         option
   }
 
@@ -318,11 +325,24 @@ let cleanup_pending t session_id =
     Agent_protocol.Id.Session.equal cleanup.Failed_cleanup.session_id session_id)
 ;;
 
-let install_recovery_loader t loader =
+let install_guarded_recovery_loader t loader =
   Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
     match Atomic.get t.closing with
     | true -> ()
     | false -> t.loader <- Some loader)
+;;
+
+let install_recovery_loader t loader =
+  install_guarded_recovery_loader t (fun ?before_recovery indexed ->
+    match before_recovery with
+    | None -> loader indexed
+    | Some _ ->
+      Error
+        (Agent_protocol.Error.create
+           Incompatible_protocol
+           ~message:"the recovery loader does not support observed admission"
+           ~retryable:false
+           ()))
 ;;
 
 let install_loader t loader =
@@ -790,7 +810,7 @@ let with_recovery_handle t ~store handle f =
     Exn.raise_with_original_backtrace exn backtrace
 ;;
 
-let load_reserved t reservation =
+let load_reserved t ?before_recovery reservation =
   let open Result.Let_syntax in
   let session_id = reservation.Lifecycle_reservation.session_id in
   match reservation.Lifecycle_reservation.target with
@@ -825,7 +845,7 @@ let load_reserved t reservation =
       Eio.Mutex.use_ro t.mutex (fun () ->
         Result.of_option t.loader ~error:(shutting_down ()))
     in
-    let%bind recovered = loader indexed in
+    let%bind recovered = loader ?before_recovery indexed in
     let entry = Recovered.entry recovered in
     close_provisional t ~session_id entry (fun () ->
       let%bind () = check_retained_owner entry in
@@ -904,6 +924,19 @@ let with_loaded_read t session_id f =
   let open Result.Let_syntax in
   with_lifecycle_admission t session_id ~wait:true (fun reservation ->
     let%bind entry = load_reserved t reservation in
+    let%bind () = qualify_loaded_reservation t reservation entry ~purpose:Read in
+    f entry)
+;;
+
+let with_observed_attach t session_id ~check_indexed ~before_recovery f =
+  let open Result.Let_syntax in
+  with_lifecycle t session_id (fun reservation ->
+    let%bind () =
+      match Lifecycle_reservation.target reservation with
+      | Indexed indexed -> check_indexed indexed
+      | Loaded _ | Absent -> Ok ()
+    in
+    let%bind entry = load_reserved t ~before_recovery reservation in
     let%bind () = qualify_loaded_reservation t reservation entry ~purpose:Read in
     f entry)
 ;;

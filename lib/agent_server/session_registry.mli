@@ -46,6 +46,11 @@ end
 
 type t
 
+type recovery_admission =
+  Agent_store.Session_store.Handle.t
+  -> read_state:(unit -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result)
+  -> (unit, Agent_protocol.Error.t) result
+
 type stats =
   { loaded : int
   ; indexed : int
@@ -64,6 +69,16 @@ val create : unit -> t
 val install_recovery_loader
   :  t
   -> (Agent_store.Session_index.Entry.t -> (Recovered.t, Agent_protocol.Error.t) result)
+  -> unit
+
+(** The guarded loader invokes [before_recovery] with the locked durable handle
+    and read-only access to its recovered journal state, before activation,
+    repair or replacement. An error retires that handle. *)
+val install_guarded_recovery_loader
+  :  t
+  -> (?before_recovery:recovery_admission
+      -> Agent_store.Session_index.Entry.t
+      -> (Recovered.t, Agent_protocol.Error.t) result)
   -> unit
 
 (** Compatibility adapter for genuinely ordinary recovered entries. Metadata-only
@@ -250,6 +265,19 @@ val with_loaded_read
   -> Agent_protocol.Id.Session.t
   -> (entry -> ('a, Agent_protocol.Error.t) Result.t)
   -> ('a, Agent_protocol.Error.t) Result.t
+
+(** Keep this ID reserved from indexed admission through the actor attachment.
+    The index is checked before invoking the loader. The installed loader repeats
+    the check on its durable owner before commencing recovery. The loaded
+    operation must still qualify the binding and the actor's prepared state. *)
+val with_observed_attach
+  :  t
+  -> Agent_protocol.Id.Session.t
+  -> check_indexed:
+       (Agent_store.Session_index.Entry.t -> (unit, Agent_protocol.Error.t) result)
+  -> before_recovery:recovery_admission
+  -> (entry -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
 
 (** Retain the exact loaded Actor, Owner and Handle for work in its quiescent
     Actor callback. Admission is fail-fast and provides per-ID exclusion from

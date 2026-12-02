@@ -446,6 +446,9 @@ let project_result principal = function
   | Session_attach value ->
     Result.map (attach principal value) ~f:(fun value ->
       P.Public.Result.Session_attach value)
+  | Session_attach_observed value ->
+    Result.map (attach principal value) ~f:(fun value ->
+      P.Public.Result.Session_attach_observed value)
   | Session_create value ->
     let open Result.Let_syntax in
     let%map attachment =

@@ -49,6 +49,7 @@ let required_scope = function
   | Session_list _
   | Session_get _
   | Session_attach _
+  | Session_attach_observed _
   | Session_detach _
   | Session_renew_owner _
   | Session_export _ -> Some View_session_transcript
@@ -200,6 +201,10 @@ let authorize ?(installed_authoring = false) principal command =
   | Agent_protocol.Command.Session_create { requested_mode = Some mode; _ } ->
     authorize_attachment_mode principal mode
   | Session_attach request -> authorize_attachment_mode principal request.requested_mode
+  | Session_attach_observed request ->
+    authorize_attachment_mode
+      principal
+      (Agent_protocol.Session_lifecycle.Observed_attach.Mode.attachment_mode request.mode)
   | Session_update_organization _
     when not (Agent_protocol.Principal.has_scope principal Manage_organization) ->
     Error

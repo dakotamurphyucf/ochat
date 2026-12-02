@@ -324,7 +324,8 @@ let request_command_locked t command =
   in
   let was_bounded = t.bounded_session_stream in
   (match command, t.bounded_history_cap with
-   | Session_attach { history_budget = Some _; _ }, Some _ ->
+   | (Session_attach { history_budget = Some _; _ } | Session_attach_observed _), Some _
+     ->
      (* Live frames can arrive before the attach response finishes reading. *)
      t.bounded_session_stream <- true
    | _ -> ());
@@ -344,7 +345,10 @@ let request_command_locked t command =
   (match command, result with
    | ( Session_attach { history_budget = Some _; _ }
      , Ok (Agent.Public.Result.Session_attach { replay = Bounded_snapshot _; _ }) ) -> ()
-   | Session_attach _, _ -> t.bounded_session_stream <- was_bounded
+   | ( Session_attach_observed _
+     , Ok (Session_attach_observed { replay = Bounded_snapshot _; _ }) ) -> ()
+   | (Session_attach _ | Session_attach_observed _), _ ->
+     t.bounded_session_stream <- was_bounded
    | Protocol_initialize request, Ok (Agent.Public.Result.Non_history response) ->
      (match Agent.Public.Result.Non_history.value response with
       | Protocol_initialize result ->

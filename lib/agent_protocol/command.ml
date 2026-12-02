@@ -48,6 +48,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary_request.t
   | Session_inference_observations of Inference_query.Request.t
   | Session_attach of Session.Attach_request.t
+  | Session_attach_observed of Session_lifecycle.Observed_attach.t
   | Session_detach of Session.Detach_request.t
   | Session_renew_owner of Session.Renew_owner_request.t
   | Session_start of Session.Start_request.t
@@ -102,6 +103,7 @@ type t =
 
 let requests_bounded_history = function
   | Session_attach { history_budget = Some _; _ }
+  | Session_attach_observed _
   | Session_get { history = Some { position = Subscribed _; _ }; _ } -> true
   | _ -> false
 ;;
@@ -154,6 +156,7 @@ let method_name = function
   | Session_inference_summary _ -> "session.inference_summary"
   | Session_inference_observations _ -> "session.inference_observations"
   | Session_attach _ -> "session.attach"
+  | Session_attach_observed _ -> "session.attach_observed"
   | Session_detach _ -> "session.detach"
   | Session_renew_owner _ -> "session.renew_owner"
   | Session_start _ -> "session.start"
@@ -258,6 +261,7 @@ let params = function
   | Session_inference_summary request -> Inference_query.Summary_request.to_json request
   | Session_inference_observations request -> Inference_query.Request.to_json request
   | Session_attach request -> Session.Attach_request.to_json request
+  | Session_attach_observed request -> Session_lifecycle.Observed_attach.to_json request
   | Session_detach request -> Session.Detach_request.to_json request
   | Session_renew_owner request -> Session.Renew_owner_request.to_json request
   | Session_start request -> Session.Start_request.to_json request
@@ -383,6 +387,8 @@ let decoders =
   ; ( "session.inference_observations"
     , map Inference_query.Request.of_json (fun x -> Session_inference_observations x) )
   ; "session.attach", map Session.Attach_request.of_json (fun x -> Session_attach x)
+  ; ( "session.attach_observed"
+    , map Session_lifecycle.Observed_attach.of_json (fun x -> Session_attach_observed x) )
   ; "session.detach", map Session.Detach_request.of_json (fun x -> Session_detach x)
   ; ( "session.renew_owner"
     , map Session.Renew_owner_request.of_json (fun x -> Session_renew_owner x) )

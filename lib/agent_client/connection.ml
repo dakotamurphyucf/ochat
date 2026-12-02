@@ -35,6 +35,7 @@ let has_command_receipt = function
   | P.Command.Session_seed _
   | Session_create _
   | Session_attach _
+  | Session_attach_observed _
   | Session_detach _
   | Session_renew_owner _
   | Session_start _
@@ -415,7 +416,7 @@ let request t command =
 
 let initialization t = if Atomic.get t.closed then None else Atomic.get t.initialization
 
-let session_admission t ?initialized_as command extract =
+let session_admission t ?initialized_as ?required_features command extract =
   with_request_lock t (fun () ->
     let admitted_as = initialization t in
     let still_current =
@@ -432,6 +433,23 @@ let session_admission t ?initialized_as command extract =
            ())
     else
       let open Result.Let_syntax in
+      let%bind () =
+        match required_features with
+        | None -> Ok ()
+        | Some features ->
+          if
+            Option.exists admitted_as ~f:(fun initialized ->
+              List.for_all features ~f:(fun feature ->
+                List.mem initialized.enabled_features feature ~equal:String.equal))
+          then Ok ()
+          else
+            Error
+              (P.Error.create
+                 Incompatible_protocol
+                 ~message:"observed lifecycle attachment was not negotiated"
+                 ~retryable:false
+                 ())
+      in
       let%bind result = request_locked t command in
       let%map response = extract result in
       response, admitted_as)
@@ -445,6 +463,65 @@ let attach_session_with_identity t ?initialized_as request =
 
 let attach_session t ?initialized_as request =
   attach_session_with_identity t ?initialized_as request |> Result.map ~f:fst
+;;
+
+let attach_observed_session
+      t
+      ~(initialized_as : P.Initialize.Response.t)
+      (request : P.Session_lifecycle.Observed_attach.t)
+  =
+  let module L = P.Session_lifecycle in
+  let reference = L.Observed_attach.reference request in
+  let session_id = P.Session_ref.session_id reference in
+  let required_features = [ L.Observed_attach.feature; P.History_budget.feature ] in
+  let unexpected () =
+    Error (P.Error.invalid_request "observed attachment result did not match its request")
+  in
+  if not (P.Id.Server.equal initialized_as.server_id (P.Session_ref.server_id reference))
+  then Error (P.Error.invalid_request "observed session belongs to a different host")
+  else
+    session_admission
+      t
+      ~initialized_as
+      ~required_features
+      (Session_attach_observed request)
+      (function
+      | Session_attach_observed response ->
+        let attachment = response.attachment in
+        (match response.replay with
+         | Bounded_snapshot { snapshot; budget } ->
+           let fields = P.Public.Snapshot.fields snapshot in
+           let lifecycle_matches =
+             Option.exists fields.lifecycle ~f:(fun actual ->
+               let current = L.Observation.expected actual in
+               P.Session_ref.equal (L.Expected.reference current) reference
+               && L.Revision.equal
+                    (L.Expected.lifecycle_revision current)
+                    (L.Expected.lifecycle_revision request.expected)
+               && L.Result.Status.equal (L.Observation.status actual) Active
+               && L.Result.Admission.equal (L.Observation.admission actual) Automatic)
+           in
+           if
+             P.Id.Session.equal fields.session.id session_id
+             && P.Id.Session.equal attachment.session_id session_id
+             && P.Session.equal_attachment_mode
+                  attachment.mode
+                  (L.Observed_attach.Mode.attachment_mode request.mode)
+             && Option.is_none attachment.owner_lease
+             && Option.is_none response.reclaim_token
+             && Int.equal
+                  fields.session.generation
+                  (L.Expected.generation request.expected)
+             && Int64.(fields.revision >= L.Expected.session_revision request.expected)
+             && Int64.equal fields.latest_event_sequence response.latest_event_sequence
+             && budget.max_entries <= request.history_budget.max_entries
+             && budget.max_bytes <= request.history_budget.max_bytes
+             && lifecycle_matches
+           then Ok response
+           else unexpected ()
+         | Current | Events _ | Snapshot _ -> unexpected ())
+      | _ -> unexpected ())
+    |> Result.map ~f:fst
 ;;
 
 let create_session_with_identity t request =
@@ -1075,8 +1152,8 @@ let non_history_response = function
     Error
       (Agent_protocol.Error.invalid_request
          "private provider challenge requires an explicit private consumer")
-  | Ok (Session_get _ | Session_attach _ | Session_create _) ->
-    Error (Agent_protocol.Error.invalid_request "unexpected history-bearing result")
+  | Ok (Session_get _ | Session_attach _ | Session_attach_observed _ | Session_create _)
+    -> Error (Agent_protocol.Error.invalid_request "unexpected history-bearing result")
   | Error _ as failure -> failure
 ;;
 
