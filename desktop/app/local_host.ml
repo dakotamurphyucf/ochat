@@ -46,6 +46,7 @@ type t =
 
 let source t = t.source
 let runtime t = t.runtime
+let principal t = Runtime.Authority.principal_id (Runtime.authority t.runtime)
 
 let with_open ~env (source : Source.t) ~f =
   Eio.Switch.run

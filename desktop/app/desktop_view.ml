@@ -1,6 +1,7 @@
 open! Core
 open Ochat_desktop_ui
 module State = Desktop_state
+module Mounted = Desktop_conversation
 module Input = Gpuio_eio.Text_input
 module Text = Gpuio.Text_input
 module Cont = Bonsai.Cont
@@ -97,7 +98,7 @@ let composer_config =
   |> Or_error.ok_exn
 ;;
 
-let submit_shortcut state mounted window editor ~style =
+let submit_shortcut mounted window editor ~style =
   let open Gpuio in
   let shortcut =
     Shortcut.create ~key:"enter" ~modifiers:[ Primary ] ~priority:Override ()
@@ -108,7 +109,7 @@ let submit_shortcut state mounted window editor ~style =
     let%bind focused = Gpuio_eio.App.Window.focused_input window in
     match focused, Input.snapshot editor with
     | Ok (Some focused), Some snapshot
-      when Window.Input.same_text_input focused snapshot && State.can_send mounted ->
+      when Window.Input.same_text_input focused snapshot && Mounted.can_send mounted ->
       ignore_result (Input.submit editor)
     | _ -> Effect.Ignore
   in
@@ -116,7 +117,7 @@ let submit_shortcut state mounted window editor ~style =
     Command.create
       ~id:(Command.Id.of_string "ochat.conversation.send" |> Or_error.ok_exn)
       ~label:"Send message"
-      ~enabled:(State.can_send mounted)
+      ~enabled:(Mounted.can_send mounted)
       ~shortcuts:[ shortcut ]
       ~on_invoke
       ()
@@ -130,8 +131,8 @@ let submit_shortcut state mounted window editor ~style =
     [ Input.view
         editor
         ~style
-        ~initial_text:(State.draft mounted)
-        ~on_event:(State.observe_draft state mounted ~window)
+        ~initial_text:(Mounted.draft mounted)
+        ~on_event:(Mounted.observe_draft mounted ~window ~editor)
     ]
 ;;
 
@@ -141,7 +142,7 @@ let exact_editors state window changes graph =
     let%arr _revision = changes in
     match State.mounted state with
     | None -> Map.empty (module Route_key)
-    | Some mounted -> Map.singleton (module Route_key) (State.reference mounted) mounted
+    | Some mounted -> Map.singleton (module Route_key) (Mounted.reference mounted) mounted
   in
   Cont.assoc
     (module Route_key)
@@ -150,55 +151,68 @@ let exact_editors state window changes graph =
       let clear = ref (fun _ -> Effect.return (Error Text.Command_error.Not_mounted)) in
       let on_submit =
         let%arr mounted = mounted in
-        fun submission -> State.submit state mounted submission ~window ~clear:!clear
+        fun submission -> Mounted.submit mounted submission ~window ~clear:!clear
       in
       let editor =
         Input.create window ~config:(Cont.return composer_config) ~on_submit graph
       in
       let%arr editor = editor in
-      clear := Input.clear_if_unchanged editor;
+      clear := Mounted.clear_editor editor;
       editor)
     graph
 ;;
 
 let conversation t window reference context resources editors =
   let module Conversation = Ochat_desktop_conversation.Conversation_view in
-  match State.active t reference, Map.find editors reference with
-  | Some mounted, Some editor ->
+  match State.active t reference with
+  | Some mounted ->
+    let editor =
+      Option.filter (Map.find editors reference) ~f:(fun _ ->
+        Mounted.can_show_draft mounted)
+    in
     let action allowed run =
-      if allowed mounted then Some (fun () -> run t mounted) else None
+      if allowed mounted then Some (fun () -> run mounted) else None
     in
     let composer =
       { Conversation.editor =
-          (fun ~style -> submit_shortcut t mounted window editor ~style)
-      ; has_text = State.has_draft mounted
-      ; submitting = State.is_submitting mounted
-      ; cancelling = State.is_cancelling mounted
+          (fun ~style ->
+            match editor with
+            | Some editor -> submit_shortcut mounted window editor ~style
+            | None -> Gpuio.View.column [])
+      ; has_text = Mounted.has_draft mounted
+      ; submitting = Mounted.is_submitting mounted
+      ; cancelling = Mounted.is_cancelling mounted
       }
     in
     let actions =
       { Conversation.overview = (fun () -> context.Workbench.navigate Library)
       ; submit =
-          (if State.can_send mounted
-           then Some (fun () -> ignore_result (Input.submit editor))
+          (if Mounted.can_send mounted
+           then
+             Option.map editor ~f:(fun editor () -> ignore_result (Input.submit editor))
            else None)
-      ; cancel = action State.can_cancel State.cancel
-      ; start = action State.can_start State.start
-      ; reconnect = action State.can_reattach State.reattach
+      ; cancel = action Mounted.can_cancel Mounted.cancel
+      ; start = action Mounted.can_start Mounted.start
+      ; reconnect = action Mounted.can_reattach Mounted.reattach
       ; reconcile =
-          action
-            State.can_reconcile
-            (State.reconcile ~clear:(Input.clear_if_unchanged editor))
-      ; load_older = action State.can_read_older State.read_older
+          action Mounted.can_reconcile (fun mounted ->
+            let clear =
+              Option.value_map
+                editor
+                ~default:(fun _ -> Effect.return (Error Text.Command_error.Not_mounted))
+                ~f:Mounted.clear_editor
+            in
+            Mounted.reconcile mounted ~clear)
+      ; load_older = action Mounted.can_read_older Mounted.read_older
       ; jump_to_latest =
-          (if Option.is_some (State.history_page mounted)
-           then Some (fun () -> State.latest t mounted)
+          (if Option.is_some (Mounted.history_page mounted)
+           then Some (fun () -> Mounted.latest mounted)
            else None)
       }
     in
     let identity =
-      { Conversation.agent = State.agent mounted
-      ; workspace = State.session_workspace mounted
+      { Conversation.agent = Mounted.agent mounted
+      ; workspace = Mounted.workspace mounted
       ; host = "This Mac"
       }
     in
@@ -210,14 +224,14 @@ let conversation t window reference context resources editors =
       ~layout:context.layout
       ~resources
       ~identity
-      ~state:(State.state mounted)
+      ~state:(Mounted.state mounted)
       ~composer
       ~actions
       ~notice
-      ~reading:(State.reading_presentation mounted)
-      ?history_page:(State.history_page mounted)
+      ~reading:(Mounted.reading_presentation mounted)
+      ?history_page:(Mounted.history_page mounted)
       ()
-  | _ -> context_button t ~layout:context.layout reference
+  | None -> context_button t ~layout:context.layout reference
 ;;
 
 let component t ~app ~resources ~window ~width ~height graph =

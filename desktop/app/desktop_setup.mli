@@ -1,0 +1,81 @@
+open! Core
+open Ochat_desktop_ui
+module Controller = Local_session.Controller
+
+type t
+
+val create
+  :  intent:New_session.intent
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> t
+
+val intent : t -> New_session.intent
+val busy : t -> bool
+val set_busy : t -> bool -> unit
+val set_error : t -> string -> unit
+
+val source
+  :  t
+  -> env:Eio_unix.Stdenv.base
+  -> (Local_host.Source.t, string) Result.t option
+
+val navigate : t -> Workbench.Route.t -> Workbench.action
+
+val fields
+  :  t
+  -> selected:Local_host.Source.t option
+  -> selecting:bool
+  -> checking_creation:bool
+  -> New_session.fields
+
+val pick_workspace
+  :  t
+  -> Gpuio_eio.App.Window.t
+  -> can_apply:(unit -> bool)
+  -> changed:(unit -> unit)
+  -> Workbench.action
+
+val pick_definition
+  :  t
+  -> Gpuio_eio.App.Window.t
+  -> can_apply:(unit -> bool)
+  -> changed:(unit -> unit)
+  -> Workbench.action
+
+module Creation : sig
+  type t
+
+  type selection =
+    | Selected of Local_session.t * Agent_protocol.Session_ref.t
+    | Pending of Local_session.t * Controller.Pending.t
+
+  val select
+    :  Local_host.t
+    -> clock:_ Eio.Time.clock
+    -> selection:Controller.Selection.t
+    -> (selection, Agent_protocol.Error.t) Result.t
+
+  val original
+    :  Local_session.t
+    -> Controller.Pending.t
+    -> agent:string
+    -> workspace:string
+    -> t
+
+  type recovered =
+    { session : Local_session.t
+    ; reference : Agent_protocol.Session_ref.t
+    ; agent : string
+    ; workspace : string
+    }
+
+  type receipt =
+    | Created of recovered
+    | Failed of Agent_protocol.Error.t
+    | Unknown of Agent_protocol.Error.t
+
+  (** Read the original mutation receipt through its verified controller. It
+      never repeats Create. Re-check the returned freshness function before
+      applying queued delivery to the current native session. *)
+  val check : t -> receipt * (unit -> bool)
+end

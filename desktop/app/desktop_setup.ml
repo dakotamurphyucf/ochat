@@ -1,0 +1,190 @@
+open! Core
+open Ochat_desktop_ui
+module P = Agent_protocol
+module Effect = Bonsai.Effect
+module Controller = Local_session.Controller
+
+type t =
+  { intent : New_session.intent
+  ; navigate : Workbench.Route.t -> Workbench.action
+  ; mutable workspace : string option
+  ; mutable agent : string option
+  ; mutable error : string option
+  ; mutable busy : bool
+  }
+
+let create ~intent ~navigate =
+  { intent; navigate; workspace = None; agent = None; error = None; busy = false }
+;;
+
+let intent t = t.intent
+let busy t = t.busy
+let set_busy t busy = t.busy <- busy
+let set_error t message = t.error <- Some message
+let navigate t = t.navigate
+
+let source t ~env =
+  Option.map2 t.workspace t.agent ~f:(fun workspace prompt_file ->
+    Local_host.Source.create ~env ~workspace ~prompt_file)
+;;
+
+let fields form ~selected ~selecting ~checking_creation =
+  let chosen get field = Option.first_some (Option.map selected ~f:get) field in
+  { New_session.intent = form.intent
+  ; workspace_name =
+      chosen
+        Local_host.Source.workspace_name
+        (Option.map form.workspace ~f:Filename.basename)
+  ; agent_name =
+      chosen Local_host.Source.agent_name (Option.map form.agent ~f:Filename.basename)
+  ; locked = Option.is_some selected
+  ; busy = form.busy || selecting
+  ; checking_creation
+  ; error = form.error
+  }
+;;
+
+let pick form window ~can_apply ~changed ~selection ~title ~accept set =
+  let config =
+    Gpuio.File_dialog.Open.create ~selection ~title ~accept_label:accept ()
+    |> Or_error.ok_exn
+  in
+  let open Effect.Let_syntax in
+  let%map result = Gpuio_eio.File_dialog.open_ window ~config in
+  if can_apply () && not form.busy
+  then (
+    (match result with
+     | Ok (Some [ path ]) ->
+       set (Gpuio.File_path.to_string path);
+       form.error <- None
+     | Ok None | Error Closed -> ()
+     | Ok (Some _) | Error _ ->
+       form.error <- Some "The native picker could not open this location.");
+    changed ())
+;;
+
+let pick_workspace form window ~can_apply ~changed =
+  pick
+    form
+    window
+    ~can_apply
+    ~changed
+    ~selection:Directories
+    ~title:"Choose a local workspace"
+    ~accept:"Choose workspace"
+    (fun path -> form.workspace <- Some path)
+;;
+
+let pick_definition form window ~can_apply ~changed =
+  pick
+    form
+    window
+    ~can_apply
+    ~changed
+    ~selection:Files
+    ~title:"Choose a ChatMD agent definition"
+    ~accept:"Choose definition"
+    (fun path -> form.agent <- Some path)
+;;
+
+module Creation = struct
+  type t =
+    { session : Local_session.t
+    ; pending : Controller.Pending.t
+    ; agent : string
+    ; workspace : string
+    }
+
+  type selection =
+    | Selected of Local_session.t * P.Session_ref.t
+    | Pending of Local_session.t * Controller.Pending.t
+
+  type recovered =
+    { session : Local_session.t
+    ; reference : P.Session_ref.t
+    ; agent : string
+    ; workspace : string
+    }
+
+  type receipt =
+    | Created of recovered
+    | Failed of P.Error.t
+    | Unknown of P.Error.t
+
+  let original session pending ~agent ~workspace = { session; pending; agent; workspace }
+  let lifecycle_error message = P.Error.create Internal_error ~message ~retryable:true ()
+
+  let rec await_selection local =
+    let binding = Local_session.binding local in
+    let closed () =
+      Error (lifecycle_error "The session view closed during attachment.")
+    in
+    match Controller.Binding.read binding with
+    | None -> closed ()
+    | Some state ->
+      (match Controller.State.view state with
+       | Opening ->
+         (match
+            Controller.Binding.await_after binding (Controller.State.revision state)
+          with
+          | None -> closed ()
+          | Some _ -> await_selection local)
+       | Failed error | Access_fenced error ->
+         (match Controller.State.session state, Controller.State.pending state with
+          | None, [ pending ] -> Ok (Pending (local, pending))
+          | _ -> Error error)
+       | Ready _ | Unattached _ | Created_unattached _ | Recovering _ | Detached ->
+         Result.of_option
+           (Option.map (Controller.State.session state) ~f:(fun reference ->
+              Selected (local, reference)))
+           ~error:(lifecycle_error "The host did not return a session identity."))
+  ;;
+
+  let select host ~clock ~selection =
+    let open Result.Let_syntax in
+    let%bind local = Local_session.open_ host ~clock ~selection in
+    match await_selection local with
+    | Ok _ as result -> result
+    | Error _ as result ->
+      Local_session.close local;
+      result
+  ;;
+
+  let check (t : t) =
+    let always () = true in
+    let binding = Local_session.binding t.session in
+    let controller = Local_session.controller t.session in
+    match Controller.reconcile controller ~binding t.pending with
+    | Error error -> Unknown error, always
+    | Ok request ->
+      let still_current () = Controller.Request.is_current request ~for_binding:binding in
+      (match Controller.Request.await request ~for_binding:binding with
+       | Some (Ok (P.Command_receipt.Failed error)) ->
+         Local_session.close t.session;
+         Failed error, always
+       | Some (Error error) -> Unknown error, still_current
+       | Some (Ok (Committed (Created_session id))) ->
+         let reference =
+           Option.bind (Controller.Binding.read binding) ~f:Controller.State.session
+         in
+         (match reference with
+          | Some reference when P.Id.Session.equal (P.Session_ref.session_id reference) id
+            ->
+            ( Created
+                { session = t.session
+                ; reference
+                ; agent = t.agent
+                ; workspace = t.workspace
+                }
+            , still_current )
+          | _ ->
+            ( Unknown (lifecycle_error "Could not match the original creation receipt.")
+            , still_current ))
+       | None | Some (Ok (Missing | Unavailable | Pending _ | Committed _)) ->
+         ( Unknown
+             (lifecycle_error
+                "The original creation outcome is still unknown. Check again before \
+                 retrying.")
+         , always ))
+  ;;
+end

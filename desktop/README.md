@@ -4,6 +4,8 @@ The workbench is an opt-in native macOS arm64 application with a local Sessions 
 
 The first message can start a new session. Use **Start** explicitly when opening a previously stopped session. Return inserts a newline in the composer. **⌘Return** sends from the focused composer, and **Send** is available from the conversation. Closing the window retains this process’s unsent draft and leaves local work running. The Dock reopens the workbench. Quitting while the embedded runtime owns active work asks for confirmation, including after the last window closes.
 
+The app keeps up to eight draft and reading positions for verified local sessions in memory. If all eight contain unsent text, open an existing conversation and send or clear its draft before opening another session.
+
 ## Build and open
 
 Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO preview alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256 and builds the OCaml libraries and Rust bridge in the isolated directory.

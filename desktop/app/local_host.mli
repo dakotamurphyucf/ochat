@@ -18,6 +18,7 @@ end
 type t
 
 val source : t -> Source.t
+val principal : t -> Agent_protocol.Id.Principal.t
 val runtime : t -> Ochat_desktop_session.Session_runtime.t
 
 (** One app-owned durable Embedded host. Provider composition uses the existing

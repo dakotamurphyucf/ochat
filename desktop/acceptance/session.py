@@ -245,6 +245,39 @@ def exercise_history(mac, child, arrivals):
     wait(lambda: transcript_contains(mac, "History receipt 33"), "the live tail restored", child)
 
 
+def exercise_draft_pressure(mac, child, arrivals):
+    original = "Keep this draft through the draft capacity limit."
+    set_field(mac, "Message", "AXTextArea", original)
+    for index in range(1, 8):
+        mac.press(TITLE, "Go back")
+        wait(lambda: enabled_button(mac, "New session"), "the local Sessions library", child)
+        mac.press(TITLE, "New session")
+        wait(lambda: focused(mac, "Session name", "AXTextField"), "the new session name", child)
+        name = f"Saved draft {index}"
+        set_field(mac, "Session name", "AXTextField", name)
+        mac.press(TITLE, "Create session")
+        wait(lambda: find(mac, name) and find(mac, "Message", "AXTextArea"),
+             "another authorized stopped conversation", child)
+        set_field(mac, "Message", "AXTextArea", f"Unsent text {index} 🧪")
+
+    mac.press(TITLE, "Go back")
+    wait(lambda: enabled_button(mac, "New session"), "the Sessions library at draft capacity", child)
+    mac.press(TITLE, "New session")
+    wait(lambda: focused(mac, "Session name", "AXTextField"), "the blocked creation form", child)
+    blocked = "Creation must wait for a draft slot"
+    set_field(mac, "Session name", "AXTextField", blocked)
+    mac.press(TITLE, "Create session")
+    wait(lambda: transcript_contains(mac, "Draft storage is full."), "the draft-pressure notice", child)
+    mac.press(TITLE, "Close new session")
+    wait(lambda: not find(mac, "Close new session"), "the creation form to dismiss", child)
+    if find(mac, blocked, "AXButton"):
+        raise RuntimeError("Draft pressure admitted an extra session on the host")
+    mac.press(TITLE, NAME)
+    wait(lambda: field_equals(mac, "Message", "AXTextArea", original), "the original exact draft", child)
+    if not arrivals.empty():
+        raise RuntimeError("Draft pressure or navigation started inference")
+
+
 def launch(binary, launch_dir, environment, suffix, dimensions, sandbox):
     width, height = dimensions
     log = (launch_dir / f"process-{suffix}.log").open("xb")
@@ -426,6 +459,10 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         screenshot(mac, run_dir / "conversation-reattached.png", title=TITLE)
         exercise_history(mac, restored, arrivals)
         screenshot(mac, run_dir / "conversation-bounded-tail.png", title=TITLE)
+        if width >= 1000:
+            exercise_draft_pressure(mac, restored, arrivals)
+        if enabled_button(mac, "Start"):
+            mac.press(TITLE, "Start")
         active_at_quit = send_message(mac, restored, arrivals, QUIT_MESSAGE)
         active_at_quit.perform(lambda stream: stream.message(CANCEL_TEXT, finalize=False))
         wait(lambda: enabled_button(mac, "Cancel operation"), "an active operation before confirmed Quit", restored)
@@ -443,7 +480,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     return {"contentSize": [width, height], "unicodeSubmit": True, "ownedWindowReopen": True,
             "scopedTool": True, "exactCancel": True, "lateCompletionRejected": True,
             "draftRetained": True, "windowlessSafeQuit": True, "confirmedActiveQuit": True,
-            "durableReattach": True, "boundedHistory": True}
+            "durableReattach": True, "boundedHistory": True, "draftPressure": width >= 1000}
 
 
 def main():
