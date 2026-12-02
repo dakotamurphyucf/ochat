@@ -1,0 +1,115 @@
+open! Core
+open Ochat_desktop_ui
+module P = Agent_protocol
+
+type t
+
+type filter =
+  | All
+  | Running
+  | Needs_input
+  | Archived
+[@@deriving equal]
+
+type group =
+  | Sessions
+  | Project of P.Id.Project.t
+  | Collection of P.Id.Collection.t
+[@@deriving equal]
+
+type hit =
+  { hit : P.Search_hit.t
+  ; context : P.Search_navigation.Entry.t list
+  ; anchor : P.History.Window_request.anchor
+  }
+
+type results =
+  | Sessions_page
+  | Search_page
+
+type group_list =
+  | Projects
+  | Collections
+  | Workspaces
+
+type presentation =
+  { filter : filter
+  ; group : group
+  ; group_title : string
+  ; term : string
+  ; results : results
+  ; sessions : P.Session_catalog.t Library_pages.state
+  ; hits : P.Search_hit.t Library_pages.state
+  ; name_previous : bool
+  ; name_next : bool
+  ; context : hit option
+  ; notice : P.Error.t option
+  ; page_number : int
+  ; previous : bool
+  ; next : bool
+  ; projects : P.Organization_group.Project.t Library_pages.state
+  ; collections : P.Organization_group.Collection.t Library_pages.state
+  ; workspaces : P.Workspace.t Library_service.Offered.t Library_pages.state
+  ; workspace : (P.Id.Workspace_definition.t * string) option
+  }
+
+val create : unit -> t
+
+val select_host
+  :  t
+  -> app_scope:Gpuio_eio.Scope.t
+  -> label:string
+  -> local:bool
+  -> authority:(current:(unit -> bool) -> Library_service.Scope.t)
+  -> changed:(unit -> unit)
+  -> unit
+
+val clear : t -> unit
+val hide : t -> unit
+val show : t -> unit
+val reauthorize : t -> unit
+val deny : t -> P.Error.t -> unit
+val refresh : t -> unit
+val view : t -> presentation option
+val host : t -> (string * bool * P.Id.Server.t) option
+val authority : t -> Library_service.Scope.t option
+val filter : t -> filter -> Workbench.action
+
+val group
+  :  t
+  -> authority:Library_service.Scope.t
+  -> group
+  -> title:string
+  -> Workbench.action
+
+val search : t -> string -> Workbench.action
+val move : t -> Library_pages.direction -> Workbench.action
+val move_names : t -> Library_pages.direction -> Workbench.action
+val move_projects : t -> Library_pages.direction -> Workbench.action
+val move_collections : t -> Library_pages.direction -> Workbench.action
+val move_workspaces : t -> Library_pages.direction -> Workbench.action
+
+val workspace
+  :  t
+  -> authority:Library_service.Scope.t
+  -> (P.Id.Workspace_definition.t * string) option
+  -> Workbench.action
+
+val group_paging : t -> group_list -> bool * bool
+val preview : t -> P.Search_hit.t -> Workbench.action
+val close_context : t -> Workbench.action
+
+(** Freshly check the hit and install the route effect under exact host custody.
+    The open callback does not run for retired or changed search hits. *)
+val open_hit
+  :  t
+  -> P.Search_hit.t
+  -> open_session:(P.Session_ref.t -> P.History.Window_request.anchor -> Workbench.action)
+  -> Workbench.action
+
+val open_session
+  :  t
+  -> authority:Library_service.Scope.t
+  -> P.Session_ref.t
+  -> navigate:(P.Session_ref.t -> Workbench.action)
+  -> Workbench.action

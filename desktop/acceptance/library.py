@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Qualify Sessions organization, catalog selection and exact search in the installed app."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+import session
+
+FIRST = "Review the editor changes"
+SECOND = "Verify another workspace"
+SECOND_DRAFT = "This unsent draft belongs to another workspace."
+SEARCH = "library canonical phrase"
+COLLECTION = "Editor work"
+RENAMED_COLLECTION = "Editor review"
+
+
+def activate(mac, label, role="AXButton"):
+    with session.retained(mac, mac.wait_find(session.TITLE, label, role)) as node:
+        mac.perform(node, "AXPress")
+
+
+def choose(mac, child, label, value):
+    activate(mac, label, "AXPopUpButton")
+    activate(mac, value, "AXStaticText")
+    session.wait(lambda: not session.find(mac, value, "AXStaticText"),
+                 "close the native choice list", child)
+
+
+def press(mac, child, label):
+    session.wait(lambda: session.enabled_button(mac, label), label, child)
+    mac.press(session.TITLE, label)
+
+
+def enter_library(mac, child):
+    session.open_library(mac, child)
+    session.wait(lambda: session.find(mac, "Session library"), "real catalog view", child)
+
+
+def in_sidebar(mac, child, label):
+    if not session.enabled_button(mac, label):
+        press(mac, child, "Toggle sidebar")
+    press(mac, child, label)
+
+
+def add_group(mac, child, kind, name):
+    in_sidebar(mac, child, f"New {kind}")
+    session.set_field(mac, "Name", "AXTextField", name)
+    press(mac, child, f"Create {kind}")
+    session.wait(lambda: not session.find(mac, "Name", "AXTextField"), f"create {kind}", child)
+
+
+def choose_session(mac, child, name, workspace=None, definition=None):
+    press(mac, child, "New session")
+    session.set_field(mac, "Session name", "AXTextField", name)
+    if workspace:
+        choose(mac, child, "Workspace", workspace)
+    if definition:
+        choose(mac, child, "Agent definition", definition)
+    press(mac, child, "Create session")
+    session.wait(lambda: session.transcript_contains(mac, name)
+                 and session.find(mac, "Message", "AXTextArea"),
+                 f"mounted conversation {name}", child)
+
+
+def membership(mac, child, name, project, collection):
+    press(mac, child, f"Manage {name}")
+    press(mac, child, "Edit membership")
+    choose(mac, child, "Project", project)
+    activate(mac, collection, "AXCheckBox")
+    press(mac, child, "Save membership")
+    session.wait(lambda: not session.find(mac, "Save membership"), "membership readback", child)
+
+
+def drive(app, out, dimensions, endpoint, arrivals, sandbox):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    run_dir, env, workspace, definition, other_workspace, other_definition = session.setup_run(
+        out, endpoint, dimensions, "library"
+    )
+    catalog = run_dir / "local-catalog.sexp"
+    catalog.write_text(f'''
+(workspaces (((id "Writing-workspace")
+              (source (physical "{other_workspace.name}"))
+              (access shared_write))))
+(prompts (((id "Writing-agent")
+           (path "{other_workspace.name}/{other_definition.name}")
+           (allowed_workspaces ("Writing-workspace"))
+           (permission_profile embedded.interactive))))
+''', encoding="utf-8")
+    with (run_dir / "process.log").open("xb") as log:
+        child = subprocess.Popen(
+            [*sandbox, app, "--content-width", str(dimensions[0]), "--content-height",
+             str(dimensions[1]), "--local-catalog", catalog],
+            cwd=run_dir, env=env, start_new_session=True, stdout=log, stderr=subprocess.STDOUT,
+        )
+    active = None
+    try:
+        mac = Mac(child.pid, child)
+        session.connect_local(mac, child, workspace, definition, expected="New session")
+        choose_session(mac, child, FIRST)
+        active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
+        active.perform(lambda stream: stream.message("Original partial response.", finalize=False))
+        session.wait(lambda: session.transcript_contains(mac, "Original partial response."),
+                     "first provider is streaming", child)
+
+        enter_library(mac, child)
+        choose_session(mac, child, SECOND, "Writing-workspace", "Writing-agent")
+        session.wait(lambda: session.transcript_contains(mac, "Writing-workspace")
+                     and session.transcript_contains(mac, "Writing-agent"),
+                     "the newly admitted second workspace and definition", child)
+        session.set_field(mac, "Message", "AXTextArea", SECOND_DRAFT)
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
+                     "second conversation draft", child)
+        assert not session.transcript_contains(mac, "Original partial response.")
+        assert not session.enabled_button(mac, "Cancel operation")
+        screenshot(mac, run_dir / "second-conversation.png", title=session.TITLE)
+
+        enter_library(mac, child)
+        add_group(mac, child, "project", "Editor project")
+        add_group(mac, child, "project", "Writing project")
+        add_group(mac, child, "collection", COLLECTION)
+        enter_library(mac, child)
+        membership(mac, child, FIRST, "Editor project", COLLECTION)
+        membership(mac, child, SECOND, "Writing project", COLLECTION)
+        in_sidebar(mac, child, COLLECTION)
+        session.wait(lambda: session.enabled_button(mac, FIRST)
+                     and session.enabled_button(mac, SECOND),
+                     "both project sessions in one independent collection", child)
+        screenshot(mac, run_dir / "collection.png", title=session.TITLE)
+        press(mac, child, "Manage collection")
+        session.set_field(mac, "Name", "AXTextField", RENAMED_COLLECTION)
+        press(mac, child, "Save name")
+        session.wait(lambda: not session.find(mac, "Name", "AXTextField"),
+                     "collection rename readback", child)
+        in_sidebar(mac, child, RENAMED_COLLECTION)
+
+        active.perform(lambda stream:
+                       (stream.append_text(" " + SEARCH, finalize=True), stream.complete()))
+        session.wait(lambda: active.finished.is_set(), "held original finished", child)
+        panel_key(mac, session.KEY_ESCAPE)
+        session.set_field(mac, "Search this runtime", "AXTextField", SEARCH)
+        panel_key(mac, session.RETURN)
+        session.wait(lambda: session.transcript_contains(mac, SEARCH)
+                     and session.find(mac, "Conversation matches"),
+                     "authorized canonical search hit", child)
+        with session.retained(mac, mac.wait_find(session.TITLE, "Preview match:", "AXButton", contains=True)) as result:
+            mac.perform(result, "AXPress")
+        press(mac, child, "Open in conversation")
+        session.wait(lambda: session.transcript_contains(mac, FIRST)
+                     and session.transcript_contains(mac, SEARCH),
+                     "the original canonical text in its actual conversation", child)
+        screenshot(mac, run_dir / "exact-search-anchor.png", title=session.TITLE)
+        press(mac, child, "Back")
+        session.wait(lambda: session.field_equals(mac, "Search this runtime", "AXTextField", SEARCH),
+                     "Back restores the same scoped query", child)
+        screenshot(mac, run_dir / "restored-search.png", title=session.TITLE)
+        session.set_field(mac, "Search this runtime", "AXTextField", "")
+        panel_key(mac, session.RETURN)
+        press(mac, child, SECOND)
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
+                     "original second draft survives remount", child)
+        session.set_field(mac, "Message", "AXTextArea", "")
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", ""),
+                     "intentional clear of the validation draft", child)
+        assert arrivals.empty()
+        session.dock_quit(Mac, app, child)
+        assert child.wait(timeout=20) == 0
+        return {"size": list(dimensions), "crossWorkspaceCollection": True,
+                "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1}
+    finally:
+        session.stop_owned(child)
+        if active:
+            active.perform(None)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--gpuio-scripts", type=Path, required=True)
+    parser.add_argument("--gpuio-prefix", type=Path, required=True)
+    parser.add_argument("--size", action="append", required=True)
+    args = parser.parse_args()
+    session.check_host()
+    scripts = args.gpuio_scripts.resolve(strict=True)
+    prefix = args.gpuio_prefix.resolve(strict=True)
+    sys.path.insert(0, str(scripts))
+    from test_agent_chat import Mac
+
+    Mac.require_accessibility()
+    output = args.output.resolve()
+    output.mkdir()
+    extracted = output / "extracted"
+    extracted.mkdir()
+    pkg = args.package.resolve(strict=True)
+    package = session.extract(pkg, extracted)
+    app = extracted / session.BINARY
+    denied = sorted({session.REPO, pkg, scripts.parent, prefix})
+    assert all(root != Path("/") and not app.is_relative_to(root) for root in denied)
+    sandbox = ["/usr/bin/sandbox-exec", "-p", session.deny_profile(denied)]
+    outcomes = []
+    for size in args.size:
+        dimensions = tuple(map(int, size.split("x")))
+        with session.serving() as (endpoint, arrivals):
+            outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox))
+    session.write_json(output / "library.json", {
+        "revision": package["revision"], "artifactSha256": package["artifactSha256"],
+        "journeys": outcomes,
+    })
+
+
+if __name__ == "__main__":
+    main()

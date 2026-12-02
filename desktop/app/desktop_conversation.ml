@@ -56,6 +56,7 @@ and t =
   ; mutable clear : clear option
   ; mutable pending_clear : submission option
   ; mutable history_page : C.Session_handle.history_page option
+  ; mutable history_reveal : P.History.Window_request.anchor option
   ; mutable history_pending : bool
   }
 
@@ -97,6 +98,7 @@ let mount owned ~window ~draft =
     ; clear = None
     ; pending_clear = None
     ; history_page = None
+    ; history_reveal = None
     ; history_pending = false
     }
   in
@@ -119,7 +121,8 @@ let retire t =
     Option.iter t.pending_clear ~f:clear_saved);
   t.clear <- None;
   t.pending_clear <- None;
-  t.history_page <- None
+  t.history_page <- None;
+  t.history_reveal <- None
 ;;
 
 let publish t = t.owned.changed ()
@@ -281,12 +284,20 @@ let history_page mounted =
   else None
 ;;
 
-let retire_stale_history t =
+let reconcile_history_page t =
   Option.iter t.history_page ~f:(fun page ->
     match Local_session.history_page_status (local t) page with
-    | Some Stale -> t.history_page <- None
-    | Some (Current | Awaiting_projection) | None -> ())
+    | Some Stale ->
+      t.history_page <- None;
+      t.history_reveal <- None
+    | Some Current ->
+      Option.iter t.history_reveal ~f:(fun anchor ->
+        t.history_reveal <- None;
+        Reading.reveal (D.Entry.reading t.draft) anchor.id)
+    | Some Awaiting_projection | None -> ())
 ;;
+
+let retire_stale_history = reconcile_history_page
 
 let can_send mounted =
   mounted.editable
@@ -693,10 +704,10 @@ let reconcile t =
     ~f:Fn.id
 ;;
 
-let read_older t =
+let read_history t ~position ~reveal ~failure =
   Effect.bind
     (Effect.of_thunk (fun () ->
-       match Local_session.older_position (local t) t.history_page with
+       match position () with
        | Some position when current t && not t.history_pending ->
          t.history_pending <- true;
          publish t;
@@ -711,14 +722,46 @@ let read_older t =
            ~deliver:(fun result ->
              t.history_pending <- false;
              (match Result.join result with
-              | Ok page ->
+              | Ok page
+                when Option.for_all
+                       reveal
+                       ~f:(fun (anchor : P.History.Window_request.anchor) ->
+                         Int.equal page.generation anchor.generation
+                         && List.exists page.window.entries ~f:(fun entry ->
+                           P.History.Id.equal entry.id anchor.id
+                           && P.History.Content_revision.equal
+                                entry.content_revision
+                                anchor.content_revision)) ->
                 t.history_page <- Some page;
-                retire_stale_history t;
+                t.history_reveal <- reveal;
+                reconcile_history_page t;
                 publish t
-              | Error error -> failed t.owned ~title:"Earlier history unavailable" error);
+              | Ok _ ->
+                failed
+                  t.owned
+                  ~title:failure
+                  (P.Error.invalid_request
+                     "The exact search result is no longer available.")
+              | Error error -> failed t.owned ~title:failure error);
              Effect.Ignore)
        | _ -> Effect.Ignore))
     ~f:Fn.id
+;;
+
+let read_older t =
+  read_history
+    t
+    ~position:(fun () -> Local_session.older_position (local t) t.history_page)
+    ~reveal:None
+    ~failure:"Earlier history unavailable"
+;;
+
+let read_at t anchor =
+  read_history
+    t
+    ~position:(fun () -> Some (P.History.Window_request.At anchor))
+    ~reveal:(Some anchor)
+    ~failure:"Search result unavailable"
 ;;
 
 let latest t =

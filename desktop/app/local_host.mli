@@ -21,6 +21,9 @@ val source : t -> Source.t
 val principal : t -> Agent_protocol.Id.Principal.t
 val runtime : t -> Ochat_desktop_session.Session_runtime.t
 
+(** A catalog scope expects the embedded authority of this exact opened host. *)
+val catalog_authority : t -> current:(unit -> bool) -> Library_service.Scope.t
+
 (** Own a durable Embedded host for the committed application lifetime. On
     scope cancellation, join the controller clients before closing the host.
     [catalog_path], when supplied, is an operator-selected bounded catalog file.
@@ -38,22 +41,11 @@ val new_session
   -> name:string
   -> (Agent_protocol.Session.Spec.t, Agent_protocol.Error.t) Result.t
 
-module Retained : sig
-  type t =
-    { expected : Agent_protocol.Session_lifecycle.Expected.t
-    ; session : Agent_protocol.Session.t
-    }
-end
-
 type selected =
   { expected : Agent_protocol.Session_lifecycle.Expected.t
   ; agent : string
   ; workspace : string
   }
-
-(** First page in descending update order. More entries remain represented by the
-    cursor for the later full catalog. Queries use a verified temporary client. *)
-val sessions : t -> (Retained.t Agent_protocol.Page.t, Agent_protocol.Error.t) Result.t
 
 (** An exact nonactivating lifecycle read for a saved route, even when it falls
     outside the first page. Labels derive from the authorized session's frozen

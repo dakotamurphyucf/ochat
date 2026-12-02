@@ -17,6 +17,7 @@ type request =
   { serial : int64
   ; latest : bookmark option
   ; earlier : (Key.t * bookmark) option
+  ; reveal : Key.t option
   }
 
 type t =
@@ -35,7 +36,8 @@ type presentation =
 
 let create ?(on_change = fun () -> ()) () =
   { expanded = Var.create []
-  ; request = Var.create { serial = 1L; latest = Some Tail; earlier = None }
+  ; request =
+      Var.create { serial = 1L; latest = Some Tail; earlier = None; reveal = None }
   ; on_change
   ; canonical = None
   ; older = None
@@ -53,16 +55,22 @@ let current (t : t) =
   { owner = t; expanded = Var.get t.expanded; request = Var.get t.request }
 ;;
 
-let issue (t : t) ~latest ~earlier =
-  Var.update t.request ~f:(fun t -> { serial = Int64.succ t.serial; latest; earlier });
+let issue (t : t) ~latest ~earlier ~reveal =
+  Var.update t.request ~f:(fun t ->
+    { serial = Int64.succ t.serial; latest; earlier; reveal });
   t.on_change ()
 ;;
 
-let restore t = issue t ~latest:t.canonical ~earlier:t.older
+let restore t = issue t ~latest:t.canonical ~earlier:t.older ~reveal:None
 
 let latest t =
   t.canonical <- Some Tail;
-  issue t ~latest:t.canonical ~earlier:None
+  issue t ~latest:t.canonical ~earlier:None ~reveal:None
+;;
+
+let reveal t id =
+  let row = Key.of_string_exn (Transcript_view.history_key id) in
+  issue t ~latest:None ~earlier:None ~reveal:(Some row)
 ;;
 
 let is_open t row = List.mem t.expanded row ~equal:String.equal
@@ -77,21 +85,25 @@ let toggle t row =
 ;;
 
 let scroll t ~(timeline : Timeline.t) ~contains =
-  let { serial; latest; earlier } = t.request in
-  let anchor =
-    match timeline with
-    | Latest -> latest
-    | Earlier page ->
-      Option.bind earlier ~f:(fun (window, bookmark) ->
-        Option.some_if (Key.equal page window) bookmark)
-  in
-  Option.bind anchor ~f:(function
-    | Row (row, offset) when contains row ->
-      Virtual_list.Scroll_request.to_row ~serial ~offset row |> Or_error.ok
-    | Tail | Row _ ->
-      (match timeline with
-       | Latest -> Virtual_list.Scroll_request.to_end ~serial () |> Or_error.ok
-       | Earlier _ -> None))
+  let { serial; latest; earlier; reveal } = t.request in
+  match timeline, reveal with
+  | Earlier _, Some row when contains row ->
+    Virtual_list.Scroll_request.reveal ~serial row |> Or_error.ok
+  | _ ->
+    let anchor =
+      match timeline with
+      | Latest -> latest
+      | Earlier page ->
+        Option.bind earlier ~f:(fun (window, bookmark) ->
+          Option.some_if (Key.equal page window) bookmark)
+    in
+    Option.bind anchor ~f:(function
+      | Row (row, offset) when contains row ->
+        Virtual_list.Scroll_request.to_row ~serial ~offset row |> Or_error.ok
+      | Tail | Row _ ->
+        (match timeline with
+         | Latest -> Virtual_list.Scroll_request.to_end ~serial () |> Or_error.ok
+         | Earlier _ -> None))
 ;;
 
 let on_viewport t ~(timeline : Timeline.t) (view : Virtual_list.Viewport.t) =

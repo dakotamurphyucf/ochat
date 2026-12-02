@@ -63,6 +63,9 @@ module Reading : sig
   (** Place the live view at the canonical tail when an explicit return to
       latest succeeds. *)
   val latest : t -> unit
+
+  (** Reveal an exact history row after the mounted canonical page is verified. *)
+  val reveal : t -> Agent_protocol.History.Id.t -> unit
 end
 
 (** An older page is a read result for the same verified session and generation.

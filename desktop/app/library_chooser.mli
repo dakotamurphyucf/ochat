@@ -1,0 +1,34 @@
+open! Core
+open Ochat_desktop_ui
+module P = Agent_protocol
+module S = Library_service
+
+type t
+
+type 'a choices =
+  { page : 'a S.Offered.t Library_pages.state
+  ; selected : 'a S.Offered.t option
+  ; previous : bool
+  ; next : bool
+  }
+
+val create
+  :  scope:S.Scope.t
+  -> app_scope:Gpuio_eio.Scope.t
+  -> current:(unit -> bool)
+  -> changed:(unit -> unit)
+  -> prefer_legacy:bool
+  -> t
+
+val workspaces : t -> P.Workspace.t choices
+val agents : t -> P.Prompt.t choices
+val workspace_usable : P.Workspace.t -> bool
+val agent_problem : t -> P.Prompt.t -> string option
+val select_workspace : t -> P.Workspace.t S.Offered.t -> Workbench.action
+val select_agent : t -> P.Prompt.t S.Offered.t -> Workbench.action
+val move_workspaces : t -> Library_pages.direction -> Workbench.action
+val move_agents : t -> Library_pages.direction -> Workbench.action
+val refresh : t -> unit
+
+(** Re-fetch both displayed IDs at submit and compare the displayed revision. *)
+val selection : t -> (S.Selection.t, P.Error.t) Result.t

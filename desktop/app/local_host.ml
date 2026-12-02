@@ -49,6 +49,24 @@ let source t = t.source
 let runtime t = t.runtime
 let principal t = Runtime.Authority.principal_id (Runtime.authority t.runtime)
 
+let catalog_authority t ~current =
+  let authority = Runtime.authority t.runtime in
+  Library_service.Scope.create
+    ~server_id:(Runtime.Authority.server_id authority)
+    ~principal_id:(Runtime.Authority.principal_id authority)
+    ~authentication_kind:"embedded.local"
+    ~approval:Embedded
+    ~current
+    ~with_approval:(fun run ->
+      run ();
+      Ok ())
+    ~connect:(fun ~sw:_ ->
+      Runtime.connect t.runtime ~max_inbound_event_bytes:None
+      |> Result.map ~f:fst
+      |> Result.map_error ~f:(function Unavailable error | Authority_changed error ->
+          error))
+;;
+
 let with_open ~env ~catalog_path (source : Source.t) ~f =
   Eio.Switch.run
   @@ fun sw ->
@@ -144,13 +162,6 @@ let new_session t ~name =
     ()
 ;;
 
-module Retained = struct
-  type t =
-    { expected : P.Session_lifecycle.Expected.t
-    ; session : P.Session.t
-    }
-end
-
 type selected =
   { expected : P.Session_lifecycle.Expected.t
   ; agent : string
@@ -166,42 +177,6 @@ let with_connection t f =
   Fun.protect
     ~finally:(fun () -> Eio.Cancel.protect (fun () -> C.Connection.close connection))
     (fun () -> f connection initialized.server_id)
-;;
-
-let sessions t =
-  with_connection t (fun connection server_id ->
-    let open Result.Let_syntax in
-    let%bind page = P.Page.Request.create ~limit:40 () in
-    let query =
-      P.Session.List_request.
-        { organization = P.Session_organization.Query.default
-        ; page
-        ; desired_state = None
-        ; prompt_id = None
-        ; workspace_id = None
-        ; owner_principal_id = None
-        ; creator_principal_id = None
-        ; active_owner_principal_id = None
-        ; labels = []
-        ; sort = { field = Updated_at; direction = Descending }
-        ; archive = Active
-        }
-    in
-    let%bind read = C.Admin.list_sessions_page connection query in
-    let%map items =
-      List.map read.items ~f:(fun { P.Session_catalog.session; lifecycle_revision; _ } ->
-        let reference = P.Session_ref.create ~server_id ~session_id:session.id in
-        let%map expected =
-          P.Session_lifecycle.Expected.create
-            ~reference
-            ~generation:session.generation
-            ~session_revision:session.revision
-            ~lifecycle_revision
-        in
-        { Retained.expected; session })
-      |> Result.all
-    in
-    { P.Page.items; next_cursor = read.next_cursor })
 ;;
 
 let retained_agent connection (session : P.Session.t) =

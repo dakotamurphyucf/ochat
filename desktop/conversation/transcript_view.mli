@@ -36,6 +36,8 @@ type row =
   ; content : content
   }
 
+val history_key : Agent_protocol.History.Id.t -> string
+
 val rows
   :  Agent_protocol.Public.History.Window.t
   -> live:Agent_client.Live_projection.t option

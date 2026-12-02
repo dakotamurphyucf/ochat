@@ -1,0 +1,437 @@
+open! Core
+module P = Agent_protocol
+module C = Agent_client
+
+let denied message = P.Error.create Permission_denied ~message ~retryable:false ()
+
+module Scope = struct
+  type approval =
+    | Embedded
+    | Named of Ochat_desktop_hosts.Runtime_profile.t
+
+  type t =
+    { server_id : P.Id.Server.t
+    ; principal_id : P.Id.Principal.t
+    ; authentication_kind : string
+    ; approval : approval
+    ; current : unit -> bool
+    ; with_approval : (unit -> unit) -> (unit, P.Error.t) Result.t
+    ; connect : sw:Eio.Switch.t -> (C.Connection.t, P.Error.t) Result.t
+    ; mutable admitted : P.Principal.t option
+    }
+
+  let create
+        ~server_id
+        ~principal_id
+        ~authentication_kind
+        ~approval
+        ~current
+        ~with_approval
+        ~connect
+    =
+    { server_id
+    ; principal_id
+    ; authentication_kind
+    ; approval
+    ; current
+    ; with_approval
+    ; connect
+    ; admitted = None
+    }
+  ;;
+
+  let server_id t = t.server_id
+  let is_current t = t.current ()
+  let restrict t ~current = { t with current = (fun () -> t.current () && current ()) }
+
+  let has_scope t scope =
+    is_current t
+    && Option.exists t.admitted ~f:(fun principal ->
+      P.Principal.has_scope principal scope)
+  ;;
+
+  let same_approval left right =
+    P.Id.Server.equal left.server_id right.server_id
+    && P.Id.Principal.equal left.principal_id right.principal_id
+    && String.equal left.authentication_kind right.authentication_kind
+    &&
+    match left.approval, right.approval with
+    | Embedded, Embedded -> true
+    | Named a, Named b ->
+      (match Ochat_desktop_hosts.Runtime_profile.same_approval a b with
+       | Ok same -> same
+       | Error _ -> false)
+    | Embedded, Named _ | Named _, Embedded -> false
+  ;;
+
+  let publish t f =
+    let retired () = denied "This library selection is no longer authorized." in
+    if not (is_current t)
+    then Error (retired ())
+    else (
+      let applied = ref false in
+      match
+        t.with_approval (fun () ->
+          if is_current t
+          then (
+            f ();
+            applied := true))
+      with
+      | Ok () when !applied -> Ok ()
+      | Ok () -> Error (retired ())
+      | Error _ ->
+        Error (denied "This account's current runtime approval could not be verified."))
+  ;;
+
+  let check t = publish t Fn.ignore
+
+  let matches t (initialized : P.Initialize.Response.t) =
+    P.Id.Server.equal t.server_id initialized.server_id
+    && P.Id.Principal.equal t.principal_id initialized.principal.id
+    && String.equal t.authentication_kind initialized.principal.authentication_kind
+  ;;
+
+  let with_connection t f =
+    Eio.Switch.run
+    @@ fun sw ->
+    let open Result.Let_syntax in
+    let%bind () = check t in
+    let%bind connection =
+      match t.connect ~sw with
+      | Error ({ P.Error.code = Permission_denied | Unauthenticated; _ } as error) ->
+        t.admitted <- None;
+        Error error
+      | result -> result
+    in
+    Exn.protect
+      ~finally:(fun () -> Eio.Cancel.protect (fun () -> C.Connection.close connection))
+      ~f:(fun () ->
+        let%bind () = check t in
+        match C.Connection.initialization connection with
+        | Some initialized when matches t initialized ->
+          t.admitted <- Some initialized.principal;
+          f connection
+        | _ ->
+          t.admitted <- None;
+          Error (denied "This connection no longer represents the selected account."))
+  ;;
+
+  let read t f =
+    let open Result.Let_syntax in
+    let result = with_connection t f in
+    let%bind () = check t in
+    result
+  ;;
+
+  type pending =
+    { origin : t
+    ; command : C.Connection.pending_command
+    }
+
+  type 'a outcome =
+    | Settled of ('a, P.Error.t) Result.t
+    | Uncertain of pending
+
+  let write t ~method_name send =
+    match
+      with_connection t (fun connection ->
+        let result = send connection in
+        let pending =
+          List.filter (C.Connection.pending_commands connection) ~f:(fun command ->
+            String.equal method_name (C.Connection.pending_identity command).method_name)
+        in
+        Ok (result, pending))
+    with
+    | Error _ as error -> Settled error
+    | Ok (result, []) -> Settled result
+    | Ok (_, command :: _) -> Uncertain { origin = t; command }
+  ;;
+
+  let reconcile t pending =
+    if not (same_approval t pending.origin)
+    then Error (denied "The original request belongs to a retired host selection.")
+    else
+      read t (fun connection ->
+        let open Result.Let_syntax in
+        let%bind () = C.Connection.adopt_pending connection [ pending.command ] in
+        C.Connection.reconcile connection pending.command)
+  ;;
+end
+
+module Offered = struct
+  type 'a t =
+    { scope : Scope.t
+    ; data : 'a
+    }
+
+  let row t = if Scope.is_current t.scope then Some t.data else None
+
+  let page scope (page : 'a P.Page.t) =
+    let items = List.map page.items ~f:(fun data -> { scope; data }) in
+    { page with items }
+  ;;
+end
+
+module Selection = struct
+  type subject =
+    | New_session of
+        { prompt : P.Prompt.t
+        ; workspace : P.Workspace.t
+        }
+    | Retained of
+        { expected : P.Session_lifecycle.Expected.t
+        ; session : P.Session.t
+        }
+
+  type t =
+    { scope : Scope.t
+    ; subject : subject
+    }
+
+  let subject t =
+    if Scope.is_current t.scope
+    then Ok t.subject
+    else Error (denied "This library selection has been retired.")
+  ;;
+
+  let for_create scope ~prompt ~workspace =
+    let open Result.Let_syntax in
+    let { Offered.scope = offered_prompt; data = (prompt : P.Prompt.t) } = prompt in
+    let { Offered.scope = offered_workspace; data = (workspace : P.Workspace.t) } =
+      workspace
+    in
+    let%bind () =
+      if phys_equal scope offered_prompt && phys_equal scope offered_workspace
+      then Ok ()
+      else Error (denied "Choose an agent and workspace from the current host catalog.")
+    in
+    Scope.read scope (fun connection ->
+      let%bind current_prompt = C.Catalog.get_prompt connection prompt.id in
+      let%bind () = Scope.check scope in
+      let%bind current_workspace = C.Catalog.get_workspace connection workspace.id in
+      if
+        not
+          (P.Id.Prompt_definition.equal current_prompt.id prompt.id
+           && P.Id.Workspace_definition.equal current_workspace.id workspace.id)
+      then Error (denied "The host returned a different catalog selection.")
+      else if
+        not
+          (current_prompt.enabled
+           && P.Prompt.equal_availability current_prompt.availability Available
+           && Option.is_some current_prompt.current_revision
+           && P.Workspace.equal_availability current_workspace.availability Available
+           && List.mem
+                current_prompt.allowed_workspaces
+                current_workspace.id
+                ~equal:P.Id.Workspace_definition.equal)
+      then
+        Error
+          (P.Error.create
+             Prompt_unavailable
+             ~message:"This agent definition is unavailable for the selected workspace."
+             ~retryable:false
+             ())
+      else if
+        not
+          (Option.equal
+             P.Id.Prompt_revision.equal
+             prompt.current_revision
+             current_prompt.current_revision)
+      then
+        Error
+          (P.Error.create
+             Conflict
+             ~message:"The agent definition changed. Review the current revision first."
+             ~retryable:true
+             ())
+      else
+        Ok
+          { scope
+          ; subject =
+              New_session { prompt = current_prompt; workspace = current_workspace }
+          })
+  ;;
+
+  let for_retained scope reference =
+    let open Result.Let_syntax in
+    if not (P.Id.Server.equal (Scope.server_id scope) (P.Session_ref.server_id reference))
+    then Error (denied "This session belongs to another runtime.")
+    else
+      Scope.read scope (fun connection ->
+        let session_id = P.Session_ref.session_id reference in
+        let history =
+          P.History.Window_request.{ position = Tail 1; limit = 1; effective = false }
+        in
+        match
+          C.Connection.request
+            connection
+            (Session_get { session_id; history = Some history })
+        with
+        | Error _ as error -> error
+        | Ok (Session_get snapshot) ->
+          let fields = P.Public.Snapshot.fields snapshot in
+          (match fields.lifecycle with
+           | Some lifecycle
+             when P.Session_lifecycle.Observation.matches_session lifecycle fields.session
+                  && P.Session_lifecycle.Result.Status.equal
+                       (P.Session_lifecycle.Observation.status lifecycle)
+                       Active
+                  && P.Session_lifecycle.Result.Admission.equal
+                       (P.Session_lifecycle.Observation.admission lifecycle)
+                       Automatic ->
+             let expected = P.Session_lifecycle.Observation.expected lifecycle in
+             if
+               P.Session_ref.equal
+                 reference
+                 (P.Session_lifecycle.Expected.reference expected)
+             then Ok { scope; subject = Retained { expected; session = fields.session } }
+             else Error (denied "The host returned a different session selection.")
+           | Some _ | None ->
+             Error
+               (P.Error.invalid_request "The session lifecycle could not be verified."))
+        | Ok _ -> Error (P.Error.invalid_request "Unexpected retained-session result."))
+  ;;
+
+  let create_spec t ~(defaults : P.Session.Spec.t) ~name =
+    let open Result.Let_syntax in
+    let%bind () = Scope.check t.scope in
+    let%bind subject = subject t in
+    let name = String.strip name in
+    if String.is_empty name
+    then Error (P.Error.invalid_request "Enter a session name.")
+    else (
+      match subject with
+      | Retained _ ->
+        Error (P.Error.invalid_request "A saved session cannot create another session.")
+      | New_session { prompt; workspace } ->
+        P.Session.Spec.create
+          ~execution_host:defaults.execution_host
+          ~prompt:(Catalog prompt.id)
+          ~workspace:(Configured workspace.id)
+          ~liveness:defaults.liveness
+          ~persistence:defaults.persistence
+          ~start_immediately:false
+          ~display_name:name
+          ~labels:defaults.labels
+          ())
+  ;;
+end
+
+let page ~limit : P.Page.Request.t = { limit; cursor = None }
+
+let catalog_query ~organization ~workspace_id ~archive =
+  P.Session.List_request.
+    { page = page ~limit:10
+    ; desired_state = None
+    ; prompt_id = None
+    ; workspace_id
+    ; owner_principal_id = None
+    ; organization
+    ; labels = []
+    ; sort = { field = Updated_at; direction = Descending }
+    ; archive
+    ; creator_principal_id = None
+    ; active_owner_principal_id = None
+    }
+;;
+
+let sessions scope query =
+  Scope.read scope (fun connection -> C.Admin.list_sessions_page connection query)
+;;
+
+let prompts scope page =
+  Scope.read scope (fun connection ->
+    C.Catalog.prompts_page connection { page; enabled = None; available = None }
+    |> Result.map ~f:(Offered.page scope))
+;;
+
+let workspaces scope page =
+  Scope.read scope (fun connection ->
+    C.Catalog.workspaces_page
+      connection
+      { page; kind = None; access = None; available = None }
+    |> Result.map ~f:(Offered.page scope))
+;;
+
+let groups scope page list =
+  let query =
+    P.Organization_request.List.
+      { host_id = Scope.server_id scope; creator_principal_id = None; page }
+  in
+  Scope.read scope (fun connection -> list connection query)
+;;
+
+let projects scope page = groups scope page C.Admin.list_projects_page
+let collections scope page = groups scope page C.Admin.list_collections_page
+
+module Search = struct
+  type t =
+    { scope : Scope.t
+    ; initial : P.Search_query.t
+    }
+
+  let create scope (catalog : P.Session.List_request.t) ~term =
+    let catalog =
+      { catalog with
+        page = page ~limit:24
+      ; sort = { field = Created_at; direction = Ascending }
+      }
+    in
+    P.Search_query.create
+      ~server_id:(Scope.server_id scope)
+      ~term
+      ~catalog
+      ~scan_limit:128
+    |> Result.map ~f:(fun initial -> { scope; initial })
+  ;;
+
+  let page t cursor =
+    let open Result.Let_syntax in
+    let term = P.Search_query.term t.initial in
+    let server_id = P.Search_query.server_id t.initial in
+    let catalog = P.Search_query.catalog t.initial in
+    let catalog = { catalog with page = { catalog.page with cursor } } in
+    let%bind query =
+      P.Search_query.create
+        ~server_id
+        ~term
+        ~catalog
+        ~scan_limit:(P.Search_query.scan_limit t.initial)
+    in
+    Scope.read t.scope (fun connection ->
+      C.Conversation_search.page
+        (C.Conversation_search.create connection ~server_id)
+        query)
+  ;;
+
+  let anchor hit =
+    P.History.Window_request.
+      { id = P.Search_hit.history_id hit
+      ; content_revision = P.Search_hit.content_revision hit
+      ; generation = P.Search_hit.generation hit
+      }
+  ;;
+
+  let same_hit a b =
+    let left = anchor a in
+    let right = anchor b in
+    P.Session_ref.equal (P.Search_hit.session a) (P.Search_hit.session b)
+    && Int.equal left.generation right.generation
+    && P.History.Id.equal left.id right.id
+    && P.History.Content_revision.equal left.content_revision right.content_revision
+    && Int.equal (P.Search_hit.part_index a) (P.Search_hit.part_index b)
+  ;;
+
+  let open_hit t hit =
+    let open Result.Let_syntax in
+    let%bind request = P.Search_navigation.Request.create ~query:t.initial ~hit in
+    Scope.read t.scope (fun connection ->
+      let server_id = Scope.server_id t.scope in
+      let client = C.Conversation_search.create connection ~server_id in
+      let%bind response = C.Conversation_search.navigate client request in
+      match response with
+      | Current { hit = checked; _ } when not (same_hit hit checked) ->
+        Error (denied "The saved search result no longer identifies this passage.")
+      | Current _ | Changed _ | Unavailable -> Ok response)
+  ;;
+end

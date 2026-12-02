@@ -1,0 +1,55 @@
+open! Core
+open Ochat_desktop_ui
+module P = Agent_protocol
+module M = Library_mutations
+module Form_id : Unique_id.Id
+
+type form
+
+type page =
+  | Manage of P.Session_catalog.t
+  | Rename_and_tag of P.Session_catalog.t
+  | Membership of P.Session_catalog.t
+  | Create_group of M.group_kind
+  | Rename_group of M.group
+  | Verify_delete of M.group
+  | Confirm_archive of P.Session_catalog.t
+  | Confirm_restore of P.Session_catalog.t
+  | Confirm_resume of P.Session_catalog.t
+
+type t
+
+val create
+  :  browser:Library_browser.t
+  -> scope:Gpuio_eio.Scope.t
+  -> clock:Eio_unix.Stdenv.base
+  -> current:(unit -> bool)
+  -> changed:(unit -> unit)
+  -> t
+
+val activate : t -> authority:Authority.t -> page -> Workbench.action
+val advance : t -> form -> page -> Workbench.action
+val dismiss : t -> Workbench.action
+val hide : t -> unit
+val presentation : t -> form option
+val id : form -> Form_id.t
+val page : form -> page
+val error : form -> P.Error.t option
+val pending : form -> bool
+val working : form -> bool
+val allows : form -> P.Scope.t -> bool
+val in_flight : t -> bool
+val initial_name : form -> string
+val initial_tags : form -> string
+val project : form -> P.Id.Project.t option
+val collections : form -> P.Id.Collection.t list
+val set_project : t -> form -> P.Id.Project.t option -> Workbench.action
+
+val toggle_collection
+  :  t
+  -> form
+  -> P.Id.Collection.t
+  -> selected:bool
+  -> Workbench.action
+
+val submit : t -> form -> name:string -> tags:string -> Workbench.action

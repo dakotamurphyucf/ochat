@@ -11,10 +11,18 @@ type t =
   ; mutable agent : string option
   ; mutable error : string option
   ; mutable busy : bool
+  ; mutable chooser : Library_chooser.t option
   }
 
 let create ~intent ~navigate =
-  { intent; navigate; workspace = None; agent = None; error = None; busy = false }
+  { intent
+  ; navigate
+  ; workspace = None
+  ; agent = None
+  ; error = None
+  ; busy = false
+  ; chooser = None
+  }
 ;;
 
 let intent t = t.intent
@@ -22,6 +30,8 @@ let busy t = t.busy
 let set_busy t busy = t.busy <- busy
 let set_error t message = t.error <- Some message
 let navigate t = t.navigate
+let catalog t = t.chooser
+let use_catalog t chooser = t.chooser <- Some chooser
 
 let source t ~env =
   Option.map2 t.workspace t.agent ~f:(fun workspace prompt_file ->
@@ -30,14 +40,43 @@ let source t ~env =
 
 let fields form ~selected ~selecting ~checking_creation =
   let chosen get field = Option.first_some (Option.map selected ~f:get) field in
+  let workspace_name, agent_name =
+    match form.chooser with
+    | None ->
+      ( chosen
+          Local_host.Source.workspace_name
+          (Option.map form.workspace ~f:Filename.basename)
+      , chosen Local_host.Source.agent_name (Option.map form.agent ~f:Filename.basename) )
+    | Some chooser ->
+      let workspace =
+        Option.bind
+          (Library_chooser.workspaces chooser).selected
+          ~f:Library_service.Offered.row
+      in
+      let agent =
+        Option.bind
+          (Library_chooser.agents chooser).selected
+          ~f:Library_service.Offered.row
+      in
+      ( Option.map workspace ~f:(fun row ->
+          if String.equal row.name "embedded.workspace"
+          then
+            Option.value
+              (Option.map selected ~f:Local_host.Source.workspace_name)
+              ~default:row.name
+          else row.name)
+      , Option.map agent ~f:(fun row ->
+          if String.equal row.name "embedded.prompt"
+          then
+            Option.value
+              (Option.map selected ~f:Local_host.Source.agent_name)
+              ~default:row.name
+          else row.name) )
+  in
   { New_session.intent = form.intent
-  ; workspace_name =
-      chosen
-        Local_host.Source.workspace_name
-        (Option.map form.workspace ~f:Filename.basename)
-  ; agent_name =
-      chosen Local_host.Source.agent_name (Option.map form.agent ~f:Filename.basename)
-  ; locked = Option.is_some selected
+  ; workspace_name
+  ; agent_name
+  ; locked = Option.is_some selected && Option.is_none form.chooser
   ; busy = form.busy || selecting
   ; checking_creation
   ; error = form.error

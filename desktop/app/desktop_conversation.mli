@@ -96,4 +96,5 @@ val cancel : t -> Workbench.action
 val reattach : t -> Workbench.action
 val reconcile : t -> Workbench.action
 val read_older : t -> Workbench.action
+val read_at : t -> Agent_protocol.History.Window_request.anchor -> Workbench.action
 val latest : t -> Workbench.action

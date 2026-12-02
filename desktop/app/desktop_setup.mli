@@ -20,6 +20,8 @@ val source
   -> (Local_host.Source.t, string) Result.t option
 
 val navigate : t -> Workbench.Route.t -> Workbench.action
+val catalog : t -> Library_chooser.t option
+val use_catalog : t -> Library_chooser.t -> unit
 
 val fields
   :  t

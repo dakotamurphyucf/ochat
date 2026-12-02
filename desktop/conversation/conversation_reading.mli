@@ -13,6 +13,7 @@ val current : t -> presentation
 
 val restore : t -> unit
 val latest : t -> unit
+val reveal : t -> Agent_protocol.History.Id.t -> unit
 val is_open : presentation -> string -> bool
 val toggle : presentation -> string -> unit Bonsai.Effect.t
 

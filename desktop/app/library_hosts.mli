@@ -1,0 +1,29 @@
+open! Core
+open Ochat_desktop_ui
+module Profile = Ochat_desktop_hosts.Runtime_profile
+
+type t
+
+type selection =
+  | This_mac
+  | Named of Profile.t
+
+val create : env:Eio_unix.Stdenv.base -> t
+val profiles : t -> Profile.t list
+val selection : t -> selection
+val use : t -> selection -> unit
+
+val refresh
+  :  t
+  -> scope:Gpuio_eio.Scope.t
+  -> current:(unit -> bool)
+  -> changed:(unit -> unit)
+  -> retired:(unit -> unit)
+  -> unit
+
+val authority : t -> Profile.t -> current:(unit -> bool) -> Library_service.Scope.t
+
+val selector
+  :  t
+  -> select:(selection -> Workbench.action)
+  -> Workbench.action Gpuio.View.t

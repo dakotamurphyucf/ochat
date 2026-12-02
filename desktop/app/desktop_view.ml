@@ -31,6 +31,51 @@ let name_field state window graph =
   Input.create window ~config:(Cont.return config) ~on_submit graph
 ;;
 
+let library_search state window graph =
+  let config =
+    Text.Config.create
+      ~mode:Single_line
+      ~label:"Search this runtime"
+      ~placeholder:"Find a conversation…"
+      ~submit_on_enter:true
+      ()
+    |> Or_error.ok_exn
+  in
+  let on_submit =
+    Cont.return (fun submission ->
+      Library_browser.search (State.library state) (Text.Submission.text submission))
+  in
+  Input.create window ~config:(Cont.return config) ~on_submit graph
+;;
+
+let library_search_view t search ~layout =
+  let text =
+    Option.value_map
+      (Library_browser.view (State.library t))
+      ~default:""
+      ~f:(fun state -> state.term)
+  in
+  let width = if Workbench.Layout.compact layout then pct 100. else px 240. in
+  let style =
+    style
+      [ Width width
+      ; Height (px 35.)
+      ; Padding_left (px 9.)
+      ; Padding_right (px 9.)
+      ; Background (Gpuio.Background.solid Desktop_theme.canvas)
+      ; Border_width 1.
+      ; Border_color Desktop_theme.line
+      ; Radius 7.
+      ; Foreground (Desktop_theme.color Primary)
+      ; Font_size 13.
+      ]
+  in
+  let style =
+    Gpuio.Style.with_state_exn style Focused [ Border_color Desktop_theme.focus ]
+  in
+  Input.view search ~initial_text:text ~style
+;;
+
 let context_button state ~window ~layout reference =
   let unavailable = State.notice state in
   let title, explanation =
@@ -222,23 +267,80 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let host_overlay = Runtime_host_sheet.overlay hosts ~window graph in
   let editors = exact_editors t window changes graph in
   let name = name_field t window graph in
+  let search = library_search t window graph in
+  let organizer = State.organizer t in
+  let organize =
+    Library_organizer_view.component
+      organizer
+      ~library:(State.library t)
+      ~window
+      ~changes
+      graph
+  in
   let slots =
     let%arr _revision = changes
     and _hosts_revision = host_changes
-    and editors = editors in
+    and editors = editors
+    and search = search in
     fun ~layout ~resources ->
-      let library context =
-        let catalog =
-          State.catalog t ~open_session:(fun reference ->
-            context.Workbench.navigate (Conversation reference))
+      let library (context : Workbench.context) =
+        let browser = State.library t in
+        let workspace = State.workspace t in
+        let profiles = State.library_hosts t in
+        let allow permission =
+          Option.exists (Library_browser.authority browser) ~f:(fun authority ->
+            Library_service.Scope.has_scope authority permission)
         in
-        Session_library.render
-          ~layout
-          ~resources
-          ~workspace:(State.workspace t)
-          ~catalog
-          ~configure:(Some (fun () -> State.configure t ~navigate:context.navigate))
-          ~new_session:(Some (fun () -> State.new_session t ~navigate:context.navigate))
+        let host_picker =
+          Some (Library_hosts.selector profiles ~select:(State.select_library_host t))
+        in
+        let new_session =
+          Some (fun () -> State.new_session t ~navigate:context.navigate)
+        in
+        let open_session =
+          Option.map (Library_browser.authority browser) ~f:(fun authority reference ->
+            Library_browser.open_session
+              browser
+              ~authority
+              reference
+              ~navigate:(fun reference ->
+                context.Workbench.navigate (Conversation reference)))
+        in
+        match Library_browser.host browser with
+        | Some (host_name, local, _) ->
+          Library_view.render
+            browser
+            ~resources
+            ~layout
+            ~host_name
+            ~host_picker
+            ~search:(library_search_view t search ~layout)
+            ~new_session:(if local then new_session else None)
+            ~open_session:(if local then open_session else None)
+            ~open_at:
+              (Option.some_if
+                 local
+                 (State.open_search_result t ~navigate:context.navigate))
+            ~manage:
+              (if allow Send_messages || allow Delete_sessions
+               then
+                 Option.map (Library_browser.authority browser) ~f:(fun authority row ->
+                   Library_organizer.activate organizer ~authority (Manage row))
+               else None)
+            ~organize:(Option.some_if (allow Manage_organization) organizer)
+          |> Option.value_exn
+        | None ->
+          Session_library.render
+            ~layout
+            ~resources
+            ~workspace
+            ~catalog:(State.catalog t)
+            ~configure:(Some (fun () -> State.configure t ~navigate:context.navigate))
+            ~new_session
+            ~controls:
+              (if List.is_empty (Library_hosts.profiles profiles)
+               then []
+               else Option.to_list host_picker)
       in
       { Workbench.library
       ; conversation =
@@ -256,14 +358,21 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 ~resources
                 ~browse_local:(fun () -> context.Workbench.navigate Library)
                 ~setup_local:(fun () -> State.configure t ~navigate:context.navigate))
-      ; sidebar = None
-      ; status = State.status t
+      ; sidebar =
+          (let browser = State.library t in
+           let manage =
+             Option.exists (Library_browser.authority browser) ~f:(fun authority ->
+               Library_service.Scope.has_scope authority Manage_organization)
+           in
+           Library_view.sidebar browser ~organize:(Option.some_if manage organizer);
+           status = State.status t)
       }
   in
   let overlay =
     let%arr _revision = changes
     and name = name
-    and host_overlay = host_overlay in
+    and host_overlay = host_overlay
+    and organize = organize in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
       match State.quit_confirmation t, State.form t with
@@ -301,13 +410,18 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~layout
              ~resources
              ~fields
+             ?catalog:(Desktop_setup.catalog form)
              ~name:
                (match fields.intent with
                 | New_session.Create ->
                   Some (Input.view name ~style:(New_session.input_style ~compact))
                 | Connect -> None)
-             ~actions)
-      | None, None -> host_overlay ~layout ~resources
+             ~actions
+             ())
+      | None, None ->
+        (match organize layout with
+         | Some _ as overlay -> overlay
+         | None -> host_overlay ~layout ~resources)
   in
   Workbench.component
     ~app

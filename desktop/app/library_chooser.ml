@@ -1,0 +1,201 @@
+open! Core
+open Ochat_desktop_ui
+module P = Agent_protocol
+module S = Library_service
+module Pages = Library_pages
+module Effect = Bonsai.Effect
+module Scope = Gpuio_eio.Scope
+
+type 'a choices =
+  { page : 'a S.Offered.t Pages.state
+  ; selected : 'a S.Offered.t option
+  ; previous : bool
+  ; next : bool
+  }
+
+type t =
+  { scope : S.Scope.t
+  ; app_scope : Scope.t
+  ; current : unit -> bool
+  ; changed : unit -> unit
+  ; workspaces : P.Workspace.t S.Offered.t Pages.t
+  ; agents : P.Prompt.t S.Offered.t Pages.t
+  ; mutable workspace : P.Workspace.t S.Offered.t option
+  ; mutable agent : P.Prompt.t S.Offered.t option
+  ; mutable prefer_legacy : bool
+  }
+
+let workspace_usable (row : P.Workspace.t) =
+  P.Workspace.equal_availability row.availability Available
+;;
+
+let agent_problem t (row : P.Prompt.t) =
+  match row.enabled, row.current_revision, row.availability with
+  | false, _, _ -> Some "Disabled on this runtime"
+  | _, _, Unavailable { reason } -> Some reason
+  | true, None, Available -> Some "No prepared revision"
+  | true, Some _, Available ->
+    (match Option.bind t.workspace ~f:S.Offered.row with
+     | None -> Some "Choose the workspace first"
+     | Some workspace ->
+       if
+         List.mem
+           row.allowed_workspaces
+           workspace.id
+           ~equal:P.Id.Workspace_definition.equal
+       then None
+       else Some "Unavailable for the selected workspace")
+;;
+
+let snapshot pages selected =
+  { page = Pages.state pages
+  ; selected
+  ; previous = Pages.can_previous pages
+  ; next = Pages.can_next pages
+  }
+;;
+
+let workspaces t = snapshot t.workspaces t.workspace
+let agents t = snapshot t.agents t.agent
+
+let clear t error =
+  t.workspace <- None;
+  t.agent <- None;
+  Pages.fence t.workspaces error;
+  Pages.fence t.agents error;
+  t.changed ()
+;;
+
+let find_ready pages ~f =
+  match Pages.state pages with
+  | Pages.Ready page ->
+    List.find page.items ~f:(fun row -> Option.exists (S.Offered.row row) ~f)
+  | _ -> None
+;;
+
+let choose_legacy t =
+  if t.prefer_legacy
+  then (
+    t.workspace
+    <- Option.first_some
+         t.workspace
+         (find_ready t.workspaces ~f:(fun row ->
+            String.equal row.name "embedded.workspace" && workspace_usable row));
+    t.agent
+    <- Option.first_some
+         t.agent
+         (find_ready t.agents ~f:(fun row ->
+            String.equal row.name "embedded.prompt"
+            && Option.is_none (agent_problem t row))))
+;;
+
+let fetch t pages read direction =
+  if t.current ()
+  then
+    Option.iter (Pages.open_page pages direction) ~f:(fun request ->
+      let f () =
+        read t.scope { P.Page.Request.limit = 12; cursor = Pages.cursor request }
+      in
+      let on_result result =
+        Effect.of_thunk (fun () ->
+          if t.current ()
+          then (
+            match
+              S.Scope.publish t.scope (fun () ->
+                let result =
+                  Result.join
+                    (Result.map_error result ~f:(fun _ ->
+                       P.Error.invalid_request "The catalog request could not finish."))
+                in
+                match result with
+                | Error
+                    ({ P.Error.code = Permission_denied | Unauthenticated; _ } as error)
+                  -> clear t error
+                | _ ->
+                  if Pages.finish pages request result
+                  then (
+                    choose_legacy t;
+                    t.changed ()))
+            with
+            | Ok () -> ()
+            | Error error -> clear t error))
+      in
+      match Scope.start t.app_scope ~f ~on_result with
+      | Ok _ -> t.changed ()
+      | Error _ -> clear t (P.Error.invalid_request "The app is closing."))
+;;
+
+let refresh t =
+  t.workspace <- None;
+  t.agent <- None;
+  fetch t t.workspaces S.workspaces First;
+  fetch t t.agents S.prompts First
+;;
+
+let create ~scope ~app_scope ~current ~changed ~prefer_legacy =
+  let t =
+    { scope
+    ; app_scope
+    ; current
+    ; changed
+    ; workspaces = Pages.create ()
+    ; agents = Pages.create ()
+    ; workspace = None
+    ; agent = None
+    ; prefer_legacy
+    }
+  in
+  refresh t;
+  t
+;;
+
+let act t f =
+  Effect.of_thunk (fun () ->
+    if t.current ()
+    then (
+      match S.Scope.publish t.scope f with
+      | Ok () -> ()
+      | Error error -> clear t error))
+;;
+
+let select_workspace t offered =
+  act t (fun () ->
+    Option.iter (S.Offered.row offered) ~f:(fun row ->
+      if workspace_usable row
+      then (
+        t.prefer_legacy <- false;
+        t.workspace <- Some offered;
+        t.agent
+        <- Option.filter t.agent ~f:(fun offered ->
+             Option.exists (S.Offered.row offered) ~f:(fun row ->
+               Option.is_none (agent_problem t row)));
+        t.changed ())))
+;;
+
+let select_agent t offered =
+  act t (fun () ->
+    Option.iter (S.Offered.row offered) ~f:(fun row ->
+      if Option.is_none (agent_problem t row)
+      then (
+        t.prefer_legacy <- false;
+        t.agent <- Some offered;
+        t.changed ())))
+;;
+
+let move_workspaces t direction =
+  Effect.of_thunk (fun () -> fetch t t.workspaces S.workspaces direction)
+;;
+
+let move_agents t direction =
+  Effect.of_thunk (fun () -> fetch t t.agents S.prompts direction)
+;;
+
+let selection t =
+  match t.workspace, t.agent with
+  | Some workspace, Some prompt when t.current () ->
+    S.Selection.for_create t.scope ~prompt ~workspace
+  | _ ->
+    Error
+      (P.Error.invalid_request
+         "Choose an available agent and workspace from this runtime.")
+;;

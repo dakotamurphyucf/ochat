@@ -27,4 +27,15 @@ val render
   -> catalog:catalog
   -> configure:(unit -> Workbench.action) option
   -> new_session:(unit -> Workbench.action) option
+  -> controls:Workbench.action Gpuio.View.t list
+  -> Workbench.content
+
+(** Use the shared cover and responsive scroll surface for an admitted catalog. *)
+val render_body
+  :  resources:Resources.registered
+  -> layout:Workbench.Layout.t
+  -> workspace:string option
+  -> ?heading:string * string * string
+  -> new_session:(unit -> Workbench.action) option
+  -> Workbench.action Gpuio.View.t list
   -> Workbench.content

@@ -20,12 +20,19 @@ val status : t -> string
 val workspace : t -> string option
 val local_host : t -> Local_host.t option
 val notice : t -> notice option
+val library : t -> Library_browser.t
+val organizer : t -> Library_organizer.t
+val library_hosts : t -> Library_hosts.t
+val select_library_host : t -> Library_hosts.selection -> Workbench.action
 
-val catalog
+val open_search_result
   :  t
-  -> open_session:(Agent_protocol.Session_ref.t -> Workbench.action)
-  -> Session_library.catalog
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Agent_protocol.Session_ref.t
+  -> Agent_protocol.History.Window_request.anchor
+  -> Workbench.action
 
+val catalog : t -> Session_library.catalog
 val form : t -> Desktop_setup.t option
 val form_fields : t -> Desktop_setup.t -> New_session.fields
 

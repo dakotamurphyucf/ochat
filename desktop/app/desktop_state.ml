@@ -9,7 +9,6 @@ module Controller = Local_session.Controller
 module Setup = Desktop_setup
 module Creation = Desktop_setup.Creation
 module Windows = Desktop_windows
-module Catalog = Desktop_catalog
 module Conversation = Desktop_conversation
 module Drafts = Desktop_drafts
 module Pool = Desktop_session_pool
@@ -28,7 +27,10 @@ type t =
   ; mutable revision : int
   ; mutable host : Local_host.t option
   ; mutable host_opening : bool
-  ; catalog : Catalog.t
+  ; library : Library_browser.t
+  ; library_hosts : Library_hosts.t
+  ; organizer : Library_organizer.t Lazy.t
+  ; mutable search_target : (P.Session_ref.t * P.History.Window_request.anchor) option
   ; mutable notice : notice option
   ; mutable form : Setup.t option
   ; mutable selecting : bool
@@ -41,34 +43,48 @@ type t =
   ; route_epoch : Pool.Selection.t
   }
 
-let create ~env ~app ~local_catalog_path =
-  { env
-  ; app
-  ; local_catalog_path
-  ; changes = Cont.Expert.Var.create 0
-  ; revision = 0
-  ; host = None
-  ; host_opening = false
-  ; catalog = Catalog.create ()
-  ; notice = None
-  ; form = None
-  ; selecting = false
-  ; pending_creation = None
-  ; owned = Pool.create ~capacity:Drafts.capacity
-  ; active = None
-  ; drafts = Drafts.create ()
-  ; windows = Windows.create ()
-  ; route = Library
-  ; route_epoch = Pool.Selection.create ()
-  }
-;;
-
-let changes t = Cont.Expert.Var.value t.changes
-
 let publish t =
   t.revision <- t.revision + 1;
   Cont.Expert.Var.set t.changes t.revision
 ;;
+
+let create ~env ~app ~local_catalog_path =
+  let library = Library_browser.create () in
+  let rec t =
+    { env
+    ; app
+    ; local_catalog_path
+    ; changes = Cont.Expert.Var.create 0
+    ; revision = 0
+    ; host = None
+    ; host_opening = false
+    ; library
+    ; library_hosts = Library_hosts.create ~env
+    ; organizer =
+        lazy
+          (Library_organizer.create
+             ~browser:library
+             ~scope:(App.scope app)
+             ~clock:env
+             ~current:(fun () -> Workbench.Route.equal t.route Library)
+             ~changed:(fun () -> publish t))
+    ; search_target = None
+    ; notice = None
+    ; form = None
+    ; selecting = false
+    ; pending_creation = None
+    ; owned = Pool.create ~capacity:Drafts.capacity
+    ; active = None
+    ; drafts = Drafts.create ()
+    ; windows = Windows.create ()
+    ; route = Library
+    ; route_epoch = Pool.Selection.create ()
+    }
+  in
+  t
+;;
+
+let changes t = Cont.Expert.Var.value t.changes
 
 let active t reference =
   Option.filter t.active ~f:(fun mounted ->
@@ -78,6 +94,9 @@ let active t reference =
 
 let mounted t = Option.filter t.active ~f:Conversation.current
 let local_host t = t.host
+let library t = t.library
+let organizer t = Lazy.force t.organizer
+let library_hosts t = t.library_hosts
 let form t = t.form
 let notice t = t.notice
 let last_route t = t.route
@@ -118,22 +137,66 @@ let status t =
   else "No runtime connected"
 ;;
 
-let catalog t ~open_session =
-  Catalog.view
-    t.catalog
-    ~connected:(Option.is_some t.host)
-    ~opening:t.host_opening
-    ~describe_error:format_error
-    ~open_session
+let catalog t =
+  if t.host_opening
+  then Session_library.Loading
+  else
+    Unavailable "Choose a local workspace and a ChatMD agent definition to open This Mac."
 ;;
 
-let refresh_catalog t host =
-  Catalog.refresh
-    t.catalog
-    host
-    ~scope:(App.scope t.app)
-    ~is_current:(fun () -> same host t.host)
+let show_local_library t host =
+  Library_browser.select_host
+    t.library
+    ~app_scope:(App.scope t.app)
+    ~label:"This Mac"
+    ~local:true
+    ~authority:(fun ~current ->
+      Local_host.catalog_authority host ~current:(fun () ->
+        current () && same host t.host))
     ~changed:(fun () -> publish t)
+;;
+
+let refresh_library_hosts t =
+  Library_hosts.refresh
+    t.library_hosts
+    ~scope:(App.scope t.app)
+    ~current:(fun () ->
+      Workbench.Route.equal t.route Library && Option.is_some (Windows.current t.windows))
+    ~changed:(fun () -> publish t)
+    ~retired:(fun () ->
+      Library_browser.deny
+        t.library
+        (P.Error.create
+           Permission_denied
+           ~message:"The runtime pairing changed. Select a current approved host."
+           ~retryable:false
+           ()))
+;;
+
+let select_library_host t target =
+  Effect.of_thunk (fun () ->
+    if Workbench.Route.equal t.route Library
+    then (
+      Library_hosts.use t.library_hosts target;
+      (match target with
+       | Library_hosts.This_mac ->
+         Library_browser.clear t.library;
+         Option.iter t.host ~f:(show_local_library t)
+       | Named profile ->
+         Library_browser.select_host
+           t.library
+           ~app_scope:(App.scope t.app)
+           ~label:(Library_hosts.Profile.name profile)
+           ~local:false
+           ~authority:(Library_hosts.authority t.library_hosts profile)
+           ~changed:(fun () -> publish t));
+      publish t))
+;;
+
+let open_search_result t ~navigate reference anchor =
+  let open Effect.Let_syntax in
+  let%bind () = Effect.of_thunk (fun () -> t.search_target <- Some (reference, anchor)) in
+  navigate (Workbench.Route.Conversation reference)
 ;;
 
 let form_fields t form =
@@ -149,7 +212,21 @@ let show_form t ~intent ~navigate =
     if Option.is_none t.form
     then (
       t.notice <- None;
-      t.form <- Some (Setup.create ~intent ~navigate);
+      let form = Setup.create ~intent ~navigate in
+      t.form <- Some form;
+      (match intent, t.host with
+       | New_session.Create, Some host ->
+         let current () = current_form t form && same host t.host in
+         let scope = Local_host.catalog_authority host ~current in
+         Setup.use_catalog
+           form
+           (Library_chooser.create
+              ~scope
+              ~app_scope:(App.scope t.app)
+              ~current
+              ~changed:(fun () -> publish t)
+              ~prefer_legacy:true)
+       | _ -> ());
       publish t))
 ;;
 
@@ -191,6 +268,20 @@ let run t ~f ~deliver =
     set_notice t ~title:"Operation unavailable" ~tone:Danger "The application is closing."
 ;;
 
+let reveal_search_target t mounted =
+  match t.search_target, Conversation.state mounted with
+  | Some (reference, anchor), Some state
+    when current_session t mounted
+         && P.Session_ref.equal reference (Conversation.reference mounted) ->
+    (match Controller.State.view state with
+     | Ready _ ->
+       t.search_target <- None;
+       Effect.Expert.handle (Conversation.read_at mounted anchor)
+     | Opening | Recovering _ | Created_unattached _ | Unattached _ -> ()
+     | Detached | Failed _ | Access_fenced _ -> t.search_target <- None)
+  | _ -> ()
+;;
+
 let observe t window mounted =
   Windows.observe
     t.windows
@@ -199,6 +290,7 @@ let observe t window mounted =
     ~is_current:(fun () -> current_session t mounted)
     ~changed:(fun () ->
       Conversation.retire_stale_history mounted;
+      reveal_search_target t mounted;
       publish t)
     ~failed:(failed t ~title:"Session view unavailable")
 ;;
@@ -233,7 +325,7 @@ let retain t host session ~reference ~agent ~workspace =
       ~describe_error:format_error
   in
   Pool.add t.owned ~principal:(Local_host.principal host) reference owned;
-  refresh_catalog t host;
+  Library_browser.refresh t.library;
   owned
 ;;
 
@@ -253,6 +345,7 @@ let mount t host reference owned =
       t.active <- Some mounted;
       t.notice <- None;
       observe t window mounted;
+      reveal_search_target t mounted;
       publish t)
 ;;
 
@@ -491,10 +584,16 @@ let reconnect t mounted =
 let bind_window t window =
   Windows.bind t.windows window ~on_close:(fun () ->
     retire_view t;
+    Library_organizer.hide (organizer t);
+    Library_browser.hide t.library;
     t.form <- None;
+    t.search_target <- None;
     Pool.Selection.invalidate t.route_epoch);
   match t.route with
   | Conversation reference -> Effect.Expert.handle (select_retained t ~window reference)
+  | Library ->
+    Library_browser.show t.library;
+    refresh_library_hosts t
   | _ -> ()
 ;;
 
@@ -529,11 +628,36 @@ let create_with_host t form ~name host =
     host
     ~reference:None
     ~choose_session:(fun () ->
-      Result.map (Local_host.new_session host ~name) ~f:(fun spec ->
-        { selection = Controller.Selection.Create spec
-        ; agent = Local_host.Source.agent_name source
-        ; workspace = Local_host.Source.workspace_name source
-        }))
+      let open Result.Let_syntax in
+      let%bind defaults = Local_host.new_session host ~name in
+      let legacy_agent = Local_host.Source.agent_name source in
+      let legacy_workspace = Local_host.Source.workspace_name source in
+      match Setup.catalog form with
+      | None ->
+        Ok
+          { selection = Controller.Selection.Create defaults
+          ; agent = legacy_agent
+          ; workspace = legacy_workspace
+          }
+      | Some chooser ->
+        let%bind selection = Library_chooser.selection chooser in
+        let%bind spec = Library_service.Selection.create_spec selection ~defaults ~name in
+        (match Library_service.Selection.subject selection with
+         | Ok (New_session { prompt; workspace }) ->
+           Ok
+             { selection = Controller.Selection.Create spec
+             ; agent =
+                 (if String.equal prompt.name "embedded.prompt"
+                  then legacy_agent
+                  else prompt.name)
+             ; workspace =
+                 (if String.equal workspace.name "embedded.workspace"
+                  then legacy_workspace
+                  else workspace.name)
+             }
+         | Ok (Retained _) ->
+           Error (P.Error.invalid_request "Choose a catalog definition.")
+         | Error _ as error -> error))
     ~finish:(complete_creation t form)
     ~superseded:(fun () -> Effect.Ignore)
 ;;
@@ -588,9 +712,10 @@ let connect_and_create t form ~name source =
           source
           ~on_open:(fun host ->
             t.host <- Some host;
-            Catalog.clear t.catalog;
             t.host_opening <- false;
-            refresh_catalog t host;
+            (match Library_hosts.selection t.library_hosts with
+             | This_mac -> show_local_library t host
+             | Named _ -> ());
             if current_form t form
             then (
               match name with
@@ -605,7 +730,7 @@ let connect_and_create t form ~name source =
         retire_view t;
         Pool.clear t.owned;
         t.pending_creation <- None;
-        Catalog.clear t.catalog;
+        Library_browser.clear t.library;
         (match
            Result.join
              (Result.map_error result ~f:(fun _ ->
@@ -673,6 +798,13 @@ let visit t ~window route =
       let current = Windows.is_current t.windows window in
       if current && not (Workbench.Route.equal t.route route)
       then (
+        if Workbench.Route.equal t.route Library
+        then (
+          Library_organizer.hide (organizer t);
+          Library_browser.hide t.library);
+        t.search_target
+        <- Option.filter t.search_target ~f:(fun (reference, _) ->
+             Workbench.Route.equal route (Conversation reference));
         retire_view t;
         t.route <- route;
         Pool.Selection.invalidate t.route_epoch;
@@ -685,7 +817,10 @@ let visit t ~window route =
   else (
     match route with
     | Workbench.Route.Conversation reference -> select_retained t ~window reference
-    | Library -> Effect.of_thunk (fun () -> Option.iter t.host ~f:(refresh_catalog t))
+    | Library ->
+      Effect.of_thunk (fun () ->
+        Library_browser.show t.library;
+        refresh_library_hosts t)
     | Runtime_hosts | Studio _ -> Effect.Ignore)
 ;;
 
@@ -717,6 +852,9 @@ let quit_confirmation t =
       | false, true ->
         ( "Quit with unsent drafts?"
         , "Quitting discards unsent drafts. Keep OChat open to return to them." )
+      | false, false when Library_organizer.in_flight (organizer t) ->
+        ( "Quit with an unresolved Library change?"
+        , "After quitting, this window cannot check the original change receipt." )
       | false, false -> "Quit OChat?", "Your local session work has finished."
     in
     Some (title, detail))
@@ -728,7 +866,11 @@ let confirm_quit t = Windows.confirm_quit t.windows
 let close_window t = Windows.close_window t.windows
 
 let request_quit t ~reveal =
-  let needs_confirmation = has_owned_work t || Drafts.has_unsent t.drafts in
+  let needs_confirmation =
+    has_owned_work t
+    || Drafts.has_unsent t.drafts
+    || Library_organizer.in_flight (organizer t)
+  in
   Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->
     publish t)
 ;;

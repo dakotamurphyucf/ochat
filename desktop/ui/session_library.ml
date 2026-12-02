@@ -76,7 +76,7 @@ let cover_lines () =
     bars
 ;;
 
-let header resources ~layout ~workspace ~new_session =
+let header resources ~layout ~workspace ~heading ~new_session =
   let width = Workbench.Layout.width layout in
   let compact = Workbench.Layout.compact layout in
   let emblem_size = if compact then 40. else 50. in
@@ -102,6 +102,12 @@ let header resources ~layout ~workspace ~new_session =
           ()
       ]
   in
+  let headline, support, action =
+    match heading with
+    | None ->
+      "Session overview", Option.value workspace ~default:"OChat workspace", "New session"
+    | Some (headline, support, action) -> headline, support, action
+  in
   let title =
     View.text
       ~style:
@@ -110,17 +116,15 @@ let header resources ~layout ~workspace ~new_session =
               ~size:(Float.min 37. (Float.max 28. (0.0285 *. width)))
               ~weight:680
               ~tone:Primary
-            @ [ Line_height (pct 112.) ]))
-      "Session overview"
+            @ [ Line_height (pct 112.); Min_width (px 0.); White_space Normal ]))
+      headline
     |> fun title -> role title (Heading 1)
   in
   let text =
     View.column
       ~style:(style [ Min_width (px 0.); Gap (px 3.); Grow 1. ])
       [ title
-      ; View.text
-          ~style:(style [ Font_size 13.; Foreground (rgb 0xc8cce3) ])
-          (Option.value workspace ~default:"OChat workspace")
+      ; View.text ~style:(style [ Font_size 13.; Foreground (rgb 0xc8cce3) ]) support
       ]
   in
   let icon_and_text =
@@ -137,7 +141,7 @@ let header resources ~layout ~workspace ~new_session =
           ~key:(Key.of_string_exn "new-session")
           ~kind:Primary_button
           ~compact
-          ~label:"New session"
+          ~label:action
           ~on_press
           ()
       in
@@ -186,7 +190,7 @@ type catalog =
       ; more : bool
       }
 
-let render ~resources ~layout ~workspace ~catalog ~configure ~new_session =
+let render_body ~resources ~layout ~workspace ?heading ~new_session contents =
   let compact = Workbench.Layout.compact layout in
   let width = Workbench.Layout.width layout in
   let inset =
@@ -203,6 +207,31 @@ let render ~resources ~layout ~workspace ~catalog ~configure ~new_session =
     then 22.
     else Float.min 37. (Float.max 25. (width *. 0.0265))
   in
+  let body =
+    View.column
+      ~key:(Key.of_string_exn "session-library")
+      ~style:
+        (style
+           [ Grow 1.
+           ; Min_height (px 0.)
+           ; Padding_top (px top)
+           ; Padding_bottom (px 24.)
+           ; Padding_left (px inset)
+           ; Padding_right (px inset)
+           ; Overflow_y Scroll
+           ; Align_items Center
+           ; Background (Theme.gradient ~angle:155. 0x1c1b29 0x161721)
+           ])
+      [ View.column
+          ~style:(style [ Width (pct 100.); Max_width (px 1200.); Gap (px 14.) ])
+          (header resources ~layout ~workspace ~heading ~new_session :: contents)
+      ]
+  in
+  { Workbench.title = "Sessions"; body; inspector = None; developer_dock = None }
+;;
+
+let render ~resources ~layout ~workspace ~catalog ~configure ~new_session ~controls =
+  let compact = Workbench.Layout.compact layout in
   let panel ~title ~detail ~action =
     View.column
       ~style:
@@ -307,29 +336,12 @@ let render ~resources ~layout ~workspace ~catalog ~configure ~new_session =
       ~style:(style [ Gap (px 8.); Margin_top (px 7.) ])
       (role (Theme.text ~size:19. ~weight:700 "Session library") (Heading 2) :: rows)
   in
-  let body =
-    View.column
-      ~key:(Key.of_string_exn "session-library")
-      ~style:
-        (style
-           [ Grow 1.
-           ; Min_height (px 0.)
-           ; Padding_top (px top)
-           ; Padding_bottom (px 24.)
-           ; Padding_left (px inset)
-           ; Padding_right (px inset)
-           ; Overflow_y Scroll
-           ; Align_items Center
-           ; Background (Theme.gradient ~angle:155. 0x1c1b29 0x161721)
-           ])
-      [ View.column
-          ~style:(style [ Width (pct 100.); Max_width (px 1200.); Gap (px 14.) ])
-          ([ header resources ~layout ~workspace ~new_session ]
-           @ Option.to_list panel
-           @ [ library ])
-      ]
-  in
-  { Workbench.title = "Sessions"; body; inspector = None; developer_dock = None }
+  render_body
+    ~resources
+    ~layout
+    ~workspace
+    ~new_session
+    (controls @ Option.to_list panel @ [ library ])
 ;;
 
 let unavailable ~resources ~layout =
@@ -340,4 +352,5 @@ let unavailable ~resources ~layout =
     ~catalog:(Unavailable "Your sessions will appear here after connecting.")
     ~configure:None
     ~new_session:None
+    ~controls:[]
 ;;

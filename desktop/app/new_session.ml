@@ -2,6 +2,7 @@ open! Core
 open Gpuio
 open Ochat_desktop_ui
 module Theme = Desktop_theme
+module P = Agent_protocol
 
 type intent =
   | Connect
@@ -118,7 +119,92 @@ let readiness_notice detail =
     ]
 ;;
 
-let render ~layout ~resources ~fields ~name ~actions =
+let catalog_choice ~compact ~busy ~title ~choices ~describe ~select ~move =
+  let module Offered = Library_service.Offered in
+  let present = function
+    | Library_pages.Ready page
+    | Loading (Some page)
+    | Failed { last_authorized = Some page; _ } -> page.P.Page.items
+    | Unloaded | Loading None | Failed { last_authorized = None; _ } -> []
+  in
+  let option offered =
+    Option.map (Offered.row offered) ~f:(fun row ->
+      let identity, label, problem = describe row in
+      let id = Choice.Id.of_string identity |> Or_error.ok_exn in
+      let label =
+        Option.value_map problem ~default:label ~f:(fun reason -> label ^ " · " ^ reason)
+      in
+      let choice =
+        Choice.create ~id ~label ~disabled:(Option.is_some problem) () |> Or_error.ok_exn
+      in
+      id, (choice, offered))
+  in
+  let entries =
+    List.filter_map
+      (Option.to_list choices.Library_chooser.selected @ present choices.page)
+      ~f:option
+    |> List.stable_dedup ~compare:(fun (left, _) (right, _) ->
+      Choice.Id.compare left right)
+  in
+  let selected =
+    Option.bind choices.selected ~f:(fun offered -> Option.map (option offered) ~f:fst)
+  in
+  let options =
+    List.map entries ~f:(fun (_, (choice, _)) -> choice)
+    |> Choice.Collection.create
+    |> Or_error.ok_exn
+  in
+  let menu =
+    View.select
+      ~key:(key ("catalog-" ^ title))
+      ~style:(style (box ~compact))
+      ~config:
+        (Choice.Config.create ~label:title ~options ~selected ~disabled:busy ()
+         |> Or_error.ok_exn)
+      ~on_select:(fun selected ->
+        match List.Assoc.find entries selected ~equal:Choice.Id.equal with
+        | Some (_, offered) -> select offered
+        | None -> Bonsai.Effect.Ignore)
+      ()
+  in
+  let pager =
+    if choices.previous || choices.next
+    then
+      [ View.row
+          ~style:(style [ Gap (px 5.); Wrap Wrap ])
+          [ Theme.button
+              ~kind:Quiet
+              ~enabled:((not busy) && choices.previous)
+              ~label:("Previous " ^ String.lowercase title ^ " choices")
+              ~on_press:(fun () -> move Library_pages.Previous)
+              ()
+          ; Theme.button
+              ~kind:Quiet
+              ~enabled:((not busy) && choices.next)
+              ~label:("More " ^ String.lowercase title ^ " choices")
+              ~on_press:(fun () -> move Library_pages.Next)
+              ()
+          ]
+      ]
+    else []
+  in
+  let notice =
+    match choices.page with
+    | Unloaded | Loading _ -> [ Theme.text ~size:12. ~tone:Secondary "Checking catalog…" ]
+    | Failed { error; _ } ->
+      [ Theme.text ~size:12. ~tone:Attention error.message
+      ; Theme.button
+          ~kind:Quiet
+          ~label:"Retry catalog lookup"
+          ~on_press:(fun () -> move Library_pages.Refresh)
+          ()
+      ]
+    | Ready _ -> []
+  in
+  View.column ~style:(style [ Gap (px 4.) ]) (menu :: (pager @ notice))
+;;
+
+let render ~layout ~resources ~fields ?catalog ~name ~actions () =
   let compact = Workbench.Layout.compact layout in
   let title, confirmation =
     match fields.intent with
@@ -191,6 +277,49 @@ let render ~layout ~resources ~fields ~name ~actions =
   let select ~title ~value ~choose =
     chooser ~compact ~locked:fields.locked ~busy:fields.busy ~title ~value ~choose
   in
+  let workspace_control =
+    match catalog with
+    | None ->
+      select
+        ~title:"Workspace"
+        ~value:fields.workspace_name
+        ~choose:actions.choose_workspace
+    | Some catalog ->
+      catalog_choice
+        ~compact
+        ~busy:fields.busy
+        ~title:"Workspace"
+        ~choices:(Library_chooser.workspaces catalog)
+        ~describe:(fun row ->
+          let problem =
+            match row.P.Workspace.availability with
+            | Available -> None
+            | Unavailable { reason } -> Some reason
+          in
+          P.Id.Workspace_definition.to_string row.id, row.name, problem)
+        ~select:(Library_chooser.select_workspace catalog)
+        ~move:(Library_chooser.move_workspaces catalog)
+  in
+  let agent_control =
+    match catalog with
+    | None ->
+      select
+        ~title:"Agent definition"
+        ~value:(Option.map fields.agent_name ~f:definition_name)
+        ~choose:actions.choose_agent
+    | Some catalog ->
+      catalog_choice
+        ~compact
+        ~busy:fields.busy
+        ~title:"Agent definition"
+        ~choices:(Library_chooser.agents catalog)
+        ~describe:(fun row ->
+          ( P.Id.Prompt_definition.to_string row.P.Prompt.id
+          , row.name
+          , Library_chooser.agent_problem catalog row ))
+        ~select:(Library_chooser.select_agent catalog)
+        ~move:(Library_chooser.move_agents catalog)
+  in
   let workspace =
     let narrow = Float.(Workbench.Layout.width layout <= 360.) in
     let container = if narrow then View.column else View.row in
@@ -203,13 +332,7 @@ let render ~layout ~resources ~fields ~name ~actions =
           (View.row
              ~style:(style (Align_items Center :: box ~compact))
              [ Theme.text ~size:13. "This Mac" ])
-      ; label
-          ~properties
-          "Workspace"
-          (select
-             ~title:"Workspace"
-             ~value:fields.workspace_name
-             ~choose:actions.choose_workspace)
+      ; label ~properties "Workspace" workspace_control
       ]
   in
   let agent =
@@ -238,12 +361,7 @@ let render ~layout ~resources ~fields ~name ~actions =
           [ Resources.icon resources Bot ~size:22. ~color:(rgb 0xace5d4) () ]
       ; View.column
           ~style:(style [ Gap (px 5.); Grow 1.; Min_width (px 0.) ])
-          [ label
-              "Agent definition"
-              (select
-                 ~title:"Agent definition"
-                 ~value:(Option.map fields.agent_name ~f:definition_name)
-                 ~choose:actions.choose_agent)
+          [ label "Agent definition" agent_control
           ; (match fields.agent_name with
              | None -> View.row []
              | Some source -> Theme.mono ~size:12. ~tone:Secondary source)

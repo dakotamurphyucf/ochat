@@ -26,8 +26,10 @@ val render
   :  layout:Workbench.Layout.t
   -> resources:Resources.registered
   -> fields:fields
+  -> ?catalog:Library_chooser.t
   -> name:Workbench.action Gpuio.View.t option
   -> actions:actions
+  -> unit
   -> Workbench.action Gpuio.View.t
 
 val input_style : compact:bool -> Gpuio.Style.t
