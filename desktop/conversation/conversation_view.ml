@@ -165,8 +165,7 @@ let status_capsule ~compact ~fenced identity (label, tone) =
      @ (if compact || fenced
         then []
         else [ Theme.text ~size:11.5 ~tone:Muted identity.host ])
-     @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone:Primary label
-       ])
+     @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone label ])
 ;;
 
 let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
@@ -183,15 +182,11 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
       [ Container_query.Rule.create ~condition ~branch:compact_id ]
     |> Or_error.ok_exn
   in
-  let overview_button ~compact =
+  let overview_button =
     let button_style =
       Style.merge
         [ Theme.button_style ~kind:Quiet ~compact:false
-        ; style
-            [ Min_width (px (if compact then 26. else 34.))
-            ; Padding_left (px 5.)
-            ; Padding_right (px 5.)
-            ]
+        ; style [ Min_width (px 26.); Padding_left (px 5.); Padding_right (px 5.) ]
         ]
     in
     View.button
@@ -231,32 +226,42 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
   in
   let wide =
     let emblem =
-      View.row
-        ~style:
-          (style
-             [ Width (px 40.)
-             ; Height (px 40.)
-             ; Align_items Center
-             ; Justify_content Center
-             ; Shrink 0.
-             ; Radius 11.
-             ; Border_width 1.
-             ; Border_color (rgb 0x565475)
-             ; fill (rgb 0x36374e)
-             ])
-        [ Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) () ]
+      let frame =
+        style
+          [ Width (px 40.)
+          ; Min_width (px 40.)
+          ; Max_width (px 40.)
+          ; Height (px 40.)
+          ; Min_height (px 40.)
+          ; Max_height (px 40.)
+          ; Padding (px 0.)
+          ; Shrink 0.
+          ; Align_items Center
+          ; Justify_content Center
+          ; Radius 11.
+          ; Border_width 1.
+          ; Border_color (rgb 0x565475)
+          ; fill (rgb 0x36374e)
+          ]
+      in
+      View.button_with_content
+        ~key:(key "conversation-overview")
+        ~style:(Style.merge [ Theme.button_style ~kind:Quiet ~compact:false; frame ])
+        ~accessible_name:"Session overview"
+        ~on_click:overview
+        (Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) ())
+      |> Or_error.ok_exn
     in
     View.row
       ~style:
         (style
            [ Height (pc 100.)
-           ; Padding_left (px 15.)
+           ; Padding_left (px 23.)
            ; Padding_right (px 23.)
            ; Gap (px 13.)
            ; Align_items Center
            ])
-      [ overview_button ~compact:false
-      ; emblem
+      [ emblem
       ; View.column
           ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 5.) ])
           [ headline ~compact:false; meta ~compact:false ]
@@ -275,7 +280,7 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
            ])
       [ View.row
           ~style:(style [ Align_items Center; Gap (px 7.); Min_width (px 0.) ])
-          [ overview_button ~compact:true; headline ~compact:true ]
+          [ overview_button; headline ~compact:true ]
       ; View.row
           ~style:
             (style
@@ -503,7 +508,16 @@ let notice_view (notice : notice) =
     ]
 ;;
 
-let composer_shelf ~resources ~layout ~view ~projection ~composer ~actions ~notice =
+let composer_shelf
+      ~resources
+      ~inset:reading_inset
+      ~layout
+      ~view
+      ~projection
+      ~composer
+      ~actions
+      ~notice
+  =
   let compact = Float.(Workbench.Layout.width layout <= 440.) in
   let fenced = access_fenced view in
   let writable = can_write view in
@@ -511,7 +525,7 @@ let composer_shelf ~resources ~layout ~view ~projection ~composer ~actions ~noti
     style
       [ Min_height (px 46.)
       ; Max_height (px 135.)
-      ; Height (px 54.)
+      ; Height (px 46.)
       ; Min_width (px 0.)
       ; Font_size 14.
       ; Line_height (pc 145.)
@@ -632,12 +646,20 @@ let composer_shelf ~resources ~layout ~view ~projection ~composer ~actions ~noti
           [ keycap; Theme.text ~size:11.5 ~tone:Muted "to send" ]
       ])
   in
+  let column =
+    View.column
+      ~style:
+        (style [ Width (pc 100.); Max_width (px 725.); Gap (px 7.); Min_width (px 0.) ])
+      (Option.to_list status @ List.map notices ~f:notice_view @ [ box ] @ help)
+  in
   View.column
     ~key:(key "conversation-composer-shelf")
     ~style:
       (style
          [ Shrink 0.
-         ; Gap (px 7.)
+         ; Align_items Center
+         ; Padding_left (px reading_inset)
+         ; Padding_right (px reading_inset)
          ; Padding_top (px 12.)
          ; Padding_bottom (px 10.)
          ; Border_top_width 1.
@@ -645,7 +667,7 @@ let composer_shelf ~resources ~layout ~view ~projection ~composer ~actions ~noti
          ; Max_height (pc 58.)
          ; Overflow_y Scroll
          ])
-    (Option.to_list status @ List.map notices ~f:notice_view @ [ box ] @ help)
+    [ column ]
 ;;
 
 let render
@@ -689,41 +711,45 @@ let render
           ~fenced
           ~overview:actions.overview
       ; View.column
-          ~style:
-            (style
-               [ Grow 1.
-               ; Min_height (px 0.)
-               ; Align_items Center
-               ; Padding_left (px inset)
-               ; Padding_right (px inset)
-               ])
+          ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.) ])
           [ View.column
               ~style:
                 (style
                    [ Grow 1.
                    ; Min_height (px 0.)
-                   ; Min_width (px 0.)
-                   ; Width (pc 100.)
-                   ; Max_width (px 725.)
+                   ; Align_items Center
+                   ; Padding_left (px inset)
+                   ; Padding_right (px inset)
                    ])
-              [ timeline
-                  ~resources
-                  ~identity
-                  ~view
-                  ~reading
-                  ~compact
-                  ~actions
-                  ~page:history_page
-                  ~projection
-              ; composer_shelf
-                  ~resources
-                  ~layout
-                  ~view
-                  ~projection
-                  ~composer
-                  ~actions
-                  ~notice
+              [ View.column
+                  ~style:
+                    (style
+                       [ Grow 1.
+                       ; Min_height (px 0.)
+                       ; Min_width (px 0.)
+                       ; Width (pc 100.)
+                       ; Max_width (px 725.)
+                       ])
+                  [ timeline
+                      ~resources
+                      ~identity
+                      ~view
+                      ~reading
+                      ~compact
+                      ~actions
+                      ~page:history_page
+                      ~projection
+                  ]
               ]
+          ; composer_shelf
+              ~resources
+              ~inset
+              ~layout
+              ~view
+              ~projection
+              ~composer
+              ~actions
+              ~notice
           ]
       ]
   in
