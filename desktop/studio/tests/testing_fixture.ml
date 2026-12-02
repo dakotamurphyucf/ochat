@@ -306,10 +306,14 @@ let await_receipt ~clock service kind =
   Eio.Time.with_timeout_exn clock 10. (fun () ->
     let rec loop () =
       let snapshot = Service.snapshot service in
-      match Service.Snapshot.last_receipt snapshot with
-      | Some (link, receipt)
-        when D.Kind.equal kind (Service.Attempt.kind (Service.Receipt_link.attempt link))
-        -> link, receipt
+      match
+        Service.Snapshot.activity snapshot, Service.Snapshot.last_receipt snapshot
+      with
+      | Tracked { attempt; view; _ }, Some (link, receipt)
+        when D.Kind.equal kind (Service.Attempt.kind attempt)
+             && P.Developer_command_id.equal
+                  (D.View.command_id view)
+                  (Service.Receipt_link.command_id link) -> link, receipt
       | _ ->
         Service.await_after service snapshot;
         loop ()
