@@ -13,6 +13,12 @@ type destination =
   ; generation : int
   }
 
+type approval_update = Ochat_desktop_hosts.Profile_observation.update =
+  | Current
+  | Changed of Borrowed_host.Profile.t option
+  | Unavailable of P.Error.t
+  | Monitoring_failed of P.Error.t
+
 type opened =
   { session : Desktop_session.t
   ; reference : P.Session_ref.t
@@ -68,6 +74,7 @@ let create ~env ~scope ~pool ~drafts =
 ;;
 
 let profiles_changed t = Borrowed_runtimes.request_refresh t.runtimes
+let observe_approval t = Borrowed_runtimes.observe_approval t.runtimes
 
 let watch t ~revoked ~confirmed ~unavailable ~failed =
   let release host =

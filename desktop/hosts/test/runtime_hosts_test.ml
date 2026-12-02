@@ -499,6 +499,51 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
      re-pair passed"
 ;;
 
+let check_library_observation ~previous ~replacement =
+  let still_visible = ref true in
+  let updates = ref [] in
+  let observer =
+    Profile_observation.create
+      ~profile:previous
+      ~still_visible:(fun () -> !still_visible)
+      ~notify:(fun update -> updates := update :: !updates)
+  in
+  let checked = Profile_observation.checked observer in
+  let locked =
+    P.Error.create Store_locked ~message:"test lease busy" ~retryable:true ()
+  in
+  checked (Ok [ previous ]);
+  checked (Ok [ previous ]);
+  checked (Error locked);
+  checked (Error locked);
+  still_visible := false;
+  checked (Ok [ replacement ]);
+  assert (List.length !updates = 2);
+  still_visible := true;
+  checked (Ok [ previous ]);
+  checked (Ok [ replacement ]);
+  checked (Ok [ previous ]);
+  Profile_observation.failed observer locked;
+  (match !updates with
+   | [ Changed (Some readback); Current; Unavailable error; Current ] ->
+     assert (Profile.same_approval readback replacement |> ok);
+     assert (phys_equal error locked)
+   | _ -> failwith "the visible Library did not get exact and deduplicated approval state");
+  assert (not (Profile_observation.visible observer));
+  let fresh =
+    Profile_observation.create
+      ~profile:replacement
+      ~still_visible:live
+      ~notify:(fun update -> updates := update :: !updates)
+  in
+  Profile_observation.failed fresh locked;
+  Profile_observation.checked fresh (Ok [ replacement ]);
+  match List.hd_exn !updates with
+  | Monitoring_failed error -> assert (phys_equal error locked)
+  | Current | Changed _ | Unavailable _ ->
+    failwith "a failed monitor regained the visible Library's approval"
+;;
+
 let check_http env ~root ~prompt ~sw ~runtime =
   let gate = ref None in
   let admissions = ref 0
@@ -835,6 +880,7 @@ let check_http env ~root ~prompt ~sw ~runtime =
      | Retired -> ()
      | _ -> failwith "a retired pairing sheet regained its original completion");
     assert (List.length (restart_read ()) = 1);
+    check_library_observation ~previous:a_approval ~replacement:b_approval;
     exercise_borrowed
       env
       ~credential:(path "daemon.fixture")

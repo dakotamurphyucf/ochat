@@ -2,6 +2,12 @@ module P = Agent_protocol
 
 type t
 
+type approval_update = Ochat_desktop_hosts.Profile_observation.update =
+  | Current
+  | Changed of Borrowed_host.Profile.t option
+  | Unavailable of P.Error.t
+  | Monitoring_failed of P.Error.t
+
 type destination =
   { host : Borrowed_host.t
   ; reference : P.Session_ref.t
@@ -31,6 +37,14 @@ val watch
   -> unit
 
 val profiles_changed : t -> unit
+
+val observe_approval
+  :  t
+  -> profile:Borrowed_host.Profile.t
+  -> still_visible:(unit -> bool)
+  -> notify:(approval_update -> unit)
+  -> unit
+  -> unit
 
 val find
   :  t

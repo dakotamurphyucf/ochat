@@ -3,9 +3,11 @@ module P = Agent_protocol
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 module Delivery = Ochat_desktop_hosts.Profile_delivery
+module Observation = Ochat_desktop_hosts.Profile_observation
 module Watch = Ochat_desktop_hosts.Approval_watch
 
 type opened = (Borrowed_host.t, P.Error.t) result
+type approval_update = Observation.update
 
 type t =
   { env : Eio_unix.Stdenv.base
@@ -13,6 +15,7 @@ type t =
   ; store : (Borrowed_host.Profiles.t, P.Error.t) result
   ; mutable runtimes : Borrowed_host.t list
   ; mutable revoked : Borrowed_host.t -> unit
+  ; mutable library : Observation.t option
   ; watch : Watch.t
   ; wake : Eio.Condition.t
   ; mutable refresh_requested : bool
@@ -25,6 +28,7 @@ let create ~env ~scope =
   ; store
   ; runtimes = []
   ; revoked = ignore
+  ; library = None
   ; watch = Watch.create ()
   ; wake = Eio.Condition.create ()
   ; refresh_requested = false
@@ -38,6 +42,19 @@ let request_refresh t =
   then (
     t.refresh_requested <- true;
     Eio.Condition.broadcast t.wake)
+;;
+
+let observe_approval t ~profile ~still_visible ~notify =
+  let observer = Observation.create ~profile ~still_visible ~notify in
+  t.library <- Some observer;
+  if watching t ()
+  then request_refresh t
+  else Observation.failed observer (Borrowed_host.watch_unavailable ());
+  fun () -> if Option.exists t.library ~f:(phys_equal observer) then t.library <- None
+;;
+
+let needs_observation t =
+  (not (List.is_empty t.runtimes)) || Option.exists t.library ~f:Observation.visible
 ;;
 
 let reconcile t rows =
@@ -59,20 +76,26 @@ let watch t ~revoked ~confirmed ~unavailable ~failed =
     while true do
       if not t.refresh_requested
       then
-        if List.is_empty t.runtimes
+        if not (needs_observation t)
         then Eio.Condition.await_no_mutex t.wake
         else
           Eio.Fiber.first
             (fun () -> Eio.Condition.await_no_mutex t.wake)
             (fun () -> Eio.Time.sleep clock 1.);
       t.refresh_requested <- false;
-      if not (List.is_empty t.runtimes)
-      then
-        Delivery.reconcile t.store ~env:t.env ~allowed:(watching t) ~apply:(function
-          | Error error -> unavailable error
-          | Ok rows ->
-            reconcile t rows;
-            List.iter t.runtimes ~f:confirmed)
+      if needs_observation t
+      then (
+        let library_at_read = t.library in
+        Delivery.reconcile t.store ~env:t.env ~allowed:(watching t) ~apply:(fun current ->
+          (match current with
+           | Error error when not (List.is_empty t.runtimes) -> unavailable error
+           | Error _ -> ()
+           | Ok rows ->
+             reconcile t rows;
+             List.iter t.runtimes ~f:confirmed);
+          Option.iter library_at_read ~f:(fun library ->
+            if Option.exists t.library ~f:(phys_equal library)
+            then Observation.checked library current)))
     done
   in
   let register ~on_exit =
@@ -98,9 +121,13 @@ let watch t ~revoked ~confirmed ~unavailable ~failed =
   Watch.start t.watch ~register ~on_failure:(fun () ->
     let owners = t.runtimes in
     t.runtimes <- [];
+    let library = t.library in
+    t.library <- None;
+    let error = Borrowed_host.watch_unavailable () in
     List.iter owners ~f:(fun owner ->
       Borrowed_host.retire owner;
-      failed owner (Borrowed_host.watch_unavailable ())))
+      failed owner error);
+    Option.iter library ~f:(fun library -> Observation.failed library error))
 ;;
 
 let interrupted () =
