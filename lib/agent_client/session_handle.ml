@@ -572,11 +572,11 @@ let history_page_status page ~projection =
     if
       (not (Projection.same_history_basis projection page.basis))
       || not (Int.equal page.generation fields.session.generation)
-    then Stale
-    else if
-      Int64.(
-        page.latest_event_sequence > fields.latest_event_sequence
-        || page.revision > fields.revision)
+    then
+      Stale
+      (* Commits without a durable event can advance the revision at the
+       same sequence. Only a newer sequence has notifications to await. *)
+    else if Int64.(page.latest_event_sequence > fields.latest_event_sequence)
     then Awaiting_projection
     else Current
 ;;

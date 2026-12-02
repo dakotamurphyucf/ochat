@@ -92,9 +92,10 @@ type history_page_status =
   | Stale
 
 (** A page never confers authority beyond the current synchronized projection.
-    In-flight notification delivery can lag a page read. Keep an awaiting page
-    private until both counters catch up on the same lineage. Discard a stale
-    page and request its exact anchor again if the current authority allows it. *)
+    Keep a page with a newer durable sequence private until notifications reach
+    that sequence on the same lineage. A revision can advance independently of
+    the notification sequence. Discard a stale page and request its exact anchor
+    again if the current authority allows it. *)
 val history_page_status : history_page -> projection:Projection.t -> history_page_status
 
 (** Read a separate canonical page on this bounded attachment. Its editing

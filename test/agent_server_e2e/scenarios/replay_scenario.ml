@@ -1298,9 +1298,15 @@ let test_bounded_history env environment =
         "live replacement did not advance the edited content revision";
       let fresh = Handle.history_page handle ~position:Latest |> protocol_ok in
       let after_replacement = projection_through fresh in
+      let observed = Projection.snapshot after_replacement |> P.Public.Snapshot.fields in
+      require
+        (Int64.equal fresh.latest_event_sequence observed.latest_event_sequence
+         && Int64.(fresh.revision > observed.revision))
+        "raw detach did not advance revision without a durable notification";
       (match Handle.history_page_status fresh ~projection:after_replacement with
        | Current -> ()
-       | Awaiting_projection | Stale -> fail "replacement did not admit a fresh page");
+       | Awaiting_projection | Stale ->
+         fail "a notification-free revision hid a freshly authorized page");
       (match Handle.history_page_status fresh ~projection:before_edit with
        | Stale -> ()
        | Current | Awaiting_projection ->

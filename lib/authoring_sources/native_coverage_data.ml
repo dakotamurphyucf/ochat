@@ -391,9 +391,9 @@ let implementation_sources =
   ; ( "lib/agent_client/instruction_controls.mli"
     , "37b662d93ec0b3861ca86143a790b2f181070eebaa4df3f5a1534247469b92b2" )
   ; ( "lib/agent_client/session_handle.ml"
-    , "187a98f93eb6cd3ba6dcf127f57bc8ed3c7d3f3256c37d3474cc46217bc09c9a" )
+    , "7b4fe35c63bfc1c5f6a01e75a0b519c58f26e101bef8dca245737ca5a15ccd75" )
   ; ( "lib/agent_client/session_handle.mli"
-    , "76ac6021db03b7dc19cc18a549b3d6732204fcb299ba0fd5ea2a19f55d6acdda" )
+    , "2ebc46b9989483b18543c6f5344c90c4a3516aa9f8f08cf7b2e6fe52370ae828" )
   ; ( "lib/agent_protocol/command.ml"
     , "2350e634115525cf1382953a8bb3f05258891f1f5209b6e762d907e2937bd514" )
   ; ( "lib/agent_protocol/command.mli"
