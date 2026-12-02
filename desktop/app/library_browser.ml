@@ -96,6 +96,11 @@ let clear t =
   t.scope <- None
 ;;
 
+let retire_context s =
+  s.context_request <- ref ();
+  s.context <- None
+;;
+
 let fence s error =
   Pages.fence s.sessions error;
   Pages.fence s.hits error;
@@ -107,7 +112,7 @@ let fence s error =
   s.group <- Sessions;
   s.group_title <- "Sessions";
   s.presented <- true;
-  s.context <- None;
+  retire_context s;
   s.notice <- Some error;
   s.changed ()
 ;;
@@ -309,8 +314,7 @@ let hide t =
   Option.iter t.scope ~f:(fun s ->
     s.visible <- false;
     s.view_request <- ref ();
-    s.context_request <- ref ();
-    s.context <- None;
+    retire_context s;
     Pages.retire s.sessions;
     Pages.retire s.hits;
     Pages.retire s.projects;
@@ -414,6 +418,8 @@ let change t action =
 ;;
 
 let restart s =
+  retire_context s;
+  s.notice <- None;
   s.sessions <- Pages.create ();
   s.hits <- Pages.create ();
   s.search
@@ -530,8 +536,7 @@ let preview t hit = with_hit t hit ~receive:(fun s hit -> s.context <- Some hit)
 
 let close_context t =
   change t (fun s ->
-    s.context_request <- ref ();
-    s.context <- None;
+    retire_context s;
     s.changed ())
 ;;
 
@@ -543,19 +548,24 @@ let open_hit t hit ~open_session =
 let open_session t ~authority reference ~navigate =
   change t (fun s ->
     if phys_equal s.authority authority
-    then
+    then (
+      retire_context s;
+      let request = s.context_request in
       run
         s
         ~f:(fun () ->
           let open Result.Let_syntax in
           let%bind selected = Service.Selection.for_retained s.authority reference in
           Service.Selection.subject selected)
-        ~deliver:(function
-          | Ok (Service.Selection.Retained { expected; _ }) ->
-            Effect.Expert.handle
-              (navigate (P.Session_lifecycle.Expected.reference expected))
-          | Ok (New_session _) -> ()
-          | Error error ->
-            s.notice <- Some error;
-            s.changed ()))
+        ~deliver:(fun result ->
+          if phys_equal request s.context_request
+          then (
+            match result with
+            | Ok (Service.Selection.Retained { expected; _ }) ->
+              Effect.Expert.handle
+                (navigate (P.Session_lifecycle.Expected.reference expected))
+            | Ok (New_session _) -> ()
+            | Error error ->
+              s.notice <- Some error;
+              s.changed ()))))
 ;;
