@@ -32,9 +32,13 @@ module Admission = struct
 end
 
 module Review = struct
-  type t = { capture : Run_capture.t }
+  type t =
+    { capture : Run_capture.t
+    ; draft_edits_excluded : bool
+    }
 
   let capture t = Run_capture.summary t.capture
+  let draft_edits_excluded t = t.draft_edits_excluded
 end
 
 module Submission = struct
@@ -145,10 +149,11 @@ let update t action =
   | Select_mode mode -> { t with mode; review = None; error = None }, None
   | Dismiss_live -> { t with review = None }, None
   | Run_selected when ready t ->
-    (match Admission.plan t.admission t.mode with
-     | None -> t, None
-     | Some (capture, Live _) -> { t with review = Some { capture }; error = None }, None
-     | Some (capture, ((Check | Fixture _) as plan)) -> submit t capture plan)
+    (match t.admission, Admission.plan t.admission t.mode with
+     | Capture { draft_edits_excluded; _ }, Some (capture, Live _) ->
+       { t with review = Some { capture; draft_edits_excluded }; error = None }, None
+     | _, Some (capture, ((Check | Fixture _) as plan)) -> submit t capture plan
+     | _ -> t, None)
   | Confirm_live review when ready t ->
     let candidate = Admission.plan t.admission Live in
     (match t.review, candidate with

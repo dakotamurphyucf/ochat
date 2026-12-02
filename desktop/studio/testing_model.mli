@@ -33,6 +33,7 @@ module Review : sig
   type t
 
   val capture : t -> Run_capture.Summary.t
+  val draft_edits_excluded : t -> bool
 end
 
 module Submission : sig

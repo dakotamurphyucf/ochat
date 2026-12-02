@@ -419,24 +419,89 @@ let result t ~receipt_action ~on_action =
 let review_sheet t ~compact ~host_name ~on_action =
   let%map.Option review = Model.review t in
   let capture = Model.Review.capture review in
-  let description =
-    Printf.sprintf
-      "Run %s on %s in %s? This uses the host's Live capabilities. Draft edits are \
-       excluded."
-      (source_text capture)
-      (capture_host host_name capture)
-      capture.environment
+  let leading =
+    View.row
+      ~style:
+        (style
+           [ Width (px 42.)
+           ; Height (px 42.)
+           ; Shrink 0.
+           ; Justify_content Center
+           ; Align_items Center
+           ; Radius 13.
+           ; Border_width 1.
+           ; Border_color (Color.rgb_exn 0x625580)
+           ; Background (Theme.gradient ~angle:146. 0x463a61 0x36314c)
+           ])
+      [ Theme.text ~size:23. ~tone:Accent "▷" ]
   in
-  Confirmation_sheet.create
+  let capture_card =
+    wrapped_row
+      ~properties:
+        [ Justify_content Space_between
+        ; Padding (px 9.)
+        ; Radius 5.
+        ; Border_width 1.
+        ; Border_color Theme.line
+        ; fill Theme.raised
+        ]
+      [ wrapped_row
+          [ Theme.text ~size:13. ~weight:650 (source_text capture)
+          ; Theme.mono ~size:11. capture.environment
+          ]
+      ; Theme.text ~size:12. ~tone:Secondary (capture_host host_name capture)
+      ]
+  in
+  let target = Service.Developer.Target.to_string capture.target in
+  let operation =
+    sprintf
+      "Run %s (%s) using the selected host’s Live execution policy."
+      capture.entrypoint
+      target
+  in
+  let grant =
+    wrapped_row
+      [ Theme.text ~size:12. ~tone:Secondary "Host grant"
+      ; Theme.mono ~size:12. (Protocol.Scope.to_string Developer_live_run)
+      ]
+  in
+  let draft_note =
+    Option.some_if
+      (Model.Review.draft_edits_excluded review)
+      (View.row
+         ~style:
+           (style
+              [ Padding_top (px 4.)
+              ; Padding_bottom (px 4.)
+              ; Padding_left (px 8.)
+              ; Padding_right (px 8.)
+              ; Border_left_width 2.
+              ; Border_color (Theme.color Attention)
+              ; Radius 4.
+              ; fill (Color.rgb_exn 0x3a2f31)
+              ])
+         [ Theme.text ~size:12. ~tone:Attention "Unsaved draft edits stay in the editor."
+         ])
+  in
+  let content =
+    View.column
+      ~style:(style [ Gap (px 9.) ])
+      ([ Theme.text ~size:13. ~tone:Secondary operation; grant; capture_card ]
+       @ Option.to_list draft_note)
+  in
+  Confirmation_sheet.create_with_content
     ~key:(key "testing-live-review")
     ~title:"Review Live run"
-    ~description
+    ~leading
+    ~width:416.
+    ~content
     ~cancel:(fun () -> on_action Model.Dismiss_live)
     ~confirm_label:"Run Live"
     ~confirm:(fun () -> on_action (Model.Confirm_live review))
     ~confirm_enabled:(Model.ready t)
     ~destructive:false
     ~compact
+    ()
 ;;
 
 let render t ~compact ~host_name ~receipt_action ~on_action =
