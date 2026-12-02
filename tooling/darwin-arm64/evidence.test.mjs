@@ -52,7 +52,8 @@ test("installed scripts retain shebang and alias evidence without Mach-O tooling
   const root = fixture(t);
   const script = path.join(root, "pretty.sh");
   const alias = path.join(root, "pretty");
-  fs.writeFileSync(script, "#!/usr/bin/env bash\nprintf hello\\n\n", { mode: 0o644 });
+  fs.writeFileSync(script, "#!/usr/bin/env bash\nprintf hello\\n\n");
+  fs.chmodSync(script, 0o644);
   fs.symlinkSync("pretty.sh", alias);
   const result = await describeInstalled(alias, root, () => assert.fail("called Mach-O tool"), "14.0",
     () => false);
