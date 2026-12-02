@@ -4,10 +4,15 @@ open Gpuio
 let px = Length.px_exn
 let rgb = Color.rgb_exn
 
+type appearance =
+  | Standard
+  | Host_access
+
 let create_with_content
       ~key
       ~title
       ?(standard = false)
+      ?(appearance = Standard)
       ?leading
       ~width
       ~content
@@ -20,6 +25,11 @@ let create_with_content
       ~compact
       ()
   =
+  let host_access =
+    match appearance with
+    | Host_access -> true
+    | Standard -> false
+  in
   let shadow =
     Shadow.create
       ~color:(Color.rgba ~red:6 ~green:6 ~blue:16 ~alpha:150 |> Or_error.ok_exn)
@@ -37,33 +47,37 @@ let create_with_content
       ; Border_width 1.
       ; Radius 18.
       ; Shadows [ shadow ]
-      ; Max_width (Length.percent_exn (if compact then 92. else 100.))
-      ; Max_height (Length.percent_exn (if compact then 95. else 85.))
+      ; Max_width (Length.percent_exn (if compact && not host_access then 92. else 100.))
+      ; Max_height (Length.percent_exn (if compact && not host_access then 95. else 85.))
       ; Overflow_y Scroll
       ]
   in
-  let inset = px (if compact then 17. else 25.) in
+  let inset = px (if host_access then 24. else if compact then 17. else 25.) in
   let header =
     View.row
       ~style:
         (Style.create_exn
-           [ Align_items Center
-           ; Gap (px 13.)
-           ; Padding_top (px 23.)
-           ; Padding_bottom (px 19.)
-           ; Padding_left inset
-           ; Padding_right inset
-           ; Border_bottom_width 1.
-           ; Border_color Desktop_theme.line
-           ])
-      (Option.to_list leading @ [ Desktop_theme.text ~size:25. ~weight:680 title ])
+           ([ Style.Property.Align_items Center
+            ; Gap (px (if host_access then 12. else 13.))
+            ; Padding_top (px (if host_access then 24. else 23.))
+            ; Padding_bottom (px (if host_access then 0. else 19.))
+            ; Padding_left inset
+            ; Padding_right inset
+            ]
+            @
+            if host_access
+            then []
+            else [ Border_bottom_width 1.; Border_color Desktop_theme.line ]))
+      (Option.to_list leading
+       @ [ Desktop_theme.text ~size:(if host_access then 21. else 25.) ~weight:680 title ]
+      )
   in
   let body =
     View.column
       ~style:
         (Style.create_exn
-           [ Padding_top (px 19.)
-           ; Padding_bottom (px 16.)
+           [ Padding_top (px (if host_access then 9. else 19.))
+           ; Padding_bottom (px (if host_access then 0. else 16.))
            ; Padding_left inset
            ; Padding_right inset
            ])
@@ -73,15 +87,17 @@ let create_with_content
     View.row
       ~style:
         (Style.create_exn
-           [ Justify_content End
-           ; Gap (px 8.)
-           ; Padding_top (px 13.)
-           ; Padding_bottom (px 17.)
-           ; Padding_left inset
-           ; Padding_right inset
-           ; Border_top_width 1.
-           ; Border_color Desktop_theme.line
-           ])
+           ([ Style.Property.Justify_content End
+            ; Gap (px 8.)
+            ; Padding_top (px (if host_access then 18. else 13.))
+            ; Padding_bottom (px (if host_access then 24. else 17.))
+            ; Padding_left inset
+            ; Padding_right inset
+            ]
+            @
+            if host_access
+            then [ Wrap Wrap ]
+            else [ Border_top_width 1.; Border_color Desktop_theme.line ]))
       [ Desktop_theme.button
           ~key:(Key.of_string_exn "cancel")
           ~label:cancel_label

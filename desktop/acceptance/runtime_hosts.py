@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from session import (
-    HELD_MESSAGE, choose, dock_quit, enabled_button, focused, launch,
+    HELD_MESSAGE, choose, dock_quit, enabled_button, field_equals, focused, launch,
     send_message, set_field, stop_owned, transcript_contains,
 )
 from session_provider import serving
@@ -38,9 +38,10 @@ def daemon(fixture, directory):
         try:
             if not select.select([child.stdout], [], [], 8)[0]:
                 raise RuntimeError("Timed out starting the owned loopback daemon")
-            endpoint = child.stdout.readline().decode().strip()
-            if not endpoint.startswith("http://127.0.0.1:"):
-                raise RuntimeError("Fixture did not publish a literal loopback endpoint")
+            registration = child.stdout.readline().decode().split()
+            if len(registration) != 2 or not registration[0].startswith("http://127.0.0.1:"):
+                raise RuntimeError("Fixture did not publish a literal loopback endpoint and identity")
+            endpoint, server_id = registration
             def shutdown():
                 if child.poll() is None:
                     child.stdin.write(b"stop\n")
@@ -48,7 +49,7 @@ def daemon(fixture, directory):
                 if child.wait(timeout=15):
                     raise RuntimeError("Loopback daemon did not close cleanly")
 
-            yield endpoint, shutdown
+            yield endpoint, server_id, shutdown
             shutdown()
         finally:
             stop_owned(child)
@@ -74,7 +75,11 @@ def replace_credential(path, variant):
 def pair_form(mac, child, credential, endpoint):
     mac.press(TITLE, "Pair runtime")
     wait(lambda: focused(mac, "Profile name", "AXTextField"), "native initial profile field focus", child)
-    set_field(mac, "Profile name", "AXTextField", "Build host")
+    if not field_equals(mac, "Profile name", "AXTextField", ""):
+        raise RuntimeError("A new Pair dialog retained a dismissed profile name")
+    if not field_equals(mac, "Daemon endpoint", "AXTextField", ""):
+        raise RuntimeError("A new Pair dialog retained a dismissed endpoint")
+    set_field(mac, "Profile name", "AXTextField", "This Mac")
     set_field(mac, "Daemon endpoint", "AXTextField", endpoint)
     choose(mac, child, credential, label="Choose file…", accept="Choose file")
 
@@ -90,7 +95,8 @@ def open_local_session(mac, child, workspace, definition):
     wait(lambda: find(mac, "Message", "AXTextArea"), "verified local conversation", child, timeout=30)
 
 
-def drive(binary, run_dir, size, sandbox, daemon_endpoint, stop_daemon, provider_endpoint, arrivals):
+def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemon,
+          provider_endpoint, arrivals):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -128,15 +134,41 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, stop_daemon, provider
 
         mac.press(TITLE, "Pair runtime")
         wait(lambda: focused(mac, "Profile name", "AXTextField"), "profile form input focus", child)
+        set_field(mac, "Profile name", "AXTextField", "Dismissed draft")
+        set_field(mac, "Daemon endpoint", "AXTextField", "https://dismissed.invalid")
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: focused(mac, "Pair runtime", "AXButton"), "Escape restores the pairing invoker", child)
-        pair_form(mac, child, credential, daemon_endpoint.replace("127.0.0.1", "localhost"))
+        pair_form(mac, child, credential, daemon_endpoint)
+        wait(lambda: transcript_contains(mac, credential.name), "selected daemon credential reference", child)
+        capture("pair-entry")
+        mac.press(TITLE, "Review pairing")
+        wait(lambda: transcript_contains(mac, "Enter a different runtime profile name"),
+             "reserved runtime profile name validation", child)
+        set_field(mac, "Profile name", "AXTextField", "Build host preview")
+        set_field(mac, "Daemon endpoint", "AXTextField", daemon_endpoint.replace("127.0.0.1", "localhost"))
         mac.press(TITLE, "Review pairing")
         wait(lambda: transcript_contains(mac, "literal loopback address"),
              "plain HTTP rejected for a hostname", child)
         set_field(mac, "Daemon endpoint", "AXTextField", daemon_endpoint)
         panel_key(mac, 36)
+        wait(lambda: find(mac, "Pair Build host preview"), "first exact pair review", child)
         wait(lambda: focused(mac, "Cancel", "AXButton"), "safe focus in the verified pairing review", child)
+        mac.press(TITLE, "Edit connection")
+        wait(lambda: focused(mac, "Profile name", "AXTextField"), "editable profile focus restored", child)
+        if not (field_equals(mac, "Profile name", "AXTextField", "Build host preview")
+                and field_equals(mac, "Daemon endpoint", "AXTextField", daemon_endpoint)):
+            raise RuntimeError("Edit connection did not restore the initiating dialog's draft")
+        set_field(mac, "Profile name", "AXTextField", "Build host")
+        set_field(mac, "Daemon endpoint", "AXTextField", daemon_endpoint.replace("127.0.0.1", "localhost"))
+        mac.press(TITLE, "Review pairing")
+        wait(lambda: transcript_contains(mac, "literal loopback address"), "edited endpoint independently validated", child)
+        set_field(mac, "Daemon endpoint", "AXTextField", daemon_endpoint)
+        panel_key(mac, 36)
+        wait(lambda: find(mac, "Pair Build host"), "updated exact pair review", child)
+        wait(lambda: focused(mac, "Cancel", "AXButton"), "safe Cancel in updated review", child)
+        wait(lambda: all(transcript_contains(mac, fact) for fact in
+                         (daemon_endpoint, server_id, "pri_named_fixture", "synthetic.bearer")),
+             "review displays actual endpoint, host identity, principal and authentication kind", child)
         capture("pair-review")
         mac.press(TITLE, "Confirm pairing")
         wait(lambda: transcript_contains(mac, "Build host paired"), "pair saved from fresh authority", child)
@@ -163,6 +195,7 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, stop_daemon, provider
         wait(lambda: focused(mac, "Review connection", "AXButton"), "identity review focus restoration", child)
 
         mac.press(TITLE, "This Mac")
+        wait(lambda: enabled_button(mac, "Browse sessions"), "local host selection", child)
         mac.press(TITLE, "Build host")
         wait(lambda: enabled_button(mac, "Reconnect"), "saved profile without reusable authority", child)
         replace_credential(credential, "read")
@@ -241,8 +274,9 @@ def main():
         run_dir = output / f"hosts-{size[0]}x{size[1]}"
         run_dir.mkdir(mode=0o700)
         with (daemon(args.runtime_fixture.resolve(strict=True), run_dir / "loopback-daemon") as
-              (peer, stop_daemon), serving() as (provider, arrivals)):
-            cases.append(drive(binary, run_dir, size, sandbox, peer, stop_daemon, provider, arrivals))
+              (peer, server_id, stop_daemon), serving() as (provider, arrivals)):
+            cases.append(drive(binary, run_dir, size, sandbox, peer, server_id, stop_daemon,
+                               provider, arrivals))
     write_json(output / "runtime-hosts.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

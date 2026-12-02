@@ -10,6 +10,7 @@
   ochat.agent_client
   ochat.agent_protocol
   ochat.agent_server
+  ochat.agent_store
   ochat.agent_transport_http
   ochat.document_schema
   ochat.operator_authorization
