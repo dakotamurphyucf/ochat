@@ -107,7 +107,33 @@ let strong_parts text =
   loop 0 0 []
 ;;
 
-let inline_prose ~size value =
+let compact_prose ~size parts =
+  let buffer = Buffer.create 128 in
+  let spans =
+    List.filter_map parts ~f:(fun part ->
+      let text, tone =
+        match part with
+        | Plain text -> text, None
+        | Strong text -> text, Some Primary
+        | Literal text -> text, Some Accent
+      in
+      let start_byte = Buffer.length buffer in
+      Buffer.add_string buffer text;
+      Option.bind tone ~f:(fun tone ->
+        Text_content.Span.create
+          ~start_byte
+          ~end_byte:(Buffer.length buffer)
+          ~foreground:(Theme.color tone)
+        |> Result.ok))
+  in
+  let text = Buffer.contents buffer in
+  let style = prose_style ~size ~weight:500 in
+  match Text_content.create ~spans text with
+  | Ok content -> View.styled_text ~style content
+  | Error _ -> View.text ~style text
+;;
+
+let inline_prose ~compact ~size value =
   let parts =
     Markup.split_inline value
     |> List.concat_map ~f:(function
@@ -117,6 +143,7 @@ let inline_prose ~size value =
   match parts with
   | [ Plain text ] -> selectable ~size text
   | _ when List.length parts > 36 -> selectable ~size value
+  | parts when compact -> compact_prose ~size parts
   | parts ->
     View.row
       ~style:(style [ Wrap Wrap; Align_items Center; Min_width (px 0.) ])
@@ -139,14 +166,14 @@ let inline_prose ~size value =
              code))
 ;;
 
-let prose_block ~size value =
+let prose_block ~compact ~size value =
   match String.split_lines value with
   | [] -> []
   | lines ->
     let flush acc body =
       if List.is_empty body
       then acc
-      else inline_prose ~size (String.concat ~sep:"\n" (List.rev body)) :: acc
+      else inline_prose ~compact ~size (String.concat ~sep:"\n" (List.rev body)) :: acc
     in
     let acc, body =
       List.fold lines ~init:([], []) ~f:(fun (acc, body) line ->
@@ -165,7 +192,7 @@ let prose_block ~size value =
             View.row
               ~style:(style [ Gap (px 8.); Padding_left (px 16.); Min_width (px 0.) ])
               [ Theme.text ~size ~tone:Accent "•"
-              ; inline_prose ~size (String.drop_prefix line 2)
+              ; inline_prose ~compact ~size (String.drop_prefix line 2)
               ]
           in
           list_item :: flush acc body, []
@@ -174,7 +201,7 @@ let prose_block ~size value =
     List.rev (flush acc body)
 ;;
 
-let text_parts ~assistant ~size value =
+let text_parts ~assistant ~compact ~size value =
   let value, clipped = preview value ~bytes:12_288 in
   let contents =
     if
@@ -188,7 +215,7 @@ let text_parts ~assistant ~size value =
     then [ selectable ~size value ]
     else
       List.concat_map (Markup.split value) ~f:(function
-        | Text text -> prose_block ~size text
+        | Text text -> prose_block ~compact ~size text
         | Code_block { lang; code = body } -> [ code ?language:lang body ])
       |> fun views -> if List.is_empty views then [ selectable ~size value ] else views
   in
@@ -242,7 +269,7 @@ let message ~resources ~agent ~compact ~author ~parts ~edited ~incomplete =
   let parts =
     let visible = List.take parts 12 in
     List.concat_map visible ~f:(function
-      | Transcript.Text value -> text_parts ~assistant ~size value
+      | Transcript.Text value -> text_parts ~assistant ~compact ~size value
       | Unavailable label -> [ Theme.text ~size:12. ~tone:Muted label ])
     @ Option.to_list
         (Option.some_if
