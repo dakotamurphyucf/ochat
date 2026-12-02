@@ -325,7 +325,7 @@ let field window label graph =
 let component organizer ~library ~window ~changes graph =
   let open Cont.Let_syntax in
   let forms =
-    let%arr _ = changes in
+    let%arr _revision = changes in
     match Form.presentation organizer with
     | None -> Map.empty (module Form.Form_id)
     | Some form -> Map.singleton (module Form.Form_id) (Form.id form) form
@@ -340,7 +340,7 @@ let component organizer ~library ~window ~changes graph =
         let%arr name = name
         and tags = tags
         and form = form
-        and _ = changes in
+        and _revision = changes in
         fun layout -> render organizer library form ~layout ~name ~tags)
       graph
   in
