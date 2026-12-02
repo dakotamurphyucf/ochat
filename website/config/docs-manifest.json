@@ -1981,10 +1981,10 @@
     "source": "docs-src/guide/build-troubleshooting.md",
     "disposition": "publish",
     "title": "Build troubleshooting",
-    "reviewNote": "P05 first publication group: Preserved the canonical platform workaround and its upstream-change caveat. No fresh upstream or clean-machine validation; existing host troubleshooting URL retained.",
+    "reviewNote": "Documents stock Owl 1.2 and OpenBLAS discovery observed in an isolated Apple Silicon dependency switch. Clean-machine build and installed runtime qualification are separate.",
     "provenance": "authored",
     "route": "/docs/start/build-troubleshooting/",
-    "description": "Find the documented Apple Silicon Owl and OpenBLAS build workaround.",
+    "description": "Check Owl and OpenBLAS discovery when a source build fails on Apple Silicon.",
     "section": "Start here",
     "kind": "guide",
     "order": 3,
@@ -5106,6 +5106,14 @@
     "disposition": "repository-only",
     "title": "Capturing project sources before session admission",
     "reviewNote": "Contributor contract for source-only project batches, deferred live-tool admission and preparation ownership.",
+    "provenance": "authored"
+  },
+  {
+    "id": "development/macos-core-build-and-distribution",
+    "source": "docs-src/development/macos-core-build-and-distribution.md",
+    "disposition": "repository-only",
+    "title": "macOS ARM64 core build and distribution",
+    "reviewNote": "Contributor contract and scoped research evidence for Darwin builds and installed core qualification.",
     "provenance": "authored"
   },
   {
