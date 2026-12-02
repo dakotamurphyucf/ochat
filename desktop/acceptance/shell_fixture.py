@@ -4,11 +4,12 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
 
-from smoke import COMMAND, KEY_ESCAPE, enabled, verify_focus, wait
+from smoke import COMMAND, KEY_ESCAPE, enabled, toolbar_glyphs_visible, verify_focus, wait
 
 
 TITLE = "OChat shell qualification"
@@ -139,12 +140,12 @@ def check_compact_routes(mac, child, width, output):
     print(f"Native {width}-point Back/Forward pointer clicks and route focus passed", flush=True)
 
 
-def run_fixture(args, width, height, exercise):
+def run_fixture(fixture, resources, output, width, height, exercise):
     from test_agent_chat import Mac
 
-    with (args.output / f"shell-fixture-{width}.log").open("xb") as log:
-        child = subprocess.Popen([args.fixture.resolve(strict=True), args.resources.resolve(strict=True),
-                                  str(width), str(height)], cwd=args.output, stdout=log,
+    with (output / f"shell-fixture-{width}.log").open("xb") as log:
+        child = subprocess.Popen([fixture.resolve(strict=True), resources.resolve(strict=True),
+                                  str(width), str(height)], cwd=output, stdout=log,
                                  stderr=subprocess.STDOUT, start_new_session=True)
         try:
             mac = Mac(child.pid, child)
@@ -179,11 +180,36 @@ def main():
         mac.press(TITLE, "Delete draft")
         mac.release(mac.wait_find(TITLE, "Delete draft accepted", "AXStaticText"))
 
-    run_fixture(args, 960, 700, regular)
+    run_fixture(args.fixture, args.resources, args.output, 960, 700, regular)
     print("Native confirmations and host-qualified route history passed")
     for width, height in [(390, 760), (320, 640)]:
-        run_fixture(args, width, height,
+        run_fixture(args.fixture, args.resources, args.output, width, height,
                     lambda mac, child: check_compact_routes(mac, child, width, args.output))
+
+    fallback_output = args.output / "without-toolbar-art"
+    fallback_output.mkdir()
+    fallback_resources = fallback_output / "resources"
+    shutil.copytree(args.resources, fallback_resources,
+                    ignore=shutil.ignore_patterns("sidebar.svg", "search.svg"))
+
+    def without_toolbar_art(mac, child):
+        from test_canvas import screenshot
+
+        for label in ("Toggle sidebar", "Search or run a command"):
+            mac.release(mac.wait_find(TITLE, label, "AXButton"))
+        capture = fallback_output / "fallback-toolbar-320.png"
+        screenshot(mac, capture, title=TITLE)
+        if not toolbar_glyphs_visible(mac, capture, TITLE):
+            raise RuntimeError("The native toolbar fallback is missing a visible glyph")
+        if toolbar_glyphs_visible(mac, capture, TITLE, decoded=True):
+            raise RuntimeError("The art-free fixture unexpectedly rendered toolbar artwork")
+        mac.press(TITLE, "Search or run a command")
+        mac.release(mac.wait_find(TITLE, "Search or run a command", "AXComboBox"))
+        mac.key(KEY_ESCAPE)
+        check_compact_routes(mac, child, 320, fallback_output)
+        print("Visible and actionable toolbar fallback without SVG files passed", flush=True)
+
+    run_fixture(args.fixture, fallback_resources, fallback_output, 320, 640, without_toolbar_art)
 
 
 if __name__ == "__main__":

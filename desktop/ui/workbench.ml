@@ -231,9 +231,7 @@ let title_controls resources layout breadcrumb ~toggle ~launch ~history =
       ]
   in
   let toolbar_icon ~kind ~label ~fallback name on_click =
-    let icon =
-      Resources.icon resources name ~size:16. ~color:(Theme.color Secondary) ~fallback ()
-    in
+    let icon = Resources.toolbar_glyph resources name ~fallback in
     View.button_with_content
       ~style:(square kind icon_size)
       ~accessible_name:label
@@ -335,7 +333,7 @@ let title_controls resources layout breadcrumb ~toggle ~launch ~history =
          ; Background (Theme.gradient ~angle:100. 0x20212d 0x1c1e29)
          ])
     ([ brand
-     ; toolbar_icon ~kind:Quiet ~label:"Toggle sidebar" ~fallback:"☰" Sidebar toggle
+     ; toolbar_icon ~kind:Quiet ~label:"Toggle sidebar" ~fallback:"◫" Sidebar toggle
      ]
      @ nav_buttons
      @ [ location; search ])

@@ -65,6 +65,39 @@ def enabled(mac, node):
         mac.release(value)
 
 
+def toolbar_glyphs_visible(mac, screenshot_path, title, *, decoded=False):
+    from test_gallery import element_rect
+    from window_pixels import read_png
+
+    pixels = read_png(mac, screenshot_path)
+    window = mac.window(title)
+    if not window:
+        raise RuntimeError("Cannot check toolbar glyphs without a native window")
+    try:
+        window_x, window_y, width, _ = element_rect(mac, window)
+    finally:
+        mac.release(window)
+    scale = pixels.width / width
+    # The artwork's light stroke is brighter than the deliberate fallback tint.
+    minimum = 145 if decoded else 105
+    area = 1 if decoded else 7
+    for label in ("Toggle sidebar", "Search or run a command"):
+        button = mac.wait_find(title, label, "AXButton")
+        try:
+            x, y, w, h = element_rect(mac, button)
+        finally:
+            mac.release(button)
+        cx = x + w / 2 - window_x
+        cy = y + h / 2 - window_y
+        # The inner patch contains the mark and excludes the button border.
+        ink = sum(min(pixels.rgb(px, py)) >= minimum
+                  for px in range(int((cx - 9) * scale), int((cx + 9) * scale))
+                  for py in range(int((cy - 9) * scale), int((cy + 9) * scale)))
+        if ink < area * scale ** 2:
+            return False
+    return True
+
+
 def window_dimensions(mac):
     window = mac.window(TITLE)
     if not window:
@@ -91,7 +124,7 @@ def deny_profile(paths):
     )
 
 
-def exercise(binary, width, height, output, mac_class, screenshot, sandbox):
+def exercise(binary, width, height, output, mac_class, screenshot, sandbox, svg_count):
     label = f"{width}x{height}"
     launch = output / f"launch-{label}"
     launch.mkdir(mode=0o700)
@@ -99,7 +132,8 @@ def exercise(binary, width, height, output, mac_class, screenshot, sandbox):
         (launch / name).mkdir(mode=0o700)
     environment = {"HOME": str(launch / "home"), "TMPDIR": str(launch / "tmp"),
                    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
-    with (output / f"native-{label}.log").open("xb") as log:
+    log_path = output / f"native-{label}.log"
+    with log_path.open("xb") as log:
         child = subprocess.Popen([*sandbox, binary, "--content-width", str(width), "--content-height", str(height)],
                                  cwd=launch, env=environment, start_new_session=True,
                                  stdout=log, stderr=subprocess.STDOUT)
@@ -114,7 +148,15 @@ def exercise(binary, width, height, output, mac_class, screenshot, sandbox):
                 raise RuntimeError(f"Native window size {actual} did not match {label} logical points")
             if width >= 390:
                 require_disabled_history(mac)
-            screenshot(mac, output / f"native-sessions-{label}.png", title=TITLE)
+            capture = output / f"native-sessions-{label}.png"
+            if width <= 660:
+                def capture_toolbar():
+                    screenshot(mac, capture, title=TITLE)
+                    return toolbar_glyphs_visible(mac, capture, TITLE, decoded=True)
+
+                wait(capture_toolbar, "both decoded compact toolbar glyphs to be visible", child)
+            else:
+                screenshot(mac, capture, title=TITLE)
             search = mac.wait_find(TITLE, "Search or run a command", "AXButton")
             try:
                 mac.set(search, "AXFocused", mac.true)
@@ -159,9 +201,9 @@ def exercise(binary, width, height, output, mac_class, screenshot, sandbox):
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=5)
-    log = (output / f"native-{label}.log").read_text(errors="replace")
+    log = log_path.read_text(errors="replace")
     for line in ("OChat Desktop fonts: IBM Plex Mono Regular and Medium",
-                 "OChat Desktop resources: 7 SVGs published", "OChat Desktop brand: decoded"):
+                 f"OChat Desktop resources: {svg_count} SVGs published", "OChat Desktop brand: decoded"):
         if line not in log:
             raise RuntimeError(f"Missing bundle resource evidence: {line}")
     return {"requestedContentSize": [width, height], "observedWindowSize": list(actual)}
@@ -212,7 +254,9 @@ def main():
     loaded = run("/usr/bin/otool", "-L", binary, capture=True).splitlines()[1:]
     if loaded != manifest["nativeDependencies"]:
         raise ValueError("Extracted loader dependencies differ from the package receipt")
-    layouts = [exercise(binary, *dimensions, output, Mac, screenshot, sandbox)
+    resource_files = [file for file in manifest["files"] if "/Resources/" in file]
+    svg_count = sum(file.endswith(".svg") for file in resource_files)
+    layouts = [exercise(binary, *dimensions, output, Mac, screenshot, sandbox, svg_count)
                for dimensions in [(1280, 800), (390, 760), (320, 640)]]
     if digest(binary) != manifest["files"][BINARY]:
         raise ValueError("The tested executable bytes changed")
@@ -220,12 +264,12 @@ def main():
         "artifactSha256": manifest["artifactSha256"],
         "bundle": BUNDLE,
         "loaderDependencies": loaded,
-        "resourceFiles": [file for file in manifest["files"] if "/Resources/" in file],
+        "resourceFiles": resource_files,
         "deniedDevelopmentRoots": [str(path) for path in denied],
         "executableSha256": manifest["files"][BINARY],
         "layouts": layouts,
         "checks": ["sessions", "catalog-status", "native-launcher-keyboard", "escape-focus-return",
-                   "native-sidebar", "disabled-history", "native-close", "reopen-same-process",
+                   "native-sidebar", "disabled-history", "visible-compact-toolbar", "native-close", "reopen-same-process",
                    "native-quit", "bundled-fonts"],
         "outcome": "pass",
         "revision": manifest["revision"],

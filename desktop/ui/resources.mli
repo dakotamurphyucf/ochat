@@ -2,8 +2,7 @@ open! Core
 
 type t
 
-(** Read the seven bounded SVG resources from the bundle before opening any
-    window. A missing glyph uses passive native fallback text. *)
+(** Read the bounded SVG resources from the bundle before opening any window. *)
 val load : _ Eio.Path.t -> t
 
 module Icon : sig
@@ -34,6 +33,9 @@ val icon
   -> size:float
   -> color:Gpuio.Color.t
   -> ?on_change:(Gpuio.Image.State.t -> 'action)
-  -> ?fallback:string
   -> unit
   -> 'action Gpuio.View.t
+
+(** Passive toolbar glyph. The same native presenter paints the text fallback
+    while the SVG is loading, missing or invalid. Use inside the named button. *)
+val toolbar_glyph : registered -> Icon.t -> fallback:string -> 'action Gpuio.View.t

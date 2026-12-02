@@ -77,16 +77,10 @@ let icon_style size extra =
   Style.create_exn ([ Style.Property.Width length; Height length; Shrink 0. ] @ extra)
 ;;
 
-let icon t name ~size ~color ?on_change ?fallback () =
+let icon t name ~size ~color ?on_change () =
   let description = Image.Description.decorative in
   match List.Assoc.find t name ~equal:Icon.equal with
-  | None ->
-    (match fallback with
-     | None -> View.row ~style:(icon_style size []) []
-     | Some glyph ->
-       View.text
-         ~style:(Style.create_exn [ Font_size size; Foreground color; Text_align Center ])
-         glyph)
+  | None -> View.row ~style:(icon_style size []) []
   | Some asset ->
     (match name with
      | Brand ->
@@ -99,4 +93,33 @@ let icon t name ~size ~color ?on_change ?fallback () =
          ?on_change
          ~style:(icon_style size [ Foreground color ])
          (Gpuio.Icon.Config.create ~asset ~description () |> Or_error.ok_exn))
+;;
+
+let toolbar_glyph t name ~fallback =
+  let asset = List.Assoc.find t name ~equal:Icon.equal in
+  let text = Avatar.Fallback.create fallback |> Or_error.ok_exn in
+  let transparent = Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:0 |> Or_error.ok_exn in
+  let foreground = Color.rgb_exn 0x858b9c in
+  let style =
+    icon_style
+      16.
+      [ Background (Background.solid transparent); Radius 0.; Border_width 0. ]
+  in
+  let fallback =
+    View.text
+      ~style:
+        (Style.create_exn
+           [ Font_size 20.; Font_weight 750; Foreground foreground; Text_align Center ])
+      fallback
+  in
+  View.avatar_with_fallback
+    ~style
+    (Avatar.Config.create
+       ?asset
+       ~fit:Contain
+       ~fallback:text
+       ~description:Image.Description.decorative
+       ())
+    ~fallback
+  |> Or_error.ok_exn
 ;;
