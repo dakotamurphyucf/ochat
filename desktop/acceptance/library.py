@@ -51,8 +51,12 @@ def press(mac, child, label):
 
 
 def enter_library(mac, child):
-    session.open_library(mac, child)
-    session.wait(lambda: session.find(mac, "Session library"), "real catalog view", child)
+    in_sidebar(mac, child, "Sessions")
+    session.wait(
+        lambda: (session.find(mac, "Session library") or session.find(mac, "Collection sessions"))
+        and session.find(mac, "Search this runtime", "AXTextField"),
+        "the current authorized catalog scope", child,
+    )
 
 
 def in_sidebar(mac, child, label):
@@ -197,8 +201,9 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         screenshot(mac, run_dir / "search-preview.png", title=session.TITLE)
         press(mac, child, "Open in conversation")
         session.wait(lambda: session.transcript_contains(mac, FIRST)
-                     and session.transcript_contains(mac, SEARCH),
-                     "the original canonical text in its actual conversation", child)
+                     and session.transcript_contains(mac, SEARCH)
+                     and session.enabled_button(mac, "Jump to latest"),
+                     "the anchored canonical history page in its original conversation", child)
         screenshot(mac, run_dir / "exact-search-anchor.png", title=session.TITLE)
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
                      "the original draft is restored with its own completed result", child)
