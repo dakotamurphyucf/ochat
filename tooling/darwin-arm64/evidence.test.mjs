@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { commandStatus, describeInstalled, fingerprintTree } from "./evidence.mjs";
+import { commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution } from "./evidence.mjs";
 import { verifyArchive } from "./native.mjs";
 
 function fixture(t) {
@@ -79,6 +79,17 @@ test("installed native binaries retain architecture, minimum OS and links", asyn
   outputs.set("/usr/bin/lipo", "x86_64");
   await assert.rejects(describeInstalled(executable, root, (command) => outputs.get(command),
     "14.0", () => false), /Expected native arm64/);
+});
+
+test("opam distribution readback preserves failures and represents an unset distribution", () => {
+  const row = (value) => `os-distribution   ${value}       # Inferred from system\n`;
+  assert.equal(reportedOsDistribution(() => row("macos")), "macos");
+  assert.equal(reportedOsDistribution(() => row("")), null);
+  assert.equal(reportedOsDistribution(() => "os  macos\n"), null);
+  assert.throws(() => reportedOsDistribution(() => row("not a distribution")), /Unexpected os-distribution/);
+  assert.throws(() => reportedOsDistribution(() => row("one") + row("two")), /Unexpected os-distribution/);
+  const failure = new Error("could not read opam root");
+  assert.throws(() => reportedOsDistribution(() => { throw failure; }), (error) => error === failure);
 });
 
 test("a launched command retains explicit exits and conventional signal exits", () => {

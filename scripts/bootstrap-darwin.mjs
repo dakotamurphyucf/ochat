@@ -8,7 +8,9 @@ import {
   checkInstalled, checkOverlay, checkOverlayInventory,
   checkOverlayMetadata, checkOverlayRepository, overlayInventory, overlayRoot,
 } from "../.github/scripts/toolchain.mjs";
-import { commandStatus, describeInstalled, fingerprintTree } from "../tooling/darwin-arm64/evidence.mjs";
+import {
+  commandStatus, describeInstalled, fingerprintTree, reportedOsDistribution,
+} from "../tooling/darwin-arm64/evidence.mjs";
 import { acquireArchive, describeImage, provisionNative, sha256 } from "../tooling/darwin-arm64/native.mjs";
 import { bootstrapCommands } from "./bootstrap-opam.mjs";
 
@@ -227,8 +229,10 @@ function verifySwitch(ctx, inputs) {
     checkOverlayMetadata(name, expected, actual);
     metadata[id] = digest(actual);
   }
+  const osDistribution = reportedOsDistribution(() => ctx.execute(ctx.opam,
+    ["var", "--global", `--root=${ctx.root}`, "--safe", "--color=never"]));
   return { versions, packages: packagePins, pins: shared.sourcePins, repository: shared.repository,
-    overlay: { ...overlay, metadata }, osDistribution: inSwitch(["var", "os-distribution"]) };
+    overlay: { ...overlay, metadata }, osDistribution };
 }
 
 async function qualifyInstall(ctx, inputs, native) {

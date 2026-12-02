@@ -78,6 +78,16 @@ export async function describeInstalled(entry, root, run, target, allowed) {
   throw new Error(`Unrecognized installed bin entry: ${entry}`);
 }
 
+export function reportedOsDistribution(readGlobalVariables) {
+  const rows = readGlobalVariables().split(/\r?\n/)
+    .filter((line) => /^os-distribution(?:[ \t]|$)/.test(line));
+  if (!rows.length) return null;
+  const value = /^os-distribution[ \t]*([^#]*?)[ \t]*(?:#.*)?$/.exec(rows[0])?.[1];
+  if (rows.length !== 1 || value === undefined || !/^[a-zA-Z0-9_.-]*$/.test(value))
+    throw new Error("Unexpected os-distribution in opam global variable listing");
+  return value || null;
+}
+
 export function commandStatus({ status, signal, error }) {
   if (error) throw error;
   if (status !== null) return status;
