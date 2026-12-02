@@ -91,6 +91,22 @@ let choose_legacy t =
             && Option.is_none (agent_problem t row))))
 ;;
 
+let publish t apply =
+  let f () =
+    if t.current ()
+    then (
+      match S.Scope.publish t.scope apply with
+      | Ok () -> ()
+      | Error error when t.current () -> clear t error
+      | Error _ -> ())
+  in
+  if t.current ()
+  then (
+    match Scope.start t.app_scope ~f ~on_result:(fun _ -> Effect.Ignore) with
+    | Ok _ -> ()
+    | Error _ -> clear t (P.Error.invalid_request "The app is closing."))
+;;
+
 let fetch t pages read direction =
   if t.current ()
   then
@@ -100,27 +116,20 @@ let fetch t pages read direction =
       in
       let on_result result =
         Effect.of_thunk (fun () ->
-          if t.current ()
-          then (
-            match
-              S.Scope.publish t.scope (fun () ->
-                let result =
-                  Result.join
-                    (Result.map_error result ~f:(fun _ ->
-                       P.Error.invalid_request "The catalog request could not finish."))
-                in
-                match result with
-                | Error
-                    ({ P.Error.code = Permission_denied | Unauthenticated; _ } as error)
-                  -> clear t error
-                | _ ->
-                  if Pages.finish pages request result
-                  then (
-                    choose_legacy t;
-                    t.changed ()))
-            with
-            | Ok () -> ()
-            | Error error -> clear t error))
+          publish t (fun () ->
+            let result =
+              Result.join
+                (Result.map_error result ~f:(fun _ ->
+                   P.Error.invalid_request "The catalog request could not finish."))
+            in
+            match result with
+            | Error ({ P.Error.code = Permission_denied | Unauthenticated; _ } as error)
+              -> clear t error
+            | _ ->
+              if Pages.finish pages request result
+              then (
+                choose_legacy t;
+                t.changed ())))
       in
       match Scope.start t.app_scope ~f ~on_result with
       | Ok _ -> t.changed ()
@@ -151,14 +160,7 @@ let create ~scope ~app_scope ~current ~changed ~prefer_legacy =
   t
 ;;
 
-let act t f =
-  Effect.of_thunk (fun () ->
-    if t.current ()
-    then (
-      match S.Scope.publish t.scope f with
-      | Ok () -> ()
-      | Error error -> clear t error))
-;;
+let act t f = Effect.of_thunk (fun () -> publish t f)
 
 let select_workspace t offered =
   act t (fun () ->

@@ -5,8 +5,13 @@ type intent =
   | Connect
   | Create
 
+type runtime =
+  | This_mac
+  | Named of string
+
 type fields =
   { intent : intent
+  ; runtime : runtime
   ; workspace_name : string option
   ; agent_name : string option
   ; locked : bool

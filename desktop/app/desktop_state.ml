@@ -109,6 +109,7 @@ let local_host t = t.host
 let library t = t.library
 let organizer t = Lazy.force t.organizer
 let library_hosts t = t.library_hosts
+let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile
 let form t = t.form
 let notice t = t.notice
 let last_route t = t.route
@@ -168,6 +169,14 @@ let show_local_library t host =
     ~changed:(fun () -> publish t)
 ;;
 
+let retire_chooser t =
+  t.form
+  <- Option.filter t.form ~f:(fun form ->
+       match Setup.intent form with
+       | Connect -> true
+       | Create -> false)
+;;
+
 let refresh_library_hosts t =
   Library_hosts.refresh
     t.library_hosts
@@ -176,6 +185,7 @@ let refresh_library_hosts t =
       Workbench.Route.equal t.route Library && Option.is_some (Windows.current t.windows))
     ~changed:(fun () -> publish t)
     ~retired:(fun () ->
+      retire_chooser t;
       Library_browser.deny
         t.library
         (P.Error.create
@@ -189,6 +199,7 @@ let select_library_host t target =
   Effect.of_thunk (fun () ->
     if Workbench.Route.equal t.route Library
     then (
+      retire_chooser t;
       Library_organizer.hide (organizer t);
       Library_hosts.use t.library_hosts target;
       (match target with
@@ -207,38 +218,65 @@ let select_library_host t target =
 ;;
 
 let form_fields t form =
-  Setup.fields
-    form
-    ~selected:(endpoint t)
-    ~selecting:t.selecting
-    ~checking_creation:(Option.is_some t.pending_creation)
+  let checking_creation =
+    match Setup.named_catalog form with
+    | None -> Option.is_some t.pending_creation
+    | Some named -> named_creation_pending t ~profile:named.profile
+  in
+  Setup.fields form ~selected:(endpoint t) ~selecting:t.selecting ~checking_creation
 ;;
 
-let show_form t ~intent ~navigate =
+let show_form t ~intent ~catalog ~navigate =
   Effect.of_thunk (fun () ->
     if Option.is_none t.form
     then (
       t.notice <- None;
       let form = Setup.create ~intent ~navigate in
       t.form <- Some form;
-      (match intent, t.host with
-       | New_session.Create, Some host ->
-         let current () = current_form t form && same host t.host in
-         let scope = Library_service.Scope.embedded (Local_host.runtime host) ~current in
-         Setup.use_catalog
-           form
-           (Library_chooser.create
-              ~scope
-              ~app_scope:(App.scope t.app)
-              ~current
-              ~changed:(fun () -> publish t)
-              ~prefer_legacy:true)
-       | _ -> ());
+      Option.iter catalog ~f:(fun (authority, profile) ->
+        let current () =
+          current_form t form
+          && Workbench.Route.equal t.route Library
+          && Option.exists (Library_browser.authority t.library) ~f:(phys_equal authority)
+          && Library_service.Scope.is_current authority
+        in
+        let scope = Library_service.Scope.restrict authority ~current in
+        let named =
+          Option.map profile ~f:(fun profile ->
+            { Setup.profile; still_selected = current })
+        in
+        Setup.use_catalog
+          form
+          ?named
+          (Library_chooser.create
+             ~scope
+             ~app_scope:(App.scope t.app)
+             ~current
+             ~changed:(fun () -> publish t)
+             ~prefer_legacy:(Option.is_none profile)));
       publish t))
 ;;
 
-let new_session t ~navigate = show_form t ~intent:Create ~navigate
-let configure t ~navigate = show_form t ~intent:Connect ~navigate
+let new_session t ~authority ~navigate =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       if
+         Workbench.Route.equal t.route Library
+         && Option.equal phys_equal authority (Library_browser.authority t.library)
+       then (
+         match Library_hosts.selection t.library_hosts, authority with
+         | This_mac, None -> show_form t ~intent:Create ~catalog:None ~navigate
+         | This_mac, Some authority ->
+           show_form t ~intent:Create ~catalog:(Some (authority, None)) ~navigate
+         | Named profile, Some authority when Library_service.Scope.is_current authority
+           ->
+           show_form t ~intent:Create ~catalog:(Some (authority, Some profile)) ~navigate
+         | Named _, _ -> Effect.Ignore)
+       else Effect.Ignore))
+    ~f:Fn.id
+;;
+
+let configure t ~navigate = show_form t ~intent:Connect ~catalog:None ~navigate
 
 let dismiss_form t form =
   Effect.of_thunk (fun () ->
@@ -249,7 +287,10 @@ let dismiss_form t form =
 ;;
 
 let can_apply_picker t form window () =
-  current_form t form && Windows.is_current t.windows window && Option.is_none t.host
+  current_form t form
+  && Windows.is_current t.windows window
+  && Option.is_none (Setup.catalog form)
+  && Option.is_none t.host
 ;;
 
 let pick_workspace t form window =
@@ -861,8 +902,6 @@ let activate_named
       Borrowed.select t.borrowed host target ~still_selected))
 ;;
 
-let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile
-
 let check_named_creation t ~window ~profile ~still_selected ~navigate ~failed =
   open_named
     t
@@ -1177,12 +1216,77 @@ let connect_and_create t form ~name source =
     Effect.Ignore)
 ;;
 
-let submit_form t raw_name =
+let navigate_from_form t form reference =
+  let open Effect.Let_syntax in
+  let%bind () =
+    Effect.of_thunk (fun () ->
+      if current_form t form then t.form <- None;
+      publish t)
+  in
+  Setup.navigate form (Workbench.Route.Conversation reference)
+;;
+
+let refuse_form t form error =
+  Effect.of_thunk (fun () ->
+    if current_form t form
+    then (
+      Setup.set_busy form false;
+      Setup.set_error form (format_error error);
+      publish t))
+;;
+
+let create_named t form ~window (named : Setup.named_catalog) ~name =
+  Option.iter (Setup.catalog form) ~f:(fun chooser ->
+    Setup.set_busy form true;
+    publish t;
+    run
+      t
+      ~f:(fun () ->
+        let open Result.Let_syntax in
+        let%bind selection = Library_chooser.selection chooser in
+        Library_service.Selection.admission selection)
+      ~deliver:(fun result ->
+        if not (named.still_selected ())
+        then Effect.Ignore
+        else (
+          Setup.set_busy form false;
+          match result with
+          | Ok
+              (Ok
+                 { approval = Named profile
+                 ; server_id
+                 ; principal_id
+                 ; authentication_kind
+                 ; subject = New_session { prompt; workspace }
+                 }) ->
+            activate_named
+              t
+              ~window
+              ~profile
+              ~server_id
+              ~principal_id
+              ~authentication_kind
+              ~subject:(New_session { prompt; workspace; name = Some name })
+              ~still_selected:named.still_selected
+              ~navigate:(navigate_from_form t form)
+              ~failed:(refuse_form t form)
+          | Ok (Error error) -> refuse_form t form error
+          | Ok (Ok _) | Error _ ->
+            refuse_form
+              t
+              form
+              (runtime_failure "Could not verify the chosen agent and workspace."))));
+  Effect.Ignore
+;;
+
+let submit_form t ~window raw_name =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match t.form with
-       | Some form when not (Setup.busy form || t.selecting) ->
-         let proceed name =
+       | Some form
+         when Windows.is_current t.windows window && not (Setup.busy form || t.selecting)
+         ->
+         let proceed_local name =
            match t.host with
            | Some host ->
              (match name with
@@ -1197,20 +1301,36 @@ let submit_form t raw_name =
                 Effect.Ignore
               | None -> Effect.Ignore)
          in
-         (match Setup.intent form, t.host, t.pending_creation with
-          | Connect, _, _ -> proceed None
-          | Create, Some host, Some pending -> check_creation t form host pending
-          | Create, _, Some _ -> Effect.Ignore
-          | Create, _, None ->
-            let name = String.strip raw_name in
-            if
-              String.is_empty name
-              || String.Utf8.length_in_uchars (String.Utf8.of_string name) > 100
-            then (
-              Setup.set_error form "Enter a session name of up to 100 characters.";
-              publish t;
-              Effect.Ignore)
-            else proceed (Some name))
+         let with_name use =
+           let name = String.strip raw_name in
+           if
+             String.is_empty name
+             || String.Utf8.length_in_uchars (String.Utf8.of_string name) > 100
+           then (
+             Setup.set_error form "Enter a session name of up to 100 characters.";
+             publish t;
+             Effect.Ignore)
+           else use name
+         in
+         (match Setup.intent form, Setup.named_catalog form with
+          | Connect, _ -> proceed_local None
+          | Create, Some named when named.still_selected () ->
+            if named_creation_pending t ~profile:named.profile
+            then
+              check_named_creation
+                t
+                ~window
+                ~profile:named.profile
+                ~still_selected:named.still_selected
+                ~navigate:(navigate_from_form t form)
+                ~failed:(refuse_form t form)
+            else with_name (fun name -> create_named t form ~window named ~name)
+          | Create, Some _ -> Effect.Ignore
+          | Create, None ->
+            (match t.host, t.pending_creation with
+             | Some host, Some pending -> check_creation t form host pending
+             | _, Some _ -> Effect.Ignore
+             | _, None -> with_name (fun name -> proceed_local (Some name))))
        | _ -> Effect.Ignore))
     ~f:Fn.id
 ;;
@@ -1224,6 +1344,7 @@ let visit t ~window route =
       then (
         if Workbench.Route.equal t.route Library
         then (
+          retire_chooser t;
           Library_organizer.hide (organizer t);
           Library_browser.hide t.library);
         t.search_target

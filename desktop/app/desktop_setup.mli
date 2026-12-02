@@ -4,6 +4,11 @@ module Controller = Desktop_session.Controller
 
 type t
 
+type named_catalog =
+  { profile : Ochat_desktop_hosts.Runtime_profile.t
+  ; still_selected : unit -> bool
+  }
+
 val create
   :  intent:New_session.intent
   -> navigate:(Workbench.Route.t -> Workbench.action)
@@ -21,7 +26,8 @@ val source
 
 val navigate : t -> Workbench.Route.t -> Workbench.action
 val catalog : t -> Library_chooser.t option
-val use_catalog : t -> Library_chooser.t -> unit
+val named_catalog : t -> named_catalog option
+val use_catalog : t -> ?named:named_catalog -> Library_chooser.t -> unit
 
 val fields
   :  t

@@ -3,6 +3,12 @@ open Ochat_desktop_ui
 module P = Agent_protocol
 module Effect = Bonsai.Effect
 module Controller = Desktop_session.Controller
+module Profile = Ochat_desktop_hosts.Runtime_profile
+
+type named_catalog =
+  { profile : Profile.t
+  ; still_selected : unit -> bool
+  }
 
 type t =
   { intent : New_session.intent
@@ -12,6 +18,7 @@ type t =
   ; mutable error : string option
   ; mutable busy : bool
   ; mutable chooser : Library_chooser.t option
+  ; mutable named_catalog : named_catalog option
   }
 
 let create ~intent ~navigate =
@@ -22,6 +29,7 @@ let create ~intent ~navigate =
   ; error = None
   ; busy = false
   ; chooser = None
+  ; named_catalog = None
   }
 ;;
 
@@ -31,7 +39,12 @@ let set_busy t busy = t.busy <- busy
 let set_error t message = t.error <- Some message
 let navigate t = t.navigate
 let catalog t = t.chooser
-let use_catalog t chooser = t.chooser <- Some chooser
+let named_catalog t = t.named_catalog
+
+let use_catalog t ?named chooser =
+  t.chooser <- Some chooser;
+  t.named_catalog <- named
+;;
 
 let source t ~env =
   Option.map2 t.workspace t.agent ~f:(fun workspace prompt_file ->
@@ -39,6 +52,13 @@ let source t ~env =
 ;;
 
 let fields form ~selected ~selecting ~checking_creation =
+  let named = form.named_catalog in
+  let selected = if Option.is_none named then selected else None in
+  let runtime =
+    match named with
+    | None -> New_session.This_mac
+    | Some { profile; _ } -> Named (Profile.name profile)
+  in
   let chosen get field = Option.first_some (Option.map selected ~f:get) field in
   let workspace_name, agent_name =
     match form.chooser with
@@ -74,6 +94,7 @@ let fields form ~selected ~selecting ~checking_creation =
           else row.name) )
   in
   { New_session.intent = form.intent
+  ; runtime
   ; workspace_name
   ; agent_name
   ; locked = Option.is_some selected && Option.is_none form.chooser

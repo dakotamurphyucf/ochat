@@ -39,6 +39,7 @@ val form_fields : t -> Desktop_setup.t -> New_session.fields
 
 val new_session
   :  t
+  -> authority:Library_service.Scope.t option
   -> navigate:(Workbench.Route.t -> Workbench.action)
   -> Workbench.action
 
@@ -46,7 +47,7 @@ val configure : t -> navigate:(Workbench.Route.t -> Workbench.action) -> Workben
 val dismiss_form : t -> Desktop_setup.t -> Workbench.action
 val pick_workspace : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
 val pick_definition : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
-val submit_form : t -> string -> Workbench.action
+val submit_form : t -> window:Gpuio_eio.App.Window.t -> string -> Workbench.action
 val active : t -> Agent_protocol.Session_ref.t -> Desktop_conversation.t option
 val mounted : t -> Desktop_conversation.t option
 val reconnect : t -> Desktop_conversation.t -> Workbench.action

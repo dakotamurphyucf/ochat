@@ -26,7 +26,7 @@ let name_field state window graph =
   in
   let on_submit =
     Cont.return (fun submission ->
-      State.submit_form state (Text.Submission.text submission))
+      State.submit_form state ~window (Text.Submission.text submission))
   in
   Input.create window ~config:(Cont.return config) ~on_submit graph
 ;;
@@ -350,7 +350,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           Some (Library_hosts.selector profiles ~select:(State.select_library_host t))
         in
         let new_session =
-          Some (fun () -> State.new_session t ~navigate:context.navigate)
+          let authority = Library_browser.authority browser in
+          Some (fun () -> State.new_session t ~authority ~navigate:context.navigate)
         in
         let activate selection anchor =
           State.open_library_selection
@@ -367,6 +368,17 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         match Library_browser.host browser with
         | Some (host_name, local, _) ->
           let can_open = local || allow View_session_transcript in
+          let can_create =
+            local
+            || (can_open
+                && allow List_prompts
+                && allow List_workspaces
+                && allow Create_sessions)
+            ||
+            match Library_hosts.selection profiles with
+            | This_mac -> false
+            | Named profile -> State.named_creation_pending t ~profile
+          in
           Library_view.render
             browser
             ~resources
@@ -374,7 +386,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~host_name
             ~host_picker
             ~search:(library_search_view t search ~layout ~resources)
-            ~new_session:(if local then new_session else None)
+            ~new_session:(if can_create then new_session else None)
             ~open_session:(if can_open then open_session else None)
             ~open_at:(Option.some_if can_open activate)
             ~manage:
@@ -461,7 +473,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               (fun () ->
                 match fields.intent, fields.checking_creation with
                 | New_session.Create, false -> ignore_result (Input.submit name)
-                | (Connect | Create), _ -> State.submit_form t "")
+                | (Connect | Create), _ -> State.submit_form t ~window "")
           }
         in
         Some

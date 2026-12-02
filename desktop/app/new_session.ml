@@ -8,8 +8,13 @@ type intent =
   | Connect
   | Create
 
+type runtime =
+  | This_mac
+  | Named of string
+
 type fields =
   { intent : intent
+  ; runtime : runtime
   ; workspace_name : string option
   ; agent_name : string option
   ; locked : bool
@@ -313,6 +318,11 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
     let narrow = Float.(Workbench.Layout.width layout <= 360.) in
     let container = if narrow then View.column else View.row in
     let properties = if narrow then [] else [ Style.Property.Basis (px 0.); Grow 1. ] in
+    let runtime_name =
+      match fields.runtime with
+      | This_mac -> "This Mac"
+      | Named name -> name
+    in
     container
       ~style:(style [ Gap (px 13.); Align_items Stretch ])
       [ label
@@ -320,7 +330,13 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
           "Runtime host"
           (View.row
              ~style:(style (Align_items Center :: box ~compact))
-             [ Theme.text ~size:13. "This Mac" ])
+             [ View.text
+                 ~style:
+                   (style
+                      (Theme.text_style ~size:13. ~weight:500 ~tone:Primary
+                       @ [ Min_width (px 0.); Text_overflow Ellipsis; Line_clamp 1 ]))
+                 runtime_name
+             ])
       ; label ~properties "Workspace" workspace_control
       ]
   in
@@ -365,12 +381,18 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
         if fields.checking_creation
         then "Check the original receipt before creating another session."
         else if fields.busy
-        then "Opening the local runtime…"
+        then (
+          match fields.runtime with
+          | This_mac -> "Opening the local runtime…"
+          | Named name -> "Checking the selection on " ^ name ^ "…")
         else (
-          match fields.workspace_name, fields.agent_name with
-          | None, _ -> "Choose the local workspace for this session."
-          | Some _, None -> "Choose a ChatMD agent definition for this workspace."
-          | Some _, Some _ ->
+          match fields.runtime, fields.workspace_name, fields.agent_name with
+          | This_mac, None, _ -> "Choose the local workspace for this session."
+          | This_mac, Some _, None ->
+            "Choose a ChatMD agent definition for this workspace."
+          | Named _, None, _ -> "Choose a workspace from this runtime."
+          | Named _, Some _, None -> "Choose an agent definition for this workspace."
+          | _, Some _, Some _ ->
             (match fields.intent with
              | Connect -> "This Mac will open its local session catalog."
              | Create -> "The first message starts the turn."))
@@ -415,8 +437,9 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
           ~compact
           ~enabled:
             ((not fields.busy)
-             && Option.is_some fields.workspace_name
-             && Option.is_some fields.agent_name)
+             && (fields.checking_creation
+                 || (Option.is_some fields.workspace_name
+                     && Option.is_some fields.agent_name)))
           ~label:confirmation
           ~on_press:actions.create
           ()
