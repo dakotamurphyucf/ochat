@@ -516,6 +516,14 @@ let borrowed_unavailable t error =
       failed t ~title:"Named runtime access unavailable" error))
 ;;
 
+let borrowed_watch_failed t host error =
+  match shown_named t with
+  | Some (current, _) when phys_equal current host ->
+    retire_view t;
+    failed t ~title:"Named runtime access unavailable" error
+  | _ -> ()
+;;
+
 let borrowed_revoked t host =
   match t.route with
   | Conversation reference
@@ -1044,7 +1052,8 @@ let bind_window t window =
       t.borrowed
       ~revoked:(borrowed_revoked t)
       ~confirmed:(borrowed_confirmed t)
-      ~unavailable:(borrowed_unavailable t));
+      ~unavailable:(borrowed_unavailable t)
+      ~failed:(borrowed_watch_failed t));
   Windows.bind t.windows window ~on_close:(fun () ->
     retire_view t;
     Library_organizer.hide (organizer t);

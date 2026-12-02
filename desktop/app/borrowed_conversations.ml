@@ -67,15 +67,23 @@ let create ~env ~scope ~pool ~drafts =
 
 let profiles_changed t = Borrowed_runtimes.request_refresh t.runtimes
 
-let watch t ~revoked ~confirmed ~unavailable =
-  let revoke host =
+let watch t ~revoked ~confirmed ~unavailable ~failed =
+  let release host =
     Pool.retire_origin
       t.pool
       ~origin:(Borrowed_host.origin host)
-      ~retain:Conversation.has_receipt_custody;
-    revoked host
+      ~retain:Conversation.has_receipt_custody
   in
-  Borrowed_runtimes.watch t.runtimes ~revoked:revoke ~confirmed ~unavailable
+  Borrowed_runtimes.watch
+    t.runtimes
+    ~revoked:(fun host ->
+      release host;
+      revoked host)
+    ~confirmed
+    ~unavailable
+    ~failed:(fun host error ->
+      release host;
+      failed host error)
 ;;
 
 let find t reference =

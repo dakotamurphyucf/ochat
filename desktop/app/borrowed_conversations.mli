@@ -26,6 +26,7 @@ val watch
   -> revoked:(Borrowed_host.t -> unit)
   -> confirmed:(Borrowed_host.t -> unit)
   -> unavailable:(P.Error.t -> unit)
+  -> failed:(Borrowed_host.t -> P.Error.t -> unit)
   -> unit
 
 val profiles_changed : t -> unit

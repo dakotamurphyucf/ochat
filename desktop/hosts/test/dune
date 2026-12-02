@@ -14,6 +14,7 @@
   ochat.agent_transport_http
   ochat.document_schema
   ochat.operator_authorization
+  ochat.openai
   ochat_desktop_hosts
   ochat_desktop_session)
  (preprocess

@@ -151,15 +151,20 @@ let provider_fixture ~sw:_ ~server_id =
        ~close:ignore)
 ;;
 
-let with_http env ~root ~prompt ~authenticate f =
+let with_http
+      ?(post_stream = fun ~sw:_ ~inputs:_ -> failwith "unexpected provider network")
+      env
+      ~root
+      ~prompt
+      ~authenticate
+      f
+  =
   Eio.Switch.run (fun sw ->
     let options =
       { Daemon.default_options with
         provider_operator_factory = Some provider_fixture
       ; inference_policy =
-          Support.inference_policy
-            ~default_model:"synthetic"
-            ~post_stream:(fun ~sw:_ ~inputs:_ -> failwith "unexpected provider network")
+          Support.inference_policy ~default_model:"synthetic" ~post_stream
       }
     in
     let daemon =
@@ -352,17 +357,26 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
       Exn.protect
         ~finally:(fun () -> C.Connection.close opened.connection)
         ~f:(fun () ->
-          let prompt =
-            C.Catalog.get_prompt
+          let page = P.Page.Request.create ~limit:8 () |> ok in
+          let prompts =
+            C.Catalog.prompts_page
               opened.connection
-              (P.Id.Prompt_definition.of_string "restart.prompt" |> ok)
+              { page; enabled = Some true; available = Some true }
             |> ok
           in
-          let workspace =
-            C.Catalog.get_workspace
+          let workspaces =
+            C.Catalog.workspaces_page
               opened.connection
-              (P.Id.Workspace_definition.of_string "restart.workspace" |> ok)
+              { page; kind = None; access = None; available = Some true }
             |> ok
+          in
+          let prompt =
+            List.find_exn prompts.items ~f:(fun row ->
+              String.equal row.P.Prompt.name "restart.prompt")
+          in
+          let workspace =
+            List.find_exn workspaces.items ~f:(fun row ->
+              String.equal row.P.Workspace.name "restart.workspace")
           in
           prompt, workspace))
   in
@@ -454,6 +468,9 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
         | _ -> failwith "changed incarnation was not rejected before publication");
       with_controller runtime (Attach_verified expected) ~f:(fun owner binding -> function
         | Ready { mode = Read_only; _ } ->
+          let labels = Controller.borrowed_labels owner |> Option.value_exn in
+          assert (Option.equal String.equal labels.agent (Some prompt.name));
+          assert (Option.equal String.equal labels.workspace (Some workspace.name));
           let replacement = replace_approval () in
           let request = Controller.history_page owner ~binding ~position:Latest |> ok in
           (* The old physical Initialize and subscription are still alive at
@@ -835,7 +852,45 @@ let check_http env ~root ~prompt ~sw ~runtime =
      passed"
 ;;
 
+let check_approval_watch () =
+  let check ?exception_ ~register ~after_exit () =
+    let watch = Approval_watch.create () in
+    let failures = ref 0 in
+    let on_failure () =
+      assert (not (Approval_watch.available watch));
+      Int.incr failures
+    in
+    assert (not (Approval_watch.available watch));
+    (match Approval_watch.start watch ~register ~on_failure with
+     | () -> assert (Option.is_none exception_)
+     | exception exn -> assert (Option.exists exception_ ~f:(phys_equal exn)));
+    after_exit watch;
+    assert (not (Approval_watch.available watch));
+    Approval_watch.start watch ~register:(fun ~on_exit:_ -> assert false) ~on_failure;
+    assert (Int.equal !failures 1)
+  in
+  check ~register:(fun ~on_exit:_ -> Error ()) ~after_exit:(fun _ -> ()) ();
+  let cancelled = Eio.Cancel.Cancelled Exit in
+  check
+    ~exception_:cancelled
+    ~register:(fun ~on_exit:_ -> raise cancelled)
+    ~after_exit:(fun _ -> ())
+    ();
+  let exit = ref ignore in
+  check
+    ~register:(fun ~on_exit ->
+      exit := on_exit;
+      Ok ())
+    ~after_exit:(fun watch ->
+      assert (Approval_watch.available watch);
+      !exit ();
+      !exit ())
+    ();
+  print_endline "approval watch registration failure and producer exit fence named use"
+;;
+
 let verify env =
+  check_approval_watch ();
   let root = Support.temporary_root env in
   let path = Eio.Path.(Eio.Stdenv.fs env / root) in
   Exn.protect
@@ -853,19 +908,106 @@ let verify env =
             Ok ()))))
 ;;
 
-let serve env root =
+let serve ?post_stream env root =
   let prompt = Filename.concat root "named-runtime.chatmd" in
   save
     Eio.Path.(Eio.Stdenv.fs env / prompt)
     "<developer>Named runtime acceptance.</developer>";
-  with_http env ~root ~prompt ~authenticate:authenticate_fixture (fun ~server_id port ->
-    printf "http://127.0.0.1:%d %s\n%!" port (P.Id.Server.to_string server_id);
-    (* The native driver owns this stdin and closes it before waiting for shutdown. *)
-    let reader = Eio.Buf_read.of_flow ~max_size:32 (Eio.Stdenv.stdin env) in
-    match Eio.Buf_read.line reader with
-    | "stop" -> ()
-    | _ -> failwith "invalid fixture control"
-    | exception End_of_file -> ())
+  with_http
+    ?post_stream
+    env
+    ~root
+    ~prompt
+    ~authenticate:authenticate_fixture
+    (fun ~server_id port ->
+       printf "http://127.0.0.1:%d %s\n%!" port (P.Id.Server.to_string server_id);
+       (* The native driver owns this stdin and closes it before waiting for shutdown. *)
+       let reader = Eio.Buf_read.of_flow ~max_size:32 (Eio.Stdenv.stdin env) in
+       match Eio.Buf_read.line reader with
+       | "stop" -> ()
+       | _ -> failwith "invalid fixture control"
+       | exception End_of_file -> ())
+;;
+
+let serve_conversation env root =
+  let module Res = Openai.Responses in
+  let operation = ref 0 in
+  let file name = Eio.Path.(Eio.Stdenv.fs env / root / name) in
+  let clock = Eio.Stdenv.clock env in
+  let post_stream ~sw:_ ~inputs =
+    incr operation;
+    let operation = !operation in
+    let admission = file (sprintf "provider-request-%d" operation) in
+    let staging = file (sprintf "provider-request-%d.next" operation) in
+    save staging (`Array (List.map inputs ~f:Res.Item.jsonaf_of_t) |> Jsonaf.to_string);
+    Eio.Path.rename staging admission;
+    let rec wait () =
+      if not (Eio.Path.is_file (file (sprintf "release-%d" operation)))
+      then (
+        Eio.Time.sleep clock 0.020;
+        wait ())
+    in
+    Eio.Time.with_timeout_exn clock 120. wait;
+    let text = sprintf "Borrowed host completed operation %d." operation in
+    let message : Res.Output_message.t =
+      { role = Assistant
+      ; id = sprintf "borrowed-fixture-message-%d" operation
+      ; status = "completed"
+      ; content = [ { annotations = []; text; _type = "output_text" } ]
+      ; phase = None
+      ; _type = "message"
+      }
+    in
+    let item = Res.Response_stream.Item.Output_message message in
+    [ Res.Response_stream.Output_item_added
+        { item; output_index = 0; type_ = "response.output_item.added" }
+    ; Output_text_delta
+        { item_id = message.id
+        ; output_index = 0
+        ; content_index = 0
+        ; delta = text
+        ; type_ = "response.output_text.delta"
+        }
+    ; Output_item_done { item; output_index = 0; type_ = "response.output_item.done" }
+    ]
+    |> Stdlib.List.to_seq
+  in
+  serve ~post_stream env root
+;;
+
+(* Acts as another store owner while the packaged app keeps its original live
+   client. Readback uses the normal verified daemon path before the new Pair. *)
+let repair_approval env home name =
+  let store = Runtime_profiles.create ~home:(Some home) |> ok in
+  let old =
+    Runtime_profiles.load store ~env
+    |> ok
+    |> List.find_exn ~f:(fun profile -> String.equal (Profile.name profile) name)
+  in
+  let descriptor = Profile.descriptor old in
+  let expected = Profile.authority old in
+  let recheck () = Runtime_profiles.check_current store ~env old in
+  let proposal =
+    Eio.Switch.run (fun sw ->
+      match
+        Profile.probe descriptor ~sw ~env ~expected ~still_current:live ~recheck () |> ok
+      with
+      | Verified initialized ->
+        Profile.confirm
+          descriptor
+          ~authority:(Profile.Authority.of_initialize initialized)
+        |> ok
+      | Mismatch _ -> failwith "external fixture did not verify the original host")
+  in
+  let write update =
+    (Runtime_profiles.update store ~env ~admit:live update |> ok).result |> ok
+  in
+  ignore (write (Forget old) : Runtime_profiles.publication);
+  let fresh =
+    (write (Pair { previous = None; paired = proposal })).paired |> Option.value_exn
+  in
+  assert (not (Profile.same_approval old fresh |> ok));
+  printf "approved replacement verified de novo\n%!"
 ;;
 
 let () =
@@ -874,5 +1016,9 @@ let () =
     match Array.to_list (Sys.get_argv ()) with
     | [ _ ] -> verify env
     | [ _; "--serve"; root ] when Filename.is_absolute root -> serve env root
-    | _ -> failwith "expected --serve ABSOLUTE_FIXTURE_DIRECTORY or no arguments")
+    | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->
+      serve_conversation env root
+    | [ _; "--repair-approval"; home; name ] when Filename.is_absolute home ->
+      repair_approval env home name
+    | _ -> failwith "invalid runtime fixture invocation")
 ;;

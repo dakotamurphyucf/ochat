@@ -11,6 +11,7 @@ type t =
   ; profile : Profile.t
   ; origin : Desktop_session_pool.Origin.t
   ; runtime : Runtime.t
+  ; watching : unit -> bool
   ; retire : unit -> unit
   }
 
@@ -18,7 +19,24 @@ let profile t = t.profile
 let origin t = t.origin
 let runtime t = t.runtime
 let retire t = t.retire ()
-let check_approval t = Profiles.check_current t.store ~env:t.env t.profile
+
+let watch_unavailable () =
+  P.Error.create
+    Interrupted
+    ~message:
+      "Named runtime monitoring is unavailable. Reopen OChat before using a named \
+       runtime."
+    ~retryable:false
+    ()
+;;
+
+let check_approval t =
+  if not (t.watching ())
+  then Error (watch_unavailable ())
+  else (
+    let%bind.Result () = Profiles.check_current t.store ~env:t.env t.profile in
+    if t.watching () then Ok () else Error (watch_unavailable ()))
+;;
 
 let closing () =
   P.Error.create
@@ -38,30 +56,34 @@ let changed () =
 
 let publish_current t ~still_selecting ~apply =
   let module Delivery = Ochat_desktop_hosts.Profile_delivery in
-  Delivery.reconcile
-    (Ok t.store)
-    ~env:t.env
-    ~allowed:still_selecting
-    ~apply:(fun profiles ->
-      let result =
-        let%bind.Result profiles = profiles in
-        match Delivery.resolve profiles ~still_current:(still_selecting ()) t.profile with
-        | Current _ -> Ok ()
-        | Replaced _ | Forgotten -> Error (changed ())
-        | Retired -> Error (closing ())
+  let store = if t.watching () then Ok t.store else Error (watch_unavailable ()) in
+  Delivery.reconcile store ~env:t.env ~allowed:still_selecting ~apply:(fun profiles ->
+    let result =
+      let%bind.Result () =
+        if t.watching () then Ok () else Error (watch_unavailable ())
       in
-      apply result)
+      let%bind.Result profiles = profiles in
+      match Delivery.resolve profiles ~still_current:(still_selecting ()) t.profile with
+      | Current _ -> Ok ()
+      | Replaced _ | Forgotten -> Error (changed ())
+      | Retired -> Error (closing ())
+    in
+    apply result)
 ;;
 
-let run_scoped ~scope ~env ~store profile ~features ~still_selecting ~on_open =
+let run_scoped ~scope ~env ~store profile ~features ~watching ~still_selecting ~on_open =
   let open Result.Let_syntax in
   let stopping, stop = Eio.Promise.create () in
   let still_running () = not (Eio.Promise.is_resolved stopping) in
-  let still_opening () = still_running () && still_selecting () in
+  let still_opening () = still_running () && watching () && still_selecting () in
   let retire () = if still_running () then Eio.Promise.resolve stop () in
   let recheck () =
-    if still_running ()
-    then Profiles.check_current store ~env profile
+    if not (watching ())
+    then Error (watch_unavailable ())
+    else if still_running ()
+    then (
+      let%bind () = Profiles.check_current store ~env profile in
+      if watching () then Ok () else Error (watch_unavailable ()))
     else Error (changed ())
   in
   let%bind unregister =
@@ -110,7 +132,7 @@ let run_scoped ~scope ~env ~store profile ~features ~still_selecting ~on_open =
         ~connect
         ~f:(fun runtime ->
           let origin = Desktop_session_pool.Origin.named_approval () in
-          let owner = { env; store; profile; origin; runtime; retire } in
+          let owner = { env; store; profile; origin; runtime; watching; retire } in
           Scope.Expert.enqueue scope (fun () ->
             if still_opening () then on_open owner else retire ());
           Eio.Promise.await stopping;
