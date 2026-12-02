@@ -20,4 +20,9 @@ type request =
   | Restore of P.Session_catalog.t
   | Resume of P.Session_catalog.t
 
+type archive_path =
+  | Attached
+  | Retained
+
+val archive_path : P.Session_catalog.t -> archive_path option
 val execute : Authority.t -> clock:_ Eio.Time.clock -> request -> unit Authority.outcome

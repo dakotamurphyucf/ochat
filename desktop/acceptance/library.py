@@ -163,9 +163,14 @@ def qualify_lifecycle(mac, child, run_dir):
     membership(mac, child, SECOND, "Writing project", COLLECTION)
     in_sidebar(mac, child, COLLECTION)
     qualify_organizer(mac, child, run_dir, FIRST, SECOND)
+    qualify_archive(mac, child, run_dir, FIRST)
+
+
+def qualify_archive(mac, child, run_dir, name):
+    from test_canvas import screenshot
 
     def manage(action):
-        press(mac, child, f"Manage {FIRST}")
+        press(mac, child, f"Manage {name}")
         press(mac, child, action)
 
     def confirm(title):
@@ -177,37 +182,42 @@ def qualify_lifecycle(mac, child, run_dir):
             child,
         )
 
-    manage("Archive session")
-    confirm("Archive session")
-    session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
-                 "Cancel is the safe initial archive action", child)
-    screenshot(mac, run_dir / "archive-confirmation.png", title=session.TITLE)
-    pointer_press(mac, child, "Cancel")
-    session.wait(lambda: session.find(mac, "Manage session"),
-                 "cancelling Archive returns to these exact session settings", child)
-    press(mac, child, "Archive session")
-    confirm("Archive session")
-    pointer_press(mac, child, "Archive session")
-    session.wait(lambda: not session.find(mac, f"Manage {FIRST}"),
-                 "archive removes the stopped session from All", child)
-    press(mac, child, "Archived")
-    session.wait(lambda: session.enabled_button(mac, f"Manage {FIRST}"),
-                 "archived session remains in its collection", child)
-    assert not session.enabled_button(mac, FIRST)
-    manage("Restore session")
-    confirm("Restore session")
-    pointer_press(mac, child, "Restore session")
-    session.wait(lambda: not session.find(mac, f"Manage {FIRST}"),
-                 "restored identity leaves Archived", child)
-    press(mac, child, "All")
-    session.wait(lambda: session.enabled_button(mac, f"Manage {FIRST}")
-                 and session.transcript_contains(mac, "Resume required"),
-                 "restored identity returns with the explicit resume gate", child)
-    assert not session.enabled_button(mac, FIRST)
+    def archive_restore(path, *, exercise_cancel=False):
+        manage("Archive session")
+        confirm("Archive session")
+        if exercise_cancel:
+            session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
+                         "Cancel is the safe initial archive action", child)
+            screenshot(mac, run_dir / "archive-confirmation.png", title=session.TITLE)
+            pointer_press(mac, child, "Cancel")
+            session.wait(lambda: session.find(mac, "Manage session", "AXStaticText"),
+                         "cancelling Archive returns to these exact session settings", child)
+            press(mac, child, "Archive session")
+            confirm("Archive session")
+        pointer_press(mac, child, "Archive session")
+        session.wait(lambda: not session.find(mac, f"Manage {name}"),
+                     f"{path} archive removes the stopped session from All", child)
+        press(mac, child, "Archived")
+        session.wait(lambda: session.enabled_button(mac, f"Manage {name}"),
+                     f"{path} archived session retains its identity", child)
+        assert not session.enabled_button(mac, name)
+        manage("Restore session")
+        confirm("Restore session")
+        pointer_press(mac, child, "Restore session")
+        session.wait(lambda: not session.find(mac, f"Manage {name}"),
+                     f"{path} restored identity leaves Archived", child)
+        press(mac, child, "All")
+        session.wait(lambda: session.enabled_button(mac, f"Manage {name}")
+                     and session.transcript_contains(mac, "Resume required"),
+                     "restored identity returns with the explicit resume gate", child)
+        assert not session.enabled_button(mac, name)
+
+    archive_restore("Loaded", exercise_cancel=True)
+    archive_restore("Retained")
     manage("Resume eligibility")
     confirm("Resume eligibility")
     pointer_press(mac, child, "Allow resume")
-    session.wait(lambda: session.enabled_button(mac, FIRST)
+    session.wait(lambda: session.enabled_button(mac, name)
                  and not session.transcript_contains(mac, "Resume required"),
                  "intentional resume restores selection eligibility", child)
     screenshot(mac, run_dir / "resume-eligible.png", title=session.TITLE)
@@ -254,6 +264,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
             assert child.wait(timeout=20) == 0
             return {"size": list(dimensions), "measuredWindow": measured,
                     "loadedArchiveRestoreResume": True,
+                    "retainedArchiveRestore": True,
                     "sheetPointerActionsAndFocus": True, "providerCalls": 0}
         active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
         active.perform(lambda stream: stream.message("Original partial response.", finalize=False))
@@ -363,12 +374,14 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         session.wait(lambda: session.find(mac, "Manage session"),
                      "Cancel from the child form returns to its original session settings", child)
         press(mac, child, "Cancel")
+        qualify_archive(mac, child, run_dir, RENAMED_SECOND)
         assert arrivals.empty()
         session.dock_quit(Mac, app, child)
         assert child.wait(timeout=20) == 0
         return {"size": list(dimensions), "crossWorkspaceCollection": True,
                 "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
                 "revisionedNameAndTag": True, "backgroundQuitGuard": True,
+                "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,
                 "sheetPointerActionsAndFocus": True}
     finally:
         session.stop_owned(child)

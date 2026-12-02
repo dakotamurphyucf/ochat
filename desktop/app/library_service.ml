@@ -3,7 +3,13 @@ module P = Agent_protocol
 module C = Agent_client
 
 let denied message = P.Error.create Permission_denied ~message ~retryable:false ()
-let features = [ P.History_budget.feature; P.Session_lifecycle.Observed_attach.feature ]
+
+let features =
+  [ P.History_budget.feature
+  ; P.Session_lifecycle.Observed_attach.feature
+  ; P.Session_lifecycle.Retained_delete.feature
+  ]
+;;
 
 module Scope = struct
   type approval =
@@ -12,7 +18,7 @@ module Scope = struct
 
   type admission =
     | Unverified
-    | Verified of P.Principal.t
+    | Verified of P.Initialize.Response.t
     | Fenced
 
   type t =
@@ -70,12 +76,21 @@ module Scope = struct
   let is_current t = t.current ()
   let restrict t ~current = { t with current = (fun () -> t.current () && current ()) }
 
-  let has_scope t scope =
+  let verified t f =
     is_current t
     &&
     match !(t.admission) with
-    | Verified principal -> P.Principal.has_scope principal scope
+    | Verified initialized -> f initialized
     | Unverified | Fenced -> false
+  ;;
+
+  let has_scope t scope =
+    verified t (fun response -> P.Principal.has_scope response.principal scope)
+  ;;
+
+  let has_feature t feature =
+    verified t (fun response ->
+      List.mem response.enabled_features feature ~equal:String.equal)
   ;;
 
   let same_approval left right =
@@ -125,8 +140,8 @@ module Scope = struct
     &&
     match !(t.admission) with
     | Unverified -> true
-    | Verified principal ->
-      P.Scope.Set.equal principal.scopes initialized.principal.scopes
+    | Verified previous ->
+      P.Scope.Set.equal previous.principal.scopes initialized.principal.scopes
     | Fenced -> false
   ;;
 
@@ -148,7 +163,7 @@ module Scope = struct
         let%bind () = check t in
         match C.Connection.initialization connection with
         | Some initialized when matches t initialized ->
-          t.admission := Verified initialized.principal;
+          t.admission := Verified initialized;
           f connection
         | _ ->
           t.admission := Fenced;

@@ -77,6 +77,7 @@ let visible_authority t form =
 
 let shown t form = t.panel_open && Option.is_some (visible_authority t form)
 let allows f scope = Authority.has_scope f.authority scope
+let supports f feature = Authority.has_feature f.authority feature
 let presentation t = Option.filter t.form ~f:(shown t)
 let hidden_request t = in_flight t && Option.is_none (presentation t)
 

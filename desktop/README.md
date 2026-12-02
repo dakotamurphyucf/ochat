@@ -222,6 +222,12 @@ sessions independently of their execution workspace. A session can also belong
 to multiple collections. **Organize** manages the groups, and a session's row
 menu edits its name, tags and membership.
 
+Use **Archive session** on an eligible stopped session. **Archived** keeps the
+session available for **Restore session**. Restoring keeps the session stopped
+and requires **Allow resume** before it can be opened again. The runtime checks
+the revision shown in the original confirmation. If the session changes,
+refresh its row and review the new state before confirming again.
+
 Submit a query in **Find a session…** to search the selected runtime. Select a
 conversation match to preview its saved context. **Open in conversation** checks
 the saved entry again and opens that exact position if it is still available.
@@ -231,7 +237,8 @@ has been exhausted.
 
 Use the extracted-package Library fixture for the two-workspace journey. It
 keeps a turn running in the first workspace while it creates and organizes a
-session in the second, then searches saved text and returns to both drafts.
+session in the second, then searches saved text and returns to both drafts. It
+also exercises loaded and retained Archive, Restore and Allow resume.
 
 ```sh
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \

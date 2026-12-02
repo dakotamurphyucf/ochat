@@ -42,6 +42,7 @@ val error : form -> P.Error.t option
 val pending : form -> bool
 val working : form -> bool
 val allows : form -> P.Scope.t -> bool
+val supports : form -> string -> bool
 val in_flight : t -> bool
 val initial_name : form -> string
 val initial_tags : form -> string

@@ -463,17 +463,31 @@ let render organizer library form ~layout ~resources ~name ~tags =
           if granted [ Delete_sessions ]
           then [ action "Restore session" (Confirm_restore row) ]
           else []
-        else if
-          writable
-          && P.Session_lifecycle.Result.Admission.equal
-               row.admission
-               Explicit_resume_required
-        then [ action "Resume eligibility" (Confirm_resume row) ]
         else (
-          match row.session.observed_state with
-          | Stopped when writable && granted [ Delete_sessions ] ->
-            [ action "Archive session" (Confirm_archive row) ]
-          | _ -> [])
+          let can_archive =
+            granted [ Delete_sessions ]
+            &&
+            match M.archive_path row with
+            | Some Attached ->
+              writable
+              && Form.supports form P.Session_lifecycle.Observed_attach.feature
+              && Form.supports form P.History_budget.feature
+            | Some Retained ->
+              Form.supports form P.Session_lifecycle.Retained_delete.feature
+            | None -> false
+          in
+          let can_resume =
+            granted [ Send_messages ]
+            && P.Session_lifecycle.Result.Admission.equal
+                 row.admission
+                 Explicit_resume_required
+          in
+          List.filter_map
+            [ can_archive, ("Archive session", Confirm_archive row)
+            ; can_resume, ("Resume eligibility", Confirm_resume row)
+            ]
+            ~f:(fun (available, (name, request)) ->
+              Option.some_if available (action name request)))
       in
       let edit =
         if row.archived || not writable

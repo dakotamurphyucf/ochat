@@ -4,6 +4,7 @@ module C = Agent_client
 module Authority = Library_service.Scope
 module H = C.Session_handle
 module Selected = H.Selected
+module Retained_delete = P.Session_lifecycle.Retained_delete
 
 type group_kind =
   | Project
@@ -22,6 +23,18 @@ type request =
   | Archive of P.Session_catalog.t
   | Restore of P.Session_catalog.t
   | Resume of P.Session_catalog.t
+
+type archive_path =
+  | Attached
+  | Retained
+
+let archive_path (row : P.Session_catalog.t) =
+  match row.session.observed_state, row.session.active_operation, row.admission with
+  | Stopped, None, Explicit_resume_required -> Some Retained
+  | Stopped, None, Automatic when row.archived -> Some Retained
+  | Stopped, None, Automatic -> Some Attached
+  | _ -> None
+;;
 
 let key () =
   P.Id.Transaction.create () |> P.Id.Transaction.to_string |> P.Idempotency_key.of_string
@@ -101,6 +114,48 @@ let dispatch_admin scope command =
     C.Connection.request_without_history connection command |> Result.map ~f:ignore)
 ;;
 
+let archive_retained scope row =
+  Authority.write scope ~method_name:Retained_delete.method_name (fun connection ->
+    let open Result.Let_syntax in
+    let%bind initialized_as =
+      Result.of_option
+        (C.Connection.initialization connection)
+        ~error:(P.Error.invalid_request "The connection has no verified authority.")
+    in
+    let%bind expected = expected scope row in
+    let%bind idempotency_key = key () in
+    let%bind request =
+      Retained_delete.create
+        ~expected
+        ~policy:Archive
+        ~confirmation:(P.Id.Session.to_string row.session.id)
+        ~idempotency_key
+    in
+    let%bind () = Authority.check scope in
+    C.Admin.delete_retained_session connection ~initialized_as request
+    |> Result.map ~f:ignore)
+;;
+
+let archive_attached scope (row : P.Session_catalog.t) handle (session : P.Session.t) =
+  let open Result.Let_syntax in
+  let%bind () = Authority.check scope in
+  let reviewed = row.session.revision in
+  (* The new attachment accounts for exactly one durable revision. Any
+     other change requires a new confirmation against the current state. *)
+  if not Int64.(reviewed < max_value && equal session.revision (succ reviewed))
+  then Error (changed "This session changed. Refresh and review before archiving.")
+  else (
+    match session.observed_state, session.active_operation with
+    | Stopped, None ->
+      H.delete
+        handle
+        ~expected_revision:session.revision
+        ~policy:Archive
+        ~confirmation:(P.Id.Session.to_string row.session.id)
+      |> Result.map ~f:ignore
+    | _ -> Error (changed "Stop this session before archiving."))
+;;
+
 let execute scope ~clock request =
   let host_id = Authority.server_id scope in
   let scoped ~method_name row f =
@@ -163,24 +218,11 @@ let execute scope ~clock request =
         handle
         (Update_organization { metadata_revision = session.metadata_revision; patch }))
   | Archive row ->
-    scoped ~method_name:"session.delete" row (fun handle session ->
-      let open Result.Let_syntax in
-      let%bind () = Authority.check scope in
-      let reviewed = row.session.revision in
-      (* The new attachment accounts for exactly one durable revision. Any
-         other change requires a new confirmation against the current state. *)
-      if not Int64.(reviewed < max_value && equal session.revision (succ reviewed))
-      then Error (changed "This session changed. Refresh and review before archiving.")
-      else (
-        match session.observed_state, session.active_operation with
-        | Stopped, None ->
-          H.delete
-            handle
-            ~expected_revision:session.revision
-            ~policy:Archive
-            ~confirmation:(P.Id.Session.to_string row.session.id)
-          |> Result.map ~f:ignore
-        | _ -> Error (changed "Stop this session before archiving.")))
+    (match archive_path row with
+     | Some Attached ->
+       scoped ~method_name:"session.delete" row (archive_attached scope row)
+     | Some Retained -> archive_retained scope row
+     | None -> Settled (Error (changed "Stop this session before archiving.")))
   | (Restore row | Resume row) as action ->
     admin (fun idempotency_key ->
       let open Result.Let_syntax in
