@@ -480,7 +480,9 @@ let permission_profile_revision t digest =
        ~error:
          (unavailable
             Configuration_invalid
-            "the session's pinned permission profile revision is unavailable")
+            "the session's pinned permission profile revision is unavailable. Reopen \
+             the host with the original authorized permission profile or choose another \
+             session.")
 ;;
 
 let rewrite_session_workspace_path ~final_directory instance =

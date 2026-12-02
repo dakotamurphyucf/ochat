@@ -36,6 +36,13 @@ val interactive_permission_profile
   :  authorize_shell_manifest:bool
   -> Config.Permission_profile.t
 
+(** Parse an explicitly selected absolute regular Developer policy file with the
+    local policy validator. Principal selectors are bound only at host startup. *)
+val load_local_policy
+  :  env:Eio_unix.Stdenv.base
+  -> path:string
+  -> (Config_validator.Embedded_local.t, Agent_protocol.Error.t) result
+
 (** [daemon_options] supplies the shared runtime's trusted host configuration,
     including provider adapters, policy and internal extension qualification.
     Defaults match [Daemon.default_options]. The embedded host always derives
@@ -181,13 +188,15 @@ module Local_catalog : sig
       callback returns. Discover admitted or unavailable entries with the
       initialized connection and the shared [Agent_client.Catalog] methods.
       Session creation uses the host's returned definition and workspace IDs.
-      As with [with_local_host], callback-owned clients must retire before
-      returning. *)
+      As with [with_local_host], an explicit [local_policy] binds to the same
+      store-owned operator and conflicts with separate project sources.
+      Callback-owned clients must retire before returning. *)
   val with_host
     :  t
     -> sw:Eio.Switch.t
     -> env:Eio_unix.Stdenv.base
     -> ?daemon_options:Daemon.options
+    -> ?local_policy:Config_validator.Embedded_local.t
     -> f:(host -> ('a, Agent_protocol.Error.t) Result.t)
     -> unit
     -> ('a, Agent_protocol.Error.t) Result.t
