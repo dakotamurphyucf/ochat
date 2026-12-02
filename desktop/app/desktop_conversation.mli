@@ -49,6 +49,7 @@ val can_reattach : t -> bool
 val can_reconcile : t -> bool
 val can_read_older : t -> bool
 val history_page : t -> Agent_client.Session_handle.history_page option
+val retire_stale_history : t -> unit
 
 type clear =
   Desktop_drafts.Stamp.t

@@ -190,17 +190,29 @@ let submit t text =
   | _ -> send ()
 ;;
 
+let history_page_status t page =
+  Option.bind (state t) ~f:(fun state ->
+    match Controller.State.view state with
+    | Ready { projection; _ } ->
+      Some (C.Session_handle.history_page_status page ~projection)
+    | Access_fenced _ | Detached -> Some Stale
+    | Opening | Unattached _ | Created_unattached _ | Recovering _ | Failed _ -> None)
+;;
+
 let older_position t page =
   let open Option.Let_syntax in
   let%bind state = state t in
   match Controller.State.view state with
   | Ready { projection; _ } ->
     let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
-    let window =
+    let%bind window =
       match page with
-      | Some (page : C.Session_handle.history_page)
-        when Int.equal page.generation fields.session.generation -> page.window
-      | _ -> fields.canonical_history
+      | None -> Some fields.canonical_history
+      | Some (page : C.Session_handle.history_page) ->
+        (match C.Session_handle.history_page_status page ~projection with
+         | Current -> Some page.window
+         | Stale -> Some fields.canonical_history
+         | Awaiting_projection -> None)
     in
     if window.reached_start
     then None

@@ -30,6 +30,13 @@ type submit_result =
     This may join the first explicit Start within the same original action. *)
 val submit : t -> string -> submit_result
 
+(** No page is verified while the controller is recovering. A definitive loss
+    of attachment makes its retained page stale. *)
+val history_page_status
+  :  t
+  -> Agent_client.Session_handle.history_page
+  -> Agent_client.Session_handle.history_page_status option
+
 val older_position
   :  t
   -> Agent_client.Session_handle.history_page option

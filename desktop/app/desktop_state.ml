@@ -189,7 +189,9 @@ let observe t window mounted =
     ~window
     ~session:(Conversation.local mounted)
     ~is_current:(fun () -> current_session t mounted)
-    ~changed:(fun () -> publish t)
+    ~changed:(fun () ->
+      Conversation.retire_stale_history mounted;
+      publish t)
     ~failed:(failed t ~title:"Session view unavailable")
 ;;
 

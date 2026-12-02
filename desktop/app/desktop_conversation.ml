@@ -91,7 +91,23 @@ let reading_presentation t = Reading.current (D.Entry.reading t.draft)
 let has_draft t = not (String.is_empty (String.strip (draft t)))
 let is_submitting mounted = Option.is_some mounted.submitting
 let is_cancelling mounted = mounted.cancelling
-let history_page mounted = mounted.history_page
+
+let history_page mounted =
+  if current mounted
+  then
+    Option.filter mounted.history_page ~f:(fun page ->
+      match Local_session.history_page_status mounted.local page with
+      | Some Current -> true
+      | Some (Awaiting_projection | Stale) | None -> false)
+  else None
+;;
+
+let retire_stale_history t =
+  Option.iter t.history_page ~f:(fun page ->
+    match Local_session.history_page_status t.local page with
+    | Some Stale -> t.history_page <- None
+    | Some (Current | Awaiting_projection) | None -> ())
+;;
 
 let can_send mounted =
   (not (is_submitting mounted))
@@ -407,6 +423,7 @@ let read_older t =
            (match Result.join result with
             | Ok page ->
               t.history_page <- Some page;
+              retire_stale_history t;
               publish t
             | Error error -> failed t ~title:"Earlier history unavailable" error);
            Effect.Ignore)
@@ -416,7 +433,7 @@ let read_older t =
 
 let latest t =
   Effect.of_thunk (fun () ->
-    if current t && not t.history_pending
+    if (not t.history_pending) && Option.is_some (history_page t)
     then (
       t.history_page <- None;
       Reading.latest (D.Entry.reading t.draft)))
