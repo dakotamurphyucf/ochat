@@ -14,6 +14,29 @@ merge validation. Required CI checks must pass on the revision being merged.
 See the [macOS ARM64 core build and distribution contract](docs-src/development/macos-core-build-and-distribution.md)
 for the measured native dependencies and planned development and install checks.
 
+### Formatting OCaml changes
+
+Use ocamlformat 0.28.1 with the repository's Jane Street profile. The development
+tool dependency is pinned in `tooling/formatter/ochat-formatter.opam`.
+In your isolated development switch, install the dependency and check your work
+against the commit where your branch diverged from its target.
+
+```sh
+opam install --deps-only ./tooling/formatter/
+opam exec -- python3 scripts/check-ocamlformat.py --base "$(git merge-base HEAD origin/main)"
+```
+
+The check reads tracked implementation and interface files with added or edited
+contents, including staged and working-tree changes. Stage new source files to
+include them. It prints each file that needs attention and leaves the files alone.
+If it reports drift, run `opam exec -- ocamlformat --inplace -- path/to/file.ml`
+on the named file and review the diff.
+
+For a repository-wide audit, run `opam exec -- python3 scripts/check-ocamlformat.py --inventory`.
+At commit `1232a8a8a`, the formatter found drift in 97 of 5,147 tracked OCaml
+files and reported errors in three others. An inventory reports those two groups
+separately. A changed file must pass even when its previous contents had drift.
+
 ## Current agent-server and documentation workflow
 
 Start at [the documentation index](docs-src/README.md) and
