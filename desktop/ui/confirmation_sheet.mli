@@ -12,6 +12,13 @@ val create
   -> compact:bool
   -> 'action Gpuio.View.t
 
+(** Quiet header dismiss control shared by native modal forms. *)
+val close_control
+  :  Resources.registered
+  -> label:string
+  -> on_press:(unit -> 'action)
+  -> 'action Gpuio.View.t
+
 type appearance =
   | Standard
   | Host_access
@@ -20,6 +27,7 @@ type appearance =
     leading view. The caller supplies the desired panel width in points.
     [standard] uses an ordinary dialog for entry forms with an initial field.
     [Host_access] applies the shared treatment for Runtime hosts and provider forms.
+    [body_max_height] limits scrolling to the body and keeps the actions visible.
     [promote_cancel] highlights the safe action at the trailing edge and keeps
     it first in native focus order. *)
 val create_with_content
@@ -28,6 +36,9 @@ val create_with_content
   -> ?standard:bool
   -> ?appearance:appearance
   -> ?leading:'action Gpuio.View.t
+  -> ?subtitle:string
+  -> ?close:Resources.registered * string
+  -> ?body_max_height:float
   -> width:float
   -> content:'action Gpuio.View.t
   -> ?cancel_label:string

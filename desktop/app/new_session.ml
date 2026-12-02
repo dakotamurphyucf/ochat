@@ -257,25 +257,10 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
                   ~tone:Primary
                 @ [ Grow 1.; Min_width (px 0.); White_space Normal ]))
           title
-      ; View.button_with_content
-          ~key:(key "close-new-session")
-          ~config:(Button.Config.create ~focus:Preserve ())
-          ~accessible_name:("Close " ^ String.lowercase title)
-          ~style:
-            (style
-               [ Display Flex
-               ; Width (px 28.)
-               ; Height (px 28.)
-               ; Shrink 0.
-               ; Align_items Center
-               ; Justify_content Center
-               ; Radius 6.
-               ; Border_width 0.
-               ; solid (Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:0 |> Or_error.ok_exn)
-               ])
-          ~on_click:actions.cancel
-          (Resources.toolbar_glyph resources Close ~fallback:"×")
-        |> Or_error.ok_exn
+      ; Confirmation_sheet.close_control
+          resources
+          ~label:("Close " ^ String.lowercase title)
+          ~on_press:actions.cancel
       ]
   in
   let select ~title ~value ~choose =

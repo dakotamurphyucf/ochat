@@ -8,12 +8,43 @@ type appearance =
   | Standard
   | Host_access
 
+let close_control resources ~label ~on_press =
+  let transparent = Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:0 |> Or_error.ok_exn in
+  View.button_with_content
+    ~key:(Key.of_string_exn "close-sheet-header")
+    ~config:(Button.Config.create ~focus:Preserve ())
+    ~accessible_name:label
+    ~style:
+      (Style.create_exn
+         [ Display Flex
+         ; Width (px 28.)
+         ; Height (px 28.)
+         ; Shrink 0.
+         ; Align_items Center
+         ; Justify_content Center
+         ; Radius 6.
+         ; Border_width 0.
+         ; Background (Background.solid transparent)
+         ]
+       |> fun style ->
+       Style.with_state_exn
+         style
+         Hovered
+         [ Background (Background.solid Desktop_theme.raised) ])
+    ~on_click:on_press
+    (Resources.toolbar_glyph resources Close ~fallback:"×")
+  |> Or_error.ok_exn
+;;
+
 let create_with_content
       ~key
       ~title
       ?(standard = false)
       ?(appearance = Standard)
       ?leading
+      ?subtitle
+      ?close
+      ?body_max_height
       ~width
       ~content
       ?(cancel_label = "Cancel")
@@ -37,14 +68,24 @@ let create_with_content
     | Standard -> if promote_cancel then quit else ordinary
   in
   let title_view =
-    if promote_cancel
-    then
+    let formatted text ~size ~weight ~tone =
       View.text
         ~style:
           (Style.create_exn
-             (Desktop_theme.text_style ~size:19. ~weight:680 ~tone:Primary
+             (Desktop_theme.text_style ~size ~weight ~tone
               @ [ Min_width (px 0.); Shrink 1.; White_space Normal ]))
-        title
+        text
+    in
+    if Option.is_some close || Option.is_some subtitle
+    then
+      View.column
+        ~style:(Style.create_exn [ Grow 1.; Min_width (px 0.); Gap (px 3.) ])
+        (formatted title ~size:(if compact then 19. else 21.) ~weight:680 ~tone:Primary
+         :: List.map
+              (Option.to_list subtitle)
+              ~f:(formatted ~size:12. ~weight:500 ~tone:Secondary))
+    else if promote_cancel
+    then formatted title ~size:19. ~weight:680 ~tone:Primary
     else Desktop_theme.text ~size:(if host_access then 21. else 25.) ~weight:680 title
   in
   let shadow =
@@ -57,6 +98,8 @@ let create_with_content
       ()
     |> Or_error.ok_exn
   in
+  let fixed_actions = Option.is_some body_max_height in
+  let keep_visible = if fixed_actions then [ Style.Property.Shrink 0. ] else [] in
   let style =
     Style.create_exn
       ([ Style.Property.Background (Desktop_theme.gradient ~angle:145. 0x292a3a 0x20212e)
@@ -66,9 +109,11 @@ let create_with_content
        ; Shadows [ shadow ]
        ; Max_width
            (Length.percent_exn
-              (if compact && not (host_access || promote_cancel) then 92. else 100.))
+              (if compact && not (host_access || promote_cancel || fixed_actions)
+               then 92.
+               else 100.))
        ; Max_height (Length.percent_exn (if compact && not host_access then 95. else 85.))
-       ; Overflow_y Scroll
+       ; Overflow_y (if fixed_actions then Hidden else Scroll)
        ]
        @ if host_access then [ Padding (px 0.) ] else [])
   in
@@ -79,27 +124,48 @@ let create_with_content
         (Style.create_exn
            ([ Style.Property.Align_items Center
             ; Gap (px (if host_access then 12. else 13.))
-            ; Padding_top (px (if host_access then 24. else 23.))
+            ; Padding_top
+                (px
+                   (if Option.is_some close && compact
+                    then 16.
+                    else if host_access
+                    then 24.
+                    else 23.))
             ; Padding_bottom (px (measure ~ordinary:19. ~quit:11. ~host:0.))
             ; Padding_left inset
             ; Padding_right inset
             ]
+            @ keep_visible
             @
             if host_access || promote_cancel
             then []
             else [ Border_bottom_width 1.; Border_color Desktop_theme.line ]))
-      (Option.to_list leading @ [ title_view ])
+      (Option.to_list leading
+       @ [ title_view ]
+       @ List.map (Option.to_list close) ~f:(fun (resources, label) ->
+         close_control resources ~label ~on_press:cancel))
   in
   let body =
-    View.column
-      ~style:
-        (Style.create_exn
-           [ Padding_top (px (measure ~ordinary:19. ~quit:0. ~host:9.))
-           ; Padding_bottom (px (if host_access then 0. else 16.))
-           ; Padding_left inset
-           ; Padding_right inset
-           ])
-      [ content ]
+    let content =
+      View.column
+        ~style:
+          (Style.create_exn
+             ([ Style.Property.Padding_top (px (measure ~ordinary:19. ~quit:0. ~host:9.))
+              ; Padding_bottom (px (if host_access then 0. else 16.))
+              ; Padding_left inset
+              ; Padding_right inset
+              ]
+              @ keep_visible))
+        [ content ]
+    in
+    match body_max_height with
+    | None -> content
+    | Some height ->
+      View.column
+        ~style:
+          (Style.create_exn
+             [ Min_height (px 0.); Max_height (px height); Overflow_y Scroll ])
+        [ content ]
   in
   (* The first native focus candidate stays the safe action, including when
      it is drawn at the trailing edge. *)
@@ -122,10 +188,10 @@ let create_with_content
             ; Padding_left inset
             ; Padding_right inset
             ]
+            @ keep_visible
+            @ (if host_access || fixed_actions then [ Style.Property.Wrap Wrap ] else [])
             @
-            if host_access
-            then [ Wrap Wrap ]
-            else if promote_cancel
+            if host_access || promote_cancel
             then []
             else [ Border_top_width 1.; Border_color Desktop_theme.line ]))
       [ View.button

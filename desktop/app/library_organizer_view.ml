@@ -421,12 +421,7 @@ let organizer_body organizer library form ~resources ~kind ~selected ~compact =
     then View.column ~style:(style properties) [ browser; detail ]
     else View.row ~style:(style (Wrap Wrap :: properties)) [ browser; detail ]
   in
-  [ note
-      ~tone:Secondary
-      (match kind with
-       | M.Project -> "Keep related sessions together."
-       | Collection -> "Bring sessions together across projects.")
-  ; View.row
+  [ View.row
       ~style:(style [ Gap (px 7.); Wrap Wrap; Align_items Center ])
       ([ kind_tab Project; kind_tab Collection; View.row ~style:(style [ Grow 1. ]) [] ]
        @ Option.to_list host)
@@ -502,12 +497,11 @@ let render organizer library form ~layout ~resources ~name ~tags =
         ; note ~tone:Secondary "Separate tags with commas."
         ]
       , submit )
-    | Membership row ->
+    | Membership _ ->
       ( "Edit membership"
       , "Save membership"
       , false
-      , Theme.text ~size:14. ~weight:650 (session_name row)
-        :: membership organizer library form
+      , membership organizer library form
       , submit )
     | Organize (kind, selected) ->
       let destination =
@@ -602,12 +596,45 @@ let render organizer library form ~layout ~resources ~name ~tags =
         | Collection -> Inspector_layers
       in
       Some (Library_style.emblem resources icon ~size:42. ~glyph_size:22. ~tone)
+    | Membership _ ->
+      Some
+        (Library_style.emblem
+           resources
+           Inspector_layers
+           ~size:42.
+           ~glyph_size:22.
+           ~tone:0xc5b0f5)
+    | _ -> None
+  in
+  let subtitle =
+    match Form.page form with
+    | Organize (Project, _) -> Some "Keep related sessions together."
+    | Organize (Collection, _) -> Some "Bring sessions together across projects."
+    | Membership row ->
+      let host = Option.map (Browser.host library) ~f:(fun (name, _, _) -> name) in
+      Some (String.concat ~sep:" · " (session_name row :: Option.to_list host))
+    | _ -> None
+  in
+  let close =
+    match Form.page form with
+    | Organize _ -> Some (resources, "Close Organizer")
+    | Membership _ -> Some (resources, "Close membership")
+    | _ -> None
+  in
+  let body_max_height =
+    match Form.page form with
+    | Organize _ | Membership _ ->
+      (* Reserve space for the wrapped heading, actions, and native window inset. *)
+      Some (Float.max 80. ((Workbench.Layout.height layout *. 0.84) -. 166.))
     | _ -> None
   in
   Confirmation_sheet.create_with_content
     ~key:(key ("organize-" ^ Form.Form_id.to_string (Form.id form)))
     ~title
     ?leading
+    ?subtitle
+    ?close
+    ?body_max_height
     ~standard:(not destructive)
     ~width:
       (match Form.page form with

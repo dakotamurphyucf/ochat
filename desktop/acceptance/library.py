@@ -25,6 +25,24 @@ def activate(mac, label, role="AXButton"):
         mac.perform(node, "AXPress")
 
 
+def pointer_press(mac, child, label):
+    from test_gallery import GalleryMouse, element_rect
+
+    session.wait(lambda: session.enabled_button(mac, label), label, child)
+    with session.retained(mac, mac.wait_find(session.TITLE, label, "AXButton")) as node:
+        x, y, width, height = element_rect(mac, node)
+    assert width >= 24 and height >= 24, (label, x, y, width, height)
+    button_point = (x + width / 2, y + height * .68)
+    mouse = GalleryMouse(mac)
+    mac.set(mac.app, "AXFrontmost", mac.true)
+    session.wait(lambda: mouse.owner_at(button_point)["actual_pid"] == child.pid,
+                 f"visible pointer target {label}", child)
+    mouse.check_owner(button_point)
+    mouse.send(5, button_point)
+    mouse.send(1, button_point)
+    mouse.send(2, button_point)
+
+
 def choose(mac, child, label, value):
     def expanded(expected):
         node = mac.find(session.TITLE, label, "AXPopUpButton")
@@ -88,11 +106,18 @@ def choose_session(mac, child, name, workspace=None, definition=None):
 def membership(mac, child, name, project, collection, *, capture=None):
     press(mac, child, f"Manage {name}")
     press(mac, child, "Edit membership")
+    if capture:
+        pointer_press(mac, child, "Close membership")
+        session.wait(lambda: session.find(mac, "Manage session"),
+                     "header Close returns to the same session settings", child)
+        press(mac, child, "Edit membership")
     choose(mac, child, "Project", project)
     activate(mac, collection, "AXCheckBox")
     if capture:
         capture()
-    press(mac, child, "Save membership")
+        pointer_press(mac, child, "Save membership")
+    else:
+        press(mac, child, "Save membership")
     session.wait(lambda: not session.find(mac, "Save membership"), "membership readback", child)
 
 
@@ -162,6 +187,12 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         session.wait(lambda: session.enabled_button(mac, FIRST)
                      and session.enabled_button(mac, SECOND),
                      "both project sessions in one independent collection", child)
+        pointer_press(mac, child, "Manage collection")
+        session.wait(lambda: session.find(mac, "Organize sessions"), "Organizer opened", child)
+        pointer_press(mac, child, "Close Organizer")
+        session.wait(lambda: not session.find(mac, "Organize sessions")
+                     and session.focused(mac, "Manage collection", "AXButton"),
+                     "header Close restores focus to the collection action", child)
         screenshot(mac, run_dir / "collection.png", title=session.TITLE)
         press(mac, child, "Manage collection")
         session.wait(lambda: session.find(mac, "Organize sessions")
@@ -170,6 +201,17 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
                      "the organizer independently read back both members of the selected collection",
                      child)
         screenshot(mac, run_dir / "organization.png", title=session.TITLE)
+        pointer_press(mac, child, "View in library")
+        session.wait(lambda: not session.find(mac, "Organize sessions")
+                     and session.find(mac, "Collection sessions")
+                     and session.enabled_button(mac, FIRST),
+                     "visible Organizer primary action keeps the selected collection", child)
+        press(mac, child, "Manage collection")
+        pointer_press(mac, child, "Cancel")
+        session.wait(lambda: not session.find(mac, "Organize sessions")
+                     and session.focused(mac, "Manage collection", "AXButton"),
+                     "visible Organizer Cancel restores focus to the collection action", child)
+        press(mac, child, "Manage collection")
         press(mac, child, "Rename")
         session.set_field(mac, "Name", "AXTextField", RENAMED_COLLECTION)
         press(mac, child, "Save name")
@@ -244,7 +286,8 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         assert child.wait(timeout=20) == 0
         return {"size": list(dimensions), "crossWorkspaceCollection": True,
                 "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
-                "revisionedNameAndTag": True, "backgroundQuitGuard": True}
+                "revisionedNameAndTag": True, "backgroundQuitGuard": True,
+                "sheetPointerActionsAndFocus": True}
     finally:
         session.stop_owned(child)
         if active:
