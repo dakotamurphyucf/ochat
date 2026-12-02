@@ -1208,11 +1208,11 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_startup_policy.ml"
     , "4f9bb9a387599ae65a60dff32f59e49bffd4e5a66dfa9181345ec344447699b8" )
   ; ( "lib/agent_server/config_validator.ml"
-    , "77ab79765e8763833c1c768a7916d1787e4ca4366ca3c906d6352917d3098738" )
+    , "df027a5a04a08c504107804d2067d83a7dc04e2f5cd7e4c0aa5a978f1e1fab49" )
   ; ( "lib/agent_server/embedded_local_template.ml"
     , "93691f37b0b11d3b5ef3303d2d6f35d7bdffe2ea2eb360db9d007ab841210e3e" )
   ; ( "lib/agent_server/embedded.ml"
-    , "25d8046f29dcf838d896900798a52031a23f919dcbe47b1b5467a75aa543db03" )
+    , "f3e31377990ae5e795a385880a437aefb93afbb4f98f1b89fb2dfcdd357cd85f" )
   ; ( "bin/ochat_agent_stdio.ml"
     , "8073971f80cc5cacc975ea12c13fba9630dc70a5e20f5ea1fce8f7579561943f" )
   ; ( "lib/agent_server/native_resource_authority.ml"

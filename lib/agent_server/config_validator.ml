@@ -2655,12 +2655,14 @@ module Local_policy_file = struct
     | exn -> Error (Exn.to_string exn)
   ;;
 
-  let read_regular ~env:_ ~path =
-    let regular_file = "local policy must be a readable regular file" in
-    Eio_unix.run_in_systhread ~label:"read local Developer policy" (fun () ->
+  let read_native_regular ~subject path =
+    let regular_file = subject ^ " must be a readable regular file" in
+    let changed = subject ^ " changed during the read" in
+    Eio_unix.run_in_systhread ~label:("read " ^ subject) (fun () ->
       let module Unix = Caml_unix in
       try
-        match (Unix.stat path).st_kind with
+        let selected = Unix.LargeFile.stat path in
+        match selected.st_kind with
         | S_REG ->
           (* Open nonblocking and check the exact descriptor before reading. An
              operator file can be replaced between the path check and open. *)
@@ -2668,27 +2670,46 @@ module Local_policy_file = struct
           Exn.protect
             ~finally:(fun () -> Unix.close file)
             ~f:(fun () ->
-              let { Unix.LargeFile.st_kind; st_size; _ } = Unix.LargeFile.fstat file in
-              match st_kind with
-              | S_REG when Int64.(st_size >= 0L && st_size <= of_int maximum_file_bytes)
-                ->
-                let size = Int64.to_int_exn st_size in
+              let initial = Unix.LargeFile.fstat file in
+              match initial.st_kind with
+              | S_REG
+                when not
+                       (Int.equal selected.st_dev initial.st_dev
+                        && Int.equal selected.st_ino initial.st_ino) -> Error changed
+              | S_REG
+                when Int64.(
+                       initial.st_size >= 0L
+                       && initial.st_size <= of_int maximum_file_bytes) ->
+                let size = Int64.to_int_exn initial.st_size in
                 let contents = Bytes.create (size + 1) in
                 let rec read offset =
                   if offset > size
-                  then Error "local policy changed during the read"
+                  then Error changed
                   else (
                     match Unix.read file contents offset (size + 1 - offset) with
-                    | 0 when offset = size -> Ok (Stdlib.Bytes.sub_string contents 0 size)
-                    | 0 -> Error "local policy changed during the read"
+                    | 0 when offset = size ->
+                      let current = Unix.LargeFile.fstat file in
+                      if
+                        Int64.equal initial.st_size current.st_size
+                        && Float.equal initial.st_mtime current.st_mtime
+                        && Float.equal initial.st_ctime current.st_ctime
+                      then Ok (Stdlib.Bytes.sub_string contents 0 size)
+                      else Error changed
+                    | 0 -> Error changed
                     | count -> read (offset + count))
                 in
                 read 0
-              | S_REG -> Error "local policy exceeds the 9 MiB file limit"
+              | S_REG -> Error (subject ^ " exceeds the 9 MiB file limit")
               | _ -> Error regular_file)
         | _ -> Error regular_file
       with
       | Unix.Unix_error _ -> Error regular_file)
+  ;;
+
+  let read_regular ~subject ~env ~path =
+    match Eio.Path.native Eio.Path.(Eio.Stdenv.fs env / path) with
+    | Some path when Filename.is_absolute path -> read_native_regular ~subject path
+    | Some _ | None -> Error (subject ^ " must name an absolute native file")
   ;;
 
   let load_with ~read ~env ~path =
@@ -2726,7 +2747,7 @@ module Local_policy_file = struct
   ;;
 
   let load = load_with ~read:read_stream
-  let load_regular = load_with ~read:read_regular
+  let load_regular ~subject = load_with ~read:(read_regular ~subject)
 end
 
 let load_local_catalog ~env ~path =
@@ -2745,7 +2766,9 @@ let load_local_catalog ~env ~path =
         ~message:"local catalog must be a readable regular file at an absolute path"
         ~remediation:"Supply the absolute path to the trusted catalog file."
   in
-  let%bind context, forms = Local_policy_file.load ~env ~path in
+  let%bind context, forms =
+    Local_policy_file.load_regular ~subject:"local catalog" ~env ~path
+  in
   let%bind top = top_fields context forms in
   let%bind () = ensure_allowed context "$" top [ "workspaces"; "prompts" ] in
   let%bind workspaces = parse_section_list context top "workspaces" parse_workspace in
@@ -2804,7 +2827,10 @@ module Embedded_local = struct
   ;;
 
   let load = load_with ~read:Local_policy_file.load
-  let load_regular_file = load_with ~read:Local_policy_file.load_regular
+
+  let load_regular_file =
+    load_with ~read:(Local_policy_file.load_regular ~subject:"local policy")
+  ;;
 
   let bind (t : t) ~env ~operator_id =
     let open Result.Let_syntax in

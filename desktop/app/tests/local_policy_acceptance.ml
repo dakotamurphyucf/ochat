@@ -239,17 +239,26 @@ let verify env root =
     |> get
   in
   (match open_ invalid (fun _ -> unexpected_host ()) with
-   | Error error when P.Error.equal_code error.code Configuration_invalid -> ()
+   | Error error when P.Error.equal_code error.code Configuration_invalid ->
+     require
+       (String.is_substring error.message ~substring:"unknown field server. Remove"
+        && not (String.is_substring error.message ~substring:".."))
+       "the policy error did not separate its diagnosis and remediation"
    | Error error -> raise_s [%sexp (error : P.Error.t)]
    | Ok _ -> unexpected_host ());
-  let directory = { startup with developer_policy_path = Some (path "operations") } in
-  Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 3.0 (fun () ->
-    match open_ directory (fun _ -> unexpected_host ()) with
-    | Error error
-      when P.Error.equal_code error.code Configuration_invalid
-           && String.is_substring error.message ~substring:"readable regular file" -> ()
-    | Error error -> raise_s [%sexp (error : P.Error.t)]
-    | Ok _ -> unexpected_host ());
+  let require_regular_file startup =
+    Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 3.0 (fun () ->
+      match open_ startup (fun _ -> unexpected_host ()) with
+      | Error error
+        when P.Error.equal_code error.code Configuration_invalid
+             && String.is_substring error.message ~substring:"readable regular file" -> ()
+      | Error error -> raise_s [%sexp (error : P.Error.t)]
+      | Ok _ -> unexpected_host ())
+  in
+  require_regular_file { startup with developer_policy_path = Some (path "operations") };
+  let catalog_fifo = path "catalog.fifo" in
+  Caml_unix.mkfifo catalog_fifo 0o600;
+  require_regular_file { startup with catalog_path = Some catalog_fifo };
   let collision =
     { startup with developer_policy_path = Some (path "conflicting-policy.sexp") }
   in
