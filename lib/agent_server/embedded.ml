@@ -570,6 +570,7 @@ let open_owned_host
       ~event_capacity
       ~temporary_root
       ?local_policy
+      ?required_catalog_prompts
       ()
   =
   let open Result.Let_syntax in
@@ -633,6 +634,7 @@ let open_owned_host
       ?home
       ?before_activation
       ?local_setup
+      ?required_catalog_prompts
       ~local_recovery_host
       ~process_start_identity:None
       ()
@@ -700,6 +702,7 @@ let open_configured_host
       ~sw
       ~env
       ?(daemon_options = Daemon.default_options)
+      ?required_catalog_prompts
       ~startup_mode
       ~config
       ~tool_dir
@@ -718,6 +721,7 @@ let open_configured_host
     ~home
     ~event_capacity
     ~temporary_root:None
+    ?required_catalog_prompts
     ()
 ;;
 
@@ -759,10 +763,37 @@ module Local_catalog = struct
     ; home : string option
     ; tool_dir : string
     ; event_capacity : int
+    ; required_catalog_prompts : Agent_protocol.Id.Prompt_definition.t list
     }
 
   let configuration_error message =
     Agent_protocol.Error.create Configuration_invalid ~message ~retryable:false ()
+  ;;
+
+  let invalid_config diagnostics =
+    let message =
+      match diagnostics with
+      | [] -> "Check the local catalog configuration."
+      | diagnostic :: remaining ->
+        let field ~fallback text =
+          if String.length text <= 280 && String.Utf8.is_valid text
+          then text
+          else fallback
+        in
+        let other =
+          match remaining with
+          | [] -> ""
+          | remaining ->
+            sprintf " %d other configuration problems found." (List.length remaining)
+        in
+        sprintf
+          "%s: %s %s%s"
+          (field ~fallback:"Local catalog" diagnostic.Config.Diagnostic.config_path)
+          (field ~fallback:"An entry is invalid." diagnostic.message)
+          (field ~fallback:"Review the catalog file." diagnostic.remediation)
+          other
+    in
+    configuration_error message
   ;;
 
   let create ~env ?project_sources ~(legacy : options) ~prompts ~workspaces () =
@@ -784,16 +815,29 @@ module Local_catalog = struct
     let primary = config ~project_sources legacy (Local_storage.Root.path root) in
     let%map config =
       Config_validator.extend_local_catalog ~env primary ~prompts ~workspaces
-      |> Result.map_error ~f:(fun diagnostics ->
-        List.map diagnostics ~f:(fun diagnostic -> diagnostic.Config.Diagnostic.message)
-        |> String.concat ~sep:"\n"
-        |> configuration_error)
+      |> Result.map_error ~f:invalid_config
     in
     { config
     ; home = legacy.home
     ; tool_dir = legacy.tool_dir
     ; event_capacity = legacy.event_capacity
+    ; required_catalog_prompts = []
     }
+  ;;
+
+  let load ~env ?project_sources ~legacy ~path () =
+    let open Result.Let_syntax in
+    let%bind workspaces, prompts =
+      Config_validator.load_local_catalog ~env ~path |> Result.map_error ~f:invalid_config
+    in
+    let%map catalog = create ~env ?project_sources ~legacy ~prompts ~workspaces () in
+    let required_catalog_prompts =
+      List.filter_map prompts ~f:(fun prompt ->
+        if prompt.Config.Prompt.enabled
+        then Some (Catalog_identity.prompt_definition prompt.id)
+        else None)
+    in
+    { catalog with required_catalog_prompts }
   ;;
 
   let with_host t ~sw ~env ?daemon_options ~f () =
@@ -803,6 +847,7 @@ module Local_catalog = struct
         ~sw
         ~env
         ?daemon_options
+        ~required_catalog_prompts:t.required_catalog_prompts
         ~startup_mode:On_demand
         ~config:t.config
         ~tool_dir:t.tool_dir

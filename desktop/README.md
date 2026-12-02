@@ -90,3 +90,39 @@ session, verifies both drafts and the original result on Back, then confirms
 the consequences of Quit after the last window closes. It reopens the durable
 store to verify the original result. Run both default sizes for visual and
 native accessibility review.
+
+## Add named local catalog entries
+
+The ordinary launch still asks you to select the original workspace and ChatMD
+definition for This Mac. If you already have saved conversations, select the
+same original pair. To expose additional named entries from a file you trust,
+quit OChat and launch the app with the absolute path to that file:
+
+```sh
+/usr/bin/open -a "/path/to/OChat.app" --args --local-catalog "/path/to/desktop-catalog.sexp"
+```
+
+Use the same Workspace and Prompt records as the [agent server configuration example](../docs-src/examples/learning/agent-teams/server.sexp).
+The file only accepts the `workspaces` and `prompts` sections. Paths in records
+can be relative to the file. This example adds one pairing while preserving
+`embedded.workspace` and `embedded.prompt` for the original pair.
+
+```sexp
+(workspaces
+ (((id documentation)
+   (source (physical ./docs))
+   (access shared_write))))
+(prompts
+ (((id documentation.review)
+   (path ./agents/review.chatmd)
+   (allowed_workspaces (documentation))
+   (permission_profile embedded.interactive))))
+```
+
+Keep IDs and source paths stable. Definitions use the existing embedded permission
+profile. The catalog file supplies the listed workspace and ChatMD sources but
+cannot add project source roots, Git permissions, permission profiles, listeners
+or a different durable store. The app reports invalid layout, duplicate IDs and
+failed admission before opening the local runtime. Correct the file and retry
+connecting, or quit and relaunch without the option to use the original pair.
+Opening a workspace or retained conversation never loads a catalog file.

@@ -2688,6 +2688,31 @@ module Local_policy_file = struct
   ;;
 end
 
+let load_local_catalog ~env ~path =
+  let open Result.Let_syntax in
+  let context = { env; source_file = path; source_directory = Filename.dirname path } in
+  let%bind () =
+    match
+      Filename.is_absolute path && Eio.Path.is_file Eio.Path.(Eio.Stdenv.fs env / path)
+    with
+    | true -> Ok ()
+    | false | (exception Eio.Io _) ->
+      fail
+        context
+        ~code:"config.local_catalog_file"
+        ~path:"$"
+        ~message:"local catalog must be a readable regular file at an absolute path"
+        ~remediation:"Supply the absolute path to the trusted catalog file."
+  in
+  let%bind context, forms = Local_policy_file.load ~env ~path in
+  let%bind top = top_fields context forms in
+  let%bind () = ensure_allowed context "$" top [ "workspaces"; "prompts" ] in
+  let%bind workspaces = parse_section_list context top "workspaces" parse_workspace in
+  let%bind prompts = parse_section_list context top "prompts" parse_prompt in
+  let%map () = validate_workspace_paths context workspaces in
+  workspaces, prompts
+;;
+
 let load_recovery_capacity ~env ~path =
   let open Result.Let_syntax in
   let%bind context, forms = Local_policy_file.load ~env ~path in
