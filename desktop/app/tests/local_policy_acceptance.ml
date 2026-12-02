@@ -208,8 +208,20 @@ let verify env root =
         Ok ((proof.server_id, proof.principal.id), legacy)))
     |> get
   in
+  let developer_policy_path = Some (path "policy.sexp") in
+  open_ { startup with developer_policy_path } (fun host ->
+    with_studio host (fun connection proof ->
+      require
+        (same_identity default_identity proof)
+        "policy-only launch changed the durable operator identity";
+      let service = Testing.create connection |> get in
+      require
+        (scope proof Developer_check && Testing.can_submit service Check)
+        "policy-only launch did not authorize Studio Check";
+      Ok ()))
+  |> get;
   let startup = { startup with catalog_path = Some (path "catalog.sexp") } in
-  let configured = { startup with developer_policy_path = Some (path "policy.sexp") } in
+  let configured = { startup with developer_policy_path } in
   let invalid =
     { startup with developer_policy_path = Some (path "invalid-policy.sexp") }
   in
