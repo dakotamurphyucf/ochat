@@ -317,7 +317,7 @@ let supporting resources ~stack ~local ~provider =
         "Provider access"
         (match provider with
          | Some true -> "This account has provider view permission."
-         | Some false -> "This account does not have provider access."
+         | Some false -> "This account cannot view provider status."
          | None -> "Verify this runtime to see the account’s provider access.")
     ; (if local
        then
@@ -675,11 +675,14 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
             (style
                [ Width (pct 100.)
                ; Max_width (px 1270.)
-               ; Padding (px inset)
+               ; Padding_left (px inset)
+               ; Padding_right (px inset)
+               ; Padding_bottom (px inset)
+               ; Padding_top (px (inset -. if details_compact then 5. else 7.))
                ; Gap (px 24.)
                ])
           ([ View.column
-               ~style:(style [ Gap (px 9.) ])
+               ~style:(style [ Gap (px (if details_compact then 4. else 1.)) ])
                [ View.row
                    ~style:
                      (style

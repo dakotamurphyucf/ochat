@@ -59,17 +59,18 @@ let create_with_content
   in
   let style =
     Style.create_exn
-      [ Background (Desktop_theme.gradient ~angle:145. 0x292a3a 0x20212e)
-      ; Border_color (rgb 0x515064)
-      ; Border_width 1.
-      ; Radius 18.
-      ; Shadows [ shadow ]
-      ; Max_width
-          (Length.percent_exn
-             (if compact && not (host_access || promote_cancel) then 92. else 100.))
-      ; Max_height (Length.percent_exn (if compact && not host_access then 95. else 85.))
-      ; Overflow_y Scroll
-      ]
+      ([ Style.Property.Background (Desktop_theme.gradient ~angle:145. 0x292a3a 0x20212e)
+       ; Border_color (rgb 0x515064)
+       ; Border_width 1.
+       ; Radius 18.
+       ; Shadows [ shadow ]
+       ; Max_width
+           (Length.percent_exn
+              (if compact && not (host_access || promote_cancel) then 92. else 100.))
+       ; Max_height (Length.percent_exn (if compact && not host_access then 95. else 85.))
+       ; Overflow_y Scroll
+       ]
+       @ if host_access then [ Padding (px 0.) ] else [])
   in
   let inset = px (measure ~ordinary:(if compact then 17. else 25.) ~quit:22. ~host:24.) in
   let header =
@@ -102,6 +103,13 @@ let create_with_content
   in
   (* The first native focus candidate stays the safe action, including when
      it is drawn at the trailing edge. *)
+  let cancel_config =
+    if host_access && not standard
+    then (
+      let order = Tab_order.create ~index:(-1) () |> Or_error.ok_exn in
+      Some (Button.Config.create ~focus:(Focusable order) ()))
+    else None
+  in
   let footer =
     View.row
       ~style:
@@ -120,13 +128,15 @@ let create_with_content
             else if promote_cancel
             then []
             else [ Border_top_width 1.; Border_color Desktop_theme.line ]))
-      [ Desktop_theme.button
+      [ View.button
           ~key:(Key.of_string_exn "cancel")
-          ~kind:(if promote_cancel then Primary_button else Default)
-          ~label:cancel_label
-          ~compact
-          ~on_press:cancel
-          ()
+          ~style:
+            (Desktop_theme.button_style
+               ~kind:(if promote_cancel then Primary_button else Default)
+               ~compact)
+          ?config:cancel_config
+          ~on_click:cancel
+          cancel_label
       ; Desktop_theme.button
           ~key:(Key.of_string_exn "confirm")
           ~kind:

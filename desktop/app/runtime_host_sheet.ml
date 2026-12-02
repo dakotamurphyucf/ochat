@@ -145,7 +145,7 @@ let changed_facts = function
 
 let hint text = Theme.text ~size:14. ~tone:Secondary text
 
-let entry hosts window modal ~compact fields =
+let entry hosts window modal ~step_revision ~compact fields =
   let input = function
     | None -> []
     | Some (name, endpoint) ->
@@ -164,7 +164,7 @@ let entry hosts window modal ~compact fields =
       ~compact
       ~enabled:(not (Hosts.working modal))
       ~label:"Choose file…"
-      ~on_press:(fun () -> Hosts.choose_credential hosts modal window)
+      ~on_press:(fun () -> Hosts.choose_credential hosts modal window ~step_revision)
       ()
   in
   let credential =
@@ -178,7 +178,7 @@ let entry hosts window modal ~compact fields =
           ~kind:Quiet
           ~enabled:(not (Hosts.working modal))
           ~label:"Remove file"
-          ~on_press:(fun () -> Hosts.clear_credential hosts modal)
+          ~on_press:(fun () -> Hosts.clear_credential hosts modal ~step_revision)
           ()
       ]
   in
@@ -215,7 +215,7 @@ let render hosts window modal ~layout ~resources fields =
       , "Review pairing"
       , check
       , false
-      , entry hosts window modal ~compact fields )
+      , entry hosts window modal ~step_revision:revision ~compact fields )
     | Review_change (_, mismatch) ->
       ( "Review connection"
       , false

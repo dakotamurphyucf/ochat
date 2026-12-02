@@ -56,9 +56,15 @@ val choose_credential
   :  t
   -> modal
   -> Gpuio_eio.App.Window.t
+  -> step_revision:int
   -> Ochat_desktop_ui.Workbench.action
 
-val clear_credential : t -> modal -> Ochat_desktop_ui.Workbench.action
+val clear_credential
+  :  t
+  -> modal
+  -> step_revision:int
+  -> Ochat_desktop_ui.Workbench.action
+
 val working : modal -> bool
 val error : modal -> string option
 val cancel : t -> modal -> Ochat_desktop_ui.Workbench.action
