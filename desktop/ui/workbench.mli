@@ -16,12 +16,24 @@ module Layout : sig
 end
 
 module Route : sig
+  module Approval_id : Core.Unique_id.Id
+
+  type selection =
+    { reference : Agent_protocol.Session_ref.t
+    ; generation : int
+    ; approval : Approval_id.t option
+    }
+  [@@deriving equal]
+
   type t =
     | Library
     | Conversation of Agent_protocol.Session_ref.t
+    | Selected_conversation of selection
     | Studio of { origin : Agent_protocol.Session_ref.t option }
     | Runtime_hosts
   [@@deriving equal]
+
+  val reference : t -> Agent_protocol.Session_ref.t option
 end
 
 type content =
@@ -33,6 +45,7 @@ type content =
 
 type context =
   { layout : Layout.t
+  ; route : Route.t
   ; navigate : Route.t -> action
   }
 

@@ -44,22 +44,37 @@ module Layout = struct
 end
 
 module Route = struct
+  module Approval_id = Unique_id.Int ()
+
+  type selection =
+    { reference : Agent_protocol.Session_ref.t
+    ; generation : int
+    ; approval : Approval_id.t option
+    }
+  [@@deriving equal]
+
   type t =
     | Library
     | Conversation of Agent_protocol.Session_ref.t
+    | Selected_conversation of selection
     | Studio of { origin : Agent_protocol.Session_ref.t option }
     | Runtime_hosts
   [@@deriving equal]
 
+  let reference = function
+    | Conversation reference | Selected_conversation { reference; _ } -> Some reference
+    | Library | Studio _ | Runtime_hosts -> None
+  ;;
+
   let section = function
-    | Library | Conversation _ -> "Sessions"
+    | Library | Conversation _ | Selected_conversation _ -> "Sessions"
     | Studio _ -> "Agent Studio"
     | Runtime_hosts -> "Runtime hosts"
   ;;
 
   let id route =
     match route with
-    | Library | Conversation _ -> "ochat.view.sessions"
+    | Library | Conversation _ | Selected_conversation _ -> "ochat.view.sessions"
     | Studio _ -> "ochat.view.studio"
     | Runtime_hosts -> "ochat.view.runtime-hosts"
   ;;
@@ -74,6 +89,17 @@ module Route = struct
     match route with
     | Library | Runtime_hosts | Studio { origin = None } -> id route
     | Conversation session -> id route ^ "/" ^ reference session
+    | Selected_conversation selected ->
+      let approval =
+        Option.value_map selected.approval ~default:"embedded" ~f:Approval_id.to_string
+      in
+      String.concat
+        ~sep:"/"
+        [ id route
+        ; reference selected.reference
+        ; approval
+        ; Int.to_string selected.generation
+        ]
     | Studio { origin = Some session } -> id route ^ "/" ^ reference session
   ;;
 end
@@ -87,6 +113,7 @@ type content =
 
 type context =
   { layout : Layout.t
+  ; route : Route.t
   ; navigate : Route.t -> action
   }
 
@@ -213,7 +240,7 @@ let destinations slots =
 
 let content_for slots = function
   | Route.Library -> Some slots.library
-  | Conversation session ->
+  | Conversation session | Selected_conversation { reference = session; _ } ->
     Option.map slots.conversation ~f:(fun render -> render session)
   | Studio { origin } -> Option.map slots.studio ~f:(fun render -> render ~origin)
   | Runtime_hosts -> slots.runtime_hosts
@@ -403,7 +430,7 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
       let name = Route.section entry in
       let icon =
         match entry with
-        | Library | Conversation _ -> Resources.Icon.Sessions
+        | Library | Conversation _ | Selected_conversation _ -> Resources.Icon.Sessions
         | Studio _ -> Workspace
         | Runtime_hosts -> Runtime
       in
@@ -488,7 +515,7 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
      | Route.Library ->
        let dismiss_drawer = if drawer then close else fun () -> Effect.Ignore in
        List.map (Option.to_list slots.sidebar) ~f:(fun view -> view ~dismiss_drawer)
-     | Conversation _ | Studio _ | Runtime_hosts -> [])
+     | Conversation _ | Selected_conversation _ | Studio _ | Runtime_hosts -> [])
 ;;
 
 let launcher layout destinations ~dismiss =
@@ -555,11 +582,12 @@ let render
   let sidebar_available =
     match destination with
     | Route.Studio _ -> not studio_expanded
-    | Library | Conversation _ | Runtime_hosts -> true
+    | Library | Conversation _ | Selected_conversation _ | Runtime_hosts -> true
   in
   let rail_docked = sidebar_available && (not compact) && model.sidebar_visible in
   let content =
-    render_route { layout = Layout.for_route layout ~rail_docked; navigate }
+    render_route
+      { layout = Layout.for_route layout ~rail_docked; route = destination; navigate }
   in
   let toggle () = dispatch (Model.Toggle_sidebar { compact }) in
   let close_overlay () = dispatch Model.Close_overlay in
@@ -578,7 +606,7 @@ let render
       let shortcuts =
         match route with
         | Library -> [ "1" ]
-        | Conversation _ | Studio _ | Runtime_hosts -> []
+        | Conversation _ | Selected_conversation _ | Studio _ | Runtime_hosts -> []
       in
       current (Route.id route), Route.section route, shortcuts, fun () -> navigate route)
   in
@@ -667,8 +695,10 @@ let render
           ~label:"Return to session"
           ~on_press:(fun () ->
             match model.back with
-            | Conversation previous :: _
-              when Agent_protocol.Session_ref.equal previous session -> go_back ()
+            | previous :: _
+              when Option.exists
+                     (Route.reference previous)
+                     ~f:(Agent_protocol.Session_ref.equal session) -> go_back ()
             | _ -> navigate (Conversation session))
           ()
       ]

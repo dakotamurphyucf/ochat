@@ -148,8 +148,7 @@ let table_header () =
     ]
 ;;
 
-let session_row ~metadata ~compact ~resources ~host_name ~server ~open_session ~manage row
-  =
+let session_row ~metadata ~compact ~resources ~host_name ~open_session ~manage row =
   let session = row.P.Session_catalog.session in
   let name = session_name session in
   let id = P.Id.Session.to_string session.id in
@@ -228,9 +227,7 @@ let session_row ~metadata ~compact ~resources ~host_name ~server ~open_session ~
         ~key:(key ("open-session-" ^ id))
         ~accessible_name:name
         ~style:base
-        ~on_click:(fun () ->
-          let reference = P.Session_ref.create ~server_id:server ~session_id:session.id in
-          open_session reference)
+        ~on_click:(fun () -> open_session row)
         body
       |> Or_error.ok_exn
     | _ -> View.row ~style:(style [ Grow 1.; Min_width (px 0.) ]) [ body ]
@@ -398,7 +395,6 @@ let paging t (state : Browser.presentation) =
 let permission_request
       t
       ~resources
-      ~server
       ~host_name
       ~open_session
       (state : Browser.presentation)
@@ -412,9 +408,6 @@ let permission_request
      | [] -> None
      | row :: rest ->
        let name = session_name row.session in
-       let reference =
-         P.Session_ref.create ~server_id:server ~session_id:row.session.id
-       in
        let other =
          match rest with
          | [] -> []
@@ -456,8 +449,7 @@ let permission_request
             ; paragraph "A permission request is waiting in this conversation."
             ; View.row
                 ~style:(style [ Gap (px 8.); Wrap Wrap ])
-                (button ~label:"Review request" (fun () -> open_session reference)
-                 :: other)
+                (button ~label:"Review request" (fun () -> open_session row) :: other)
             ]))
   | _ -> None
 ;;
@@ -590,7 +582,6 @@ let render
       ~organize
   =
   Option.map2 (Browser.authority t) (Browser.view t) ~f:(fun authority state ->
-    let server = Library_service.Scope.server_id authority in
     let compact = Workbench.Layout.compact layout in
     let toolbar =
       let status =
@@ -619,7 +610,6 @@ let render
                ~compact
                ~resources
                ~host_name
-               ~server
                ~open_session
                ~manage)
       in
@@ -682,9 +672,7 @@ let render
         , Some (state.group_title, "Project · " ^ host_name, "New session") )
       | Collection _ -> "Collection sessions", None
     in
-    let featured =
-      permission_request t ~resources ~server ~host_name ~open_session state
-    in
+    let featured = permission_request t ~resources ~host_name ~open_session state in
     let empty_workspace =
       match state.group, state.filter, state.results, state.sessions, new_session with
       | ( Browser.Sessions

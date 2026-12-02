@@ -88,6 +88,7 @@ val organizer_committed
 
 val view : t -> presentation option
 val host : t -> (string * bool * P.Id.Server.t) option
+val verified_host : t -> string option
 val authority : t -> Library_service.Scope.t option
 val id : t -> View_id.t option
 val filter : t -> filter -> Workbench.action
@@ -127,6 +128,6 @@ val open_hit
 val open_session
   :  t
   -> authority:Library_service.Scope.t
-  -> P.Session_ref.t
+  -> P.Session_catalog.t
   -> activate:(activation -> P.History.Window_request.anchor option -> Workbench.action)
   -> Workbench.action

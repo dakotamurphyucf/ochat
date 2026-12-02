@@ -10,6 +10,7 @@ type t =
   ; store : Profiles.t
   ; profile : Profile.t
   ; origin : Desktop_session_pool.Origin.t
+  ; approval_id : Ochat_desktop_ui.Workbench.Route.Approval_id.t
   ; runtime : Runtime.t
   ; watching : unit -> bool
   ; retire : unit -> unit
@@ -17,6 +18,7 @@ type t =
 
 let profile t = t.profile
 let origin t = t.origin
+let approval_id t = t.approval_id
 let runtime t = t.runtime
 let retire t = t.retire ()
 
@@ -132,7 +134,10 @@ let run_scoped ~scope ~env ~store profile ~features ~watching ~still_selecting ~
         ~connect
         ~f:(fun runtime ->
           let origin = Desktop_session_pool.Origin.named_approval () in
-          let owner = { env; store; profile; origin; runtime; watching; retire } in
+          let approval_id = Ochat_desktop_ui.Workbench.Route.Approval_id.create () in
+          let owner =
+            { env; store; profile; origin; approval_id; runtime; watching; retire }
+          in
           Scope.Expert.enqueue scope (fun () ->
             if still_opening () then on_open owner else retire ());
           Eio.Promise.await stopping;

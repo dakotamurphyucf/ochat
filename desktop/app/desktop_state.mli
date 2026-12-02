@@ -64,7 +64,7 @@ val activate_named
   -> authentication_kind:string
   -> subject:Borrowed_target.subject
   -> still_selected:(unit -> bool)
-  -> navigate:(Agent_protocol.Session_ref.t -> Workbench.action)
+  -> navigate:(Workbench.Route.t -> Workbench.action)
   -> failed:(Agent_protocol.Error.t -> Workbench.action)
   -> Workbench.action
 
@@ -75,17 +75,11 @@ val check_named_creation
   -> window:Gpuio_eio.App.Window.t
   -> profile:Borrowed_host.Profile.t
   -> still_selected:(unit -> bool)
-  -> navigate:(Agent_protocol.Session_ref.t -> Workbench.action)
+  -> navigate:(Workbench.Route.t -> Workbench.action)
   -> failed:(Agent_protocol.Error.t -> Workbench.action)
   -> Workbench.action
 
-val select_retained
-  :  t
-  -> window:Gpuio_eio.App.Window.t
-  -> ?expected_generation:int
-  -> Agent_protocol.Session_ref.t
-  -> Workbench.action
-
+val select_current : t -> window:Gpuio_eio.App.Window.t -> Workbench.action
 val last_route : t -> Workbench.Route.t
 val visit : t -> window:Gpuio_eio.App.Window.t -> Workbench.Route.t -> Workbench.action
 val bind_window : t -> Gpuio_eio.App.Window.t -> unit

@@ -10,7 +10,7 @@ val render
   -> host_picker:Workbench.action Gpuio.View.t option
   -> search:Workbench.action Gpuio.View.t
   -> new_session:(unit -> Workbench.action) option
-  -> open_session:(P.Session_ref.t -> Workbench.action) option
+  -> open_session:(P.Session_catalog.t -> Workbench.action) option
   -> open_at:
        (Library_browser.activation
         -> P.History.Window_request.anchor option

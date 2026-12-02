@@ -33,6 +33,7 @@ module Scope : sig
   val is_current : t -> bool
   val has_scope : t -> P.Scope.t -> bool
   val has_feature : t -> string -> bool
+  val is_verified : t -> bool
   val same_approval : t -> t -> bool
   val restrict : t -> current:(unit -> bool) -> t
   val check : t -> (unit, P.Error.t) Result.t
@@ -104,6 +105,7 @@ module Selection : sig
     -> (t, P.Error.t) Result.t
 
   val for_retained : Scope.t -> P.Session_ref.t -> (t, P.Error.t) Result.t
+  val for_catalog_row : Scope.t -> P.Session_catalog.t -> (t, P.Error.t) Result.t
   val subject : t -> (subject, P.Error.t) Result.t
 
   (** The observed revision is rechecked before constructing this spec. The host

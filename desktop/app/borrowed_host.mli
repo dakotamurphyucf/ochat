@@ -8,6 +8,7 @@ type t
 
 val profile : t -> Profile.t
 val origin : t -> Desktop_session_pool.Origin.t
+val approval_id : t -> Ochat_desktop_ui.Workbench.Route.Approval_id.t
 val runtime : t -> Runtime.t
 val retire : t -> unit
 val watch_unavailable : unit -> Agent_protocol.Error.t

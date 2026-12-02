@@ -7,6 +7,7 @@ module Effect = Bonsai.Effect
 module Cont = Bonsai.Cont
 module Controller = Desktop_session.Controller
 module Setup = Desktop_setup
+module Route = Workbench.Route
 module Creation = Desktop_setup.Creation
 module Windows = Desktop_windows
 module Conversation = Desktop_conversation
@@ -33,8 +34,7 @@ type t =
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
   ; organizer : Library_organizer.t Lazy.t
-  ; mutable search_target :
-      (P.Session_lifecycle.Expected.t * P.History.Window_request.anchor) option
+  ; mutable search_target : (Route.t * P.History.Window_request.anchor) option
   ; mutable notice : notice option
   ; mutable form : Setup.t option
   ; mutable selecting : bool
@@ -142,7 +142,7 @@ let runtime_failure title =
   P.Error.create Internal_error ~message:title ~retryable:true ()
 ;;
 
-let status t =
+let local_status t =
   if t.host_opening
   then "Opening local runtime"
   else if Option.is_some t.host
@@ -318,17 +318,14 @@ let run t ~f ~deliver =
 
 let reveal_search_target t mounted =
   match t.search_target, Conversation.state mounted with
-  | Some (expected, anchor), Some state
-    when current_session t mounted
-         && P.Session_ref.equal
-              (P.Session_lifecycle.Expected.reference expected)
-              (Conversation.reference mounted) ->
+  | Some (route, anchor), Some state
+    when current_session t mounted && Route.equal t.route route ->
     (match Controller.State.view state with
      | Ready _ ->
        t.search_target <- None;
        if
          Option.exists (Conversation.generation mounted) ~f:(fun generation ->
-           Int.equal generation (P.Session_lifecycle.Expected.generation expected))
+           Int.equal generation anchor.generation)
        then Effect.Expert.handle (Conversation.read_at mounted anchor)
        else
          set_notice
@@ -490,12 +487,36 @@ let mount t host reference owned =
 
 let borrowed_profile_changed t = Borrowed.profiles_changed t.borrowed
 
-let shown_named t =
+let named_destination t =
   match t.route with
-  | Conversation reference ->
-    Option.bind (Borrowed.find t.borrowed reference) ~f:(fun target ->
-      Option.map (active t reference) ~f:(fun mounted -> target.host, mounted))
-  | Library | Runtime_hosts | Studio _ -> None
+  | Selected_conversation { approval = Some approval; reference; generation } ->
+    Borrowed.find t.borrowed ~approval ~reference ~generation
+  | Library | Runtime_hosts | Studio _ | Conversation _ | Selected_conversation _ -> None
+;;
+
+let shown_named t =
+  Option.bind (named_destination t) ~f:(fun target ->
+    Option.map (active t target.reference) ~f:(fun mounted -> target.host, mounted))
+;;
+
+let status t =
+  match t.route with
+  | Library ->
+    (match Library_hosts.selection t.library_hosts with
+     | This_mac -> local_status t
+     | Named _ ->
+       Option.value
+         (Library_browser.verified_host t.library)
+         ~default:"Runtime unavailable")
+  | Selected_conversation { approval = Some _; _ } ->
+    (match shown_named t with
+     | Some (_, mounted) ->
+       (match Option.map (Conversation.state mounted) ~f:Controller.State.view with
+        | Some (Ready _) -> Conversation.host_name mounted
+        | Some (Opening | Recovering _) -> "Checking runtime"
+        | _ -> "Runtime unavailable")
+     | None -> "Runtime unavailable")
+  | _ -> local_status t
 ;;
 
 let borrowed_confirmed t host =
@@ -525,24 +546,41 @@ let borrowed_watch_failed t host error =
 ;;
 
 let borrowed_revoked t host =
-  match t.route with
-  | Conversation reference
-    when Option.exists (Borrowed.find t.borrowed reference) ~f:(fun selected ->
-           phys_equal host selected.host) ->
+  match named_destination t with
+  | Some selected when phys_equal host selected.host ->
     retire_view t;
     set_notice
       t
       ~title:"Named runtime access unavailable"
       ~tone:Attention
       "This saved approval changed. Select the current pairing in Library."
-  | Library | Runtime_hosts | Studio _ | Conversation _ -> ()
+  | Some _ | None -> ()
+;;
+
+let session_changed () =
+  P.Error.create
+    Conflict
+    ~message:"This conversation has changed. Select its current row in Library."
+    ~retryable:false
+    ()
+;;
+
+let verify_generation expected session =
+  match expected with
+  | None -> Ok ()
+  | Some expected ->
+    if
+      Option.exists (Desktop_session.current session) ~f:(fun (session, _) ->
+        Int.equal session.P.Session.generation expected)
+    then Ok ()
+    else Error (session_changed ())
 ;;
 
 let mount_named t ~window (destination : Borrowed.destination) =
-  let { Borrowed.host; reference } = destination in
+  let { Borrowed.host; reference; generation } = destination in
   let still_selecting () =
     Windows.is_current t.windows window
-    && Workbench.Route.equal t.route (Conversation reference)
+    && Route.equal t.route (Borrowed.route destination)
     && Borrowed.is_current t.borrowed destination
     && Option.is_none (active t reference)
   in
@@ -561,7 +599,10 @@ let mount_named t ~window (destination : Borrowed.destination) =
                    t
                    ~title:"Named session unavailable"
                    (P.Error.invalid_request "Select this session again in Library.")
-               | Some owned ->
+               | Some owned
+                 when Result.is_ok
+                        (verify_generation (Some generation) (Conversation.session owned))
+                 ->
                  mount_owner
                    ~borrowed:host
                    t
@@ -569,7 +610,9 @@ let mount_named t ~window (destination : Borrowed.destination) =
                    ~principal:(Borrowed.principal host)
                    ~editable:(Borrowed.editable owned)
                    reference
-                   owned)))
+                   owned
+               | Some _ ->
+                 failed t ~title:"Named session unavailable" (session_changed ()))))
         ~deliver:(fun _ -> Effect.Ignore))
 ;;
 
@@ -579,7 +622,22 @@ type choice =
   ; workspace : string
   }
 
-let rec choose t host ~reference ~choose_session ~finish ~superseded =
+let local_selection = function
+  | Route.Conversation reference -> Some (reference, None)
+  | Selected_conversation { approval = None; reference; generation } ->
+    Some (reference, Some generation)
+  | Library | Runtime_hosts | Studio _ | Selected_conversation _ -> None
+;;
+
+let check_retained_generation expected observed =
+  if
+    Option.exists expected ~f:(fun generation ->
+      not (Int.equal generation (P.Session_lifecycle.Expected.generation observed)))
+  then Error (session_changed ())
+  else Ok ()
+;;
+
+let rec choose t host ~reference ~expected_generation ~choose_session ~finish ~superseded =
   let principal = Local_host.principal host in
   let existing =
     Option.bind reference ~f:(fun reference ->
@@ -589,11 +647,14 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
   in
   match existing with
   | Some (reference, owned) when (not t.selecting) && Conversation.needs_reopen owned ->
-    reopen_owned t host reference owned ~finish
+    reopen_owned t host reference owned ~expected_generation ~finish
   | Some (reference, owned) ->
-    Pool.add t.owned ~origin:local_origin ~principal reference owned;
-    mount t host reference owned;
-    finish (Ok reference)
+    (match verify_generation expected_generation (Conversation.session owned) with
+     | Error error -> finish (Error error)
+     | Ok () ->
+       Pool.add t.owned ~origin:local_origin ~principal reference owned;
+       mount t host reference owned;
+       finish (Ok reference))
   | None when t.selecting -> Effect.Ignore
   | None when Option.is_some t.pending_creation ->
     finish
@@ -642,7 +703,7 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
              if not (current_route ())
              then Ok None
              else (
-               let%map outcome =
+               let%bind outcome =
                  Creation.select
                    (Local_host.runtime host)
                    ~clock:(Eio.Stdenv.clock t.env)
@@ -650,7 +711,14 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
                    ~mode:Owner_read_write
                    ()
                in
-               Some (choice, outcome))))
+               match outcome with
+               | Selected (session, _) ->
+                 (match verify_generation expected_generation session with
+                  | Ok () -> Ok (Some (choice, outcome))
+                  | Error _ as error ->
+                    Desktop_session.close session;
+                    error)
+               | Pending _ -> Ok (Some (choice, outcome)))))
          ~deliver:(fun result ->
            t.selecting <- false;
            publish t;
@@ -683,10 +751,9 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
                 | Some _ -> superseded ())));
        Effect.Ignore)
 
-and reopen_owned t host reference owned ~finish =
-  let still_selected () =
-    same host t.host && Workbench.Route.equal t.route (Conversation reference)
-  in
+and reopen_owned t host reference owned ~expected_generation ~finish =
+  let route = t.route in
+  let still_selected () = same host t.host && Route.equal t.route route in
   let route_epoch = Pool.Selection.capture t.route_epoch in
   t.selecting <- true;
   publish t;
@@ -695,6 +762,7 @@ and reopen_owned t host reference owned ~finish =
     ~f:(fun () ->
       let open Result.Let_syntax in
       let%bind retained = Local_host.retained host reference in
+      let%bind () = check_retained_generation expected_generation retained.expected in
       match
         Creation.select
           (Local_host.runtime host)
@@ -706,7 +774,10 @@ and reopen_owned t host reference owned ~finish =
       | Ok (Selected (session, selected))
         when P.Session_ref.equal reference selected
              && Option.is_some (Desktop_session.current session) ->
-        (match Conversation.take_receipts owned session with
+        (match
+           Result.bind (verify_generation expected_generation session) ~f:(fun () ->
+             Conversation.take_receipts owned session)
+         with
          | Ok () -> Ok session
          | Error error ->
            Desktop_session.close session;
@@ -759,51 +830,57 @@ and reopen_owned t host reference owned ~finish =
   Effect.Ignore
 
 and resume_selection t =
-  match Windows.current t.windows, t.route with
-  | Some window, Conversation reference -> select_retained t ~window reference
-  | _ -> Effect.Ignore
+  Option.value_map (Windows.current t.windows) ~default:Effect.Ignore ~f:(fun window ->
+    select_current t ~window)
 
 and select_retained t ~window ?expected_generation reference =
-  match Borrowed.find t.borrowed reference with
-  | Some destination -> mount_named t ~window destination
-  | None ->
-    Effect.bind
-      (Effect.of_thunk (fun () ->
-         match t.host, t.route, active t reference with
-         | Some host, Conversation target, None
-           when Windows.is_current t.windows window
-                && P.Session_ref.equal target reference ->
-           choose
-             t
-             host
-             ~reference:(Some reference)
-             ~choose_session:(fun () ->
-               let open Result.Let_syntax in
-               let%bind retained = Local_host.retained host reference in
-               if
-                 Option.exists expected_generation ~f:(fun generation ->
-                   not
-                     (Int.equal
-                        generation
-                        (P.Session_lifecycle.Expected.generation retained.expected)))
-               then
-                 Error
-                   (P.Error.invalid_request
-                      "This conversation changed while the previous view was closed. \
-                       Review its current state before acting.")
-               else
-                 Ok
-                   { selection = Controller.Selection.Select_retained retained.expected
-                   ; agent = retained.agent
-                   ; workspace = retained.workspace
-                   })
-             ~finish:(function
-               | Ok _ -> Effect.Ignore
-               | Error error ->
-                 Effect.of_thunk (fun () -> failed t ~title:"Session unavailable" error))
-             ~superseded:(fun () -> resume_selection t)
-         | _ -> Effect.Ignore))
-      ~f:Fn.id
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       match t.host, local_selection t.route, active t reference with
+       | Some host, Some (target, route_generation), None
+         when Windows.is_current t.windows window && P.Session_ref.equal target reference
+         ->
+         let expected_generation =
+           Option.first_some route_generation expected_generation
+         in
+         choose
+           t
+           host
+           ~reference:(Some reference)
+           ~expected_generation
+           ~choose_session:(fun () ->
+             let open Result.Let_syntax in
+             let%bind retained = Local_host.retained host reference in
+             let%map () =
+               check_retained_generation expected_generation retained.expected
+             in
+             { selection = Controller.Selection.Select_retained retained.expected
+             ; agent = retained.agent
+             ; workspace = retained.workspace
+             })
+           ~finish:(function
+             | Ok _ -> Effect.Ignore
+             | Error error ->
+               Effect.of_thunk (fun () -> failed t ~title:"Session unavailable" error))
+           ~superseded:(fun () -> resume_selection t)
+       | _ -> Effect.Ignore))
+    ~f:Fn.id
+
+and select_current t ~window =
+  match local_selection t.route, named_destination t, Route.reference t.route with
+  | Some (reference, expected_generation), _, _ ->
+    select_retained t ~window ?expected_generation reference
+  | None, Some destination, _ -> mount_named t ~window destination
+  | None, None, Some _ ->
+    Effect.of_thunk (fun () ->
+      if Windows.is_current t.windows window
+      then
+        set_notice
+          t
+          ~title:"Named session unavailable"
+          ~tone:Attention
+          "Select this session again under a current pairing in Library.")
+  | None, None, None -> Effect.Ignore
 ;;
 
 let close_session t session =
@@ -848,7 +925,7 @@ let open_named t ~window ~still_selected ~navigate ~failed opening =
            then Effect.Ignore
            else (
              match result with
-             | Ok reference -> navigate reference
+             | Ok destination -> navigate (Borrowed.route destination)
              | Error error -> failed error)
          in
          let unavailable () = runtime_failure "Could not open the named session." in
@@ -856,8 +933,13 @@ let open_named t ~window ~still_selected ~navigate ~failed opening =
            t
            ~f:(fun () ->
              let%bind.Result host, (opened : Borrowed.opened) = opening ~still_selected in
-             let%map.Result _ = install_named t host opened in
-             { Borrowed.host; reference = opened.reference })
+             match Borrowed.destination host opened with
+             | Error _ as error ->
+               Desktop_session.close opened.session;
+               error
+             | Ok destination ->
+               let%map.Result _ = install_named t host opened in
+               destination)
            ~deliver:(function
              | Error _ -> finish (Error (unavailable ()))
              | Ok (Error error) -> finish (Error error)
@@ -872,8 +954,7 @@ let open_named t ~window ~still_selected ~navigate ~failed opening =
                      ~apply:(fun verified ->
                        Result.iter verified ~f:(fun () ->
                          Borrowed.remember t.borrowed destination);
-                       result
-                       := Some (Result.map verified ~f:(fun () -> destination.reference))))
+                       result := Some (Result.map verified ~f:(fun () -> destination))))
                  ~deliver:(fun _ ->
                    let settled = Option.value !result ~default:(Error (unavailable ())) in
                    finish settled);
@@ -932,19 +1013,25 @@ let open_library_selection
   | New_session _ ->
     failed (P.Error.invalid_request "Select a retained conversation to open it.")
   | Retained { expected; session } ->
-    let navigate reference =
+    let navigate route =
       let open Effect.Let_syntax in
       let%bind allowed =
         Effect.of_thunk (fun () ->
           let allowed = Windows.is_current t.windows window && still_selected () in
           if allowed
-          then t.search_target <- Option.map anchor ~f:(fun anchor -> expected, anchor);
+          then t.search_target <- Option.map anchor ~f:(fun anchor -> route, anchor);
           allowed)
       in
-      if allowed then navigate (Workbench.Route.Conversation reference) else Effect.Ignore
+      if allowed then navigate route else Effect.Ignore
     in
     (match admission.approval with
-     | Embedded -> navigate (P.Session_lifecycle.Expected.reference expected)
+     | Embedded ->
+       navigate
+         (Selected_conversation
+            { reference = P.Session_lifecycle.Expected.reference expected
+            ; generation = P.Session_lifecycle.Expected.generation expected
+            ; approval = None
+            })
      | Named profile ->
        activate_named
          t
@@ -960,7 +1047,7 @@ let open_library_selection
 ;;
 
 let reconnect_named t mounted (destination : Borrowed.destination) =
-  let { Borrowed.host; reference } = destination in
+  let { Borrowed.host; reference; _ } = destination in
   let owned = Conversation.owner mounted in
   let window = Windows.current t.windows in
   let still_selected () =
@@ -995,7 +1082,7 @@ let reconnect_named t mounted (destination : Borrowed.destination) =
           let%map.Result replacement = install_named t host opened in
           let still_selecting () =
             Option.exists window ~f:(Windows.is_current t.windows)
-            && Workbench.Route.equal t.route (Conversation reference)
+            && Route.equal t.route (Borrowed.route destination)
             && Borrowed.is_current t.borrowed destination
           in
           Borrowed_host.publish_current host ~still_selecting ~apply:(function
@@ -1029,18 +1116,24 @@ let reconnect t mounted =
   Effect.bind
     (Effect.of_thunk (fun () ->
        let owned = Conversation.owner mounted in
-       match Borrowed.find t.borrowed (Conversation.reference mounted), t.host with
-       | Some destination, _ -> reconnect_named t mounted destination
-       | None, Some host
+       match named_destination t, local_selection t.route, t.host with
+       | Some destination, _, _ -> reconnect_named t mounted destination
+       | None, Some (_, expected_generation), Some host
          when Conversation.current mounted
               && (not t.selecting)
               && Conversation.needs_reopen owned ->
-         reopen_owned t host (Conversation.reference mounted) owned ~finish:(function
+         reopen_owned
+           t
+           host
+           (Conversation.reference mounted)
+           owned
+           ~expected_generation
+           ~finish:(function
            | Ok _ -> Effect.Ignore
            | Error error ->
              Effect.of_thunk (fun () ->
                failed t ~title:"Session access unavailable" error))
-       | None, _ -> Conversation.reattach mounted))
+       | None, _, _ -> Conversation.reattach mounted))
     ~f:Fn.id
 ;;
 
@@ -1062,7 +1155,8 @@ let bind_window t window =
     t.search_target <- None;
     Pool.Selection.invalidate t.route_epoch);
   match t.route with
-  | Conversation reference -> Effect.Expert.handle (select_retained t ~window reference)
+  | Conversation _ | Selected_conversation _ ->
+    Effect.Expert.handle (select_current t ~window)
   | Library ->
     Library_browser.show t.library;
     refresh_library_hosts t
@@ -1099,6 +1193,7 @@ let create_with_host t form ~name host =
     t
     host
     ~reference:None
+    ~expected_generation:None
     ~choose_session:(fun () ->
       let open Result.Let_syntax in
       let%bind defaults = Local_host.new_session host ~name in
@@ -1225,14 +1320,14 @@ let connect_and_create t form ~name source =
     Effect.Ignore)
 ;;
 
-let navigate_from_form t form reference =
+let navigate_from_form t form route =
   let open Effect.Let_syntax in
   let%bind () =
     Effect.of_thunk (fun () ->
       if current_form t form then t.form <- None;
       publish t)
   in
-  Setup.navigate form (Workbench.Route.Conversation reference)
+  Setup.navigate form route
 ;;
 
 let refuse_form t form error =
@@ -1357,10 +1452,7 @@ let visit t ~window route =
           Library_organizer.hide (organizer t);
           Library_browser.hide t.library);
         t.search_target
-        <- Option.filter t.search_target ~f:(fun (expected, _) ->
-             Workbench.Route.equal
-               route
-               (Conversation (P.Session_lifecycle.Expected.reference expected)));
+        <- Option.filter t.search_target ~f:(fun (target, _) -> Route.equal route target);
         retire_view t;
         t.route <- route;
         Pool.Selection.invalidate t.route_epoch;
@@ -1372,7 +1464,7 @@ let visit t ~window route =
   then Effect.Ignore
   else (
     match route with
-    | Workbench.Route.Conversation reference -> select_retained t ~window reference
+    | Workbench.Route.Conversation _ | Selected_conversation _ -> select_current t ~window
     | Library ->
       Effect.of_thunk (fun () ->
         Library_browser.show t.library;

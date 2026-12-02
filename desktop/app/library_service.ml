@@ -93,6 +93,8 @@ module Scope = struct
       List.mem response.enabled_features feature ~equal:String.equal)
   ;;
 
+  let is_verified t = verified t (fun _ -> true)
+
   let same_approval left right =
     P.Id.Server.equal left.server_id right.server_id
     && P.Id.Principal.equal left.principal_id right.principal_id
@@ -264,6 +266,29 @@ module Selection = struct
       ; authentication_kind = t.scope.authentication_kind
       ; subject = t.subject
       })
+  ;;
+
+  let for_catalog_row scope (row : P.Session_catalog.t) =
+    let open Result.Let_syntax in
+    let%bind () = Scope.check scope in
+    if
+      row.archived
+      || not (P.Session_lifecycle.Result.Admission.equal row.admission Automatic)
+    then
+      Error
+        (P.Error.invalid_request "Restore or allow resume before opening this session.")
+    else (
+      let reference =
+        P.Session_ref.create ~server_id:(Scope.server_id scope) ~session_id:row.session.id
+      in
+      let%map expected =
+        P.Session_lifecycle.Expected.create
+          ~reference
+          ~generation:row.session.generation
+          ~session_revision:row.session.revision
+          ~lifecycle_revision:row.lifecycle_revision
+      in
+      { scope; subject = Retained { expected; session = row.session } })
   ;;
 
   let for_create scope ~prompt ~workspace =

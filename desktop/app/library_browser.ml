@@ -354,6 +354,13 @@ let host t =
   Option.map t.scope ~f:(fun s -> s.label, s.local, Service.Scope.server_id s.authority)
 ;;
 
+let verified_host t =
+  Option.bind t.scope ~f:(fun s ->
+    Option.some_if
+      (s.visible && s.presented && Service.Scope.is_verified s.authority)
+      s.label)
+;;
+
 let authority t = Option.map t.scope ~f:(fun s -> s.authority)
 let id t = Option.map t.scope ~f:(fun s -> s.id)
 
@@ -617,14 +624,16 @@ let open_hit t hit ~activate =
       admit s ~read ~activate))
 ;;
 
-let open_session t ~authority reference ~activate =
+let open_session t ~authority row ~activate =
   change t (fun s ->
     if phys_equal s.authority authority
     then
       admit
         s
         ~read:(fun authority ->
-          Result.map (select_retained authority reference) ~f:(fun admitted ->
-            admitted, None))
+          let open Result.Let_syntax in
+          let%bind selection = Service.Selection.for_catalog_row authority row in
+          let%map admitted = Service.Selection.admission selection in
+          admitted, None)
         ~activate)
 ;;

@@ -128,8 +128,13 @@ let library_search_view t searches ~layout ~resources =
       ])
 ;;
 
-let context_button state ~window ~layout reference =
-  let unavailable = State.notice state in
+let context_button state ~window (context : Workbench.context) =
+  let layout = context.layout in
+  let unavailable =
+    if Workbench.Route.equal context.route (State.last_route state)
+    then State.notice state
+    else None
+  in
   let title, explanation =
     Option.value_map
       unavailable
@@ -144,7 +149,7 @@ let context_button state ~window ~layout reference =
       Desktop_theme.button
         ~compact:(Workbench.Layout.compact layout)
         ~label:"Try again"
-        ~on_press:(fun () -> State.select_retained state ~window reference)
+        ~on_press:(fun () -> State.select_current state ~window)
         ())
   in
   { Workbench.title = "Conversation"
@@ -234,9 +239,14 @@ let exact_editors state window changes graph =
     graph
 ;;
 
-let conversation t window reference context resources editors =
+let conversation t window reference (context : Workbench.context) resources editors =
   let module Conversation = Ochat_desktop_conversation.Conversation_view in
-  match State.active t reference with
+  let active =
+    if Workbench.Route.equal context.route (State.last_route t)
+    then State.active t reference
+    else None
+  in
+  match active with
   | Some mounted ->
     let editor =
       Option.filter
@@ -308,7 +318,7 @@ let conversation t window reference context resources editors =
       ~reading:(Mounted.reading_presentation mounted)
       ?history_page:(Mounted.history_page mounted)
       ()
-  | None -> context_button t ~window ~layout:context.layout reference
+  | None -> context_button t ~window context
 ;;
 
 let component t ~env ~app ~resources ~window ~width ~height graph =

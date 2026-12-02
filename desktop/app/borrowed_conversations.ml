@@ -5,10 +5,12 @@ module Pool = Desktop_session_pool
 module Origin = Pool.Origin
 module Conversation = Desktop_conversation
 module Controller = Desktop_session.Controller
+module Route = Ochat_desktop_ui.Workbench.Route
 
 type destination =
   { host : Borrowed_host.t
   ; reference : P.Session_ref.t
+  ; generation : int
   }
 
 type opened =
@@ -86,22 +88,60 @@ let watch t ~revoked ~confirmed ~unavailable ~failed =
       failed host error)
 ;;
 
-let find t reference =
+let approval destination = Borrowed_host.approval_id destination.host
+
+let find t ~approval:requested ~reference ~generation =
   List.find t.destinations ~f:(fun destination ->
-    P.Session_ref.equal destination.reference reference)
+    Route.Approval_id.equal requested (approval destination)
+    && P.Session_ref.equal reference destination.reference
+    && Int.equal generation destination.generation)
 ;;
 
 let remember t (destination : destination) =
   let rest =
     List.filter t.destinations ~f:(fun item ->
-      not (P.Session_ref.equal item.reference destination.reference))
+      not
+        (Route.Approval_id.equal (approval item) (approval destination)
+         && P.Session_ref.equal item.reference destination.reference))
   in
   t.destinations <- List.take (destination :: rest) Desktop_drafts.capacity
 ;;
 
 let is_current t (destination : destination) =
-  Option.exists (find t destination.reference) ~f:(fun stored ->
-    phys_equal stored.host destination.host)
+  Option.is_some
+    (find
+       t
+       ~approval:(approval destination)
+       ~reference:destination.reference
+       ~generation:destination.generation)
+;;
+
+let route (destination : destination) =
+  Route.Selected_conversation
+    { reference = destination.reference
+    ; generation = destination.generation
+    ; approval = Some (approval destination)
+    }
+;;
+
+let destination host (opened : opened) =
+  let opened_incarnation =
+    Controller.observed_incarnation (Desktop_session.controller opened.session)
+  in
+  match opened_incarnation with
+  | Some expected
+    when P.Session_ref.equal
+           (P.Session_lifecycle.Expected.reference expected)
+           opened.reference ->
+    Ok
+      { host
+      ; reference = opened.reference
+      ; generation = P.Session_lifecycle.Expected.generation expected
+      }
+  | Some _ | None ->
+    Error
+      (P.Error.invalid_request
+         "The named runtime did not verify the selected incarnation.")
 ;;
 
 let principal host =

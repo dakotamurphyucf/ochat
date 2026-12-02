@@ -5,6 +5,7 @@ type t
 type destination =
   { host : Borrowed_host.t
   ; reference : P.Session_ref.t
+  ; generation : int
   }
 
 type opened =
@@ -30,7 +31,16 @@ val watch
   -> unit
 
 val profiles_changed : t -> unit
-val find : t -> P.Session_ref.t -> destination option
+
+val find
+  :  t
+  -> approval:Ochat_desktop_ui.Workbench.Route.Approval_id.t
+  -> reference:P.Session_ref.t
+  -> generation:int
+  -> destination option
+
+val destination : Borrowed_host.t -> opened -> (destination, P.Error.t) result
+val route : destination -> Ochat_desktop_ui.Workbench.Route.t
 val remember : t -> destination -> unit
 val is_current : t -> destination -> bool
 val principal : Borrowed_host.t -> P.Id.Principal.t
