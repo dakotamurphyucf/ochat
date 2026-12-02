@@ -25,11 +25,12 @@ val organizer : t -> Library_organizer.t
 val library_hosts : t -> Library_hosts.t
 val select_library_host : t -> Library_hosts.selection -> Workbench.action
 
-val open_search_result
+val open_library_selection
   :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Library_browser.activation
+  -> Agent_protocol.History.Window_request.anchor option
   -> navigate:(Workbench.Route.t -> Workbench.action)
-  -> Agent_protocol.Session_ref.t
-  -> Agent_protocol.History.Window_request.anchor
   -> Workbench.action
 
 val catalog : t -> Session_library.catalog

@@ -33,7 +33,8 @@ type t =
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
   ; organizer : Library_organizer.t Lazy.t
-  ; mutable search_target : (P.Session_ref.t * P.History.Window_request.anchor) option
+  ; mutable search_target :
+      (P.Session_lifecycle.Expected.t * P.History.Window_request.anchor) option
   ; mutable notice : notice option
   ; mutable form : Setup.t option
   ; mutable selecting : bool
@@ -205,12 +206,6 @@ let select_library_host t target =
       publish t))
 ;;
 
-let open_search_result t ~navigate reference anchor =
-  let open Effect.Let_syntax in
-  let%bind () = Effect.of_thunk (fun () -> t.search_target <- Some (reference, anchor)) in
-  navigate (Workbench.Route.Conversation reference)
-;;
-
 let form_fields t form =
   Setup.fields
     form
@@ -282,13 +277,24 @@ let run t ~f ~deliver =
 
 let reveal_search_target t mounted =
   match t.search_target, Conversation.state mounted with
-  | Some (reference, anchor), Some state
+  | Some (expected, anchor), Some state
     when current_session t mounted
-         && P.Session_ref.equal reference (Conversation.reference mounted) ->
+         && P.Session_ref.equal
+              (P.Session_lifecycle.Expected.reference expected)
+              (Conversation.reference mounted) ->
     (match Controller.State.view state with
      | Ready _ ->
        t.search_target <- None;
-       Effect.Expert.handle (Conversation.read_at mounted anchor)
+       if
+         Option.exists (Conversation.generation mounted) ~f:(fun generation ->
+           Int.equal generation (P.Session_lifecycle.Expected.generation expected))
+       then Effect.Expert.handle (Conversation.read_at mounted anchor)
+       else
+         set_notice
+           t
+           ~title:"Search result changed"
+           ~tone:Secondary
+           "Search again to find this excerpt in the current conversation."
      | Opening | Recovering _ | Created_unattached _ | Unattached _ -> ()
      | Detached | Failed _ | Access_fenced _ -> t.search_target <- None)
   | _ -> ()
@@ -864,6 +870,45 @@ let activate_named
     ~f:Fn.id
 ;;
 
+let open_library_selection
+      t
+      ~window
+      (activation : Library_browser.activation)
+      anchor
+      ~navigate
+  =
+  let { Library_browser.admission; still_selected; failed } = activation in
+  match admission.subject with
+  | New_session _ ->
+    failed (P.Error.invalid_request "Select a retained conversation to open it.")
+  | Retained { expected; session } ->
+    let navigate reference =
+      let open Effect.Let_syntax in
+      let%bind () =
+        Effect.of_thunk (fun () ->
+          t.search_target <- Option.map anchor ~f:(fun anchor -> expected, anchor))
+      in
+      navigate (Workbench.Route.Conversation reference)
+    in
+    (match admission.approval with
+     | Embedded ->
+       if still_selected ()
+       then navigate (P.Session_lifecycle.Expected.reference expected)
+       else Effect.Ignore
+     | Named profile ->
+       activate_named
+         t
+         ~window
+         ~profile
+         ~server_id:admission.server_id
+         ~principal_id:admission.principal_id
+         ~authentication_kind:admission.authentication_kind
+         ~subject:(Retained { expected; session })
+         ~still_selected
+         ~navigate
+         ~failed)
+;;
+
 let reconnect_named t mounted (destination : Borrowed.destination) =
   let { Borrowed.host; reference } = destination in
   let owned = Conversation.owner mounted in
@@ -1179,8 +1224,10 @@ let visit t ~window route =
           Library_organizer.hide (organizer t);
           Library_browser.hide t.library);
         t.search_target
-        <- Option.filter t.search_target ~f:(fun (reference, _) ->
-             Workbench.Route.equal route (Conversation reference));
+        <- Option.filter t.search_target ~f:(fun (expected, _) ->
+             Workbench.Route.equal
+               route
+               (Conversation (P.Session_lifecycle.Expected.reference expected)));
         retire_view t;
         t.route <- route;
         Pool.Selection.invalidate t.route_epoch;

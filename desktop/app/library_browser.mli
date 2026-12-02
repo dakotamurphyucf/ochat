@@ -24,6 +24,12 @@ type hit =
   ; anchor : P.History.Window_request.anchor
   }
 
+type activation = private
+  { admission : Library_service.Selection.admission
+  ; still_selected : unit -> bool
+  ; failed : P.Error.t -> Workbench.action
+  }
+
 type results =
   | Sessions_page
   | Search_page
@@ -115,12 +121,12 @@ val close_context : t -> Workbench.action
 val open_hit
   :  t
   -> P.Search_hit.t
-  -> open_session:(P.Session_ref.t -> P.History.Window_request.anchor -> Workbench.action)
+  -> activate:(activation -> P.History.Window_request.anchor option -> Workbench.action)
   -> Workbench.action
 
 val open_session
   :  t
   -> authority:Library_service.Scope.t
   -> P.Session_ref.t
-  -> navigate:(P.Session_ref.t -> Workbench.action)
+  -> activate:(activation -> P.History.Window_request.anchor option -> Workbench.action)
   -> Workbench.action

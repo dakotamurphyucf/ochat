@@ -26,6 +26,12 @@ type hit =
   ; anchor : P.History.Window_request.anchor
   }
 
+type activation =
+  { admission : Service.Selection.admission
+  ; still_selected : unit -> bool
+  ; failed : P.Error.t -> Workbench.action
+  }
+
 type results =
   | Sessions_page
   | Search_page
@@ -540,32 +546,85 @@ let close_context t =
     s.changed ())
 ;;
 
-let open_hit t hit ~open_session =
-  with_hit t hit ~receive:(fun _ result ->
-    Effect.Expert.handle (open_session (P.Search_hit.session result.hit) result.anchor))
+let admit s ~read ~activate =
+  retire_context s;
+  s.notice <- None;
+  s.changed ();
+  let request = s.context_request in
+  let still_selected () =
+    !(s.live)
+    && s.visible
+    && s.presented
+    && phys_equal request s.context_request
+    && Service.Scope.is_current s.authority
+  in
+  let fail error =
+    if still_selected ()
+    then (
+      s.notice <- Some error;
+      s.changed ())
+  in
+  let authority = Service.Scope.restrict s.authority ~current:still_selected in
+  run
+    s
+    ~f:(fun () -> read authority)
+    ~deliver:(fun result ->
+      if still_selected ()
+      then (
+        match result with
+        | Error error -> fail error
+        | Ok (admission, anchor) ->
+          let failed error = Effect.of_thunk (fun () -> fail error) in
+          (* The authority lease only installs the delivery. Opening a
+             runtime can suspend and must happen after the lease is released. *)
+          if
+            not
+              (Scope.Expert.try_enqueue s.app_scope (fun () ->
+                 if still_selected ()
+                 then
+                   Effect.Expert.handle
+                     (activate { admission; still_selected; failed } anchor)))
+          then fail (P.Error.invalid_request "Could not open the selected session.")))
 ;;
 
-let open_session t ~authority reference ~navigate =
+let select_retained authority reference =
+  let open Result.Let_syntax in
+  let%bind selection = Service.Selection.for_retained authority reference in
+  Service.Selection.admission selection
+;;
+
+let open_hit t hit ~activate =
+  change t (fun s ->
+    Option.iter s.search ~f:(fun query ->
+      let read authority =
+        let open Result.Let_syntax in
+        let%bind result = Service.Search.open_hit query hit in
+        let changed () =
+          Error (P.Error.invalid_request "The result changed. Search again to find it.")
+        in
+        match result with
+        | Changed _ | Unavailable -> changed ()
+        | Current { hit; context = _ } ->
+          let%bind admission = select_retained authority (P.Search_hit.session hit) in
+          (match admission.subject with
+           | Retained { expected; session = _ }
+             when Int.equal
+                    (P.Session_lifecycle.Expected.generation expected)
+                    (P.Search_hit.generation hit) ->
+             Ok (admission, Some (Service.Search.anchor hit))
+           | Retained _ | New_session _ -> changed ())
+      in
+      admit s ~read ~activate))
+;;
+
+let open_session t ~authority reference ~activate =
   change t (fun s ->
     if phys_equal s.authority authority
-    then (
-      retire_context s;
-      let request = s.context_request in
-      run
+    then
+      admit
         s
-        ~f:(fun () ->
-          let open Result.Let_syntax in
-          let%bind selected = Service.Selection.for_retained s.authority reference in
-          Service.Selection.subject selected)
-        ~deliver:(fun result ->
-          if phys_equal request s.context_request
-          then (
-            match result with
-            | Ok (Service.Selection.Retained { expected; _ }) ->
-              Effect.Expert.handle
-                (navigate (P.Session_lifecycle.Expected.reference expected))
-            | Ok (New_session _) -> ()
-            | Error error ->
-              s.notice <- Some error;
-              s.changed ()))))
+        ~read:(fun authority ->
+          Result.map (select_retained authority reference) ~f:(fun admitted ->
+            admitted, None))
+        ~activate)
 ;;

@@ -377,9 +377,9 @@ let context_view t (data : Browser.hit) ~open_at =
      @ [ View.row
            ~style:(style [ Gap (px 8.); Wrap Wrap ])
            ([ button ~label:"Close context" (fun () -> Browser.close_context t) ]
-            @ List.map (Option.to_list open_at) ~f:(fun open_session ->
+            @ List.map (Option.to_list open_at) ~f:(fun activate ->
               button ~label:"Open in conversation" ~kind:Primary_button (fun () ->
-                Browser.open_hit t data.hit ~open_session)))
+                Browser.open_hit t data.hit ~activate)))
        ])
 ;;
 

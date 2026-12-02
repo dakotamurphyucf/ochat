@@ -352,17 +352,21 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         let new_session =
           Some (fun () -> State.new_session t ~navigate:context.navigate)
         in
+        let activate selection anchor =
+          State.open_library_selection
+            t
+            ~window
+            selection
+            anchor
+            ~navigate:context.navigate
+        in
         let open_session =
           Option.map (Library_browser.authority browser) ~f:(fun authority reference ->
-            Library_browser.open_session
-              browser
-              ~authority
-              reference
-              ~navigate:(fun reference ->
-                context.Workbench.navigate (Conversation reference)))
+            Library_browser.open_session browser ~authority reference ~activate)
         in
         match Library_browser.host browser with
         | Some (host_name, local, _) ->
+          let can_open = local || allow View_session_transcript in
           Library_view.render
             browser
             ~resources
@@ -371,11 +375,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~host_picker
             ~search:(library_search_view t search ~layout ~resources)
             ~new_session:(if local then new_session else None)
-            ~open_session:(if local then open_session else None)
-            ~open_at:
-              (Option.some_if
-                 local
-                 (State.open_search_result t ~navigate:context.navigate))
+            ~open_session:(if can_open then open_session else None)
+            ~open_at:(Option.some_if can_open activate)
             ~manage:
               (if allow Send_messages || allow Delete_sessions
                then

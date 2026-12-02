@@ -630,7 +630,8 @@ let render organizer library form ~layout ~resources ~name ~tags =
         narrow
       | _ -> false
     in
-    Option.some_if fixed_actions
+    Option.some_if
+      fixed_actions
       (let height = Workbench.Layout.height layout in
        (* Reserve space for a wrapping heading and fixed, independently clickable actions. *)
        let chrome = if narrow then 220. else 166. in
