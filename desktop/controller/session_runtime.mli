@@ -20,6 +20,17 @@ val with_local
   -> f:(t -> ('a, Agent_protocol.Error.t) result)
   -> ('a, Agent_protocol.Error.t) result
 
+(** Own an explicit durable Embedded catalog for the same controller lifecycle
+    as [with_local]. Discover rows through a verified [connect] and the existing
+    catalog client. The runtime joins controllers before releasing the host. *)
+val with_local_catalog
+  :  sw:Eio.Switch.t
+  -> env:Eio_unix.Stdenv.base
+  -> ?daemon_options:Agent_server.Daemon.options
+  -> Agent_server.Embedded.Local_catalog.t
+  -> f:(t -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
+
 (** [connect] supplies a fresh, exclusively owned client on every successful
     call, closing any partially opened connection if it is cancelled.
     [authority] comes from trusted discovery or an earlier verified connection. Every actual connection is verified before session requests. *)

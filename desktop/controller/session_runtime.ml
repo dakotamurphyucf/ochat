@@ -48,22 +48,36 @@ let with_clients ~authority ~open_client ~select_retained ~f =
     Exn.protect ~f:(fun () -> f t) ~finally:(fun () -> Eio.Promise.resolve quit ()))
 ;;
 
+let with_embedded_clients host ~f =
+  match C.Connection.initialization (Agent_server.Embedded.host_connection host) with
+  | None ->
+    Error
+      (P.Error.create
+         Internal_error
+         ~message:"the embedded host has no initialized local authority"
+         ~retryable:false
+         ())
+  | Some initialized ->
+    with_clients
+      ~authority:(Authority.of_initialized initialized)
+      ~open_client:(fun () -> Agent_server.Embedded.connect_host host)
+      ~select_retained:(Some (Agent_server.Embedded.select_session host))
+      ~f
+;;
+
 let with_local ~sw ~env ?daemon_options options ~f =
   Agent_server.Embedded.with_local_host ~sw ~env ?daemon_options options ~f:(fun host ->
-    match C.Connection.initialization (Agent_server.Embedded.host_connection host) with
-    | None ->
-      Error
-        (P.Error.create
-           Internal_error
-           ~message:"the embedded host has no initialized local authority"
-           ~retryable:false
-           ())
-    | Some initialized ->
-      with_clients
-        ~authority:(Authority.of_initialized initialized)
-        ~open_client:(fun () -> Agent_server.Embedded.connect_host host)
-        ~select_retained:(Some (Agent_server.Embedded.select_session host))
-        ~f)
+    with_embedded_clients host ~f)
+;;
+
+let with_local_catalog ~sw ~env ?daemon_options catalog ~f =
+  Agent_server.Embedded.Local_catalog.with_host
+    catalog
+    ~sw
+    ~env
+    ?daemon_options
+    ~f:(fun host -> with_embedded_clients host ~f)
+    ()
 ;;
 
 let with_borrowed ~authority ~connect ~f =

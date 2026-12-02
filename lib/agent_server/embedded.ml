@@ -696,7 +696,7 @@ let open_owned_host
   Embedded_host_cleanup.protect cleanup finish
 ;;
 
-let open_host
+let open_configured_host
       ~sw
       ~env
       ?(daemon_options = Daemon.default_options)
@@ -715,13 +715,105 @@ let open_host
       { daemon_options with startup_mode; extension_host = Embedded_durable }
     ~config
     ~tool_dir
-    ~home:(Some home)
+    ~home
     ~event_capacity
     ~temporary_root:None
     ()
 ;;
 
+let open_host
+      ~sw
+      ~env
+      ?daemon_options
+      ~startup_mode
+      ~config
+      ~tool_dir
+      ~home
+      ~event_capacity
+      ()
+  =
+  open_configured_host
+    ~sw
+    ~env
+    ?daemon_options
+    ~startup_mode
+    ~config
+    ~tool_dir
+    ~home:(Some home)
+    ~event_capacity
+    ()
+;;
+
 let close_host host = Embedded_host_cleanup.close host.cleanup
+
+let with_host_owner host ~f =
+  let open Result.Let_syntax in
+  let%bind result = Embedded_host_cleanup.protect host.cleanup (fun () -> f host) in
+  close_host host;
+  Ok result
+;;
+
+module Local_catalog = struct
+  type t =
+    { config : Config.t
+    ; home : string option
+    ; tool_dir : string
+    ; event_capacity : int
+    }
+
+  let configuration_error message =
+    Agent_protocol.Error.create Configuration_invalid ~message ~retryable:false ()
+  ;;
+
+  let create ~env ?project_sources ~(legacy : options) ~prompts ~workspaces () =
+    let open Result.Let_syntax in
+    let%bind root = Local_storage.durable_root legacy.storage ~home:legacy.home in
+    let%bind root =
+      Result.of_option
+        root
+        ~error:(configuration_error "a local catalog requires a durable store")
+    in
+    let%bind () =
+      match project_sources with
+      | None -> Ok ()
+      | Some sources ->
+        Project_source_configuration.validate sources
+        |> Result.map_error ~f:(fun failure ->
+          configuration_error (Core.Error.to_string_hum failure))
+    in
+    let primary = config ~project_sources legacy (Local_storage.Root.path root) in
+    let%map config =
+      Config_validator.extend_local_catalog ~env primary ~prompts ~workspaces
+      |> Result.map_error ~f:(fun diagnostics ->
+        List.map diagnostics ~f:(fun diagnostic -> diagnostic.Config.Diagnostic.message)
+        |> String.concat ~sep:"\n"
+        |> configuration_error)
+    in
+    { config
+    ; home = legacy.home
+    ; tool_dir = legacy.tool_dir
+    ; event_capacity = legacy.event_capacity
+    }
+  ;;
+
+  let with_host t ~sw ~env ?daemon_options ~f () =
+    let open Result.Let_syntax in
+    let%bind host =
+      open_configured_host
+        ~sw
+        ~env
+        ?daemon_options
+        ~startup_mode:On_demand
+        ~config:t.config
+        ~tool_dir:t.tool_dir
+        ~home:t.home
+        ~event_capacity:t.event_capacity
+        ()
+    in
+    with_host_owner host ~f
+  ;;
+end
+
 let host_connection host = host.connection
 let host_principal host = host.principal
 let host_connection_authority host = host.connection_authority ()
@@ -1154,9 +1246,7 @@ let with_local_host
       ?authoring_budget
       options
   in
-  let%bind result = Embedded_host_cleanup.protect host.cleanup (fun () -> f host) in
-  close_host host;
-  Ok result
+  with_host_owner host ~f
 ;;
 
 let start

@@ -139,6 +139,45 @@ val with_local_host
   -> f:(host -> ('a, Agent_protocol.Error.t) Result.t)
   -> ('a, Agent_protocol.Error.t) Result.t
 
+module Local_catalog : sig
+  type t
+
+  (** Compose the desktop operator's explicitly granted legacy source pair and
+      additional named entries in one durable local catalog. Keep the original
+      [legacy] paths when opening an existing single-source store. The added
+      names must be distinct and must reference this catalog's workspaces,
+      prompts and permission profile. Use absolute, normalized paths for
+      added sources. Keep names stable for the same configured sources across
+      restarts. Each prompt's availability is established by the
+      host on opening. [legacy] supplies the durable storage and host options.
+      An explicit durable root can be used without [legacy.home]. Additional
+      project sources require explicit trusted operator configuration. The
+      selected prompt and workspace paths confer no project-source grants. *)
+  val create
+    :  env:Eio_unix.Stdenv.base
+    -> ?project_sources:Project_source_configuration.t
+    -> legacy:options
+    -> prompts:Config.Prompt.t list
+    -> workspaces:Config.Workspace.t list
+    -> unit
+    -> (t, Agent_protocol.Error.t) Result.t
+
+  (** Open with the regular on-demand embedded owner and close it when the
+      callback returns. Discover admitted or unavailable entries with the
+      initialized connection and the shared [Agent_client.Catalog] methods.
+      Session creation uses the host's returned definition and workspace IDs.
+      As with [with_local_host], callback-owned clients must retire before
+      returning. *)
+  val with_host
+    :  t
+    -> sw:Eio.Switch.t
+    -> env:Eio_unix.Stdenv.base
+    -> ?daemon_options:Daemon.options
+    -> f:(host -> ('a, Agent_protocol.Error.t) Result.t)
+    -> unit
+    -> ('a, Agent_protocol.Error.t) Result.t
+end
+
 (** Borrow the host-owned, already initialized local connection on its owning
     Eio domain. Developer and REPL methods are usable only when installed and
     selected by this physical Initialize. Claim at most one notification lease;

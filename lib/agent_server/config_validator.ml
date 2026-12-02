@@ -2388,6 +2388,75 @@ let validate_references context workspaces prompts profiles grants =
   | None, None, None -> validate_grant_references context workspaces prompts grants
 ;;
 
+let extend_local_catalog ~env (primary : Config.t) ~prompts ~workspaces =
+  let context =
+    { env
+    ; source_file = primary.source_file
+    ; source_directory = Filename.dirname primary.source_file
+    }
+  in
+  let open Result.Let_syntax in
+  let validate_id path id =
+    identifier context path (Sexp.Atom id) |> Result.map ~f:ignore
+  in
+  let validate_path path source =
+    if
+      Filename.is_absolute source
+      && (not (String.mem source '\000'))
+      && String.equal source (normalize_absolute source)
+    then Ok ()
+    else
+      fail
+        context
+        ~code:"config.invalid_path"
+        ~path
+        ~message:"configured source path must be absolute and normalized"
+        ~remediation:
+          "Supply a normalized absolute path to the explicitly selected source."
+  in
+  let validate_workspace (workspace : Config.Workspace.t) =
+    let%bind () = validate_id "workspaces[].id" workspace.id in
+    match workspace.source with
+    | Physical path -> validate_path "workspaces[].source.physical" path
+    | Temporary { managed_root; _ } ->
+      (match managed_root with
+       | None -> Ok ()
+       | Some root -> validate_path "workspaces[].source.managed_root" root)
+  in
+  let validate_prompt (prompt : Config.Prompt.t) =
+    let%bind () = validate_id "prompts[].id" prompt.id in
+    let%bind () = validate_path "prompts[].path" prompt.path in
+    match prompt.runtime_policy with
+    | None -> Ok ()
+    | Some policy -> validate_id "prompts[].runtime_policy" policy
+  in
+  let%bind () = Result.all_unit (List.map workspaces ~f:validate_workspace) in
+  let%bind () = Result.all_unit (List.map prompts ~f:validate_prompt) in
+  let config =
+    { primary with
+      prompts = primary.prompts @ prompts
+    ; workspaces = primary.workspaces @ workspaces
+    }
+  in
+  let%bind () =
+    validate_duplicates
+      context
+      config.workspaces
+      config.prompts
+      config.permission_profiles
+      config.manifest_grants
+  in
+  let%map () =
+    validate_references
+      context
+      config.workspaces
+      config.prompts
+      config.permission_profiles
+      config.manifest_grants
+  in
+  config
+;;
+
 let validate_workspace_paths context workspaces =
   match
     List.find_map workspaces ~f:(fun workspace ->

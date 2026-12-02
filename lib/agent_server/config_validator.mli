@@ -11,6 +11,17 @@ val validate
   -> Config_parser.Raw_config.t
   -> (Config.t, Config.Diagnostic.t list) result
 
+(** Add named rows and check references for a composed local catalog.
+    Added file paths must already be absolute and normalized. Legacy paths
+    preserve their exact original source intent. Existing host catalog
+    admission resolves each definition's current availability. *)
+val extend_local_catalog
+  :  env:Eio_unix.Stdenv.base
+  -> Config.t
+  -> prompts:Config.Prompt.t list
+  -> workspaces:Config.Workspace.t list
+  -> (Config.t, Config.Diagnostic.t list) result
+
 (** Read one explicitly selected local file containing the value of the daemon's
     [recovery_capacity] setting. Uses the same target and reserve validation,
     with bounded input and syntax. [off] yields [None]. *)
