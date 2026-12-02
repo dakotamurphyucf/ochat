@@ -466,6 +466,42 @@ let attach_initialized ~sw ~clock ~connection ~reconnect ~session_id ~mode ?hist
     ?max_inbound_event_bytes:None
 ;;
 
+let attach_observed_initialized
+      ~sw
+      ~clock
+      ~connection:(connection, initialized_as)
+      ~(request : Agent_protocol.Session_lifecycle.Observed_attach.t)
+      ?on_update
+      ?on_status
+      ?on_error
+      ()
+  =
+  let module A = Agent_protocol.Session_lifecycle.Observed_attach in
+  make
+    ~sw
+    ~clock
+    ~candidate:(verified (connection, initialized_as))
+    ~reconnect:None
+    ~session_id:(Agent_protocol.Session_ref.session_id (A.reference request))
+    ~mode:(A.Mode.attachment_mode request.mode)
+    ~history_budget:(Some request.history_budget)
+    ~max_inbound_event_bytes:None
+    ~policy:default_policy
+    ~on_update
+    ~on_status
+    ~on_error
+    (fun ~initialized_as ~on_update ~on_error ->
+       Session_handle.attach_observed
+         ~sw
+         ~clock
+         ~connection
+         ~initialized_as
+         ~request
+         ~on_update
+         ~on_error
+         ())
+;;
+
 let create
       ~sw
       ~clock

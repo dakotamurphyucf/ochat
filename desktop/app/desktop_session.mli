@@ -10,6 +10,8 @@ val open_
   -> clock:_ Eio.Time.clock
   -> selection:Controller.Selection.t
   -> mode:Agent_protocol.Session.attachment_mode
+  -> ?can_dispatch:(unit -> (unit, Agent_protocol.Error.t) result)
+  -> unit
   -> (t, Agent_protocol.Error.t) Result.t
 
 val controller : t -> Controller.t

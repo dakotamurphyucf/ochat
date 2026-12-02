@@ -64,6 +64,19 @@ val attach_initialized
   -> unit
   -> (t, Agent_protocol.Error.t) result
 
+(** One bounded guarded attachment. Recovery is explicit: a replacement
+    physical connection needs a fresh verified observation and admission. *)
+val attach_observed_initialized
+  :  sw:Eio.Switch.t
+  -> clock:_ Eio.Time.clock
+  -> connection:Connection.t * Agent_protocol.Initialize.Response.t
+  -> request:Agent_protocol.Session_lifecycle.Observed_attach.t
+  -> ?on_update:(Projection.t -> unit)
+  -> ?on_status:(status -> unit)
+  -> ?on_error:(Agent_protocol.Error.t -> unit)
+  -> unit
+  -> (t, Agent_protocol.Error.t) result
+
 val create
   :  sw:Eio.Switch.t
   -> clock:_ Eio.Time.clock

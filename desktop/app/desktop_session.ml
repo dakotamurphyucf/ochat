@@ -15,15 +15,15 @@ let controller t = t.controller
 let binding t = t.binding
 let state t = Controller.Binding.read t.binding
 
-let open_ runtime ~clock ~selection ~mode =
+let open_ runtime ~clock ~selection ~mode ?can_dispatch () =
   let open Result.Let_syntax in
   let first_message_may_start =
     match selection with
-    | Controller.Selection.Create _ -> true
-    | Attach _ | Select_retained _ -> false
+    | Controller.Selection.Create _ | Create_verified _ -> true
+    | Attach _ | Attach_verified _ | Select_retained _ -> false
   in
   let%bind controller =
-    Controller.open_session ~clock ~runtime ~selection ~mode ()
+    Controller.open_session ~clock ~runtime ~selection ~mode ?can_dispatch ()
   in
   match Controller.bind controller with
   | Ok binding ->

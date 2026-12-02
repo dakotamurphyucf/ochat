@@ -52,6 +52,12 @@ let exists t ~origin ~f =
   List.exists t.recent ~f:(fun (key, owner) -> Origin.equal key.origin origin && f owner)
 ;;
 
+let retire_origin t ~origin ~retain =
+  t.recent
+  <- List.filter t.recent ~f:(fun (key, owner) ->
+       (not (Origin.equal key.origin origin)) || retain owner)
+;;
+
 let clear t = t.recent <- []
 
 let add t ~origin ~principal reference owner =

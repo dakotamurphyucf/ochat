@@ -35,6 +35,7 @@ val create
   :  env:Eio_unix.Stdenv.base
   -> app:Gpuio_eio.App.t
   -> window:Gpuio_eio.App.Window.t
+  -> approval_changed:(unit -> unit)
   -> t
 
 val changes : t -> int Bonsai.Cont.t

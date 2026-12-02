@@ -140,9 +140,11 @@ module Creation = struct
            ~error:(lifecycle_error "The host did not return a session identity."))
   ;;
 
-  let select runtime ~clock ~selection ~mode =
+  let select runtime ~clock ~selection ~mode ?can_dispatch () =
     let open Result.Let_syntax in
-    let%bind local = Desktop_session.open_ runtime ~clock ~selection ~mode in
+    let%bind local =
+      Desktop_session.open_ runtime ~clock ~selection ~mode ?can_dispatch ()
+    in
     match await_selection local with
     | Ok _ as result -> result
     | Error _ as result ->

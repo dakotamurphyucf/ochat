@@ -59,6 +59,7 @@ type t =
   { env : Eio_unix.Stdenv.base
   ; scope : Scope.t
   ; app_scope : Scope.t
+  ; approval_changed : unit -> unit
   ; home : string option
   ; store : (Runtime_profiles.t, P.Error.t) result
   ; changes : int Cont.Expert.Var.t
@@ -76,11 +77,12 @@ type t =
   ; mutable writing : bool
   }
 
-let create ~env ~app ~window =
+let create ~env ~app ~window ~approval_changed =
   let home = Sys.getenv "HOME" in
   { env
   ; scope = Window.scope window
   ; app_scope = Gpuio_eio.App.scope app
+  ; approval_changed
   ; home
   ; store = Runtime_profiles.create ~home
   ; changes = Cont.Expert.Var.create 0
@@ -603,7 +605,9 @@ let edit_pairing t modal ~step_revision =
 
 let write t ~admit change =
   Result.bind t.store ~f:(fun store ->
-    Runtime_profiles.update store ~env:t.env ~admit change)
+    let result = Runtime_profiles.update store ~env:t.env ~admit change in
+    t.approval_changed ();
+    result)
 ;;
 
 type completion =

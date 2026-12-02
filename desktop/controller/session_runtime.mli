@@ -43,7 +43,26 @@ val with_borrowed
   -> f:(t -> 'a)
   -> 'a
 
+(** Open borrowed clients in the runtime's client scope with the requested
+    decoder ceiling. The owner supplies a fresh exact Initialize from the
+    verified profile. The runtime supervises and joins its clients only. *)
+val with_borrowed_scoped
+  :  authority:Authority.t
+  -> verify:(unit -> (unit, Agent_protocol.Error.t) result)
+  -> connect:
+       (sw:Eio.Switch.t
+        -> max_inbound_event_bytes:int option
+        -> (Agent_client.Connection.t, Agent_protocol.Error.t) result)
+  -> f:(t -> 'a)
+  -> 'a
+
 val authority : t -> Authority.t
+
+(** Check current admission before a borrowed operation or visible readback.
+    Named runtimes perform this on their owning Eio domain. *)
+val verify : t -> (unit, Agent_protocol.Error.t) result
+
+val guarded_attachment : t -> bool
 
 (** Supervise work until the app runtime quits. The callback must observe
     [quitting] and return after closing its clients. *)

@@ -7,6 +7,11 @@ module Selection : sig
     | Create of Agent_protocol.Session.Spec.t
     | Attach of Agent_protocol.Session_ref.t
     | Select_retained of Agent_protocol.Session_lifecycle.Expected.t
+    | Attach_verified of Agent_protocol.Session_lifecycle.Expected.t
+    | Create_verified of
+        { spec : Agent_protocol.Session.Spec.t
+        ; prompt_revision : Agent_protocol.Id.Prompt_revision.t
+        }
 end
 
 module Pending : sig
@@ -57,6 +62,9 @@ end
 
 type t
 
+val observed_incarnation : t -> Agent_protocol.Session_lifecycle.Expected.t option
+val has_receipt_custody : t -> bool
+
 module Binding : sig
   type t
 
@@ -91,6 +99,7 @@ val open_session
   -> ?history_budget:Agent_protocol.History_budget.t
   -> ?max_inbound_event_bytes:int
   -> ?reconnect_policy:Agent_client.Reconnect.policy
+  -> ?can_dispatch:(unit -> (unit, Agent_protocol.Error.t) result)
   -> unit
   -> (t, Agent_protocol.Error.t) result
 

@@ -17,6 +17,9 @@ module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
 type clear = D.Stamp.t -> (Input.Snapshot.t, Input.Command_error.t) result Effect.t
 
+type verify_read =
+  still_selected:(unit -> bool) -> apply:((unit, P.Error.t) result -> unit) -> unit
+
 type notice =
   { title : string
   ; detail : string
@@ -47,6 +50,13 @@ type owned =
   ; mutable cancelling : bool
   }
 
+and observation =
+  | Live
+  | Borrowed of
+      { state : Controller.State.t option ref
+      ; verify_read : verify_read
+      }
+
 and t =
   { owned : owned
   ; id : Mount_id.t
@@ -54,6 +64,7 @@ and t =
   ; editable : bool
   ; draft : D.Entry.t
   ; window : App.Window.t
+  ; observation : observation
   ; mutable clear : clear option
   ; mutable pending_clear : submission option
   ; mutable history_page : C.Session_handle.history_page option
@@ -80,7 +91,7 @@ let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~descri
   }
 ;;
 
-let mount owned ~window ~draft =
+let mount owned ~window ~verify_read ~draft =
   let open Result.Let_syntax in
   let%map binding = Controller.bind (Desktop_session.controller owned.local) in
   let editable, draft =
@@ -96,6 +107,11 @@ let mount owned ~window ~draft =
     ; editable
     ; draft
     ; window
+    ; observation =
+        (match verify_read with
+         | None -> Live
+         | Some verify_read ->
+           Borrowed { state = ref (Desktop_session.state owned.local); verify_read })
     ; clear = None
     ; pending_clear = None
     ; history_page = None
@@ -148,8 +164,36 @@ let run owned ~f ~deliver =
 ;;
 
 let owner t = t.owned
+let session owned = owned.local
 let local t = t.owned.local
-let state t = if current t then Desktop_session.state (local t) else None
+
+let state t =
+  if not (current t)
+  then None
+  else (
+    match t.observation with
+    | Live -> Desktop_session.state (local t)
+    | Borrowed { state; _ } -> !state)
+;;
+
+let refresh_observation t =
+  match t.observation with
+  | Live -> ()
+  | Borrowed { state; _ } -> state := Desktop_session.state (local t)
+;;
+
+let suspend_observation t =
+  match t.observation with
+  | Live -> ()
+  | Borrowed { state; _ } -> state := None
+;;
+
+let publish_read t ~apply =
+  match t.observation with
+  | Live -> apply (Ok ())
+  | Borrowed { verify_read; _ } ->
+    verify_read ~still_selected:(fun () -> current t) ~apply
+;;
 
 let generation t =
   Option.bind (state t) ~f:(fun state ->
@@ -187,6 +231,13 @@ let may_own_work owned =
   || owned.commands <> 0
   || Option.is_some owned.uncertain_submission
   || Desktop_session.may_own_work owned.local
+;;
+
+let has_receipt_custody owned =
+  owned.submitting
+  || owned.commands <> 0
+  || Option.is_some owned.uncertain_submission
+  || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
 
 let has_active_turn owned =
@@ -262,7 +313,8 @@ let can_show_draft t =
   && current t
   && Option.exists (state t) ~f:(fun state ->
     match Controller.State.view state with
-    | Ready _ | Recovering (Some _, _) -> true
+    | Ready { mode = Owner_read_write | Read_write; _ } | Recovering (Some _, _) -> true
+    | Ready { mode = Read_only; _ } -> false
     | Opening | Unattached _ | Created_unattached _
     | Recovering (None, _)
     | Failed _ | Access_fenced _ | Detached -> false)
@@ -275,7 +327,7 @@ let is_submitting mounted = mounted.owned.submitting
 let is_cancelling mounted = mounted.owned.cancelling
 
 let history_page mounted =
-  if current mounted
+  if Option.is_some (state mounted)
   then
     Option.filter mounted.history_page ~f:(fun page ->
       match Desktop_session.history_page_status (local mounted) page with
@@ -293,7 +345,7 @@ let retire_stale_history t =
 
 let can_send mounted =
   mounted.editable
-  && current mounted
+  && can_show_draft mounted
   && (not (is_submitting mounted))
   && Option.is_none mounted.pending_clear
   && Option.is_none mounted.owned.uncertain_submission
@@ -302,6 +354,7 @@ let can_send mounted =
 
 let can_start mounted =
   current mounted
+  && Option.is_some (state mounted)
   && (not (is_submitting mounted))
   && Desktop_session.may_start (local mounted)
 ;;
@@ -334,6 +387,7 @@ let can_reconcile mounted =
 
 let can_read_older mounted =
   (not mounted.history_pending)
+  && Option.is_some (state mounted)
   && Option.is_some (Desktop_session.older_position (local mounted) mounted.history_page)
 ;;
 
@@ -700,7 +754,7 @@ let read_older t =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match Desktop_session.older_position (local t) t.history_page with
-       | Some position when current t && not t.history_pending ->
+       | Some position when can_read_older t ->
          t.history_pending <- true;
          publish t;
          offer
@@ -712,13 +766,14 @@ let read_older t =
                ~binding:view
                ~position)
            ~deliver:(fun result ->
-             t.history_pending <- false;
-             (match Result.join result with
-              | Ok page ->
-                t.history_page <- Some page;
-                retire_stale_history t;
-                publish t
-              | Error error -> failed t.owned ~title:"Earlier history unavailable" error);
+             publish_read t ~apply:(fun allowed ->
+               t.history_pending <- false;
+               match Result.bind allowed ~f:(fun () -> Result.join result) with
+               | Ok page ->
+                 t.history_page <- Some page;
+                 retire_stale_history t;
+                 publish t
+               | Error error -> failed t.owned ~title:"Earlier history unavailable" error);
              Effect.Ignore)
        | _ -> Effect.Ignore))
     ~f:Fn.id

@@ -28,11 +28,18 @@ type t =
   ; domain : Stdlib.Domain.id
   ; sw : Eio.Switch.t
   ; quitting : unit Eio.Promise.t
-  ; open_client : unit -> (C.Connection.t, P.Error.t) result
+  ; verify : unit -> (unit, P.Error.t) result
+  ; guarded_attachment : bool
+  ; open_client :
+      sw:Eio.Switch.t
+      -> max_inbound_event_bytes:int option
+      -> (C.Connection.t, P.Error.t) result
   ; select_retained : (P.Session_lifecycle.Expected.t -> (unit, P.Error.t) result) option
   }
 
 let authority t = t.authority
+let verify t = t.verify ()
+let guarded_attachment t = t.guarded_attachment
 
 let closing () =
   P.Error.create
@@ -42,11 +49,21 @@ let closing () =
     ()
 ;;
 
-let with_clients ~authority ~open_client ~select_retained ~f =
+let with_clients ~authority ~verify ~guarded_attachment ~open_client ~select_retained ~f =
   Eio.Switch.run (fun sw ->
     let quitting, quit = Eio.Promise.create () in
     let domain = Stdlib.Domain.self () in
-    let t = { authority; domain; sw; quitting; open_client; select_retained } in
+    let t =
+      { authority
+      ; domain
+      ; sw
+      ; quitting
+      ; verify
+      ; guarded_attachment
+      ; open_client
+      ; select_retained
+      }
+    in
     Exn.protect ~f:(fun () -> f t) ~finally:(fun () -> Eio.Promise.resolve quit ()))
 ;;
 
@@ -62,7 +79,10 @@ let with_embedded_clients host ~f =
   | Some initialized ->
     with_clients
       ~authority:(Authority.of_initialized initialized)
-      ~open_client:(fun () -> Agent_server.Embedded.connect_host host)
+      ~verify:(fun () -> Ok ())
+      ~guarded_attachment:false
+      ~open_client:(fun ~sw:_ ~max_inbound_event_bytes:_ ->
+        Agent_server.Embedded.connect_host host)
       ~select_retained:(Some (Agent_server.Embedded.select_session host))
       ~f
 ;;
@@ -83,7 +103,23 @@ let with_local_catalog ~sw ~env ?daemon_options catalog ~f =
 ;;
 
 let with_borrowed ~authority ~connect ~f =
-  with_clients ~authority ~open_client:connect ~select_retained:None ~f
+  with_clients
+    ~authority
+    ~verify:(fun () -> Ok ())
+    ~guarded_attachment:false
+    ~open_client:(fun ~sw:_ ~max_inbound_event_bytes:_ -> connect ())
+    ~select_retained:None
+    ~f
+;;
+
+let with_borrowed_scoped ~authority ~verify ~connect ~f =
+  with_clients
+    ~authority
+    ~verify
+    ~guarded_attachment:true
+    ~open_client:connect
+    ~select_retained:None
+    ~f
 ;;
 
 let check_domain t =
@@ -116,7 +152,8 @@ let connect t ~max_inbound_event_bytes =
   let%bind connection =
     if Eio.Promise.is_resolved t.quitting
     then Error (Unavailable (closing ()))
-    else Result.map_error (t.open_client ()) ~f:classify_error
+    else
+      Result.map_error (t.open_client ~sw:t.sw ~max_inbound_event_bytes) ~f:classify_error
   in
   let transferred = ref false in
   Exn.protect
@@ -162,6 +199,21 @@ let connect t ~max_inbound_event_bytes =
              (P.Error.create
                 Incompatible_protocol
                 ~message:"the host did not negotiate bounded session history"
+                ~retryable:false
+                ()))
+      else if
+        t.guarded_attachment
+        && not
+             (List.mem
+                initialized.enabled_features
+                P.Session_lifecycle.Observed_attach.feature
+                ~equal:String.equal)
+      then
+        Error
+          (Unavailable
+             (P.Error.create
+                Incompatible_protocol
+                ~message:"the host did not negotiate observed session attachment"
                 ~retryable:false
                 ()))
       else if

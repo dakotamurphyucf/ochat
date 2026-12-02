@@ -217,7 +217,10 @@ let conversation t window reference context resources editors =
 let component t ~env ~app ~resources ~window ~width ~height graph =
   let open Cont.Let_syntax in
   let changes = State.changes t in
-  let hosts = Desktop_hosts.create ~env ~app ~window in
+  let hosts =
+    Desktop_hosts.create ~env ~app ~window ~approval_changed:(fun () ->
+      State.borrowed_profile_changed t)
+  in
   let host_changes = Desktop_hosts.changes hosts in
   let host_overlay = Runtime_host_sheet.overlay hosts ~window graph in
   let editors = exact_editors t window changes graph in

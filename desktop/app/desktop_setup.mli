@@ -54,6 +54,8 @@ module Creation : sig
     -> clock:_ Eio.Time.clock
     -> selection:Controller.Selection.t
     -> mode:Agent_protocol.Session.attachment_mode
+    -> ?can_dispatch:(unit -> (unit, Agent_protocol.Error.t) result)
+    -> unit
     -> (selection, Agent_protocol.Error.t) Result.t
 
   val original

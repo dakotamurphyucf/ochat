@@ -5,6 +5,7 @@ module Mutation : sig
   type t =
     | Create
     | Attach
+    | Guarded_attach
     | Start
     | Send
     | Cancel
