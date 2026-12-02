@@ -62,6 +62,12 @@ end
 
 type t
 
+type borrowed_labels =
+  { agent : string option
+  ; workspace : string option
+  }
+
+val borrowed_labels : t -> borrowed_labels option
 val observed_incarnation : t -> Agent_protocol.Session_lifecycle.Expected.t option
 val has_receipt_custody : t -> bool
 

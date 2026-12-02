@@ -29,6 +29,11 @@ type work =
   | Running
   | Checking of Pending.t * receipt_result Eio.Promise.t
 
+type borrowed_labels = Borrowed_admission.labels =
+  { agent : string option
+  ; workspace : string option
+  }
+
 type t =
   { runtime : Session_runtime.t
   ; clock : clock
@@ -46,6 +51,7 @@ type t =
   ; mutable accepted_floor : (int64 * int64) option
   ; mutable reference : P.Session_ref.t option
   ; mutable observed : P.Session_lifecycle.Expected.t option
+  ; mutable borrowed_labels : borrowed_labels option
   ; mutable manager : C.Reconnect.t option
   ; mutable retired_dispatches : C.Connection.pending_command list
   }
@@ -258,7 +264,9 @@ let attach_observed
   let module A = P.Session_lifecycle.Observed_attach in
   let open Result.Let_syntax in
   let (Clock clock) = t.clock in
-  let%bind observed = Borrowed_admission.inspect connection ~initialized_as reference in
+  let%bind observed, _ =
+    Borrowed_admission.inspect connection ~initialized_as reference
+  in
   let%bind () =
     Option.value_map t.observed ~default:(Ok ()) ~f:(fun expected ->
       Borrowed_admission.compare_observed ~current:observed ~expected)
@@ -322,7 +330,13 @@ let attach_observed
           fields.lifecycle
           ~error:(P.Error.invalid_request "Missing admitted lifecycle.")
       in
-      let%bind current =
+      let descriptions =
+        Borrowed_admission.describe
+          connection
+          ~principal:initialized_as.P.Initialize.Response.principal
+          fields.session
+      in
+      let%bind current, _ =
         Borrowed_admission.inspect connection ~initialized_as reference
       in
       let%bind () =
@@ -335,6 +349,7 @@ let attach_observed
       match C.Reconnect.status manager with
       | Connected ->
         t.observed <- Some current;
+        t.borrowed_labels <- Some descriptions;
         admitted := true;
         Ok manager
       | Disconnected | Reconnecting _ | Failed _ -> Error (closed ()))
@@ -648,6 +663,7 @@ let open_session
     ; accepted_floor = None
     ; reference = None
     ; observed = None
+    ; borrowed_labels = None
     ; manager = None
     ; retired_dispatches = []
     }
@@ -661,6 +677,11 @@ let open_session
 let observed_incarnation t =
   Session_view.check_domain t.view;
   t.observed
+;;
+
+let borrowed_labels t =
+  Session_view.check_domain t.view;
+  t.borrowed_labels
 ;;
 
 let close t =

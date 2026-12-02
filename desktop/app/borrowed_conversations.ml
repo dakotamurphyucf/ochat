@@ -18,6 +18,32 @@ type opened =
   ; workspace : string
   }
 
+module Create_selection = struct
+  type t =
+    { prompt : P.Id.Prompt_definition.t
+    ; revision : P.Id.Prompt_revision.t
+    ; workspace : P.Id.Workspace_definition.t
+    ; name : string option
+    }
+  [@@deriving equal]
+
+  let of_selection = function
+    | Controller.Selection.Create_verified
+        { spec =
+            { prompt = Catalog prompt; workspace = Configured workspace; display_name; _ }
+        ; prompt_revision
+        } -> Some { prompt; revision = prompt_revision; workspace; name = display_name }
+    | _ -> None
+  ;;
+end
+
+type pending_create =
+  { origin : Origin.t
+  ; profile : Borrowed_host.Profile.t
+  ; selection : Create_selection.t
+  ; original : Creation.t
+  }
+
 type t =
   { clock : Eio_unix.Stdenv.base
   ; scope : Gpuio_eio.Scope.t
@@ -25,7 +51,7 @@ type t =
   ; drafts : Desktop_drafts.t
   ; runtimes : Borrowed_runtimes.t
   ; mutable destinations : destination list
-  ; mutable pending_creates : (Origin.t * Creation.t) list
+  ; mutable pending_creates : pending_create list
   }
 
 let create ~env ~scope ~pool ~drafts =
@@ -212,24 +238,34 @@ let features =
   @ [ P.History_budget.feature; P.Session_lifecycle.Observed_attach.feature ]
 ;;
 
-let with_selection t target ~still_selected ~f =
+let with_profile t profile ~still_selected ~f =
   let open Result.Let_syntax in
   let%bind host =
-    Borrowed_runtimes.open_
-      t.runtimes
-      (Borrowed_target.profile target)
-      ~features
-      ~still_selecting:still_selected
+    Borrowed_runtimes.open_ t.runtimes profile ~features ~still_selecting:still_selected
   in
   let%map opened = f host in
   host, opened
 ;;
 
+let with_selection t target ~still_selected ~f =
+  with_profile t (Borrowed_target.profile target) ~still_selected ~f
+;;
+
+let pending_create t profile =
+  List.find t.pending_creates ~f:(fun pending ->
+    match Borrowed_host.Profile.same_approval profile pending.profile with
+    | Ok true -> true
+    | Ok false | Error _ -> false)
+;;
+
+let has_pending_creation t ~profile = Option.is_some (pending_create t profile)
+
 let check_creation t origin original =
   let receipt, still_current = Creation.check original in
   let clear () =
     t.pending_creates
-    <- List.filter t.pending_creates ~f:(fun (key, _) -> not (Origin.equal key origin))
+    <- List.filter t.pending_creates ~f:(fun pending ->
+         not (Origin.equal pending.origin origin))
   in
   match receipt with
   | Creation.Created { session; reference; agent; workspace } when still_current () ->
@@ -242,20 +278,37 @@ let check_creation t origin original =
   | Unknown failure -> Error failure
 ;;
 
-let open_choice t host ~still_selected ~selection ~agent ~workspace ~creating =
+let check_current_creation t profile ~still_selected =
+  with_profile t profile ~still_selected ~f:(fun host ->
+    let%bind.Result () = admission still_selected () in
+    match pending_create t profile with
+    | Some pending when Origin.equal (Borrowed_host.origin host) pending.origin ->
+      check_creation t pending.origin pending.original
+    | Some _ | None ->
+      Error (P.Error.invalid_request "There is no original creation on this pairing."))
+;;
+
+let open_choice t host ~still_selected ~selection ~agent ~workspace =
   let origin = Borrowed_host.origin host in
   let open Result.Let_syntax in
   let%bind () = admission still_selected () in
+  let create_selection = Create_selection.of_selection selection in
   let pending =
-    Option.some_if
-      creating
-      (List.find_map t.pending_creates ~f:(fun (key, original) ->
-         Option.some_if (Origin.equal origin key) original))
-    |> Option.join
+    Option.bind create_selection ~f:(fun _ ->
+      List.find t.pending_creates ~f:(fun pending -> Origin.equal origin pending.origin))
   in
   match pending with
-  | Some original -> check_creation t origin original
-  | None when creating && List.length t.pending_creates >= Desktop_drafts.capacity ->
+  | Some pending
+    when Option.exists create_selection ~f:(Create_selection.equal pending.selection) ->
+    check_creation t origin pending.original
+  | Some _ ->
+    Error
+      (P.Error.invalid_request
+         "Check the original creation with its selected definition, workspace and name \
+          before changing the request.")
+  | None
+    when Option.is_some create_selection
+         && List.length t.pending_creates >= Desktop_drafts.capacity ->
     Error
       (P.Error.invalid_request
          "Check existing unconfirmed creation requests before creating another session.")
@@ -270,18 +323,35 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace ~creating =
          ()
      with
      | Error _ as failure -> failure
-     | Ok (Selected (session, reference)) -> Ok { session; reference; agent; workspace }
+     | Ok (Selected (session, reference)) ->
+       let agent, workspace =
+         match Controller.borrowed_labels (Desktop_session.controller session) with
+         | None -> agent, workspace
+         | Some labels ->
+           ( Option.value labels.agent ~default:agent
+           , Option.value labels.workspace ~default:workspace )
+       in
+       Ok { session; reference; agent; workspace }
      | Ok (Pending (session, pending)) ->
-       t.pending_creates
-       <- (origin, Creation.original session pending ~agent ~workspace)
-          :: t.pending_creates;
-       Error
-         (P.Error.create
-            Interrupted
-            ~message:
-              "Creation outcome unknown. Check the original receipt before trying again."
-            ~retryable:true
-            ()))
+       (match create_selection with
+        | None ->
+          close t session;
+          Error
+            (P.Error.invalid_request
+               "The host could not confirm the original attachment.")
+        | Some selection ->
+          let original = Creation.original session pending ~agent ~workspace in
+          let profile = Borrowed_host.profile host in
+          t.pending_creates
+          <- { origin; profile; selection; original } :: t.pending_creates;
+          Error
+            (P.Error.create
+               Interrupted
+               ~message:
+                 "Creation outcome unknown. Check the original receipt before trying \
+                  again."
+               ~retryable:true
+               ())))
 ;;
 
 let select t host target ~still_selected =
@@ -290,7 +360,7 @@ let select t host target ~still_selected =
   in
   let creating = Option.is_none (Borrowed_target.reference target) in
   let%bind.Result opened =
-    open_choice t host ~still_selected ~selection ~agent ~workspace ~creating
+    open_choice t host ~still_selected ~selection ~agent ~workspace
   in
   if creating || Option.is_some (Desktop_session.current opened.session)
   then Ok opened
@@ -321,5 +391,4 @@ let reopen t (destination : destination) ~expected ~agent ~workspace ~still_sele
     ~selection:(Attach_verified expected)
     ~agent
     ~workspace
-    ~creating:false
 ;;

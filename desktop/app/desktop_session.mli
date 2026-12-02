@@ -63,6 +63,12 @@ val selected
   -> 'a Agent_client.Reconnect.Selected.write
   -> ('a Controller.Outcome.t Controller.Request.t, Agent_protocol.Error.t) result
 
+val can_select
+  :  t
+  -> view:Controller.Binding.t
+  -> _ Agent_client.Reconnect.Selected.write
+  -> bool
+
 (** No page is verified while the controller is recovering. A definitive loss
     of attachment makes its retained page stale. *)
 val history_page_status

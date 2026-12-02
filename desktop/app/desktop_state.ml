@@ -774,18 +774,7 @@ let install_named t host opened =
       then retire_view t)
 ;;
 
-let activate_named
-      t
-      ~window
-      ~profile
-      ~server_id
-      ~principal_id
-      ~authentication_kind
-      ~subject
-      ~still_selected
-      ~navigate
-      ~failed:reject
-  =
+let open_named t ~window ~still_selected ~navigate ~failed opening =
   let still_selected () =
     Windows.is_current t.windows window
     && Workbench.Route.equal t.route Library
@@ -797,77 +786,91 @@ let activate_named
        then Effect.Ignore
        else if t.selecting
        then
-         reject (P.Error.invalid_request "A session selection is already being checked.")
+         failed (P.Error.invalid_request "A session selection is already being checked.")
        else (
-         match
-           Borrowed_target.create
-             ~profile
-             ~server_id
-             ~principal_id
-             ~authentication_kind
-             ~subject
-         with
-         | Error error -> reject error
-         | Ok target ->
-           t.selecting <- true;
-           t.borrowing <- true;
+         t.selecting <- true;
+         t.borrowing <- true;
+         publish t;
+         let finish result =
+           t.selecting <- false;
+           t.borrowing <- false;
            publish t;
-           let finish reference =
-             t.selecting <- false;
-             t.borrowing <- false;
-             publish t;
-             if still_selected () then navigate reference else Effect.Ignore
-           in
-           let reject_current error =
-             t.selecting <- false;
-             t.borrowing <- false;
-             publish t;
-             if still_selected () then reject error else Effect.Ignore
-           in
-           run
-             t
-             ~f:(fun () ->
-               Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun host ->
-                 let%bind.Result () =
-                   Borrowed.preflight
-                     t.borrowed
-                     host
-                     ~reference:(Borrowed_target.reference target)
-                 in
-                 let%bind.Result opened =
-                   Borrowed.select t.borrowed host target ~still_selected
-                 in
-                 let%map.Result _ = install_named t host opened in
-                 opened))
-             ~deliver:(function
-               | Error _ ->
-                 reject_current (runtime_failure "Could not open the named session.")
-               | Ok (Error error) -> reject_current error
-               | Ok (Ok (host, opened)) ->
-                 let destination = { Borrowed.host; reference = opened.reference } in
-                 let result = ref None in
-                 run
-                   t
-                   ~f:(fun () ->
-                     Borrowed_host.publish_current
-                       host
-                       ~still_selecting:still_selected
-                       ~apply:(fun verified ->
-                         Result.iter verified ~f:(fun () ->
-                           Borrowed.remember t.borrowed destination);
-                         result
-                         := Some
-                              (Result.map verified ~f:(fun () -> destination.reference))))
-                   ~deliver:(fun _ ->
-                     match !result with
-                     | Some (Ok reference) -> finish reference
-                     | Some (Error error) -> reject_current error
-                     | None ->
-                       reject_current
-                         (runtime_failure "The selection is no longer current."));
-                 Effect.Ignore);
-           Effect.Ignore)))
+           if not (still_selected ())
+           then Effect.Ignore
+           else (
+             match result with
+             | Ok reference -> navigate reference
+             | Error error -> failed error)
+         in
+         let unavailable () = runtime_failure "Could not open the named session." in
+         run
+           t
+           ~f:(fun () ->
+             let%bind.Result host, (opened : Borrowed.opened) = opening ~still_selected in
+             let%map.Result _ = install_named t host opened in
+             { Borrowed.host; reference = opened.reference })
+           ~deliver:(function
+             | Error _ -> finish (Error (unavailable ()))
+             | Ok (Error error) -> finish (Error error)
+             | Ok (Ok destination) ->
+               let result = ref None in
+               run
+                 t
+                 ~f:(fun () ->
+                   Borrowed_host.publish_current
+                     destination.host
+                     ~still_selecting:still_selected
+                     ~apply:(fun verified ->
+                       Result.iter verified ~f:(fun () ->
+                         Borrowed.remember t.borrowed destination);
+                       result
+                       := Some (Result.map verified ~f:(fun () -> destination.reference))))
+                 ~deliver:(fun _ ->
+                   let settled = Option.value !result ~default:(Error (unavailable ())) in
+                   finish settled);
+               Effect.Ignore);
+         Effect.Ignore)))
     ~f:Fn.id
+;;
+
+let activate_named
+      t
+      ~window
+      ~profile
+      ~server_id
+      ~principal_id
+      ~authentication_kind
+      ~subject
+      ~still_selected
+      ~navigate
+      ~failed
+  =
+  open_named t ~window ~still_selected ~navigate ~failed (fun ~still_selected ->
+    let%bind.Result target =
+      Borrowed_target.create
+        ~profile
+        ~server_id
+        ~principal_id
+        ~authentication_kind
+        ~subject
+    in
+    Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun host ->
+      let%bind.Result () =
+        Borrowed.preflight t.borrowed host ~reference:(Borrowed_target.reference target)
+      in
+      Borrowed.select t.borrowed host target ~still_selected))
+;;
+
+let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile
+
+let check_named_creation t ~window ~profile ~still_selected ~navigate ~failed =
+  open_named
+    t
+    ~window
+    ~still_selected
+    ~navigate
+    ~failed
+    (Borrowed.check_current_creation t.borrowed profile)
 ;;
 
 let open_library_selection

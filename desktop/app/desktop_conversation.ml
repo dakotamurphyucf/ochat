@@ -285,7 +285,7 @@ let notice t =
   | None -> None
   | Some state ->
     (match Controller.State.view state with
-     | Access_fenced _ -> None
+     | Access_fenced _ | Ready { mode = Read_only; _ } -> None
      | _ when not t.editable ->
        Some
          { title = "Draft storage is full"
@@ -368,6 +368,10 @@ let can_start mounted =
   && Option.is_some (state mounted)
   && (not (is_submitting mounted))
   && Desktop_session.may_start (local mounted)
+  && Desktop_session.can_select
+       (local mounted)
+       ~view:mounted.binding
+       (Start { queue_if_limited = false })
 ;;
 
 let active_operation mounted =
@@ -381,7 +385,12 @@ let active_operation mounted =
 ;;
 
 let can_cancel mounted =
-  (not (is_cancelling mounted)) && Option.is_some (active_operation mounted)
+  (not (is_cancelling mounted))
+  && Option.exists (active_operation mounted) ~f:(fun (generation, operation_id) ->
+    Desktop_session.can_select
+      (local mounted)
+      ~view:mounted.binding
+      (Cancel_operation { generation; operation_id }))
 ;;
 
 let can_reattach mounted =
@@ -634,7 +643,7 @@ let cancel t =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match exact with
-       | Some (generation, operation_id) when current t && not t.owned.cancelling ->
+       | Some (generation, operation_id) when current t && can_cancel t ->
          t.owned.cancelling <- true;
          publish t;
          offer

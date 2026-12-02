@@ -173,6 +173,12 @@ let selected t ~view ?on_accept command =
   Controller.Selected.write selected ~receipt_binding:t.binding ?on_accept command
 ;;
 
+let can_select t ~view command =
+  Result.bind (Controller.Selected.acquire t.controller ~binding:view) ~f:(fun selected ->
+    Controller.Selected.can_write selected command)
+  |> Result.is_ok
+;;
+
 let await t = function
   | Ok request -> Controller.Request.await request ~for_binding:t.binding
   | Error failure -> Some (Controller.Outcome.Rejected failure)

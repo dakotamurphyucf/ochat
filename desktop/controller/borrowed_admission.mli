@@ -6,7 +6,18 @@ val inspect
   :  Agent_client.Connection.t
   -> initialized_as:P.Initialize.Response.t
   -> P.Session_ref.t
-  -> (P.Session_lifecycle.Expected.t, P.Error.t) result
+  -> (P.Session_lifecycle.Expected.t * P.Session.t, P.Error.t) result
+
+type labels =
+  { agent : string option
+  ; workspace : string option
+  }
+
+val describe
+  :  Agent_client.Connection.t
+  -> principal:P.Principal.t
+  -> P.Session.t
+  -> labels
 
 val compare_observed
   :  current:P.Session_lifecycle.Expected.t

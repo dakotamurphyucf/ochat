@@ -67,6 +67,17 @@ val activate_named
   -> failed:(Agent_protocol.Error.t -> Workbench.action)
   -> Workbench.action
 
+val named_creation_pending : t -> profile:Borrowed_host.Profile.t -> bool
+
+val check_named_creation
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> profile:Borrowed_host.Profile.t
+  -> still_selected:(unit -> bool)
+  -> navigate:(Agent_protocol.Session_ref.t -> Workbench.action)
+  -> failed:(Agent_protocol.Error.t -> Workbench.action)
+  -> Workbench.action
+
 val select_retained
   :  t
   -> window:Gpuio_eio.App.Window.t

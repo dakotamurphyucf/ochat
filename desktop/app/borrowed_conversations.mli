@@ -67,6 +67,14 @@ val with_selection
   -> f:(Borrowed_host.t -> (opened, P.Error.t) result)
   -> (Borrowed_host.t * opened, P.Error.t) result
 
+val has_pending_creation : t -> profile:Borrowed_host.Profile.t -> bool
+
+val check_current_creation
+  :  t
+  -> Borrowed_host.Profile.t
+  -> still_selected:(unit -> bool)
+  -> (Borrowed_host.t * opened, P.Error.t) result
+
 val select
   :  t
   -> Borrowed_host.t

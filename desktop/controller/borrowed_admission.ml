@@ -40,10 +40,36 @@ let inspect connection ~(initialized_as : P.Initialize.Response.t) reference =
                 reference
            && L.Result.Status.equal (L.Observation.status lifecycle) Active
            && L.Result.Admission.equal (L.Observation.admission lifecycle) Automatic ->
-      Ok (L.Observation.expected lifecycle)
+      Ok (L.Observation.expected lifecycle, fields.session)
     | Some _ | None ->
       Error
         (conflict "Review the current session incarnation in Library before opening it."))
+;;
+
+type labels =
+  { agent : string option
+  ; workspace : string option
+  }
+
+let describe connection ~(principal : P.Principal.t) (session : P.Session.t) =
+  let agent =
+    match session.spec.prompt with
+    | Catalog id when P.Principal.has_scope principal List_prompts ->
+      (match C.Catalog.get_prompt connection id with
+       | Ok prompt when P.Id.Prompt_definition.equal prompt.id id -> Some prompt.name
+       | Ok _ | Error _ -> None)
+    | Catalog _ | Generated _ | Local_path _ -> None
+  in
+  let workspace =
+    match session.spec.workspace with
+    | Configured id when P.Principal.has_scope principal List_workspaces ->
+      (match C.Catalog.get_workspace connection id with
+       | Ok workspace when P.Id.Workspace_definition.equal workspace.id id ->
+         Some workspace.name
+       | Ok _ | Error _ -> None)
+    | Configured _ | Current | Local_path _ -> None
+  in
+  { agent; workspace }
 ;;
 
 let compare_observed ~current ~expected =
