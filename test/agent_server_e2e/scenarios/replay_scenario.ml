@@ -1156,34 +1156,49 @@ let test_bounded_history env environment =
        | Stale -> ()
        | Current | Awaiting_projection ->
          fail "identical snapshot counters reused another projection's page");
-      let hidden_grant_change =
-        let anchor = Projection.snapshot before_edit |> P.Public.Snapshot.fields in
+      let last_observed = Projection.snapshot before_edit |> P.Public.Snapshot.fields in
+      let require_invalidated ~kind ~visibility ~body =
         let envelope =
           P.Event.Durable.
-            { session_id = anchor.session.id
-            ; sequence = Int64.succ anchor.latest_event_sequence
-            ; revision = Int64.succ anchor.revision
-            ; timestamp = anchor.session.updated_at
-            ; kind = Grant_revoked
-            ; visibility = Hidden
+            { session_id = last_observed.session.id
+            ; sequence = Int64.succ last_observed.latest_event_sequence
+            ; revision = Int64.succ last_observed.revision
+            ; timestamp = last_observed.session.updated_at
+            ; kind
+            ; visibility
             ; payload = `Null
             }
         in
-        P.Public.Durable.of_internal_envelope
-          envelope
-          ~body:Hidden
-          ~instruction_status:None
-          ~extension_status:None
-          ~replacement_snapshot:None
+        let event =
+          P.Public.Durable.of_internal_envelope
+            envelope
+            ~body
+            ~instruction_status:None
+            ~extension_status:None
+            ~replacement_snapshot:None
+          |> protocol_ok
+        in
+        let changed = Projection.apply_event before_edit event |> protocol_ok in
+        match Handle.history_page_status anchored ~projection:changed with
+        | Stale -> ()
+        | Current | Awaiting_projection ->
+          raise_s
+            [%sexp
+              "authority change left old history visible", (kind : P.Event.Durable.kind)]
+      in
+      require_invalidated ~kind:Grant_revoked ~visibility:Hidden ~body:Hidden;
+      let other_creator =
+        P.Id.Principal.of_string "pri_bounded_new_creator" |> protocol_ok
+      in
+      let authority_update =
+        P.Public.Durable.Shared_payload.of_internal
+          (Session_updated { last_observed.session with creator = Some other_creator })
         |> protocol_ok
       in
-      let hidden_projection =
-        Projection.apply_event before_edit hidden_grant_change |> protocol_ok
-      in
-      (match Handle.history_page_status anchored ~projection:hidden_projection with
-       | Stale -> ()
-       | Current | Awaiting_projection ->
-         fail "hidden authority change left old text visible");
+      require_invalidated
+        ~kind:Session_updated
+        ~visibility:Full
+        ~body:(Full (Shared authority_update));
       let foreign = connect_typed ~sw env fixture in
       ignore (negotiate foreign : P.Initialize.Response.t);
       let attachment_id = (Agent_client.Session_handle.attachment handle).id in

@@ -20,9 +20,10 @@ val install_bounded_snapshot
   -> Agent_protocol.Public.Snapshot.t
   -> (t, Agent_protocol.Error.t) result
 
-(** Process-local authority for retained reads. It survives only contiguous,
-    positively known non-replacing observations within this projection. An
-    independently installed snapshot always starts a new basis. *)
+(** Process-local authority for retained canonical history reads. It survives
+    only contiguous observations known to preserve canonical history and
+    authority. An independently installed snapshot always starts a new basis.
+    Effective inference history would require its own validity rule. *)
 type history_basis
 
 val history_basis : t -> history_basis

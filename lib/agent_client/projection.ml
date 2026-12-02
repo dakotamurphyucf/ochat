@@ -279,7 +279,25 @@ let activity_fields (fields : Public.Snapshot.Fields.t) live =
   { fields with active_tool_calls = running; active_agent_calls = agents }
 ;;
 
-let preserves_history previous fields (event : Public.Durable.t) =
+let same_session_authority (previous : P.Session.t) (current : P.Session.t) =
+  Option.equal P.Id.Principal.equal previous.creator current.creator
+  && Option.equal
+       P.Id.Prompt_revision.equal
+       previous.prompt_revision
+       current.prompt_revision
+  && Option.equal
+       P.Id.Workspace_instance.equal
+       previous.workspace_instance
+       current.workspace_instance
+  && Option.equal
+       String.equal
+       previous.spec.permission_profile
+       current.spec.permission_profile
+;;
+
+(* Subscribed pages read canonical history. A visible moderator overlay can
+   change effective inference history without changing canonical page contents. *)
+let preserves_canonical_history previous fields (event : Public.Durable.t) =
   let open P.Public.Snapshot.Fields in
   match event.body, event.replacement_snapshot with
   | Hidden, _ | _, Some _ -> false
@@ -287,6 +305,10 @@ let preserves_history previous fields (event : Public.Durable.t) =
     Int.equal previous.session.generation fields.session.generation
     &&
       (match event.kind with
+      | Session_updated -> same_session_authority previous.session fields.session
+      | Moderator_overlay_changed ->
+        Option.is_none previous.effective_history
+        && Option.is_none fields.effective_history
       | Session_state_changed
       | History_message_deferred
       | History_appended
@@ -301,13 +323,12 @@ let preserves_history previous fields (event : Public.Durable.t) =
       | Schedule_created
       | Schedule_state_changed
       | Schedule_cancelled
-      | Session_error -> true
-      | Session_created
-      | Session_updated
-      | Attachment_owner_changed
-      | History_replaced
       | Moderator_overlay_changed
       | Moderator_notification
+      | Session_error -> true
+      | Session_created
+      | Attachment_owner_changed
+      | History_replaced
       | Grant_created
       | Grant_revoked
       | Prompt_upgraded
@@ -408,7 +429,7 @@ let apply_event t event =
     | Some budget -> P.Bounded_history.validate_snapshot budget snapshot
   in
   let history_basis =
-    if preserves_history previous fields event then t.history_basis else ref ()
+    if preserves_canonical_history previous fields event then t.history_basis else ref ()
   in
   { t with
     history_basis
