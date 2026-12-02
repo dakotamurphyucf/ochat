@@ -364,8 +364,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              Option.exists (Library_browser.authority browser) ~f:(fun authority ->
                Library_service.Scope.has_scope authority Manage_organization)
            in
-           Library_view.sidebar browser ~organize:(Option.some_if manage organizer);
-           status = State.status t)
+           Library_view.sidebar browser ~organize:(Option.some_if manage organizer))
+      ; status = State.status t
       }
   in
   let overlay =
