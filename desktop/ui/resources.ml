@@ -10,6 +10,13 @@ module Icon = struct
     | Workspace
     | Messages
     | Runtime
+    | Circle_alert
+    | Flask_conical
+    | Activity
+    | Terminal
+    | Circle_check
+    | Circle_x
+    | Circle_minus
   [@@deriving enumerate, equal]
 
   let file = function
@@ -20,6 +27,13 @@ module Icon = struct
     | Workspace -> "workspace.svg"
     | Messages -> "messages.svg"
     | Runtime -> "runtime.svg"
+    | Circle_alert -> "circle-alert.svg"
+    | Flask_conical -> "flask-conical.svg"
+    | Activity -> "activity.svg"
+    | Terminal -> "terminal.svg"
+    | Circle_check -> "circle-check.svg"
+    | Circle_x -> "circle-x.svg"
+    | Circle_minus -> "circle-minus.svg"
   ;;
 end
 
@@ -88,7 +102,19 @@ let icon t name ~size ~color ?on_change () =
          ?on_change
          ~style:(icon_style size [])
          (Image.Config.create ~asset ~description ())
-     | Sessions | Sidebar | Search | Workspace | Messages | Runtime ->
+     | Sessions
+     | Sidebar
+     | Search
+     | Workspace
+     | Messages
+     | Runtime
+     | Circle_alert
+     | Flask_conical
+     | Activity
+     | Terminal
+     | Circle_check
+     | Circle_x
+     | Circle_minus ->
        View.icon
          ?on_change
          ~style:(icon_style size [ Foreground color ])

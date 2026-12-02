@@ -14,6 +14,13 @@ module Icon : sig
     | Workspace
     | Messages
     | Runtime
+    | Circle_alert
+    | Flask_conical
+    | Activity
+    | Terminal
+    | Circle_check
+    | Circle_x
+    | Circle_minus
 end
 
 type registered
