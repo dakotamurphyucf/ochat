@@ -9,6 +9,11 @@ module Scope = struct
     | Embedded
     | Named of Ochat_desktop_hosts.Runtime_profile.t
 
+  type admission =
+    | Unverified
+    | Verified of P.Principal.t
+    | Fenced
+
   type t =
     { server_id : P.Id.Server.t
     ; principal_id : P.Id.Principal.t
@@ -17,7 +22,7 @@ module Scope = struct
     ; current : unit -> bool
     ; with_approval : (unit -> unit) -> (unit, P.Error.t) Result.t
     ; connect : sw:Eio.Switch.t -> (C.Connection.t, P.Error.t) Result.t
-    ; mutable admitted : P.Principal.t option
+    ; admission : admission ref
     }
 
   let create
@@ -36,7 +41,7 @@ module Scope = struct
     ; current
     ; with_approval
     ; connect
-    ; admitted = None
+    ; admission = ref Unverified
     }
   ;;
 
@@ -46,8 +51,10 @@ module Scope = struct
 
   let has_scope t scope =
     is_current t
-    && Option.exists t.admitted ~f:(fun principal ->
-      P.Principal.has_scope principal scope)
+    &&
+    match !(t.admission) with
+    | Verified principal -> P.Principal.has_scope principal scope
+    | Unverified | Fenced -> false
   ;;
 
   let same_approval left right =
@@ -66,7 +73,12 @@ module Scope = struct
 
   let publish t f =
     let retired () = denied "This library selection is no longer authorized." in
-    if not (is_current t)
+    if
+      (not (is_current t))
+      ||
+      match !(t.admission) with
+      | Fenced -> true
+      | Unverified | Verified _ -> false
     then Error (retired ())
     else (
       let applied = ref false in
@@ -89,6 +101,12 @@ module Scope = struct
     P.Id.Server.equal t.server_id initialized.server_id
     && P.Id.Principal.equal t.principal_id initialized.principal.id
     && String.equal t.authentication_kind initialized.principal.authentication_kind
+    &&
+    match !(t.admission) with
+    | Unverified -> true
+    | Verified principal ->
+      P.Scope.Set.equal principal.scopes initialized.principal.scopes
+    | Fenced -> false
   ;;
 
   let with_connection t f =
@@ -99,7 +117,7 @@ module Scope = struct
     let%bind connection =
       match t.connect ~sw with
       | Error ({ P.Error.code = Permission_denied | Unauthenticated; _ } as error) ->
-        t.admitted <- None;
+        t.admission := Fenced;
         Error error
       | result -> result
     in
@@ -109,10 +127,10 @@ module Scope = struct
         let%bind () = check t in
         match C.Connection.initialization connection with
         | Some initialized when matches t initialized ->
-          t.admitted <- Some initialized.principal;
+          t.admission := Verified initialized.principal;
           f connection
         | _ ->
-          t.admitted <- None;
+          t.admission := Fenced;
           Error (denied "This connection no longer represents the selected account."))
   ;;
 

@@ -83,6 +83,7 @@ type view_scope =
   ; mutable context_request : unit ref
   ; mutable view_request : unit ref
   ; mutable visible : bool
+  ; mutable presented : bool
   ; mutable notice : P.Error.t option
   }
 
@@ -103,6 +104,9 @@ let fence s error =
   Pages.fence s.workspaces error;
   Pages.fence s.prompts error;
   s.workspace <- None;
+  s.group <- Sessions;
+  s.group_title <- "Sessions";
+  s.presented <- true;
   s.context <- None;
   s.notice <- Some error;
   s.changed ()
@@ -280,6 +284,7 @@ let select_host t ~app_scope ~label ~local ~authority ~changed =
     ; context_request = ref ()
     ; view_request = ref ()
     ; visible = true
+    ; presented = true
     ; notice = None
     }
   in
@@ -314,20 +319,25 @@ let hide t =
     Pages.retire s.prompts)
 ;;
 
-let reauthorize t =
-  Option.iter t.scope ~f:(fun s ->
-    if s.visible
-    then (
-      let f () = Ok () in
-      run s ~f ~deliver:(function
-        | Ok () -> ()
-        | Error error -> fence s error)))
-;;
-
 let show t =
-  Option.iter t.scope ~f:(fun s -> s.visible <- true);
-  reauthorize t;
-  refresh t
+  Option.iter t.scope ~f:(fun s ->
+    s.visible <- true;
+    if s.local
+    then refresh t
+    else (
+      (* Keep hidden route state for Back, but restore its contents only when
+         the actual named account and the saved approval are both current. *)
+      s.presented <- false;
+      s.changed ();
+      run
+        s
+        ~f:(fun () -> Service.Scope.read s.authority (fun _ -> Ok ()))
+        ~deliver:(function
+          | Ok () ->
+            s.presented <- true;
+            s.changed ();
+            refresh t
+          | Error error -> fence s error)))
 ;;
 
 let host t =
@@ -339,11 +349,13 @@ let id t = Option.map t.scope ~f:(fun s -> s.id)
 
 let view t =
   Option.map t.scope ~f:(fun s ->
+    let exposed value fallback = if s.presented then value else fallback in
+    let page pages = exposed (Pages.state pages) Pages.Unloaded in
     let project pages =
-      ( Pages.number pages
-      , Pages.can_restart pages
-      , Pages.can_previous pages
-      , Pages.can_next pages )
+      ( exposed (Pages.number pages) 1
+      , exposed (Pages.can_restart pages) false
+      , exposed (Pages.can_previous pages) false
+      , exposed (Pages.can_next pages) false )
     in
     let results, (page_number, restart, previous, next) =
       if Option.is_some s.search
@@ -372,32 +384,33 @@ let view t =
            |> Option.value ~default:s.group_title
          | _ -> s.group_title)
     in
-    { filter = s.filter
-    ; group = s.group
-    ; group_title
-    ; term = s.term
+    { filter = exposed s.filter All
+    ; group = exposed s.group Sessions
+    ; group_title = exposed group_title "Sessions"
+    ; term = exposed s.term ""
     ; results
-    ; sessions = Pages.state s.sessions
-    ; hits = Pages.state s.hits
-    ; name_restart = Pages.can_restart s.sessions
-    ; name_previous = Pages.can_previous s.sessions
-    ; name_next = Pages.can_next s.sessions
-    ; context = s.context
-    ; notice = s.notice
+    ; sessions = page s.sessions
+    ; hits = page s.hits
+    ; name_restart = exposed (Pages.can_restart s.sessions) false
+    ; name_previous = exposed (Pages.can_previous s.sessions) false
+    ; name_next = exposed (Pages.can_next s.sessions) false
+    ; context = exposed s.context None
+    ; notice = exposed s.notice None
     ; page_number
     ; restart
     ; previous
     ; next
-    ; projects = Pages.state s.projects
-    ; collections = Pages.state s.collections
-    ; workspaces = Pages.state s.workspaces
-    ; prompts = Pages.state s.prompts
-    ; workspace = s.workspace
+    ; projects = page s.projects
+    ; collections = page s.collections
+    ; workspaces = page s.workspaces
+    ; prompts = page s.prompts
+    ; workspace = exposed s.workspace None
     })
 ;;
 
 let change t action =
-  Effect.of_thunk (fun () -> Option.iter t.scope ~f:(fun s -> if s.visible then action s))
+  Effect.of_thunk (fun () ->
+    Option.iter t.scope ~f:(fun s -> if s.visible && s.presented then action s))
 ;;
 
 let restart s =

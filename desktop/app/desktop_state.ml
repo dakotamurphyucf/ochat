@@ -177,6 +177,7 @@ let select_library_host t target =
   Effect.of_thunk (fun () ->
     if Workbench.Route.equal t.route Library
     then (
+      Library_organizer.hide (organizer t);
       Library_hosts.use t.library_hosts target;
       (match target with
        | Library_hosts.This_mac ->

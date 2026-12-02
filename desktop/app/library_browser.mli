@@ -71,7 +71,6 @@ val select_host
 val clear : t -> unit
 val hide : t -> unit
 val show : t -> unit
-val reauthorize : t -> unit
 val deny : t -> P.Error.t -> unit
 val refresh : t -> unit
 
