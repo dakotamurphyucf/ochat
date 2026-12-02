@@ -47,6 +47,20 @@ val attach
   -> unit
   -> (t, Agent_protocol.Error.t) result
 
+(** Open and subscribe to one exact observed, nonowner session incarnation.
+    The caller owns the candidate connection and closes it on rejected or
+    interrupted admission. *)
+val attach_observed
+  :  sw:Eio.Switch.t
+  -> clock:_ Eio.Time.clock
+  -> connection:Connection.t
+  -> initialized_as:Agent_protocol.Initialize.Response.t
+  -> request:Agent_protocol.Session_lifecycle.Observed_attach.t
+  -> ?on_update:(Projection.t -> unit)
+  -> ?on_error:(Agent_protocol.Error.t -> unit)
+  -> unit
+  -> (t, Agent_protocol.Error.t) result
+
 val create
   :  sw:Eio.Switch.t
   -> clock:_ Eio.Time.clock

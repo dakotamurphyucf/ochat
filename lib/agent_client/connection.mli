@@ -126,6 +126,16 @@ val attach_session_with_identity
        , Agent_protocol.Error.t )
        result
 
+(** Admit only on the initialized physical client that negotiated the observed
+    attach and bounded history features. Check the returned bounded snapshot
+    against the expected host, incarnation, revision floor and nonowner mode.
+    The immutable request owns its key. *)
+val attach_observed_session
+  :  t
+  -> initialized_as:Agent_protocol.Initialize.Response.t
+  -> Agent_protocol.Session_lifecycle.Observed_attach.t
+  -> (Agent_protocol.Public.Result.Attach.t, Agent_protocol.Error.t) result
+
 val create_session_with_identity
   :  t
   -> Agent_protocol.Session.Create_request.t

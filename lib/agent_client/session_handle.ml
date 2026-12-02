@@ -536,6 +536,42 @@ let attach
   else attach None
 ;;
 
+let attach_observed
+      ~sw
+      ~clock
+      ~connection
+      ~(initialized_as : Agent_protocol.Initialize.Response.t)
+      ~(request : Agent_protocol.Session_lifecycle.Observed_attach.t)
+      ?on_update
+      ?on_error
+      ()
+  =
+  let module P = Agent_protocol in
+  let open Result.Let_syntax in
+  let session_id =
+    P.Session_ref.session_id (P.Session_lifecycle.Observed_attach.reference request)
+  in
+  with_notification_lease connection (fun notification_lease ->
+    let%bind response =
+      Connection.attach_observed_session connection ~initialized_as request
+    in
+    make_handle
+      ~notification_lease:(Some notification_lease)
+      ~sw
+      ~clock
+      ~connection
+      ~initialized_as:(Some initialized_as)
+      ~session_id
+      ~attachment:response.attachment
+      ~reclaim_token:None
+      ~replay:response.replay
+      ~latest_event_sequence:response.latest_event_sequence
+      ~history_budget:request.history_budget
+      ?on_update
+      ?on_error
+      ())
+;;
+
 let create ~sw ~clock ~connection ~spec ~mode ?(subscribe = true) ?on_update ?on_error () =
   let create notification_lease =
     create_with_lease

@@ -48,6 +48,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary_request.t
   | Session_inference_observations of Inference_query.Request.t
   | Session_attach of Session.Attach_request.t
+  | Session_attach_observed of Session_lifecycle.Observed_attach.t
   | Session_detach of Session.Detach_request.t
   | Session_renew_owner of Session.Renew_owner_request.t
   | Session_start of Session.Start_request.t

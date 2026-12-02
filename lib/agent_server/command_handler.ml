@@ -165,6 +165,7 @@ let create
   in
   let operator_features =
     [ Agent_protocol.History_budget.feature, true
+    ; Agent_protocol.Session_lifecycle.Observed_attach.feature, true
     ; Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
     ; Agent_protocol.Recovery_history_request.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_text_range.feature, Option.is_some seed_factory
@@ -206,12 +207,23 @@ let create
           List.filter requested ~f:(fun feature ->
             String.equal feature Agent_protocol.Authoring.Features.bundle)
       in
+      let bounded_history =
+        List.mem
+          request.features
+          Agent_protocol.History_budget.feature
+          ~equal:String.equal
+        && Int.min response.limits.max_event_bytes request.max_inbound_event_bytes
+           >= 2_048
+      in
       let operator_features =
         List.filter installed_operator_features ~f:(fun feature ->
           List.mem request.features feature ~equal:String.equal
-          && ((not (String.equal feature Agent_protocol.History_budget.feature))
-              || Int.min response.limits.max_event_bytes request.max_inbound_event_bytes
-                 >= 2_048))
+          && (bounded_history
+              || not
+                   (String.equal feature Agent_protocol.History_budget.feature
+                    || String.equal
+                         feature
+                         Agent_protocol.Session_lifecycle.Observed_attach.feature)))
       in
       let limits =
         if
@@ -551,6 +563,11 @@ let idempotency = function
   | Agent_protocol.Command.Session_create request ->
     standard None request.Agent_protocol.Session.Create_request.idempotency_key
   | Session_attach request -> standard (Some request.session_id) request.idempotency_key
+  | Session_attach_observed request ->
+    let reference = Agent_protocol.Session_lifecycle.Observed_attach.reference request in
+    standard
+      (Some (Agent_protocol.Session_ref.session_id reference))
+      request.idempotency_key
   | Session_detach request -> standard (Some request.session_id) request.idempotency_key
   | Session_renew_owner request ->
     standard (Some request.session_id) request.idempotency_key
@@ -983,6 +1000,20 @@ let bounded_history_cap context =
     ~error:(error Incompatible_protocol "bounded session history was not negotiated")
 ;;
 
+let require_observed_attach context =
+  let module P = Agent_protocol in
+  if
+    Option.exists
+      (Connection_context.authoring_negotiation context)
+      ~f:(fun negotiation ->
+        Connection_context.Authoring_negotiation.selected
+          negotiation
+          P.Session_lifecycle.Observed_attach.feature)
+  then bounded_history_cap context |> Result.map ~f:ignore
+  else
+    Error (error Incompatible_protocol "observed lifecycle attachment was not negotiated")
+;;
+
 let stream_failure context attachment subscriber =
   Agent_session.Subscriber.close subscriber;
   let error = error Snapshot_required "session event stream requires a fresh snapshot" in
@@ -1072,6 +1103,7 @@ let with_attachment_reservation context ~subscribe ~history_budget f =
 ;;
 
 let attach_entry
+      ?(prepare_snapshot = Result.return)
       t
       context
       entry
@@ -1107,6 +1139,7 @@ let attach_entry
         ~reclaim_token
         ~mode
         ~admit:(fun attachment snapshot ~reclaim_token ->
+          let%bind snapshot = prepare_snapshot snapshot in
           let%map admitted =
             Subscribed_history_response.attach
               (Connection_context.principal context)
@@ -1749,6 +1782,62 @@ let handle_session_attach t context command_audit request =
            ~history_budget:request.history_budget)
   in
   Agent_protocol.Method_result.Session_attach attachment
+;;
+
+let observed_attach_guard t context request =
+  Observed_session_attach.create
+    ~store:t.session_store
+    ~principal:(Connection_context.principal context)
+    request
+;;
+
+let handle_session_attach_observed
+      t
+      context
+      command_audit
+      (request : Agent_protocol.Session_lifecycle.Observed_attach.t)
+  =
+  let module Guard = Observed_session_attach in
+  let open Result.Let_syntax in
+  let%bind guard = observed_attach_guard t context request in
+  let history_budget = Some request.history_budget in
+  let%map attachment =
+    with_attachment_reservation
+      context
+      ~subscribe:true
+      ~history_budget
+      (fun reservation ->
+         let%bind () = require_observed_attach context in
+         Session_registry.with_observed_attach
+           t.registry
+           (Guard.session_id guard)
+           ~check_indexed:(Guard.check_indexed guard)
+           ~before_recovery:(Guard.before_recovery guard)
+           (fun entry ->
+              let%bind () = Guard.check_loaded guard entry in
+              attach_entry
+                ~prepare_snapshot:(Guard.prepare_snapshot guard)
+                t
+                context
+                entry
+                ~reservation
+                ~command_audit
+                ~mode:
+                  (Agent_protocol.Session_lifecycle.Observed_attach.Mode.attachment_mode
+                     request.mode)
+                ~subscribe:true
+                ~after_sequence:None
+                ~reclaim_token:None
+                ~history_budget))
+  in
+  Agent_protocol.Method_result.Session_attach_observed attachment
+;;
+
+let authorize_observed_attach t context request =
+  let open Result.Let_syntax in
+  let%bind () = require_observed_attach context in
+  let%bind guard = observed_attach_guard t context request in
+  Observed_session_attach.authorize_visible guard
 ;;
 
 let admit_session_detach
@@ -3249,6 +3338,7 @@ let prepared_writer_attachment command =
   | Session_inference_summary _
   | Session_inference_observations _
   | Session_attach _
+  | Session_attach_observed _
   | Session_detach _
   | Session_renew_owner _
   | Project_create _
@@ -3433,6 +3523,8 @@ let dispatch_authorized
   | Session_inference_observations request ->
     handle_inference_observations t context inference_budget request
   | Session_attach request -> handle_session_attach t context command_audit request
+  | Session_attach_observed request ->
+    handle_session_attach_observed t context command_audit request
   | Session_detach _ ->
     Error (error Invalid_state "detach requires original receipt admission")
   | Session_renew_owner request ->
@@ -3692,6 +3784,10 @@ let command_session_id = function
   | Session_inference_summary request -> Some request.session_id
   | Session_inference_observations request -> Some request.session_id
   | Session_attach request -> Some request.session_id
+  | Session_attach_observed request ->
+    Some
+      (Agent_protocol.Session_ref.session_id
+         (Agent_protocol.Session_lifecycle.Observed_attach.reference request))
   | Session_detach request -> Some request.session_id
   | Session_renew_owner request -> Some request.session_id
   | Session_start request -> Some request.session_id
@@ -3816,7 +3912,8 @@ let receipt_summary ~session_id result =
     Ok (R.Created_session value.session_id)
   | Agent_protocol.Method_result.Session_create value ->
     Ok (R.Created_session value.session.id)
-  | Session_attach value -> Ok (R.Attached_session value.attachment.session_id)
+  | Session_attach value | Session_attach_observed value ->
+    Ok (R.Attached_session value.attachment.session_id)
   | Session_detach value | Session_renew_owner (_, value) -> mutation value
   | Session_start value
   | Session_update_organization value
@@ -4060,6 +4157,7 @@ let handle_command_receipt
       let%bind () = seed_authority t ~actor context original in
       let%bind () = reconcile_pending_seed t context command in
       seed_authority t ~actor context original
+    | Session_attach_observed original -> authorize_observed_attach t context original
     | _ -> Ok ()
   in
   if Organization_service.handles command
@@ -4084,11 +4182,23 @@ let handle_command_receipt
     let%bind digest = request_digest command in
     let key = idempotency_key principal command identity in
     let visible session_id =
-      Session_registry.read_state t.registry session_id ~authorize:(fun session ->
-        if session_visible_to principal session
-        then Ok ()
-        else Error (error Permission_denied "receipt session is not visible"))
-      |> Result.map ~f:(fun _ -> ())
+      match command with
+      | Session_attach_observed original ->
+        let%bind guard = observed_attach_guard t context original in
+        if
+          Agent_protocol.Id.Session.equal
+            session_id
+            (Observed_session_attach.session_id guard)
+        then Observed_session_attach.authorize_visible guard
+        else
+          Error
+            (error Permission_denied "receipt session does not match observed session")
+      | _ ->
+        Session_registry.read_state t.registry session_id ~authorize:(fun session ->
+          if session_visible_to principal session
+          then Ok ()
+          else Error (error Permission_denied "receipt session is not visible"))
+        |> Result.map ~f:(fun _ -> ())
     in
     match
       Agent_store.Idempotency_store.lookup t.idempotency_store ~key ~request_digest:digest
@@ -4461,7 +4571,8 @@ let project_result t context command result =
          Subscribed_history_response.page t.pagination principal page snapshot
        in
        P.Public.Result.Session_get projected)
-  | Session_attach { history_budget = Some _; _ }, Session_attach attached ->
+  | Session_attach { history_budget = Some _; _ }, Session_attach attached
+  | Session_attach_observed _, Session_attach_observed attached ->
     let%bind () =
       require_connection_attachment
         context
@@ -4517,6 +4628,7 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
                else Error (error Permission_denied "run session is no longer visible"))
       | Job_cancel request ->
         read_visible_state t context request.session_id |> Result.map ~f:(fun _ -> ())
+      | Session_attach_observed request -> authorize_observed_attach t context request
       | Schedule_cancel request ->
         read_visible_state t context request.session_id |> Result.map ~f:(fun _ -> ())
       | Permission_respond request ->
