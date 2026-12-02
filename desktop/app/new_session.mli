@@ -29,3 +29,5 @@ val render
   -> name:Workbench.action Gpuio.View.t option
   -> actions:actions
   -> Workbench.action Gpuio.View.t
+
+val input_style : compact:bool -> Gpuio.Style.t

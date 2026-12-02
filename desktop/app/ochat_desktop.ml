@@ -55,6 +55,7 @@ let () =
         (fun window ->
            Desktop_view.component
              state
+             ~env
              ~app
              ~resources
              ~window

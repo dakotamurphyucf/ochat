@@ -7,7 +7,7 @@ type t =
   ; env : Eio_unix.Stdenv.base
   ; rpc_client : P.Client.t
   ; control_rpc_client : P.Client.t
-  ; event_client : P.Client.t
+  ; event_client : P.Client.t option
   ; rpc_path : string
   ; event_path : string
   ; close_path : string
@@ -206,10 +206,10 @@ let read_sse_body t body =
 
 let event_headers t = ("accept", "text/event-stream") :: connection_headers t
 
-let read_events t =
+let read_events t event_client =
   if not t.closed
   then (
-    match P.Client.get t.event_client ~headers:(event_headers t) t.event_path with
+    match P.Client.get event_client ~headers:(event_headers t) t.event_path with
     | Ok response when P.Status.to_code response.status = 200 ->
       read_sse_body t response.body
     | Ok response ->
@@ -218,10 +218,10 @@ let read_events t =
     | Error _ -> ())
 ;;
 
-let event_loop t =
+let event_loop t event_client =
   Exn.protect
     ~f:(fun () ->
-      try read_events t with
+      try read_events t event_client with
       | Eio.Cancel.Cancelled _ as exn -> raise exn
       | _ -> ())
     ~finally:(fun () -> fail_connection t)
@@ -229,9 +229,10 @@ let event_loop t =
 
 let start_event_reader t =
   if not t.event_reader_started
-  then (
-    t.event_reader_started <- true;
-    Eio.Fiber.fork ~sw:t.sw (fun () -> event_loop t))
+  then
+    Option.iter t.event_client ~f:(fun event_client ->
+      t.event_reader_started <- true;
+      Eio.Fiber.fork ~sw:t.sw (fun () -> event_loop t event_client))
 ;;
 
 let request_locked
@@ -618,56 +619,81 @@ let normalize_prefix uri =
   if String.equal path "/" then "" else path
 ;;
 
-let connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity =
+let connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity ~events =
+  let open Result.Let_syntax in
   let sw = Client_lifetime.switch lifetime in
   let base_uri = Uri.with_path uri "" |> Fn.flip Uri.with_query [] in
-  match
-    ( P.Client.create ~sw env base_uri
-    , P.Client.create ~sw env base_uri
-    , P.Client.create ~sw env base_uri )
-  with
-  | Error failure, _, _ | _, Error failure, _ | _, _, Error failure ->
-    Error (interrupted (P.Error.to_string failure))
-  | Ok rpc_client, Ok control_rpc_client, Ok event_client ->
-    let prefix = normalize_prefix uri in
-    let t =
-      { sw
-      ; lifetime
-      ; env
-      ; rpc_client
-      ; control_rpc_client
-      ; event_client
-      ; rpc_path = prefix ^ "/v1/rpc"
-      ; event_path = prefix ^ "/v1/events"
-      ; close_path = prefix ^ "/v1/connection"
-      ; bearer_token
-      ; notifications = Agent_session.Mailbox.create ~capacity:notification_capacity
-      ; mutex = Eio.Mutex.create ()
-      ; control_mutex = Eio.Mutex.create ()
-      ; connection_id = None
-      ; bounded_history_cap = None
-      ; bounded_session_stream = false
-      ; next_request_id = 1L
-      ; event_reader_started = false
-      ; failed = false
-      ; closed = false
-      }
-    in
-    Agent_client.Transport.create_with_developer_repl_trace
-      ~request:(request t)
-      ~request_developer:(request_developer t)
-      ~request_repl:(request_repl t)
-      ~request_trace:(request_trace t)
-      ~next_notification:(fun () -> next_notification t)
-      ~close:(fun () -> close t)
-    |> Agent_client.Connection.create
-    |> Result.return
+  let open_client () =
+    P.Client.create ~sw env base_uri
+    |> Result.map_error ~f:(fun failure -> interrupted (P.Error.to_string failure))
+  in
+  let%bind rpc_client = open_client () in
+  let%bind control_rpc_client, event_client =
+    if events
+    then (
+      let%bind control = open_client () in
+      let%map events = open_client () in
+      control, Some events)
+    else Ok (rpc_client, None)
+  in
+  let prefix = normalize_prefix uri in
+  let t =
+    { sw
+    ; lifetime
+    ; env
+    ; rpc_client
+    ; control_rpc_client
+    ; event_client
+    ; rpc_path = prefix ^ "/v1/rpc"
+    ; event_path = prefix ^ "/v1/events"
+    ; close_path = prefix ^ "/v1/connection"
+    ; bearer_token
+    ; notifications = Agent_session.Mailbox.create ~capacity:notification_capacity
+    ; mutex = Eio.Mutex.create ()
+    ; control_mutex = Eio.Mutex.create ()
+    ; connection_id = None
+    ; bounded_history_cap = None
+    ; bounded_session_stream = false
+    ; next_request_id = 1L
+    ; event_reader_started = false
+    ; failed = false
+    ; closed = false
+    }
+  in
+  let close () = close t in
+  let transport =
+    if events
+    then
+      Agent_client.Transport.create_with_developer_repl_trace
+        ~request:(request t)
+        ~request_developer:(request_developer t)
+        ~request_repl:(request_repl t)
+        ~request_trace:(request_trace t)
+        ~next_notification:(fun () -> next_notification t)
+        ~close
+    else
+      Agent_client.Transport.create
+        ~request:(function
+          | Protocol_initialize _ as command -> request t command
+          | _ -> Error (invalid_response "this HTTP probe only supports Initialize"))
+        ~next_notification:(fun () -> None)
+        ~close
+  in
+  Ok (Agent_client.Connection.create transport)
 ;;
 
-let connect ~sw ~env ~uri ~bearer_token ~notification_capacity =
+let open_connection ~sw ~env ~uri ~bearer_token ~notification_capacity ~events =
   if notification_capacity <= 0
   then Error (invalid_response "notification capacity must be positive")
   else
     Client_lifetime.start ~sw (fun lifetime ->
-      connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity)
+      connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity ~events)
+;;
+
+let connect ~sw ~env ~uri ~bearer_token ~notification_capacity =
+  open_connection ~sw ~env ~uri ~bearer_token ~notification_capacity ~events:true
+;;
+
+let connect_probe ~sw ~env ~uri ~bearer_token =
+  open_connection ~sw ~env ~uri ~bearer_token ~notification_capacity:1 ~events:false
 ;;

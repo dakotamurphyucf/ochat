@@ -20,6 +20,17 @@ module Icon = struct
     | Circle_check
     | Circle_x
     | Circle_minus
+    | Laptop
+    | Server
+    | App_window
+    | Link
+    | Key_round
+    | History
+    | Power
+    | Arrow_right
+    | Shield_alert
+    | Unplug
+    | Refresh_cw
   [@@deriving enumerate, equal]
 
   let file = function
@@ -40,6 +51,17 @@ module Icon = struct
     | Circle_check -> "circle-check.svg"
     | Circle_x -> "circle-x.svg"
     | Circle_minus -> "circle-minus.svg"
+    | Laptop -> "laptop.svg"
+    | Server -> "server.svg"
+    | App_window -> "app-window.svg"
+    | Link -> "link.svg"
+    | Key_round -> "key-round.svg"
+    | History -> "history.svg"
+    | Power -> "power.svg"
+    | Arrow_right -> "arrow-right.svg"
+    | Shield_alert -> "shield-alert.svg"
+    | Unplug -> "unplug.svg"
+    | Refresh_cw -> "refresh-cw.svg"
   ;;
 end
 
@@ -135,7 +157,18 @@ let icon t name ~size ~color ?on_change () =
      | Terminal
      | Circle_check
      | Circle_x
-     | Circle_minus ->
+     | Circle_minus
+     | Laptop
+     | Server
+     | App_window
+     | Link
+     | Key_round
+     | History
+     | Power
+     | Arrow_right
+     | Shield_alert
+     | Unplug
+     | Refresh_cw ->
        View.icon
          ?on_change
          ~style:(icon_style size [ Foreground color ])

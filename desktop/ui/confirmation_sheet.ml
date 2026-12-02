@@ -7,6 +7,7 @@ let rgb = Color.rgb_exn
 let create_with_content
       ~key
       ~title
+      ?(standard = false)
       ?leading
       ~width
       ~content
@@ -120,15 +121,16 @@ let create_with_content
           ()
       ]
   in
-  let config = Alert_dialog.Config.create ~label:title ~width () |> Or_error.ok_exn in
   let backdrop = Color.rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 |> Or_error.ok_exn in
-  View.alert_dialog
-    ~key
-    ~style
-    ~backdrop
-    ~config
-    ~on_dismiss:(fun _ -> cancel ())
-    (Some (View.column [ header; body; footer ]))
+  let content = Some (View.column [ header; body; footer ]) in
+  let on_dismiss _ = cancel () in
+  if standard
+  then (
+    let config = Overlay.Config.create ~label:title ~width () |> Or_error.ok_exn in
+    View.dialog ~key ~style ~backdrop ~config ~on_dismiss content)
+  else (
+    let config = Alert_dialog.Config.create ~label:title ~width () |> Or_error.ok_exn in
+    View.alert_dialog ~key ~style ~backdrop ~config ~on_dismiss content)
 ;;
 
 let create

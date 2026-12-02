@@ -24,6 +24,17 @@ module Icon : sig
     | Circle_check
     | Circle_x
     | Circle_minus
+    | Laptop
+    | Server
+    | App_window
+    | Link
+    | Key_round
+    | History
+    | Power
+    | Arrow_right
+    | Shield_alert
+    | Unplug
+    | Refresh_cw
 end
 
 type registered

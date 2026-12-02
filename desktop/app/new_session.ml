@@ -42,6 +42,13 @@ let box ~compact =
   ]
 ;;
 
+let input_style ~compact =
+  style
+    (box ~compact @ [ Width (pct 100.); Foreground (Theme.color Primary); Font_size 14. ])
+  |> fun field ->
+  Style.with_state_exn field Focused [ Border_width 2.; Border_color Theme.focus ]
+;;
+
 let label ?(properties = []) title field =
   View.column
     ~style:(style ([ Style.Property.Gap (px 7.); Min_width (px 0.) ] @ properties))

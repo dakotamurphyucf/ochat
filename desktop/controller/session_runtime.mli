@@ -7,6 +7,7 @@ module Authority : sig
 
   val of_initialized : Agent_protocol.Initialize.Response.t -> t
   val server_id : t -> Agent_protocol.Id.Server.t
+  val principal : t -> Agent_protocol.Principal.t
   val principal_id : t -> Agent_protocol.Id.Principal.t
 end
 
@@ -33,7 +34,9 @@ val with_local_catalog
 
 (** [connect] supplies a fresh, exclusively owned client on every successful
     call, closing any partially opened connection if it is cancelled.
-    [authority] comes from trusted discovery or an earlier verified connection. Every actual connection is verified before session requests. *)
+    [authority] comes from trusted discovery or an earlier verified connection.
+    A callback may supply an already initialized physical connection. Its exact
+    host, account and negotiated limits are checked without a second Initialize. *)
 val with_borrowed
   :  authority:Authority.t
   -> connect:(unit -> (Agent_client.Connection.t, Agent_protocol.Error.t) result)
