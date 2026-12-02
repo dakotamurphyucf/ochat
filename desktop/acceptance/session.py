@@ -233,12 +233,9 @@ def send_message(mac, child, arrivals, text):
     return stream
 
 
-def scroll_to_history_controls(mac, child, label):
-    from test_gallery import GalleryMouse, element_rect
+def scroll_owned(mac, point, delta):
+    from test_gallery import GalleryMouse
 
-    with retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
-        x, y, width, height = element_rect(mac, timeline)
-    point = (x + width / 2, y + height / 2)
     mouse = GalleryMouse(mac)
     create = mac.cg.CGEventCreateScrollWheelEvent
     create.restype, create.argtypes = C.c_void_p, [C.c_void_p, C.c_uint, C.c_uint, C.c_int]
@@ -246,16 +243,24 @@ def scroll_to_history_controls(mac, child, label):
     locate.restype, locate.argtypes = None, [C.c_void_p, GalleryMouse.Point]
     mouse.check_owner(point)
     mouse.send(5, point)
+    event = create(None, 0, 1, delta)
+    if not event:
+        raise RuntimeError("Could not create an owned scroll event")
+    with retained(mac, event):
+        locate(event, GalleryMouse.Point(*point))
+        mouse.post(0, event)
+
+
+def scroll_to_history_controls(mac, child, label):
+    from test_gallery import element_rect
+
+    with retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
+        x, y, width, height = element_rect(mac, timeline)
+    point = (x + width / 2, y + height / 2)
     for _ in range(20):
         if enabled_button(mac, label):
             return
-        mouse.check_owner(point)
-        event = create(None, 0, 1, round(height))
-        if not event:
-            raise RuntimeError("Could not create an owned timeline scroll event")
-        with retained(mac, event):
-            locate(event, GalleryMouse.Point(*point))
-            mouse.post(0, event)
+        scroll_owned(mac, point, round(height))
         time.sleep(0.08)
     wait(lambda: enabled_button(mac, label), f"{label} at the top of the native timeline", child)
 
@@ -782,8 +787,11 @@ def main():
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--background", action="store_true",
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--background", action="store_true",
                         help="Run the two-session background ownership workflow")
+    scenario.add_argument("--inspector", action="store_true",
+                          help="Run the local three-placement Conversation inspector workflow")
     parser.add_argument("--size", action="append",
                         help="Capture one width x height for local review, e.g. 768x700")
     args = parser.parse_args()
@@ -813,7 +821,12 @@ def main():
         (1440, 900), (390, 760)
     )
     cases = []
-    exercise = drive_background if args.background else drive
+    if args.inspector:
+        from inspector import drive as exercise
+        if not args.size:
+            dimensions = ((1440, 900), (768, 760), (390, 760))
+    else:
+        exercise = drive_background if args.background else drive
     for size in dimensions:
         with serving() as (endpoint, arrivals):
             cases.append(exercise(binary, output, endpoint, arrivals, size, sandbox))

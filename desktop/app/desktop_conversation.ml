@@ -11,6 +11,9 @@ module Controller = Local_session.Controller
 module D = Desktop_drafts
 module Mount_id = Unique_id.Int ()
 module Reading = Ochat_desktop_conversation.Conversation_view.Reading
+module Details = Ochat_desktop_conversation.Conversation_details
+module Inspector = Ochat_desktop_conversation.Conversation_inspector
+module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
 type clear = D.Stamp.t -> (Input.Snapshot.t, Input.Command_error.t) result Effect.t
 
@@ -31,6 +34,7 @@ type owned =
   ; reference : P.Session_ref.t
   ; agent : string
   ; workspace : string
+  ; inspector_labels : Details.labels
   ; scope : Scope.t
   ; changed : unit -> unit
   ; describe_error : P.Error.t -> string
@@ -60,6 +64,8 @@ let own ~scope ~session ~reference ~agent ~workspace ~changed ~describe_error =
   ; reference
   ; agent
   ; workspace
+  ; inspector_labels =
+      Details.labels ~reference ~agent ~workspace (Local_session.state session)
   ; scope
   ; changed
   ; describe_error
@@ -80,6 +86,7 @@ let mount owned ~window ~draft =
     | Some draft -> true, draft
     | None -> false, D.Entry.create ~on_change:owned.changed
   in
+  Inspector_state.remount (D.Entry.inspector draft);
   let view =
     { owned
     ; id = Mount_id.create ()
@@ -154,6 +161,22 @@ let generation t =
 let reference t = t.owned.reference
 let agent t = t.owned.agent
 let workspace t = t.owned.workspace
+
+let inspector t observation =
+  let details =
+    Details.observe
+      ~reference:(reference t)
+      ~labels:t.owned.inspector_labels
+      ~host_name:(P.Session_ref.server_id (reference t), "This Mac")
+      observation
+  in
+  Inspector.create
+    ~state:(D.Entry.inspector t.draft)
+    ~details
+    ~current:(fun () -> current t)
+    ~changed:t.owned.changed
+;;
+
 let close owned = Local_session.close owned.local
 
 let may_own_work owned =

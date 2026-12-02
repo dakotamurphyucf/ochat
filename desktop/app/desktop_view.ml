@@ -198,11 +198,13 @@ let conversation t window reference context resources editors =
           ; tone = notice.tone
           })
     in
+    let state = Mounted.state mounted in
     Conversation.render
       ~layout:context.layout
       ~resources
       ~identity
-      ~state:(Mounted.state mounted)
+      ~state
+      ~inspector:(Mounted.inspector mounted state)
       ~composer
       ~actions
       ~notice

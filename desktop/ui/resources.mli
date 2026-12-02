@@ -35,6 +35,12 @@ module Icon : sig
     | Shield_alert
     | Unplug
     | Refresh_cw
+    | Inspector_panel_right
+    | Inspector_sliders_horizontal
+    | Inspector_target
+    | Inspector_calendar_clock
+    | Inspector_layers
+    | Inspector_history
 end
 
 type registered

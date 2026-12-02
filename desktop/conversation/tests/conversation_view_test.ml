@@ -138,3 +138,37 @@ let%expect_test "visible and redacted body selection retains exact admitted UTF-
       |}]
   | _ -> failwith "Incorrect public history presentation"
 ;;
+
+let%expect_test "Conversation placement and fresh inspector visibility use content width" =
+  let module Inspector = Ochat_desktop_conversation.Conversation_inspector in
+  let module State = Ochat_desktop_conversation.Conversation_inspector_state in
+  List.iter [ 540.; 541.; 760.; 761.; 1019.; 1020. ] ~f:(fun width ->
+    let state = State.create () in
+    printf
+      "%.0f %s %b\n"
+      width
+      (Sexp.to_string (Inspector.sexp_of_placement (Inspector.placement ~width)))
+      (State.is_open state ~width));
+  let state = State.create () in
+  assert (State.is_open state ~width:1020.);
+  State.select state Recovery;
+  assert (State.is_open state ~width:390.);
+  State.close state;
+  State.remount state;
+  assert (not (State.is_open state ~width:1208.));
+  assert (State.Section.equal (State.selected state) Recovery);
+  assert (Option.is_none (State.opener_focus state));
+  State.toggle state ~width:1208.;
+  assert (State.is_open state ~width:1208. && State.focus_pane state);
+  State.move_row state;
+  assert (State.Section.equal (State.selected state) Goals);
+  [%expect
+    {|
+    540 Full_track false
+    541 Overlay false
+    760 Overlay false
+    761 Docked false
+    1019 Docked false
+    1020 Docked true
+    |}]
+;;

@@ -78,5 +78,7 @@ val render
   -> reading:Reading.presentation
   -> notice:notice option
   -> ?history_page:Agent_client.Session_handle.history_page
+  -> ?inspector:Conversation_inspector.t
+  -> ?inspector_rows:Conversation_inspector.section_rows
   -> unit
   -> Workbench.content

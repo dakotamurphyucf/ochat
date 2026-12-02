@@ -1,0 +1,48 @@
+(** Presentation retained with the bounded draft placement for one principal and
+    host-qualified session. It never stores a host observation or a capability. *)
+
+module Section : sig
+  type t =
+    | Details
+    | Runs
+    | Goals
+    | Schedules
+    | Skills
+    | Recovery
+  [@@deriving enumerate, equal]
+
+  val label : t -> string
+  val move_row : t -> t
+end
+
+type t
+
+val create : unit -> t
+
+(** Drop a transient focus request before mounting this placement again. *)
+val remount : t -> unit
+
+(** First placement chooses the approved initial width default. Later calls
+    and routes keep the same choice until explicitly changed. *)
+val is_open : t -> width:float -> bool
+
+val selected : t -> Section.t
+val toggle : t -> width:float -> unit
+val close : t -> unit
+
+(** Select a native tab, or move vertically across the tab grid and reenter
+    its native focus owner on the newly selected tab. *)
+val select : t -> Section.t -> unit
+
+val move_row : t -> unit
+val focus_pane : t -> bool
+val opener_focus : t -> int option
+val tab_focus : t -> int
+val pane_version : t -> int
+
+val scroll
+  :  t
+  -> contains:(Gpuio.Key.t -> bool)
+  -> Gpuio.Virtual_list.Scroll_request.t option
+
+val remember : t -> Section.t -> Gpuio.Virtual_list.Viewport.t -> unit
