@@ -305,7 +305,7 @@ let%expect_test "session creation returns the requested attachment after session
         | Agent_protocol.Public.Result.Attach.Snapshot snapshot ->
           Int64.(
             (Agent_protocol.Public.Snapshot.fields snapshot).latest_event_sequence >= 2L)
-        | Current | Events _ -> false
+        | Current | Events _ | Bounded_snapshot _ -> false
       in
       Agent_server.Embedded.close embedded;
       print_s

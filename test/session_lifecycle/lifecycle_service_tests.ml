@@ -2043,7 +2043,7 @@ let%expect_test "explicit detach survives a lifecycle reservation with one recei
         let session, _ = create_session inspector in
         let attempts = ref [] in
         let owner =
-          connection daemon principal ~observe_request:(function
+          connection_with_request_observer daemon principal ~observe_request:(function
             | P.Command.Session_detach _ as command -> attempts := command :: !attempts
             | _ -> ())
         in
