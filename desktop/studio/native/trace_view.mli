@@ -16,7 +16,6 @@ val excerpt
   :  Studio_trace.Trace_source.t
   -> receipt:Studio_trace.Trace_receipt.t
   -> width:float
-  -> content:'action Gpuio.View.t
   -> resources:Ochat_desktop_ui.Resources.registered
   -> dismiss:(unit -> 'action)
   -> 'action Gpuio.View.t

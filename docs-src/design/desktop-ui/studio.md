@@ -180,7 +180,8 @@ host-issued resume cursor, and clears protected projections when the mounted
 authority changes. Trace source reads independently verify the retained
 capture, source identity, digest, and exact UTF-8 byte range. A working copy
 with matching bytes reveals the range through its editor lease. A changed
-working copy opens the verified read-only excerpt. Synthesized REPL text has
+working copy opens the verified read-only excerpt with a persistent mark over
+the original byte range and the recorded source line endings. Synthesized REPL text has
 no saved authoring member unless the source owner can resolve one with that
 exact identity. A missing or expired source leaves the authorized trace
 available. [Studio trace service](../../../desktop/studio/trace_service.mli) ·

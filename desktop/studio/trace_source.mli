@@ -4,6 +4,15 @@ module Protocol = Agent_protocol
 module Wire = Protocol.Developer_trace_wire
 module Capture = Studio_testing.Run_capture
 
+module Line_endings : sig
+  type t =
+    | No_breaks
+    | Lf
+    | Cr_lf
+    | Cr
+    | Mixed
+end
+
 type t
 
 (** Read exact immutable bytes under the original saved or authorized rebound
@@ -19,3 +28,4 @@ val location : t -> Wire.Location.t
 val excerpt : t -> string
 val start_in_excerpt : t -> int
 val end_in_excerpt : t -> int
+val line_endings : t -> Line_endings.t

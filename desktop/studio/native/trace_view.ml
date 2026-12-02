@@ -5,6 +5,7 @@ module Theme = Ochat_desktop_ui.Desktop_theme
 module Resources = Ochat_desktop_ui.Resources
 module Service = Studio_trace.Trace_service
 module Receipt = Studio_trace.Trace_receipt
+module Source = Studio_trace.Trace_source
 module Wire = Service.Wire
 module Snapshot = Service.Snapshot
 
@@ -254,7 +255,10 @@ let notes page =
        | Denied -> "Execution denied"
        | Interrupted -> "Execution interrupted")
   in
-  String.concat ~sep:" · " ([ status ] @ List.filter_opt [ dropped; omitted ])
+  let provenance =
+    Option.map (Service.Page.terminal page) ~f:(fun _ -> "From the execution receipt")
+  in
+  String.concat ~sep:" · " ([ status ] @ List.filter_opt [ provenance; dropped; omitted ])
 ;;
 
 let navigation ~name ~text ~enabled on_click =
@@ -265,6 +269,22 @@ let navigation ~name ~text ~enabled on_click =
     ~disabled:(not enabled)
     ~on_click
     text
+;;
+
+let source_notice snapshot =
+  let message ~tone label =
+    Theme.text ~size:11. ~tone label
+    |> fun view ->
+    View.with_accessibility view (Accessibility.create ~role:Status () |> ok) |> ok
+  in
+  match Snapshot.source snapshot with
+  | Closed | Historical_excerpt _ -> None
+  | Reading | Authorized _ -> Some (message ~tone:Muted "Reading captured source")
+  | Denied -> Some (message ~tone:Attention "Captured source access denied")
+  | Expired -> Some (message ~tone:Attention "Captured source expired")
+  | Unavailable -> Some (message ~tone:Attention "Captured source unavailable")
+  | Failed error ->
+    Some (message ~tone:Attention ("Captured source unavailable · " ^ error.message))
 ;;
 
 let page_content snapshot page ~on_previous ~on_next ~on_resume ~on_site =
@@ -305,7 +325,11 @@ let page_content snapshot page ~on_previous ~on_next ~on_resume ~on_site =
       events
   ; wrapped_row
       ~properties:[ Justify_content Space_between; Min_height (px 33.) ]
-      [ Theme.text ~size:11. ~tone:Muted (notes page); controls ]
+      [ Option.value
+          (source_notice snapshot)
+          ~default:(Theme.text ~size:11. ~tone:Muted (notes page))
+      ; controls
+      ]
   ]
 ;;
 
@@ -372,22 +396,6 @@ let render
       ]
     | Failed error -> [ message "Trace read failed" error.message [ refresh ] ]
   in
-  let source =
-    match Snapshot.source snapshot with
-    | Closed | Historical_excerpt _ -> []
-    | Reading | Authorized _ ->
-      [ Theme.text ~size:11. ~tone:Muted "Reading captured source" ]
-    | Denied -> [ Theme.text ~size:12. ~tone:Attention "Captured source access denied" ]
-    | Expired -> [ Theme.text ~size:12. ~tone:Attention "Captured source expired" ]
-    | Unavailable ->
-      [ Theme.text ~size:12. ~tone:Attention "Captured source unavailable" ]
-    | Failed error ->
-      [ Theme.text
-          ~size:12.
-          ~tone:Attention
-          ("Captured source unavailable · " ^ error.message)
-      ]
-  in
   let toolbar =
     if List.is_empty (Snapshot.receipts snapshot)
     then []
@@ -402,15 +410,62 @@ let render
          ; Padding_left (px (if Float.(width <= 570.) then 10. else 14.))
          ; Padding_right (px (if Float.(width <= 570.) then 10. else 14.))
          ])
-    (toolbar @ content @ source)
+    (toolbar @ content)
 ;;
 
-let excerpt evidence ~receipt ~width ~content ~resources ~dismiss =
-  let _, description = displayed_site (Studio_trace.Trace_source.location evidence) in
+let excerpt_content evidence =
+  let text =
+    View.text
+      ~key:(key "captured-source-text")
+      ~style:
+        (style
+           (Theme.mono_style ~size:10.5 ~weight:500 ~tone:Primary @ [ User_select true ]))
+      (Source.excerpt evidence)
+  in
+  let frame =
+    style
+      [ fill body
+      ; Border_width 1.
+      ; Border_color line
+      ; Radius 4.
+      ; Padding (px 10.)
+      ; Max_height (px 148.)
+      ; Overflow_y Scroll
+      ]
+  in
+  let start_byte = Source.start_in_excerpt evidence in
+  let end_byte = Source.end_in_excerpt evidence in
+  if Int.equal start_byte end_byte
+  then View.column ~style:frame [ text ]
+  else (
+    let range =
+      Highlight.Range.create
+        ~start_byte:(Int64.of_int start_byte)
+        ~end_byte:(Int64.of_int end_byte)
+      |> ok
+    in
+    let tint = opacity traces 0.23 in
+    let appearance =
+      Highlight.Appearance.create ~color:tint ~active_color:tint () |> ok
+    in
+    let spec = Highlight.Spec.create ~ranges:[ range ] ~appearance () |> ok in
+    let config = Highlight.Config.create [ spec ] |> ok in
+    View.highlight_scope ~style:frame ~config [ text ])
+;;
+
+let excerpt evidence ~receipt ~width ~resources ~dismiss =
+  let _, description = displayed_site (Source.location evidence) in
+  let line_endings =
+    match Source.line_endings evidence with
+    | No_breaks -> ""
+    | Lf -> " · LF"
+    | Cr_lf -> " · CRLF"
+    | Cr -> " · CR"
+    | Mixed -> " · Mixed line endings"
+  in
+  let description = description ^ line_endings in
   let digest =
-    Studio_trace.Trace_source.location evidence
-    |> Wire.Location.digest
-    |> Chatml_source.Digest.to_hex
+    Source.location evidence |> Wire.Location.digest |> Chatml_source.Digest.to_hex
   in
   let capture = Receipt.capture receipt in
   let capture_label =
@@ -437,50 +492,56 @@ let excerpt evidence ~receipt ~width ~content ~resources ~dismiss =
     View.row
       ~style:
         (style
-           [ Width (px 42.)
-           ; Height (px 42.)
-           ; Radius 13.
+           [ Width (px 34.)
+           ; Height (px 34.)
+           ; Radius 8.
            ; Align_items Center
            ; Justify_content Center
            ; Border_width 1.
-           ; Border_color (Color.rgb_exn 0x776088)
-           ; Background (Theme.gradient ~angle:146. 0x53425f 0x42384f)
+           ; Border_color (Color.rgb_exn 0x53506a)
+           ; fill (Color.rgb_exn 0x322e45)
            ])
-      [ Resources.icon resources Workspace ~size:21. ~color:purple () ]
+      [ Resources.icon resources Terminal ~size:17. ~color:purple () ]
   in
   let heading =
-    View.row
-      ~style:
-        (style
-           [ Align_items Center
-           ; Gap (px 13.)
-           ; Padding (px 19.)
-           ; Border_bottom_width 1.
-           ; Border_color line
-           ])
-      [ icon; Theme.text ~size:23. ~weight:680 "Captured source" ]
+    View.column
+      ~style:(style [ Align_items Start; Gap (px 10.) ])
+      [ icon; Theme.text ~size:17. ~weight:680 "Captured source" ]
   in
   let body =
     View.column
-      ~style:(style [ Gap (px 9.); Padding (px 17.) ])
+      ~style:(style [ Gap (px 8.) ])
       [ Theme.text ~size:12. ~tone:Secondary description
       ; evidence_line
-      ; content
+      ; excerpt_content evidence
       ; Theme.text ~size:12. ~tone:Secondary "Read-only source from the selected receipt."
       ]
   in
+  let done_style =
+    style
+      (Theme.text_style ~size:12. ~weight:550 ~tone:Primary
+       @ [ Min_height (px 32.)
+         ; Min_width (px 53.)
+         ; Padding_left (px 10.)
+         ; Padding_right (px 10.)
+         ; Radius 6.
+         ; Border_width 1.
+         ; Border_color line
+         ; fill (Color.rgb_exn 0x242731)
+         ])
+    |> fun base ->
+    Style.with_state_exn base Hovered [ fill (Color.rgb_exn 0x2d3040) ]
+    |> fun base ->
+    Style.with_state_exn base Pressed [ fill (Color.rgb_exn 0x34394a) ]
+    |> fun base ->
+    Style.with_state_exn base Focused [ Border_color (Color.rgb_exn 0x786d9f) ]
+  in
   let footer =
     View.row
-      ~style:
-        (style
-           [ Justify_content End
-           ; Padding (px 15.)
-           ; Border_top_width 1.
-           ; Border_color line
-           ])
+      ~style:(style [ Justify_content End; Padding_top (px 4.) ])
       [ View.button
           ~key:(key "captured-source-done")
-          ~style:(Theme.button_style ~kind:Primary_button ~compact:Float.(width <= 570.))
+          ~style:done_style
           ~config:
             (Button.Config.create
                ~focus:(Focusable (Tab_order.create ~index:(-1) () |> ok))
@@ -504,13 +565,16 @@ let excerpt evidence ~receipt ~width ~content ~resources ~dismiss =
     ~style:
       (style
          [ Padding (px 0.)
-         ; Background (Theme.gradient ~angle:145. 0x292a3a 0x20212e)
-         ; Radius 18.
+         ; Background (Theme.gradient ~angle:145. 0x202231 0x1c1e2a)
+         ; Radius 13.
          ; Border_width 1.
-         ; Border_color (Color.rgb_exn 0x515064)
+         ; Border_color (Color.rgb_exn 0x393c4e)
          ; Max_height (pct 92.)
          ; Overflow_y Scroll
          ])
     ~on_dismiss:(fun _ -> dismiss ())
-    (Some (View.column [ heading; body; footer ]))
+    (Some
+       (View.column
+          ~style:(style [ Padding (px 19.); Gap (px 9.) ])
+          [ heading; body; footer ]))
 ;;

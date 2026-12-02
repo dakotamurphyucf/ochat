@@ -78,7 +78,7 @@ Build `desktop/studio/tests/trace_acceptance.exe` with the same desktop
 toolchain. Run it with `--verify DIR` on a fresh private directory for real
 Fixture, statement and Task receipts, incomplete Live resume, exact captured
 source and reconnect checks. For the native presentation, run
-`desktop/studio/tests/trace_acceptance.py` with `--fixture` pointing to the
+`python3 desktop/studio/tests/trace_acceptance.py` with `--fixture` pointing to the
 built executable, `--resources` to `desktop/resources`, `--gpuio-scripts`
 to the installed GPUIO source checkout's `scripts` directory, and `--output`
 to a fresh directory. Use the macOS GUI login context with Accessibility

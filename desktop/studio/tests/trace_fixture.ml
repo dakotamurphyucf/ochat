@@ -348,6 +348,9 @@ let verify_source_fence host t ~sequence =
            Eio.Promise.await entered;
            F.with_connection ~repl:true host (fun fresh ->
              Trace.reconnect t.trace fresh |> ok;
+             (match Capture.read_source t.capture ~connection:fresh t.source_id with
+              | Error { code = Operation_not_found; _ } -> ()
+              | _ -> failwith "A fresh trace endpoint read an old physical source context");
              require
                (Int.equal (Trace.Page.number (page t)) 1)
                "Fresh authority reused the existing trace cursor";
@@ -431,6 +434,9 @@ let verify ~root =
         (Wire.Locator.equal original (Receipt.locator selected))
         "Source retargeted another receipt";
       let module Source = Studio_trace.Trace_source in
+      (match Source.line_endings proof with
+       | Cr_lf -> ()
+       | _ -> failwith "Captured source line endings were inferred from the working copy");
       require
         (String.equal
            (Source.excerpt proof

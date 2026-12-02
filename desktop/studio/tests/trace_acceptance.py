@@ -13,7 +13,6 @@ from repl_acceptance import wait_for
 
 TITLE = "OChat Studio Traces"
 DRAFT = "Studio source draft"
-EXCERPT = "Captured source excerpt"
 
 
 def find(mac, name, role=None, **kwargs):
@@ -60,6 +59,46 @@ def capture(mac, output, width, height, state):
         scale = image.width // width
         assert 0 <= image.height - height * scale <= scale, image.size
     print(f"TRACE_CAPTURE {width} {state}", flush=True)
+
+
+def capture_excerpt(mac, output, width, height, exact):
+    from PIL import Image
+    from test_canvas import screenshot
+    from test_gallery import element_rect
+
+    text = mac.wait_find(TITLE, exact, "AXStaticText", contains=True)
+    window = mac.window(TITLE)
+    try:
+        values = [mac.text(text, field) or "" for field in ("AXTitle", "AXValue")]
+        excerpt = next(value for value in values if exact in value)
+        assert "Unsaved native draft" not in excerpt and excerpt.count(exact) == 1
+        x, y, text_width, text_height = element_rect(mac, text)
+        wx, wy, ww, wh = element_rect(mac, window)
+    finally:
+        mac.release(text)
+        mac.release(window)
+    mac.wait_text(TITLE, "CRLF")
+    path = output / "historical-excerpt.png"
+
+    def painted_range():
+        screenshot(mac, path, title=TITLE)
+        with Image.open(path).convert("RGB") as image:
+            assert image.width % width == 0, image.size
+            scale = image.width // width
+            assert 0 <= image.height - height * scale <= scale, image.size
+            sx, sy = image.width / ww, image.height / wh
+            bounds = (round((x - wx) * sx), round((y - wy) * sy),
+                      round((x - wx + text_width) * sx), round((y - wy + text_height) * sy))
+            assert bounds[2] > bounds[0] and bounds[3] > bounds[1], bounds
+            pixels = image.crop(bounds).getdata()
+            # The trace accent's translucent fill is substantially brighter
+            # than the source base and distinguished from pale text ink.
+            marked = sum(42 <= r <= 100 and 38 <= g <= 100 and b >= max(r, g) + 12
+                         for r, g, b in pixels)
+        return marked > 100 * scale * scale
+
+    wait_for(painted_range, "The exact range was not visibly marked with Done focused")
+    print(f"TRACE_CAPTURE {width} historical-excerpt", flush=True)
 
 
 def first_source(mac):
@@ -117,10 +156,7 @@ def exercise(mac, log, output, width, height):
             wait_for(lambda: focused(mac, done), "The read-only excerpt did not open with Done focused")
         finally:
             mac.release(done)
-        wait_for(lambda: selected_text(mac, EXCERPT) == exact, "Historical excerpt lost the exact range")
-        excerpt = mac.field(TITLE, EXCERPT, "AXTextArea")
-        assert exact in excerpt and "Unsaved native draft" not in excerpt
-        capture(mac, output, width, height, "historical-excerpt")
+        capture_excerpt(mac, output, width, height, exact)
         press(mac, "Done")
         wait_for(lambda: focused(mac, source_event), "Dismissing captured source did not restore source link focus")
         assert mac.field(TITLE, DRAFT, "AXTextArea") == dirty
