@@ -865,6 +865,19 @@ let load_reserved t reservation =
 
 let load t session_id = with_lifecycle t session_id (load_reserved t)
 
+let with_loaded_lifecycle t session_id f =
+  with_lifecycle t session_id (fun reservation ->
+    match Lifecycle_reservation.target reservation with
+    | Loaded entry -> Result.bind (check_retained_owner entry) ~f:(fun () -> f entry)
+    | Absent | Indexed _ ->
+      Error
+        (Agent_protocol.Error.create
+           Invalid_state
+           ~message:"attached session is no longer loaded"
+           ~retryable:false
+           ()))
+;;
+
 let qualify_loaded_reservation t reservation entry ~purpose =
   Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
     let open Result.Let_syntax in

@@ -140,7 +140,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.inference_summary` | `Inference_query.Summary_request` | Authentication plus session visibility | Safe retained totals, coverage and host turns; not lifetime totals or pricing. |
 | `session.inference_observations` | `Inference_query.Request` | `session.transcript.read`; configuration and diagnostics also require `diagnostics.read` | Ordered, paginated retained attempts, with scoped disclosure. |
 | `session.attach` | `Session.Attach_request` | `session.transcript.read` plus requested mode | Attachment, replay decision, sequence and optional reclaim token. |
-| `session.detach` | `Session.Detach_request` | `session.transcript.read` | Detach supplied attachment; idempotent mutation acknowledgement. |
+| `session.detach` | `Session.Detach_request` | `session.transcript.read` | Detach an attachment owned by this connection. A temporary lifecycle reservation returns a retryable conflict before recording a receipt. Retry on the same connection with the original key. A successful replay returns the original acknowledgement. |
 | `session.renew_owner` | `Session.Renew_owner_request` | `session.transcript.read` plus valid owner lease | Renew matching generation; owner lease and mutation result. |
 | `session.start` | `Session.Start_request` | `session.message.send` | Writable attachment; start or queue if permitted. |
 | `session.run.start` | `Run_start` | `session.message.send`, current original authentication and session visibility | Writable attachment; expected generation/session revision, explicit run mode and durable admission receipt. |

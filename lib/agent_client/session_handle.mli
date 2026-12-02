@@ -237,6 +237,7 @@ val delete
   -> confirmation:string
   -> (Agent_protocol.Method_result.Delete.t, Agent_protocol.Error.t) result
 
+(** Explicit detach attempts on this handle share one idempotency key. *)
 val detach : t -> (unit, Agent_protocol.Error.t) result
 val close : t -> unit
 

@@ -511,11 +511,13 @@ let mark_closed t =
 ;;
 
 let detach t =
-  let result = with_handle t Session_handle.detach in
-  mark_closed t;
-  Connection.close t.connection;
-  set_status t Disconnected;
-  result
+  match with_handle t Session_handle.detach with
+  | Error ({ code = Conflict; retryable = true; _ } as failure) -> Error failure
+  | result ->
+    mark_closed t;
+    Connection.close t.connection;
+    set_status t Disconnected;
+    result
 ;;
 
 let close t =

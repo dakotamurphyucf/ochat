@@ -15,6 +15,7 @@ type t =
   ; mutable last_error : Agent_protocol.Error.t option
   ; mutable closed : bool
   ; mutable detached : bool
+  ; detach_key : Agent_protocol.Idempotency_key.t
   ; mutable detach_attempted : bool
   ; closed_signal : unit Eio.Promise.t
   ; closed_resolver : unit Eio.Promise.u
@@ -278,7 +279,9 @@ let make_handle
       then
         Error
           (Agent_protocol.Error.invalid_request "attachment projection anchor mismatch")
-      else (
+      else
+        let open Result.Let_syntax in
+        let%bind detach_key = key () in
         let closed_signal, closed_resolver = Eio.Promise.create () in
         let t =
           { sleep = Eio.Time.sleep clock
@@ -297,6 +300,7 @@ let make_handle
           ; last_error = None
           ; closed = false
           ; detached = false
+          ; detach_key
           ; detach_attempted = false
           ; closed_signal
           ; closed_resolver
@@ -307,7 +311,7 @@ let make_handle
           Eio.Fiber.fork ~sw (fun () -> read_notifications t lease));
         Option.iter attachment.owner_lease ~f:(fun lease ->
           Eio.Fiber.fork ~sw (fun () -> renew_owner t lease));
-        Ok t))
+        Ok t)
 ;;
 
 let attach_with_lease
@@ -882,12 +886,15 @@ let delete t ~expected_revision ~policy ~confirmation =
 ;;
 
 let detach t =
-  mutation_command
-    t
-    (fun idempotency_key ->
-       Session_detach
-         { session_id = t.session_id; attachment_id = t.attachment.id; idempotency_key })
-    (function
+  Result.bind
+    (Connection.request_without_history
+       t.connection
+       (Session_detach
+          { session_id = t.session_id
+          ; attachment_id = t.attachment.id
+          ; idempotency_key = t.detach_key
+          }))
+    ~f:(function
       | Session_detach _ ->
         Eio.Mutex.use_rw ~protect:true t.mutex (fun () -> t.detached <- true);
         mark_closed t;

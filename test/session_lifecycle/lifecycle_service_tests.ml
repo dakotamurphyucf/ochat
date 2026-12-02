@@ -2026,6 +2026,83 @@ let%expect_test
   [%expect {| (true true true true true true true 0) |}]
 ;;
 
+let%expect_test "explicit detach survives a lifecycle reservation with one receipt" =
+  let module Registry = Agent_server.Session_registry in
+  Eio_main.run (fun raw_env ->
+    Mirage_crypto_rng_unix.use_default ();
+    let fault = Lifecycle_faults.create () in
+    let env = Lifecycle_faults.wrap_env fault raw_env in
+    with_lifecycle_root raw_env (fun ~root ~content:_ ~configuration ->
+      Eio.Switch.run (fun sw ->
+        let daemon = start_daemon sw env ~root ~configuration (ref 0) in
+        let principal = principal () in
+        let inspector = connection daemon principal in
+        initialize inspector;
+        let session, _ = create_session inspector in
+        let attempts = ref [] in
+        let owner =
+          connection daemon principal ~observe_request:(function
+            | P.Command.Session_detach _ as command -> attempts := command :: !attempts
+            | _ -> ())
+        in
+        let client =
+          C.Reconnect.attach
+            ~sw
+            ~clock:(Eio.Stdenv.clock env)
+            ~connection:owner
+            ~reconnect:None
+            ~session_id:session.id
+            ~mode:Read_only
+            ()
+          |> protocol_ok
+        in
+        let attachment = C.Reconnect.attachment client |> Option.value_exn in
+        let registry = Agent_server.Daemon.registry daemon in
+        let entry = Registry.find registry session.id |> Option.value_exn in
+        let observe () =
+          let state = Agent_session.Session_actor.state entry.actor |> protocol_ok in
+          ( state.counters.revision
+          , List.exists state.attachments ~f:(fun active ->
+              P.Id.Attachment.equal active.id attachment.id) )
+        in
+        let before, active = observe () in
+        assert active;
+        let command =
+          Registry.with_lifecycle registry session.id (fun _ ->
+            (match C.Reconnect.detach client with
+             | Error { P.Error.code = Conflict; retryable = true; _ } -> ()
+             | _ -> failwith "expected retryable detach conflict");
+            let command = List.hd_exn !attempts in
+            [%test_eq: string] "missing" (receipt_state inspector command);
+            [%test_eq: int64 * bool] (before, true) (observe ());
+            Ok command)
+          |> protocol_ok
+        in
+        (match C.Reconnect.status client, C.Reconnect.attachment client with
+         | Connected, Some active ->
+           assert (P.Id.Attachment.equal attachment.id active.id)
+         | _ -> failwith "reservation retired the client attachment");
+        (match C.Connection.request_without_history inspector command with
+         | Error { P.Error.code = Permission_denied; _ } -> ()
+         | _ -> failwith "foreign connection acquired the attachment");
+        [%test_eq: string] "missing" (receipt_state inspector command);
+        Lifecycle_faults.arm_cancel fault Pending_claim ~cancel:(fun () ->
+          match Registry.with_lifecycle registry session.id (fun _ -> Ok ()) with
+          | Error { P.Error.code = Conflict; retryable = true; _ } -> ()
+          | _ -> failwith "lifecycle acquired the actor during detach admission");
+        (match C.Connection.request_without_history owner command |> protocol_ok with
+         | Session_detach result -> [%test_eq: int64] (Int64.succ before) result.revision
+         | _ -> failwith "detach returned unexpected result");
+        assert (Lifecycle_faults.was_triggered fault);
+        C.Reconnect.detach client |> protocol_ok;
+        [%test_eq: int] 3 (List.length !attempts);
+        [%test_eq: string] "committed" (receipt_state inspector command);
+        [%test_eq: int64 * bool] (Int64.succ before, false) (observe ());
+        C.Connection.close inspector;
+        Agent_server.Daemon.shutdown daemon |> protocol_ok)));
+  [%expect {| |}]
+;;
+
 let%expect_test
     "schedule lifecycle admission rejects before claim and same key admits exactly once"
   =

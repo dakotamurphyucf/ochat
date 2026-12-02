@@ -119,7 +119,9 @@ val read_canonical
   -> checkpoint:(unit -> unit)
   -> (Canonical_export.t, Agent_protocol.Error.t) Result.t
 
+(** A retryable lifecycle conflict leaves the attachment available for another attempt. *)
 val detach : t -> (unit, Agent_protocol.Error.t) result
+
 val close : t -> unit
 val pending_commands : t -> Connection.pending_command list
 

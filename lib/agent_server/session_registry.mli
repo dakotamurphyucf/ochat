@@ -225,6 +225,15 @@ val is_closing : t -> bool
     never reinstalled. *)
 val load : t -> Agent_protocol.Id.Session.t -> (entry, Agent_protocol.Error.t) result
 
+(** Fail fast if this session is reserved, verify the current loaded owner and
+    exclude retirement for the callback. Never load an indexed session here.
+    Callers must authorize the connection's attachment separately. *)
+val with_loaded_lifecycle
+  :  t
+  -> Agent_protocol.Id.Session.t
+  -> (entry -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
+
 (** Retain a loaded entry for one bounded read, lazily reconstructing an indexed
     session without loading its execution runtime. Wait cancellably for existing
     per-ID lifecycle admission, then recheck membership and shutdown. The callback

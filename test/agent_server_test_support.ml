@@ -617,7 +617,7 @@ let principal_with_scopes id scopes =
 let principal_with_id id = principal_with_scopes id scopes
 let principal () = principal_with_id "pri_restart_test"
 
-let connection daemon principal =
+let connection ?(observe_request = ignore) daemon principal =
   let notifications = Eio.Stream.create 256 in
   let context =
     Agent_server.Connection_context.create
@@ -630,6 +630,7 @@ let connection daemon principal =
   in
   Agent_client.In_memory.create
     ~request:(fun command ->
+      observe_request command;
       Agent_server.Dispatcher.dispatch_command
         (Agent_server.Daemon.dispatcher daemon)
         ~context

@@ -706,7 +706,7 @@ let store_outcome t key digest result =
   |> Result.bind ~f:(fun _ -> result)
 ;;
 
-let with_idempotency_owner t context command identity ~prepare ~complete =
+let with_idempotency_owner t context command identity ~admit ~complete =
   (* A locally cancelled post-commit source suffix is an expected command
      outcome. Release the shared receipt mutex before preserving that exception,
      keeping its actual acknowledgement and later mutation admission usable. *)
@@ -722,21 +722,21 @@ let with_idempotency_owner t context command identity ~prepare ~complete =
     | Conflict _ ->
       Error (error Idempotency_conflict "idempotency key was used for another request")
     | Missing ->
-      let%bind execute = prepare () in
-      let%bind _ = pending_record t key digest identity.retention in
-      let%bind command_audit =
-        Agent_store.Idempotency_store.Command_audit.
-          { key
-          ; request_digest = digest
-          ; protected_record =
-              (match identity.retention with
-               | Standard -> false
-               | Protected -> true)
-          }
-        |> Agent_store.Idempotency_store.Command_audit.encode
-        |> Result.map_error ~f:persistence_error
-      in
-      complete ~key ~digest (execute (Some command_audit))
+      admit (fun execute ->
+        let%bind _ = pending_record t key digest identity.retention in
+        let%bind command_audit =
+          Agent_store.Idempotency_store.Command_audit.
+            { key
+            ; request_digest = digest
+            ; protected_record =
+                (match identity.retention with
+                 | Standard -> false
+                 | Protected -> true)
+            }
+          |> Agent_store.Idempotency_store.Command_audit.encode
+          |> Result.map_error ~f:persistence_error
+        in
+        complete ~key ~digest (execute (Some command_audit)))
   in
   match
     Eio.Mutex.use_rw ~protect:true t.idempotency_mutex (fun () ->
@@ -749,13 +749,13 @@ let with_idempotency_owner t context command identity ~prepare ~complete =
   | Error (exn, backtrace) -> Exn.raise_with_original_backtrace exn backtrace
 ;;
 
-let handle_idempotent t context command identity ~prepare =
+let handle_idempotent t context command identity ~admit =
   with_idempotency_owner
     t
     context
     command
     identity
-    ~prepare
+    ~admit
     ~complete:(fun ~key ~digest result -> store_outcome t key digest result)
 ;;
 
@@ -1553,32 +1553,44 @@ let handle_session_attach t context command_audit request =
   Agent_protocol.Method_result.Session_attach attachment
 ;;
 
-let handle_session_detach t context command_audit request =
+let admit_session_detach
+      t
+      context
+      (request : Agent_protocol.Session.Detach_request.t)
+      claim
+  =
   let open Result.Let_syntax in
-  let%bind entry =
-    find_entry t request.Agent_protocol.Session.Detach_request.session_id
-  in
   let%bind () =
     require_connection_attachment
       context
       ~session_id:request.session_id
       ~attachment_id:request.attachment_id
   in
-  let%bind () =
-    actor_command
-      command_audit
-      ~plain:(fun () ->
-        Agent_session.Session_actor.detach entry.actor request.attachment_id)
-      ~audited:(fun command_audit ->
-        Agent_session.Session_actor.detach_with_command_audit
-          entry.actor
-          ~command_audit
-          request.attachment_id)
-  in
-  Connection_context.remove_attachment context request.attachment_id;
-  let%map state = Agent_session.Session_actor.state entry.actor in
-  Agent_protocol.Method_result.Session_detach
-    (mutation (Agent_session.Session_state.summary state))
+  (* Keep the loaded owner reserved from the fresh receipt claim through its
+     completion. Contention before admission leaves this key available for retry. *)
+  Session_registry.with_loaded_lifecycle t.registry request.session_id (fun entry ->
+    claim (fun command_audit ->
+      let%bind () =
+        require_connection_attachment
+          context
+          ~session_id:request.session_id
+          ~attachment_id:request.attachment_id
+      in
+      let%bind () =
+        actor_command
+          command_audit
+          ~plain:(fun () ->
+            Agent_session.Session_actor.detach entry.actor request.attachment_id)
+          ~audited:(fun command_audit ->
+            Agent_session.Session_actor.detach_with_command_audit
+              entry.actor
+              ~command_audit
+              request.attachment_id)
+      in
+      Connection_context.remove_attachment context request.attachment_id;
+      let%map state = Agent_session.Session_actor.state entry.actor in
+      Agent_protocol.Method_result.Session_detach
+        (mutation (Agent_session.Session_state.summary state))))
 ;;
 
 let handle_session_renew_owner t context command_audit request =
@@ -3218,7 +3230,8 @@ let dispatch_authorized
   | Session_inference_observations request ->
     handle_inference_observations t context inference_budget request
   | Session_attach request -> handle_session_attach t context command_audit request
-  | Session_detach request -> handle_session_detach t context command_audit request
+  | Session_detach _ ->
+    Error (error Invalid_state "detach requires original receipt admission")
   | Session_renew_owner request ->
     handle_session_renew_owner t context command_audit request
   | Session_start request ->
@@ -4185,10 +4198,9 @@ let execute t ~on_release ~actor ~agent_actor context ~inference_budget command 
          context
          command
          identity
-         ~prepare:(fun () ->
-           Ok
-             (fun command_audit ->
-               handle_run_start t ~actor context command_audit request))
+         ~admit:(fun claim ->
+           claim (fun command_audit ->
+             handle_run_start t ~actor context command_audit request))
          ~complete:(fun ~key ~digest outcome ->
            match outcome with
            | Agent_session.Run_admission_outcome.Admitted _ | Rejected _ ->
@@ -4207,26 +4219,29 @@ let execute t ~on_release ~actor ~agent_actor context ~inference_budget command 
          ~inference_budget
          command
      | Some identity ->
-       handle_idempotent t context command identity ~prepare:(fun () ->
-         let open Result.Let_syntax in
-         let%map prepared_writer =
-           match prepared_writer_attachment command with
-           | None -> Ok None
-           | Some (session_id, attachment_id) ->
-             with_writer t context ~session_id ~attachment_id (fun entry ->
-               Ok (Some (Prepared_writer.create entry ~session_id ~attachment_id)))
-         in
-         fun command_audit ->
-           handle_authorized
-             t
-             ~on_release
-             ?prepared_writer
-             ~actor
-             ~agent_actor
-             ~context
-             ~command_audit
-             ~inference_budget
-             command))
+       handle_idempotent t context command identity ~admit:(fun claim ->
+         match command with
+         | Session_detach request -> admit_session_detach t context request claim
+         | _ ->
+           let open Result.Let_syntax in
+           let%bind prepared_writer =
+             match prepared_writer_attachment command with
+             | None -> Ok None
+             | Some (session_id, attachment_id) ->
+               with_writer t context ~session_id ~attachment_id (fun entry ->
+                 Ok (Some (Prepared_writer.create entry ~session_id ~attachment_id)))
+           in
+           claim (fun command_audit ->
+             handle_authorized
+               t
+               ~on_release
+               ?prepared_writer
+               ~actor
+               ~agent_actor
+               ~context
+               ~command_audit
+               ~inference_budget
+               command)))
 ;;
 
 let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
