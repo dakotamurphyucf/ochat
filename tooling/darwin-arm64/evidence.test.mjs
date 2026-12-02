@@ -113,7 +113,7 @@ test("archive checksum rejects different bytes of the same size", async (t) => {
 });
 
 
-test("archive repository admits only the reviewed equivalents of the shared Git pins", (t) => {
+test("Darwin repository admits only the reviewed Git equivalents and Owl patch", (t) => {
   const temporary = fixture(t);
   const checkout = fileURLToPath(new URL("../../", import.meta.url));
   const root = path.join(temporary, sourceRepository.path);
@@ -121,8 +121,17 @@ test("archive repository admits only the reviewed equivalents of the shared Git 
   fs.cpSync(path.join(checkout, sourceRepository.path), root, { recursive: true });
   const { sourcePins, packages } = JSON.parse(fs.readFileSync(path.join(checkout, ".github/ci-toolchain.json")));
   const { opamSourceRepository } = JSON.parse(fs.readFileSync(new URL("./inputs.json", import.meta.url)));
-  const check = (pins = sourcePins) => checkSourceRepository(temporary, opamSourceRepository, pins, packages);
-  assert.deepEqual(check().map(({ id }) => id), ["piaf.0.2.0", "textmate-language.0.4.0"]);
+  const check = (pins = sourcePins, versions = packages) =>
+    checkSourceRepository(temporary, opamSourceRepository, pins, versions);
+  const owlPatch = "packages/owl/owl.1.2/files/darwin-private-openblas.patch";
+  assert.deepEqual(check().packages.map(({ id }) => id), ["piaf.0.2.0", "textmate-language.0.4.0", "owl.1.2"]);
+  assert.ok(check().files.includes(owlPatch));
+  assert.throws(() => check(sourcePins, { ...packages, owl: "1.3" }), /must match the locked Owl version/);
+  const patchPath = path.join(root, owlPatch);
+  const patch = fs.readFileSync(patchPath);
+  fs.appendFileSync(patchPath, "\n");
+  assert.throws(check, /repository SHA-256 mismatch: .*darwin-private-openblas/);
+  fs.writeFileSync(patchPath, patch);
   assert.throws(() => check({ ...sourcePins, piaf: "git+https://example.org/piaf.git#other" }),
     /must match the shared source pin: piaf/);
 

@@ -24,6 +24,17 @@ export function checkSourceRepository(checkout, spec, upstreamPins, versions) {
     files[file] = packageSpec.opamSha256;
     packages.push({ id, file, ...packageSpec });
   }
+  const owl = spec.owl;
+  if (versions.owl !== owl.version)
+    throw new Error("Darwin Owl patch must match the locked Owl version");
+  const owlId = `owl.${owl.version}`;
+  const owlFile = `packages/owl/${owlId}/opam`;
+  files[owlFile] = owl.opamSha256;
+  files[`packages/owl/${owlId}/files/darwin-private-openblas.patch`] = owl.patchSha256;
+  packages.push({
+    id: owlId, file: owlFile, upstream: owl.upstream, patchSha256: owl.patchSha256,
+    opamSha256: owl.opamSha256, upstreamOpamSha256: owl.upstreamOpamSha256,
+  });
   const directories = new Set();
   for (const file of Object.keys(files)) {
     for (let parent = path.dirname(file); parent !== "."; parent = path.dirname(parent))
@@ -42,5 +53,5 @@ export function checkSourceRepository(checkout, spec, upstreamPins, versions) {
     seen.add(relative);
   }
   if (seen.size !== Object.keys(files).length) throw new Error("Incomplete Darwin archive repository");
-  return packages;
+  return { packages, files: Object.keys(files).sort() };
 }

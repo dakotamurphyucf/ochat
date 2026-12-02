@@ -17,6 +17,13 @@
   "opamLockSha256": "317f8fa60910452766aa511a4d7319b86a9c4594cf24522ae74b5ffcffaa1d71",
   "opamSourceRepository": {
     "repoSha256": "46eea2d7d1c174afb9bf12f9b4ea79a5cff857d02721c0fa7fc1851a1dc59e82",
+    "owl": {
+      "version": "1.2",
+      "upstream": "https://github.com/owlbarn/owl/releases/download/1.2/owl-1.2.tbz",
+      "upstreamOpamSha256": "1dee7e712f50d8c632231a50ddbc5484abeee315b0e088a52dc81b8ccbd40f28",
+      "opamSha256": "876f92d3ac05916f1ae7eca78cb9a583d37e941ed48ef9f9ff2b328607631d10",
+      "patchSha256": "71032fad7a09b46df0eb8eb84d6fac89e163db8a815403fe7c3d4bf671b396d8"
+    },
     "packages": {
       "piaf": {
         "upstream": "git+https://github.com/anmonteiro/piaf.git#c7428ec14dc681e0ef13375cdf657b2727143678",

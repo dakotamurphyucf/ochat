@@ -31,13 +31,17 @@ bottle layers. You can use previously downloaded files for this phase by
 adding `--archives /absolute/archive/directory`. Name the opam file by its
 SHA-256 and each bottle file by its SHA-256 followed by `.tar.gz`. The bootstrap
 copies, size-checks and hashes each archive before consumption. The archive
-directory handles native inputs only. Opam still fetches the pinned repository,
+directory handles native inputs only. Opam still fetches the pinned repository and
 package archives over the network. The Darwin lock selects two
 [archive-backed package definitions](opam-sources/packages) at the same
 commits used by the shared Git pins. Opam checks SHA-256 for each archive
 and runs its normal sandbox. The Piaf recipe adds the exact Multipart Form
 submodule from a second checksummed archive before running the upstream build
-commands. Both package definitions are checked against the installed metadata.
+commands. The same Darwin repository applies a checksummed patch to the
+locked Owl release. It retains opam's original Owl source archive and
+checksums, removes ambient GCC and OpenBLAS searches on macOS ARM64, and
+requires OpenBLAS from the private pkg-config database. Bootstrap checks
+all three package definitions against the installed metadata.
 
 When updating these package definitions, compare every file and executable
 mode in each downloaded archive against the reviewed Git tree. For Piaf,
@@ -51,7 +55,9 @@ compressed archive bytes. A changed digest requires fresh verification. See
 The local Sonoma bottle transform re-signs the selected ARM64 library images
 after relocation into the task directory. It provides verified private
 pkg-config metadata, the selected SDK's zlib and portable Owl C flags.
-The runtime probe performs a BLAS matrix multiplication and a LAPACKE inverse.
+Bootstrap checks that the probe and the installed Owl stub link the private
+OpenBLAS library. The probe verifies a BLAS matrix multiplication and a
+finite LAPACKE inverse.
 The install receipt distinguishes scripts with their shebang and file mode
 from Mach-O executables with their architecture, deployment floor and native
 dependencies. It records installed files and generated authoring resources.

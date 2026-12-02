@@ -1,0 +1,68 @@
+--- a/src/owl/config/configure.ml
++++ b/src/owl/config/configure.ml
+@@ -162,12 +162,7 @@
+         ; "-fno-strict-aliasing"
+         ]
+   in
+-  (* homebrew M1 issue workaround, works only if users use the default homebrew path *)
+-  let libs =
+-    let p0 = "/opt/homebrew/opt/gcc/lib/gcc/current/" in
+-    if os = `mac && arch = `arm64 && Sys.file_exists p0 then [ "-L" ^ p0 ] else []
+-  in
+-  C.Pkg_config.{ cflags; libs }
++  C.Pkg_config.{ cflags; libs = [] }
+
+
+ let default_cppflags =
+@@ -188,30 +183,6 @@
+ let get_expmode_cflags _c =
+   let enable_expmode = bgetenv "OWL_ENABLE_EXPMODE" in
+   if not enable_expmode then [] else [ "-flto" ]
+-
+-
+-let default_gcc_path =
+-  let p0 = "/usr/local/lib/gcc/7" in
+-  if Sys.file_exists p0 then [ "-L" ^ p0 ] else []
+-
+-
+-let openblas_default : C.Pkg_config.package_conf =
+-  let p0 = "/usr/local/opt/openblas/lib" in
+-  let p1 = "/opt/OpenBLAS/lib/" in
+-  let p2 = "/usr/local/lib/openblas/lib" in
+-  let libs =
+-    if Sys.file_exists p0
+-    then [ "-L" ^ p0 ]
+-    else if Sys.file_exists p1
+-    then [ "-L" ^ p1 ]
+-    else if Sys.file_exists p2
+-    then [ "-L" ^ p2 ]
+-    else []
+-  in
+-  let p0 = "/usr/include/openblas" in
+-  let cflags = if Sys.file_exists p0 then [ "-I" ^ p0 ] else [] in
+-  let libs = libs @ [ "-lopenblas" ] in
+-  C.Pkg_config.{ cflags; libs }
+
+
+ let get_accelerate_libs c =
+@@ -266,9 +237,9 @@
+           (C.Pkg_config.get c >>= C.Pkg_config.query ~package:"cblas")
+       in
+       let openblas_conf =
+-        Option.value
+-          ~default:openblas_default
+-          (C.Pkg_config.get c >>= C.Pkg_config.query ~package:"openblas")
++        match C.Pkg_config.get c >>= C.Pkg_config.query ~package:"openblas" with
++        | Some conf -> conf
++        | None -> failwith "Owl requires OpenBLAS from the selected pkg-config database"
+       in
+       let openmp_config = get_openmp_config c in
+       (* configure link options *)
+@@ -279,7 +250,6 @@
+         @ default_config.libs
+         @ openblas_conf.libs
+         @ cblas_conf.libs
+-        @ default_gcc_path
+         @ get_accelerate_libs c
+         @ openmp_config.libs
+       in

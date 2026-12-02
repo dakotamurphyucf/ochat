@@ -73,15 +73,15 @@ function readInputs() {
   }
   checkOverlayInventory(overlayInventory(checkout));
   const overlay = checkOverlay(shared, read);
-  const archives = checkSourceRepository(checkout, platform.opamSourceRepository, shared.sourcePins, packagePins);
+  const sources = checkSourceRepository(checkout, platform.opamSourceRepository, shared.sourcePins, packagePins);
   const identity = Object.fromEntries([
     ciInputs, nativeInputs, lock, opamFile, "scripts/bootstrap-darwin.mjs", "scripts/bootstrap-opam.mjs",
     ".github/scripts/toolchain.mjs", "tooling/darwin-arm64/native.mjs",
     "tooling/darwin-arm64/evidence.mjs", "tooling/darwin-arm64/owl_probe.ml",
-    "tooling/darwin-arm64/opam-sources.mjs", `${sourceRepository.path}/repo`,
-    ...archives.map(({ file }) => `${sourceRepository.path}/${file}`),
+    "tooling/darwin-arm64/opam-sources.mjs",
+    ...sources.files.map((file) => `${sourceRepository.path}/${file}`),
   ].map((file) => [file, digest(read(file))]));
-  return { shared, platform, packagePins, overlay, identity, archives };
+  return { shared, platform, packagePins, overlay, identity, sources };
 }
 
 async function validateHost(sdk) {
@@ -141,6 +141,7 @@ function context(directory, inputs, sku, archives) {
     .map(({ formula, packageVersion }) => path.join(native, "Cellar", formula, packageVersion));
   const pc = path.join(native, "pkgconfig");
   const ssl = kegs.find((keg) => keg.includes("/openssl@3/"));
+  const openblas = kegs.find((keg) => keg.includes("/openblas/"));
   const include = kegs.map((keg) => path.join(keg, "include"));
   const libraries = kegs.map((keg) => path.join(keg, "lib"));
   const env = {
@@ -148,7 +149,7 @@ function context(directory, inputs, sku, archives) {
     PATH: `${path.join(native, "bin")}:${systemPath}`,
     SDKROOT: sku.path, MACOSX_DEPLOYMENT_TARGET: sku.target, CC: sku.cc, CXX: sku.cxx, LD: sku.ld,
     CPATH: include.join(":"), LIBRARY_PATH: libraries.join(":"),
-    PKG_CONFIG_LIBDIR: pc,
+    PKG_CONFIG: path.join(native, "bin/pkg-config"), PKG_CONFIG_LIBDIR: pc,
     OPENSSL_CONF: "/dev/null", OPENSSL_MODULES: path.join(ssl, "lib/ossl-modules"),
     SSL_CERT_FILE: "/etc/ssl/cert.pem",
     OWL_CFLAGS: owlCFlags, DUNE_CACHE: "disabled",
@@ -159,7 +160,7 @@ function context(directory, inputs, sku, archives) {
   const inSwitch = (args, options) => execute(opam, [...args, `--root=${root}`, `--switch=${localSwitch}`], options);
   const opamExec = (args, options) => execute(opam,
     ["exec", `--root=${root}`, `--switch=${localSwitch}`, "--set-root", "--set-switch", "--", ...args], options);
-  return { directory, root, localSwitch, prefix, native, opam, sku, home, tmp,
+  return { directory, root, localSwitch, prefix, native, openblas, opam, sku, home, tmp,
     downloads, archives, build, source, workBuild, env, execute, inSwitch, opamExec };
 }
 
@@ -176,11 +177,16 @@ function git(ctx, repository, ...args) {
   return ctx.execute("/usr/bin/git", ["--no-optional-locks", "-C", repository, ...args]);
 }
 
-function verifyBaseRepository(ctx, url) {
+function verifyBaseRepository(ctx, inputs) {
+  const url = inputs.shared.repository;
   const directory = path.join(ctx.root, "repo/default");
   if (git(ctx, directory, "rev-parse", "HEAD") !== new URL(url).hash.slice(1) ||
       git(ctx, directory, "status", "--porcelain=v1", "--untracked-files=all"))
     throw new Error(`Wrong or modified base opam repository: ${directory}`);
+  const owl = inputs.platform.opamSourceRepository.owl;
+  const recipe = path.join(directory, `packages/owl/owl.${owl.version}/opam`);
+  if (digest(fs.readFileSync(recipe)) !== owl.upstreamOpamSha256)
+    throw new Error("Pinned base opam repository does not have the reviewed Owl recipe");
 }
 
 function verifySwitch(ctx, inputs) {
@@ -198,7 +204,7 @@ function verifySwitch(ctx, inputs) {
   assertSet(Object.keys(packagePins), names, "Unexpected installed packages");
   const pins = inSwitch(["pin", "list", "--short", "--safe", "--color=never"]);
   if (pins) throw new Error(`Unexpected opam source pins: ${pins}`);
-  verifyBaseRepository(ctx, shared.repository);
+  verifyBaseRepository(ctx, inputs);
   const repositories = inSwitch(["repository", "list", "--short", "--color=never"]).split(/\s+/);
   if (repositories.join(" ") !== `${shared.eioOverlay.name} ${sourceRepository.name} default`)
     throw new Error("Expected Eio, Darwin archive and base repositories in that order");
@@ -218,11 +224,11 @@ function verifySwitch(ctx, inputs) {
     checkOverlayMetadata(name, expected, actual);
     metadata[id] = digest(actual);
   }
-  const archives = inputs.archives.map(({ file, id, upstream, tree, submodules }) => {
+  const archives = inputs.sources.packages.map(({ file, id, ...provenance }) => {
     const expected = canonical(path.join(archiveRoot, file));
     const installed = canonical(path.join(prefix, ".opam-switch", "packages", id, "opam"));
     if (expected !== installed) throw new Error(`Installed Darwin archive metadata differs: ${id}`);
-    return { id, upstream, tree, submodules, metadataSha256: digest(installed) };
+    return { id, ...provenance, metadataSha256: digest(installed) };
   });
   const osDistribution = reportedOsDistribution(() => ctx.execute(ctx.opam,
     ["var", "--global", `--root=${ctx.root}`, "--safe", "--color=never"]));
@@ -237,22 +243,27 @@ async function qualifyInstall(ctx, inputs, native) {
   const owl = path.join(ctx.prefix, `.opam-switch/build/owl.${inputs.packagePins.owl}/_build/default/src/owl`);
   const compilerFlags = fs.readFileSync(path.join(owl, "c_flags.sexp"), "utf8").trim();
   const linkerFlags = fs.readFileSync(path.join(owl, "c_library_flags.sexp"), "utf8").trim();
-  for (const flag of inputs.platform.owlCFlags.split(" ")) {
-    if (!compilerFlags.includes(flag)) throw new Error(`Installed Owl did not configure ${flag}`);
-  }
-  if (compilerFlags.includes("-march=native") || !linkerFlags.includes("-lopenblas") ||
-      !linkerFlags.includes(ctx.native) || linkerFlags.includes("/opt/homebrew"))
+  const flagList = (flags) => `(${flags.map((flag) => JSON.stringify(flag)).join(" ")})`;
+  const expectedCompiler = flagList([
+    ...inputs.platform.owlCFlags.split(" "), `-I${path.join(ctx.openblas, "include")}`,
+  ]);
+  const expectedLinker = flagList(["-lm", `-L${path.join(ctx.openblas, "lib")}`, "-lopenblas"]);
+  if (compilerFlags !== expectedCompiler || linkerFlags !== expectedLinker)
     throw new Error("Installed Owl did not configure the private portable OpenBLAS closure");
   fs.copyFileSync(path.join(source, "tooling/darwin-arm64/owl_probe.ml"), path.join(probe, "owl_probe.ml"));
   opamExec(["ocamlfind", "ocamlopt", "-package", "owl", "-linkpkg", "-o", "owl_probe", "owl_probe.ml"],
     { cwd: probe, stdio: "inherit" });
-  const openblas = (file) => file.startsWith(path.join(ctx.native, "Cellar/openblas") + "/");
+  const openblas = (file) => file.startsWith(path.join(ctx.openblas, "lib") + "/");
   const binary = path.join(probe, "owl_probe");
   const nativeImages = new Set(native.images.map(({ path: file }) => path.join(ctx.native, file)));
   const allowed = (file) => file.startsWith(ctx.native + "/") && fs.existsSync(file) &&
     nativeImages.has(fs.realpathSync(file));
   const owlImage = describeImage(binary, ctx.execute, sku.target, allowed);
-  if (!owlImage.dependencies.some(openblas)) throw new Error("Owl probe did not link the private OpenBLAS");
+  const stub = path.join(ctx.prefix, "lib/stublibs/dllowl_stubs.so");
+  const stubId = ctx.execute("/usr/bin/otool", ["-D", stub]).split("\n")[1]?.trim();
+  const stubImage = describeImage(stub, ctx.execute, sku.target, (file) => file === stubId || allowed(file));
+  if (!owlImage.dependencies.some(openblas) || !stubImage.dependencies.some(openblas))
+    throw new Error("Owl probe or installed stub did not link the private OpenBLAS");
   const owlResult = opamExec([binary], { cwd: probe });
   console.log(owlResult);
   const invocation = ["dune", "build", "--root=.", "--profile=release", "-j", "4", "@install"];
@@ -282,7 +293,7 @@ async function qualifyInstall(ctx, inputs, native) {
   const installedManifest = path.join(build, "default/ochat.install");
   return {
     invocation, manifestSha256: await sha256(installedManifest), executables, resources, embeddedResources,
-    owl: { compilerFlags, linkerFlags, image: owlImage, result: owlResult,
+    owl: { compilerFlags, linkerFlags, image: owlImage, stub: { ...stubImage, id: stubId }, result: owlResult,
       openblas: native.versions.openblas },
   };
 }
@@ -328,7 +339,7 @@ async function create(directory, archives) {
     const command = args[0] === "switch" ? [...args, "--require-checksums"] : args;
     ctx.execute(ctx.opam, command, { stdio: "inherit" });
     if (args[0] === "init") {
-      verifyBaseRepository(ctx, inputs.shared.repository);
+      verifyBaseRepository(ctx, inputs);
       ctx.execute(ctx.opam, ["option", `--root=${ctx.root}`, "--global",
         'archive-mirrors=["https://opam.ocaml.org/cache"]']);
     }
