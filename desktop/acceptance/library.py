@@ -152,13 +152,17 @@ def qualify_lifecycle(mac, child, run_dir):
     from test_canvas import screenshot
 
     enter_library(mac, child)
+    choose_session(mac, child, SECOND, "Writing-workspace", "Writing-agent")
+    enter_library(mac, child)
     add_group(mac, child, "project", "Editor project")
+    add_group(mac, child, "project", "Writing project")
     add_group(mac, child, "collection", COLLECTION)
     enter_library(mac, child)
     membership(mac, child, FIRST, "Editor project", COLLECTION,
                capture=lambda: screenshot(mac, run_dir / "membership.png", title=session.TITLE))
+    membership(mac, child, SECOND, "Writing project", COLLECTION)
     in_sidebar(mac, child, COLLECTION)
-    qualify_organizer(mac, child, run_dir, FIRST)
+    qualify_organizer(mac, child, run_dir, FIRST, SECOND)
 
     def manage(action):
         press(mac, child, f"Manage {FIRST}")
