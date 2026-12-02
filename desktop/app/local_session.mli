@@ -17,6 +17,12 @@ val state : t -> Controller.State.t option
 val may_send : t -> bool
 val may_start : t -> bool
 val may_own_work : t -> bool
+
+(** A receipt can arrive ahead of its durable projection. Keep the accepted
+    work in app custody until the verified observation reaches that result. *)
+val note_session : t -> Agent_protocol.Session.t -> unit
+
+val note_mutation : t -> Agent_protocol.Mutation_result.t -> unit
 val close : t -> unit
 
 type submit_result =
@@ -28,7 +34,15 @@ type submit_result =
 
 (** One calling fiber owns the submit action, with app-owned receipt bookkeeping.
     This may join the first explicit Start within the same original action. *)
-val submit : t -> string -> submit_result
+val submit : t -> view:Controller.Binding.t -> string -> submit_result
+
+(** Require the mounted view at the physical request lane. A result from an
+    admitted command is settled through the retained owner's receipt binding. *)
+val selected
+  :  t
+  -> view:Controller.Binding.t
+  -> 'a Agent_client.Reconnect.Selected.write
+  -> ('a Controller.Outcome.t Controller.Request.t, Agent_protocol.Error.t) result
 
 (** No page is verified while the controller is recovering. A definitive loss
     of attachment makes its retained page stale. *)

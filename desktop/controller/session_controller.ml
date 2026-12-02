@@ -156,7 +156,7 @@ let projection = function
   | _ -> None
 ;;
 
-let attach t ~client_scope reference =
+let attach t ?(can_dispatch = fun () -> Ok ()) ~client_scope reference =
   match new_connection t with
   | Error failure -> Outcome.Rejected failure
   | Ok (connection, initialized_as) ->
@@ -167,50 +167,53 @@ let attach t ~client_scope reference =
         if not !transferred
         then Eio.Cancel.protect (fun () -> C.Connection.close connection))
       ~f:(fun () ->
-        let on_status = function
-          | C.Reconnect.Connected -> ()
-          | Failed failure when is_access_error failure -> fence t failure
-          | status ->
-            Option.iter t.manager ~f:(fun _ ->
-              set_view t (Recovering (projection (current t), status)))
-        in
-        let on_update projection =
-          Option.iter t.manager ~f:(fun manager -> refresh t manager projection)
-        in
-        let on_error failure = if is_access_error failure then fence t failure in
-        let result =
-          C.Reconnect.attach_initialized
-            ~sw:client_scope
-            ~clock
-            ~connection:(connection, initialized_as)
-            ~reconnect:(Some (reconnect_client t))
-            ~session_id:(P.Session_ref.session_id reference)
-            ~mode:t.mode
-            ~history_budget:t.history_budget
-            ?policy:t.reconnect_policy
-            ~on_status
-            ~on_update
-            ~on_error
-            ()
-        in
-        let settled =
-          settle_command
-            t
-            Attach
-            ~before:[]
-            ~pending:(fun () -> C.Connection.pending_commands connection)
-            result
-        in
-        match settled with
-        | Accepted manager ->
-          transferred := true;
-          t.manager <- Some manager;
-          refresh t manager (C.Reconnect.projection manager);
-          Outcome.Accepted ()
-        | Rejected failure ->
-          if is_access_error failure then fence t failure;
-          Rejected failure
-        | Uncertain token -> Uncertain token)
+        match can_dispatch () with
+        | Error failure -> Outcome.Rejected failure
+        | Ok () ->
+          let on_status = function
+            | C.Reconnect.Connected -> ()
+            | Failed failure when is_access_error failure -> fence t failure
+            | status ->
+              Option.iter t.manager ~f:(fun _ ->
+                set_view t (Recovering (projection (current t), status)))
+          in
+          let on_update projection =
+            Option.iter t.manager ~f:(fun manager -> refresh t manager projection)
+          in
+          let on_error failure = if is_access_error failure then fence t failure in
+          let result =
+            C.Reconnect.attach_initialized
+              ~sw:client_scope
+              ~clock
+              ~connection:(connection, initialized_as)
+              ~reconnect:(Some (reconnect_client t))
+              ~session_id:(P.Session_ref.session_id reference)
+              ~mode:t.mode
+              ~history_budget:t.history_budget
+              ?policy:t.reconnect_policy
+              ~on_status
+              ~on_update
+              ~on_error
+              ()
+          in
+          let settled =
+            settle_command
+              t
+              Attach
+              ~before:[]
+              ~pending:(fun () -> C.Connection.pending_commands connection)
+              result
+          in
+          (match settled with
+           | Accepted manager ->
+             transferred := true;
+             t.manager <- Some manager;
+             refresh t manager (C.Reconnect.projection manager);
+             Outcome.Accepted ()
+           | Rejected failure ->
+             if is_access_error failure then fence t failure;
+             Rejected failure
+           | Uncertain token -> Uncertain token))
 ;;
 
 let create t spec =
@@ -251,10 +254,10 @@ let set_unattached t target ~created reason =
   set_view t view
 ;;
 
-let attach_reference t ~client_scope target ~created =
+let attach_reference t ?can_dispatch ~client_scope target ~created =
   t.reference <- Some target;
   set_view t Opening;
-  let outcome = attach t ~client_scope target in
+  let outcome = attach t ?can_dispatch ~client_scope target in
   let set_failure failure = set_unattached t target ~created (Some failure) in
   (match outcome with
    | Accepted () -> ()
@@ -514,7 +517,7 @@ let history_page t ~binding ~position =
     result)
 ;;
 
-let retry_attachment t ~binding =
+let retry_attachment_on t ~binding ~can_dispatch =
   let target () =
     match current t with
     | Created_unattached (reference, _) when not (has_pending t Attach) ->
@@ -527,11 +530,22 @@ let retry_attachment t ~binding =
   in
   let open Result.Let_syntax in
   let%bind () = check_binding t binding in
+  let%bind () = can_dispatch () in
   let%bind _ = target () in
   admit t ~binding (fun client_scope ->
-    match target () with
-    | Error failure -> Outcome.Rejected failure
-    | Ok (target, created) -> attach_reference t ~client_scope target ~created)
+    match target (), can_dispatch () with
+    | Error failure, _ | _, Error failure -> Outcome.Rejected failure
+    | Ok (target, created), Ok () ->
+      attach_reference t ~can_dispatch ~client_scope target ~created)
+;;
+
+let retry_attachment t ~binding =
+  retry_attachment_on t ~binding ~can_dispatch:(fun () -> Ok ())
+;;
+
+let retry_selected_attachment t ~view ~receipt_binding =
+  retry_attachment_on t ~binding:receipt_binding ~can_dispatch:(fun () ->
+    check_binding t view)
 ;;
 
 let read_receipt t (token : Pending.t) =
@@ -658,6 +672,8 @@ module Selected = struct
 
   let mutation (type a) (command : a Client.write) =
     match command with
+    | Start _ -> Mutation.Start
+    | Cancel_operation _ -> Mutation.Cancel
     | Send _ -> Mutation.Send
     | Cancel_pending _ -> Cancel_pending
     | Replace_pending _ -> Replace_pending
@@ -674,27 +690,30 @@ module Selected = struct
     | Start_run _ -> Start_run
   ;;
 
-  let write t command =
+  let write t ?receipt_binding command =
+    let open Result.Let_syntax in
     let kind = mutation command in
     if has_pending t.controller kind
     then Error (unresolved ())
     else (
-      let%bind.Result prepared = Client.prepare t.client command in
+      let binding, still_current =
+        match receipt_binding with
+        | None -> t.binding, Some (fun () -> is_current t)
+        | Some binding -> binding, None
+      in
+      let%bind () = check_binding t.controller binding in
+      let%bind prepared = Client.prepare t.client command in
       let key = Client.key prepared in
-      admit
-        t.controller
-        ~binding:t.binding
-        ~still_current:(fun () -> is_current t)
-        (fun _ ->
-           let before = Client.pending_commands t.client in
-           let result = Client.execute prepared in
-           settle_command
-             t.controller
-             kind
-             ~key
-             ~before
-             ~pending:(fun () -> Client.pending_commands t.client)
-             result))
+      admit t.controller ~binding ?still_current (fun _ ->
+        let before = Client.pending_commands t.client in
+        let result = Client.execute prepared in
+        settle_command
+          t.controller
+          kind
+          ~key
+          ~before
+          ~pending:(fun () -> Client.pending_commands t.client)
+          result))
   ;;
 
   let goals t = Client.goals t.client

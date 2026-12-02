@@ -3,7 +3,7 @@ open Ochat_desktop_ui
 
 type t
 
-type notice =
+type notice = Desktop_conversation.notice =
   { title : string
   ; detail : string
   ; tone : Desktop_theme.tone
@@ -35,9 +35,16 @@ val pick_definition : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbenc
 val submit_form : t -> string -> Workbench.action
 val active : t -> Agent_protocol.Session_ref.t -> Desktop_conversation.t option
 val mounted : t -> Desktop_conversation.t option
-val select_retained : t -> Agent_protocol.Session_ref.t -> Workbench.action
+
+val select_retained
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> ?expected_generation:int
+  -> Agent_protocol.Session_ref.t
+  -> Workbench.action
+
 val last_route : t -> Workbench.Route.t
-val visit : t -> Workbench.Route.t -> Workbench.action
+val visit : t -> window:Gpuio_eio.App.Window.t -> Workbench.Route.t -> Workbench.action
 val bind_window : t -> Gpuio_eio.App.Window.t -> unit
 
 val request_quit

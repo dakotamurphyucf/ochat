@@ -10,7 +10,14 @@ end
 
 module Entry : sig
   type t
+  type edit
 
+  (** Text identity survives a native remount and caret changes. A real text
+      edit, including editing away and back, retires the original identity. *)
+  val create : on_change:(unit -> unit) -> t
+
+  val edit : t -> edit
+  val matches_edit : t -> edit -> bool
   val text : t -> string
   val selection : t -> Gpuio.Text_input.Selection.t option
   val stamp : t -> Stamp.t option
@@ -27,6 +34,7 @@ type t
     and host-qualified session references. *)
 val create : unit -> t
 
+val capacity : int
 val has_unsent : t -> bool
 
 val can_open

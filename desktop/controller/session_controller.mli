@@ -121,6 +121,14 @@ val retry_attachment
   -> binding:Binding.t
   -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
 
+(** Retry an unfinished attachment only while the originating view is selected.
+    Already admitted attach results and receipts remain in owner custody. *)
+val retry_selected_attachment
+  :  t
+  -> view:Binding.t
+  -> receipt_binding:Binding.t
+  -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
+
 val detach
   :  t
   -> binding:Binding.t
@@ -167,8 +175,12 @@ module Selected : sig
     -> 'a Agent_client.Reconnect.Selected.read
     -> (('a, Agent_protocol.Error.t) result Request.t, Agent_protocol.Error.t) result
 
+  (** Dispatch still requires this exact mounted selection. An optional
+      same-controller [receipt_binding] delivers settlement to its app owner
+      after view retirement. It grants no authority to send a command. *)
   val write
     :  t
+    -> ?receipt_binding:Binding.t
     -> 'a Agent_client.Reconnect.Selected.write
     -> ('a Outcome.t Request.t, Agent_protocol.Error.t) result
 

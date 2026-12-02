@@ -479,16 +479,26 @@ let lost_send_reconnects () =
        let sends = ref [] in
        let attaches = ref 0 in
        let receipt_reads = ref 0 in
+       let holding_request, hold_request = Eio.Promise.create () in
+       let release_request, free_request = Eio.Promise.create () in
+       let forwarded, note_forwarded = Eio.Promise.create () in
+       let release_send, free_send = Eio.Promise.create () in
        let early_receipt, release_receipt = Eio.Promise.create () in
        let receipt_started, start_receipt = Eio.Promise.create () in
        peer.on_request
        <- (fun request ~forward ->
             match request with
+            | Session_configuration_get _ ->
+              Eio.Promise.resolve hold_request ();
+              Eio.Promise.await release_request;
+              forward ()
             | Session_send_message request ->
               sends := request.idempotency_key :: !sends;
               if Int.equal (List.length !sends) 1
               then (
                 ignore (forward () |> ok : P.Public.Result.t);
+                Eio.Promise.resolve note_forwarded ();
+                Eio.Promise.await release_send;
                 Harness.drop_notifications peer;
                 Error (Harness.lost_reply ()))
               else forward ()
@@ -512,13 +522,49 @@ let lost_send_reconnects () =
          in
          let binding = Controller.bind controller |> ok in
          ignore (idle binding : C.Projection.t);
+         let module Selected = Controller.Selected in
          let message = content "one original send" in
-         let token =
-           Controller.submit controller ~binding message
+         let selected view = Selected.acquire controller ~binding:view |> ok in
+         let write view =
+           Selected.write
+             (selected view)
+             ~receipt_binding:binding
+             (C.Reconnect.Selected.Send (Safe_boundary, message))
            |> ok
-           |> await binding
-           |> uncertain
          in
+         let first_view = Controller.bind controller |> ok in
+         let session_id =
+           P.Session_ref.session_id (Selected.reference (selected first_view))
+         in
+         Eio.Switch.run (fun sw ->
+           let client = Option.value_exn peer.last_client in
+           let blocker =
+             Eio.Fiber.fork_promise ~sw (fun () ->
+               C.Connection.request client (Session_configuration_get { session_id }))
+           in
+           Eio.Promise.await holding_request;
+           let queued = write first_view in
+           Eio.Fiber.yield ();
+           Binding.close first_view;
+           Eio.Promise.resolve free_request ();
+           ignore (Eio.Promise.await_exn blocker |> ok : P.Public.Result.t);
+           (match await binding queued with
+            | Rejected { code = Interrupted; _ } -> ()
+            | _ -> failwith "a retired view dispatched through the physical request lane");
+           [%test_eq: int] (List.length !sends) 0);
+         let second_view = Controller.bind controller |> ok in
+         let original = write second_view in
+         Eio.Promise.await forwarded;
+         Binding.close second_view;
+         assert (
+           Option.is_none (Controller.Request.await original ~for_binding:second_view));
+         Eio.Promise.resolve free_send ();
+         let token = await binding original |> uncertain in
+         let fresh_view = Controller.bind controller |> ok in
+         let fresh_pending =
+           Controller.Binding.read fresh_view |> Option.value_exn |> State.pending
+         in
+         assert (List.exists fresh_pending ~f:(phys_equal token));
          let identity = Controller.Pending.identity token in
          [%test_eq: string] identity.method_name "session.send_message";
          [%test_eq: P.Idempotency_key.t option] identity.idempotency_key (List.hd !sends);

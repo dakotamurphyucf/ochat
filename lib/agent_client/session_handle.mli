@@ -374,6 +374,12 @@ module Selected : sig
     | Configuration : Agent_protocol.Session_configuration.t read
 
   type _ write =
+    | Start : { queue_if_limited : bool } -> Agent_protocol.Session.t write
+    | Cancel_operation :
+        { generation : int
+        ; operation_id : Agent_protocol.Id.Operation.t
+        }
+        -> Agent_protocol.Session.t write
     | Send :
         Agent_protocol.Pending_input.Timing.t * Agent_protocol.Session.Message_content.t
         -> Agent_protocol.Method_result.Send_message.t write
@@ -448,9 +454,11 @@ module Selected : sig
   val key : _ prepared -> Agent_protocol.Idempotency_key.t
   val execute : 'a prepared -> ('a, Agent_protocol.Error.t) result
   val pending_commands : t -> Connection.pending_command list
+
   (** A family is available when any of its features was negotiated. Each
       operation independently checks its own feature and authority. *)
   val goals : t -> (Goal_controls.t, Agent_protocol.Error.t) result
+
   val recurrences : t -> (Recurrence_controls.t, Agent_protocol.Error.t) result
   val instructions : t -> (Instruction_controls.t, Agent_protocol.Error.t) result
   val runs : t -> (Run_views.t, Agent_protocol.Error.t) result

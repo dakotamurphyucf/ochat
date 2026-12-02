@@ -86,6 +86,8 @@ let for_command ~session ~attachment_id command =
   | Session_configuration_get request -> session_read request.session_id
   | Session_runs request -> select (read ()) (same_reference request.session)
   | Session_run request -> select (read ()) (same_reference request.session)
+  | Session_start { session_id; attachment_id; _ }
+  | Session_cancel_operation { session_id; attachment_id; _ }
   | Session_send_message { session_id; attachment_id; _ }
   | Session_cancel_pending_input { session_id; attachment_id; _ }
   | Session_replace_pending_input { target = { session_id; attachment_id; _ }; _ }

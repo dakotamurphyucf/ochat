@@ -7,6 +7,8 @@ type t =
   { controller : Controller.t
   ; binding : Controller.Binding.t
   ; mutable first_message_may_start : bool
+  ; mutable accepted_revision : int64
+  ; mutable accepted_sequence : int64
   }
 
 let controller t = t.controller
@@ -29,7 +31,14 @@ let open_ ~clock host ~selection =
       ()
   in
   match Controller.bind controller with
-  | Ok binding -> Ok { controller; binding; first_message_may_start }
+  | Ok binding ->
+    Ok
+      { controller
+      ; binding
+      ; first_message_may_start
+      ; accepted_revision = 0L
+      ; accepted_sequence = 0L
+      }
   | Error failure ->
     Controller.close controller;
     Error failure
@@ -62,8 +71,33 @@ let current_writable t =
     | _, Read_only -> None)
 ;;
 
+let note_session t (session : P.Session.t) =
+  t.accepted_revision <- Int64.max t.accepted_revision session.revision
+;;
+
+let note_mutation t (mutation : P.Mutation_result.t) =
+  t.accepted_revision <- Int64.max t.accepted_revision mutation.revision;
+  t.accepted_sequence <- Int64.max t.accepted_sequence mutation.latest_event_sequence
+;;
+
+let crossed_accepted_work t projection =
+  let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+  Int64.(
+    fields.revision >= t.accepted_revision
+    && fields.latest_event_sequence >= t.accepted_sequence)
+;;
+
+let awaiting_work t =
+  match state t with
+  | Some state ->
+    (match Controller.State.view state with
+     | Ready { projection; _ } -> not (crossed_accepted_work t projection)
+     | _ -> true)
+  | None -> false
+;;
+
 let may_start t =
-  (not t.first_message_may_start)
+  (not (awaiting_work t || t.first_message_may_start))
   && Option.exists (current_writable t) ~f:(fun session ->
     match session.observed_state with
     | Stopped -> true
@@ -71,7 +105,8 @@ let may_start t =
 ;;
 
 let may_send t =
-  Option.exists (current_writable t) ~f:(fun session ->
+  (not (awaiting_work t))
+  && Option.exists (current_writable t) ~f:(fun session ->
     match session.observed_state with
     | Idle -> P.Session.equal_desired_state session.desired_state Running
     | Stopped -> t.first_message_may_start
@@ -103,10 +138,10 @@ let may_own_work t =
       | Stopped | Idle | Failed _ -> false
     in
     match Controller.State.view state with
-    | Ready { projection; _ } | Recovering (Some projection, _) ->
+    | Ready { projection; _ } ->
       let snapshot = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
-      work snapshot.session
-    | Opening | Recovering (None, _) -> true
+      (not (crossed_accepted_work t projection)) || work snapshot.session
+    | Opening | Recovering _ -> true
     | Unattached _ | Created_unattached _ | Failed _ | Access_fenced _ | Detached -> false)
 ;;
 
@@ -116,16 +151,22 @@ type submit_result =
   | Start_uncertain of Controller.Pending.t
   | Retired
 
+let selected t ~view command =
+  let open Result.Let_syntax in
+  let%bind selected = Controller.Selected.acquire t.controller ~binding:view in
+  Controller.Selected.write selected ~receipt_binding:t.binding command
+;;
+
 let await t = function
   | Ok request -> Controller.Request.await request ~for_binding:t.binding
   | Error failure -> Some (Controller.Outcome.Rejected failure)
 ;;
 
-let rec await_started t (started : P.Session.t) state =
+let rec await_started view (started : P.Session.t) state =
   let next () =
     Option.bind
-      (Controller.Binding.await_after t.binding (Controller.State.revision state))
-      ~f:(await_started t started)
+      (Controller.Binding.await_after view (Controller.State.revision state))
+      ~f:(await_started view started)
   in
   let failure message = Some (Error (P.Error.invalid_request message)) in
   match Controller.State.view state with
@@ -156,16 +197,19 @@ let rec await_started t (started : P.Session.t) state =
   | Unattached _ | Created_unattached _ | Detached -> None
 ;;
 
-let submit t text =
+let submit t ~view text =
   let send () =
     let content =
       P.Session.Message_content.{ kind = Plain_text; text; attachments = [] }
     in
-    match Controller.submit t.controller ~binding:t.binding content with
+    match selected t ~view (C.Reconnect.Selected.Send (Safe_boundary, content)) with
     | Error failure -> Submitted (Rejected failure, fun () -> true)
     | Ok request ->
       (match Controller.Request.await request ~for_binding:t.binding with
        | Some outcome ->
+         (match outcome with
+          | Accepted result -> note_mutation t result.mutation
+          | Rejected _ | Uncertain _ -> ());
          Submitted
            ( outcome
            , fun () -> Controller.Request.is_current request ~for_binding:t.binding )
@@ -174,11 +218,16 @@ let submit t text =
   match current_writable t with
   | Some { P.Session.observed_state = Stopped; _ } when t.first_message_may_start ->
     (match
-       await t (Controller.start t.controller ~binding:t.binding ~queue_if_limited:false)
+       await
+         t
+         (selected t ~view (C.Reconnect.Selected.Start { queue_if_limited = false }))
      with
      | Some (Accepted started) ->
+       note_session t started;
        t.first_message_may_start <- false;
-       (match Option.bind (state t) ~f:(await_started t started) with
+       (match
+          Option.bind (Controller.Binding.read view) ~f:(await_started view started)
+        with
         | Some (Ok ()) -> send ()
         | Some (Error failure) -> Start_failed failure
         | None -> Retired)

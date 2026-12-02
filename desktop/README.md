@@ -64,3 +64,10 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --package "$work/package" --gpuio-scripts "$source/scripts" \
   --gpuio-prefix "$work/gpuio/prefix" --output "$work/local-session"
 ```
+
+Add `--background` and use a fresh output path to run the two-session workflow
+on the same artifact. The harness holds a real turn while browsing another
+session, verifies both drafts and the original result on Back, then confirms
+the consequences of Quit after the last window closes. It reopens the durable
+store to verify the original result. Run both default sizes for visual and
+native accessibility review.

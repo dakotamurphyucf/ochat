@@ -25,10 +25,17 @@ file in the connection sheet does not change the definition that session runs.
 In the composer, Return inserts a newline and ⌘Return submits the text.
 **Cancel operation** targets the displayed operation. If the provider stream
 fails, the status shelf reports the failure and keeps any newer unsent draft.
-Closing the last window leaves local work running. The Dock reopens the app.
-Quit asks for confirmation when there is active work or unsent text, including
-drafts belonging to a background session. After confirmed Quit, reconnect to
-the same local store to read committed history.
+Switching conversations and closing the last window retire the current view.
+App-owned turns and unresolved receipts remain with their original sessions.
+Returning to a conversation restores its authorized history and draft. The
+app keeps a bounded set of controllers and reclaims idle ones to open other
+sessions. If all retained controllers still have work to settle, an existing
+conversation remains available.
+
+The Dock reopens the app. Quit asks for confirmation when local work or unsent
+text remains, including in background sessions. Confirmed Quit releases the
+embedded runtime. An independent host stays under its original owner. Connect
+to the same local store after Quit to read committed history.
 
 The shared client owns one notification stream per physical connection. It
 reads a bounded transcript and reconciles uncertain submissions with the
