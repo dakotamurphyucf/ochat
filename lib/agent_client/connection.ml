@@ -644,6 +644,7 @@ let repl_feature = function
   | Task_cancel_and_wait _
   | Reset_and_wait _
   | Close_and_wait _ -> P.Developer_repl_wire.Features.repl
+  | Close_observed_epoch_and_wait _ -> P.Developer_repl_wire.Features.close_observed_epoch
 ;;
 
 let repl_response_matches initialization request response =
@@ -691,7 +692,10 @@ let repl_response_matches initialization request response =
   | Task_observe _, Task_observe None -> true
   | Reset_and_wait current, Reset_and_wait view ->
     R.Wire_id.Instance.equal (R.Current_epoch.instance current) (R.View.instance view)
-  | Close_and_wait _, Close_and_wait | Watch _, Watch | Unwatch _, Unwatch -> true
+  | Close_and_wait _, Close_and_wait
+  | Close_observed_epoch_and_wait _, Close_observed_epoch_and_wait
+  | Watch _, Watch
+  | Unwatch _, Unwatch -> true
   | Capabilities, _
   | Create _, _
   | Submit _, _
@@ -706,6 +710,7 @@ let repl_response_matches initialization request response =
   | Task_cancel_and_wait _, _
   | Reset_and_wait _, _
   | Close_and_wait _, _
+  | Close_observed_epoch_and_wait _, _
   | Watch _, _
   | Unwatch _, _ -> false
 ;;

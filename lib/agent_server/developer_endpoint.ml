@@ -90,7 +90,11 @@ let available_features t =
   else
     [ Common.Features.run; Common.Features.events ]
     @ (if Option.is_some t.repl_registry
-       then [ Repl_wire.Features.repl; Repl_wire.Features.events ]
+       then
+         [ Repl_wire.Features.repl
+         ; Repl_wire.Features.events
+         ; Repl_wire.Features.close_observed_epoch
+         ]
        else [])
     @ (if Option.is_some (Policy.trace_wire_limits t.policy)
        then [ Trace_wire.Features.trace ]
@@ -130,6 +134,11 @@ let methods_for_lease t lease =
              String.equal method_ "developer.repl.watch"
              || String.equal method_ "developer.repl.unwatch"
            then selected Repl_wire.Features.events
+           else if
+             String.equal
+               method_
+               (Repl_wire.Response.method_name Close_observed_epoch_and_wait)
+           then selected Repl_wire.Features.close_observed_epoch
            else true)
        else [])
     @
@@ -971,6 +980,19 @@ let handle_repl t ?actor ~connection request =
           ~key:(Repl_wire.Lookup.key lookup)
       in
       Repl_wire.Response.Close_and_wait
+    | Close_observed_epoch_and_wait current ->
+      let%bind instance, expected_epoch = repl_current registry current in
+      let%map () =
+        Developer_host.Repl.close_observed_epoch_and_wait_with_request
+          ~request_current:(fun () ->
+            request_current_now t ~connection ~lease ~actor ~method_)
+          t.host
+          ~actor
+          ~instance
+          ~expected_epoch
+          ~key:(Repl_wire.Current_epoch.key current)
+      in
+      Repl_wire.Response.Close_observed_epoch_and_wait
     | Watch watched ->
       let authorize_key () = authorize_repl_watch t ~connection ~lease ~actor watched in
       let authorize_change change =

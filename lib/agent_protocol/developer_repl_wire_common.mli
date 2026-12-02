@@ -6,6 +6,7 @@
 module Features : sig
   val repl : string
   val events : string
+  val close_observed_epoch : string
 end
 
 module Limits : sig

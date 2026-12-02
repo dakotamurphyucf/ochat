@@ -239,6 +239,96 @@ let%expect_test "post-handoff malformed result and cancellation retain custody" 
   [%expect {| malformed and cancelled post-handoff results retained separate intents |}]
 ;;
 
+let%expect_test "guarded Close retains exact epoch and method after a lost reply" =
+  Eio_main.run (fun _ ->
+    let close_key = key "close-observed-after-reconnect" in
+    let original = R.Current_epoch.create ~instance ~epoch ~key:close_key in
+    let next_epoch = R.Wire_id.Epoch.of_string "re_successor" |> T.must in
+    let changed = R.Current_epoch.create ~instance ~epoch:next_epoch ~key:close_key in
+    let guarded_method = R.Request.method_name (Close_observed_epoch_and_wait original) in
+    let sends = ref 0 in
+    let connect ~guarded_close ~advertised ~reply =
+      let initialized = T.initialization ~repl:true ~guarded_close () in
+      let methods =
+        List.filter R.Request.supported_methods ~f:(fun method_ ->
+          advertised || not (String.equal method_ guarded_method))
+      in
+      let capabilities = R.Capabilities.create ~methods ~limits |> T.must in
+      let physical =
+        Agent_client.In_memory.create_with_developer_repl
+          ~request:(function
+            | Protocol_initialize _ -> Ok (RT.public_initialized initialized)
+            | _ -> failwith "unexpected command")
+          ~request_developer:(fun ~bound:_ _ -> failwith "unexpected Developer request")
+          ~request_repl:(fun ~max_request_bytes:_ ~bound:_ request ->
+            match request with
+            | R.Request.Capabilities -> Ok (R.Capabilities.to_json capabilities)
+            | Close_observed_epoch_and_wait current ->
+              assert (R.Wire_id.Instance.equal (R.Current_epoch.instance current) instance);
+              assert (R.Wire_id.Epoch.equal (R.Current_epoch.epoch current) epoch);
+              assert (P.Idempotency_key.equal (R.Current_epoch.key current) close_key);
+              Int.incr sends;
+              reply ()
+            | _ -> failwith "guarded Close changed method")
+          ~notifications:(Eio.Stream.create 8)
+          ~close:Fn.id
+      in
+      T.initialize ~repl:true ~guarded_close physical initialized;
+      physical, Client.create physical |> T.must
+    in
+    let original_physical, first =
+      connect ~guarded_close:true ~advertised:true ~reply:(fun () ->
+        Error
+          (P.Error.create P.Error.Interrupted ~message:"reply lost" ~retryable:true ()))
+    in
+    let expect_error result code =
+      match result with
+      | Error (error : P.Error.t) -> assert (P.Error.equal_code error.code code)
+      | Ok _ -> failwith "expected a typed Close error"
+    in
+    assert (Client.supports_close_observed_epoch first);
+    expect_error (Client.close_observed_epoch_and_wait first original) Interrupted;
+    let pending = Client.pending first in
+    let held = List.hd_exn pending.closes in
+    assert (
+      Option.equal
+        R.Wire_id.Epoch.equal
+        (Client.Pending_close.expected_epoch held)
+        (Some epoch));
+    expect_error (Client.close_observed_epoch_and_wait first changed) Interrupted;
+    expect_error
+      (Client.close_and_wait first (R.Lookup.create ~instance ~key:close_key))
+      Interrupted;
+    assert (Int.equal !sends 1);
+    Agent_client.Connection.close original_physical;
+    List.iter
+      [ false, true; true, false ]
+      ~f:(fun (guarded_close, advertised) ->
+        let physical, unsupported =
+          connect ~guarded_close ~advertised ~reply:(fun () ->
+            failwith "unexpected retry")
+        in
+        assert (not (Client.supports_close_observed_epoch unsupported));
+        Client.adopt_pending unsupported pending |> T.must;
+        expect_error (Client.retry_close unsupported held) Incompatible_protocol;
+        assert (phys_equal (List.hd_exn (Client.pending unsupported).closes) held);
+        assert (Int.equal !sends 1);
+        Agent_client.Connection.close physical);
+    let resumed_physical, resumed =
+      connect ~guarded_close:true ~advertised:true ~reply:(fun () ->
+        R.Response.to_json ~limits Close_observed_epoch_and_wait)
+    in
+    Client.adopt_pending resumed pending |> T.must;
+    Client.retry_close resumed held |> T.must;
+    assert (List.is_empty (Client.pending resumed).closes);
+    assert (Int.equal !sends 2);
+    Agent_client.Connection.close resumed_physical;
+    print_endline
+      "guarded identity retained, incompatible retries sent nothing, exact replay settled");
+  [%expect
+    {| guarded identity retained, incompatible retries sent nothing, exact replay settled |}]
+;;
+
 let%expect_test "same physical REPL control cancels a held Submit before its reply" =
   Eio_main.run (fun _ ->
     Eio.Switch.run (fun sw ->
