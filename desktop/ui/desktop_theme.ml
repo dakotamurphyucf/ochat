@@ -46,8 +46,27 @@ let text ?(size = 14.) ?(weight = 500) ?(tone = Primary) label =
   View.text ~style:(Style.create_exn (text_style ~size ~weight ~tone)) label
 ;;
 
+type mono_face =
+  | IBM_plex_mono
+  | System_mono
+
+external register_mono : string -> bool = "caml_ochat_desktop_register_mono"
+
+let mono_face = lazy (ref System_mono)
+
+let configure_mono ~resource_directory =
+  let face = if register_mono resource_directory then IBM_plex_mono else System_mono in
+  Lazy.force mono_face := face;
+  face
+;;
+
 let mono_style ~size ~weight ~tone =
-  Style.Property.Font_family "Menlo" :: text_style ~size ~weight ~tone
+  let family =
+    match !(Lazy.force mono_face) with
+    | IBM_plex_mono -> "IBM Plex Mono"
+    | System_mono -> "Menlo"
+  in
+  Style.Property.Font_family family :: text_style ~size ~weight ~tone
 ;;
 
 let mono ?(size = 12.) ?(weight = 500) ?(tone = Secondary) label =

@@ -37,5 +37,15 @@ val button
 val button_style : kind:button_kind -> compact:bool -> Gpuio.Style.t
 val text_style : size:float -> weight:int -> tone:tone -> Gpuio.Style.Property.t list
 val gradient : angle:float -> int -> int -> Gpuio.Background.t
+
+type mono_face =
+  | IBM_plex_mono
+  | System_mono
+
+(** Configure the process before GPUIO starts. Registers and validates both
+    bundled Plex faces with CoreText, including their fixed glyph advance. If a
+    face is unavailable, all code typography uses Menlo. *)
+val configure_mono : resource_directory:string -> mono_face
+
 val mono_style : size:float -> weight:int -> tone:tone -> Gpuio.Style.Property.t list
 val mono : ?size:float -> ?weight:int -> ?tone:tone -> string -> 'action Gpuio.View.t
