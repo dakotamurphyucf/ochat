@@ -308,3 +308,41 @@ Staging owns the final dylib and resource manifest. Release preparation owns
 the signing identity, signing service access and verification of the selected
 download format. The minimum OS remains provisional until installed evidence
 exists.
+
+## Protected Darwin development checks
+
+On ready-for-review changes that select framework tests, the Website workflow
+qualifies Darwin ARM64 alongside its existing Ubuntu jobs. Drafts allocate no
+runners. The Darwin jobs select GitHub's hosted `macos-15` runner, Xcode 16.4
+build `16F6` and macOS SDK 15.5 for a deployment target of 14.0. They verify
+the Apple compiler and linker signatures and measure the selected tools, SDK
+and aliases. Each job records the actual runner image and toolchain fingerprint.
+The local Command Line Tools profile still uses its pinned SDK fingerprint.
+Runtime qualification on macOS 14 is a separate release check.
+
+A ready pull request can reuse an exact dependency setup from a successful
+manual cold audit on an ancestor of its `main` base. Both jobs independently
+check the host, dependency inputs and canonical paths. The warm job verifies
+the source of the dependency artifact and checks GitHub's archive digest before
+opening it. It always builds the selected source in a fresh Dune directory
+with the Dune cache disabled. The combined gate requires current-attempt
+results for the selected jobs, including normal and deterministic E2E tests,
+installation and documentation, the sealed Git 2.56.0 fixture, helper
+confinement and the pinned formatter. Retry both Darwin jobs together if an
+attempt changes.
+
+A missing or ineligible seed starts a checked cold bootstrap and an
+authenticated same-attempt handoff to the warm job. The preparation report
+records the exact key and miss reason. `no-exact-key-seed` can mean that
+there has been no matching audit, an expired seed was removed, or the runner
+or dependency inputs changed. `exact-key-seed-expired` means GitHub still
+reports an expired artifact. A failed archive integrity check stops the run.
+
+To establish or refresh a seed, use the Website workflow's manual `cold`
+mode on `main` and explicitly enable `darwin_audit`. The Darwin audit
+rebuilds from freshly retrieved, checked inputs with empty opam and Dune
+directories and runs the deterministic tiers. It checks formatting against
+the selected revision's first parent. A successful run makes a matching
+dependency setup available for 14 days. A runner image or dependency input
+change can invalidate eligibility earlier. The opt-in audit never deploys.
+The dependency transfer and compact test reports are separate Actions artifacts.

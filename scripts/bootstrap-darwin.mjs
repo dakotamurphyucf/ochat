@@ -84,7 +84,18 @@ function readInputs() {
   return { shared, platform, packagePins, overlay, identity, sources };
 }
 
-async function validateHost(sdk) {
+function selectProfile(platform) {
+  const profile = process.env.OCHAT_DARWIN_PROFILE ?? "local";
+  const jobs = process.env.OCHAT_DARWIN_JOBS ?? "4";
+  if (!/^[1-4]$/.test(jobs)) throw new Error("Darwin jobs must be between 1 and 4");
+  if (profile === "local") return { sdk: platform.sdk, profile, jobs };
+  if (profile !== "github" || process.env.GITHUB_ACTIONS !== "true" ||
+      process.env.RUNNER_ENVIRONMENT !== "github-hosted" || process.env.ImageOS !== "macos15")
+    throw new Error("The GitHub Darwin profile requires a hosted macOS 15 runner");
+  return { sdk: platform.githubSdk, profile, jobs };
+}
+
+async function validateHost({ sdk, profile, jobs }) {
   if (process.platform !== "darwin" || process.arch !== "arm64")
     throw new Error("Darwin bootstrap requires a native macOS arm64 Node process");
   const options = { env: baseEnvironment("/var/empty", "/tmp", sdk) };
@@ -93,6 +104,7 @@ async function validateHost(sdk) {
   const tool = (...args) => system("/usr/bin/xcrun", "--sdk", "macosx", ...args);
   const version = tool("--show-sdk-version");
   const build = tool("--show-sdk-build-version");
+  if (!/^[0-9]{2}[A-Z][0-9]+[a-z]?$/.test(build)) throw new Error("Unexpected macOS SDK build identity");
   const sdkPath = tool("--show-sdk-path");
   const cc = tool("--find", "clang");
   const cxx = tool("--find", "clang++");
@@ -104,16 +116,29 @@ async function validateHost(sdk) {
   const linker = linkerCommand.stderr?.trim().split("\n")[0];
   const resourceDir = system(cc, "--print-resource-dir");
   const developer = fs.realpathSync(sdk.developerDirectory);
-  if (version !== sdk.version || build !== sdk.build || clang !== sdk.clang ||
-      linkerCommand.status !== 0 || linker !== sdk.linker ||
+  if (version !== sdk.version || (sdk.build && build !== sdk.build) ||
+      (sdk.clang && clang !== sdk.clang) || !clang.startsWith("Apple clang version ") ||
+      linkerCommand.status !== 0 || (sdk.linker && linker !== sdk.linker) ||
+      !linker?.startsWith("@(#)PROGRAM:ld ") ||
       ![sdkPath, cc, cxx, ld, resourceDir].every((file) => fs.realpathSync(file).startsWith(`${developer}/`))) {
     throw new Error(`Unapproved Apple SDK/compiler: SDK ${version} (${build}), ${clang}, ${linker}, ${sdkPath}`);
+  }
+  let runner;
+  if (profile === "github") {
+    const xcode = system("/usr/bin/xcodebuild", "-version");
+    if (xcode !== `Xcode ${sdk.xcode}\nBuild version ${sdk.xcodeBuild}` ||
+        developer !== sdk.developerDirectory ||
+        !/^[0-9]{8}\.[0-9]{4}\.[0-9]+$/.test(process.env.ImageVersion ?? ""))
+      throw new Error("Unapproved hosted Xcode or missing runner image version");
+    for (const file of new Set([cc, cxx, ld].map((file) => fs.realpathSync(file))))
+      system("/usr/bin/codesign", "--verify", "--strict", "-R=anchor apple", file);
+    runner = { image: process.env.ImageOS, version: process.env.ImageVersion, xcode };
   }
   const fingerprint = await fingerprintTree(developer, [
     ...new Set([sdkPath, cc, cxx, ld, resourceDir].flatMap((file) =>
       [path.relative(developer, file), path.relative(developer, fs.realpathSync(file))])),
   ]);
-  if (fingerprint.sha256 !== sdk.sha256)
+  if (sdk.sha256 && fingerprint.sha256 !== sdk.sha256)
     throw new Error(`Apple SDK/compiler content SHA-256 mismatch: ${fingerprint.sha256}`);
   return {
     developer, version, build, cc, cxx, ld, clang, linker, resourceDir, fingerprint,
@@ -121,11 +146,13 @@ async function validateHost(sdk) {
     path: sdkPath, target: sdk.deploymentTarget,
     os: system("/usr/bin/sw_vers", "-productVersion"),
     osBuild: system("/usr/bin/sw_vers", "-buildVersion"),
+    ...(runner ? { runner, jobs, nodeSha256: await sha256(process.execPath) } : {}),
   };
 }
 
 function context(directory, inputs, sku, archives) {
-  const { sdk, owlCFlags, bottles } = inputs.platform;
+  const { owlCFlags, bottles } = inputs.platform;
+  const { sdk, jobs } = selectProfile(inputs.platform);
   const root = path.join(directory, "root");
   const localSwitch = path.join(directory, "switch");
   const prefix = path.join(localSwitch, "_opam");
@@ -154,7 +181,7 @@ function context(directory, inputs, sku, archives) {
     SSL_CERT_FILE: "/etc/ssl/cert.pem",
     OWL_CFLAGS: owlCFlags, DUNE_CACHE: "disabled",
     OPAMROOT: root, OPAMSWITCH: localSwitch, OPAMCOLOR: "never", OPAMUTF8: "never",
-    OPAMJOBS: "4",
+    OPAMJOBS: jobs,
   };
   const execute = (command, args, options) => run(command, args, { cwd: checkout, env, ...options });
   const inSwitch = (args, options) => execute(opam, [...args, `--root=${root}`, `--switch=${localSwitch}`], options);
@@ -266,7 +293,7 @@ async function qualifyInstall(ctx, inputs, native) {
     throw new Error("Owl probe or installed stub did not link the private OpenBLAS");
   const owlResult = opamExec([binary], { cwd: probe });
   console.log(owlResult);
-  const invocation = ["dune", "build", "--root=.", "--profile=release", "-j", "4", "@install"];
+  const invocation = ["dune", "build", "--root=.", "--profile=release", "-j", ctx.env.OPAMJOBS, "@install"];
   opamExec(invocation, { cwd: source, env: { ...ctx.env, DUNE_BUILD_DIR: build }, stdio: "inherit" });
   const bins = path.join(build, "install/default/bin");
   const executables = [];
@@ -314,7 +341,7 @@ async function create(directory, archives) {
   const inputs = readInputs();
   if (path.relative(fs.realpathSync(checkout), directory).split(path.sep)[0] !== "..")
     throw new Error("Use a new bootstrap directory outside the checkout");
-  const sku = await validateHost(inputs.platform.sdk);
+  const sku = await validateHost(selectProfile(inputs.platform));
   fs.mkdirSync(directory, { mode: 0o700 });
   const ctx = context(directory, inputs, sku, archives);
   for (const child of [ctx.home, ctx.tmp, ctx.downloads, ctx.native])
@@ -375,7 +402,7 @@ async function verifyContent(root, expected, label, roots) {
 
 async function exec(directory, argv) {
   const inputs = readInputs();
-  const sku = await validateHost(inputs.platform.sdk);
+  const sku = await validateHost(selectProfile(inputs.platform));
   const report = json(path.join(directory, "environment.json"));
   if (report.directory !== directory || report.checkout !== checkout ||
       JSON.stringify(report.inputSha256) !== JSON.stringify(inputs.identity) ||
@@ -413,12 +440,20 @@ function resolveDirectory(input) {
 
 async function main() {
   const [mode, requested, ...args] = process.argv.slice(2);
+  if (mode === "identity" && requested && !args.length) {
+    const inputs = readInputs();
+    const sku = await validateHost(selectProfile(inputs.platform));
+    process.stdout.write(JSON.stringify({ checkout, directory: resolveDirectory(requested),
+      sku, inputs: inputs.identity }) + "\n");
+    return;
+  }
   if (mode === "create" && (!args.length || (args.length === 2 && args[0] === "--archives"))) {
     return create(resolveDirectory(requested), args.length ? fs.realpathSync(args[1]) : undefined);
   }
   if (mode === "exec" && args[0] === "--" && args.length > 1)
     return exec(resolveDirectory(requested), args.slice(1));
   throw new Error("Usage: node scripts/bootstrap-darwin.mjs create NEW_DIRECTORY [--archives DIRECTORY]\n" +
+    "       node scripts/bootstrap-darwin.mjs identity DIRECTORY\n" +
     "       node scripts/bootstrap-darwin.mjs exec DIRECTORY -- COMMAND [ARG ...]");
 }
 

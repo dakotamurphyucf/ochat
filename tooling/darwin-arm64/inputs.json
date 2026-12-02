@@ -8,6 +8,13 @@
     "linker": "@(#)PROGRAM:ld PROJECT:ld-1053.12",
     "sha256": "cf20f178b557151ea86dec110661bfdb545e46a880b92cf2f7d6850c669bb89d"
   },
+  "githubSdk": {
+    "developerDirectory": "/Applications/Xcode_16.4.app/Contents/Developer",
+    "xcode": "16.4",
+    "xcodeBuild": "16F6",
+    "version": "15.5",
+    "deploymentTarget": "14.0"
+  },
   "opam": {
     "version": "2.5.2",
     "url": "https://github.com/ocaml/opam/releases/download/2.5.2/opam-2.5.2-arm64-macos",
