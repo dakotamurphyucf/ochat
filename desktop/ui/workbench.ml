@@ -524,7 +524,17 @@ let launcher layout destinations ~dismiss =
     ()
 ;;
 
-let render ~app ~window ~extra_overlay ~studio_expanded resources layout model slots dispatch =
+let render
+      ~app
+      ~window
+      ~extra_overlay
+      ~studio_expanded
+      resources
+      layout
+      model
+      slots
+      dispatch
+  =
   let compact = Layout.compact layout in
   let destinations = destinations slots in
   let destination, render_route =
@@ -542,7 +552,7 @@ let render ~app ~window ~extra_overlay ~studio_expanded resources layout model s
     | Route.Studio _ -> not studio_expanded
     | Library | Conversation _ | Runtime_hosts -> true
   in
-  let rail_docked = sidebar_available && not compact && model.sidebar_visible in
+  let rail_docked = sidebar_available && (not compact) && model.sidebar_visible in
   let content =
     render_route { layout = Layout.for_route layout ~rail_docked; navigate }
   in
