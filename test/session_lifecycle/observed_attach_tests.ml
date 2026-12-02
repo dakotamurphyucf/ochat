@@ -248,7 +248,18 @@ let%expect_test "observed attach fences a changed cold and loaded incarnation" =
           let attach = C.Connection.attach_observed_session client ~initialized_as in
           let stale_request = request stale "stale-cold" in
           let current = inspect client session_id in
-          assert (current.session.generation > L.Expected.generation previous_generation);
+          let stored_projection =
+            Agent_store.Session_index.find_checked
+              (Agent_store.Session_store.session_index (Agent_server.Daemon.store daemon))
+              session_id
+            |> Result.map_error ~f:Agent_store.Store_error.to_protocol_error
+            |> protocol_ok
+            |> Option.value_exn
+          in
+          [%test_eq: int]
+            (L.Expected.generation previous_generation)
+            stored_projection.session.generation;
+          assert (current.session.generation > stored_projection.session.generation);
           assert (Option.is_none (R.find registry session_id));
           let unnegotiated = connection daemon account in
           let without_history = initialize_guarded unnegotiated [ A.feature ] in
@@ -319,8 +330,20 @@ let%expect_test "observed attach fences a changed cold and loaded incarnation" =
              [%test_eq: P.Id.Session.t] session_id id
            | _ -> failwith "replacement connection could not read the original receipt");
           [%test_eq: int64] fresh.revision (inspect client session_id).revision;
+          let original_expected = expected fresh in
+          let revision_ahead =
+            L.Expected.create
+              ~reference:(L.Expected.reference original_expected)
+              ~generation:(L.Expected.generation original_expected)
+              ~lifecycle_revision:(L.Expected.lifecycle_revision original_expected)
+              ~session_revision:(Int64.succ fresh.revision)
+            |> protocol_ok
+          in
+          let future_request = request revision_ahead "future-loaded-floor" in
+          require_error Conflict (stale_attach future_request);
+          [%test_eq: int64] fresh.revision (inspect client session_id).revision;
           let exact_loaded =
-            stale_attach (request (expected fresh) "exact-loaded-delta") |> protocol_ok
+            stale_attach (request original_expected "exact-loaded-delta") |> protocol_ok
           in
           let fields =
             match exact_loaded.replay with
@@ -329,19 +352,7 @@ let%expect_test "observed attach fences a changed cold and loaded incarnation" =
           in
           [%test_eq: int64] (Int64.succ fresh.revision) fields.revision;
           [%test_eq: int] fresh.session.generation fields.session.generation;
-          let original_expected = expected fresh in
-          let advanced =
-            L.Expected.create
-              ~reference:(L.Expected.reference original_expected)
-              ~generation:(L.Expected.generation original_expected)
-              ~lifecycle_revision:(L.Expected.lifecycle_revision original_expected)
-              ~session_revision:(Int64.succ fields.revision)
-            |> protocol_ok
-          in
-          check_regressing_reply
-            stale_as
-            exact_loaded
-            (request advanced "peer-regression");
+          check_regressing_reply stale_as exact_loaded future_request;
           C.Connection.close stale_client;
           C.Session_handle.close handle;
           C.Connection.close client;

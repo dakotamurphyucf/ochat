@@ -512,7 +512,7 @@ let attach_observed_session
              && Int.equal
                   fields.session.generation
                   (L.Expected.generation request.expected)
-             && Int64.(fields.revision >= L.Expected.session_revision request.expected)
+             && Int64.(fields.revision > L.Expected.session_revision request.expected)
              && Int64.equal fields.latest_event_sequence response.latest_event_sequence
              && budget.max_entries <= request.history_budget.max_entries
              && budget.max_bytes <= request.history_budget.max_bytes

@@ -57,7 +57,9 @@ incarnation. It compares the generation and lifecycle revision under the session
 reservation before attachment. For an indexed session, it checks eligibility and
 then reads the locked durable journal before recovery. A refreshed observation can
 follow a committed generation even if the cached metadata still trails the journal.
-The observed session revision is a lower bound and ordinary appends can advance it.
+The observed session revision is a lower bound on the state before the attach.
+Ordinary appends can advance it. The attachment's own revision does not satisfy
+that bound.
 An archived or explicitly gated session needs its separate lifecycle action.
 Visibility for an authorized receipt uses the immutable creator from the healthy
 durable index. The cold guard reads committed journal state without repairs or

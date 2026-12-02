@@ -386,7 +386,7 @@ let features =
 
 let implementation_sources =
   [ ( "lib/agent_client/connection.ml"
-    , "a584d523f7d15206a2993d14b7227c5b9967d9329e44f970ab9e6c8592a1d8e0" )
+    , "c454d4eee84c8c867ca081a54f08f08ce20345765ba9a91a7b446ad9b96adb0d" )
   ; ( "lib/agent_client/instruction_controls.ml"
     , "49a9d83196be1ca181654650aea20a10f7eaea6dbb6d386dfb42f86585384533" )
   ; ( "lib/agent_client/instruction_controls.mli"
