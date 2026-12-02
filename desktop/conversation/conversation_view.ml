@@ -170,16 +170,17 @@ let status_capsule ~compact ~fenced identity (label, tone) =
 
 let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
   let compact_id = Container_query.Branch_id.of_string "compact" |> Or_error.ok_exn in
+  let medium_id = Container_query.Branch_id.of_string "medium" |> Or_error.ok_exn in
   let wide_id = Container_query.Branch_id.of_string "regular" |> Or_error.ok_exn in
-  let condition =
-    Container_query.Range.create ~maximum:441. ()
-    |> Or_error.ok_exn
-    |> fun width -> Container_query.Predicate.create ~width ()
+  let rule ?minimum ~maximum branch =
+    let width = Container_query.Range.create ?minimum ~maximum () |> Or_error.ok_exn in
+    let condition = Container_query.Predicate.create ~width () in
+    Container_query.Rule.create ~condition ~branch
   in
   let config =
     Container_query.Config.create
       ~default:wide_id
-      [ Container_query.Rule.create ~condition ~branch:compact_id ]
+      [ rule ~maximum:441. compact_id; rule ~minimum:541. ~maximum:761. medium_id ]
     |> Or_error.ok_exn
   in
   let overview_button =
@@ -224,7 +225,7 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
       ~style:(style [ Gap (px 8.); Align_items Center; Min_width (px 0.) ])
       (segments @ Option.to_list revision)
   in
-  let wide =
+  let regular ~padding ~gap =
     let emblem =
       let frame =
         style
@@ -264,9 +265,9 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
       ~style:
         (style
            [ Height (pc 100.)
-           ; Padding_left (px 23.)
-           ; Padding_right (px 23.)
-           ; Gap (px 13.)
+           ; Padding_left (px padding)
+           ; Padding_right (px padding)
+           ; Gap (px gap)
            ; Align_items Center
            ])
       [ emblem
@@ -311,7 +312,10 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
          ; Background (Theme.gradient ~angle:106. 0x232533 0x1c1e2a)
          ])
     config
-    [ wide_id, wide; compact_id, compact ]
+    [ wide_id, regular ~padding:23. ~gap:13.
+    ; medium_id, regular ~padding:15. ~gap:9.
+    ; compact_id, compact
+    ]
   |> Or_error.ok_exn
 ;;
 
