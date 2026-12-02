@@ -1,0 +1,31 @@
+open! Core
+open Ochat_desktop_ui
+
+type intent =
+  | Connect
+  | Create
+
+type fields =
+  { intent : intent
+  ; workspace_name : string option
+  ; agent_name : string option
+  ; locked : bool
+  ; busy : bool
+  ; checking_creation : bool
+  ; error : string option
+  }
+
+type actions =
+  { choose_workspace : unit -> Workbench.action
+  ; choose_agent : unit -> Workbench.action
+  ; cancel : unit -> Workbench.action
+  ; create : unit -> Workbench.action
+  }
+
+val render
+  :  layout:Workbench.Layout.t
+  -> resources:Resources.registered
+  -> fields:fields
+  -> name:Workbench.action Gpuio.View.t option
+  -> actions:actions
+  -> Workbench.action Gpuio.View.t

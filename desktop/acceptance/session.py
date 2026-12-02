@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""Qualify one native local session using the extracted workbench and loopback inference."""
+
+import argparse
+from contextlib import contextmanager
+import ctypes as C
+import os
+from pathlib import Path
+import queue
+import signal
+import subprocess
+import sys
+import time
+
+from session_provider import CANCEL_TEXT, FINAL_TEXT, LATE_TEXT, serving
+from smoke import COMMAND, KEY_ESCAPE, KEY_K, KEY_Q, TITLE, deny_profile, enabled, find, verify_focus, wait
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from qualification import BINARY, REPO, check_host, extract, run, write_json
+
+NAME = "Review the editor changes"
+FIRST_LINE = "Review cafés and emoji 🧪."
+SECOND_LINE = "Keep this on the next line."
+FIRST_MESSAGE = FIRST_LINE + "\n" + SECOND_LINE
+LATER_DRAFT = "A later draft 🙂"
+TOOL_MESSAGE = "Open the isolated workspace file."
+HELD_MESSAGE = "Keep this turn open for the close and quit checks."
+PAGED_MESSAGE = "Create a deterministic sequence of history receipts."
+QUIT_MESSAGE = "Keep this turn open for a confirmed quit."
+RETURN = 36
+
+
+def set_value(mac, node, text):
+    value = mac.string(text)
+    try:
+        mac.set(node, "AXValue", value)
+    finally:
+        mac.release(value)
+
+
+def navigate_to_field(mac):
+    """Find the exact native text field in the nested AppKit Go to Folder sheet."""
+    def nested(node, depth):
+        role = mac.text(node, "AXRole")
+        if role == "AXTextField" and depth == 2:
+            return mac.retain(node)
+        if role in ("AXBrowser", "AXOutline", "AXTable"):
+            return None
+        children = mac.children(node)
+        try:
+            for child in children:
+                result = nested(child, depth + (role == "AXSheet"))
+                if result:
+                    return result
+        finally:
+            for child in children:
+                mac.release(child)
+        return None
+
+    window = mac.window(TITLE)
+    if window:
+        try:
+            return nested(window, 0)
+        finally:
+            mac.release(window)
+    return None
+
+
+def choose(mac, child, path, *, label, accept):
+    from test_gallery_desktop_macos import panel_key
+
+    # Bring forward the actual OChat window before AppKit owns its modal sheet.
+    mac.set(mac.app, "AXFrontmost", mac.true)
+    mac.press(TITLE, label)
+    mac.release(mac.wait_find(TITLE, accept, "AXButton"))
+    time.sleep(0.5)
+    panel_key(mac, 5, COMMAND | (1 << 17))  # Command+Shift+G.
+    entry = wait(lambda: navigate_to_field(mac), "the native path chooser", child)
+    try:
+        set_value(mac, entry, str(path))
+    finally:
+        mac.release(entry)
+    panel_key(mac, RETURN)
+    def location_selected():
+        node = navigate_to_field(mac)
+        if node:
+            mac.release(node)
+            return False
+        return True
+    wait(location_selected, "the chosen workspace or file", child)
+    mac.release(mac.wait_find(TITLE, path.name, contains=True, search_files=True))
+    mac.press(TITLE, accept)
+
+
+def set_field(mac, label, role, text):
+    field = mac.wait_find(TITLE, label, role)
+    try:
+        mac.set(field, "AXFocused", mac.true)
+        set_value(mac, field, text)
+    finally:
+        mac.release(field)
+
+
+def field_equals(mac, label, role, text):
+    field = mac.find(TITLE, label, role)
+    if not field:
+        return False
+    try:
+        return (mac.text(field, "AXValue") or "") == text
+    finally:
+        mac.release(field)
+
+
+def focused(mac, label, role):
+    node = mac.find(TITLE, label, role)
+    if node:
+        try:
+            return verify_focus(mac, node)
+        finally:
+            mac.release(node)
+    return False
+
+
+def enabled_button(mac, label):
+    button = mac.find(TITLE, label, "AXButton")
+    if button:
+        try:
+            return enabled(mac, button)
+        finally:
+            mac.release(button)
+    return False
+
+
+def await_request(arrivals, child):
+    def take():
+        try:
+            return arrivals.get_nowait()
+        except queue.Empty:
+            return None
+    return wait(take, "an actual Responses request from the embedded runtime", child, timeout=30)
+
+
+def transcript_contains(mac, text):
+    node = mac.find(TITLE, text, contains=True)
+    if node:
+        mac.release(node)
+    return bool(node)
+
+
+@contextmanager
+def retained(mac, node):
+    try:
+        yield node
+    finally:
+        if node:
+            mac.release(node)
+
+
+def dock_quit(mac_class, binary, child):
+    dock_pid = int(subprocess.check_output(["/usr/bin/pgrep", "-x", "Dock"], timeout=5))
+    dock = mac_class(dock_pid)
+    bundle_path = binary.parents[2].resolve()
+    copy_path = dock.cf.CFURLCopyFileSystemPath
+    copy_path.restype, copy_path.argtypes = C.c_void_p, [C.c_void_p, C.c_int]
+    get_url_type = dock.cf.CFURLGetTypeID
+    get_url_type.restype, get_url_type.argtypes = C.c_ulong, []
+
+    def owned(item):
+        with retained(dock, dock.attr(item, "AXURL")) as url:
+            if not url or dock.type_id(url) != get_url_type():
+                return False
+            with retained(dock, copy_path(url, 0)) as path:
+                buffer = C.create_string_buffer(16384)
+                return (path and dock.get_string(path, buffer, len(buffer), 0x08000100)
+                        and Path(os.fsdecode(buffer.value)).resolve() == bundle_path)
+
+    def labeled(root, role, titles, depth, matches=lambda _: True):
+        children = dock.children(root)
+        try:
+            for child in children:
+                if (dock.text(child, "AXRole") == role
+                        and dock.text(child, "AXTitle") in titles and matches(child)):
+                    return dock.retain(child)
+                if depth > 1 and (found := labeled(child, role, titles, depth - 1, matches)):
+                    return found
+            return None
+        finally:
+            for child in children:
+                dock.release(child)
+
+    with retained(dock, dock.app):
+        with retained(dock, wait(lambda: labeled(dock.app, "AXDockItem", {"OChat", "OChat Desktop"}, 2, owned),
+                                 "the owned app's Dock item", child)) as item:
+            dock.perform(item, "AXShowMenu")
+            with retained(dock, wait(lambda: labeled(item, "AXMenuItem", {"Quit"}, 2),
+                                     "the native Dock Quit action", child)) as quit_button:
+                dock.perform(quit_button, "AXPress")
+
+
+def reopen(binary, mac, child):
+    subprocess.run(["/usr/bin/open", "-a", binary.parents[2]], check=True, timeout=15)
+    wait(lambda: find(mac, NAME), "the exact conversation after native reopen", child)
+    wait(lambda: field_equals(mac, "Message", "AXTextArea", LATER_DRAFT),
+         "the original session's unsent draft after reopen", child)
+    wait(lambda: enabled_button(mac, "Cancel operation"), "the same owned operation after reopen", child)
+
+
+def stop_owned(child):
+    if child.poll() is None:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait(timeout=5)
+
+
+def send_message(mac, child, arrivals, text):
+    set_field(mac, "Message", "AXTextArea", text)
+    wait(lambda: enabled_button(mac, "Send"), "the exact available Send action", child)
+    mac.press(TITLE, "Send")
+    stream = await_request(arrivals, child)
+    if list(stream.user_messages())[-1:] != [text]:
+        raise RuntimeError("The provider received a request for a different draft")
+    return stream
+
+
+def exercise_history(mac, child, arrivals):
+    if enabled_button(mac, "Start"):
+        mac.press(TITLE, "Start")
+    paged = send_message(mac, child, arrivals, PAGED_MESSAGE)
+
+    def many_items(stream):
+        for index in range(1, 34):
+            stream.message(f"History receipt {index:02}", finalize=True)
+        stream.complete()
+
+    paged.perform(many_items)
+    paged.perform(None)
+    wait(lambda: find(mac, "Turn completed") and transcript_contains(mac, "History receipt 33"),
+         "the completed bounded tail showing the latest item", child, timeout=30)
+    if transcript_contains(mac, "History receipt 01"):
+        raise RuntimeError("The live tail showed history outside its bounded window")
+    mac.press(TITLE, "Load older history")
+    wait(lambda: enabled_button(mac, "Jump to latest"), "an independent earlier history window", child)
+    if transcript_contains(mac, "History receipt 33"):
+        raise RuntimeError("The independent earlier page included an item from the live tail")
+    mac.press(TITLE, "Jump to latest")
+    wait(lambda: transcript_contains(mac, "History receipt 33"), "the live tail restored", child)
+
+
+def launch(binary, launch_dir, environment, suffix, dimensions, sandbox):
+    width, height = dimensions
+    log = (launch_dir / f"process-{suffix}.log").open("xb")
+    try:
+        return subprocess.Popen(
+            [*sandbox, binary, "--content-width", str(width), "--content-height", str(height)],
+            cwd=launch_dir, env=environment, start_new_session=True,
+            stdout=log, stderr=subprocess.STDOUT,
+        )
+    finally:
+        log.close()
+
+
+def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    width, height = dimensions
+    run_dir = output / f"session-{width}x{height}"
+    run_dir.mkdir(mode=0o700)
+    for name in ("home", "tmp", "Fixture workspace"):
+        (run_dir / name).mkdir(mode=0o700)
+    workspace = run_dir / "Fixture workspace"
+    (workspace / "evidence.txt").write_text("workspace-ok\n")
+    definition = workspace / "review.chatmd"
+    definition.write_text(
+        '<developer>Read only the isolated acceptance fixture.</developer>\n'
+        '<tool name="read_file"><read id="workspace" path="${workspace}"/></tool>\n'
+    )
+    environment = {
+        "HOME": str(run_dir / "home"), "TMPDIR": str(run_dir / "tmp"),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
+        "API_URL": endpoint, "OPENAI_API_KEY": "desktop-qualification-loopback-only",
+    }
+    cli = REPO / "_build/default/bin/main.exe"
+    for operation in ("setup", "configure-environment"):
+        run(cli, "provider", operation, "-key", f"desktop-{operation}",
+            cwd=run_dir, env=environment, timeout=30)
+    child = launch(binary, run_dir, environment, "initial", dimensions, sandbox)
+    try:
+        mac = Mac(child.pid, child)
+        wait(lambda: find(mac, "No runtime connected"), "first-launch setup", child)
+        mac.set(mac.app, "AXFrontmost", mac.true)
+        mac.press(TITLE, "New session")
+        wait(lambda: focused(mac, "Session name", "AXTextField"), "session-name initial focus", child)
+        if enabled_button(mac, "Create session"):
+            raise RuntimeError("Creation was enabled without an authorized selection")
+        screenshot(mac, run_dir / "new-session-unconfigured.png", title=TITLE)
+        set_field(mac, "Session name", "AXTextField", NAME)
+        choose(mac, child, workspace, label="Choose workspace…", accept="Choose workspace")
+        choose(mac, child, definition, label="Choose agent definition…", accept="Choose definition")
+        wait(lambda: enabled_button(mac, "Create session"), "the configured creation form", child)
+        screenshot(mac, run_dir / "new-session-configured.png", title=TITLE)
+        mac.press(TITLE, "Create session")
+        wait(lambda: find(mac, NAME), "the exact created conversation", child, timeout=30)
+        wait(lambda: find(mac, "This Mac"), "the verified local host in the workbench", child)
+        wait(lambda: find(mac, "Message", "AXTextArea"), "the mounted native composer", child)
+        screenshot(mac, run_dir / "conversation-new.png", title=TITLE)
+        # Set Unicode through the actual editor, then use native Return and Command+Return.
+        set_field(mac, "Message", "AXTextArea", FIRST_LINE)
+        wait(lambda: focused(mac, "Message", "AXTextArea"), "the composer focus", child)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", FIRST_LINE),
+             "the exact assigned Unicode draft", child)
+        panel_key(mac, 124, COMMAND)  # Move to the end of the current line.
+        panel_key(mac, RETURN)
+        try:
+            wait(lambda: field_equals(mac, "Message", "AXTextArea", FIRST_LINE + "\n"),
+                 "ordinary Return to add a newline without sending", child, timeout=8)
+        except RuntimeError:
+            print("Return diagnostic", repr(mac.field(TITLE, "Message", "AXTextArea")),
+                  "provider arrivals", arrivals.qsize(), flush=True)
+            screenshot(mac, run_dir / "return-diagnostic.png", title=TITLE)
+            raise
+        if not arrivals.empty():
+            raise RuntimeError("Ordinary Return sent a provider request")
+        set_field(mac, "Message", "AXTextArea", FIRST_MESSAGE)
+        panel_key(mac, KEY_K, COMMAND)
+        wait(lambda: find(mac, "Search or run a command", "AXComboBox"),
+             "the foreground launcher with a background draft", child)
+        panel_key(mac, RETURN, COMMAND)
+        time.sleep(0.35)
+        if not arrivals.empty():
+            raise RuntimeError("Command+Return in the launcher sent the background draft")
+        mac.key(KEY_ESCAPE)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", FIRST_MESSAGE),
+             "the unchanged background draft after leaving the launcher", child)
+        composer = mac.wait_find(TITLE, "Message", "AXTextArea")
+        try:
+            mac.set(composer, "AXFocused", mac.true)
+        finally:
+            mac.release(composer)
+        wait(lambda: focused(mac, "Message", "AXTextArea"),
+             "the precise composer focus before the send chord", child)
+        panel_key(mac, RETURN, COMMAND)
+        initial = await_request(arrivals, child)
+        if list(initial.user_messages()) != [FIRST_MESSAGE]:
+            raise RuntimeError("The host's first request did not contain the exact native Unicode draft")
+        initial.perform(lambda stream: stream.message(FINAL_TEXT, finalize=False))
+        wait(lambda: transcript_contains(mac, "workspace-ok"),
+             "real streamed response while the request remains open", child)
+        screenshot(mac, run_dir / "conversation-streaming.png", title=TITLE)
+        initial.perform(lambda stream: stream.append_text("", finalize=True))
+        initial.perform(lambda stream: stream.complete())
+        initial.perform(None)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", ""),
+             "the accepted lease/revision to clear", child)
+        wait(lambda: find(mac, "Turn completed") and transcript_contains(mac, "workspace-ok"),
+             "authorized transcript after tool-free turn", child, timeout=25)
+        screenshot(mac, run_dir / "conversation-complete.png", title=TITLE)
+
+        second = send_message(mac, child, arrivals, TOOL_MESSAGE)
+        if not any(tool.get("name") == "read_file" for tool in second.body.get("tools", [])):
+            raise RuntimeError("The admitted ChatMD did not install the declared workspace tool")
+        second.perform(lambda stream: stream.message("I will read the isolated workspace.", finalize=True))
+        second.perform(lambda stream: stream.read_workspace())
+        second.perform(lambda stream: stream.complete())
+        second.perform(None)
+        wait(lambda: find(mac, "Tool activity") and transcript_contains(mac, "read_file"),
+             "the actual published workspace tool activity", child)
+        screenshot(mac, run_dir / "conversation-tool.png", title=TITLE)
+        wait(lambda: enabled_button(mac, "Cancel operation"), "the live exact operation action", child)
+        mac.press(TITLE, "Cancel operation")
+        wait(lambda: find(mac, "Turn cancelled"), "the host's authoritative tool-turn cancellation", child)
+
+        # Keep an actual HTTP response open across ordinary window close and three quit attempts.
+        # The fixture defaults to asking for tool permission, so it uses a separate tool-free turn here.
+        held = send_message(mac, child, arrivals, HELD_MESSAGE)
+        held.perform(lambda stream: stream.message(CANCEL_TEXT, finalize=False))
+        wait(lambda: transcript_contains(mac, CANCEL_TEXT), "the actual in-flight text", child)
+        set_field(mac, "Message", "AXTextArea", LATER_DRAFT)
+        mac.close(TITLE)
+        wait(lambda: not mac.has_window(TITLE), "native close to retire the binding", child)
+        dock_quit(Mac, binary, child)
+        wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
+             "safe initial quit focus on a real reopened workbench", child)
+        screenshot(mac, run_dir / "quit-owned-work.png", title=TITLE)
+        mac.close(TITLE)
+        wait(lambda: not mac.has_window(TITLE), "close-box denial to retire only the window", child)
+        reopen(binary, mac, child)
+        dock_quit(Mac, binary, child)
+        wait(lambda: focused(mac, "Keep OChat open", "AXButton"), "repeated Quit after close-box denial", child)
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not find(mac, "Keep OChat open"), "Escape to keep the app open", child)
+        wait(lambda: enabled_button(mac, "Cancel operation"), "Escape preserved the original operation", child)
+        mac.press(TITLE, "Cancel operation")
+        wait(lambda: find(mac, "Turn cancelled"), "the host's authoritative cancel terminal", child)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", LATER_DRAFT),
+             "later input to survive cancellation", child)
+        held.perform(lambda stream: stream.append_text(" " + LATE_TEXT, finalize=True))
+        held.perform(lambda stream: stream.complete())
+        held.perform(None)
+        if not held.finished.wait(timeout=5):
+            raise RuntimeError("The provider did not attempt its late completion")
+        if transcript_contains(mac, LATE_TEXT):
+            raise RuntimeError("Cancelled provider text appeared as a new authoritative result")
+        dock_quit(Mac, binary, child)
+        if child.wait(timeout=20) != 0:
+            raise RuntimeError("Embedded host did not close cleanly")
+    finally:
+        stop_owned(child)
+
+    restored = launch(binary, run_dir, environment, "restored", dimensions, sandbox)
+    try:
+        mac = Mac(restored.pid, restored)
+        wait(lambda: find(mac, "Connect This Mac"), "the explicit fresh-process runtime connection", restored)
+        mac.set(mac.app, "AXFrontmost", mac.true)
+        mac.press(TITLE, "Connect This Mac")
+        choose(mac, restored, workspace, label="Choose workspace…", accept="Choose workspace")
+        choose(mac, restored, definition, label="Choose agent definition…", accept="Choose definition")
+        wait(lambda: enabled_button(mac, "Connect"), "the configured local runtime", restored)
+        mac.press(TITLE, "Connect")
+        wait(lambda: enabled_button(mac, NAME), "the authorized retained catalog row", restored, timeout=30)
+        mac.press(TITLE, NAME)
+        wait(lambda: find(mac, "Message", "AXTextArea"), "the reattached retained session", restored)
+        wait(lambda: transcript_contains(mac, "workspace-ok"), "the restored same-session transcript", restored)
+        if not arrivals.empty() or transcript_contains(mac, LATE_TEXT):
+            raise RuntimeError("Reattaching started inference or projected a cancelled late response")
+        screenshot(mac, run_dir / "conversation-reattached.png", title=TITLE)
+        exercise_history(mac, restored, arrivals)
+        screenshot(mac, run_dir / "conversation-bounded-tail.png", title=TITLE)
+        active_at_quit = send_message(mac, restored, arrivals, QUIT_MESSAGE)
+        active_at_quit.perform(lambda stream: stream.message(CANCEL_TEXT, finalize=False))
+        wait(lambda: enabled_button(mac, "Cancel operation"), "an active operation before confirmed Quit", restored)
+        with retained(mac, mac.wait_find(TITLE, "Message", "AXTextArea")) as composer:
+            mac.set(composer, "AXFocused", mac.true)
+        wait(lambda: focused(mac, "Message", "AXTextArea"), "the precise editor focus before quitting", restored)
+        panel_key(mac, KEY_Q, COMMAND)
+        wait(lambda: focused(mac, "Keep OChat open", "AXButton"), "keyboard Quit from the focused composer", restored)
+        mac.press(TITLE, "Quit OChat")
+        if restored.wait(timeout=20) != 0:
+            raise RuntimeError("The reattached Embedded host did not close cleanly")
+        active_at_quit.perform(None)
+    finally:
+        stop_owned(restored)
+    return {"contentSize": [width, height], "unicodeSubmit": True, "ownedWindowReopen": True,
+            "scopedTool": True, "exactCancel": True, "lateCompletionRejected": True,
+            "draftRetained": True, "windowlessSafeQuit": True, "confirmedActiveQuit": True,
+            "durableReattach": True, "boundedHistory": True}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--gpuio-scripts", type=Path, required=True)
+    parser.add_argument("--gpuio-prefix", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--size", action="append",
+                        help="Capture one width x height for local review, e.g. 768x700")
+    args = parser.parse_args()
+    check_host()
+    sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
+    from test_agent_chat import Mac
+
+    Mac.require_accessibility()
+    output = args.output.resolve()
+    output.mkdir()
+    extracted = output / "extracted"
+    extracted.mkdir()
+    package = args.package.resolve(strict=True)
+    manifest = extract(package, extracted)
+    sources = args.gpuio_scripts.resolve(strict=True).parent
+    prefix = args.gpuio_prefix.resolve(strict=True)
+    denied = sorted({REPO, package, sources, prefix})
+    binary = extracted / BINARY
+    if any(root == Path("/") or binary.is_relative_to(root) for root in denied):
+        raise ValueError("The native package must run outside the development roots")
+    sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(denied)]
+    cli = REPO / "_build/default/bin/main.exe"
+    if not cli.is_file():
+        run("dune", "build", "--build-dir", "_build", "--no-config", "--cache=disabled",
+            "-j", "2", "bin/main.exe", cwd=REPO, timeout=600)
+    dimensions = tuple(tuple(map(int, size.split("x"))) for size in args.size) if args.size else (
+        (1440, 900), (390, 760)
+    )
+    cases = []
+    for size in dimensions:
+        with serving() as (endpoint, arrivals):
+            cases.append(drive(binary, output, endpoint, arrivals, size, sandbox))
+    write_json(output / "session.json", {
+        "outcome": "pass", "revision": manifest["revision"], "artifactSha256": manifest["artifactSha256"],
+        "cases": cases,
+    })
+
+
+if __name__ == "__main__":
+    main()
