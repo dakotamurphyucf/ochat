@@ -121,15 +121,15 @@ end
     Replaying a legacy receipt does not add a late reservation. *)
 val record_remove : t -> record -> (record, Store_error.t) result
 
-(** Complete the original protected typed Remove with exactly the same public
-    Delete result. Called only by the actual applied lifecycle outcome owner.
-    A legacy unreserved completion retains its public result without evidence. *)
+(** Complete the original protected typed Remove with its exact method result.
+    Called only by the actual applied lifecycle outcome owner. A legacy
+    unreserved completion retains its public result without evidence. *)
 val complete_remove
   :  t
   -> key:Key.t
   -> request_digest:string
   -> generation:int
-  -> result:Agent_protocol.Method_result.Delete.t
+  -> result:Agent_protocol.Method_result.t
   -> (record, Store_error.t) result
 
 (** A bounded factual lookup in this opened Store owner. Pending/rejected

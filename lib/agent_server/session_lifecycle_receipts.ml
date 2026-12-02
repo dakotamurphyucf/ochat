@@ -57,6 +57,9 @@ let result t ~key (outcome : R.Outcome.t) =
     match outcome.action with
     | Restore -> Ok (P.Method_result.Session_restore value)
     | Resume -> Ok (P.Method_result.Session_resume value)
+    | (Archive | Remove)
+      when String.equal key.method_name P.Session_lifecycle.Retained_delete.method_name ->
+      Ok (P.Method_result.Session_retained_delete value)
     | Archive | Remove -> corrupt "unsupported lifecycle result method")
 ;;
 
@@ -75,13 +78,13 @@ let complete t ~key ~request_digest outcome =
   else (
     let%bind completed =
       match outcome.R.Outcome.action, outcome.disposition, value with
-      | Remove, Applied, P.Method_result.Session_delete result ->
+      | Remove, Applied, (P.Method_result.Session_delete _ | Session_retained_delete _) ->
         I.complete_remove
           t.store
           ~key
           ~request_digest
           ~generation:outcome.anchor.generation
-          ~result
+          ~result:value
       | Remove, _, _ -> corrupt "missing applied lifecycle removal result"
       | (Archive | Restore | Resume), _, _ ->
         I.complete

@@ -81,7 +81,8 @@ let required_scope = function
   | Session_cancel_operation _ -> Some Send_messages
   | Session_stop _ -> Some Stop_sessions
   | Session_reset _ | Session_rebuild _ | Session_upgrade_prompt _ -> Some Own_sessions
-  | Session_delete _ | Session_restore _ -> Some Delete_sessions
+  | Session_delete _ | Session_retained_delete _ | Session_restore _ ->
+    Some Delete_sessions
   | Permission_list _ -> Some View_security_state
   | Permission_respond _ -> Some Answer_approvals
   | Grant_list _ | Grant_revoke _ | Recovery_note_shares _ -> Some Manage_grants

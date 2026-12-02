@@ -247,6 +247,14 @@ end
     parameter admission; does not rebuild or serialize private request data. *)
 val pending_identity : pending_command -> Pending_identity.t
 
+(** Send an immutable retained lifecycle request under the exact current
+    initialize proof. Unconfirmed outcomes remain in [pending_commands]. *)
+val delete_retained_session
+  :  t
+  -> initialized_as:Agent_protocol.Initialize.Response.t
+  -> Agent_protocol.Session_lifecycle.Retained_delete.t
+  -> (Agent_protocol.Session_lifecycle.Result.t, Agent_protocol.Error.t) result
+
 val pending_commands : t -> pending_command list
 
 (** Transfer in-memory unresolved intents only after confirming the same host and

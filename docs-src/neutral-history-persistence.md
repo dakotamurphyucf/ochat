@@ -734,7 +734,12 @@ receipts and other acknowledged expired receipts can retire normally. Existing
 `session.delete` Archive/Remove commands retain their original method, principal,
 key and policy-bound params digest; the service validates the original delete
 policy before selecting the action and retains existing deletion authorization.
-Receipt aliases never turn deletion into restore/resume authority.
+A negotiated `session.retained_delete` binds the same store transition to the
+exact observed host, session, generation and two revisions without creating an
+attachment. Its protected original receipt carries the distinct method and
+typed lifecycle result. An applied Remove validates that result against the
+original receipt's session and generation before indexing private removal
+proof. Receipt aliases never turn deletion into restore/resume authority.
 
 A checked absent outcome under the current session reservation, before any
 publication attempt, permits recording the exact primary command rejection as
