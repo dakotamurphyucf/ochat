@@ -70,6 +70,13 @@ val show : t -> unit
 val reauthorize : t -> unit
 val deny : t -> P.Error.t -> unit
 val refresh : t -> unit
+
+val organizer_committed
+  :  t
+  -> authority:Library_service.Scope.t
+  -> deleted:group option
+  -> unit
+
 val view : t -> presentation option
 val host : t -> (string * bool * P.Id.Server.t) option
 val authority : t -> Library_service.Scope.t option

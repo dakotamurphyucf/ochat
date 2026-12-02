@@ -27,7 +27,7 @@ val create
   -> changed:(unit -> unit)
   -> t
 
-val activate : t -> authority:Authority.t -> page -> Workbench.action
+val activate : t -> authority:Library_service.Scope.t -> page -> Workbench.action
 val advance : t -> form -> page -> Workbench.action
 val dismiss : t -> Workbench.action
 val hide : t -> unit

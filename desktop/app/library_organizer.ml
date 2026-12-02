@@ -37,10 +37,19 @@ type t =
   ; changed : unit -> unit
   ; mutable form : form option
   ; mutable view_token : unit ref
+  ; mutable form_request : unit ref
   }
 
 let create ~browser ~scope ~clock ~current ~changed =
-  { browser; scope; clock; current; changed; form = None; view_token = ref () }
+  { browser
+  ; scope
+  ; clock
+  ; current
+  ; changed
+  ; form = None
+  ; view_token = ref ()
+  ; form_request = ref ()
+  }
 ;;
 
 let id f = f.id
@@ -85,14 +94,17 @@ let initial_tags f =
 
 let activate_on t ~authority ~still_selected page =
   Effect.of_thunk (fun () ->
-    let current () =
+    let eligible () =
       t.current ()
       && still_selected ()
       && (not (in_flight t))
       && Option.exists (Library_browser.authority t.browser) ~f:(phys_equal authority)
     in
-    if current ()
+    if eligible ()
     then (
+      let request = ref () in
+      t.form_request <- request;
+      let current () = phys_equal request t.form_request && eligible () in
       let f () =
         if current ()
         then (
@@ -121,7 +133,8 @@ let activate_on t ~authority ~still_selected page =
                 t.changed ()))
           with
           | Ok () -> ()
-          | Error error -> Library_browser.deny t.browser error)
+          | Error error when current () -> Library_browser.deny t.browser error
+          | Error _ -> ())
       in
       ignore (Scope.start t.scope ~f ~on_result:(fun _ -> Effect.Ignore))))
 ;;
@@ -142,12 +155,14 @@ let dismiss t =
   Effect.of_thunk (fun () ->
     if not (in_flight t)
     then (
+      t.form_request <- ref ();
       t.form <- None;
       t.changed ()))
 ;;
 
 let hide t =
   t.view_token <- ref ();
+  t.form_request <- ref ();
   if not (in_flight t) then t.form <- None
 ;;
 
@@ -209,7 +224,13 @@ let deliver t form result =
     (match result with
      | Ok (Authority.Settled (Ok ())) ->
        t.form <- None;
-       Library_browser.refresh t.browser
+       let deleted =
+         match form.page with
+         | Verify_delete (Project_row row) -> Some (Library_browser.Project row.id)
+         | Verify_delete (Collection_row row) -> Some (Library_browser.Collection row.id)
+         | _ -> None
+       in
+       Library_browser.organizer_committed t.browser ~authority:form.authority ~deleted
      | Ok (Settled (Error error)) ->
        form.pending <- None;
        form.error <- Some error

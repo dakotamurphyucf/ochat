@@ -390,6 +390,18 @@ let restart s =
   if Option.is_some s.search then load_sessions s First
 ;;
 
+let organizer_committed t ~authority ~deleted =
+  Option.iter t.scope ~f:(fun s ->
+    if Service.Scope.same_approval authority s.authority
+    then (
+      if Option.exists deleted ~f:(equal_group s.group)
+      then (
+        s.group <- Sessions;
+        s.group_title <- "Sessions";
+        restart s);
+      refresh t))
+;;
+
 let filter t filter =
   change t (fun s ->
     if not (equal_filter s.filter filter)
