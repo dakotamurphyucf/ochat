@@ -6,6 +6,11 @@ module Layout : sig
   type t
 
   val width : t -> float
+
+  (** In a route context, the workspace below the toolbar after any docked
+      sidebar. The compact overlay drawer takes no space from this width. *)
+  val content_width : t -> float
+
   val height : t -> float
   val compact : t -> bool
 end

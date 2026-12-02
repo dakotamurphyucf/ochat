@@ -12,6 +12,7 @@ module Layout = struct
     { width : float
     ; height : float
     ; fullscreen : bool
+    ; rail_docked : bool
     }
 
   let width t = t.width
@@ -30,10 +31,14 @@ module Layout = struct
     else 232.
   ;;
 
+  let content_width t = if t.rail_docked then t.width -. rail_width t else t.width
+  let for_route t ~rail_docked = { t with rail_docked }
+
   let of_snapshot (snapshot : Window.Snapshot.t) =
     { width = snapshot.content_width
     ; height = snapshot.content_height
     ; fullscreen = snapshot.fullscreen
+    ; rail_docked = false
     }
   ;;
 end
@@ -517,6 +522,7 @@ let launcher layout destinations ~dismiss =
 
 let render ~app ~window ~extra_overlay resources layout model slots dispatch =
   let compact = Layout.compact layout in
+  let rail_docked = (not compact) && model.Model.sidebar_visible in
   let destinations = destinations slots in
   let destination, render_route =
     match content_for slots model.Model.destination with
@@ -528,7 +534,9 @@ let render ~app ~window ~extra_overlay resources layout model slots dispatch =
     then dispatch (Model.Navigate route)
     else Effect.Ignore
   in
-  let content = render_route { layout; navigate } in
+  let content =
+    render_route { layout = Layout.for_route layout ~rail_docked; navigate }
+  in
   let toggle () = dispatch (Model.Toggle_sidebar { compact }) in
   let close_overlay () = dispatch Model.Close_overlay in
   let open_launcher () = dispatch Model.Open_launcher in
@@ -624,9 +632,7 @@ let render ~app ~window ~extra_overlay resources layout model slots dispatch =
       ~close:close_overlay
       ~history
   in
-  let bars =
-    if compact || not model.sidebar_visible then [] else [ rail ~drawer:false ]
-  in
+  let bars = if rail_docked then [ rail ~drawer:false ] else [] in
   let return_to_session =
     match destination with
     | Route.Studio { origin = Some session } when Option.is_some slots.conversation ->
@@ -756,7 +762,12 @@ let component
   let open Cont.Let_syntax in
   let layout =
     Cont.Expert.Var.create
-      Layout.{ width = initial_width; height = initial_height; fullscreen = false }
+      Layout.
+        { width = initial_width
+        ; height = initial_height
+        ; fullscreen = false
+        ; rail_docked = false
+        }
   in
   let model, dispatch =
     Cont.state_machine0

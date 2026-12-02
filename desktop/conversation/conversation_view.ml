@@ -535,14 +535,13 @@ let notice_view (notice : notice) =
 let composer_shelf
       ~resources
       ~inset:reading_inset
-      ~layout
+      ~compact
       ~view
       ~projection
       ~composer
       ~actions
       ~notice
   =
-  let compact = Float.(Workbench.Layout.width layout <= 440.) in
   let fenced = access_fenced view in
   let writable = can_write view in
   let field_style =
@@ -714,11 +713,12 @@ let render
     Option.map projection ~f:(fun p -> Public.Snapshot.fields (Projection.snapshot p))
   in
   let title = session_title fields in
-  let compact = Float.(Workbench.Layout.width layout <= 440.) in
+  let content_width = Workbench.Layout.content_width layout in
+  let compact = Float.(content_width <= 440.) in
   let inset =
-    if compact
+    if Float.(content_width <= 540.)
     then 12.
-    else if Float.(Workbench.Layout.width layout <= 950.)
+    else if Float.(content_width <= 760.)
     then 18.
     else 26.
   in
@@ -770,7 +770,7 @@ let render
           ; composer_shelf
               ~resources
               ~inset
-              ~layout
+              ~compact
               ~view
               ~projection
               ~composer
