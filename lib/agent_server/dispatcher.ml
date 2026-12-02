@@ -632,6 +632,7 @@ let dispatch_schedule t = function
                | Task_observe _
                | Reset_and_wait _
                | Close_and_wait _
+               | Close_observed_epoch_and_wait _
                | Watch _
                | Unwatch _ )
            | Error _ -> Immediate)))

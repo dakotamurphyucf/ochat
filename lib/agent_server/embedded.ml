@@ -344,6 +344,7 @@ let embedded_repl_request dispatcher ~context ~max_request_bytes ~bound request 
     | Task_cancel_and_wait _
     | Reset_and_wait _
     | Close_and_wait _
+    | Close_observed_epoch_and_wait _
     | Watch _
     | Unwatch _ -> false
   in
@@ -478,6 +479,7 @@ let initialize connection =
         ; Agent_protocol.Developer_common.Features.events
         ; Agent_protocol.Developer_repl_wire.Features.repl
         ; Agent_protocol.Developer_repl_wire.Features.events
+        ; Agent_protocol.Developer_repl_wire.Features.close_observed_epoch
         ; Agent_protocol.Developer_trace_wire.Features.trace
         ; Agent_protocol.Recovery_query.Features.windows
         ; Agent_protocol.Recovery_rollover_control.feature

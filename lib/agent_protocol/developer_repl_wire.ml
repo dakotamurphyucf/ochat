@@ -10,6 +10,29 @@ let ( let* ) result f = Result.bind result ~f
 let get = Base.get
 
 module Features = Base.Features
+
+module Observed_close_rejection = struct
+  let reason = "repl_close_observed_epoch_changed"
+
+  let epoch_changed =
+    Protocol_error.create
+      Lease_stale
+      ~message:"developer REPL epoch changed"
+      ~retryable:false
+      ~data:(`Object [ "reason", `String reason ])
+      ()
+  ;;
+
+  let is_epoch_changed (error : Protocol_error.t) =
+    Protocol_error.equal_code error.code Lease_stale
+    && (not error.retryable)
+    &&
+    match error.data with
+    | `Object [ ("reason", `String value) ] -> String.equal value reason
+    | _ -> false
+  ;;
+end
+
 module Create = Base.Create
 module Submit = Base.Submit
 module Lookup = Base.Lookup
@@ -117,6 +140,7 @@ module Request = struct
     | Task_cancel_and_wait of Common.Lookup.t
     | Reset_and_wait of Current_epoch.t
     | Close_and_wait of Lookup.t
+    | Close_observed_epoch_and_wait of Current_epoch.t
     | Watch of Watch_key.t
     | Unwatch of Watch_key.t
 
@@ -135,6 +159,7 @@ module Request = struct
     | Task_cancel_and_wait _ -> "developer.repl.task.cancel_and_wait"
     | Reset_and_wait _ -> "developer.repl.reset_and_wait"
     | Close_and_wait _ -> "developer.repl.close_and_wait"
+    | Close_observed_epoch_and_wait _ -> "developer.repl.close_observed_epoch_and_wait"
     | Watch _ -> "developer.repl.watch"
     | Unwatch _ -> "developer.repl.unwatch"
   ;;
@@ -153,7 +178,8 @@ module Request = struct
     | Task_submit value -> Task_submit.to_json value
     | Task_observe value | Task_await_terminal value | Task_cancel_and_wait value ->
       Common.Lookup.to_json value
-    | Reset_and_wait value -> Current_epoch.to_json value
+    | Reset_and_wait value | Close_observed_epoch_and_wait value ->
+      Current_epoch.to_json value
     | Watch value | Unwatch value -> Watch_key.to_json value
   ;;
 
@@ -196,6 +222,9 @@ module Request = struct
       Result.map (Current_epoch.of_json ~limits params) ~f:(fun x -> Reset_and_wait x)
     | "developer.repl.close_and_wait" ->
       Result.map (Lookup.of_json ~limits params) ~f:(fun x -> Close_and_wait x)
+    | "developer.repl.close_observed_epoch_and_wait" ->
+      Result.map (Current_epoch.of_json ~limits params) ~f:(fun x ->
+        Close_observed_epoch_and_wait x)
     | "developer.repl.watch" ->
       Result.map (Watch_key.of_json ~limits params) ~f:(fun x -> Watch x)
     | "developer.repl.unwatch" ->
@@ -220,6 +249,7 @@ module Response = struct
     | Task_cancel_and_wait of Task_view.t
     | Reset_and_wait of View.t
     | Close_and_wait
+    | Close_observed_epoch_and_wait
     | Watch
     | Unwatch
 
@@ -238,6 +268,7 @@ module Response = struct
     | Task_cancel_and_wait _ -> "developer.repl.task.cancel_and_wait"
     | Reset_and_wait _ -> "developer.repl.reset_and_wait"
     | Close_and_wait -> "developer.repl.close_and_wait"
+    | Close_observed_epoch_and_wait -> "developer.repl.close_observed_epoch_and_wait"
     | Watch -> "developer.repl.watch"
     | Unwatch -> "developer.repl.unwatch"
   ;;
@@ -256,7 +287,7 @@ module Response = struct
       Task_view.to_json value
     | Task_observe (Some value) ->
       `Object [ "found", `True; "view", Task_view.to_json value ]
-    | Close_and_wait | Watch | Unwatch -> `Object []
+    | Close_and_wait | Close_observed_epoch_and_wait | Watch | Unwatch -> `Object []
   ;;
 
   let of_method_and_json ~limits ~method_ json =
@@ -315,6 +346,9 @@ module Response = struct
     | "developer.repl.close_and_wait" ->
       let* () = C.fields ~allowed:[] json |> Result.map ~f:ignore in
       Ok Close_and_wait
+    | "developer.repl.close_observed_epoch_and_wait" ->
+      let* () = C.fields ~allowed:[] json |> Result.map ~f:ignore in
+      Ok Close_observed_epoch_and_wait
     | "developer.repl.watch" ->
       let* () = C.fields ~allowed:[] json |> Result.map ~f:ignore in
       Ok Watch

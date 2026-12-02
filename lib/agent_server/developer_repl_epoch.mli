@@ -799,6 +799,17 @@ val close_and_wait_with_request
   -> request_current:(unit -> bool)
   -> (unit, P.Error.t) result
 
+(** Guard the exact observed epoch at control admission, before settling
+    any rooted work. A matching keyed retry keeps its original outcome. *)
+val close_observed_epoch_and_wait_with_request
+  :  t
+  -> actor:Operator_authorization.t
+  -> instance:Instance.t
+  -> expected_epoch:Epoch.t
+  -> key:P.Idempotency_key.t
+  -> request_current:(unit -> bool)
+  -> (unit, P.Error.t) result
+
 (** Trusted daemon destructor: stop admission, signal and join every owned
     statement callback and rooted work, then close evaluators and retained
     source owners. It does not rely on a

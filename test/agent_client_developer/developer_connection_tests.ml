@@ -46,16 +46,18 @@ let capabilities =
   |> must
 ;;
 
-let selected_features ~events ~repl =
+let selected_features ~events ~repl ~guarded_close =
   [ C.Features.run ]
   @ (if events then [ C.Features.events ] else [])
   @ (if repl then [ R.Features.repl ] else [])
+  @ (if guarded_close then [ R.Features.close_observed_epoch ] else [])
   @ if events && repl then [ R.Features.events ] else []
 ;;
 
 let initialization
       ?(events = false)
       ?(repl = false)
+      ?(guarded_close = false)
       ?(max_request_bytes = 16 * 1024 * 1024)
       ?(authentication_kind = "embedded")
       ()
@@ -76,7 +78,7 @@ let initialization
     ~selected_version:P.Version.current
     ~implementation
     ~server_id:(P.Id.Server.create_with generator)
-    ~enabled_features:(selected_features ~events ~repl)
+    ~enabled_features:(selected_features ~events ~repl ~guarded_close)
     ~extensions:None
     ~principal
     ~limits:
@@ -100,6 +102,7 @@ let initialization
 let initialize
       ?(events = false)
       ?(repl = false)
+      ?(guarded_close = false)
       connection
       (response : P.Initialize.Response.t)
   =
@@ -109,7 +112,7 @@ let initialize
         (P.Initialize.Implementation.create ~name:"developer-test" ~version:"1" |> must)
       ~protocol_min:P.Version.current
       ~protocol_max:P.Version.current
-      ~features:(selected_features ~events ~repl)
+      ~features:(selected_features ~events ~repl ~guarded_close)
       ~event_encodings:[ Json ]
       ~max_inbound_event_bytes:(16 * 1024 * 1024)
       ()

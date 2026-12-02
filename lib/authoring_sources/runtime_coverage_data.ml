@@ -1190,7 +1190,7 @@ let implementation_sources =
   ; ( "lib/agent_client/developer_trace_connection.ml"
     , "a737c2bc921e42546ae3ae8165eae078a409861563acbb61782db870dcf4adf6" )
   ; ( "lib/agent_client/connection.ml"
-    , "17a0af102beb1432d9d97aa8d3dc1f419391f29b88b37b20cadf89eaa9e08686" )
+    , "a7dbf0e44e14c5305132117da19684a9277c6c8f9ae327c0e189dd4690cc65b1" )
   ; ( "lib/agent_client/transport.ml"
     , "d39a1097e48c06192980ded2c44f4d268d7f93d333a3fe2227f30fb8ac0c6ab6" )
   ; ( "lib/agent_client/in_memory.ml"
@@ -1212,7 +1212,7 @@ let implementation_sources =
   ; ( "lib/agent_server/embedded_local_template.ml"
     , "93691f37b0b11d3b5ef3303d2d6f35d7bdffe2ea2eb360db9d007ab841210e3e" )
   ; ( "lib/agent_server/embedded.ml"
-    , "517e5f0f686ed7c28e880522582cfeeae7df6b6c034c4c28518ace7891d4db5c" )
+    , "2ce3151808c4c566fd07d0cb1130f975e93ae22e30ef5fc61083c016a945564e" )
   ; ( "bin/ochat_agent_stdio.ml"
     , "8073971f80cc5cacc975ea12c13fba9630dc70a5e20f5ea1fce8f7579561943f" )
   ; ( "lib/agent_server/native_resource_authority.ml"
@@ -1250,13 +1250,13 @@ let implementation_sources =
   ; ( "lib/agent_protocol/developer_wire.ml"
     , "7455a8a86e065aa4e6c4d04a8ee82eef9a0f0231eaae34576137effb2282a093" )
   ; ( "lib/agent_protocol/developer_repl_wire_common.ml"
-    , "cdab9fc4fe9da8ce81986c5b5842f1bea65d2205c054fbdb8057d5c244045577" )
+    , "fb4a8c36215da3b19f2ecd6c8ed92342cba775ab2419d94d4cfc252b2b4eddae" )
   ; ( "lib/agent_protocol/developer_repl_wire_result.ml"
     , "d6b1c58696a2ca6c4d386ebadc87740c1377bb93808954e77bfffef4e1e5b795" )
   ; ( "lib/agent_protocol/developer_repl_wire_task.ml"
     , "d0cf80397174e6b8487b1b139c7e116640bcb331d8f176bf0979c621a2bbcf7c" )
   ; ( "lib/agent_protocol/developer_repl_wire.ml"
-    , "291081bead9338010a064cb01431997e709c532c2f3b4d467e5991b6f1ee6682" )
+    , "928ee2fff993c12d293fcd020fa865d8c053790971492f2767572338a2043d00" )
   ; ( "lib/agent_protocol/developer_repl_wire_completion.ml"
     , "1ecd8d646ce259785b4af397230be73e0c7afed5dbfec166fe7804151f63295e" )
   ; ( "lib/agent_protocol/developer_trace_wire.ml"
@@ -1266,7 +1266,7 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_command_wire_receipt.ml"
     , "5d30a8c37696290d8b1a1201855f763fdd39a7506a265232c11089179d625c1b" )
   ; ( "lib/agent_server/developer_endpoint.ml"
-    , "1738ec6aafa29777797a562e45a0545e7117195272fbc5e58e5cb6265a698087" )
+    , "d2abd2f09c744e720270b908e152362b21eb3ab6b60d13e78a8aea99deac8fd7" )
   ; ( "lib/agent_server/developer_repl_registry.ml"
     , "98b4d64dfb527512faa03099a2971a8f0bac733f7eb9eb6d6c704e335673e6f0" )
   ; ( "lib/agent_server/developer_portable_admission.ml"
@@ -1274,7 +1274,7 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_change_hub.ml"
     , "6c034e4b3e9c6010aa9596d468b753f28cee092b01393bea645668d1984f58fc" )
   ; ( "lib/agent_server/dispatcher.ml"
-    , "c5f3a560cb22dc69c7c73515727af4209cbc7954f7888e84afb1fc2271106476" )
+    , "10592578298af5b98f65bd45b6af5a4ddbe0496b9f551eeeef30f37ab3bc4b2c" )
   ; ( "lib/agent_server/authoring_installation.ml"
     , "c153b07c85dae5395d4a5a4e30a0d430dcf922c23d29cc3f302a70c490b4a94b" )
   ; ( "lib/agent_server/connection_context.ml"
@@ -1420,7 +1420,7 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_script_job_service.ml"
     , "79ab45f6fd273e4f55060607c7635b52e19e724b8ff0bf0356d4c328024db6d6" )
   ; ( "lib/agent_server/developer_host.ml"
-    , "45be3610abdb3090ee3f0929b5317dc978af1020ae4cffdca2268b66fb395bf1" )
+    , "2088137db991c88d73f84c9a29e9863bf79bcd7177103eb1432dc55da6865eb0" )
   ; ( "lib/agent_server/schedule_scheduler.ml"
     , "be5a2e29e0871138160e1291b513ab5dd177ab3d533291757e46c81c64215ffd" )
   ; ( "lib/agent_session/background_execution.ml"
@@ -1450,7 +1450,7 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_root_source.ml"
     , "052785a90fef793261bdcdabcf5f5067269ae321d65e1fb5169952d4974fd16a" )
   ; ( "lib/agent_server/developer_repl_epoch.ml"
-    , "bd164d1feb03e20a37174c40be4a92ad161f6196af55ab2e9c9fa316c308236d" )
+    , "1ecd43044f5ebe74a8c04088cf6bdc7cfd553eae9367a580752b31b4684e59bc" )
   ; ( "lib/agent_server/developer_repl_projection.ml"
     , "dd2b6a5002d1fd535a67fd869dd1cf2c46947b1c884ef733178a619abcc407ff" )
   ; ( "lib/agent_server/developer_repl_task_original.ml"

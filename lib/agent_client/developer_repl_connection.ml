@@ -79,9 +79,11 @@ module Pending_close = struct
   type t =
     { retained : retained
     ; identity : identity
+    ; expected_epoch : R.Wire_id.Epoch.t option
     }
 
   let identity t = t.identity
+  let expected_epoch t = t.expected_epoch
 end
 
 type pending =
@@ -145,6 +147,7 @@ let current t =
 
 let feature = function
   | R.Request.Watch _ | Unwatch _ -> R.Features.events
+  | Close_observed_epoch_and_wait _ -> R.Features.close_observed_epoch
   | Capabilities
   | Create _
   | Submit _
@@ -406,8 +409,9 @@ let decode_reset _ item = function
   | _ -> Error (incompatible "REPL Reset response changed identity")
 ;;
 
-let decode_close _ _ = function
-  | R.Response.Close_and_wait -> Ok ()
+let decode_close _ item response =
+  match Pending_close.expected_epoch item, response with
+  | None, R.Response.Close_and_wait | Some _, Close_observed_epoch_and_wait -> Ok ()
   | _ -> Error (incompatible "REPL Close response changed method")
 ;;
 
@@ -488,18 +492,45 @@ let reset_and_wait t request =
     ~decode:decode_reset
 ;;
 
-let close_and_wait t request =
-  let pending_identity =
-    Pending_close.{ instance = R.Lookup.instance request; key = R.Lookup.key request }
-  in
+let perform_close t request ~instance ~key ~expected_epoch =
+  let identity = Pending_close.{ instance; key } in
   perform
     t
-    ~request:(R.Request.Close_and_wait request)
+    ~request
     ~get:get_closes
     ~set:set_closes
     ~same:same_close
-    ~make:(fun retained -> Pending_close.{ retained; identity = pending_identity })
+    ~make:(fun retained -> { Pending_close.retained; identity; expected_epoch })
     ~decode:decode_close
+;;
+
+let close_and_wait t request =
+  perform_close
+    t
+    (R.Request.Close_and_wait request)
+    ~instance:(R.Lookup.instance request)
+    ~key:(R.Lookup.key request)
+    ~expected_epoch:None
+;;
+
+let supports_close_observed_epoch t =
+  Result.is_ok (current t)
+  && List.mem
+       t.initialization.enabled_features
+       R.Features.close_observed_epoch
+       ~equal:String.equal
+  && R.Capabilities.supports
+       t.capabilities
+       (R.Response.method_name Close_observed_epoch_and_wait)
+;;
+
+let close_observed_epoch_and_wait t request =
+  perform_close
+    t
+    (R.Request.Close_observed_epoch_and_wait request)
+    ~instance:(R.Current_epoch.instance request)
+    ~key:(R.Current_epoch.key request)
+    ~expected_epoch:(Some (R.Current_epoch.epoch request))
 ;;
 
 let retry_create t item =

@@ -9,6 +9,15 @@ module Completion_page = Developer_repl_wire_completion.Page
 module Features : sig
   val repl : string
   val events : string
+  val close_observed_epoch : string
+end
+
+module Observed_close_rejection : sig
+  (** A settled rejection recorded under the guarded Close key. Generic lease
+      expiry or an unknown comparison ID does not resolve an uncertain Close. *)
+  val epoch_changed : Error.t
+
+  val is_epoch_changed : Error.t -> bool
 end
 
 module Limits : sig
@@ -525,6 +534,7 @@ module Request : sig
     | Task_cancel_and_wait of Developer_common.Lookup.t
     | Reset_and_wait of Current_epoch.t
     | Close_and_wait of Lookup.t
+    | Close_observed_epoch_and_wait of Current_epoch.t
     | Watch of Watch_key.t
     | Unwatch of Watch_key.t
 
@@ -556,6 +566,7 @@ module Response : sig
     | Task_cancel_and_wait of Task_view.t
     | Reset_and_wait of View.t
     | Close_and_wait
+    | Close_observed_epoch_and_wait
     | Watch
     | Unwatch
 
