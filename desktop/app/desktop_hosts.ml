@@ -19,6 +19,10 @@ type selection =
   | This_mac
   | Named of Profile.t * remote_state
 
+type focus_target =
+  | Pair_runtime
+  | Paired_profile of Profile.t
+
 type review =
   { descriptor : Profile.Descriptor.t
   ; proposed : P.Initialize.Response.t
@@ -65,6 +69,7 @@ type t =
   ; mutable selection : selection
   ; mutable modal : modal option
   ; mutable notice : (string * Desktop_theme.tone) option
+  ; mutable requested_focus : (int * focus_target) option
   ; mutable operation : (Scope.Task.t * Profile_publication.t) option
   ; mutable generation : int
   ; mutable authority_revision : int
@@ -86,6 +91,7 @@ let create ~env ~app ~window =
   ; selection = This_mac
   ; modal = None
   ; notice = None
+  ; requested_focus = None
   ; operation = None
   ; generation = 0
   ; authority_revision = 0
@@ -98,6 +104,7 @@ let publish t = Cont.Expert.Var.set t.changes (Cont.Expert.Var.get t.changes + 1
 let selection t = t.selection
 let profiles t = t.profiles
 let notice t = t.notice
+let requested_focus t = t.requested_focus
 let modal t = t.modal
 let modal_id modal = modal.id
 let step_revision modal = modal.step_revision
@@ -350,7 +357,8 @@ let reset t =
   invalidate t;
   t.selection <- This_mac;
   t.modal <- None;
-  t.notice <- None
+  t.notice <- None;
+  t.requested_focus <- None
 ;;
 
 let visit t route =
@@ -646,18 +654,21 @@ let settle t modal ~current ~admitted ~profiles result =
        if current
        then (
          t.modal <- None;
-         Option.iter paired ~f:(fun original ->
-           Option.iter rows ~f:(fun profiles ->
-             match Profile_delivery.resolve profiles ~still_current:current original with
-             | Current profile ->
-               let state =
-                 match initialized, durability with
-                 | Some initialized, Durable -> Verified initialized
-                 | None, _ | _, Unconfirmed -> Saved
-               in
-               t.selection <- Named (profile, state)
-             | Replaced profile -> t.selection <- Named (profile, Saved)
-             | Forgotten | Retired -> ())));
+         match paired, rows with
+         | None, Some _ -> t.requested_focus <- Some (modal.id, Pair_runtime)
+         | Some original, Some profiles ->
+           (match Profile_delivery.resolve profiles ~still_current:current original with
+            | Current profile ->
+              let state =
+                match initialized, durability with
+                | Some initialized, Durable -> Verified initialized
+                | None, _ | _, Unconfirmed -> Saved
+              in
+              t.selection <- Named (profile, state);
+              t.requested_focus <- Some (modal.id, Paired_profile profile)
+            | Replaced profile -> t.selection <- Named (profile, Saved)
+            | Forgotten | Retired -> ())
+         | _, None -> ());
        t.notice
        <- Some
             (match durability, paired, rows with

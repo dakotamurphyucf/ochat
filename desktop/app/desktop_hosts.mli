@@ -15,6 +15,10 @@ type selection =
   | This_mac
   | Named of Profile.t * remote_state
 
+type focus_target =
+  | Pair_runtime
+  | Paired_profile of Profile.t
+
 type modal
 
 type step =
@@ -38,6 +42,7 @@ val visit : t -> Ochat_desktop_ui.Workbench.Route.t -> Ochat_desktop_ui.Workbenc
 val selection : t -> selection
 val profiles : t -> Profile.t list
 val notice : t -> (string * Ochat_desktop_ui.Desktop_theme.tone) option
+val requested_focus : t -> (int * focus_target) option
 val can_pair : t -> bool
 val select_local : t -> Ochat_desktop_ui.Workbench.action
 val select : t -> Profile.t -> Ochat_desktop_ui.Workbench.action

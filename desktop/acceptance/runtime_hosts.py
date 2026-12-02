@@ -165,7 +165,9 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         panel_key(mac, 36)
         wait(lambda: find(mac, "Pair Build host preview"), "first exact pair review", child)
         wait(lambda: focused(mac, "Cancel", "AXButton"), "safe focus in the verified pairing review", child)
-        mac.press(TITLE, "Edit connection")
+        panel_key(mac, 48)
+        wait(lambda: focused(mac, "Edit connection", "AXButton"), "Edit is reachable from Cancel", child)
+        panel_key(mac, 49)
         wait(lambda: focused(mac, "Profile name", "AXTextField"), "editable profile focus restored", child)
         if not (field_equals(mac, "Profile name", "AXTextField", "Build host preview")
                 and field_equals(mac, "Daemon endpoint", "AXTextField", daemon_endpoint)):
@@ -184,6 +186,7 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         capture("pair-review")
         mac.press(TITLE, "Confirm pairing")
         wait(lambda: transcript_contains(mac, "Build host paired"), "pair saved from fresh authority", child)
+        wait(lambda: focused(mac, "Build host", "AXButton"), "focus on the newly paired runtime", child)
         wait(lambda: transcript_contains(mac, "has provider view permission"),
              "provider-only grant distinguished from session authority", child)
         capture("remote-provider-only")
@@ -220,12 +223,14 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         wait(lambda: focused(mac, "Cancel", "AXButton"), "safe destructive focus", child)
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: enabled_button(mac, "Reconnect"), "cancelled removal preserves pair", child)
+        wait(lambda: focused(mac, "Forget profile", "AXButton"), "cancelled removal restores invoker", child)
         invoke_from_focus(mac, child, "Forget profile")
         wait(lambda: focused(mac, "Cancel", "AXButton"), "reopened removal sheet", child)
         # Native Tab moves within the modal; Return invokes its destructive action.
         panel_key(mac, 48)
         panel_key(mac, 36)
         wait(lambda: not enabled_button(mac, "Build host"), "confirmed forget removes only the profile", child)
+        wait(lambda: focused(mac, "Pair runtime", "AXButton"), "successful removal focuses pairing", child)
 
         mac.press(TITLE, "Browse sessions")
         wait(lambda: enabled_button(mac, "Local work stays on This Mac"), "authorized local Browse", child)
@@ -250,7 +255,8 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
     finally:
         stop_owned(child)
     return {"size": list(size), "localWorkPreserved": True, "nativePairing": True,
-            "restrictedGrant": True, "identityReview": True, "offline": True, "confirmedForget": True}
+            "restrictedGrant": True, "identityReview": True, "offline": True, "confirmedForget": True,
+            "settledFocus": True, "cancelledFocusRestored": True}
 
 
 def main():
