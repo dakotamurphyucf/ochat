@@ -57,7 +57,8 @@ let page_feedback ~empty state =
   | Pages.Ready _ -> []
 ;;
 
-let filters t active =
+let filters t active ~tone ~compact =
+  let blend = Library_style.blend in
   [ Browser.All, "All"
   ; Running, "Running"
   ; Needs_input, "Needs input"
@@ -67,26 +68,37 @@ let filters t active =
     let selected = Browser.equal_filter active filter in
     let normal =
       style
-        ([ Style.Property.Min_height (px 34.)
+        ([ Style.Property.Min_height (px (if compact then 38. else 34.))
          ; Padding (px 8.)
-         ; Padding_left (px 10.)
-         ; Padding_right (px 10.)
+         ; Padding_left (px (if compact then 7. else 10.))
+         ; Padding_right (px (if compact then 7. else 10.))
          ; Radius 5.
          ; Font_size 12.
          ; Font_weight 650
          ; Foreground (Theme.color (if selected then Primary else Secondary))
-         ; solid (rgb (if selected then 0x28243a else 0x161721))
+         ; Border_width 0.
+         ; solid (rgb (if selected then blend 0x161721 tone 12 else 0x161721))
          ]
-         @
-         if selected then [ Border_bottom_width 2.; Border_color (rgb 0xad97f2) ] else []
-        )
-      |> fun style -> Style.with_state_exn style Hovered [ solid (rgb 0x2d3040) ]
+         @ if selected then [ Border_bottom_width 2.; Border_color (rgb tone) ] else [])
+      |> fun style ->
+      Style.with_state_exn style Hovered [ solid (rgb 0x2d3040) ]
+      |> fun style ->
+      Style.with_state_exn style Focused [ Border_width 1.; Border_color Theme.focus ]
     in
     View.button
       ~key:(key ("session-filter-" ^ label))
       ~style:normal
       ~on_click:(fun () -> Browser.filter t filter)
-      label)
+      label
+    |> fun control ->
+    if selected
+    then
+      View.with_accessibility
+        control
+        (Accessibility.create ~current:True ~description:"Current filter" ()
+         |> Or_error.ok_exn)
+      |> Or_error.ok_exn
+    else control)
 ;;
 
 let status (row : P.Session_catalog.t) =
@@ -136,23 +148,8 @@ let table_header () =
     ]
 ;;
 
-let session_metadata (session : P.Session.t) =
-  let values =
-    [ (match session.spec.prompt with
-       | Catalog id -> Some (P.Id.Prompt_definition.to_string id)
-       | Local_path path -> Some (Filename.basename path)
-       | Generated _ -> Some "Generated agent")
-    ; Option.map session.prompt_revision ~f:(fun id ->
-        P.Id.Prompt_revision.to_string id |> fun text -> String.prefix text 13)
-    ; (match session.spec.workspace with
-       | Configured id -> Some (P.Id.Workspace_definition.to_string id)
-       | Current | Local_path _ -> None)
-    ]
-  in
-  List.filter_opt values |> String.concat ~sep:" · "
-;;
-
-let session_row ~compact ~resources ~host_name ~server ~open_session ~manage row =
+let session_row ~metadata ~compact ~resources ~host_name ~server ~open_session ~manage row
+  =
   let session = row.P.Session_catalog.session in
   let name = session_name session in
   let id = P.Id.Session.to_string session.id in
@@ -165,7 +162,7 @@ let session_row ~compact ~resources ~host_name ~server ~open_session ~manage row
             @ [ Min_width (px 0.); White_space Normal ]))
       name
   in
-  let metadata = session_metadata session in
+  let metadata = metadata session in
   let body =
     View.row
       ~style:(style [ Width (pct 100.); Align_items Center; Gap (px 10.) ])
@@ -215,11 +212,17 @@ let session_row ~compact ~resources ~host_name ~server ~open_session ~manage row
           ; Min_height (px 44.)
           ; Padding (px 3.)
           ; Radius 6.
+          ; Border_width 1.
+          ; Border_color (rgb 0x161721)
           ; solid (rgb 0x161721)
           ]
         |> fun style ->
         Style.with_state_exn style Hovered [ solid (rgb 0x1d1f29) ]
-        |> fun style -> Style.with_state_exn style Focused [ solid (rgb 0x22232e) ]
+        |> fun style ->
+        Style.with_state_exn
+          style
+          Focused
+          [ solid (rgb 0x22232e); Border_color Theme.focus ]
       in
       View.button_with_content
         ~key:(key ("open-session-" ^ id))
@@ -459,54 +462,18 @@ let permission_request
   | _ -> None
 ;;
 
-let group_tone = function
-  | Browser.Project _ | Sessions -> 0xc5b0f5
-  | Collection value ->
-    let hash =
-      String.fold (P.Id.Collection.to_string value) ~init:0 ~f:(fun acc ch ->
-        ((31 * acc) + Char.to_int ch) land 3)
-    in
-    [| 0x9ad8cb; 0xefbb96; 0xc5b0f5; 0xacc5f7 |].(hash)
-;;
-
-let blend from toward alpha =
-  List.fold [ 16; 8; 0 ] ~init:0 ~f:(fun combined shift ->
-    let channel color = (color lsr shift) land 255 in
-    let interpolated =
-      ((channel from * (100 - alpha)) + (channel toward * alpha)) / 100
-    in
-    combined lor (interpolated lsl shift))
-;;
-
 let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
+  let blend = Library_style.blend in
   let width = Workbench.Layout.width layout in
   let compact = Workbench.Layout.compact layout in
   let emblem_size = if compact then 43. else 62. in
   let image =
-    View.row
-      ~style:
-        (style
-           [ Width (px emblem_size)
-           ; Height (px emblem_size)
-           ; Shrink 0.
-           ; Border_width 1.
-           ; Border_color (rgb (blend 0x363849 tone 38))
-           ; Background
-               (Theme.gradient
-                  ~angle:145.
-                  (blend 0x1d1f2b tone 20)
-                  (blend 0x1d1f2b tone 6))
-           ; Radius (if compact then 10. else 15.)
-           ; Justify_content Center
-           ; Align_items Center
-           ])
-      [ Resources.icon
-          resources
-          Inspector_layers
-          ~size:(if compact then 22. else 28.)
-          ~color:(rgb tone)
-          ()
-      ]
+    Library_style.emblem
+      resources
+      Inspector_layers
+      ~size:emblem_size
+      ~glyph_size:(if compact then 22. else 28.)
+      ~tone
   in
   let text =
     View.column
@@ -556,23 +523,48 @@ let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
            ])
       |> Or_error.ok_exn)
   in
+  let copy =
+    if compact
+    then
+      View.column
+        ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 10.); Align_items Start ])
+        (text :: Option.to_list button)
+    else text
+  in
   let body =
     View.row
       ~style:
         (style
            [ Grow 1.
            ; Min_width (px 0.)
-           ; Align_items Center
+           ; Align_items (if compact then Start else Center)
            ; Gap (px (if compact then 12. else 19.))
            ])
-      [ image; text ]
+      [ image; copy ]
   in
   let size = if compact then 14. else 26. in
   let layout = if compact then View.column else View.row in
+  let artwork =
+    let height, width = if compact then 125., 200. else 200., 320. in
+    Resources.collection_layers
+      resources
+      ~style:
+        (style
+           [ Position Absolute
+           ; Top (px (-16.))
+           ; Right (pct (if compact then -3. else 1.))
+           ; Width (px width)
+           ; Height (px height)
+           ; Pointer_events false
+           ; Foreground (rgb tone)
+           ])
+  in
   layout
     ~style:
       (style
-         [ Min_height (px (if compact then 106. else 138.))
+         [ Overflow_x Hidden
+         ; Overflow_y Hidden
+         ; Min_height (px (if compact then 146. else 138.))
          ; Gap (px (if compact then 12. else 19.))
          ; Padding (px size)
          ; Radius 14.
@@ -581,7 +573,7 @@ let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
          ; Background (Theme.gradient ~angle:108. (blend 0x24242e tone 15) 0x1b1b24)
          ; Align_items (if compact then Start else Center)
          ])
-    (body :: Option.to_list button)
+    (Option.to_list artwork @ [ body ] @ if compact then [] else Option.to_list button)
 ;;
 
 let render
@@ -604,14 +596,14 @@ let render
       let status =
         View.row
           ~style:(style [ Grow 1.; Gap (px 4.); Wrap Wrap ])
-          (filters t state.filter)
+          (filters t state.filter ~tone:(Library_style.tone state.group) ~compact)
       in
       let scope =
         View.row
           ~style:(style [ Gap (px 10.); Align_items Center; Wrap Wrap ])
           (Option.to_list host_picker @ [ search ])
       in
-      let stacked = Float.(Workbench.Layout.content_width layout <= 645.) in
+      let stacked = Float.(Workbench.Layout.content_width layout <= 595.) in
       let layout = if stacked then View.column else View.row in
       layout
         ~style:(style [ Gap (px 8.); Align_items (if stacked then Stretch else Center) ])
@@ -621,7 +613,15 @@ let render
       let session_rows =
         List.map
           (page_items state.sessions)
-          ~f:(session_row ~compact ~resources ~host_name ~server ~open_session ~manage)
+          ~f:
+            (session_row
+               ~metadata:(Library_labels.session state)
+               ~compact
+               ~resources
+               ~host_name
+               ~server
+               ~open_session
+               ~manage)
       in
       match state.results with
       | Browser.Sessions_page ->
@@ -730,6 +730,32 @@ let render
             ]
         else [])
     in
+    let count =
+      if
+        String.is_empty state.term
+        && state.page_number = 1
+        && (Browser.equal_filter state.filter All
+            || Browser.equal_filter state.filter Archived)
+      then (
+        match state.sessions with
+        | Ready { items; next_cursor = None } ->
+          let label = Int.to_string (List.length items) in
+          Some
+            (View.text
+               ~style:
+                 (style
+                    [ Font_size 12.
+                    ; Font_weight 640
+                    ; Foreground (rgb (Library_style.tone state.group))
+                    ; Padding_left (px 4.)
+                    ; Padding_right (px 4.)
+                    ; Radius 5.
+                    ; solid (rgb 0x242633)
+                    ])
+               label)
+        | _ -> None)
+      else None
+    in
     let section =
       let group_actions =
         match state.group, organize with
@@ -743,7 +769,9 @@ let render
         ~style:(style [ Gap (px 8.); Margin_top (px 6.) ])
         ([ View.row
              ~style:(style [ Gap (px 7.); Align_items Center; Wrap Wrap ])
-             (heading 19. group_title :: group_actions)
+             ((heading 19. group_title :: Option.to_list count)
+              @ [ View.row ~style:(style [ Grow 1. ]) [] ]
+              @ group_actions)
          ; toolbar
          ]
          @ List.map (Option.to_list state.notice) ~f:error_view
@@ -784,7 +812,7 @@ let render
              ~layout
              ~name:state.group_title
              ~host_name
-             ~tone:(group_tone state.group)
+             ~tone:(Library_style.tone state.group)
              ~manage)
       | _ -> None
     in
@@ -798,10 +826,37 @@ let render
       (Option.to_list featured @ empty_workspace @ [ section ] @ context))
 ;;
 
-let sidebar t ~organize =
+let sidebar t ~resources ~organize =
   Option.map2 (Browser.authority t) (Browser.view t) ~f:(fun authority state ->
     let show group label =
-      button ~label (fun () -> Browser.group t ~authority group ~title:label)
+      let selected = Browser.equal_group group state.group in
+      let tone = Library_style.tone group in
+      let name =
+        match group with
+        | Browser.Sessions -> Resources.Icon.Sessions
+        | Project _ -> Workspace
+        | Collection _ -> Inspector_layers
+      in
+      let control =
+        View.button_with_content
+          ~accessible_name:label
+          ~style:(Library_style.selection_style ~selected ~tone)
+          ~on_click:(fun () -> Browser.group t ~authority group ~title:label)
+          (View.row
+             ~style:(style [ Gap (px 7.); Align_items Center; Min_width (px 0.) ])
+             [ Resources.icon resources name ~size:15. ~color:(rgb tone) ()
+             ; Theme.text ~size:13. ~weight:(if selected then 670 else 560) label
+             ])
+        |> Or_error.ok_exn
+      in
+      if selected
+      then
+        View.with_accessibility
+          control
+          (Accessibility.create ~current:Page ~description:"Current library group" ()
+           |> Or_error.ok_exn)
+        |> Or_error.ok_exn
+      else control
     in
     let projects =
       List.map (page_items state.projects) ~f:(fun row ->
@@ -856,6 +911,9 @@ let sidebar t ~organize =
       ([ show Sessions "All sessions" ]
        @ group Projects "projects" projects (Browser.move_projects t)
        @ group Collections "collections" collections (Browser.move_collections t)
+       @ List.map (Option.to_list organize) ~f:(fun organizer ->
+         button ~kind:Quiet ~label:"Manage groups…" (fun () ->
+           Library_organizer.activate organizer ~authority (Organize (Project, None))))
        @ group
            Workspaces
            "workspaces"

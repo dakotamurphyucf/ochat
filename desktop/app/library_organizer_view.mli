@@ -6,4 +6,5 @@ val component
   -> window:Gpuio_eio.App.Window.t
   -> changes:int Bonsai.Cont.t
   -> Bonsai.Cont.graph
-  -> (Workbench.Layout.t -> Workbench.action Gpuio.View.t option) Bonsai.Cont.t
+  -> (Workbench.Layout.t -> Resources.registered -> Workbench.action Gpuio.View.t option)
+       Bonsai.Cont.t

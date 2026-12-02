@@ -55,6 +55,7 @@ type presentation =
   ; projects : P.Organization_group.Project.t Pages.state
   ; collections : P.Organization_group.Collection.t Pages.state
   ; workspaces : P.Workspace.t Service.Offered.t Pages.state
+  ; prompts : P.Prompt.t Service.Offered.t Pages.state
   ; workspace : (P.Id.Workspace_definition.t * string) option
   }
 
@@ -76,6 +77,7 @@ type view_scope =
   ; projects : P.Organization_group.Project.t Pages.t
   ; collections : P.Organization_group.Collection.t Pages.t
   ; workspaces : P.Workspace.t Service.Offered.t Pages.t
+  ; prompts : P.Prompt.t Service.Offered.t Pages.t
   ; mutable workspace : (P.Id.Workspace_definition.t * string) option
   ; mutable context : hit option
   ; mutable context_request : unit ref
@@ -99,6 +101,7 @@ let fence s error =
   Pages.fence s.projects error;
   Pages.fence s.collections error;
   Pages.fence s.workspaces error;
+  Pages.fence s.prompts error;
   s.workspace <- None;
   s.context <- None;
   s.notice <- Some error;
@@ -244,6 +247,11 @@ let load_workspaces s direction =
     Service.workspaces s.authority (group_page cursor))
 ;;
 
+let load_prompt_names s direction =
+  load s s.prompts direction ~read:(fun cursor ->
+    Service.prompts s.authority { P.Page.Request.limit = 24; cursor })
+;;
+
 let select_host t ~app_scope ~label ~local ~authority ~changed =
   clear t;
   let live = ref true in
@@ -266,6 +274,7 @@ let select_host t ~app_scope ~label ~local ~authority ~changed =
     ; projects = Pages.create ()
     ; collections = Pages.create ()
     ; workspaces = Pages.create ()
+    ; prompts = Pages.create ()
     ; workspace = None
     ; context = None
     ; context_request = ref ()
@@ -278,7 +287,8 @@ let select_host t ~app_scope ~label ~local ~authority ~changed =
   load_results scope First;
   load_projects scope First;
   load_collections scope First;
-  load_workspaces scope First
+  load_workspaces scope First;
+  load_prompt_names scope First
 ;;
 
 let refresh t =
@@ -286,7 +296,8 @@ let refresh t =
     if Option.is_none s.search then load_results s Refresh;
     load_projects s Refresh;
     load_collections s Refresh;
-    load_workspaces s Refresh)
+    load_workspaces s Refresh;
+    load_prompt_names s Refresh)
 ;;
 
 let hide t =
@@ -299,7 +310,8 @@ let hide t =
     Pages.retire s.hits;
     Pages.retire s.projects;
     Pages.retire s.collections;
-    Pages.retire s.workspaces)
+    Pages.retire s.workspaces;
+    Pages.retire s.prompts)
 ;;
 
 let reauthorize t =
@@ -379,6 +391,7 @@ let view t =
     ; projects = Pages.state s.projects
     ; collections = Pages.state s.collections
     ; workspaces = Pages.state s.workspaces
+    ; prompts = Pages.state s.prompts
     ; workspace = s.workspace
     })
 ;;

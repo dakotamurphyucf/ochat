@@ -47,11 +47,20 @@ let library_searches t window changes graph =
     scope
     ~f:(fun id _ graph ->
       let config =
+        let open Cont.Let_syntax in
+        let%arr id = id
+        and _revision = changes in
+        let restore_focus =
+          Option.exists (Browser.id library) ~f:(Id.equal id)
+          && Option.exists (Browser.view library) ~f:(fun view ->
+            not (String.is_empty view.term))
+        in
         Text.Config.create
           ~mode:Single_line
           ~label:"Search this runtime"
           ~placeholder:"Find a session…"
           ~submit_on_enter:true
+          ~auto_focus:restore_focus
           ()
         |> Or_error.ok_exn
       in
@@ -59,11 +68,11 @@ let library_searches t window changes graph =
         Cont.map id ~f:(fun id submission ->
           Browser.search library ~id (Text.Submission.text submission))
       in
-      Input.create window ~config:(Cont.return config) ~on_submit graph)
+      Input.create window ~config ~on_submit graph)
     graph
 ;;
 
-let library_search_view t searches ~layout =
+let library_search_view t searches ~layout ~resources =
   let editor =
     Option.bind (Library_browser.id (State.library t)) ~f:(Map.find searches)
   in
@@ -73,26 +82,50 @@ let library_search_view t searches ~layout =
       ~default:""
       ~f:(fun state -> state.term)
   in
-  let width = if Workbench.Layout.compact layout then pct 100. else px 205. in
-  let style =
+  let compact = Float.(Workbench.Layout.content_width layout <= 595.) in
+  let height = if compact then 44. else 34. in
+  let properties =
+    if compact
+    then [ Gpuio.Style.Property.Grow 1.; Basis (px 112.); Min_width (px 112.) ]
+    else [ Width (px 205.); Min_width (px 146.) ]
+  in
+  let shell_style = style (properties @ [ Position Relative; Height (px height) ]) in
+  let field_style =
     style
-      [ Width width
-      ; Height (px 35.)
-      ; Padding_left (px 9.)
+      [ Width (pct 100.)
+      ; Height (px height)
+      ; Padding_left (px 29.)
       ; Padding_right (px 9.)
       ; Background (Gpuio.Background.solid Desktop_theme.canvas)
       ; Border_width 1.
       ; Border_color Desktop_theme.line
       ; Radius 7.
       ; Foreground (Desktop_theme.color Primary)
-      ; Font_size 13.
+      ; Font_size 12.
       ]
-  in
-  let style =
-    Gpuio.Style.with_state_exn style Focused [ Border_color Desktop_theme.focus ]
+    |> fun base ->
+    Gpuio.Style.with_state_exn base Focused [ Border_color Desktop_theme.focus ]
   in
   Option.value_map editor ~default:(Gpuio.View.row []) ~f:(fun search ->
-    Input.view search ~initial_text:text ~style)
+    Gpuio.View.row
+      ~style:shell_style
+      [ Input.view search ~initial_text:text ~style:field_style
+      ; Gpuio.View.row
+          ~style:
+            (style
+               [ Position Absolute
+               ; Left (px 9.)
+               ; Top (px ((height -. 13.) /. 2.))
+               ; Pointer_events false
+               ])
+          [ Resources.icon
+              resources
+              Search
+              ~size:13.
+              ~color:(Desktop_theme.color Muted)
+              ()
+          ]
+      ])
 ;;
 
 let context_button state ~window ~layout reference =
@@ -333,7 +366,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~layout
             ~host_name
             ~host_picker
-            ~search:(library_search_view t search ~layout)
+            ~search:(library_search_view t search ~layout ~resources)
             ~new_session:(if local then new_session else None)
             ~open_session:(if local then open_session else None)
             ~open_at:
@@ -383,7 +416,10 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              Option.exists (Library_browser.authority browser) ~f:(fun authority ->
                Library_service.Scope.has_scope authority Manage_organization)
            in
-           Library_view.sidebar browser ~organize:(Option.some_if manage organizer))
+           Library_view.sidebar
+             browser
+             ~resources
+             ~organize:(Option.some_if manage organizer))
       ; status = State.status t
       }
   in
@@ -438,7 +474,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
-        (match organize layout with
+        (match organize layout resources with
          | Some _ as overlay -> overlay
          | None -> host_overlay ~layout ~resources)
   in

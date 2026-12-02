@@ -53,6 +53,7 @@ type presentation =
   ; projects : P.Organization_group.Project.t Library_pages.state
   ; collections : P.Organization_group.Collection.t Library_pages.state
   ; workspaces : P.Workspace.t Library_service.Offered.t Library_pages.state
+  ; prompts : P.Prompt.t Library_service.Offered.t Library_pages.state
   ; workspace : (P.Id.Workspace_definition.t * string) option
   }
 

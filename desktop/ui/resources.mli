@@ -69,3 +69,6 @@ val toolbar_glyph : registered -> Icon.t -> fallback:string -> 'action Gpuio.Vie
 
 (** Decorative full-canvas brush for the expanded REPL. *)
 val repl_glow : registered -> style:Gpuio.Style.t -> 'action Gpuio.View.t option
+
+(** Passive tone-colored layers for a collection cover. *)
+val collection_layers : registered -> style:Gpuio.Style.t -> 'action Gpuio.View.t option

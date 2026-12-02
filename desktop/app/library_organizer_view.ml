@@ -180,15 +180,15 @@ let membership organizer library form =
   @ paging Collections collection_page (Browser.move_collections library)
 ;;
 
-let organizer_body organizer library form ~kind ~selected ~compact =
+let organizer_body organizer library form ~resources ~kind ~selected ~compact =
   let change page () = Form.advance organizer form page in
   let heading size title = Theme.text ~size ~weight:665 title in
-  let card children =
+  let card ?(grow = 1.) children =
     View.column
       ~style:
         (style
-           [ Grow 1.
-           ; Basis (px 225.)
+           [ Grow grow
+           ; Basis (px (if compact then 0. else 208.))
            ; Min_width (px 0.)
            ; Gap (px 7.)
            ; Padding (px 10.)
@@ -202,6 +202,17 @@ let organizer_body organizer library form ~kind ~selected ~compact =
   let writable = Form.allows form Manage_organization in
   let kind_name = group_kind kind in
   let plural = String.capitalize kind_name ^ "s" in
+  let icon kind =
+    match kind with
+    | M.Project -> Resources.Icon.Workspace
+    | Collection -> Inspector_layers
+  in
+  let group_tone = function
+    | M.Project_row row -> Library_style.tone (Project row.id)
+    | M.Collection_row row -> Library_style.tone (Collection row.id)
+  in
+  let tone = Option.value_map selected ~default:0xc5b0f5 ~f:group_tone in
+  let rgb = Color.rgb_exn in
   let state = Browser.view library in
   let rows, restart, previous, next, move =
     match state, kind with
@@ -231,17 +242,43 @@ let organizer_body organizer library form ~kind ~selected ~compact =
   let browser =
     let open_group row =
       let _, name = group row in
-      Theme.button
-        ~kind:(if selected_row row then Primary_button else Default)
-        ~label:name
-        ~on_press:(change (Organize (kind, Some row)))
-        ()
+      let selected = selected_row row in
+      let tone = group_tone row in
+      let button =
+        View.button_with_content
+          ~accessible_name:name
+          ~style:(Library_style.selection_style ~selected ~tone)
+          ~on_click:(change (Organize (kind, Some row)))
+          (View.row
+             ~style:(style [ Width (pct 100.); Gap (px 9.); Align_items Center ])
+             [ Library_style.emblem resources (icon kind) ~size:32. ~glyph_size:17. ~tone
+             ; note ~tone:Primary name
+             ; View.row ~style:(style [ Grow 1. ]) []
+             ; Theme.text ~size:16. ~tone:Secondary "›"
+             ])
+        |> Or_error.ok_exn
+      in
+      if selected
+      then
+        View.with_accessibility
+          button
+          (Accessibility.create ~current:Page ~description:"Current group" ()
+           |> Or_error.ok_exn)
+        |> Or_error.ok_exn
+      else button
+    in
+    let tools =
+      View.row
+        ~style:(style [ Gap (px 8.); Align_items Center; Wrap Wrap ])
+        ([ heading 14. plural; View.row ~style:(style [ Grow 1. ]) [] ]
+         @
+         if writable
+         then [ button ("New " ^ kind_name) (change (Create_group kind)) ]
+         else [])
     in
     card
-      ([ heading 14. plural ]
-       @ (if writable
-          then [ button ("New " ^ kind_name) (change (Create_group kind)) ]
-          else [])
+      ~grow:0.9
+      ([ tools ]
        @ List.map rows ~f:open_group
        @ pager ~kind:(kind_name ^ "s") ~restart ~previous ~next move
        @
@@ -258,16 +295,36 @@ let organizer_body organizer library form ~kind ~selected ~compact =
       let page = Form.members form in
       let rows =
         List.map (page_items page) ~f:(fun row ->
-          View.column
-            ~style:(style [ Gap (px 2.); Padding (px 5.) ])
-            [ note ~tone:Primary (session_name row)
-            ; (match row.session.spec.workspace with
-               | Configured id ->
-                 Theme.text
-                   ~size:11.
-                   ~tone:Secondary
-                   (P.Id.Workspace_definition.to_string id)
-               | Current | Local_path _ -> View.row [])
+          let location =
+            Option.value_map state ~default:"" ~f:(fun state ->
+              [ (match kind with
+                 | M.Project -> None
+                 | Collection ->
+                   Option.bind
+                     row.P.Session_catalog.effective_organization.project_id
+                     ~f:(Library_labels.project state))
+              ; Library_labels.workspace state row.session
+              ]
+              |> List.filter_opt
+              |> String.concat ~sep:" · ")
+          in
+          View.row
+            ~style:
+              (style
+                 [ Align_items Center
+                 ; Gap (px 8.)
+                 ; Padding (px 7.)
+                 ; Border_top_width 1.
+                 ; Border_color Theme.line
+                 ])
+            [ Library_style.emblem resources Messages ~size:27. ~glyph_size:14. ~tone
+            ; View.column
+                ~style:(style [ Gap (px 2.); Min_width (px 0.); Grow 1. ])
+                ([ note ~tone:Primary (session_name row) ]
+                 @
+                 if String.is_empty location
+                 then []
+                 else [ note ~tone:Secondary location ])
             ])
       in
       let feedback =
@@ -287,8 +344,40 @@ let organizer_body organizer library form ~kind ~selected ~compact =
           ]
         else []
       in
+      let count =
+        match page with
+        | Library_pages.Ready { items; next_cursor = None }
+          when (not previous) && not restart ->
+          let count = List.length items in
+          Some
+            (Printf.sprintf "%d %s" count (if count = 1 then "session" else "sessions"))
+        | _ -> None
+      in
+      let cover =
+        View.row
+          ~style:
+            (style
+               [ Min_height (px 65.)
+               ; Padding (px 7.)
+               ; Gap (px 10.)
+               ; Align_items Center
+               ; Radius 7.
+               ; Background
+                   (Theme.gradient
+                      ~angle:105.
+                      (Library_style.blend 0x222433 tone 18)
+                      0x20212b)
+               ])
+          [ Library_style.emblem resources (icon kind) ~size:44. ~glyph_size:24. ~tone
+          ; View.column
+              ~style:(style [ Min_width (px 0.); Grow 1.; Gap (px 2.) ])
+              ([ heading 19. name ]
+               @ List.map (Option.to_list count) ~f:(note ~tone:Secondary))
+          ]
+      in
       card
-        ([ heading 19. name ]
+        ~grow:1.4
+        ([ cover ]
          @ feedback
          @ rows
          @ pager
@@ -301,11 +390,30 @@ let organizer_body organizer library form ~kind ~selected ~compact =
   in
   let kind_tab candidate =
     let label = String.capitalize (group_kind candidate) ^ "s" in
-    Theme.button
-      ~kind:(if String.equal label plural then Primary_button else Quiet)
-      ~label
-      ~on_press:(change (Organize (candidate, None)))
-      ()
+    let selected = String.equal label plural in
+    View.button_with_content
+      ~accessible_name:label
+      ~style:(Library_style.selection_style ~selected ~tone)
+      ~on_click:(change (Organize (candidate, None)))
+      (View.row
+         ~style:(style [ Gap (px 6.); Align_items Center ])
+         [ Resources.icon resources (icon candidate) ~size:14. ~color:(rgb tone) ()
+         ; Theme.text ~size:12. ~weight:600 label
+         ])
+    |> Or_error.ok_exn
+  in
+  let host =
+    Option.map (Browser.host library) ~f:(fun (name, local, _) ->
+      View.row
+        ~style:(style [ Gap (px 5.); Align_items Center ])
+        [ Resources.icon
+            resources
+            (if local then Laptop else Server)
+            ~size:14.
+            ~color:(Theme.color Secondary)
+            ()
+        ; Theme.text ~size:12. ~tone:Secondary name
+        ])
   in
   let columns =
     let properties = [ Style.Property.Gap (px 13.); Align_items Stretch ] in
@@ -319,14 +427,15 @@ let organizer_body organizer library form ~kind ~selected ~compact =
        | M.Project -> "Keep related sessions together."
        | Collection -> "Bring sessions together across projects.")
   ; View.row
-      ~style:(style [ Gap (px 7.); Wrap Wrap ])
-      [ kind_tab Project; kind_tab Collection ]
+      ~style:(style [ Gap (px 7.); Wrap Wrap; Align_items Center ])
+      ([ kind_tab Project; kind_tab Collection; View.row ~style:(style [ Grow 1. ]) [] ]
+       @ Option.to_list host)
   ]
   @ (if writable then [] else [ note ~tone:Secondary "Browsing only on this host." ])
   @ [ columns ]
 ;;
 
-let render organizer library form ~layout ~name ~tags =
+let render organizer library form ~layout ~resources ~name ~tags =
   let busy = Form.working form in
   let pending = Form.pending form in
   let compact = Workbench.Layout.compact layout in
@@ -426,7 +535,7 @@ let render organizer library form ~layout ~name ~tags =
       ( "Organize sessions"
       , (if Option.is_some selected then "View in library" else "Done")
       , false
-      , organizer_body organizer library form ~kind ~selected ~compact
+      , organizer_body organizer library form ~resources ~kind ~selected ~compact
       , fun () -> destination )
     | Create_group kind ->
       let description = group_kind kind in
@@ -479,13 +588,30 @@ let render organizer library form ~layout ~name ~tags =
       (Option.to_list (Form.error form))
       ~f:(fun error -> note ~tone:Attention error.P.Error.message)
   in
+  let leading =
+    match Form.page form with
+    | Organize (kind, selected) ->
+      let tone =
+        match selected with
+        | Some (M.Collection_row row) -> Library_style.tone (Collection row.id)
+        | _ -> 0xc5b0f5
+      in
+      let icon =
+        match kind with
+        | M.Project -> Resources.Icon.Workspace
+        | Collection -> Inspector_layers
+      in
+      Some (Library_style.emblem resources icon ~size:42. ~glyph_size:22. ~tone)
+    | _ -> None
+  in
   Confirmation_sheet.create_with_content
     ~key:(key ("organize-" ^ Form.Form_id.to_string (Form.id form)))
     ~title
+    ?leading
     ~standard:(not destructive)
     ~width:
       (match Form.page form with
-       | Organize _ -> 720.
+       | Organize _ -> 748.
        | _ -> 490.)
     ~content:
       (View.column ~style:(style [ Gap (px 10.); Min_width (px 0.) ]) (content @ notice))
@@ -499,8 +625,11 @@ let render organizer library form ~layout ~name ~tags =
 ;;
 
 let field window label graph =
-  let config = Text_input.Config.create ~mode:Single_line ~label () |> Or_error.ok_exn in
-  Input.create window ~config:(Cont.return config) graph
+  let config =
+    Cont.map label ~f:(fun label ->
+      Text_input.Config.create ~mode:Single_line ~label () |> Or_error.ok_exn)
+  in
+  Input.create window ~config graph
 ;;
 
 let component organizer ~library ~window ~changes graph =
@@ -516,15 +645,23 @@ let component organizer ~library ~window ~changes graph =
       (module Form.Form_id)
       forms
       ~f:(fun _ form graph ->
-        let name = field window "Name" graph in
-        let tags = field window "Tags" graph in
+        let name_label =
+          Cont.map form ~f:(fun form ->
+            match Form.page form with
+            | Rename_and_tag _ -> "Session name"
+            | _ -> "Name")
+        in
+        let name = field window name_label graph in
+        let tags = field window (Cont.return "Tags") graph in
         let%arr name = name
         and tags = tags
         and form = form
         and _revision = changes in
-        fun layout -> render organizer library form ~layout ~name ~tags)
+        fun layout resources ->
+          render organizer library form ~layout ~resources ~name ~tags)
       graph
   in
   let%arr views = exact in
-  fun layout -> Map.min_elt views |> Option.map ~f:(fun (_, show) -> show layout)
+  fun layout resources ->
+    Map.min_elt views |> Option.map ~f:(fun (_, show) -> show layout resources)
 ;;

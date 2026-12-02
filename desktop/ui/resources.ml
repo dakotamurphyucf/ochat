@@ -80,6 +80,7 @@ end
 type resource =
   | Icon of Icon.t
   | Repl_glow
+  | Collection_layers
 [@@deriving equal]
 
 type t = (resource * Asset.Source.t) list
@@ -88,10 +89,13 @@ type registered = (resource * Asset.Handle.t) list
 let resource_file = function
   | Icon icon -> Icon.file icon
   | Repl_glow -> "repl-glow.svg"
+  | Collection_layers -> "collection-layers.svg"
 ;;
 
 let load root =
-  let resources = Repl_glow :: List.map Icon.all ~f:(fun icon -> Icon icon) in
+  let resources =
+    [ Repl_glow; Collection_layers ] @ List.map Icon.all ~f:(fun icon -> Icon icon)
+  in
   List.filter_map resources ~f:(fun resource ->
     let name = resource_file resource in
     let file = Eio.Path.(root / name) in
@@ -196,4 +200,13 @@ let repl_glow t ~style =
     View.image
       ~style
       (Image.Config.create ~asset ~description:Image.Description.decorative ~fit:Fill ()))
+;;
+
+let collection_layers t ~style =
+  List.Assoc.find t Collection_layers ~equal:equal_resource
+  |> Option.map ~f:(fun asset ->
+    View.icon
+      ~style
+      (Gpuio.Icon.Config.create ~asset ~description:Image.Description.decorative ()
+       |> Or_error.ok_exn))
 ;;

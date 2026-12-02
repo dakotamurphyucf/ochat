@@ -11,6 +11,8 @@ import session
 
 FIRST = "Review the editor changes"
 SECOND = "Verify another workspace"
+RENAMED_SECOND = "Review the writing checklist"
+TAG = "library-review"
 FIRST_DRAFT = "This unsent draft belongs to the original workspace."
 SECOND_DRAFT = "This unsent draft belongs to another workspace."
 SEARCH = "library canonical phrase"
@@ -129,9 +131,13 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
                      "original conversation draft while its turn is active", child)
         enter_library(mac, child)
         choose_session(mac, child, SECOND, "Writing-workspace", "Writing-agent")
+        if not session.enabled_button(mac, "Close inspector"):
+            press(mac, child, "Session inspector")
         session.wait(lambda: session.transcript_contains(mac, "Writing-workspace")
                      and session.transcript_contains(mac, "Writing-agent"),
                      "the newly admitted second workspace and definition", child)
+        screenshot(mac, run_dir / "second-identity.png", title=session.TITLE)
+        press(mac, child, "Close inspector")
         session.set_field(mac, "Message", "AXTextArea", SECOND_DRAFT)
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
                      "second conversation draft", child)
@@ -166,6 +172,14 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         session.wait(lambda: not session.find(mac, "Name", "AXTextField"),
                      "collection rename readback", child)
         in_sidebar(mac, child, RENAMED_COLLECTION)
+        session.dock_quit(Mac, app, child)
+        session.wait(lambda: session.focused(mac, "Keep OChat open", "AXButton")
+                     and session.transcript_contains(mac, "Quit while"),
+                     "safe Quit while a different session owns the running turn", child)
+        screenshot(mac, run_dir / "background-quit.png", title=session.TITLE)
+        press(mac, child, "Keep OChat open")
+        session.wait(lambda: not session.find(mac, "Keep OChat open"),
+                     "keep the owned host and held turn active", child)
 
         active.perform(lambda stream:
                        (stream.append_text(" " + SEARCH, finalize=True), stream.complete()))
@@ -192,8 +206,9 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", ""),
                      "intentional clear of the original validation draft", child)
         press(mac, child, "Go back")
-        session.wait(lambda: session.field_equals(mac, "Search this runtime", "AXTextField", SEARCH),
-                     "Back restores the same scoped query", child)
+        session.wait(lambda: session.field_equals(mac, "Search this runtime", "AXTextField", SEARCH)
+                     and session.focused(mac, "Search this runtime", "AXTextField"),
+                     "Back restores the same scoped query and native search focus", child)
         screenshot(mac, run_dir / "restored-search.png", title=session.TITLE)
         session.set_field(mac, "Search this runtime", "AXTextField", "")
         panel_key(mac, session.RETURN)
@@ -203,11 +218,28 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         session.set_field(mac, "Message", "AXTextArea", "")
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", ""),
                      "intentional clear of the validation draft", child)
+        enter_library(mac, child)
+        press(mac, child, f"Manage {SECOND}")
+        press(mac, child, "Rename and tag")
+        session.set_field(mac, "Session name", "AXTextField", RENAMED_SECOND)
+        session.set_field(mac, "Tags", "AXTextField", TAG)
+        press(mac, child, "Save changes")
+        session.wait(lambda: session.enabled_button(mac, RENAMED_SECOND),
+                     "read back the revised session name", child)
+        press(mac, child, f"Manage {RENAMED_SECOND}")
+        press(mac, child, "Rename and tag")
+        session.wait(lambda: session.field_equals(mac, "Tags", "AXTextField", TAG),
+                     "read back the revised tag", child)
+        press(mac, child, "Cancel")
+        session.wait(lambda: session.find(mac, "Manage session"),
+                     "Cancel from the child form returns to its original session settings", child)
+        press(mac, child, "Cancel")
         assert arrivals.empty()
         session.dock_quit(Mac, app, child)
         assert child.wait(timeout=20) == 0
         return {"size": list(dimensions), "crossWorkspaceCollection": True,
-                "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1}
+                "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
+                "revisionedNameAndTag": True, "backgroundQuitGuard": True}
     finally:
         session.stop_owned(child)
         if active:
