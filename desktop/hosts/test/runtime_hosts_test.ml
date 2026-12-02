@@ -213,7 +213,8 @@ let with_http env ~root ~prompt ~authenticate f =
           in
           Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 5. wait_ready;
           match address with
-          | `Tcp (_, port) -> f port
+          | `Tcp (_, port) ->
+            f ~server_id:(Agent_store.Session_store.server_id (Daemon.store daemon)) port
           | `Unix _ -> assert false)))
 ;;
 
@@ -275,6 +276,13 @@ let authenticate_fixture _ token =
       ; View_session_transcript
       ; Send_messages
       ]
+  | Some "fixture-daemon-control" ->
+    actor "pri_named_fixture" "synthetic.bearer" [ Stop_sessions ]
+  | Some "fixture-daemon-reader-control" ->
+    actor
+      "pri_named_fixture"
+      "synthetic.bearer"
+      [ View_session_transcript; Answer_approvals ]
   | Some "fixture-daemon-other" ->
     actor "pri_different_fixture" "synthetic.bearer" [ Provider_view ]
   | Some "fixture-daemon-changed-kind" ->
@@ -318,7 +326,7 @@ let check_http env ~root ~prompt ~sw ~runtime =
   save (path "daemon.fixture") "fixture-daemon-viewer";
   let home = Some root in
   let local_id = verify_local runtime in
-  with_http env ~root ~prompt ~authenticate (fun port ->
+  with_http env ~root ~prompt ~authenticate (fun ~server_id:_ port ->
     let endpoint = sprintf "http://127.0.0.1:%d" port in
     let daemon_credential_file = Some (Filename.concat root "daemon.fixture") in
     let descriptor =
@@ -406,6 +414,22 @@ let check_http env ~root ~prompt ~sw ~runtime =
              Option.exists (C.Connection.initialization opened.connection) ~f:(fun seen ->
                phys_equal seen opened.initialized)))
      | Mismatch _ -> failwith "same known host did not reconnect");
+    List.iter
+      [ "fixture-daemon-reader", Runtime_access.Read_only
+      ; "fixture-daemon-control", Limited
+      ; "fixture-daemon-reader-control", Read_and_control
+      ]
+      ~f:(fun (credential, expected) ->
+        save (path "daemon.fixture") credential;
+        match probe ~expected:authority ~still_current:live () with
+        | Verified observed ->
+          let access = Runtime_access.of_principal observed.principal in
+          assert (Runtime_access.equal_session expected access.session);
+          assert (
+            Bool.equal
+              access.provider_view
+              (String.equal credential "fixture-daemon-reader"))
+        | Mismatch _ -> failwith "the reduced grant changed the account identity");
     List.iter
       [ "fixture-daemon-other"; "fixture-daemon-changed-kind" ]
       ~f:(fun credential ->
@@ -638,8 +662,8 @@ let serve env root =
   save
     Eio.Path.(Eio.Stdenv.fs env / prompt)
     "<developer>Named runtime acceptance.</developer>";
-  with_http env ~root ~prompt ~authenticate:authenticate_fixture (fun port ->
-    printf "http://127.0.0.1:%d\n%!" port;
+  with_http env ~root ~prompt ~authenticate:authenticate_fixture (fun ~server_id port ->
+    printf "http://127.0.0.1:%d %s\n%!" port (P.Id.Server.to_string server_id);
     (* The native driver owns this stdin and closes it before waiting for shutdown. *)
     let reader = Eio.Buf_read.of_flow ~max_size:32 (Eio.Stdenv.stdin env) in
     match Eio.Buf_read.line reader with

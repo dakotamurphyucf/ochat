@@ -12,15 +12,21 @@ val create
   -> compact:bool
   -> 'action Gpuio.View.t
 
+type appearance =
+  | Standard
+  | Host_access
+
 (** The same native modal with a structured body and optional decorative
     leading view. The caller supplies the desired panel width in points.
     [standard] uses an ordinary dialog for entry forms with an initial field.
-    [promote_cancel] places the highlighted safe action at the trailing edge,
-    with the quiet confirmation to its left. *)
+    [Host_access] applies the shared treatment for Runtime hosts and provider forms.
+    [promote_cancel] highlights the safe action at the trailing edge and keeps
+    it first in native focus order. *)
 val create_with_content
   :  key:Gpuio.Key.t
   -> title:string
   -> ?standard:bool
+  -> ?appearance:appearance
   -> ?leading:'action Gpuio.View.t
   -> width:float
   -> content:'action Gpuio.View.t

@@ -36,6 +36,7 @@ type modal =
   ; mutable step_revision : int
   ; mutable stage : stage
   ; mutable credential_file : string option
+  ; mutable draft : (string * string) option
   ; mutable working : bool
   ; mutable error : string option
   }
@@ -101,6 +102,7 @@ let modal t = t.modal
 let modal_id modal = modal.id
 let step_revision modal = modal.step_revision
 let credential_file modal = Option.map modal.credential_file ~f:Filename.basename
+let draft_fields modal = modal.draft
 let working modal = modal.working
 let error modal = modal.error
 let active t = t.visible && Scope.is_active t.scope
@@ -436,6 +438,7 @@ let open_modal t stage =
     ; step_revision = 0
     ; stage
     ; credential_file = None
+    ; draft = None
     ; working = false
     ; error = None
     }
@@ -544,9 +547,13 @@ let clear_credential t modal =
       publish t))
 ;;
 
-let check_endpoint t modal ~name ~endpoint =
+let check_endpoint t modal ~step_revision ~name ~endpoint =
   Effect.of_thunk (fun () ->
-    if active t && same_modal t modal && not modal.working
+    if
+      active t
+      && same_modal t modal
+      && (not modal.working)
+      && Int.equal step_revision modal.step_revision
     then (
       match modal.stage with
       | Reviewed _ | Forgetting _ | Inspect_change _ -> ()
@@ -557,10 +564,29 @@ let check_endpoint t modal ~name ~endpoint =
         (match
            Profile.create_descriptor ~home:t.home ~name ~endpoint ~daemon_credential_file
          with
-         | Ok descriptor -> check t modal descriptor None
+         | Ok descriptor ->
+           modal.draft <- Some (name, endpoint);
+           check t modal descriptor None
          | Error error ->
            modal.error <- Some error.message;
            publish t)))
+;;
+
+let edit_pairing t modal ~step_revision =
+  Effect.of_thunk (fun () ->
+    if
+      active t
+      && same_modal t modal
+      && (not modal.working)
+      && Int.equal step_revision modal.step_revision
+    then (
+      match modal.stage with
+      | Reviewed { previous = None; _ } ->
+        modal.step_revision <- modal.step_revision + 1;
+        modal.stage <- Draft;
+        modal.error <- None;
+        publish t
+      | Draft | Inspect_change _ | Forgetting _ | Reviewed _ -> ()))
 ;;
 
 let write t ~admit change =

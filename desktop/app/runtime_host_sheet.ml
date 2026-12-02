@@ -43,7 +43,7 @@ let read input f =
 let editors hosts window graph =
   let open Cont.Let_syntax in
   let forms =
-    let%arr _ = Hosts.changes hosts in
+    let%arr _revision = Hosts.changes hosts in
     match Hosts.modal hosts with
     | Some modal
       when match Hosts.step modal with
@@ -57,7 +57,7 @@ let editors hosts window graph =
     ~f:(fun _id modal graph ->
       let busy =
         let%arr modal = modal
-        and _ = Hosts.changes hosts in
+        and _revision = Hosts.changes hosts in
         Hosts.working modal
       in
       let field_config ~label ~placeholder ~auto_focus ~submit_on_enter =
@@ -77,12 +77,15 @@ let editors hosts window graph =
       in
       let on_submit =
         let%arr name = name
-        and modal = modal in
+        and modal = modal
+        and _revision = Hosts.changes hosts in
+        let step_revision = Hosts.step_revision modal in
         fun submitted ->
           read name (fun name ->
             Hosts.check_endpoint
               hosts
               modal
+              ~step_revision
               ~name
               ~endpoint:(Text_input.Submission.text submitted))
       in
@@ -140,15 +143,20 @@ let changed_facts = function
     [ "Expected account", account_id expected; "Received account", account_id received ]
 ;;
 
-let hint text = Theme.text ~size:13. ~tone:Secondary text
+let hint text = Theme.text ~size:14. ~tone:Secondary text
 
 let entry hosts window modal ~compact fields =
   let input = function
     | None -> []
     | Some (name, endpoint) ->
       let style = New_session.input_style ~compact in
-      [ field "Profile name" (Input.view name ~style)
-      ; field "Daemon endpoint" (Input.view endpoint ~style)
+      let draft = Hosts.draft_fields modal in
+      [ field
+          "Profile name"
+          (Input.view name ~style ?initial_text:(Option.map draft ~f:fst))
+      ; field
+          "Daemon endpoint"
+          (Input.view endpoint ~style ?initial_text:(Option.map draft ~f:snd))
       ]
   in
   let choose =
@@ -188,7 +196,7 @@ let entry hosts window modal ~compact fields =
 
 let render hosts window modal ~layout ~resources fields =
   let compact = Workbench.Layout.compact layout in
-  let width = Float.clamp_exn (Workbench.Layout.width layout -. 28.) ~min:1. ~max:454. in
+  let width = Float.clamp_exn (Workbench.Layout.width layout -. 26.) ~min:1. ~max:455. in
   let revision = Hosts.step_revision modal in
   let confirm () = Hosts.confirm hosts modal ~step_revision:revision in
   let title, standard, icon, cancel_label, confirm_label, confirm, destructive, body =
@@ -198,7 +206,7 @@ let render hosts window modal ~layout ~resources fields =
         Option.value_map fields ~default:Effect.Ignore ~f:(fun (name, endpoint) ->
           read name (fun name ->
             read endpoint (fun endpoint ->
-              Hosts.check_endpoint hosts modal ~name ~endpoint)))
+              Hosts.check_endpoint hosts modal ~step_revision:revision ~name ~endpoint)))
       in
       ( "Pair runtime"
       , true
@@ -231,6 +239,23 @@ let render hosts window modal ~layout ~resources fields =
           ; "Previously paired account", account_id authority.account
           ])
       in
+      let edit =
+        Option.value_map
+          previous
+          ~default:
+            [ View.row
+                [ Theme.button
+                    ~kind:Quiet
+                    ~compact
+                    ~enabled:(not (Hosts.working modal))
+                    ~label:"Edit connection"
+                    ~on_press:(fun () ->
+                      Hosts.edit_pairing hosts modal ~step_revision:revision)
+                    ()
+                ]
+            ]
+          ~f:(fun _ -> [])
+      in
       ( "Pair " ^ name
       , false
       , Link
@@ -247,7 +272,8 @@ let render hosts window modal ~layout ~resources fields =
              ; "Authenticated account", account_id authority.account
              ]
              @ old)
-        ] )
+        ]
+        @ edit )
     | Forget profile ->
       ( "Forget " ^ Profile.name profile ^ "?"
       , false
@@ -272,21 +298,23 @@ let render hosts window modal ~layout ~resources fields =
     View.row
       ~style:
         (style
-           [ Width (px 42.)
-           ; Height (px 42.)
+           [ Width (px 37.)
+           ; Height (px 37.)
            ; Shrink 0.
            ; Align_items Center
            ; Justify_content Center
-           ; Radius 13.
+           ; Radius 11.
            ; Border_width 1.
-           ; Border_color (Color.rgb_exn 0x776088)
-           ; Background (Theme.gradient ~angle:145. 0x53425f 0x42384f)
+           ; Border_color (Color.rgb_exn (if destructive then 0x71474e else 0x45666a))
+           ; Background
+               (Background.solid
+                  (Color.rgb_exn (if destructive then 0x3c282e else 0x283c40)))
            ])
       [ Resources.icon
           resources
           icon
-          ~size:23.
-          ~color:(Theme.color (if destructive then Danger else Success))
+          ~size:22.
+          ~color:(if destructive then Theme.color Danger else Color.rgb_exn 0xa8e3d8)
           ()
       ]
   in
@@ -294,6 +322,7 @@ let render hosts window modal ~layout ~resources fields =
     ~key:(key (Printf.sprintf "runtime-sheet-%d-%s" (Hosts.modal_id modal) confirm_label))
     ~title
     ~standard
+    ~appearance:Host_access
     ~leading
     ~width
     ~content:(View.column ~style:(style [ Gap (px 13.) ]) (body @ status))
@@ -310,7 +339,7 @@ let render hosts window modal ~layout ~resources fields =
 let overlay hosts ~window graph =
   let inputs = editors hosts window graph in
   let open Cont.Let_syntax in
-  let%arr _ = Hosts.changes hosts
+  let%arr _revision = Hosts.changes hosts
   and inputs = inputs in
   fun ~layout ~resources ->
     Option.map (Hosts.modal hosts) ~f:(fun modal ->

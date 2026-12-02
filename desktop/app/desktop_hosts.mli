@@ -50,6 +50,7 @@ val step : modal -> step
 val modal_id : modal -> int
 val step_revision : modal -> int
 val credential_file : modal -> string option
+val draft_fields : modal -> (string * string) option
 
 val choose_credential
   :  t
@@ -65,10 +66,12 @@ val cancel : t -> modal -> Ochat_desktop_ui.Workbench.action
 val check_endpoint
   :  t
   -> modal
+  -> step_revision:int
   -> name:string
   -> endpoint:string
   -> Ochat_desktop_ui.Workbench.action
 
+val edit_pairing : t -> modal -> step_revision:int -> Ochat_desktop_ui.Workbench.action
 val confirm : t -> modal -> step_revision:int -> Ochat_desktop_ui.Workbench.action
 
 type verified

@@ -5,6 +5,7 @@ module Theme = Desktop_theme
 module Hosts = Desktop_hosts
 module Profile = Hosts.Profile
 module P = Agent_protocol
+module Access = Ochat_desktop_hosts.Runtime_access
 module Authority = Ochat_desktop_session.Session_runtime.Authority
 
 let px = Length.px_exn
@@ -168,18 +169,14 @@ let authority_facts ~(authority : Profile.Authority.t) ~saved ~session_access ~c
   |> role (Some Description_list)
 ;;
 
-let scopes (principal : P.Principal.t) =
-  let has = P.Principal.has_scope principal in
-  let browse = has View_session_transcript in
-  let write = has Send_messages in
-  let access =
-    match browse, write with
-    | true, true -> "Read and write"
-    | true, false -> "Read only"
-    | false, true -> "Limited session access"
-    | false, false -> if has Create_sessions then "Can create sessions" else "Unavailable"
-  in
-  access, has Provider_view
+let session_access_label : Access.session -> string = function
+  | Read_and_write -> "Read and write"
+  | Read_only -> "Read only"
+  | Read_and_control -> "Read and permitted controls"
+  | Send_only -> "Messaging without transcript access"
+  | Create -> "Can create sessions"
+  | Limited -> "Limited session access"
+  | Unavailable -> "Unavailable"
 ;;
 
 let diagram resources ~compact ~local ~live ~transport ~name =
@@ -326,13 +323,15 @@ let supporting resources ~stack ~local ~provider =
        then
          card
            Power
-           "Local runtime"
-           "Closing this window can leave local session work running."
+           "Runtime lifetime"
+           "OChat owns this runtime. Quitting ends local work. Saved sessions reopen \
+            with the app."
        else
          card
            History
-           "Connection recovery"
-           "Reconnect to verify this runtime and its account again.")
+           "Session recovery"
+           "Reconnect to verify this runtime and its account. Named runtime work can \
+            continue independently.")
     ]
 ;;
 
@@ -426,8 +425,11 @@ let local_detail local ~resources ~compact ~browse ~setup =
   ; authority
   ; saved = false
   ; access =
-      Option.value_map principal ~default:"Unavailable" ~f:(fun p -> fst (scopes p))
-  ; provider = Option.map principal ~f:(fun p -> snd (scopes p))
+      Option.value_map principal ~default:"Unavailable" ~f:(fun principal ->
+        session_access_label (Access.of_principal principal).session)
+  ; provider =
+      Option.map principal ~f:(fun principal ->
+        (Access.of_principal principal).provider_view)
   ; warning = None
   ; actions
   }
@@ -447,20 +449,21 @@ let remote_detail hosts profile state ~resources ~compact =
     in
     match (state : Hosts.remote_state) with
     | Verified initialized ->
-      let access, provider = scopes initialized.principal in
+      let access = Access.of_principal initialized.principal in
       let warning =
-        if String.equal access "Read only"
+        if Access.equal_session access.session Read_only
         then
           Some
             ( "Read-only access"
-            , "Changes require additional session permissions."
+            , "This account can read transcripts. Sending messages and session controls \
+               require additional grants."
             , Resources.Icon.Shield_alert )
         else None
       in
       ( Some (Profile.Authority.of_initialize initialized)
       , false
-      , access
-      , Some provider
+      , session_access_label access.session
+      , Some access.provider_view
       , warning
       , [ check ~loading:false ] )
     | Identity_changed mismatch ->
@@ -503,7 +506,12 @@ let remote_detail hosts profile state ~resources ~compact =
       , true
       , "Unavailable"
       , None
-      , Some ("Disconnected", explanation, Unplug)
+      , Some
+          ( (match state with
+             | Offline _ -> "Connection interrupted"
+             | _ -> "Disconnected")
+          , explanation
+          , Unplug )
       , [ check ~loading:false ] )
   in
   let descriptor = Profile.descriptor profile in
@@ -543,7 +551,7 @@ let overview resources ~compact ~stack ~local details =
   let label =
     View.column
       ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 4.) ])
-      [ Theme.text ~size:(if stack then 20. else 22.) ~weight:650 details.name
+      [ Theme.text ~size:(if stack then 19. else 22.) ~weight:650 details.name
       ; Theme.text ~size:12. ~tone:Muted details.endpoint
       ]
   in
@@ -592,7 +600,8 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
     Float.min 1270. (Workbench.Layout.content_width layout) -. (2. *. inset)
   in
   let compact = Workbench.Layout.compact layout in
-  let stack = Float.(available < 660.) in
+  let stack = Float.(available <= 710.) in
+  let details_compact = Float.(available <= 420.) in
   let detail_local, details =
     match Hosts.selection hosts with
     | This_mac ->
@@ -679,7 +688,15 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
                         ; Wrap Wrap
                         ; Gap (px 6.)
                         ])
-                   [ Theme.text ~size:title_size ~weight:680 "Runtime hosts"
+                   [ View.text
+                       ~style:
+                         (style
+                            (Line_height (px (title_size *. 1.1))
+                             :: Theme.text_style
+                                  ~size:title_size
+                                  ~weight:680
+                                  ~tone:Primary))
+                       "Runtime hosts"
                      |> role (Some (Heading 1))
                    ; control
                        resources
@@ -691,7 +708,7 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
                        (fun () -> Hosts.pair hosts)
                    ]
                ; Theme.text
-                   ~size:14.
+                   ~size:(if details_compact then 12. else 14.)
                    ~tone:Muted
                    "Manage connections and provider access."
                ]
@@ -704,10 +721,15 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
                      ~style:
                        (style
                           [ Width (pct 100.); Grow 1.; Min_width (px 0.); Gap (px 12.) ])
-                     [ overview resources ~compact ~stack ~local:detail_local details
+                     [ overview
+                         resources
+                         ~compact
+                         ~stack:details_compact
+                         ~local:detail_local
+                         details
                      ; supporting
                          resources
-                         ~stack
+                         ~stack:details_compact
                          ~local:detail_local
                          ~provider:details.provider
                      ]
