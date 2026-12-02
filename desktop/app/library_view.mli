@@ -21,4 +21,4 @@ val sidebar
   :  Library_browser.t
   -> resources:Resources.registered
   -> organize:Library_organizer.t option
-  -> Workbench.action Gpuio.View.t option
+  -> (dismiss_drawer:(unit -> Workbench.action) -> Workbench.action Gpuio.View.t) option

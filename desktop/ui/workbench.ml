@@ -95,7 +95,7 @@ type slots =
   ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
   ; studio : (origin:Agent_protocol.Session_ref.t option -> context -> content) option
   ; runtime_hosts : (context -> content) option
-  ; sidebar : action View.t option
+  ; sidebar : (dismiss_drawer:(unit -> action) -> action View.t) option
   ; status : string
   }
 
@@ -483,7 +483,12 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
            ~label:"Workbench"
            Navigation
        ]
-     @ Option.to_list slots.sidebar)
+     @
+     match destination with
+     | Route.Library ->
+       let dismiss_drawer = if drawer then close else fun () -> Effect.Ignore in
+       List.map (Option.to_list slots.sidebar) ~f:(fun view -> view ~dismiss_drawer)
+     | Conversation _ | Studio _ | Runtime_hosts -> [])
 ;;
 
 let launcher layout destinations ~dismiss =

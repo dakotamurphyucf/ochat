@@ -827,101 +827,111 @@ let render
 ;;
 
 let sidebar t ~resources ~organize =
-  Option.map2 (Browser.authority t) (Browser.view t) ~f:(fun authority state ->
-    let show group label =
-      let selected = Browser.equal_group group state.group in
-      let tone = Library_style.tone group in
-      let name =
-        match group with
-        | Browser.Sessions -> Resources.Icon.Sessions
-        | Project _ -> Workspace
-        | Collection _ -> Inspector_layers
-      in
-      let control =
-        View.button_with_content
-          ~accessible_name:label
-          ~style:(Library_style.selection_style ~selected ~tone)
-          ~on_click:(fun () -> Browser.group t ~authority group ~title:label)
-          (View.row
-             ~style:(style [ Gap (px 7.); Align_items Center; Min_width (px 0.) ])
-             [ Resources.icon resources name ~size:15. ~color:(rgb tone) ()
-             ; Theme.text ~size:13. ~weight:(if selected then 670 else 560) label
-             ])
-        |> Or_error.ok_exn
-      in
-      if selected
-      then
-        View.with_accessibility
-          control
-          (Accessibility.create ~current:Page ~description:"Current library group" ()
-           |> Or_error.ok_exn)
-        |> Or_error.ok_exn
-      else control
-    in
-    let projects =
-      List.map (page_items state.projects) ~f:(fun row ->
-        show
-          (Project row.P.Organization_group.Project.id)
-          (P.Organization_group.Name.to_string row.name))
-    in
-    let collections =
-      List.map (page_items state.collections) ~f:(fun row ->
-        show
-          (Collection row.P.Organization_group.Collection.id)
-          (P.Organization_group.Name.to_string row.name))
-    in
-    let workspaces =
-      List.filter_map (page_items state.workspaces) ~f:(fun offered ->
-        Option.map (Library_service.Offered.row offered) ~f:(fun row ->
-          button ~kind:Quiet ~label:row.P.Workspace.name (fun () ->
-            Browser.workspace t ~authority (Some (row.id, row.name)))))
-    in
-    let group kind label rows move =
-      let restart, before, after = Browser.group_paging t kind in
-      let create =
-        let action =
-          match kind with
-          | Browser.Projects -> Some (Library_mutations.Project, "New project")
-          | Browser.Collections -> Some (Library_mutations.Collection, "New collection")
-          | Browser.Workspaces -> None
+  Option.map2
+    (Browser.authority t)
+    (Browser.view t)
+    ~f:(fun authority state ~dismiss_drawer ->
+      let leave_drawer action = Bonsai.Effect.Many [ dismiss_drawer (); action ] in
+      let show group label =
+        let selected = Browser.equal_group group state.group in
+        let tone = Library_style.tone group in
+        let name =
+          match group with
+          | Browser.Sessions -> Resources.Icon.Sessions
+          | Project _ -> Workspace
+          | Collection _ -> Inspector_layers
         in
-        Option.map2 organize action ~f:(fun organizer (action, name) ->
-          button ~kind:Quiet ~label:name (fun () ->
-            Library_organizer.activate organizer ~authority (Create_group action)))
-      in
-      let page =
-        if restart || before || after
+        let control =
+          View.button_with_content
+            ~accessible_name:label
+            ~style:(Library_style.selection_style ~selected ~tone)
+            ~on_click:(fun () ->
+              leave_drawer (Browser.group t ~authority group ~title:label))
+            (View.row
+               ~style:(style [ Gap (px 7.); Align_items Center; Min_width (px 0.) ])
+               [ Resources.icon resources name ~size:15. ~color:(rgb tone) ()
+               ; Theme.text ~size:13. ~weight:(if selected then 670 else 560) label
+               ])
+          |> Or_error.ok_exn
+        in
+        if selected
         then
-          [ button
-              ~kind:Quiet
-              ~disabled:(not (restart || before))
-              ~label:((if restart then "First " else "Previous ") ^ label)
-              (fun () -> move (if restart then Library_pages.First else Previous))
-          ; button ~kind:Quiet ~disabled:(not after) ~label:("More " ^ label) (fun () ->
-              move Library_pages.Next)
-          ]
-        else []
+          View.with_accessibility
+            control
+            (Accessibility.create ~current:Page ~description:"Current library group" ()
+             |> Or_error.ok_exn)
+          |> Or_error.ok_exn
+        else control
       in
-      if List.is_empty rows && Option.is_none create
-      then []
-      else heading 12. (String.capitalize label) :: (rows @ page @ Option.to_list create)
-    in
-    View.column
-      ~style:(style [ Gap (px 5.) ])
-      ([ show Sessions "All sessions" ]
-       @ group Projects "projects" projects (Browser.move_projects t)
-       @ group Collections "collections" collections (Browser.move_collections t)
-       @ List.map (Option.to_list organize) ~f:(fun organizer ->
-         button ~kind:Quiet ~label:"Manage groups…" (fun () ->
-           Library_organizer.activate organizer ~authority (Organize (Project, None))))
-       @ group
-           Workspaces
-           "workspaces"
-           (if List.is_empty workspaces
-            then []
-            else
-              button ~kind:Quiet ~label:"All workspaces" (fun () ->
-                Browser.workspace t ~authority None)
-              :: workspaces)
-           (Browser.move_workspaces t)))
+      let projects =
+        List.map (page_items state.projects) ~f:(fun row ->
+          show
+            (Project row.P.Organization_group.Project.id)
+            (P.Organization_group.Name.to_string row.name))
+      in
+      let collections =
+        List.map (page_items state.collections) ~f:(fun row ->
+          show
+            (Collection row.P.Organization_group.Collection.id)
+            (P.Organization_group.Name.to_string row.name))
+      in
+      let workspaces =
+        List.filter_map (page_items state.workspaces) ~f:(fun offered ->
+          Option.map (Library_service.Offered.row offered) ~f:(fun row ->
+            button ~kind:Quiet ~label:row.P.Workspace.name (fun () ->
+              leave_drawer (Browser.workspace t ~authority (Some (row.id, row.name))))))
+      in
+      let group kind label rows move =
+        let restart, before, after = Browser.group_paging t kind in
+        let create =
+          let action =
+            match kind with
+            | Browser.Projects -> Some (Library_mutations.Project, "New project")
+            | Browser.Collections -> Some (Library_mutations.Collection, "New collection")
+            | Browser.Workspaces -> None
+          in
+          Option.map2 organize action ~f:(fun organizer (action, name) ->
+            button ~kind:Quiet ~label:name (fun () ->
+              leave_drawer
+                (Library_organizer.activate organizer ~authority (Create_group action))))
+        in
+        let page =
+          if restart || before || after
+          then
+            [ button
+                ~kind:Quiet
+                ~disabled:(not (restart || before))
+                ~label:((if restart then "First " else "Previous ") ^ label)
+                (fun () -> move (if restart then Library_pages.First else Previous))
+            ; button ~kind:Quiet ~disabled:(not after) ~label:("More " ^ label) (fun () ->
+                move Library_pages.Next)
+            ]
+          else []
+        in
+        if List.is_empty rows && Option.is_none create
+        then []
+        else heading 12. (String.capitalize label) :: (rows @ page @ Option.to_list create)
+      in
+      View.column
+        ~style:(style [ Gap (px 5.) ])
+        ([ show Sessions "All sessions" ]
+         @ group Projects "projects" projects (Browser.move_projects t)
+         @ group Collections "collections" collections (Browser.move_collections t)
+         @ List.map (Option.to_list organize) ~f:(fun organizer ->
+           button ~kind:Quiet ~label:"Manage groups…" (fun () ->
+             leave_drawer
+               (Library_organizer.activate
+                  organizer
+                  ~authority
+                  (Organize (Project, None)))))
+         @ group
+             Workspaces
+             "workspaces"
+             (if List.is_empty workspaces
+              then []
+              else
+                button ~kind:Quiet ~label:"All workspaces" (fun () ->
+                  leave_drawer (Browser.workspace t ~authority None))
+                :: workspaces)
+             (Browser.move_workspaces t)))
 ;;

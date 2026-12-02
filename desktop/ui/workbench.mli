@@ -41,7 +41,7 @@ type slots =
   ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
   ; studio : (origin:Agent_protocol.Session_ref.t option -> context -> content) option
   ; runtime_hosts : (context -> content) option
-  ; sidebar : action Gpuio.View.t option
+  ; sidebar : (dismiss_drawer:(unit -> action) -> action Gpuio.View.t) option
   ; status : string
   }
 
@@ -53,7 +53,8 @@ type slots =
     outside the view. Shell route entry focuses the first eligible native control
     in that route's surface. A slot with a specific surviving focus target can use
     its widget's public focus controller once mounted. Modal focus restoration
-    uses GPUIO's native policy. [studio_expanded] temporarily hides the sidebar
+    uses GPUIO's native policy. The Library sidebar slot can dismiss the compact
+    drawer when it selects a scope or opens its own sheet. [studio_expanded] temporarily hides the sidebar
     and its toggle on the Studio route without changing saved sidebar state. *)
 val component
   :  ?initial_route:Route.t
