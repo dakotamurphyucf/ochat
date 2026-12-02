@@ -568,6 +568,15 @@ let configuration_diagnostics ~configuration diagnostics =
       let field ~fallback text =
         if String.length text <= 280 && String.Utf8.is_valid text then text else fallback
       in
+      let sentence ~fallback text =
+        let text = field ~fallback text |> String.strip in
+        if String.is_empty text
+        then fallback
+        else (
+          match text.[String.length text - 1] with
+          | '.' | '!' | '?' -> text
+          | _ -> text ^ ".")
+      in
       let other =
         match remaining with
         | [] -> ""
@@ -578,8 +587,8 @@ let configuration_diagnostics ~configuration diagnostics =
         "%s (%s): %s %s%s"
         configuration
         (field ~fallback:"entry" diagnostic.config_path)
-        (field ~fallback:"An entry is invalid." diagnostic.message)
-        (field ~fallback:"Review the file." diagnostic.remediation)
+        (sentence ~fallback:"An entry is invalid." diagnostic.message)
+        (sentence ~fallback:"Review the file." diagnostic.remediation)
         other
   in
   Agent_protocol.Error.create Configuration_invalid ~message ~retryable:false ()
