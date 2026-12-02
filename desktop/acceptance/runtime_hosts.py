@@ -72,8 +72,20 @@ def replace_credential(path, variant):
     new_file.replace(path)
 
 
+def invoke_from_focus(mac, child, label):
+    from test_gallery_desktop_macos import panel_key
+
+    button = mac.wait_find(TITLE, label, "AXButton")
+    try:
+        mac.set(button, "AXFocused", mac.true)
+        wait(lambda: focused(mac, label, "AXButton"), f"focus on {label}", child)
+        panel_key(mac, 49)  # Space invokes the focused native button.
+    finally:
+        mac.release(button)
+
+
 def pair_form(mac, child, credential, endpoint):
-    mac.press(TITLE, "Pair runtime")
+    invoke_from_focus(mac, child, "Pair runtime")
     wait(lambda: focused(mac, "Profile name", "AXTextField"), "native initial profile field focus", child)
     if not field_equals(mac, "Profile name", "AXTextField", ""):
         raise RuntimeError("A new Pair dialog retained a dismissed profile name")
@@ -132,7 +144,7 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         activate(mac, child)
         capture("this-mac")
 
-        mac.press(TITLE, "Pair runtime")
+        invoke_from_focus(mac, child, "Pair runtime")
         wait(lambda: focused(mac, "Profile name", "AXTextField"), "profile form input focus", child)
         set_field(mac, "Profile name", "AXTextField", "Dismissed draft")
         set_field(mac, "Daemon endpoint", "AXTextField", "https://dismissed.invalid")
@@ -187,7 +199,7 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         replace_credential(credential, "different")
         mac.press(TITLE, "Reconnect")
         wait(lambda: enabled_button(mac, "Review connection"), "changed account fence", child)
-        mac.press(TITLE, "Review connection")
+        invoke_from_focus(mac, child, "Review connection")
         wait(lambda: focused(mac, "Close", "AXButton"), "safe identity review focus", child)
         wait(lambda: transcript_contains(mac, "pri_different_fixture"), "actual received account", child)
         capture("identity-review")
@@ -204,11 +216,11 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         wait(lambda: transcript_contains(mac, "Could not verify the runtime"), "named daemon is offline", child)
         capture("remote-offline")
 
-        mac.press(TITLE, "Forget profile")
+        invoke_from_focus(mac, child, "Forget profile")
         wait(lambda: focused(mac, "Cancel", "AXButton"), "safe destructive focus", child)
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: enabled_button(mac, "Reconnect"), "cancelled removal preserves pair", child)
-        mac.press(TITLE, "Forget profile")
+        invoke_from_focus(mac, child, "Forget profile")
         wait(lambda: focused(mac, "Cancel", "AXButton"), "reopened removal sheet", child)
         # Native Tab moves within the modal; Return invokes its destructive action.
         panel_key(mac, 48)
