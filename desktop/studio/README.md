@@ -48,13 +48,13 @@ OCHAT_DESKTOP=true dune build desktop/studio/tests/testing_dock_acceptance.exe
 ```
 
 Run `_build/default/desktop/studio/tests/testing_dock_acceptance.exe --verify DIR`
-with an absolute path to a fresh private directory. The harness creates a transient Embedded host,
-opens two authoring contexts and applies a deliberately invalid overlay to only
-the editor context. It also drops an accepted Submit reply at the transport
-boundary to check same-key recovery. The prompt, workspace and Live grant
-belong to the deterministic fixture and the inference policy fails any provider
-call. Run `--verify-cancel DIR` for the exact cancellation and clean shutdown
-case alone.
+with an absolute path to a fresh private directory. The harness creates a
+transient Embedded host, opens two authoring contexts and applies a deliberately
+invalid overlay to only the editor context. It also drops an accepted Submit
+reply at the transport boundary to check same-key recovery. The prompt,
+workspace and Live grant belong to the deterministic fixture and the inference
+policy fails any provider call. Run `--verify-cancel DIR` to isolate exact
+cancellation, a fresh Live preparation and clean host shutdown.
 
 Use `fixture DIR 1440 900 RESOURCES`, `fixture DIR 768 700 RESOURCES`,
 `live DIR 1440 900 RESOURCES` or `denied DIR 768 700 RESOURCES` instead of

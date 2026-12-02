@@ -109,9 +109,21 @@ let verify_cancel ~clock service capture =
        (D.View.command_id original)
        (Service.Receipt_link.command_id link))
     "Cancel retargeted another receipt";
-  match P.Developer_receipt.value receipt with
-  | Live Cancelled -> ()
-  | _ -> failwith "Host did not return a cancelled Live receipt"
+  (match P.Developer_receipt.value receipt with
+   | Live Cancelled -> ()
+   | _ -> failwith "Host did not return a cancelled Live receipt");
+  let plan = F.live_plan (`String "fresh Live after cancellation") in
+  Service.submit service ~capture plan |> F.ok;
+  let fresh_link, fresh_receipt = F.await_receipt ~clock service Live_run in
+  F.require
+    (not
+       (P.Developer_command_id.equal
+          (D.View.command_id original)
+          (Service.Receipt_link.command_id fresh_link)))
+    "Fresh Live returned the cancelled command's receipt";
+  match P.Developer_receipt.value fresh_receipt with
+  | Live (Succeeded (`String "fresh Live after cancellation")) -> ()
+  | _ -> failwith "Fresh authorized Live could not prepare and execute after cancellation"
 ;;
 
 let verify_cancel_shutdown ~root =
@@ -125,7 +137,8 @@ let verify_cancel_shutdown ~root =
           F.with_observation ~clock connection service (fun () ->
             verify_cancel ~clock service capture);
           Run_capture.close capture |> F.ok;
-          printf "OCH-808 verified exact cancelled receipt and capture close\n%!"))));
+          printf
+            "OCH-808 verified exact cancelled receipt, fresh Live and capture close\n%!"))));
   printf "OCH-808 verified clean Embedded shutdown after cancellation\n%!"
 ;;
 
@@ -213,7 +226,8 @@ let verify ~root =
         verify_lost_reply ~clock host)));
   printf
     "OCH-808 passed saved Check, Fixture/trace, granted/denied Live, stale review, \
-     duplicate intent, first wake, cancelled receipt, same-key lost reply and host fence\n\
+     duplicate intent, first wake, cancellation followed by fresh Live, same-key lost \
+     reply and host fence\n\
      %!"
 ;;
 
