@@ -1,5 +1,6 @@
 (executable
  (name macos_probe)
+ (enabled_if (= %{env:OCHAT_GPUIO_PROBE=false} true))
  (libraries core eio eio.unix ochat.private_storage gpuio gpuio.bonsai gpuio.eio bonsai)
  (preprocess
   (pps ppx_jane))

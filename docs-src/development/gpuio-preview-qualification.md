@@ -5,7 +5,7 @@ Apple Silicon, the released source hits a clean-build defect in the default
 native backend's Dune rule. With that build input supplied explicitly, the
 unmodified source also fails against Ochat's installed `ppxlib` version. The
 matching release source, staged native package and public runtime contracts are
-recorded here to make both failures independently reproducible. [OCH-140](https://linear.app/ochat/issue/OCH-140/m6-g0-qualify-the-pinned-gpuio-developer-preview-for-desktop)
+recorded here to make both failures independently reproducible.
 
 ## Released source and development baseline
 
@@ -235,13 +235,11 @@ with `OCAMLPATH="$prefix/lib"` on the same Ochat switch.
 
 The [Ochat compatibility probe](../../tooling/gpuio-preview/macos_probe.ml)
 links `ochat.private_storage` with the candidate's independently staged
-libraries. Copy its [Dune stanza](../../tooling/gpuio-preview/dune.probe) to
-`tooling/gpuio-preview/dune` in the isolated Ochat checkout for the run, then
-remove that optional local activation. This keeps the probe outside the default
-Ochat build. From the Ochat package environment run:
+libraries. Set `OCHAT_GPUIO_PROBE=true` when building the probe. Ordinary
+Ochat builds skip this optional executable. From the Ochat package environment run:
 
 ```sh
-OCAMLPATH="$prefix/lib" dune build --root "$ochat_checkout" \
+OCHAT_GPUIO_PROBE=true OCAMLPATH="$prefix/lib" dune build --root "$ochat_checkout" \
   --build-dir "$ochat_build" -j 3 tooling/gpuio-preview/macos_probe.exe
 (cd "$(mktemp -d)" && "$ochat_build/default/tooling/gpuio-preview/macos_probe.exe")
 ```
@@ -259,17 +257,16 @@ Ochat dependency gate remains open while `v0.1.0-preview.1` is the published
 pin. A corrected release needs its own publication and source archive
 verification before Ochat consumes it.
 
-## Follow-through
+## Product qualification
 
-- OCH-144 owns Ochat-specific macOS behavior and quality criteria, including
-  accessibility, focus, IME, cross-window behavior, performance and shutdown
-  under the product's workloads. Upstream command, editor, queue and resource
-  limits belong in that qualification and its eventual desktop design.
-- OCH-147 owns macOS distribution research. OCH-151 owns installation, resource
-  location from the installed product, signing/Gatekeeper/notarization and notice
-  evidence. Retain this source development recipe separately from the product
-  bundle's actual runtime path and dependency audit.
-- OCH-152 owns installed-product regression coverage. Linux desktop behavior,
-  Intel macOS and Windows have no coverage in this qualification. A full native
-  code editor and language assistance arrive through separately pinned GPUIO
-  deliverables under OCH-171 and OCH-172. [GPUIO preview scope](https://github.com/dakotamurphyucf/gpuio/releases/tag/v0.1.0-preview.1), [GPUIO reference packaging](https://github.com/dakotamurphyucf/gpuio/blob/v0.1.0-preview.1/docs/distribution.md)
+The desktop application still needs macOS acceptance for accessibility, focus,
+IME, cross-window behavior, performance, and shutdown under real application
+workloads. Record the command, editor, queue and resource limits that each
+workflow exercises. The native code editor and language assistance need
+independent qualification against their eventual GPUIO pins.
+
+Exercise the installed product separately. Verify resource discovery from the
+installed location, library loading, signing, Gatekeeper, notarization and
+third-party notices. The source build checks here cover Apple Silicon. Linux
+desktop behavior has separate acceptance work.
+[GPUIO preview scope](https://github.com/dakotamurphyucf/gpuio/releases/tag/v0.1.0-preview.1), [GPUIO reference packaging](https://github.com/dakotamurphyucf/gpuio/blob/v0.1.0-preview.1/docs/distribution.md)

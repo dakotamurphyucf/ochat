@@ -28,6 +28,7 @@
   ../../ochat.opam
   ../../DEVELOPMENT.md
   ../../tooling/opam-overlay/README.md
+  ../../tooling/gpuio-preview/macos_probe.ml
   (source_tree ../../assets))
  (action
   (run %{exe:docs_check.exe} %{workspace_root}
