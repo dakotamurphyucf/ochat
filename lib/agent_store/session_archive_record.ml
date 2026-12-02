@@ -63,7 +63,8 @@ module Outcome = struct
 
   let accepts_method action ~method_name:original =
     String.equal original (method_name action)
-    || (String.equal original "session.delete"
+    || ((String.equal original "session.delete"
+         || String.equal original P.Session_lifecycle.Retained_delete.method_name)
         &&
         match action with
         | Archive | Remove -> true

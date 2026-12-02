@@ -83,6 +83,7 @@ type t =
   | Session_rebuild of Session.Rebuild_request.t
   | Session_upgrade_prompt of Session.Upgrade_prompt_request.t
   | Session_delete of Session.Delete_request.t
+  | Session_retained_delete of Session_lifecycle.Retained_delete.t
   | Session_restore of Session_lifecycle.Request.t
   | Session_resume of Session_lifecycle.Request.t
   | Permission_list of Permission.List_request.t

@@ -92,6 +92,7 @@ module Non_history = struct
     | Session_rebuild _
     | Session_upgrade_prompt _
     | Session_delete _
+    | Session_retained_delete _
     | Session_restore _
     | Session_resume _
     | Permission_list _

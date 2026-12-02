@@ -455,6 +455,8 @@ module Delete_request : sig
     }
   [@@deriving sexp]
 
+  val policy_to_string : policy -> string
+  val policy_of_json : Jsonaf.t -> (policy, Error.t) result
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end

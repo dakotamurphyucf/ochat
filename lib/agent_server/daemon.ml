@@ -2158,6 +2158,7 @@ let compose
       | Session_rebuild _
       | Session_upgrade_prompt _
       | Session_delete _
+      | Session_retained_delete _
       | Session_restore _
       | Session_resume _
       | Blob_read _

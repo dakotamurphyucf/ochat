@@ -166,6 +166,7 @@ let create
   let operator_features =
     [ Agent_protocol.History_budget.feature, true
     ; Agent_protocol.Session_lifecycle.Observed_attach.feature, true
+    ; Agent_protocol.Session_lifecycle.Retained_delete.feature, true
     ; Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
     ; Agent_protocol.Recovery_history_request.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_text_range.feature, Option.is_some seed_factory
@@ -604,6 +605,11 @@ let idempotency = function
   | Session_upgrade_prompt request ->
     protected (Some request.session_id) request.idempotency_key
   | Session_delete request -> protected (Some request.session_id) request.idempotency_key
+  | Session_retained_delete request ->
+    let reference = Agent_protocol.Session_lifecycle.Retained_delete.reference request in
+    protected
+      (Some (Agent_protocol.Session_ref.session_id reference))
+      request.idempotency_key
   | Session_restore request | Session_resume request ->
     let expected = Agent_protocol.Session_lifecycle.Request.expected request in
     protected
@@ -1012,6 +1018,39 @@ let require_observed_attach context =
   then bounded_history_cap context |> Result.map ~f:ignore
   else
     Error (error Incompatible_protocol "observed lifecycle attachment was not negotiated")
+;;
+
+let retained_authorization t ~actor context request =
+  let module P = Agent_protocol in
+  let open Result.Let_syntax in
+  let reference = P.Session_lifecycle.Retained_delete.reference request in
+  if
+    not
+      (P.Id.Server.equal
+         (P.Session_ref.server_id reference)
+         (Agent_store.Session_store.server_id t.session_store))
+  then Error (error Invalid_request "retained lifecycle target belongs to another host")
+  else (
+    let%bind negotiation =
+      Connection_context.authoring_negotiation context
+      |> Option.filter ~f:(fun negotiation ->
+        Connection_context.Authoring_negotiation.selected
+          negotiation
+          P.Session_lifecycle.Retained_delete.feature)
+      |> Result.of_option
+           ~error:(error Incompatible_protocol "retained lifecycle was not negotiated")
+    in
+    let check () =
+      if not (Operator_authorization.is_current actor)
+      then
+        Error
+          (error Permission_denied "retained lifecycle authority expired or was revoked")
+      else if not (Connection_context.current_authoring_negotiation context negotiation)
+      then Error (error Interrupted "retained lifecycle initialization changed")
+      else Ok ()
+    in
+    let%map () = check () in
+    check)
 ;;
 
 let stream_failure context attachment subscriber =
@@ -3375,6 +3414,7 @@ let prepared_writer_attachment command =
   | Session_continue_history _
   | Session_export _
   | Session_delete _
+  | Session_retained_delete _
   | Session_restore _
   | Session_resume _
   | Permission_list _
@@ -3678,7 +3718,7 @@ let dispatch_authorized
     handle_session_rebuild t ?prepared_writer context command_audit request
   | Session_upgrade_prompt request ->
     handle_session_upgrade_prompt t ?prepared_writer context command_audit request
-  | Session_delete _ | Session_restore _ | Session_resume _ ->
+  | Session_delete _ | Session_retained_delete _ | Session_restore _ | Session_resume _ ->
     Error (error Invalid_state "lifecycle commands require their original receipt owner")
   | Permission_list request -> handle_permission_list t context request
   | Permission_respond request ->
@@ -3843,6 +3883,10 @@ let command_session_id = function
   | Session_rebuild request -> Some request.session_id
   | Session_upgrade_prompt request -> Some request.session_id
   | Session_delete request -> Some request.session_id
+  | Session_retained_delete request ->
+    Some
+      (Agent_protocol.Session_lifecycle.Retained_delete.reference request
+       |> Agent_protocol.Session_ref.session_id)
   | Session_restore request | Session_resume request ->
     Some
       (Agent_protocol.Session_lifecycle.Request.expected request
@@ -3967,7 +4011,16 @@ let receipt_summary ~session_id result =
             ; mutation = value.mutation
             }))
   | Session_delete value -> Ok (R.Deleted_session value.session_id)
-  | Session_restore value | Session_resume value ->
+  | Session_retained_delete value
+    when Agent_protocol.Session_lifecycle.Result.Action.equal
+           (Agent_protocol.Session_lifecycle.Result.action value)
+           Remove ->
+    let expected = Agent_protocol.Session_lifecycle.Result.expected value in
+    Ok
+      (R.Deleted_session
+         (Agent_protocol.Session_ref.session_id
+            (Agent_protocol.Session_lifecycle.Expected.reference expected)))
+  | Session_retained_delete value | Session_restore value | Session_resume value ->
     let expected = Agent_protocol.Session_lifecycle.Result.expected value in
     mutation
       Agent_protocol.Mutation_result.
@@ -4160,6 +4213,11 @@ let handle_command_receipt
     | Session_attach_observed original -> authorize_observed_attach t context original
     | _ -> Ok ()
   in
+  let%bind reauthorize =
+    match command with
+    | Session_retained_delete request -> retained_authorization t ~actor context request
+    | _ -> Ok (fun () -> Ok ())
+  in
   if Organization_service.handles command
   then
     Organization_service.receipt
@@ -4220,7 +4278,9 @@ let handle_command_receipt
         && Agent_store.Idempotency_store.equal_retention record.retention Protected
         &&
         match command, record.outcome with
-        | Agent_protocol.Command.Session_delete { policy = Remove; _ }, Success _ -> true
+        | ( ( Agent_protocol.Command.Session_delete { policy = Remove; _ }
+            | Session_retained_delete { policy = Remove; _ } )
+          , Success _ ) -> true
         | _, (Pending | Failure _ | Success _) -> false
       in
       let visible_original session_id =
@@ -4293,13 +4353,18 @@ let handle_command_receipt
         in
         Agent_protocol.Method_result.Command_receipt receipt
       in
-      (match guarded () with
-       | Error failure when Agent_protocol.Error.equal_code failure.code Session_not_found
-         -> Ok (Agent_protocol.Method_result.Command_receipt Unavailable)
-       | result -> result))
+      let%bind result =
+        match guarded () with
+        | Error failure
+          when Agent_protocol.Error.equal_code failure.code Session_not_found ->
+          Ok (Agent_protocol.Method_result.Command_receipt Unavailable)
+        | result -> result
+      in
+      let%map () = reauthorize () in
+      result)
 ;;
 
-let handle_lifecycle t context command request =
+let handle_lifecycle t context ?(reauthorize = fun () -> Ok ()) command request =
   let open Result.Let_syntax in
   let principal = Connection_context.principal context in
   let%bind identity =
@@ -4311,6 +4376,7 @@ let handle_lifecycle t context command request =
   let%bind digest = request_digest command in
   let%bind cached =
     Eio.Mutex.use_rw ~protect:true t.idempotency_mutex (fun () ->
+      let%bind () = reauthorize () in
       match
         Agent_store.Idempotency_store.lookup
           t.idempotency_store
@@ -4332,26 +4398,14 @@ let handle_lifecycle t context command request =
       | Replay { outcome = Success _; retention = Standard; _ } ->
         Error (error Persistence_error "lifecycle receipt lacks protected retention")
       | Missing ->
-        let remove =
-          match request with
-          | Session_lifecycle_service.Request.Delete { policy = Remove; _ } -> true
-          | Delete { policy = Archive; _ } | Restore _ | Resume _ -> false
-        in
+        let remove = Session_lifecycle_service.Request.is_remove request in
         pending_record ~remove t key digest Protected |> Result.map ~f:(fun _ -> None))
   in
   match cached with
   | Some cached_outcome ->
-    let session_id, allow_removed =
-      match request with
-      | Session_lifecycle_service.Request.Delete request ->
-        ( request.session_id
-        , Result.is_ok cached_outcome
-          && Agent_protocol.Session.Delete_request.equal_policy request.policy Remove )
-      | Restore request | Resume request ->
-        ( Agent_protocol.Session_lifecycle.Request.expected request
-          |> Agent_protocol.Session_lifecycle.Expected.reference
-          |> Agent_protocol.Session_ref.session_id
-        , false )
+    let session_id = Session_lifecycle_service.Request.session_id request in
+    let allow_removed =
+      Result.is_ok cached_outcome && Session_lifecycle_service.Request.is_remove request
     in
     let checked =
       Session_registry.read_state t.registry session_id ~authorize:(fun session ->
@@ -4367,6 +4421,7 @@ let handle_lifecycle t context command request =
              && Agent_protocol.Error.equal_code failure.code Session_not_found -> Ok ()
       | result -> result
     in
+    let%bind () = reauthorize () in
     cached_outcome
   | None ->
     (match
@@ -4375,6 +4430,7 @@ let handle_lifecycle t context command request =
          ~key
          ~request_digest:digest
          ~authorize:(fun summary ->
+           let%bind () = reauthorize () in
            if session_visible_to principal summary
            then Ok ()
            else Error (error Permission_denied "session is not visible"))
@@ -4386,7 +4442,7 @@ let handle_lifecycle t context command request =
        (match request with
         | Session_lifecycle_service.Request.Delete request ->
           Connection_context.remove_session_attachments context request.session_id
-        | Restore _ | Resume _ -> ());
+        | Retained_delete _ | Restore _ | Resume _ -> ());
        Ok value
      | Error failure -> Error (Session_lifecycle_service.Failure.error failure))
 ;;
@@ -4497,6 +4553,15 @@ let execute t ~on_release ~actor ~agent_actor context ~inference_budget command 
     handle_command_receipt t ~actor context request
   | Session_delete request ->
     handle_lifecycle t context command (Session_lifecycle_service.Request.Delete request)
+  | Session_retained_delete request ->
+    let open Result.Let_syntax in
+    let%bind reauthorize = retained_authorization t ~actor context request in
+    handle_lifecycle
+      t
+      context
+      ~reauthorize
+      command
+      (Session_lifecycle_service.Request.Retained_delete request)
   | Session_restore request ->
     handle_lifecycle t context command (Session_lifecycle_service.Request.Restore request)
   | Session_resume request ->

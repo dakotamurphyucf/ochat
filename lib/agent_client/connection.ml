@@ -62,6 +62,7 @@ let has_command_receipt = function
   | Session_rebuild _
   | Session_upgrade_prompt _
   | Session_delete _
+  | Session_retained_delete _
   | Session_restore _
   | Session_resume _
   | Permission_respond _
@@ -271,6 +272,24 @@ let with_request_lock t f =
   | Error (exn, backtrace) -> Exn.raise_with_original_backtrace exn backtrace
 ;;
 
+let retained_lifecycle_admission initialized request =
+  let module L = P.Session_lifecycle.Retained_delete in
+  match initialized with
+  | Some (current : P.Initialize.Response.t)
+    when List.mem current.enabled_features L.feature ~equal:String.equal ->
+    if P.Id.Server.equal current.server_id (P.Session_ref.server_id (L.reference request))
+    then Ok ()
+    else
+      Error (P.Error.invalid_request "retained lifecycle target belongs to another host")
+  | Some _ | None ->
+    Error
+      (P.Error.create
+         Incompatible_protocol
+         ~message:"retained lifecycle was not negotiated"
+         ~retryable:false
+         ())
+;;
+
 let request_locked t command =
   let open Result.Let_syntax in
   if Atomic.get t.closed
@@ -288,6 +307,12 @@ let request_locked t command =
          ~retryable:false
          ())
   else (
+    let%bind () =
+      match command with
+      | P.Command.Session_retained_delete request ->
+        retained_lifecycle_admission (Atomic.get t.initialization) request
+      | _ -> Ok ()
+    in
     let%bind intent =
       if not (has_command_receipt command)
       then Ok None
@@ -335,12 +360,31 @@ let request_locked t command =
              | _ -> false)
           | _, _ -> true
         in
+        let lifecycle_affinity =
+          match command, value with
+          | P.Command.Session_retained_delete request, P.Public.Result.Non_history public
+            ->
+            (match P.Public.Result.Non_history.value public with
+             | P.Method_result.Session_retained_delete result ->
+               P.Session_lifecycle.Result.matches_retained_delete result request
+             | _ -> false)
+          | P.Command.Session_retained_delete _, _ -> false
+          | _, _ -> true
+        in
         if not dependency_affinity
         then
           Error
             (P.Error.create
                Interrupted
                ~message:"dependency update response does not match its original request"
+               ~retryable:false
+               ())
+        else if not lifecycle_affinity
+        then
+          Error
+            (P.Error.create
+               Interrupted
+               ~message:"retained lifecycle response does not match its original request"
                ~retryable:false
                ())
         else if
@@ -1293,18 +1337,46 @@ let request_recovery t ~initialized_as command =
     result)
 ;;
 
+let delete_retained_session t ~initialized_as request =
+  with_request_lock t (fun () ->
+    if not (Option.exists (initialization t) ~f:(phys_equal initialized_as))
+    then
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:
+             "connection initialization changed before retained lifecycle admission"
+           ~retryable:false
+           ())
+    else (
+      match non_history_response (request_locked t (Session_retained_delete request)) with
+      | Ok (Session_retained_delete result) -> Ok result
+      | Ok _ ->
+        Error (P.Error.invalid_request "unexpected session.retained_delete result")
+      | Error _ as failure -> failure))
+;;
+
 let pending_identity pending = pending.recovery_identity
 let pending_commands t = Eio.Mutex.use_ro t.mutex (fun () -> t.pending)
 
+let same_pending_authority item current =
+  match item.identity, current with
+  | Some original, Some (current : P.Initialize.Response.t) ->
+    P.Id.Server.equal original.server_id current.server_id
+    && P.Id.Principal.equal original.principal.id current.principal.id
+    &&
+      (match item.command with
+      | Session_retained_delete _ ->
+        String.equal
+          original.principal.authentication_kind
+          current.principal.authentication_kind
+      | _ -> true)
+  | None, _ | _, None -> false
+;;
+
 let adopt_pending t pending =
   Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-    let same_identity item =
-      match item.identity, Atomic.get t.initialization with
-      | Some original, Some current ->
-        P.Id.Server.equal original.server_id current.server_id
-        && P.Id.Principal.equal original.principal.id current.principal.id
-      | None, _ | _, None -> false
-    in
+    let same_identity item = same_pending_authority item (initialization t) in
     if Atomic.get t.closed
     then Error (closed_error ())
     else if not (List.for_all pending ~f:same_identity)
@@ -1338,23 +1410,45 @@ let adopt_pending t pending =
         Ok ())))
 ;;
 
+let retained_receipt_matches_request
+      (request : P.Session_lifecycle.Retained_delete.t)
+      receipt
+  =
+  let expected_session =
+    P.Session_lifecycle.Retained_delete.reference request |> P.Session_ref.session_id
+  in
+  match request.policy, receipt with
+  | Remove, P.Command_receipt.Deleted_session session_id ->
+    P.Id.Session.equal expected_session session_id
+  | Archive, Session_mutation { session_id; mutation } ->
+    P.Id.Session.equal expected_session session_id
+    && Int64.equal
+         mutation.revision
+         (P.Session_lifecycle.Expected.session_revision request.expected)
+  | _, _ -> false
+;;
+
 let reconcile t pending =
   (* A concurrent adopter reads this ledger under the same request lock.
      Keep the terminal receipt and retirement in one admission interval. *)
   with_request_lock t (fun () ->
     let open Result.Let_syntax in
+    let current = initialization t in
     let%bind () =
-      match pending.identity, initialization t with
-      | Some original, Some current
-        when P.Id.Server.equal original.server_id current.server_id
-             && P.Id.Principal.equal original.principal.id current.principal.id -> Ok ()
-      | Some _, Some _ | None, _ | _, None ->
+      if same_pending_authority pending current
+      then Ok ()
+      else
         Error
           (P.Error.create
              Permission_denied
              ~message:"receipt reconciliation requires the original host and principal"
              ~retryable:false
              ())
+    in
+    let%bind () =
+      match pending.command with
+      | Session_retained_delete request -> retained_lifecycle_admission current request
+      | _ -> Ok ()
     in
     let query =
       P.Command_receipt.Request.
@@ -1385,6 +1479,16 @@ let reconcile t pending =
                ~message:"unexpected committed dependency receipt"
                ~retryable:false
                ())
+        | Session_retained_delete request, Committed receipt ->
+          if retained_receipt_matches_request request receipt
+          then Ok ()
+          else
+            Error
+              (P.Error.create
+                 Interrupted
+                 ~message:"retained lifecycle receipt does not match its original request"
+                 ~retryable:false
+                 ())
         | _, _ -> Ok ()
       in
       (match receipt with
