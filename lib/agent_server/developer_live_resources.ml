@@ -776,16 +776,28 @@ let prepare
       ~checkpoint
       ~retain
   =
-  Eio.Mutex.use_rw ~protect:false t.gate (fun () ->
-    prepare_locked
-      t
-      ~handle
-      ~approval_owner
-      ~original_actor
-      ~prompt
-      ~workspace
-      ~checkpoint
-      ~retain)
+  (* [prepare_locked] joins the cancelled owner and preserves any pending
+     workspace cleanup. Release the gate before propagating cancellation so
+     the next preparation or host shutdown can discharge that obligation. *)
+  match
+    Eio.Mutex.use_rw ~protect:false t.gate (fun () ->
+      match
+        prepare_locked
+          t
+          ~handle
+          ~approval_owner
+          ~original_actor
+          ~prompt
+          ~workspace
+          ~checkpoint
+          ~retain
+      with
+      | result -> Ok result
+      | exception (Eio.Cancel.Cancelled _ as exn) ->
+        Error (exn, Stdlib.Printexc.get_raw_backtrace ()))
+  with
+  | Ok result -> result
+  | Error (exn, backtrace) -> Exn.raise_with_original_backtrace exn backtrace
 ;;
 
 let workspace t = Workspace.instance t.workspace_owner
