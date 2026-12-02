@@ -29,3 +29,19 @@
   studio_testing)
  (preprocess
   (pps ppx_jane)))
+
+(library
+ (name studio_trace)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (modules trace_receipt trace_source trace_service)
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source
+  studio_repl
+  studio_testing)
+ (preprocess
+  (pps ppx_jane)))

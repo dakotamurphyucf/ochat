@@ -117,6 +117,10 @@ val open_capture
   -> (Capture.t, Protocol.Error.t) result
 
 val snapshot : t -> Snapshot.t
+
+(** Logical receipt-owner identity. Disclosure still requires a new host read. *)
+val receipt_origin : t -> Protocol.Initialize.Response.t
+
 val await_after : t -> Snapshot.t -> unit
 val authorized : t -> bool
 val close_supported : t -> bool

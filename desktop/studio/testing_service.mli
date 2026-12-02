@@ -30,6 +30,12 @@ module Attempt : sig
 end
 
 module Receipt_link : sig
+  type outcome =
+    | Passed
+    | Failed
+    | Cancelled
+    | Interrupted
+
   type t
 
   val attempt : t -> Attempt.t
@@ -37,6 +43,8 @@ module Receipt_link : sig
   val owner : t -> Protocol.Execution_owner.developer
   val capture_fingerprint : t -> Chatml_source.Digest.t
   val request_fingerprint : t -> Chatml_source.Digest.t
+  val outcome : t -> outcome
+  val graph_fingerprint : t -> Chatml_source.Digest.t option
 end
 
 module Activity : sig
@@ -105,6 +113,10 @@ val open_capture
   -> (Run_capture.t, Protocol.Error.t) result
 
 val snapshot : t -> Snapshot.t
+
+(** Logical receipt-owner identity. Disclosure still requires a new host read. *)
+val receipt_origin : t -> Protocol.Initialize.Response.t
+
 val await_after : t -> Snapshot.t -> unit
 val can_submit : t -> Developer.Kind.t -> bool
 val submit : t -> capture:Run_capture.t -> Plan.t -> (unit, Protocol.Error.t) result

@@ -7,6 +7,7 @@ type t
 
 val create : Connection.t -> feature:string -> (t, Agent_protocol.Error.t) result
 val require_current : t -> (unit, Agent_protocol.Error.t) result
+val is_on_connection : t -> Connection.t -> bool
 
 (** Check the immutable initialize selection used by this live connection.
     Method capability is checked separately by [send]. *)

@@ -234,6 +234,7 @@ let publish t (value : Snapshot.t) =
 ;;
 
 let snapshot t = t.snapshot
+let receipt_origin t = t.endpoint.initialization
 
 let await_after t previous =
   if phys_equal t.snapshot previous then Eio.Promise.await (fst t.changed)

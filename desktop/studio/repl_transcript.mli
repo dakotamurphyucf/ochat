@@ -26,9 +26,17 @@ module Output : sig
 end
 
 module Entry : sig
+  type outcome =
+    | Awaiting_more
+    | Finished
+    | Rejected
+    | Stopped
+
   type t
 
   val key : t -> Agent_protocol.Idempotency_key.t
+  val epoch : t -> Wire.Wire_id.Epoch.t
+  val outcome : t -> outcome
   val source : t -> string
   val output : t -> Output.t list
   val tasks : t -> Task.t list

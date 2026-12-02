@@ -54,3 +54,11 @@ val route
   -> (Developer.Route.t, Protocol.Error.t) result
 
 val close : t -> (unit, Protocol.Error.t) result
+
+(** An independently authorized read of one exact original capture member.
+    A retired or superseded context cannot be reopened through this value. *)
+val read_source
+  :  t
+  -> connection:Agent_client.Connection.t
+  -> Chatml_source.Id.t
+  -> (Protocol.Authoring.Source_read.Read_result.t, Protocol.Error.t) result

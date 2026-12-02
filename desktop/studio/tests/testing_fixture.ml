@@ -126,7 +126,7 @@ let with_host ?(repl = false) ?(source = source) ~sw ~env ~root ~live f =
   |> ok
 ;;
 
-let connect ?lose_first_submit host =
+let connect ?lose_first_submit ?(repl = false) host =
   let inner = S.Embedded.connect_host host |> ok in
   let connection =
     match lose_first_submit with
@@ -165,12 +165,18 @@ let connect ?lose_first_submit host =
       ~implementation_name:"ochat Testing component acceptance"
       ~implementation_version:"1"
       ~features:
-        [ A.Features.core
-        ; A.Features.semantic
-        ; D.Features.run
-        ; D.Features.events
-        ; P.Developer_trace_wire.Features.trace
-        ]
+        ([ A.Features.core
+         ; A.Features.semantic
+         ; D.Features.run
+         ; D.Features.events
+         ; P.Developer_trace_wire.Features.trace
+         ]
+         @
+         if repl
+         then
+           let module R = P.Developer_repl_wire in
+           [ R.Features.repl; R.Features.events; R.Features.close_observed_epoch ]
+         else [])
     |> ok
   in
   require
@@ -277,8 +283,8 @@ let admission ?(input = `String "saved fixture result") connection capture =
     }
 ;;
 
-let with_connection ?lose_first_submit host f =
-  let connection = connect ?lose_first_submit host in
+let with_connection ?lose_first_submit ?repl host f =
+  let connection = connect ?lose_first_submit ?repl host in
   Exn.protect
     ~f:(fun () -> f connection)
     ~finally:(fun () -> C.Connection.close connection)
