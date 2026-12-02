@@ -1,0 +1,57 @@
+(** App-scoped custody of the session controller fibers and their client
+    connections. Call on the Eio domain that owns the runtime. An owned local
+    host outlives these fibers. A borrowed host stays under its original owner. *)
+
+module Authority : sig
+  type t
+
+  val of_initialized : Agent_protocol.Initialize.Response.t -> t
+  val server_id : t -> Agent_protocol.Id.Server.t
+  val principal_id : t -> Agent_protocol.Id.Principal.t
+end
+
+type t
+
+val with_local
+  :  sw:Eio.Switch.t
+  -> env:Eio_unix.Stdenv.base
+  -> ?daemon_options:Agent_server.Daemon.options
+  -> Agent_server.Embedded.options
+  -> f:(t -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
+
+(** [connect] supplies a fresh, exclusively owned client on every successful
+    call, closing any partially opened connection if it is cancelled.
+    [authority] comes from trusted discovery or an earlier verified connection. Every actual connection is verified before session requests. *)
+val with_borrowed
+  :  authority:Authority.t
+  -> connect:(unit -> (Agent_client.Connection.t, Agent_protocol.Error.t) result)
+  -> f:(t -> 'a)
+  -> 'a
+
+val authority : t -> Authority.t
+
+(** Supervise work until the app runtime quits. The callback must observe
+    [quitting] and return after closing its clients. *)
+val supervise
+  :  t
+  -> (quitting:unit Eio.Promise.t -> unit)
+  -> (unit, Agent_protocol.Error.t) result
+
+type connection_failure =
+  | Unavailable of Agent_protocol.Error.t
+  | Authority_changed of Agent_protocol.Error.t
+
+(** A fresh bounded connection, verified against the expected identity and
+    transferred to the caller. On failure the candidate is closed here. *)
+val connect
+  :  t
+  -> max_inbound_event_bytes:int option
+  -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
+       , connection_failure )
+       result
+
+val select_retained
+  :  t
+  -> Agent_protocol.Session_lifecycle.Expected.t
+  -> (unit, Agent_protocol.Error.t) result

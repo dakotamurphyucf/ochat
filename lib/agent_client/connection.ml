@@ -1066,7 +1066,13 @@ let request_recovery t ~initialized_as command =
   let check () =
     if Option.exists (initialization t) ~f:(phys_equal initialized_as)
     then Ok ()
-    else Error (P.Error.create Interrupted ~message:"recovery connection changed" ~retryable:false ())
+    else
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"recovery connection changed"
+           ~retryable:false
+           ())
   in
   with_request_lock t (fun () ->
     let open Result.Let_syntax in
@@ -1122,58 +1128,60 @@ let adopt_pending t pending =
 ;;
 
 let reconcile t pending =
-  let open Result.Let_syntax in
-  let%bind () =
-    match pending.identity, initialization t with
-    | Some original, Some current
-      when P.Id.Server.equal original.server_id current.server_id
-           && P.Id.Principal.equal original.principal.id current.principal.id -> Ok ()
-    | Some _, Some _ | None, _ | _, None ->
-      Error
-        (P.Error.create
-           Permission_denied
-           ~message:"receipt reconciliation requires the original host and principal"
-           ~retryable:false
-           ())
-  in
-  let query =
-    P.Command_receipt.Request.
-      { method_name = P.Command.method_name pending.command
-      ; original_params = P.Command.params pending.command
-      }
-  in
-  let%bind result = request_without_history t (Command_receipt query) in
-  match result with
-  | Command_receipt receipt ->
+  (* A concurrent adopter reads this ledger under the same request lock.
+     Keep the terminal receipt and retirement in one admission interval. *)
+  with_request_lock t (fun () ->
+    let open Result.Let_syntax in
     let%bind () =
-      match pending.command, receipt with
-      | ( P.Command.Prompt_dependencies_update request
-        , P.Command_receipt.Committed (Prompt_dependencies_updated result) ) ->
-        if P.Prompt_dependency_selection.Update_result.matches_request result request
-        then Ok ()
-        else
+      match pending.identity, initialization t with
+      | Some original, Some current
+        when P.Id.Server.equal original.server_id current.server_id
+             && P.Id.Principal.equal original.principal.id current.principal.id -> Ok ()
+      | Some _, Some _ | None, _ | _, None ->
+        Error
+          (P.Error.create
+             Permission_denied
+             ~message:"receipt reconciliation requires the original host and principal"
+             ~retryable:false
+             ())
+    in
+    let query =
+      P.Command_receipt.Request.
+        { method_name = P.Command.method_name pending.command
+        ; original_params = P.Command.params pending.command
+        }
+    in
+    let%bind result = non_history_response (request_locked t (Command_receipt query)) in
+    match result with
+    | Command_receipt receipt ->
+      let%bind () =
+        match pending.command, receipt with
+        | ( P.Command.Prompt_dependencies_update request
+          , P.Command_receipt.Committed (Prompt_dependencies_updated result) ) ->
+          if P.Prompt_dependency_selection.Update_result.matches_request result request
+          then Ok ()
+          else
+            Error
+              (P.Error.create
+                 Interrupted
+                 ~message:"dependency receipt does not match its original request"
+                 ~retryable:false
+                 ())
+        | P.Command.Prompt_dependencies_update _, P.Command_receipt.Committed _ ->
           Error
             (P.Error.create
                Interrupted
-               ~message:"dependency receipt does not match its original request"
+               ~message:"unexpected committed dependency receipt"
                ~retryable:false
                ())
-      | P.Command.Prompt_dependencies_update _, P.Command_receipt.Committed _ ->
-        Error
-          (P.Error.create
-             Interrupted
-             ~message:"unexpected committed dependency receipt"
-             ~retryable:false
-             ())
-      | _, _ -> Ok ()
-    in
-    (match receipt with
-     | Committed _ | Failed _ ->
-       Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-         t.pending <- List.filter t.pending ~f:(fun item -> not (phys_equal item pending)))
-     | Missing | Unavailable | Pending _ -> ());
-    Ok receipt
-  | _ -> Error (P.Error.invalid_request "unexpected command receipt response")
+        | _, _ -> Ok ()
+      in
+      (match receipt with
+       | Committed _ | Failed _ ->
+         t.pending <- List.filter t.pending ~f:(fun item -> not (phys_equal item pending))
+       | Missing | Unavailable | Pending _ -> ());
+      Ok receipt
+    | _ -> Error (P.Error.invalid_request "unexpected command receipt response"))
 ;;
 
 let abandon_pending t pending =

@@ -1,0 +1,166 @@
+open! Core
+module P = Agent_protocol
+module C = Agent_client
+
+module Authority = struct
+  type t =
+    { server_id : P.Id.Server.t
+    ; principal_id : P.Id.Principal.t
+    }
+
+  let of_initialized (response : P.Initialize.Response.t) =
+    { server_id = response.server_id; principal_id = response.principal.id }
+  ;;
+
+  let server_id t = t.server_id
+  let principal_id t = t.principal_id
+
+  let matches t (response : P.Initialize.Response.t) =
+    P.Id.Server.equal t.server_id response.server_id
+    && P.Id.Principal.equal t.principal_id response.principal.id
+  ;;
+end
+
+type t =
+  { authority : Authority.t
+  ; domain : Stdlib.Domain.id
+  ; sw : Eio.Switch.t
+  ; quitting : unit Eio.Promise.t
+  ; open_client : unit -> (C.Connection.t, P.Error.t) result
+  ; select_retained : (P.Session_lifecycle.Expected.t -> (unit, P.Error.t) result) option
+  }
+
+let authority t = t.authority
+
+let closing () =
+  P.Error.create
+    Interrupted
+    ~message:"the application runtime is closing"
+    ~retryable:false
+    ()
+;;
+
+let with_clients ~authority ~open_client ~select_retained ~f =
+  Eio.Switch.run (fun sw ->
+    let quitting, quit = Eio.Promise.create () in
+    let domain = Stdlib.Domain.self () in
+    let t = { authority; domain; sw; quitting; open_client; select_retained } in
+    Exn.protect ~f:(fun () -> f t) ~finally:(fun () -> Eio.Promise.resolve quit ()))
+;;
+
+let with_local ~sw ~env ?daemon_options options ~f =
+  Agent_server.Embedded.with_local_host ~sw ~env ?daemon_options options ~f:(fun host ->
+    match C.Connection.initialization (Agent_server.Embedded.host_connection host) with
+    | None ->
+      Error
+        (P.Error.create
+           Internal_error
+           ~message:"the embedded host has no initialized local authority"
+           ~retryable:false
+           ())
+    | Some initialized ->
+      with_clients
+        ~authority:(Authority.of_initialized initialized)
+        ~open_client:(fun () -> Agent_server.Embedded.connect_host host)
+        ~select_retained:(Some (Agent_server.Embedded.select_session host))
+        ~f)
+;;
+
+let with_borrowed ~authority ~connect ~f =
+  with_clients ~authority ~open_client:connect ~select_retained:None ~f
+;;
+
+let check_domain t =
+  if not (phys_equal t.domain (Stdlib.Domain.self ()))
+  then invalid_arg "session runtime belongs to another Eio domain"
+;;
+
+let supervise t f =
+  check_domain t;
+  if Eio.Promise.is_resolved t.quitting
+  then Error (closing ())
+  else (
+    Eio.Switch.check t.sw;
+    Eio.Fiber.fork ~sw:t.sw (fun () -> f ~quitting:t.quitting);
+    Ok ())
+;;
+
+type connection_failure =
+  | Unavailable of P.Error.t
+  | Authority_changed of P.Error.t
+
+let connect t ~max_inbound_event_bytes =
+  check_domain t;
+  let classify_error (failure : P.Error.t) =
+    match failure.code with
+    | Permission_denied | Unauthenticated -> Authority_changed failure
+    | _ -> Unavailable failure
+  in
+  let open Result.Let_syntax in
+  let%bind connection =
+    if Eio.Promise.is_resolved t.quitting
+    then Error (Unavailable (closing ()))
+    else Result.map_error (t.open_client ()) ~f:classify_error
+  in
+  let transferred = ref false in
+  Exn.protect
+    ~finally:(fun () ->
+      if not !transferred
+      then Eio.Cancel.protect (fun () -> C.Connection.close connection))
+    ~f:(fun () ->
+      let%bind _ =
+        C.Session_handle.initialize
+          ~bounded_history:true
+          ?max_inbound_event_bytes
+          connection
+          ~implementation_name:"ochat-desktop"
+          ~implementation_version:"dev"
+        |> Result.map_error ~f:classify_error
+      in
+      let%bind initialized =
+        Result.of_option
+          (C.Connection.initialization connection)
+          ~error:(Unavailable (closing ()))
+      in
+      if not (Authority.matches t.authority initialized)
+      then
+        Error
+          (Authority_changed
+             (P.Error.create
+                Permission_denied
+                ~message:"the initialized host or authenticated principal changed"
+                ~retryable:false
+                ()))
+      else if
+        not
+          (List.mem
+             initialized.enabled_features
+             P.History_budget.feature
+             ~equal:String.equal)
+      then
+        Error
+          (Unavailable
+             (P.Error.create
+                Incompatible_protocol
+                ~message:"the host did not negotiate bounded session history"
+                ~retryable:false
+                ()))
+      else (
+        transferred := true;
+        Ok (connection, initialized)))
+;;
+
+let select_retained t expected =
+  check_domain t;
+  match t.select_retained with
+  | Some select ->
+    let reference = P.Session_lifecycle.Expected.reference expected in
+    if
+      P.Id.Server.equal
+        (P.Session_ref.server_id reference)
+        (Authority.server_id t.authority)
+    then select expected
+    else Error (P.Error.invalid_request "retained session belongs to another host")
+  | None ->
+    Error (P.Error.invalid_request "retained local selection requires an embedded host")
+;;

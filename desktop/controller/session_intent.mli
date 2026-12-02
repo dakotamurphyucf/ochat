@@ -1,0 +1,64 @@
+(** In-memory bookkeeping for the one app-owned command lane. Original
+    commands stay opaque and can move only through Connection adoption. *)
+
+module Mutation : sig
+  type t =
+    | Create
+    | Attach
+    | Start
+    | Send
+    | Cancel
+    | Detach
+end
+
+module Pending : sig
+  type t
+
+  val identity : t -> Agent_client.Connection.Pending_identity.t
+  val original : t -> Agent_client.Connection.pending_command
+end
+
+module Outcome : sig
+  type 'a t =
+    | Accepted of 'a
+    | Rejected of Agent_protocol.Error.t
+    | Uncertain of Pending.t
+end
+
+type t
+
+val create : unit -> t
+val all : t -> Pending.t list
+val clear : t -> unit
+val contains : t -> Pending.t -> bool
+val has_mutation : t -> Mutation.t -> bool
+
+(** Resolve an attempted mutation against the newly retained intents owned by
+    Connection. The desktop admits at most one command of a given method in
+    this interval. Inconsistent correlation leaves those intents available
+    for readback and refuses further admissions of their method. *)
+val settle
+  :  t
+  -> Mutation.t
+  -> ?key:Agent_protocol.Idempotency_key.t
+  -> before:Agent_client.Connection.pending_command list
+  -> pending:(unit -> Agent_client.Connection.pending_command list)
+  -> ('a, Agent_protocol.Error.t) result
+  -> 'a Outcome.t
+
+type settlement =
+  | Unresolved
+  | Settled
+  | Failed of Mutation.t * Agent_protocol.Error.t
+  | Recovered_create of Agent_protocol.Id.Session.t
+  | Recovered_attach
+  | Recovered_detach
+
+(** Retire an original only on a matching terminal receipt. The receipt
+    carries no attachment authority. *)
+val accept
+  :  t
+  -> Pending.t
+  -> reference:Agent_protocol.Session_ref.t option
+  -> Agent_protocol.Command_receipt.t
+  -> (settlement, Agent_protocol.Error.t) result

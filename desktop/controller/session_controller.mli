@@ -1,0 +1,140 @@
+(** One app-owned session with a retained latest shared projection. All
+    operations run on the runtime's Eio domain. Windows own their bindings and
+    draft input, and can retire a binding independently from session lifetime. *)
+
+module Selection : sig
+  type t =
+    | Create of Agent_protocol.Session.Spec.t
+    | Attach of Agent_protocol.Session_ref.t
+    | Select_retained of Agent_protocol.Session_lifecycle.Expected.t
+end
+
+module Pending : sig
+  type t
+
+  val identity : t -> Agent_client.Connection.Pending_identity.t
+end
+
+module Outcome : sig
+  type 'a t =
+    | Accepted of 'a
+    | Rejected of Agent_protocol.Error.t
+    | Uncertain of Pending.t
+end
+
+module State : sig
+  type t
+  type revision
+
+  type view =
+    | Opening
+    | Unattached of Agent_protocol.Session_ref.t * Agent_protocol.Error.t option
+    | Created_unattached of Agent_protocol.Session_ref.t * Agent_protocol.Error.t option
+    | Ready of
+        { projection : Agent_client.Projection.t
+        ; mode : Agent_protocol.Session.attachment_mode
+        }
+    | Recovering of Agent_client.Projection.t option * Agent_client.Reconnect.status
+    | Failed of Agent_protocol.Error.t
+    | Access_fenced of Agent_protocol.Error.t
+    | Detached
+
+  val revision : t -> revision
+  val compare_revision : revision -> revision -> int
+  val session : t -> Agent_protocol.Session_ref.t option
+  val view : t -> view
+  val pending : t -> Pending.t list
+end
+
+type t
+
+module Binding : sig
+  type t
+
+  val read : t -> State.t option
+
+  (** Returns the newest observation after [revision], or [None] when the
+      binding retires. Keep one waiter and reread at actual UI delivery. *)
+  val await_after : t -> State.revision -> State.t option
+
+  val close : t -> unit
+end
+
+module Request : sig
+  type 'a t
+
+  (** A closed binding, different binding, or changed authority suppresses
+      delivery. Waiting is separate from the app-owned request. *)
+  val await : 'a t -> for_binding:Binding.t -> 'a option
+
+  (** Recheck before applying any result queued in the native scheduler. *)
+  val is_current : 'a t -> for_binding:Binding.t -> bool
+end
+
+(** Default [history_budget] requests up to 24 entries and 512 KiB. The live
+    projection carries the effective negotiated bounds. Exact selection errors
+    and the asynchronous create/attach result appear in [State]. *)
+val open_session
+  :  clock:_ Eio.Time.clock
+  -> runtime:Session_runtime.t
+  -> selection:Selection.t
+  -> mode:Agent_protocol.Session.attachment_mode
+  -> ?history_budget:Agent_protocol.History_budget.t
+  -> ?max_inbound_event_bytes:int
+  -> ?reconnect_policy:Agent_client.Reconnect.policy
+  -> unit
+  -> (t, Agent_protocol.Error.t) result
+
+val bind : t -> (Binding.t, Agent_protocol.Error.t) result
+
+val submit
+  :  t
+  -> binding:Binding.t
+  -> Agent_protocol.Session.Message_content.t
+  -> ( Agent_protocol.Method_result.Send_message.t Outcome.t Request.t
+       , Agent_protocol.Error.t )
+       result
+
+val cancel
+  :  t
+  -> binding:Binding.t
+  -> generation:int
+  -> operation_id:Agent_protocol.Id.Operation.t
+  -> (Agent_protocol.Session.t Outcome.t Request.t, Agent_protocol.Error.t) result
+
+val start
+  :  t
+  -> binding:Binding.t
+  -> queue_if_limited:bool
+  -> (Agent_protocol.Session.t Outcome.t Request.t, Agent_protocol.Error.t) result
+
+val reconcile
+  :  t
+  -> binding:Binding.t
+  -> Pending.t
+  -> ( (Agent_protocol.Command_receipt.t, Agent_protocol.Error.t) result Request.t
+       , Agent_protocol.Error.t )
+       result
+
+val retry_attachment
+  :  t
+  -> binding:Binding.t
+  -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
+
+val detach
+  :  t
+  -> binding:Binding.t
+  -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
+
+(** A separate, bounded read. The caller keeps its own reading anchor. *)
+val history_page
+  :  t
+  -> binding:Binding.t
+  -> position:Agent_protocol.History.Window_request.subscribed_position
+  -> ( (Agent_client.Session_handle.history_page, Agent_protocol.Error.t) result Request.t
+       , Agent_protocol.Error.t )
+       result
+
+(** Retire all bindings, settle client cleanup, and wait for the controller
+    fibers to join. The app runtime also calls this lifecycle on quit. *)
+val close : t -> unit

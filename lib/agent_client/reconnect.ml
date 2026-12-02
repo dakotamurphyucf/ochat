@@ -217,6 +217,17 @@ let connect t =
      | exn -> Error (interrupted ("reconnect failed: " ^ Exn.to_string exn)))
 ;;
 
+let attach_candidate t connection ~force_snapshot =
+  let transferred = ref false in
+  Exn.protect
+    ~finally:(fun () ->
+      if not !transferred then Eio.Cancel.protect (fun () -> Connection.close connection))
+    ~f:(fun () ->
+      let result = reconnect_once t connection ~force_snapshot in
+      transferred := Result.is_ok result;
+      result)
+;;
+
 let rec reconnect_until t attempt ~force_snapshot =
   if attempts_exhausted t.policy attempt
   then Error (interrupted "maximum reconnect attempts exhausted")
@@ -231,10 +242,9 @@ let rec reconnect_until t attempt ~force_snapshot =
         reconnect_until t (attempt + 1) ~force_snapshot
       | Error _ as failure -> failure
       | Ok connection ->
-        (match reconnect_once t connection ~force_snapshot with
+        (match attach_candidate t connection ~force_snapshot with
          | Ok handle -> Ok (connection, handle)
          | Error failure ->
-           Connection.close connection;
            if failure.retryable
            then (
              report_error t failure;
@@ -299,6 +309,7 @@ let make
       ~sw
       ~clock
       ~connection
+      ~initialized_as
       ~reconnect
       ~session_id
       ~mode
@@ -319,8 +330,17 @@ let make
         response.limits.max_event_bytes)
     | specified, _ -> specified
   in
-  let%bind () = initialize ?history_budget ?max_inbound_event_bytes connection in
-  let%bind identity = initialized_identity connection in
+  let%bind identity =
+    match initialized_as with
+    | None ->
+      let%bind () = initialize ?history_budget ?max_inbound_event_bytes connection in
+      initialized_identity connection
+    | Some expected ->
+      let%bind actual = initialized_identity connection in
+      if not (phys_equal actual expected)
+      then Error (interrupted "connection initialization changed before session attach")
+      else Ok actual
+  in
   let owner = ref None in
   let handle_update projection =
     Option.iter !owner ~f:(fun t -> install_projection t projection)
@@ -366,6 +386,7 @@ let attach
       ~sw
       ~clock
       ~connection
+      ?initialized_as
       ~reconnect
       ~session_id
       ~mode
@@ -381,6 +402,7 @@ let attach
     ~sw
     ~clock
     ~connection
+    ~initialized_as
     ~reconnect
     ~session_id
     ~mode

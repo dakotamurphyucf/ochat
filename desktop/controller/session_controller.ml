@@ -1,0 +1,620 @@
+open! Core
+module P = Agent_protocol
+module C = Agent_client
+
+module Selection = struct
+  type t =
+    | Create of P.Session.Spec.t
+    | Attach of P.Session_ref.t
+    | Select_retained of P.Session_lifecycle.Expected.t
+end
+
+module Mutation = Session_intent.Mutation
+module Pending = Session_intent.Pending
+module Outcome = Session_intent.Outcome
+module State = Session_view.State
+module Binding = Session_view.Binding
+module Request = Session_view.Request
+
+type clock = Clock : _ Eio.Time.clock -> clock
+type receipt_result = (P.Command_receipt.t, P.Error.t) result
+
+type work =
+  | Idle
+  | Running
+  | Checking of Pending.t * receipt_result Eio.Promise.t
+
+type t =
+  { runtime : Session_runtime.t
+  ; clock : clock
+  ; mode : P.Session.attachment_mode
+  ; history_budget : P.History_budget.t
+  ; max_inbound_event_bytes : int option
+  ; reconnect_policy : C.Reconnect.policy option
+  ; jobs : (Eio.Switch.t -> unit) Eio.Stream.t
+  ; view : Session_view.t
+  ; joined : unit Eio.Promise.t
+  ; intents : Session_intent.t
+  ; mutable work : work
+  ; mutable reference : P.Session_ref.t option
+  ; mutable manager : C.Reconnect.t option
+  }
+
+let error code ~retryable message = P.Error.create code ~message ~retryable ()
+let closed () = error Interrupted ~retryable:false "the session controller is closing"
+let conflict message = error Conflict ~retryable:true message
+let unresolved () = conflict "check the original command receipt before trying again"
+
+let is_access_error (failure : P.Error.t) =
+  match failure.code with
+  | Permission_denied | Unauthenticated -> true
+  | _ -> false
+;;
+
+let is_fenced t = Session_view.is_fenced t.view
+let fence t failure = Session_view.fence t.view failure
+let current t = Session_view.current t.view
+let has_pending t = Session_intent.has_mutation t.intents
+
+let set_view t view =
+  Session_view.publish
+    t.view
+    ~session:t.reference
+    ~pending:(Session_intent.all t.intents)
+    view
+;;
+
+let settle_command t mutation ?key ~before ~pending result =
+  let originals = Session_intent.all t.intents in
+  let outcome = Session_intent.settle t.intents mutation ?key ~before ~pending result in
+  if not (phys_equal originals (Session_intent.all t.intents)) then set_view t (current t);
+  outcome
+;;
+
+let check_binding t (binding : Binding.t) =
+  Session_view.check_domain t.view;
+  if not (Binding.belongs_to binding t.view && Binding.active binding)
+  then Error (closed ())
+  else (
+    match current t with
+    | Access_fenced failure -> Error failure
+    | _ -> Ok ())
+;;
+
+let bind t =
+  Session_view.check_domain t.view;
+  if Session_view.is_stopping t.view
+  then Error (closed ())
+  else Ok (Binding.create t.view)
+;;
+
+let schedule t ~binding ~work ~response ~resolve run =
+  let ticket = Request.create binding response in
+  t.work <- work;
+  (* Admission holds [work] until the worker finishes, so the single-slot
+     mailbox has space without waiting for the service or the view. *)
+  Eio.Stream.add t.jobs (fun client_scope ->
+    Exn.protect
+      ~finally:(fun () -> t.work <- Idle)
+      ~f:(fun () -> Eio.Promise.resolve resolve (run client_scope)));
+  ticket
+;;
+
+let admit t ~binding run =
+  match t.work with
+  | Running | Checking _ -> Error (conflict "a session command is already in progress")
+  | Idle ->
+    let response, resolve = Eio.Promise.create () in
+    Ok (schedule t ~binding ~work:Running ~response ~resolve run)
+;;
+
+let new_connection t =
+  match
+    Session_runtime.connect t.runtime ~max_inbound_event_bytes:t.max_inbound_event_bytes
+  with
+  | Ok _ as success -> success
+  | Error (Unavailable failure) -> Error failure
+  | Error (Authority_changed failure) ->
+    fence t failure;
+    Error failure
+;;
+
+let reconnect_client t () =
+  match current t with
+  | Access_fenced failure -> Error failure
+  | _ ->
+    if Session_view.is_stopping t.view
+    then Error (closed ())
+    else Result.map (new_connection t) ~f:fst
+;;
+
+let with_connection t f =
+  Result.bind (new_connection t) ~f:(fun (connection, _) ->
+    Exn.protect
+      ~finally:(fun () -> Eio.Cancel.protect (fun () -> C.Connection.close connection))
+      ~f:(fun () -> f connection))
+;;
+
+let server_id t =
+  Session_runtime.authority t.runtime |> Session_runtime.Authority.server_id
+;;
+
+let reference t session_id = P.Session_ref.create ~server_id:(server_id t) ~session_id
+
+let refresh t manager projection =
+  match
+    ( C.Reconnect.status manager
+    , C.Reconnect.attachment manager
+    , C.Projection.history_budget projection
+    , C.Projection.synchronization projection )
+  with
+  | Connected, Some attachment, Some _, Current ->
+    set_view t (Ready { projection; mode = attachment.mode })
+  | status, _, _, _ -> set_view t (Recovering (Some projection, status))
+;;
+
+let projection = function
+  | State.Ready { projection; _ } -> Some projection
+  | Recovering (projection, _) -> projection
+  | _ -> None
+;;
+
+let attach t ~client_scope reference =
+  match new_connection t with
+  | Error failure -> Outcome.Rejected failure
+  | Ok (connection, initialized_as) ->
+    let (Clock clock) = t.clock in
+    let transferred = ref false in
+    Exn.protect
+      ~finally:(fun () ->
+        if not !transferred
+        then Eio.Cancel.protect (fun () -> C.Connection.close connection))
+      ~f:(fun () ->
+        let on_status = function
+          | C.Reconnect.Connected -> ()
+          | Failed failure when is_access_error failure -> fence t failure
+          | status ->
+            Option.iter t.manager ~f:(fun _ ->
+              set_view t (Recovering (projection (current t), status)))
+        in
+        let on_update projection =
+          Option.iter t.manager ~f:(fun manager -> refresh t manager projection)
+        in
+        let on_error failure = if is_access_error failure then fence t failure in
+        let result =
+          C.Reconnect.attach
+            ~sw:client_scope
+            ~clock
+            ~connection
+            ~initialized_as
+            ~reconnect:(Some (reconnect_client t))
+            ~session_id:(P.Session_ref.session_id reference)
+            ~mode:t.mode
+            ~history_budget:t.history_budget
+            ?max_inbound_event_bytes:t.max_inbound_event_bytes
+            ?policy:t.reconnect_policy
+            ~on_status
+            ~on_update
+            ~on_error
+            ()
+        in
+        let settled =
+          settle_command
+            t
+            Attach
+            ~before:[]
+            ~pending:(fun () -> C.Connection.pending_commands connection)
+            result
+        in
+        match settled with
+        | Accepted manager ->
+          transferred := true;
+          t.manager <- Some manager;
+          refresh t manager (C.Reconnect.projection manager);
+          Outcome.Accepted ()
+        | Rejected failure ->
+          if is_access_error failure then fence t failure;
+          Rejected failure
+        | Uncertain token -> Uncertain token)
+;;
+
+let create t spec =
+  let open Result.Let_syntax in
+  with_connection t (fun connection ->
+    let%map key =
+      P.Id.Transaction.create ()
+      |> P.Id.Transaction.to_string
+      |> P.Idempotency_key.of_string
+    in
+    let command =
+      P.Command.Session_create
+        { spec; requested_mode = None; subscribe = false; idempotency_key = key }
+    in
+    let result =
+      match C.Connection.request connection command with
+      | Ok (Session_create { session; attachment = None; _ }) ->
+        let target = reference t session.id in
+        t.reference <- Some target;
+        set_view t Opening;
+        Ok target
+      | Ok _ -> Error (P.Error.invalid_request "unexpected result from unattached create")
+      | Error _ as failure -> failure
+    in
+    settle_command
+      t
+      Create
+      ~key
+      ~before:[]
+      ~pending:(fun () -> C.Connection.pending_commands connection)
+      result)
+;;
+
+let set_unattached t target ~created reason =
+  let view : State.view =
+    if created then Created_unattached (target, reason) else Unattached (target, reason)
+  in
+  set_view t view
+;;
+
+let attach_reference t ~client_scope target ~created =
+  t.reference <- Some target;
+  set_view t Opening;
+  let outcome = attach t ~client_scope target in
+  let set_failure failure = set_unattached t target ~created (Some failure) in
+  (match outcome with
+   | Accepted () -> ()
+   | Rejected failure -> set_failure failure
+   | Uncertain _ -> set_failure (unresolved ()));
+  outcome
+;;
+
+let open_selection t ~client_scope selection =
+  let attach_existing target =
+    if P.Id.Server.equal (P.Session_ref.server_id target) (server_id t)
+    then ignore (attach_reference t ~client_scope target ~created:false : unit Outcome.t)
+    else
+      fence t (error Permission_denied ~retryable:false "session belongs to another host")
+  in
+  match selection with
+  | Selection.Attach target -> attach_existing target
+  | Select_retained expected ->
+    let target = P.Session_lifecycle.Expected.reference expected in
+    if not (P.Id.Server.equal (P.Session_ref.server_id target) (server_id t))
+    then
+      fence
+        t
+        (error
+           Permission_denied
+           ~retryable:false
+           "retained session belongs to another host")
+    else (
+      t.reference <- Some target;
+      match Session_runtime.select_retained t.runtime expected with
+      | Ok () -> attach_existing target
+      | Error failure ->
+        if is_access_error failure then fence t failure else set_view t (Failed failure))
+  | Create spec ->
+    (match create t spec with
+     | Ok (Accepted target) ->
+       ignore (attach_reference t ~client_scope target ~created:true : unit Outcome.t)
+     | Error failure | Ok (Rejected failure) -> set_view t (Failed failure)
+     | Ok (Uncertain _) -> set_view t (Failed (unresolved ())))
+;;
+
+let close_manager t =
+  let manager = t.manager in
+  t.manager <- None;
+  Option.iter manager ~f:C.Reconnect.close
+;;
+
+let cleanup t =
+  Session_view.stop t.view;
+  Eio.Cancel.protect (fun () ->
+    Exn.protect
+      ~finally:(fun () -> close_manager t)
+      ~f:(fun () ->
+        let (Clock clock) = t.clock in
+        Option.iter t.manager ~f:(fun manager ->
+          if
+            (not (is_fenced t || has_pending t Detach))
+            && Option.is_some (C.Reconnect.attachment manager)
+          then
+            ignore
+              (Eio.Time.with_timeout clock 1. (fun () ->
+                 Result.map_error (C.Reconnect.detach manager) ~f:(fun error ->
+                   `Error error))
+               : (unit, [ `Error of P.Error.t | `Timeout ]) result))))
+;;
+
+exception Client_scope_closed
+
+let run t ~finish selection ~quitting =
+  Exn.protect
+    ~finally:(fun () ->
+      ignore (Eio.Stream.take_nonblocking t.jobs : (Eio.Switch.t -> unit) option);
+      t.work <- Idle;
+      t.reference <- None;
+      Session_intent.clear t.intents;
+      Eio.Promise.resolve finish ())
+    ~f:(fun () ->
+      try
+        Eio.Cancel.sub (fun custody ->
+          Eio.Switch.run (fun client_scope ->
+            Exn.protect
+              ~finally:(fun () -> cleanup t)
+              ~f:(fun () ->
+                Eio.Fiber.first
+                  (fun () ->
+                     open_selection t ~client_scope selection;
+                     t.work <- Idle;
+                     let rec work () =
+                       let run = Eio.Stream.take t.jobs in
+                       run client_scope;
+                       work ()
+                     in
+                     work ())
+                  (fun () ->
+                     Eio.Fiber.first
+                       (fun () -> Eio.Promise.await (Session_view.stopping t.view))
+                       (fun () -> Eio.Promise.await quitting);
+                     Session_view.stop t.view));
+            (* A reconnect factory or renewal may still be in flight after
+               closing the current connection. Cancel that child scope and join
+               it here before the runtime releases its host. *)
+            Eio.Cancel.cancel custody Client_scope_closed))
+      with
+      | Eio.Cancel.Cancelled Client_scope_closed -> ())
+;;
+
+let open_session
+      ~clock
+      ~runtime
+      ~selection
+      ~mode
+      ?history_budget
+      ?max_inbound_event_bytes
+      ?reconnect_policy
+      ()
+  =
+  let open Result.Let_syntax in
+  let%bind history_budget =
+    match history_budget with
+    | Some budget -> Ok budget
+    | None -> P.History_budget.create ~max_entries:24 ~max_bytes:(512 * 1024)
+  in
+  let joined, finish = Eio.Promise.create () in
+  let t =
+    { runtime
+    ; clock = Clock clock
+    ; mode
+    ; history_budget
+    ; max_inbound_event_bytes
+    ; reconnect_policy
+    ; jobs = Eio.Stream.create 1
+    ; view = Session_view.create ()
+    ; joined
+    ; intents = Session_intent.create ()
+    ; work = Running
+    ; reference = None
+    ; manager = None
+    }
+  in
+  let%map () = Session_runtime.supervise runtime (run t ~finish selection) in
+  t
+;;
+
+let close t =
+  Session_view.check_domain t.view;
+  Session_view.stop t.view;
+  Eio.Promise.await t.joined
+;;
+
+let ready t =
+  match current t, t.manager with
+  | Ready { projection; mode }, Some manager ->
+    let session = (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session in
+    Ok (manager, session, mode)
+  | Access_fenced failure, _ -> Error failure
+  | _ ->
+    Error (error Interrupted ~retryable:true "a current session attachment is required")
+;;
+
+let writable t =
+  let open Result.Let_syntax in
+  let%bind manager, session, mode = ready t in
+  match mode with
+  | Read_only ->
+    Error
+      (error Permission_denied ~retryable:false "this session attachment is read-only")
+  | Read_write | Owner_read_write -> Ok (manager, session)
+;;
+
+let command t ~binding mutation ~prepare run =
+  let open Result.Let_syntax in
+  let%bind () = check_binding t binding in
+  if has_pending t mutation
+  then Error (unresolved ())
+  else (
+    let%bind _ = prepare t in
+    admit t ~binding (fun _ ->
+      match prepare t with
+      | Error failure -> Outcome.Rejected failure
+      | Ok manager ->
+        let before = C.Reconnect.pending_commands manager in
+        let result = run manager in
+        settle_command
+          t
+          mutation
+          ~before
+          ~pending:(fun () -> C.Reconnect.pending_commands manager)
+          result))
+;;
+
+let submit t ~binding content =
+  let prepare t =
+    let open Result.Let_syntax in
+    let%bind manager, session = writable t in
+    if P.Session.equal_desired_state session.desired_state Running
+    then Ok manager
+    else Error (error Invalid_state ~retryable:false "the session must be started first")
+  in
+  command t ~binding Send ~prepare (fun manager ->
+    C.Reconnect.send_message manager content)
+;;
+
+let cancel t ~binding ~generation ~operation_id =
+  let prepare t =
+    let open Result.Let_syntax in
+    let%bind manager, session = writable t in
+    match session.active_operation with
+    | Some operation
+      when Int.equal generation session.generation
+           && Int.equal generation operation.generation
+           && P.Id.Operation.equal operation_id operation.id -> Ok manager
+    | _ -> Error (conflict "the selected operation is no longer active")
+  in
+  command t ~binding Cancel ~prepare (fun manager ->
+    C.Reconnect.cancel_operation manager operation_id)
+;;
+
+let start t ~binding ~queue_if_limited =
+  let prepare t =
+    let open Result.Let_syntax in
+    let%bind manager, session = writable t in
+    match session.observed_state with
+    | Stopped -> Ok manager
+    | _ -> Error (error Invalid_state ~retryable:false "the session is not stopped")
+  in
+  command t ~binding Start ~prepare (fun manager ->
+    C.Reconnect.start manager ~queue_if_limited)
+;;
+
+let detach t ~binding =
+  let prepare t = Result.map (ready t) ~f:(fun (manager, _, _) -> manager) in
+  command t ~binding Detach ~prepare (fun manager ->
+    let result = C.Reconnect.detach manager in
+    (match result with
+     | Error { code = Conflict; retryable = true; _ } -> ()
+     | Ok () ->
+       close_manager t;
+       set_view t Detached
+     | Error failure ->
+       close_manager t;
+       set_view t (Failed failure));
+    result)
+;;
+
+let history_page t ~binding ~position =
+  let open Result.Let_syntax in
+  let%bind () = check_binding t binding in
+  let%bind _ = ready t in
+  admit t ~binding (fun _ ->
+    let%bind manager, _, _ = ready t in
+    let result = C.Reconnect.history_page manager ~position in
+    (match result with
+     | Error failure when is_access_error failure ->
+       fence t failure;
+       close_manager t
+     | _ -> ());
+    result)
+;;
+
+let retry_attachment t ~binding =
+  let target () =
+    match current t with
+    | Created_unattached (reference, _) when not (has_pending t Attach) ->
+      Ok (reference, true)
+    | Unattached (reference, _) when not (has_pending t Attach) -> Ok (reference, false)
+    | Created_unattached _ | Unattached _ -> Error (unresolved ())
+    | Access_fenced failure -> Error failure
+    | _ ->
+      Error (error Invalid_state ~retryable:false "no unfinished attachment is selected")
+  in
+  let open Result.Let_syntax in
+  let%bind () = check_binding t binding in
+  let%bind _ = target () in
+  admit t ~binding (fun client_scope ->
+    match target () with
+    | Error failure -> Outcome.Rejected failure
+    | Ok (target, created) -> attach_reference t ~client_scope target ~created)
+;;
+
+let read_receipt t (token : Pending.t) =
+  let fresh () =
+    with_connection t (fun connection ->
+      let open Result.Let_syntax in
+      let%bind () = C.Connection.adopt_pending connection [ Pending.original token ] in
+      C.Connection.reconcile connection (Pending.original token))
+  in
+  match t.manager with
+  | Some manager ->
+    (match C.Reconnect.status manager with
+     | Connected -> C.Reconnect.reconcile manager (Pending.original token)
+     | Failed _ ->
+       close_manager t;
+       fresh ()
+     | Disconnected | Reconnecting _ ->
+       Error
+         (error Interrupted ~retryable:true "wait for the verified session connection"))
+  | None -> fresh ()
+;;
+
+let accept_receipt t token receipt =
+  let open Result.Let_syntax in
+  let%map settlement =
+    Session_intent.accept t.intents token ~reference:t.reference receipt
+  in
+  let update_attachment reason =
+    let created =
+      match current t with
+      | Created_unattached _ -> true
+      | _ -> false
+    in
+    Option.iter t.reference ~f:(fun target -> set_unattached t target ~created reason)
+  in
+  (match settlement with
+   | Unresolved -> ()
+   | Settled -> set_view t (current t)
+   | Failed (mutation, failure) ->
+     (match mutation, current t with
+      | (Create | Detach), _ -> set_view t (Failed failure)
+      | Attach, Created_unattached (target, _) ->
+        set_view t (Created_unattached (target, Some failure))
+      | Attach, _ -> set_view t (Failed failure)
+      | _ -> set_view t (current t))
+   | Recovered_create session_id ->
+     let target = reference t session_id in
+     t.reference <- Some target;
+     set_view t (Created_unattached (target, None))
+   | Recovered_attach -> update_attachment None
+   | Recovered_detach -> set_view t Detached);
+  receipt
+;;
+
+let reconcile t ~binding token =
+  let open Result.Let_syntax in
+  let%bind () = check_binding t binding in
+  if not (Session_intent.contains t.intents token)
+  then Error (P.Error.invalid_request "the original command is no longer pending here")
+  else (
+    match t.work with
+    | Checking (current, response) when phys_equal current token ->
+      Ok (Request.create binding response)
+    | Running | Checking _ -> Error (conflict "a session command is already in progress")
+    | Idle ->
+      let response, resolve = Eio.Promise.create () in
+      Ok
+        (schedule
+           t
+           ~binding
+           ~work:(Checking (token, response))
+           ~response
+           ~resolve
+           (fun _ ->
+              if is_fenced t
+              then
+                Error (error Permission_denied ~retryable:false "session access changed")
+              else (
+                let%bind receipt = read_receipt t token in
+                accept_receipt t token receipt))))
+;;

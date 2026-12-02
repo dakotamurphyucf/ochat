@@ -14,6 +14,7 @@ type t =
   ; mutable projection : Projection.t
   ; mutable last_error : Agent_protocol.Error.t option
   ; mutable closed : bool
+  ; mutable release_hook : Eio.Switch.hook
   ; mutable detached : bool
   ; detach_key : Agent_protocol.Idempotency_key.t
   ; mutable detach_attempted : bool
@@ -191,6 +192,8 @@ let mark_closed t =
     if not t.closed
     then (
       t.closed <- true;
+      Eio.Switch.remove_hook t.release_hook;
+      t.release_hook <- Eio.Switch.null_hook;
       Option.iter t.notification_lease ~f:Connection.release_notifications;
       Eio.Promise.resolve t.closed_resolver ()))
 ;;
@@ -353,6 +356,7 @@ let make_handle
           ; projection
           ; last_error = None
           ; closed = false
+          ; release_hook = Eio.Switch.null_hook
           ; detached = false
           ; detach_key
           ; detach_attempted = false
@@ -360,7 +364,7 @@ let make_handle
           ; closed_resolver
           }
         in
-        Eio.Switch.on_release sw (fun () -> mark_closed t);
+        t.release_hook <- Eio.Switch.on_release_cancellable sw (fun () -> mark_closed t);
         Option.iter notification_lease ~f:(fun lease ->
           Eio.Fiber.fork ~sw (fun () -> read_notifications t lease));
         Option.iter attachment.owner_lease ~f:(fun lease ->

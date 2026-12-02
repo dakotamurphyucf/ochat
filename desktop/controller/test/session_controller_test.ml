@@ -1,0 +1,972 @@
+open! Core
+module P = Agent_protocol
+module C = Agent_client
+module Embedded = Agent_server.Embedded
+module Controller = Ochat_desktop_session.Session_controller
+module Runtime = Ochat_desktop_session.Session_runtime
+module State = Controller.State
+module Binding = Controller.Binding
+
+let ok = function
+  | Ok value -> value
+  | Error failure -> raise_s [%sexp (failure : P.Error.t)]
+;;
+
+let expect_code code = function
+  | Error failure -> [%test_eq: P.Error.code] failure.P.Error.code code
+  | Ok _ -> failwith "expected protocol failure"
+;;
+
+let await binding request =
+  Controller.Request.await request ~for_binding:binding |> Option.value_exn
+;;
+
+let accepted = function
+  | Controller.Outcome.Accepted value -> value
+  | Rejected failure -> raise_s [%sexp (failure : P.Error.t)]
+  | Uncertain _ -> failwith "unexpected uncertain command"
+;;
+
+let uncertain = function
+  | Controller.Outcome.Uncertain token -> token
+  | Rejected failure -> raise_s [%sexp (failure : P.Error.t)]
+  | Accepted _ -> failwith "unexpected accepted command"
+;;
+
+let rec observe binding ~find state =
+  match find (State.view state) with
+  | Some result -> state, result
+  | None ->
+    let next = Binding.await_after binding (State.revision state) |> Option.value_exn in
+    observe binding ~find next
+;;
+
+let observe binding ~find =
+  observe binding ~find (Binding.read binding |> Option.value_exn)
+;;
+
+let ready binding =
+  observe binding ~find:(function
+    | Ready { projection; mode } -> Some (projection, mode)
+    | Access_fenced failure
+    | Failed failure
+    | Unattached (_, Some failure)
+    | Created_unattached (_, Some failure) -> raise_s [%sexp (failure : P.Error.t)]
+    | _ -> None)
+;;
+
+let fields projection = P.Public.Snapshot.fields (C.Projection.snapshot projection)
+
+let current_session binding ~find =
+  observe binding ~find:(function
+    | Ready { projection; _ } -> find projection (fields projection).session
+    | Failed failure | Access_fenced failure -> raise_s [%sexp (failure : P.Error.t)]
+    | _ -> None)
+  |> snd
+;;
+
+let idle binding =
+  current_session binding ~find:(fun projection session ->
+    match session.P.Session.observed_state with
+    | Idle -> Some projection
+    | _ -> None)
+;;
+
+let content text = P.Session.Message_content.{ kind = Plain_text; text; attachments = [] }
+
+let reconnect_policy =
+  { C.Reconnect.default_policy with
+    initial_delay = Time_ns.Span.zero
+  ; jitter_ratio = 0.
+  ; maximum_attempts = Some 1
+  }
+;;
+
+let start_controller env runtime selection mode =
+  Controller.open_session
+    ~clock:(Eio.Stdenv.clock env)
+    ~runtime
+    ~selection
+    ~mode
+    ~reconnect_policy
+    ()
+  |> ok
+;;
+
+let with_fixture f =
+  Eio_main.run (fun env ->
+    Mirage_crypto_rng_unix.use_default ();
+    let nonce = P.Id.Transaction.(create () |> to_string) in
+    let path = "/tmp/ochat-desktop-controller-" ^ nonce in
+    let root = Eio.Path.(Eio.Stdenv.fs env / path) in
+    Eio.Path.mkdir ~perm:0o700 root;
+    Exn.protect
+      ~finally:(fun () -> Eio.Path.rmtree ~missing_ok:true root)
+      ~f:(fun () ->
+        let workspace = Filename.concat path "workspace" in
+        let prompt_file = Filename.concat path "agent.chatmd" in
+        Eio.Path.mkdir ~perm:0o700 Eio.Path.(root / "workspace");
+        Eio.Path.save
+          ~create:(`Exclusive 0o600)
+          Eio.Path.(root / "agent.chatmd")
+          "<developer>You are a desktop controller test agent.</developer>";
+        let options =
+          Embedded.
+            { workspace
+            ; prompt_file
+            ; tool_dir = workspace
+            ; home = Some path
+            ; storage = Agent_server.Local_storage.Transient
+            ; start_immediately = true
+            ; permission_profile = default_permission_profile
+            ; attachment_mode = Read_write
+            ; event_capacity = 128
+            }
+        in
+        Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 12. (fun () ->
+          Eio.Switch.run (fun sw -> f env sw options))))
+;;
+
+let inference post_stream =
+  { Agent_server.Daemon.default_options with
+    inference_policy =
+      Agent_server_test_support.inference_policy
+        ~default_model:"fixture-model"
+        ~post_stream
+  }
+;;
+
+let request_result result =
+  P.Public.Result.Non_history.of_internal result
+  |> Result.map ~f:(fun value -> P.Public.Result.Non_history value)
+;;
+
+let latest_page controller binding =
+  Controller.history_page controller ~binding ~position:Latest
+  |> ok
+  |> await binding
+  |> ok
+;;
+
+let admitted_operation binding =
+  current_session binding ~find:(fun _ session -> session.P.Session.active_operation)
+;;
+
+let wait_terminal binding id =
+  current_session binding ~find:(fun projection _ ->
+    match C.Projection.terminal_operation projection with
+    | Some operation when P.Id.Operation.equal operation.id id -> Some operation
+    | Some _ | None -> None)
+;;
+
+let live_workflow () =
+  with_fixture (fun env sw options ->
+    let entered, enter = Eio.Promise.create () in
+    let calls = ref 0 in
+    let daemon_options =
+      inference (fun ~sw:_ ~inputs:_ ->
+        Int.incr calls;
+        Eio.Promise.resolve enter ();
+        Eio.Fiber.await_cancel ())
+    in
+    let spec = Embedded.session_spec options |> ok in
+    let retired =
+      Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
+        let controller = start_controller env runtime (Create spec) Read_write in
+        let first = Controller.bind controller |> ok in
+        let second = Controller.bind controller |> ok in
+        let service = Controller.bind controller |> ok in
+        let projection = idle service in
+        let budget = C.Projection.history_budget projection |> Option.value_exn in
+        assert (budget.max_entries <= 24);
+        assert (budget.max_bytes <= 512 * 1024);
+        [%test_eq: int] !calls 0;
+        let earlier = Binding.read second |> Option.value_exn in
+        let woke, wake = Eio.Promise.create () in
+        let lane_free, free_lane = Eio.Promise.create () in
+        let delivered, deliver = Eio.Promise.create () in
+        Eio.Fiber.fork ~sw (fun () ->
+          assert (Option.is_some (Binding.await_after second (State.revision earlier)));
+          Eio.Promise.resolve wake ();
+          Eio.Promise.await lane_free;
+          Eio.Promise.resolve deliver (Binding.read second |> Option.value_exn));
+        let exact = "  exact π draft\nsecond line\t " in
+        let send = Controller.submit controller ~binding:first (content exact) |> ok in
+        Binding.close first;
+        assert (Option.is_none (Controller.Request.await send ~for_binding:first));
+        Eio.Promise.await entered;
+        Eio.Promise.await woke;
+        let operation = admitted_operation service in
+        expect_code
+          Conflict
+          (Controller.cancel
+             controller
+             ~binding:service
+             ~generation:(operation.generation + 1)
+             ~operation_id:operation.id);
+        expect_code
+          Conflict
+          (Controller.cancel
+             controller
+             ~binding:service
+             ~generation:operation.generation
+             ~operation_id:(P.Id.Operation.create ()));
+        Controller.cancel
+          controller
+          ~binding:service
+          ~generation:operation.generation
+          ~operation_id:operation.id
+        |> ok
+        |> await service
+        |> accepted
+        |> ignore;
+        let terminal = wait_terminal service operation.id in
+        (match terminal.state with
+         | Cancelled -> ()
+         | _ -> raise_s [%sexp (terminal : P.Operation.t)]);
+        (* The UI lane has held its wake since the first reduced update.
+           Delivery rereads the terminal observation without a following push. *)
+        let newest = Binding.read service |> Option.value_exn in
+        Eio.Promise.resolve free_lane ();
+        let seen = Eio.Promise.await delivered in
+        assert (State.compare_revision (State.revision seen) (State.revision newest) >= 0);
+        (match State.view seen with
+         | Ready { projection; _ } ->
+           let terminal =
+             C.Projection.terminal_operation projection |> Option.value_exn
+           in
+           [%test_eq: P.Id.Operation.t] terminal.id operation.id
+         | _ -> failwith "the delivered latest observation lost the terminal view");
+        let reopened = Controller.bind controller |> ok in
+        assert (
+          phys_equal
+            (Binding.read service |> Option.value_exn)
+            (Binding.read reopened |> Option.value_exn));
+        let page = latest_page controller reopened in
+        let text entry =
+          let module Payload = History_entry.Payload in
+          match P.Public_history.full_payload entry with
+          | Some payload ->
+            (match Payload.Semantic.view (Payload.semantic payload) with
+             | Message { role = User; content = [ Text { text; _ } ]; _ } -> Some text
+             | _ -> None)
+          | None ->
+            (match entry.P.Public_history.body with
+             | Visible (Message { role = User; content = [ Text text ]; _ }) -> Some text
+             | _ -> None)
+        in
+        let texts = List.filter_map page.window.entries ~f:text in
+        [%test_eq: string list] texts [ exact ];
+        assert (List.length page.window.entries <= budget.max_entries);
+        [%test_eq: int] !calls 1;
+        let target = State.session newest |> Option.value_exn in
+        let read_only = start_controller env runtime (Attach target) Read_only in
+        let viewer = Controller.bind read_only |> ok in
+        let _, (_, mode) = ready viewer in
+        [%test_eq: P.Session.attachment_mode] mode Read_only;
+        expect_code
+          Permission_denied
+          (Controller.submit read_only ~binding:viewer (content "no"));
+        Ok reopened)
+      |> ok
+    in
+    assert (Option.is_none (Binding.read retired)));
+  print_endline
+    "bounded live Embedded session, exact submission, identified cancellation, and \
+     coalesced bindings"
+;;
+
+module Harness = struct
+  type t =
+    { host : Embedded.host
+    ; mutable disconnect : unit Eio.Promise.u option
+    ; mutable open_clients : int
+    ; mutable last_client : C.Connection.t option
+    ; mutable on_request :
+        P.Command.t
+        -> forward:(unit -> (P.Public.Result.t, P.Error.t) result)
+        -> (P.Public.Result.t, P.Error.t) result
+    }
+
+  let create host =
+    { host
+    ; disconnect = None
+    ; open_clients = 0
+    ; last_client = None
+    ; on_request = (fun _ ~forward -> forward ())
+    }
+  ;;
+
+  let authority t =
+    C.Connection.initialization (Embedded.host_connection t.host)
+    |> Option.value_exn
+    |> Runtime.Authority.of_initialized
+  ;;
+
+  let connect t () =
+    Embedded.connect_host t.host
+    |> Result.map ~f:(fun connection ->
+      let broken, break = Eio.Promise.create () in
+      t.disconnect <- Some break;
+      t.open_clients <- t.open_clients + 1;
+      let client =
+        C.Transport.create
+          ~request:(fun request ->
+            t.on_request request ~forward:(fun () ->
+              C.Connection.request connection request))
+          ~next_notification:(fun () ->
+            Eio.Fiber.first
+              (fun () ->
+                 Eio.Promise.await broken;
+                 None)
+              (fun () -> C.Connection.next_notification connection))
+          ~close:(fun () ->
+            C.Connection.close connection;
+            t.open_clients <- t.open_clients - 1)
+        |> C.Connection.create
+      in
+      t.last_client <- Some client;
+      client)
+  ;;
+
+  let drop_notifications t = Eio.Promise.resolve (Option.value_exn t.disconnect) ()
+
+  let with_runtime t ~f =
+    Runtime.with_borrowed ~authority:(authority t) ~connect:(connect t) ~f
+  ;;
+
+  let lost_reply () =
+    P.Error.create Interrupted ~message:"test reply was lost" ~retryable:true ()
+  ;;
+
+  let with_host ~post_stream f =
+    with_fixture (fun env sw options ->
+      Embedded.with_local_host
+        ~sw
+        ~env
+        ~daemon_options:(inference post_stream)
+        options
+        ~f:(fun host ->
+          f env options (create host);
+          Ok ())
+      |> ok)
+  ;;
+end
+
+let create_receipt_and_exact_retry () =
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+    (fun env options peer ->
+       let creates = ref [] in
+       let attaches = ref [] in
+       let receipt_reads = ref [] in
+       let receipt_entered, enter_receipt = Eio.Promise.create () in
+       let receipt_return, return_receipt = Eio.Promise.create () in
+       peer.on_request
+       <- (fun request ~forward ->
+            match request with
+            | Session_create request ->
+              assert (Option.is_none request.requested_mode && not request.subscribe);
+              creates := request.idempotency_key :: !creates;
+              ignore (forward () |> ok : P.Public.Result.t);
+              Error (Harness.lost_reply ())
+            | Session_attach request ->
+              attaches := request.session_id :: !attaches;
+              (match List.length !attaches with
+               | 1 -> Error (P.Error.invalid_request "test first attach admission")
+               | 2 ->
+                 ignore (forward () |> ok : P.Public.Result.t);
+                 Error (Harness.lost_reply ())
+               | _ -> forward ())
+            | Command_receipt request ->
+              receipt_reads := request.method_name :: !receipt_reads;
+              if Int.equal (List.length !receipt_reads) 1
+              then (
+                Eio.Promise.resolve enter_receipt ();
+                Eio.Promise.await receipt_return;
+                request_result (Command_receipt Missing))
+              else forward ()
+            | _ -> forward ());
+       Harness.with_runtime peer ~f:(fun runtime ->
+         let controller =
+           start_controller
+             env
+             runtime
+             (Create (Embedded.session_spec options |> ok))
+             Read_write
+         in
+         let first = Controller.bind controller |> ok in
+         let second = Controller.bind controller |> ok in
+         let state, () =
+           observe first ~find:(function
+             | Failed _ -> Some ()
+             | _ -> None)
+         in
+         let token = List.hd_exn (State.pending state) in
+         let identity = Controller.Pending.identity token in
+         [%test_eq: string] identity.method_name "session.create";
+         [%test_eq: P.Idempotency_key.t option]
+           identity.idempotency_key
+           (List.hd !creates);
+         let request = Controller.reconcile controller ~binding:first token |> ok in
+         Eio.Promise.await receipt_entered;
+         let shared = Controller.reconcile controller ~binding:second token |> ok in
+         Binding.close first;
+         Eio.Promise.resolve return_receipt ();
+         assert (Option.is_none (Controller.Request.await request ~for_binding:first));
+         (match await second shared |> ok with
+          | Missing -> ()
+          | _ -> failwith "expected unresolved missing receipt");
+         [%test_eq: int] (List.length !receipt_reads) 1;
+         assert (
+           phys_equal
+             token
+             (Binding.read second |> Option.value_exn |> State.pending |> List.hd_exn));
+         let created_id =
+           match
+             Controller.reconcile controller ~binding:second token
+             |> ok
+             |> await second
+             |> ok
+           with
+           | Committed (Created_session session_id) -> session_id
+           | _ -> failwith "missing real committed create receipt"
+         in
+         let retry () =
+           Controller.retry_attachment controller ~binding:second |> ok |> await second
+         in
+         (match retry () with
+          | Rejected { code = Invalid_request; _ } -> ()
+          | _ -> failwith "expected first attach rejection");
+         (match Binding.read second |> Option.value_exn |> State.view with
+          | Created_unattached (reference, Some _) ->
+            [%test_eq: P.Id.Session.t] (P.Session_ref.session_id reference) created_id
+          | _ -> failwith "a committed session was lost after its attach failed");
+         let uncertain_attach = retry () |> uncertain in
+         [%test_eq: string]
+           (Controller.Pending.identity uncertain_attach).method_name
+           "session.attach";
+         expect_code Conflict (Controller.retry_attachment controller ~binding:second);
+         (match
+            Controller.reconcile controller ~binding:second uncertain_attach
+            |> ok
+            |> await second
+            |> ok
+          with
+          | Committed (Attached_session attached_id) ->
+            [%test_eq: P.Id.Session.t] attached_id created_id
+          | receipt -> raise_s [%sexp (receipt : P.Command_receipt.t)]);
+         retry () |> accepted;
+         let state, _ = ready second in
+         let attached = State.session state |> Option.value_exn in
+         [%test_eq: P.Id.Session.t] (P.Session_ref.session_id attached) created_id;
+         [%test_eq: P.Id.Session.t list] !attaches [ created_id; created_id; created_id ];
+         [%test_eq: int] (List.length !creates) 1);
+       [%test_eq: int] peer.open_clients 0);
+  print_endline
+    "lost create reply, one coalesced receipt, and exact create-then-attach retry"
+;;
+
+let lost_send_reconnects () =
+  let provider_calls = ref 0 in
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ ->
+      Int.incr provider_calls;
+      Seq.empty)
+    (fun env options peer ->
+       let sends = ref [] in
+       let attaches = ref 0 in
+       let receipt_reads = ref 0 in
+       let early_receipt, release_receipt = Eio.Promise.create () in
+       let receipt_started, start_receipt = Eio.Promise.create () in
+       peer.on_request
+       <- (fun request ~forward ->
+            match request with
+            | Session_send_message request ->
+              sends := request.idempotency_key :: !sends;
+              if Int.equal (List.length !sends) 1
+              then (
+                ignore (forward () |> ok : P.Public.Result.t);
+                Harness.drop_notifications peer;
+                Error (Harness.lost_reply ()))
+              else forward ()
+            | Session_attach _ ->
+              Int.incr attaches;
+              forward ()
+            | Command_receipt _ ->
+              Int.incr receipt_reads;
+              let result = forward () in
+              Eio.Promise.resolve start_receipt ();
+              Eio.Promise.await early_receipt;
+              result
+            | _ -> forward ());
+       Harness.with_runtime peer ~f:(fun runtime ->
+         let controller =
+           start_controller
+             env
+             runtime
+             (Create (Embedded.session_spec options |> ok))
+             Read_write
+         in
+         let binding = Controller.bind controller |> ok in
+         ignore (idle binding : C.Projection.t);
+         let message = content "one original send" in
+         let token =
+           Controller.submit controller ~binding message
+           |> ok
+           |> await binding
+           |> uncertain
+         in
+         let identity = Controller.Pending.identity token in
+         [%test_eq: string] identity.method_name "session.send_message";
+         [%test_eq: P.Idempotency_key.t option] identity.idempotency_key (List.hd !sends);
+         expect_code Conflict (Controller.submit controller ~binding message);
+         let _, (projection, _) =
+           observe binding ~find:(function
+             | Ready { projection; mode } when !attaches >= 2 -> Some (projection, mode)
+             | Failed failure | Access_fenced failure ->
+               raise_s [%sexp (failure : P.Error.t)]
+             | _ -> None)
+         in
+         assert (Option.is_some (C.Projection.history_budget projection));
+         let receipt =
+           Eio.Switch.run (fun sw ->
+             let reconciliation = Controller.reconcile controller ~binding token |> ok in
+             Eio.Promise.await receipt_started;
+             let copy_started, start_copy = Eio.Promise.create () in
+             let client = Option.value_exn peer.last_client in
+             let pending_copy =
+               Eio.Fiber.fork_promise ~sw (fun () ->
+                 Eio.Promise.resolve start_copy ();
+                 C.Connection.pending_commands client)
+             in
+             Eio.Promise.await copy_started;
+             Eio.Promise.resolve release_receipt ();
+             let receipt = await binding reconciliation |> ok in
+             (* A pending-copy reader can queue while the receipt owns the
+                ordinary request lock. It must see the post-receipt ledger. *)
+             [%test_eq: int] (Eio.Promise.await_exn pending_copy |> List.length) 0;
+             receipt)
+         in
+         (match receipt with
+          | Committed (Sent_message { operation_id = Some _; _ }) -> ()
+          | _ -> raise_s [%sexp (receipt : P.Command_receipt.t)]);
+         ignore (idle binding : C.Projection.t);
+         [%test_eq: int] !provider_calls 1;
+         [%test_eq: int] !receipt_reads 1;
+         [%test_eq: int] (List.length !sends) 1;
+         [%test_eq: int]
+           (Binding.read binding |> Option.value_exn |> State.pending |> List.length)
+           0;
+         Controller.submit controller ~binding message
+         |> ok
+         |> await binding
+         |> accepted
+         |> ignore;
+         [%test_eq: int] (List.length !sends) 2);
+       [%test_eq: int] peer.open_clients 0);
+  print_endline
+    "lost send reply, same-authority reconnect, and one original receipt and inference"
+;;
+
+let authority_fence () =
+  let run ~change_principal =
+    Harness.with_host
+      ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+      (fun env options peer ->
+         let foreign = ref false in
+         let target_requests = ref 0 in
+         peer.on_request
+         <- (fun command ~forward ->
+              if not !foreign
+              then forward ()
+              else (
+                match command with
+                | Protocol_initialize _ ->
+                  (match forward () |> ok with
+                   | Non_history result ->
+                     (match P.Public.Result.Non_history.value result with
+                      | Protocol_initialize response ->
+                        let response =
+                          if change_principal
+                          then
+                            { response with
+                              principal =
+                                { response.principal with id = P.Id.Principal.create () }
+                            }
+                          else { response with server_id = P.Id.Server.create () }
+                        in
+                        request_result (Protocol_initialize response)
+                      | _ -> failwith "unexpected Initialize response")
+                   | _ -> failwith "unexpected Initialize envelope")
+                | _ ->
+                  Int.incr target_requests;
+                  forward ()));
+         Harness.with_runtime peer ~f:(fun runtime ->
+           let controller =
+             start_controller
+               env
+               runtime
+               (Create (Embedded.session_spec options |> ok))
+               Read_write
+           in
+           let binding = Controller.bind controller |> ok in
+           let latest, _ = ready binding in
+           assert (Option.is_some (State.session latest));
+           let queued_completion =
+             Controller.history_page controller ~binding ~position:Latest |> ok
+           in
+           ignore (await binding queued_completion |> ok : C.Session_handle.history_page);
+           assert (Controller.Request.is_current queued_completion ~for_binding:binding);
+           foreign := true;
+           Harness.drop_notifications peer;
+           let fenced, error =
+             observe binding ~find:(function
+               | Access_fenced error -> Some error
+               | _ -> None)
+           in
+           [%test_eq: P.Error.code] error.code Permission_denied;
+           assert (Option.is_none (State.session fenced));
+           assert (List.is_empty (State.pending fenced));
+           assert (
+             not (Controller.Request.is_current queued_completion ~for_binding:binding));
+           assert (
+             Option.is_none
+               (Controller.Request.await queued_completion ~for_binding:binding));
+           expect_code
+             Permission_denied
+             (Controller.submit controller ~binding (content "blocked"));
+           [%test_eq: int] !target_requests 0);
+         [%test_eq: int] peer.open_clients 0)
+  in
+  run ~change_principal:false;
+  run ~change_principal:true;
+  print_endline "wrong host and wrong principal fence stale views and queued effects"
+;;
+
+let detach_and_borrowed_quit () =
+  let entered, enter = Eio.Promise.create () in
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ ->
+      Eio.Promise.resolve enter ();
+      Eio.Fiber.await_cancel ())
+    (fun env options peer ->
+       let detaches = ref [] in
+       peer.on_request
+       <- (fun command ~forward ->
+            match command with
+            | Session_detach request ->
+              detaches := request.idempotency_key :: !detaches;
+              if Int.equal (List.length !detaches) 1
+              then
+                Error
+                  (P.Error.create
+                     Conflict
+                     ~message:"fixture reservation"
+                     ~retryable:true
+                     ())
+              else forward ()
+            | _ -> forward ());
+       let target, operation, retired =
+         Harness.with_runtime peer ~f:(fun runtime ->
+           let first =
+             start_controller
+               env
+               runtime
+               (Create (Embedded.session_spec options |> ok))
+               Read_write
+           in
+           let binding = Controller.bind first |> ok in
+           let state, _ = ready binding in
+           let target = State.session state |> Option.value_exn in
+           let detach () = Controller.detach first ~binding |> ok |> await binding in
+           (match detach () with
+            | Rejected { code = Conflict; retryable = true; _ } -> ()
+            | _ -> failwith "expected retryable detach");
+           ignore (ready binding : State.t * (C.Projection.t * P.Session.attachment_mode));
+           assert (
+             List.is_empty (Binding.read binding |> Option.value_exn |> State.pending));
+           detach () |> accepted;
+           [%test_eq: int] (List.length !detaches) 2;
+           [%test_eq: P.Idempotency_key.t]
+             (List.nth_exn !detaches 0)
+             (List.nth_exn !detaches 1);
+           (match Binding.read binding |> Option.value_exn |> State.view with
+            | Detached -> ()
+            | _ -> failwith "explicit detach left a live view");
+           Controller.close first;
+           let second = start_controller env runtime (Attach target) Read_write in
+           let reopened = Controller.bind second |> ok in
+           ignore (idle reopened : C.Projection.t);
+           Controller.submit
+             second
+             ~binding:reopened
+             (content "still running after borrowed quit")
+           |> ok
+           |> await reopened
+           |> accepted
+           |> ignore;
+           Eio.Promise.await entered;
+           let operation = admitted_operation reopened in
+           assert (peer.open_clients > 0);
+           target, operation, reopened)
+       in
+       [%test_eq: int] peer.open_clients 0;
+       assert (Option.is_none (Binding.read retired));
+       let session_id = P.Session_ref.session_id target in
+       let probe = Embedded.host_connection peer.host in
+       let inspection =
+         C.Connection.request probe (Session_get { session_id; history = None }) |> ok
+       in
+       match inspection with
+       | Session_get snapshot ->
+         let active = (P.Public.Snapshot.fields snapshot).session.active_operation in
+         let active = Option.value_exn active in
+         [%test_eq: P.Id.Operation.t] operation.id active.id
+       | _ -> failwith "borrowed runtime quit lost the independently owned session");
+  print_endline
+    "retryable detach keeps the live handle and original key; borrowed quit closes only \
+     clients"
+;;
+
+let obsolete_initialization () =
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+    (fun env _ peer ->
+       let attach_calls = ref 0 in
+       peer.on_request
+       <- (fun command ~forward ->
+            (match command with
+             | Session_attach _ -> Int.incr attach_calls
+             | _ -> ());
+            forward ());
+       let connection = Harness.connect peer () |> ok in
+       Exn.protect
+         ~finally:(fun () -> C.Connection.close connection)
+         ~f:(fun () ->
+           let initialize () =
+             C.Session_handle.initialize
+               ~bounded_history:true
+               connection
+               ~implementation_name:"desktop-stale-proof-test"
+               ~implementation_version:"dev"
+             |> ok
+             |> ignore;
+             C.Connection.initialization connection |> Option.value_exn
+           in
+           let obsolete = initialize () in
+           assert (not (phys_equal obsolete (initialize ())));
+           Eio.Switch.run (fun sw ->
+             let history_budget =
+               P.History_budget.create ~max_entries:1 ~max_bytes:4096 |> ok
+             in
+             C.Reconnect.attach
+               ~sw
+               ~clock:(Eio.Stdenv.clock env)
+               ~connection
+               ~initialized_as:obsolete
+               ~reconnect:None
+               ~session_id:(P.Id.Session.create ())
+               ~mode:Read_only
+               ~history_budget
+               ()
+             |> expect_code Interrupted));
+       [%test_eq: int] !attach_calls 0);
+  print_endline "obsolete initialization proof admits no session attach"
+;;
+
+let quit_during_reconnect () =
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+    (fun env options peer ->
+       let stalled, stall = Eio.Promise.create () in
+       let retrying = ref false in
+       let retry_initializations = ref 0 in
+       let cancelled = ref false in
+       peer.on_request
+       <- (fun command ~forward ->
+            match command with
+            | Protocol_initialize _ when !retrying ->
+              Int.incr retry_initializations;
+              if Int.equal !retry_initializations 1
+              then forward ()
+              else (
+                Eio.Promise.resolve stall ();
+                Exn.protect
+                  ~finally:(fun () -> cancelled := true)
+                  ~f:Eio.Fiber.await_cancel)
+            | _ -> forward ());
+       Harness.with_runtime peer ~f:(fun runtime ->
+         let controller =
+           start_controller
+             env
+             runtime
+             (Create (Embedded.session_spec options |> ok))
+             Read_write
+         in
+         let binding = Controller.bind controller |> ok in
+         ignore (ready binding : State.t * (C.Projection.t * P.Session.attachment_mode));
+         retrying := true;
+         Harness.drop_notifications peer;
+         Eio.Promise.await stalled);
+       assert !cancelled;
+       [%test_eq: int] peer.open_clients 0);
+  print_endline "quit cancels and joins an in-flight reconnect candidate"
+;;
+
+let reopen_owned_host () =
+  with_fixture (fun env sw (options : Embedded.options) ->
+    let root =
+      Filename.concat (Option.value_exn options.home) "durable-host"
+      |> fun path -> Agent_server.Local_storage.Root.create ~path () |> ok
+    in
+    let options =
+      { options with
+        storage = Agent_server.Local_storage.Durable root
+      ; start_immediately = false
+      }
+    in
+    let provider_calls = ref 0 in
+    let daemon_options =
+      inference (fun ~sw:_ ~inputs:_ ->
+        Int.incr provider_calls;
+        Seq.empty)
+    in
+    let target =
+      Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
+        let controller =
+          start_controller
+            env
+            runtime
+            (Create (Embedded.session_spec options |> ok))
+            Read_write
+        in
+        let binding = Controller.bind controller |> ok in
+        let state, (projection, _) = ready binding in
+        (match (fields projection).session.observed_state with
+         | Stopped -> ()
+         | _ -> failwith "creating a stopped session started it");
+        Ok (State.session state |> Option.value_exn))
+      |> ok
+    in
+    let expected =
+      Embedded.with_local_host ~sw ~env ~daemon_options options ~f:(fun host ->
+        let session_id = P.Session_ref.session_id target in
+        let probe = Embedded.host_connection host in
+        match
+          C.Connection.request probe (Session_get { session_id; history = None }) |> ok
+        with
+        | Session_get snapshot ->
+          let observation =
+            (P.Public.Snapshot.fields snapshot).lifecycle |> Option.value_exn
+          in
+          Ok (P.Session_lifecycle.Observation.expected observation)
+        | _ -> failwith "unexpected retained observation")
+      |> ok
+    in
+    Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
+      let controller =
+        start_controller env runtime (Select_retained expected) Read_write
+      in
+      let binding = Controller.bind controller |> ok in
+      let state, (projection, _) = ready binding in
+      [%test_eq: P.Session_ref.t] (State.session state |> Option.value_exn) target;
+      (match (fields projection).session.observed_state with
+       | Stopped -> ()
+       | _ -> failwith "retained selection implicitly started");
+      expect_code
+        Invalid_state
+        (Controller.submit controller ~binding (content "wait for Start"));
+      Controller.start controller ~binding ~queue_if_limited:false
+      |> ok
+      |> await binding
+      |> accepted
+      |> ignore;
+      ignore (idle binding : C.Projection.t);
+      [%test_eq: int] !provider_calls 0;
+      Ok ())
+    |> ok);
+  print_endline
+    "owned quit releases durable storage and exact retained selection starts only on \
+     command"
+;;
+
+let watch_projection manager =
+  let weak = Stdlib.Weak.create 1 in
+  Stdlib.Weak.set weak 0 (Some (C.Reconnect.projection manager));
+  weak
+;;
+
+let retired_projections_collect () =
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+    (fun env options peer ->
+       let session_id =
+         let spec =
+           Embedded.session_spec { options with start_immediately = false } |> ok
+         in
+         let idempotency_key =
+           P.Idempotency_key.of_string "projection-retention-test" |> ok
+         in
+         let command =
+           P.Command.Session_create
+             { spec; requested_mode = None; subscribe = false; idempotency_key }
+         in
+         match
+           C.Connection.request (Embedded.host_connection peer.host) command |> ok
+         with
+         | Session_create { session; _ } -> session.id
+         | _ -> failwith "unexpected create result"
+       in
+       Eio.Switch.run (fun sw ->
+         let connected_again, connected = Eio.Promise.create () in
+         let observed_first = ref false in
+         let history_budget =
+           P.History_budget.create ~max_entries:24 ~max_bytes:8192 |> ok
+         in
+         let manager =
+           C.Reconnect.attach
+             ~sw
+             ~clock:(Eio.Stdenv.clock env)
+             ~connection:(Harness.connect peer () |> ok)
+             ~reconnect:(Some (Harness.connect peer))
+             ~policy:reconnect_policy
+             ~session_id
+             ~mode:Read_only
+             ~history_budget
+             ~on_update:(fun _ ->
+               if !observed_first
+               then ignore (Eio.Promise.try_resolve connected () : bool)
+               else observed_first := true)
+             ()
+           |> ok
+         in
+         Exn.protect
+           ~finally:(fun () -> C.Reconnect.close manager)
+           ~f:(fun () ->
+             let weak = watch_projection manager in
+             assert (Stdlib.Weak.check weak 0);
+             Harness.drop_notifications peer;
+             Eio.Promise.await connected_again;
+             (* Let the old reader and monitor frames finish before collection. The
+             same owning switch remains open for the new live attachment. *)
+             Eio.Fiber.yield ();
+             Stdlib.Gc.full_major ();
+             Stdlib.Gc.full_major ();
+             assert (not (Stdlib.Weak.check weak 0))));
+       [%test_eq: int] peer.open_clients 0);
+  print_endline
+    "reconnect releases the old bounded projection while the new session is live"
+;;
+
+let () =
+  live_workflow ();
+  create_receipt_and_exact_retry ();
+  lost_send_reconnects ();
+  authority_fence ();
+  detach_and_borrowed_quit ();
+  obsolete_initialization ();
+  quit_during_reconnect ();
+  reopen_owned_host ();
+  retired_projections_collect ()
+;;

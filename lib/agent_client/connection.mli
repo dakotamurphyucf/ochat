@@ -155,8 +155,9 @@ val pending_commands : t -> pending_command list
     principal. No request is executed. *)
 val adopt_pending : t -> pending_command list -> (unit, Agent_protocol.Error.t) result
 
-(** Read the existing receipt. Missing/expired/pending remains unresolved; no
-    new-key admission or automatic replay follows. *)
+(** Read the existing receipt and retire a resolved original before a concurrent
+    [pending_commands] can copy it. Missing, unavailable and pending receipts
+    keep the original unresolved. *)
 val reconcile
   :  t
   -> pending_command

@@ -1,0 +1,22 @@
+(executable
+ (name session_controller_test)
+ (libraries
+  core
+  eio
+  eio_main
+  mirage-crypto-rng.unix
+  agent_server_test_support
+  ochat.history_entry
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat_desktop_session)
+ (preprocess (pps ppx_jane)))
+
+(rule
+ (alias desktop-session-controller)
+ (deps session_controller.expected)
+ (action
+  (progn
+   (with-stdout-to session_controller.output (run %{exe:session_controller_test.exe}))
+   (diff session_controller.expected session_controller.output))))

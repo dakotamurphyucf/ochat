@@ -23,10 +23,15 @@ type t
 
 val default_policy : policy
 
+(** Transfer an exclusively owned connection (with no concurrent reinitializer)
+    to this manager on success. [initialized_as] reuses the exact current proof
+    from [Connection.initialization] rather than repeating Initialize. The caller is responsible for verifying
+    its authority before transfer. Bounded attachment still requires negotiation. *)
 val attach
   :  sw:Eio.Switch.t
   -> clock:_ Eio.Time.clock
   -> connection:Connection.t
+  -> ?initialized_as:Agent_protocol.Initialize.Response.t
   -> reconnect:(unit -> (Connection.t, Agent_protocol.Error.t) result) option
   -> session_id:Agent_protocol.Id.Session.t
   -> mode:Agent_protocol.Session.attachment_mode
