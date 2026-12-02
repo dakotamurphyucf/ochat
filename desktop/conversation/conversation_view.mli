@@ -46,9 +46,14 @@ module Reading : sig
 
   (** Retain with the draft for this one verified session view. Owns presentation
       state only; release it with the mounted view's saved state. *)
-  val create : unit -> t
+  val create : ?on_change:(unit -> unit) -> unit -> t
 
   val observe : t -> presentation Bonsai.Cont.t
+
+  (** Sample a dynamically selected retained owner in an existing native view
+      update. [on_change] invalidates that update after a disclosure or an
+      explicit scroll request. Ordinary viewport reports need no redraw. *)
+  val current : t -> presentation
 
   (** Retain the last reported viewport across a route or window-tree remount.
       Invoke on entry for an existing saved view. The current authorization and

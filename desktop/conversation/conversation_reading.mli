@@ -3,8 +3,14 @@ open Gpuio
 type t
 type presentation
 
-val create : unit -> t
+val create : ?on_change:(unit -> unit) -> unit -> t
 val observe : t -> presentation Bonsai.Cont.t
+
+(** Sample a dynamically selected retained owner in an existing native view
+      update. [on_change] invalidates that update after a disclosure or an
+      explicit scroll request. Ordinary viewport reports need no redraw. *)
+val current : t -> presentation
+
 val restore : t -> unit
 val latest : t -> unit
 val is_open : presentation -> string -> bool

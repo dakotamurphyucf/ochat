@@ -22,6 +22,7 @@ type request =
 type t =
   { expanded : string list Var.t
   ; request : request Var.t
+  ; on_change : unit -> unit
   ; mutable canonical : bookmark option
   ; mutable older : (Key.t * bookmark) option
   }
@@ -32,9 +33,10 @@ type presentation =
   ; request : request
   }
 
-let create () =
+let create ?(on_change = fun () -> ()) () =
   { expanded = Var.create []
   ; request = Var.create { serial = 1L; latest = Some Tail; earlier = None }
+  ; on_change
   ; canonical = None
   ; older = None
   }
@@ -47,8 +49,13 @@ let observe (t : t) =
     ~f:(fun expanded request -> { owner = t; expanded; request })
 ;;
 
+let current (t : t) =
+  { owner = t; expanded = Var.get t.expanded; request = Var.get t.request }
+;;
+
 let issue (t : t) ~latest ~earlier =
-  Var.update t.request ~f:(fun t -> { serial = Int64.succ t.serial; latest; earlier })
+  Var.update t.request ~f:(fun t -> { serial = Int64.succ t.serial; latest; earlier });
+  t.on_change ()
 ;;
 
 let restore t = issue t ~latest:t.canonical ~earlier:t.older
@@ -65,7 +72,8 @@ let toggle t row =
     Var.update t.owner.expanded ~f:(fun expanded ->
       if List.mem expanded row ~equal:String.equal
       then List.filter expanded ~f:(fun value -> not (String.equal row value))
-      else row :: List.take expanded 23))
+      else row :: List.take expanded 23);
+    t.owner.on_change ())
 ;;
 
 let scroll t ~(timeline : Timeline.t) ~contains =
