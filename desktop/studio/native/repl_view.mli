@@ -36,6 +36,7 @@ val render
   -> host_name:(Agent_protocol.Id.Server.t -> string)
   -> create_available:bool
   -> authorized:bool
+  -> close_supported:bool
   -> retry_available:bool
   -> working:bool
   -> has_draft:bool

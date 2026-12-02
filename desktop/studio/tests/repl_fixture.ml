@@ -14,7 +14,7 @@ let source =
 
 let unchanged _ result = result
 
-let connect ?after_request ?initialize host =
+let connect ?after_request ?initialize ?(close_observed_epoch = true) host =
   let inner = Agent_server.Embedded.connect_host host |> F.ok in
   let connection =
     match after_request, initialize with
@@ -91,12 +91,13 @@ let connect ?after_request ?initialize host =
     ~implementation_name:"ochat Studio REPL acceptance"
     ~implementation_version:"1"
     ~features:
-      [ P.Authoring.Features.core
-      ; P.Authoring.Features.semantic
-      ; D.Features.run
-      ; R.Features.repl
-      ; R.Features.events
-      ]
+      ([ P.Authoring.Features.core
+       ; P.Authoring.Features.semantic
+       ; D.Features.run
+       ; R.Features.repl
+       ; R.Features.events
+       ]
+       @ if close_observed_epoch then [ R.Features.close_observed_epoch ] else [])
   |> F.ok
   |> ignore;
   connection

@@ -157,7 +157,16 @@ let is_idle snapshot =
   | Sending _ | Uncertain _ -> false
 ;;
 
-let header ~placement ~compact ~resources ~active ~selected ~host_name ~enabled ~on_action
+let header
+      ~placement
+      ~compact
+      ~resources
+      ~active
+      ~selected
+      ~host_name
+      ~enabled
+      ~close_enabled
+      ~on_action
   =
   let controls =
     let icon ?(enabled = true) name glyph action =
@@ -198,7 +207,7 @@ let header ~placement ~compact ~resources ~active ~selected ~host_name ~enabled 
       (if new_capture
        then
          [ button
-             ~enabled
+             ~enabled:close_enabled
              ~name:"Close REPL to use the new capture"
              "New capture"
              (fun () -> on_action Close)
@@ -206,7 +215,7 @@ let header ~placement ~compact ~resources ~active ~selected ~host_name ~enabled 
        else [])
       @ [ icon ~enabled "Complete" "⌘" Complete
         ; icon ~enabled "Reset REPL" "↶" Reset
-        ; icon ~enabled "Close REPL" "⊗" Close
+        ; icon ~enabled:close_enabled "Close REPL" "⊗" Close
         ])
     @ placement_controls
   in
@@ -264,8 +273,16 @@ let header ~placement ~compact ~resources ~active ~selected ~host_name ~enabled 
   wrapped_row
     ~key:(key "studio-repl-header")
     ~properties:
-      (inert @ [ Min_height (px (if compact then 36. else 43.)); Padding_bottom (px 5.) ])
-    [ metadata; wrapped_row ~properties:inert controls ]
+      (inert
+       @ [ Min_height (px (if compact then 36. else 43.))
+         ; Padding_bottom (px 5.)
+         ; Justify_content End
+         ])
+    [ metadata
+    ; wrapped_row
+        ~properties:(inert @ [ Justify_content End; Max_width (Length.percent_exn 100.) ])
+        controls
+    ]
 ;;
 
 let code ?ink ~size ~tone text =
@@ -484,7 +501,15 @@ let transcript
      @ Option.to_list (Option.map main_task ~f:render_task))
 ;;
 
-let status ~snapshot ~busy ~authorized ~retry_available ~notice ~on_action =
+let status
+      ~snapshot
+      ~busy
+      ~authorized
+      ~close_supported
+      ~retry_available
+      ~notice
+      ~on_action
+  =
   let control ?(enabled = true) label event =
     button ~enabled label (fun () -> on_action event)
   in
@@ -518,7 +543,12 @@ let status ~snapshot ~busy ~authorized ~retry_available ~notice ~on_action =
     | None when not (Service.Snapshot.online snapshot) ->
       Some "Developer host disconnected. This capture is retained."
     | None when not authorized -> Some "The host has no active REPL grant"
-    | None -> notice
+    | None ->
+      Option.first_some
+        notice
+        (if (not close_supported) && Option.is_some (Service.Snapshot.instance snapshot)
+         then Some "This host does not support closing the observed REPL epoch"
+         else None)
   in
   let message =
     Option.to_list
@@ -537,6 +567,7 @@ let render
       ~host_name
       ~create_available
       ~authorized
+      ~close_supported
       ~retry_available
       ~working
       ~has_draft
@@ -756,11 +787,13 @@ let render
                 ~selected
                 ~host_name
                 ~enabled
+                ~close_enabled:(enabled && close_supported)
                 ~on_action
             ; status
                 ~snapshot
                 ~busy:working
                 ~authorized
+                ~close_supported
                 ~retry_available
                 ~notice
                 ~on_action

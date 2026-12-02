@@ -27,21 +27,23 @@ type t =
   ; target : target option
   ; send : Client.t -> (reply, Protocol.Error.t) result
   ; retry : Client.t -> (unit -> (reply, Protocol.Error.t) result) option
+  ; abandon_close : (Client.t -> (unit, Protocol.Error.t) result) option
   }
 
 let kind t = t.kind
 let target t = t.target
 let send t = t.send
 let retry t = t.retry
+let abandon_close t client = Option.map t.abandon_close ~f:(fun abandon -> abandon client)
 
-let make kind ?target ~key ~get_key ~pending ~send ~retry ~project () =
+let make kind ?target ?abandon_close ~key ~get_key ~pending ~send ~retry ~project () =
   let send client = Result.map (send client) ~f:project in
   let retry client =
     pending (Client.pending client)
     |> List.find ~f:(fun item -> Protocol.Idempotency_key.equal key (get_key item))
     |> Option.map ~f:(fun item () -> Result.map (retry client item) ~f:project)
   in
-  { kind; target; send; retry }
+  { kind; target; send; retry; abandon_close }
 ;;
 
 let create ~capture request =
@@ -99,12 +101,30 @@ let reset request =
 ;;
 
 let close request =
+  let key = Wire.Current_epoch.key request in
+  let abandon_close client =
+    let pending = Client.pending client in
+    match
+      List.find pending.closes ~f:(fun item ->
+        let identity = Client.Pending_close.identity item in
+        Protocol.Idempotency_key.equal key identity.key
+        && Wire.Wire_id.Instance.equal
+             identity.instance
+             (Wire.Current_epoch.instance request)
+        && Option.exists
+             (Client.Pending_close.expected_epoch item)
+             ~f:(Wire.Wire_id.Epoch.equal (Wire.Current_epoch.epoch request)))
+    with
+    | None -> Ok ()
+    | Some item -> Client.abandon_close client item
+  in
   make
     Close
-    ~key:(Wire.Lookup.key request)
+    ~abandon_close
+    ~key
     ~get_key:(fun item -> (Client.Pending_close.identity item).key)
     ~pending:(fun pending -> pending.closes)
-    ~send:(fun client -> Client.close_and_wait client request)
+    ~send:(fun client -> Client.close_observed_epoch_and_wait client request)
     ~retry:Client.retry_close
     ~project:(fun () -> Closed)
     ()

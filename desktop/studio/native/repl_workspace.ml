@@ -679,6 +679,7 @@ let render t ~layout ~resources ~host_name ~source_label ~source ?explorer ?insp
       ~host_name
       ~create_available:(Option.is_some t.selected && Service.can_create t.owner.service)
       ~authorized:(Service.authorized t.owner.service)
+      ~close_supported:(Service.close_supported t.owner.service)
       ~retry_available:(Service.can_retry t.owner.service)
       ~working:t.local.working
       ~has_draft:t.local.has_draft

@@ -119,6 +119,7 @@ val open_capture
 val snapshot : t -> Snapshot.t
 val await_after : t -> Snapshot.t -> unit
 val authorized : t -> bool
+val close_supported : t -> bool
 val can_retry : t -> bool
 val can_create : t -> bool
 

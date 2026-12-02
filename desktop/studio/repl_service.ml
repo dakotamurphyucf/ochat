@@ -272,20 +272,33 @@ let reconnect_access t endpoint =
     let is_stale (error : Protocol.Error.t) =
       Protocol.Error.equal_code error.code Lease_stale
     in
+    let reconcile message =
+      let message =
+        if pending_close && not (Client.supports_close_observed_epoch endpoint.client)
+        then "This host cannot reconcile the original Close."
+        else message
+      in
+      Snapshot.Reconciling message
+    in
     (match authorize with
      | Error error when pending_close && is_stale error ->
        (* The instance may be gone because the original Close committed.
           Replay on the same key can only reconcile that instance. *)
-       Ok (Snapshot.Reconciling "The original instance is gone. Retry its Close receipt.")
+       Ok (reconcile "The original instance is unverified. Retry its Close receipt.")
      | _ ->
        let%bind () = authorize in
        (match verify_instance endpoint instance with
         | Ok () -> Ok Snapshot.Verified
         | Error error when is_stale error ->
           (match t.state with
-           | Pending _ when not pending_close ->
-             Ok (Snapshot.Reconciling "The original REPL changed. Reconcile its receipt.")
-           | _ -> Ok (Snapshot.Unverified "The original REPL epoch or revision changed."))
+           | Pending _ ->
+             Ok
+               (reconcile
+                  "The original REPL revision is unverified. Reconcile its receipt.")
+           | _ ->
+             Ok
+               (Snapshot.Unverified
+                  "The original REPL epoch or revision could not be verified."))
         | Error error -> Error error))
 ;;
 
@@ -389,6 +402,7 @@ let endpoint_authorized t =
 
 let permitted t = endpoint_authorized t && Snapshot.verified t.snapshot
 let authorized = permitted
+let close_supported t = Client.supports_close_observed_epoch t.endpoint.client
 
 let can_create t =
   permitted t
@@ -506,12 +520,27 @@ let build t action =
     else Error (stale "Reset belongs to an earlier REPL epoch")
   | Close expected ->
     let%bind active = live t in
-    if Instance.same_epoch active expected
-    then Ok (Call.close (Wire.Lookup.create ~instance:(fst (coordinates active)) ~key))
-    else Error (stale "Close belongs to an earlier REPL epoch")
+    if not (Instance.same_epoch active expected)
+    then Error (stale "Close belongs to an earlier REPL epoch")
+    else if not (close_supported t)
+    then
+      Error
+        (error
+           Incompatible_protocol
+           "This host does not support closing the observed REPL epoch")
+    else Ok (Call.close (epoch_request active ~key))
 ;;
 
 let idle t = { t.snapshot with operation = Idle; notice = None }
+
+let without_instance (snapshot : Snapshot.t) =
+  { snapshot with
+    instance = None
+  ; transcript = Transcript.empty
+  ; continuation = None
+  ; tasks = []
+  }
+;;
 
 let keep_tasks transcript tasks =
   List.filter tasks ~f:(fun task ->
@@ -550,14 +579,7 @@ let apply t (reply : Call.reply) =
         };
       Ok Applied)
   | Closed ->
-    publish
-      t
-      { snapshot with
-        instance = None
-      ; transcript = Transcript.empty
-      ; continuation = None
-      ; tasks = []
-      };
+    publish t (without_instance snapshot);
     Ok Applied
   | Submitted (request, reply) ->
     let%map active = live t in
@@ -647,6 +669,22 @@ let verify_reconciled_reply t (reply : Call.reply) =
     verify_instance endpoint instance
 ;;
 
+let settle_rejected_close t endpoint call (error : Protocol.Error.t) =
+  if Wire.Observed_close_rejection.is_epoch_changed error && Endpoint.current endpoint
+  then (
+    match Call.abandon_close call endpoint.client with
+    | Some (Ok ()) ->
+      let message =
+        "The observed REPL epoch is no longer current. Open the capture again."
+      in
+      t.state <- Idle;
+      let snapshot = without_instance (idle t) in
+      publish t { snapshot with access = Verified; notice = Some message };
+      Error { error with message }
+    | None | Some (Error _) -> finish_error t call error)
+  else finish_error t call error
+;;
+
 let run t call invoke =
   let endpoint = t.endpoint in
   t.state <- In_flight call;
@@ -682,7 +720,7 @@ let run t call invoke =
     signal t.wake;
     result
   | Error error ->
-    let result = finish_error t call error in
+    let result = settle_rejected_close t endpoint call error in
     signal t.wake;
     result
   | exception (Eio.Cancel.Cancelled _ as exn) ->
@@ -714,7 +752,8 @@ let can_retry t =
   endpoint_authorized t
   &&
   match t.state, t.snapshot.access with
-  | Pending _, (Verified | Reconciling _) -> true
+  | Pending call, (Verified | Reconciling _) ->
+    (not (Operation.equal_kind (Call.kind call) Close)) || close_supported t
   | _ -> false
 ;;
 

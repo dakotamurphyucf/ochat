@@ -73,31 +73,85 @@ let different_principal (response : Agent_protocol.Initialize.Response.t) =
   { response with principal = { response.principal with id } }
 ;;
 
-let verify_external_reset host service connection =
-  let original = Fixture.instance service in
-  let wire = Service.Instance.wire original in
-  Fixture.submit service "Task.pure(8)" |> F.ok |> expect_clear;
-  let task = Fixture.task service in
+let verify_external_reset host service connection selection =
   let other = Fixture.connect host in
   close other (fun () ->
     let module Client = Agent_client.Developer_repl_connection in
     let client = Client.create other |> F.ok in
-    Service.disconnected service ~connection;
-    let instance = R.View.instance wire in
     let fresh_key () =
       Agent_protocol.Id.Transaction.create ()
       |> Agent_protocol.Id.Transaction.to_string
       |> Agent_protocol.Idempotency_key.of_string
       |> F.ok
     in
-    let reset =
-      R.Current_epoch.create ~instance ~epoch:(R.View.epoch wire) ~key:(fresh_key ())
-      |> Client.reset_and_wait client
-      |> F.ok
+    let reset_external prior =
+      let wire = Service.Instance.wire prior in
+      let reset =
+        R.Current_epoch.create
+          ~instance:(R.View.instance wire)
+          ~epoch:(R.View.epoch wire)
+          ~key:(fresh_key ())
+        |> Client.reset_and_wait client
+        |> F.ok
+      in
+      F.require
+        (not (R.Wire_id.Epoch.equal (R.View.epoch reset) (R.View.epoch wire)))
+        "The second physical client failed to rotate the exact instance's epoch";
+      reset
+    in
+    let original = Fixture.instance service in
+    let external_epoch = reset_external original in
+    (* Studio still holds the prior locally current observation. Its guarded
+       Close must therefore reach the real host and be rejected there. *)
+    (match Service.perform service (Close original) with
+     | Error error when R.Observed_close_rejection.is_epoch_changed error -> ()
+     | _ -> failwith "The host accepted Close after the second client rotated its epoch");
+    let snapshot = Service.snapshot service in
+    let resolved =
+      match Service.Snapshot.operation snapshot with
+      | Idle -> true
+      | Sending _ | Uncertain _ -> false
     in
     F.require
-      (not (R.Wire_id.Epoch.equal (R.View.epoch reset) (R.View.epoch wire)))
-      "The second physical client failed to rotate the exact instance's epoch";
+      (resolved
+       && (not (Service.can_retry service))
+       && Option.is_none (Service.Snapshot.instance snapshot)
+       && Service.can_create service
+       && Option.exists (Service.Snapshot.notice snapshot) ~f:(fun message ->
+         String.is_substring message ~substring:"observed REPL epoch is no longer current")
+      )
+      "The definitive stale Close left impossible retry or hid explicit recovery";
+    R.Completion_request.create
+      ~limits:(R.Capabilities.limits (Client.capabilities client))
+      ~instance:(R.View.instance external_epoch)
+      ~epoch:(R.View.epoch external_epoch)
+      ~expected_revision:(R.View.revision external_epoch)
+      ~path:[]
+      ~prefix:""
+      ~limit:1
+    |> F.ok
+    |> Client.complete client
+    |> F.ok
+    |> ignore;
+    Service.perform service (Create selection) |> F.ok |> ignore;
+    let original = Fixture.instance service in
+    F.require
+      (not
+         (R.Wire_id.Instance.equal
+            (R.View.instance external_epoch)
+            (R.View.instance (Service.Instance.wire original))))
+      "Recovery adopted the new externally owned epoch instead of creating a fresh \
+       capture";
+    R.Current_epoch.create
+      ~instance:(R.View.instance external_epoch)
+      ~epoch:(R.View.epoch external_epoch)
+      ~key:(fresh_key ())
+    |> Client.close_observed_epoch_and_wait client
+    |> F.ok;
+    Fixture.submit service "Task.pure(8)" |> F.ok |> expect_clear;
+    let task = Fixture.task service in
+    Service.disconnected service ~connection;
+    let reset = reset_external original in
     Service.reconnect service ~connection:other |> F.ok;
     check_withheld service;
     F.require
@@ -109,7 +163,110 @@ let verify_external_reset host service connection =
          ]
          ~f:(fun action -> Result.is_error (Service.perform service action)))
       "The retained stale snapshot allowed a control against the external epoch";
-    R.Lookup.create ~instance ~key:(fresh_key ()) |> Client.close_and_wait client |> F.ok)
+    R.Current_epoch.create
+      ~instance:(R.View.instance reset)
+      ~epoch:(R.View.epoch reset)
+      ~key:(fresh_key ())
+    |> Client.close_observed_epoch_and_wait client
+    |> F.ok)
+;;
+
+let with_reconciled_close host service connection f =
+  let stale_host = Fixture.connect host ~close_observed_epoch:false in
+  close stale_host (fun () ->
+    Service.disconnected service ~connection;
+    Service.reconnect service ~connection:stale_host |> F.ok;
+    F.require
+      (Service.authorized service && not (Service.close_supported service))
+      "An earlier endpoint unexpectedly negotiated observed Close";
+    let instance = Fixture.instance service in
+    (match Service.perform service (Close instance) with
+     | Error error when Agent_protocol.Error.equal_code error.code Incompatible_protocol
+       -> ()
+     | _ -> failwith "Studio used an instance-wide fallback on the earlier endpoint");
+    Fixture.submit service "21 + 21" |> F.ok |> expect_clear;
+    exact_42 service;
+    Service.disconnected service ~connection:stale_host);
+  let original = ref None in
+  let lost =
+    Fixture.connect host ~after_request:(fun request result ->
+      match request, result with
+      | R.Request.Close_observed_epoch_and_wait request, Ok Close_observed_epoch_and_wait
+        ->
+        original := Some request;
+        Error
+          (Agent_protocol.Error.create
+             Interrupted
+             ~message:"Acceptance transport lost the committed Close reply"
+             ~retryable:true
+             ())
+      | _ -> result)
+  in
+  close lost (fun () ->
+    Service.reconnect service ~connection:lost |> F.ok;
+    F.require
+      (Result.is_error (Service.perform service (Close (Fixture.instance service)))
+       && is_uncertain service)
+      "The admitted observed Close lost exact receipt custody";
+    Service.disconnected service ~connection:lost);
+  let unsupported = Fixture.connect host ~close_observed_epoch:false in
+  close unsupported (fun () ->
+    Service.reconnect service ~connection:unsupported |> F.ok;
+    check_withheld service;
+    F.require
+      ((not (Service.can_retry service)) && Result.is_error (Service.retry service))
+      "The unnegotiated endpoint replayed the pending observed Close";
+    Service.disconnected service ~connection:unsupported);
+  let unconfirmed =
+    Fixture.connect host ~after_request:(fun request result ->
+      match request, result with
+      | R.Request.Close_observed_epoch_and_wait _, Ok Close_observed_epoch_and_wait ->
+        Error
+          (Agent_protocol.Error.create
+             Lease_stale
+             ~message:"Acceptance transport cannot verify the original request lease"
+             ~retryable:false
+             ())
+      | _ -> result)
+  in
+  close unconfirmed (fun () ->
+    Service.reconnect service ~connection:unconfirmed |> F.ok;
+    F.require
+      (Result.is_error (Service.retry service)
+       && Service.can_retry service
+       && is_uncertain service)
+      "A generic lease failure resolved an unknown guarded Close";
+    Service.disconnected service ~connection:unconfirmed);
+  let seen = ref false in
+  let final =
+    Fixture.connect host ~after_request:(fun request result ->
+      (match request with
+       | R.Request.Close_observed_epoch_and_wait replay when not !seen ->
+         let expected = Option.value_exn !original in
+         F.require
+           (Agent_protocol.Idempotency_key.equal
+              (R.Current_epoch.key expected)
+              (R.Current_epoch.key replay)
+            && R.Wire_id.Instance.equal
+                 (R.Current_epoch.instance expected)
+                 (R.Current_epoch.instance replay)
+            && R.Wire_id.Epoch.equal
+                 (R.Current_epoch.epoch expected)
+                 (R.Current_epoch.epoch replay))
+           "Close reconciliation changed its instance, epoch or key";
+         seen := true
+       | _ -> ());
+      result)
+  in
+  close final (fun () ->
+    Service.reconnect service ~connection:final |> F.ok;
+    check_withheld service;
+    F.require (Service.can_retry service) "Supported endpoint lost the original Close";
+    Service.retry service |> F.ok |> ignore;
+    F.require
+      (!seen && Option.is_none (Service.Snapshot.instance (Service.snapshot service)))
+      "Exact Close retry did not retire Studio's original instance";
+    f final)
 ;;
 
 let verify env ~root =
@@ -415,34 +572,31 @@ let verify env ~root =
                 (Result.is_error (Service.perform service (Reset initial))
                  && Result.is_error (Service.perform service (Close initial)))
                 "An earlier epoch could Reset or Close the current instance";
-              Service.perform service (Close (Fixture.instance service)) |> F.ok |> ignore;
-              F.require
-                (Option.is_none (Service.Snapshot.instance (Service.snapshot service)))
-                "Close preserved the live instance";
-              Fixture.revise_saved ~env ~root;
-              let next_capture, next_selection = Fixture.open_capture service recovered in
-              Service.perform service (Create next_selection) |> F.ok |> ignore;
-              let new_instance = Fixture.instance service in
-              let new_wire = Service.Instance.wire new_instance in
-              F.require
-                (not
-                   (R.Wire_id.Instance.equal
-                      (R.View.instance reset)
-                      (R.View.instance new_wire)))
-                "An explicit separately chosen capture reused the earlier instance";
-              F.require
-                (not
-                   (Chatml_source.Digest.equal
-                      (R.View.capture_fingerprint reset)
-                      (R.View.capture_fingerprint new_wire)))
-                "An explicitly saved different source kept the old fingerprint";
-              verify_external_reset host service recovered;
-              Studio_testing.Run_capture.close next_capture |> F.ok;
-              Studio_testing.Run_capture.close capture |> F.ok))))));
+              with_reconciled_close host service recovered (fun final ->
+                Fixture.revise_saved ~env ~root;
+                let next_capture, next_selection = Fixture.open_capture service final in
+                Service.perform service (Create next_selection) |> F.ok |> ignore;
+                let new_instance = Fixture.instance service in
+                let new_wire = Service.Instance.wire new_instance in
+                F.require
+                  (not
+                     (R.Wire_id.Instance.equal
+                        (R.View.instance reset)
+                        (R.View.instance new_wire)))
+                  "An explicit separately chosen capture reused the earlier instance";
+                F.require
+                  (not
+                     (Chatml_source.Digest.equal
+                        (R.View.capture_fingerprint reset)
+                        (R.View.capture_fingerprint new_wire)))
+                  "An explicitly saved different source kept the old fingerprint";
+                verify_external_reset host service final next_selection;
+                Studio_testing.Run_capture.close next_capture |> F.ok;
+                Studio_testing.Run_capture.close capture |> F.ok)))))));
   printf
     "OCH809_REPL_SERVICE_OK typed 42, completion, explicit Task 8, targeted cancel, \
-     waiter custody, same-key Submit and Reset recovery, authorization and epoch \
-     redaction, bounded history and new capture\n\
+     waiter custody, same-key Submit, Reset and observed Close recovery, authorization \
+     and epoch redaction, negotiated fallback, bounded history and new capture\n\
      %!"
 ;;
 

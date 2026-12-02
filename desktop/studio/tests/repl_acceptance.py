@@ -137,11 +137,11 @@ def source_pixels(mac, output):
 
 
 def exact_identity(mac, visible_label, description, wire_prefix):
-    node = mac.find(TITLE, description, "AXStaticText", contains=True)
+    node = mac.find(TITLE, visible_label + " ", "AXStaticText", contains=True)
     if not node:
         return None
     try:
-        values = [mac.text(node, field) for field in ("AXTitle", "AXDescription", "AXValue")]
+        values = [mac.text(node, field) for field in ("AXTitle", "AXHelp", "AXValue")]
     finally:
         mac.release(node)
     compact = next((value for value in values
@@ -215,13 +215,22 @@ def exercise(mac, log, output, width, height):
         print(f"REPL_PLACEMENT {width} {placement} backward=10:5 focus=composer", flush=True)
 
     capture("dock")
+    if width == 570:
+        expand_x, _, expand_width, _ = rectangle(mac, "Expand REPL", "AXButton")
+        submit_x, _, submit_width, _ = rectangle(mac, "Submit", "AXButton")
+        assert abs(expand_x + expand_width - (submit_x + submit_width)) <= 4, (
+            "Wrapped dock actions did not align with the trailing composer edge"
+        )
     press(mac, "Open REPL as tab")
     mac.release(mac.wait_find(TITLE, "Dock REPL", "AXButton"))
     capture("tab")
     press(mac, "Expand REPL")
     mac.release(mac.wait_find(TITLE, "Return to tab", "AXButton"))
     capture("expanded")
-    press(mac, "Return to tab")
+    if width <= 570:
+        press(mac, "Return to tab")
+    else:
+        mac.key(53)  # Escape outside composition takes the saved return route.
     mac.release(mac.wait_find(TITLE, "Dock REPL", "AXButton"))
     capture("returned-tab")
     press(mac, "Dock REPL")
@@ -278,20 +287,27 @@ def exercise(mac, log, output, width, height):
             finally:
                 mac.release(window)
             foreground_keys(mac)
-            for _ in range(2):
+            for attempt in range(2):
                 # Focus the field through the real input context before
                 # selecting Japanese. macOS can restore a remembered per-app
                 # source when the newly raised window receives key focus.
-                x, y, field_width, field_height = rectangle(mac, COMPOSER, "AXTextField")
-                point = x + field_width * .75, y + field_height / 2
-                mouse = GalleryMouse(mac)
-                for event in (5, 1, 2):
-                    mouse.check_owner(point)
-                    mouse.send(event, point)
+                if attempt == 0:
+                    node = mac.wait_find(TITLE, COMPOSER, "AXTextField")
+                    try:
+                        mac.set(node, "AXFocused", mac.true)
+                    finally:
+                        mac.release(node)
+                else:
+                    x, y, field_width, field_height = rectangle(mac, COMPOSER, "AXTextField")
+                    point = x + field_width * .75, y + field_height / 2
+                    mouse = GalleryMouse(mac)
+                    for event in (5, 1, 2):
+                        mouse.check_owner(point)
+                        mouse.send(event, point)
                 native_input(log, text=DRAFT)
                 mac.key(124, flags=PRIMARY)
                 sources.checked(sources.select, MODE)
-                time.sleep(.6)
+                time.sleep(1.)
                 assert sources.selected() == MODE
                 for code in (45, 34):  # Actual Japanese Romaji “ni” under Hiragana.
                     mac.key(code)
