@@ -1,0 +1,68 @@
+(** Native conversation leaf. The workbench owns navigation, the application
+    owns the verified session binding and native editor, and this view owns the
+    bounded transcript presentation. *)
+
+module Workbench = Ochat_desktop_ui.Workbench
+module Theme = Ochat_desktop_ui.Desktop_theme
+module Resources = Ochat_desktop_ui.Resources
+module Controller = Ochat_desktop_session.Session_controller
+
+type identity =
+  { agent : string
+  ; workspace : string
+  ; host : string
+  }
+
+type composer =
+  { editor : style:Gpuio.Style.t -> Workbench.action Gpuio.View.t
+  ; has_text : bool
+  ; submitting : bool
+  ; cancelling : bool
+  }
+
+(** Use [Some] only for actions admitted by the current binding. The cancel
+    callback owns the exact active operation identity and generation; the send
+    callback obtains the exact committed native draft at action time. *)
+type actions =
+  { overview : unit -> Workbench.action
+  ; submit : (unit -> Workbench.action) option
+  ; cancel : (unit -> Workbench.action) option
+  ; start : (unit -> Workbench.action) option
+  ; reconnect : (unit -> Workbench.action) option
+  ; reconcile : (unit -> Workbench.action) option
+  ; load_older : (unit -> Workbench.action) option
+  ; jump_to_latest : (unit -> Workbench.action) option
+  }
+
+type notice =
+  { title : string
+  ; detail : string
+  ; tone : Theme.tone
+  }
+
+module Reading : sig
+  type t
+  type presentation
+
+  (** Retain with the draft for this one verified session view. Owns presentation
+      state only; release it with the mounted view's saved state. *)
+  val create : unit -> t
+
+  val observe : t -> presentation Bonsai.Cont.t
+end
+
+(** An older page is a read result for the same verified session and generation.
+    Omitting it follows the canonical tail. The mounted composer stays in the
+    same placement as operation, connection and window-size state change. *)
+val render
+  :  layout:Workbench.Layout.t
+  -> resources:Resources.registered
+  -> identity:identity
+  -> state:Controller.State.t option
+  -> composer:composer
+  -> actions:actions
+  -> reading:Reading.presentation
+  -> notice:notice option
+  -> ?history_page:Agent_client.Session_handle.history_page
+  -> unit
+  -> Workbench.content
