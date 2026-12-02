@@ -317,7 +317,14 @@ let complete_creation t form = function
   | Error error ->
     if current_form t form
     then (
-      Setup.set_error form (format_error error);
+      let detail =
+        match error.P.Error.code, t.host with
+        | (Prompt_unavailable | Prompt_not_found), Some _ ->
+          "This runtime could not admit the selected agent definition. Close this form \
+           to open a saved session, or quit and connect with an available definition."
+        | _ -> format_error error
+      in
+      Setup.set_error form detail;
       Setup.set_busy form false);
     publish t;
     Effect.Ignore

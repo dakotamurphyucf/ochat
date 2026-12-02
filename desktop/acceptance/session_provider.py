@@ -76,14 +76,23 @@ class Stream:
         self.event("response.output_item.done", output_index=index, item=item)
         self.items.append(item)
 
-    def complete(self):
-        self.event("response.completed", response={
+    def terminal(self, status, **details):
+        self.event(f"response.{status}", response={
             "id": f"fixture-response-{self.number}", "object": "response",
-            "created_at": 1733100000, "status": "completed", "model": "gpt-4.1",
-            "output": self.items,
+            "created_at": 1733100000, "status": status, "model": "gpt-4.1",
+            "output": self.items, **details,
         })
         self.handler.wfile.write(b"data: [DONE]\n\n")
         self.handler.wfile.flush()
+
+    def complete(self):
+        self.terminal("completed")
+
+    def fail(self):
+        self.terminal("failed", error={
+            "type": "invalid_request_error", "code": "fixture_invalid_request",
+            "message": "The isolated provider cannot complete this turn.", "param": None,
+        })
 
     def user_messages(self):
         for item in self.body.get("input", []):

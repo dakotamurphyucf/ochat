@@ -23,6 +23,9 @@ FIRST_LINE = "Review cafés and emoji 🧪."
 SECOND_LINE = "Keep this on the next line."
 FIRST_MESSAGE = FIRST_LINE + "\n" + SECOND_LINE
 LATER_DRAFT = "A later draft 🙂"
+FAIL_MESSAGE = "Show the honest result of a failed response."
+FAIL_PARTIAL = "This response is incomplete."
+FAIL_DRAFT = "Keep this draft after the provider failure."
 TOOL_MESSAGE = "Open the isolated workspace file."
 HELD_MESSAGE = "Keep this turn open for the close and quit checks."
 PAGED_MESSAGE = "Create a deterministic sequence of history receipts."
@@ -315,6 +318,27 @@ def exercise_draft_pressure(mac, child, arrivals):
         raise RuntimeError("Draft pressure or navigation started inference")
 
 
+def exercise_alternate_create_rejection(mac, child, run_dir):
+    attempted = "An unavailable definition cannot create a session"
+    mac.press(TITLE, "Go back")
+    wait(lambda: enabled_button(mac, "New session"), "the restored Sessions library", child)
+    mac.press(TITLE, "New session")
+    wait(lambda: focused(mac, "Session name", "AXTextField"), "the alternate creation form", child)
+    set_field(mac, "Session name", "AXTextField", attempted)
+    mac.press(TITLE, "Create session")
+    wait(lambda: transcript_contains(mac, "This runtime could not admit the selected agent definition."),
+         "the actual alternate source admission failure", child)
+    from test_canvas import screenshot
+    screenshot(mac, run_dir / "new-session-source-unavailable.png", title=TITLE)
+    mac.press(TITLE, "Close new session")
+    wait(lambda: enabled_button(mac, NAME), "the authorized saved session after rejection", child)
+    if find(mac, attempted, "AXButton"):
+        raise RuntimeError("The host catalog admitted the unavailable alternate definition")
+    mac.press(TITLE, NAME)
+    wait(lambda: transcript_contains(mac, "Pinned agent definition") and transcript_contains(mac, "workspace-ok"),
+         "the original session after the alternate source rejection", child)
+
+
 def launch(binary, launch_dir, environment, suffix, dimensions, sandbox):
     width, height = dimensions
     log = (launch_dir / f"process-{suffix}.log").open("xb")
@@ -359,6 +383,10 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     alternate_workspace = run_dir / "Alternate workspace"
     alternate_definition = alternate_workspace / "other.chatmd"
     alternate_definition.write_text("<developer>This is a different local definition.</developer>\n")
+    pressure = width >= 1000
+    restore_workspace, restore_definition = (
+        (workspace, definition) if pressure else (alternate_workspace, alternate_definition)
+    )
     environment = {
         "HOME": str(run_dir / "home"), "TMPDIR": str(run_dir / "tmp"),
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
@@ -440,6 +468,17 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
              "authorized transcript after tool-free turn", child, timeout=25)
         screenshot(mac, run_dir / "conversation-complete.png", title=TITLE)
 
+        failed = send_message(mac, child, arrivals, FAIL_MESSAGE)
+        failed.perform(lambda stream: stream.message(FAIL_PARTIAL, finalize=False))
+        wait(lambda: transcript_contains(mac, FAIL_PARTIAL), "the live partial response", child)
+        set_field(mac, "Message", "AXTextArea", FAIL_DRAFT)
+        failed.perform(lambda stream: stream.fail())
+        failed.perform(None)
+        wait(lambda: find(mac, "Turn failed"), "the actual provider failure in the status shelf", child)
+        wait(lambda: field_equals(mac, "Message", "AXTextArea", FAIL_DRAFT),
+             "the later draft to survive the failed stream", child)
+        screenshot(mac, run_dir / "conversation-failed.png", title=TITLE)
+
         second = send_message(mac, child, arrivals, TOOL_MESSAGE)
         if not any(tool.get("name") == "read_file" for tool in second.body.get("tools", [])):
             raise RuntimeError("The admitted ChatMD did not install the declared workspace tool")
@@ -512,21 +551,23 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     restored = launch(binary, run_dir, environment, "restored", dimensions, sandbox)
     try:
         mac = Mac(restored.pid, restored)
-        connect_local(mac, restored, alternate_workspace, alternate_definition)
+        connect_local(mac, restored, restore_workspace, restore_definition)
         mac.press(TITLE, NAME)
         wait(lambda: find(mac, "Message", "AXTextArea"), "the reattached retained session", restored)
         wait(lambda: transcript_contains(mac, "workspace-ok"), "the restored same-session transcript", restored)
         wait(lambda: transcript_contains(mac, "Pinned agent definition"), "the retained definition identity", restored)
-        if width >= 1000:
+        if pressure:
             wait(lambda: transcript_contains(mac, "Workspace wsi_"), "the exact retained workspace identity", restored)
         if transcript_contains(mac, alternate_definition.name) or transcript_contains(mac, alternate_workspace.name):
             raise RuntimeError("Reattachment labelled the conversation with the new runtime selection")
         if not arrivals.empty() or transcript_contains(mac, LATE_TEXT):
             raise RuntimeError("Reattaching started inference or projected a cancelled late response")
         screenshot(mac, run_dir / "conversation-reattached.png", title=TITLE)
+        if not pressure:
+            exercise_alternate_create_rejection(mac, restored, run_dir)
         exercise_history(mac, restored, arrivals)
         screenshot(mac, run_dir / "conversation-bounded-tail.png", title=TITLE)
-        if width >= 1000:
+        if pressure:
             exercise_draft_pressure(mac, restored, arrivals)
         if enabled_button(mac, "Start"):
             mac.press(TITLE, "Start")
@@ -538,7 +579,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         wait(lambda: focused(mac, "Message", "AXTextArea"), "the precise editor focus before quitting", restored)
         panel_key(mac, KEY_Q, COMMAND)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"), "keyboard Quit from the focused composer", restored)
-        if width < 1000:
+        if not pressure:
             wait(lambda: transcript_contains(mac, "Quitting stops the embedded runtime"),
                  "quit copy for active work with an empty draft store", restored)
         mac.press(TITLE, "Quit OChat")
@@ -547,11 +588,11 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         active_at_quit.perform(None)
     finally:
         stop_owned(restored)
-    if width >= 1000:
+    if pressure:
         catalog_check = launch(binary, run_dir, environment, "after-capacity", dimensions, sandbox)
         try:
             mac = Mac(catalog_check.pid, catalog_check)
-            connect_local(mac, catalog_check, alternate_workspace, alternate_definition)
+            connect_local(mac, catalog_check, workspace, definition)
             wait(lambda: enabled_button(mac, "Saved draft 7"), "the retained host catalog", catalog_check)
             if find(mac, BLOCKED_NAME, "AXButton"):
                 raise RuntimeError("Draft pressure admitted an extra session on the host")
@@ -561,10 +602,12 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         finally:
             stop_owned(catalog_check)
     return {"contentSize": [width, height], "unicodeSubmit": True, "ownedWindowReopen": True,
+            "streamFailurePreservesDraft": True,
             "scopedTool": True, "exactCancel": True, "lateCompletionRejected": True,
             "draftRetained": True, "windowlessSafeQuit": True, "unsentDraftQuit": True, "confirmedActiveQuit": True,
-            "durableReattach": True, "distinctRuntimeSelection": True, "boundedHistory": True,
-            "draftPressure": width >= 1000}
+            "durableReattach": True, "distinctRuntimeSelection": not pressure,
+            "alternateCreationRejected": not pressure, "boundedHistory": True,
+            "draftPressure": pressure}
 
 
 def main():
