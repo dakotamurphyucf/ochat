@@ -515,7 +515,18 @@ let review t profile =
     | _ -> ())
 ;;
 
-let choose_credential t modal window =
+let current_draft t modal ~step_revision =
+  active t
+  && same_modal t modal
+  && (not modal.working)
+  && Int.equal step_revision modal.step_revision
+  &&
+  match modal.stage with
+  | Draft -> true
+  | Reviewed _ | Forgetting _ | Inspect_change _ -> false
+;;
+
+let choose_credential t modal window ~step_revision =
   let config =
     Gpuio.File_dialog.Open.create
       ~selection:Files
@@ -526,7 +537,7 @@ let choose_credential t modal window =
   in
   let open Effect.Let_syntax in
   let%map result = Gpuio_eio.File_dialog.open_ window ~config in
-  if active t && same_modal t modal && not modal.working
+  if current_draft t modal ~step_revision
   then (
     match result with
     | Ok (Some [ path ]) ->
@@ -539,9 +550,9 @@ let choose_credential t modal window =
       publish t)
 ;;
 
-let clear_credential t modal =
+let clear_credential t modal ~step_revision =
   Effect.of_thunk (fun () ->
-    if active t && same_modal t modal && not modal.working
+    if current_draft t modal ~step_revision
     then (
       modal.credential_file <- None;
       publish t))
@@ -549,27 +560,20 @@ let clear_credential t modal =
 
 let check_endpoint t modal ~step_revision ~name ~endpoint =
   Effect.of_thunk (fun () ->
-    if
-      active t
-      && same_modal t modal
-      && (not modal.working)
-      && Int.equal step_revision modal.step_revision
+    if current_draft t modal ~step_revision
     then (
-      match modal.stage with
-      | Reviewed _ | Forgetting _ | Inspect_change _ -> ()
-      | Draft ->
-        let name = String.strip name in
-        let endpoint = String.strip endpoint in
-        let daemon_credential_file = modal.credential_file in
-        (match
-           Profile.create_descriptor ~home:t.home ~name ~endpoint ~daemon_credential_file
-         with
-         | Ok descriptor ->
-           modal.draft <- Some (name, endpoint);
-           check t modal descriptor None
-         | Error error ->
-           modal.error <- Some error.message;
-           publish t)))
+      let name = String.strip name in
+      let endpoint = String.strip endpoint in
+      let daemon_credential_file = modal.credential_file in
+      match
+        Profile.create_descriptor ~home:t.home ~name ~endpoint ~daemon_credential_file
+      with
+      | Ok descriptor ->
+        modal.draft <- Some (name, endpoint);
+        check t modal descriptor None
+      | Error error ->
+        modal.error <- Some error.message;
+        publish t))
 ;;
 
 let edit_pairing t modal ~step_revision =
