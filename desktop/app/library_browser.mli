@@ -1,6 +1,7 @@
 open! Core
 open Ochat_desktop_ui
 module P = Agent_protocol
+module View_id : Unique_id.Id
 
 type t
 
@@ -40,11 +41,13 @@ type presentation =
   ; results : results
   ; sessions : P.Session_catalog.t Library_pages.state
   ; hits : P.Search_hit.t Library_pages.state
+  ; name_restart : bool
   ; name_previous : bool
   ; name_next : bool
   ; context : hit option
   ; notice : P.Error.t option
   ; page_number : int
+  ; restart : bool
   ; previous : bool
   ; next : bool
   ; projects : P.Organization_group.Project.t Library_pages.state
@@ -80,6 +83,7 @@ val organizer_committed
 val view : t -> presentation option
 val host : t -> (string * bool * P.Id.Server.t) option
 val authority : t -> Library_service.Scope.t option
+val id : t -> View_id.t option
 val filter : t -> filter -> Workbench.action
 
 val group
@@ -89,7 +93,7 @@ val group
   -> title:string
   -> Workbench.action
 
-val search : t -> string -> Workbench.action
+val search : t -> id:View_id.t -> string -> Workbench.action
 val move : t -> Library_pages.direction -> Workbench.action
 val move_names : t -> Library_pages.direction -> Workbench.action
 val move_projects : t -> Library_pages.direction -> Workbench.action
@@ -102,7 +106,7 @@ val workspace
   -> (P.Id.Workspace_definition.t * string) option
   -> Workbench.action
 
-val group_paging : t -> group_list -> bool * bool
+val group_paging : t -> group_list -> bool * bool * bool
 val preview : t -> P.Search_hit.t -> Workbench.action
 val close_context : t -> Workbench.action
 

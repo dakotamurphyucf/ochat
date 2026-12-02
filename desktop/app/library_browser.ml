@@ -5,6 +5,7 @@ module Service = Library_service
 module Pages = Library_pages
 module Effect = Bonsai.Effect
 module Scope = Gpuio_eio.Scope
+module View_id = Unique_id.Int ()
 
 type filter =
   | All
@@ -42,11 +43,13 @@ type presentation =
   ; results : results
   ; sessions : P.Session_catalog.t Pages.state
   ; hits : P.Search_hit.t Pages.state
+  ; name_restart : bool
   ; name_previous : bool
   ; name_next : bool
   ; context : hit option
   ; notice : P.Error.t option
   ; page_number : int
+  ; restart : bool
   ; previous : bool
   ; next : bool
   ; projects : P.Organization_group.Project.t Pages.state
@@ -56,7 +59,8 @@ type presentation =
   }
 
 type view_scope =
-  { authority : Service.Scope.t
+  { id : View_id.t
+  ; authority : Service.Scope.t
   ; live : bool ref
   ; app_scope : Scope.t
   ; label : string
@@ -245,7 +249,8 @@ let select_host t ~app_scope ~label ~local ~authority ~changed =
   let live = ref true in
   let authority = authority ~current:(fun () -> !live) in
   let scope =
-    { authority
+    { id = View_id.create ()
+    ; authority
     ; live
     ; app_scope
     ; label
@@ -318,13 +323,17 @@ let host t =
 ;;
 
 let authority t = Option.map t.scope ~f:(fun s -> s.authority)
+let id t = Option.map t.scope ~f:(fun s -> s.id)
 
 let view t =
   Option.map t.scope ~f:(fun s ->
     let project pages =
-      Pages.number pages, Pages.can_previous pages, Pages.can_next pages
+      ( Pages.number pages
+      , Pages.can_restart pages
+      , Pages.can_previous pages
+      , Pages.can_next pages )
     in
-    let results, (page_number, previous, next) =
+    let results, (page_number, restart, previous, next) =
       if Option.is_some s.search
       then Search_page, project s.hits
       else Sessions_page, project s.sessions
@@ -358,11 +367,13 @@ let view t =
     ; results
     ; sessions = Pages.state s.sessions
     ; hits = Pages.state s.hits
+    ; name_restart = Pages.can_restart s.sessions
     ; name_previous = Pages.can_previous s.sessions
     ; name_next = Pages.can_next s.sessions
     ; context = s.context
     ; notice = s.notice
     ; page_number
+    ; restart
     ; previous
     ; next
     ; projects = Pages.state s.projects
@@ -419,21 +430,23 @@ let group t ~authority group ~title =
       restart s))
 ;;
 
-let search t raw =
+let search t ~id raw =
   change t (fun s ->
-    let raw = String.strip raw in
-    let result =
-      if String.is_empty raw
-      then Ok ()
-      else Result.map (P.Search_term.create raw) ~f:ignore
-    in
-    match result with
-    | Error error ->
-      s.notice <- Some error;
-      s.changed ()
-    | Ok () ->
-      s.term <- raw;
-      restart s)
+    if View_id.equal id s.id
+    then (
+      let raw = String.strip raw in
+      let result =
+        if String.is_empty raw
+        then Ok ()
+        else Result.map (P.Search_term.create raw) ~f:ignore
+      in
+      match result with
+      | Error error ->
+        s.notice <- Some error;
+        s.changed ()
+      | Ok () ->
+        s.term <- raw;
+        restart s))
 ;;
 
 let move t direction = change t (fun s -> load_results s direction)
@@ -451,8 +464,10 @@ let workspace t ~authority workspace =
 ;;
 
 let group_paging t kind =
-  Option.value_map t.scope ~default:(false, false) ~f:(fun s ->
-    let state pages = Pages.can_previous pages, Pages.can_next pages in
+  Option.value_map t.scope ~default:(false, false, false) ~f:(fun s ->
+    let state pages =
+      Pages.can_restart pages, Pages.can_previous pages, Pages.can_next pages
+    in
     match kind with
     | Projects -> state s.projects
     | Collections -> state s.collections

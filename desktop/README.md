@@ -134,3 +134,30 @@ or a different durable store. The app reports invalid layout, duplicate IDs and
 failed admission before opening the local runtime. Correct the file and retry
 connecting, or quit and relaunch without the option to use the original pair.
 Opening a workspace or retained conversation never loads a catalog file.
+
+## Organize and search the Sessions library
+
+Select a runtime to browse its authorized sessions and catalog. **New session**
+uses a workspace and agent definition admitted by that runtime. Projects group
+sessions independently of their execution workspace. A session can also belong
+to multiple collections. **Organize** manages the groups, and a session's row
+menu edits its name, tags and membership.
+
+Submit a query in **Find a session…** to search the selected runtime. Select a
+conversation match to preview its saved context. **Open in conversation** checks
+the saved entry again and opens that exact position if it is still available.
+Back returns to the Library query. Paging controls reflect the most recent
+authorized page; **First** returns to the start if the bounded Previous trail
+has been exhausted.
+
+Use the extracted-package Library fixture for the two-workspace journey. It
+keeps a turn running in the first workspace while it creates and organizes a
+session in the second, then searches saved text and returns to both drafts.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/acceptance/library.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" \
+  --gpuio-prefix "$work/gpuio/prefix" --output "$work/library" \
+  --size 1280x800 --size 390x760
+```

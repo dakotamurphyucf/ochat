@@ -31,31 +31,49 @@ let name_field state window graph =
   Input.create window ~config:(Cont.return config) ~on_submit graph
 ;;
 
-let library_search state window graph =
-  let config =
-    Text.Config.create
-      ~mode:Single_line
-      ~label:"Search this runtime"
-      ~placeholder:"Find a conversation…"
-      ~submit_on_enter:true
-      ()
-    |> Or_error.ok_exn
+let library_searches t window changes graph =
+  let module Browser = Library_browser in
+  let module Id = Browser.View_id in
+  let library = State.library t in
+  let scope =
+    Cont.map changes ~f:(fun _ ->
+      Option.value_map
+        (Browser.id library)
+        ~default:(Map.empty (module Id))
+        ~f:(fun id -> Map.singleton (module Id) id ()))
   in
-  let on_submit =
-    Cont.return (fun submission ->
-      Library_browser.search (State.library state) (Text.Submission.text submission))
-  in
-  Input.create window ~config:(Cont.return config) ~on_submit graph
+  Cont.assoc
+    (module Id)
+    scope
+    ~f:(fun id _ graph ->
+      let config =
+        Text.Config.create
+          ~mode:Single_line
+          ~label:"Search this runtime"
+          ~placeholder:"Find a session…"
+          ~submit_on_enter:true
+          ()
+        |> Or_error.ok_exn
+      in
+      let on_submit =
+        Cont.map id ~f:(fun id submission ->
+          Browser.search library ~id (Text.Submission.text submission))
+      in
+      Input.create window ~config:(Cont.return config) ~on_submit graph)
+    graph
 ;;
 
-let library_search_view t search ~layout =
+let library_search_view t searches ~layout =
+  let editor =
+    Option.bind (Library_browser.id (State.library t)) ~f:(Map.find searches)
+  in
   let text =
     Option.value_map
       (Library_browser.view (State.library t))
       ~default:""
       ~f:(fun state -> state.term)
   in
-  let width = if Workbench.Layout.compact layout then pct 100. else px 240. in
+  let width = if Workbench.Layout.compact layout then pct 100. else px 205. in
   let style =
     style
       [ Width width
@@ -73,7 +91,8 @@ let library_search_view t search ~layout =
   let style =
     Gpuio.Style.with_state_exn style Focused [ Border_color Desktop_theme.focus ]
   in
-  Input.view search ~initial_text:text ~style
+  Option.value_map editor ~default:(Gpuio.View.row []) ~f:(fun search ->
+    Input.view search ~initial_text:text ~style)
 ;;
 
 let context_button state ~window ~layout reference =
@@ -267,7 +286,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let host_overlay = Runtime_host_sheet.overlay hosts ~window graph in
   let editors = exact_editors t window changes graph in
   let name = name_field t window graph in
-  let search = library_search t window graph in
+  let search = library_searches t window changes graph in
   let organizer = State.organizer t in
   let organize =
     Library_organizer_view.component
@@ -327,7 +346,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                  Option.map (Library_browser.authority browser) ~f:(fun authority row ->
                    Library_organizer.activate organizer ~authority (Manage row))
                else None)
-            ~organize:(Option.some_if (allow Manage_organization) organizer)
+            ~organize:(Some organizer)
           |> Option.value_exn
         | None ->
           Session_library.render

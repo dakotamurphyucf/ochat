@@ -48,7 +48,12 @@ let next_cursor t =
   | Unloaded | Loading _ | Failed _ -> None
 ;;
 
-let can_previous t = Option.is_none t.pending && t.position.number > 1
+let can_previous t = Option.is_none t.pending && not (List.is_empty t.position.previous)
+
+let can_restart t =
+  Option.is_none t.pending && t.position.number > 1 && List.is_empty t.position.previous
+;;
+
 let can_next t = Option.is_none t.pending && Option.is_some (next_cursor t)
 let maximum_previous = 32
 
@@ -59,7 +64,7 @@ let position_for t direction =
   | Previous ->
     (match t.position.previous with
      | cursor :: previous -> Some { number = t.position.number - 1; cursor; previous }
-     | [] -> Option.some_if (t.position.number > 1) first)
+     | [] -> None)
   | Next ->
     Option.map (next_cursor t) ~f:(fun next ->
       { number = t.position.number + 1
@@ -116,4 +121,42 @@ let retire t =
   | Loading page ->
     t.state <- Option.value_map page ~default:Unloaded ~f:(fun page -> Ready page)
   | Unloaded | Ready _ | Failed _ -> ()
+;;
+
+let%expect_test "bound the cursor trail without conflating Previous and First" =
+  let t = create () in
+  let next number =
+    P.Page.Cursor.of_string (Int.to_string (number + 1)) |> Result.ok |> Option.value_exn
+  in
+  let show direction number =
+    let pending = open_page t direction |> Option.value_exn in
+    assert (
+      Option.equal
+        P.Page.Cursor.equal
+        (cursor pending)
+        (Option.some_if (number > 1) (next (number - 1))));
+    assert (
+      finish
+        t
+        pending
+        (Ok { P.Page.items = [ number ]; next_cursor = Some (next number) }));
+    assert (Int.equal (number : int) (t.position.number : int))
+  in
+  show First 1;
+  for position = 2 to 41 do
+    show Next position
+  done;
+  for position = 40 downto 9 do
+    assert (can_previous t);
+    show Previous position
+  done;
+  assert (not (can_previous t));
+  assert (Option.is_none (open_page t Previous));
+  assert (can_restart t);
+  let obsolete = open_page t Next |> Option.value_exn in
+  show First 1;
+  assert (not (finish t obsolete (Ok { P.Page.items = [ 10 ]; next_cursor = None })));
+  assert (Int.equal 1 (number t));
+  print_endline "bounded Previous, explicit First, obsolete reply retired";
+  [%expect {| bounded Previous, explicit First, obsolete reply retired |}]
 ;;

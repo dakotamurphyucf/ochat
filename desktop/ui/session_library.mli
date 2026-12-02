@@ -36,6 +36,7 @@ val render_body
   -> layout:Workbench.Layout.t
   -> workspace:string option
   -> ?heading:string * string * string
+  -> ?cover:Workbench.action Gpuio.View.t
   -> new_session:(unit -> Workbench.action) option
   -> Workbench.action Gpuio.View.t list
   -> Workbench.content

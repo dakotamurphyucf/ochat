@@ -190,7 +190,7 @@ type catalog =
       ; more : bool
       }
 
-let render_body ~resources ~layout ~workspace ?heading ~new_session contents =
+let render_body ~resources ~layout ~workspace ?heading ?cover ~new_session contents =
   let compact = Workbench.Layout.compact layout in
   let width = Workbench.Layout.width layout in
   let inset =
@@ -224,7 +224,9 @@ let render_body ~resources ~layout ~workspace ?heading ~new_session contents =
            ])
       [ View.column
           ~style:(style [ Width (pct 100.); Max_width (px 1200.); Gap (px 14.) ])
-          (header resources ~layout ~workspace ~heading ~new_session :: contents)
+          (Option.value_or_thunk cover ~default:(fun () ->
+             header resources ~layout ~workspace ~heading ~new_session)
+           :: contents)
       ]
   in
   { Workbench.title = "Sessions"; body; inspector = None; developer_dock = None }

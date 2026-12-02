@@ -72,13 +72,15 @@ let page_items = function
   | Unloaded | Loading None | Failed { last_authorized = None; _ } -> []
 ;;
 
-let pager ~kind ~previous ~next move =
-  if previous || next
+let pager ~kind ~restart ~previous ~next move =
+  if restart || previous || next
   then
     [ View.row
         ~style:(style [ Gap (px 8.); Wrap Wrap ])
-        [ button ~enabled:previous ("Previous " ^ kind) (fun () ->
-            move Library_pages.Previous)
+        [ button
+            ~enabled:(restart || previous)
+            ((if restart then "First " else "Previous ") ^ kind)
+            (fun () -> move (if restart then Library_pages.First else Previous))
         ; button ~enabled:next ("More " ^ kind) (fun () -> move Library_pages.Next)
         ]
     ]
@@ -152,7 +154,7 @@ let membership organizer library form =
         (P.Organization_group.Name.to_string row.name))
   in
   let paging kind page move =
-    let previous, next = Browser.group_paging library kind in
+    let restart, previous, next = Browser.group_paging library kind in
     let notice =
       match page with
       | Library_pages.Failed { error; _ } -> [ note ~tone:Attention error.message ]
@@ -166,6 +168,7 @@ let membership organizer library form =
            | Browser.Projects -> "projects"
            | Collections -> "collections"
            | Workspaces -> "workspaces")
+        ~restart
         ~previous
         ~next
         move
@@ -175,6 +178,152 @@ let membership organizer library form =
   @ [ Theme.text ~size:13. ~weight:620 "Collections" ]
   @ controls
   @ paging Collections collection_page (Browser.move_collections library)
+;;
+
+let organizer_body organizer library form ~kind ~selected ~compact =
+  let change page () = Form.advance organizer form page in
+  let heading size title = Theme.text ~size ~weight:665 title in
+  let card children =
+    View.column
+      ~style:
+        (style
+           [ Grow 1.
+           ; Basis (px 225.)
+           ; Min_width (px 0.)
+           ; Gap (px 7.)
+           ; Padding (px 10.)
+           ; Radius 11.
+           ; Border_width 1.
+           ; Border_color Theme.line
+           ; Background (Background.solid Theme.panel)
+           ])
+      children
+  in
+  let writable = Form.allows form Manage_organization in
+  let kind_name = group_kind kind in
+  let plural = String.capitalize kind_name ^ "s" in
+  let state = Browser.view library in
+  let rows, restart, previous, next, move =
+    match state, kind with
+    | Some state, M.Project ->
+      let restart, previous, next = Browser.group_paging library Projects in
+      ( List.map (page_items state.projects) ~f:(fun item -> M.Project_row item)
+      , restart
+      , previous
+      , next
+      , Browser.move_projects library )
+    | Some state, Collection ->
+      let restart, previous, next = Browser.group_paging library Collections in
+      ( List.map (page_items state.collections) ~f:(fun item -> M.Collection_row item)
+      , restart
+      , previous
+      , next
+      , Browser.move_collections library )
+    | None, _ -> [], false, false, false, fun _ -> Bonsai.Effect.Ignore
+  in
+  let selected_row row =
+    Option.exists selected ~f:(fun selected ->
+      match selected, row with
+      | M.Project_row a, M.Project_row b -> P.Id.Project.equal a.id b.id
+      | Collection_row a, Collection_row b -> P.Id.Collection.equal a.id b.id
+      | _ -> false)
+  in
+  let browser =
+    let open_group row =
+      let _, name = group row in
+      Theme.button
+        ~kind:(if selected_row row then Primary_button else Default)
+        ~label:name
+        ~on_press:(change (Organize (kind, Some row)))
+        ()
+    in
+    card
+      ([ heading 14. plural ]
+       @ (if writable
+          then [ button ("New " ^ kind_name) (change (Create_group kind)) ]
+          else [])
+       @ List.map rows ~f:open_group
+       @ pager ~kind:(kind_name ^ "s") ~restart ~previous ~next move
+       @
+       if List.is_empty rows
+       then [ note ~tone:Secondary ("No " ^ kind_name ^ "s on this host yet.") ]
+       else [])
+  in
+  let detail =
+    match selected with
+    | None ->
+      card [ note ~tone:Secondary ("Choose a " ^ kind_name ^ " to see its sessions.") ]
+    | Some group_row ->
+      let _, name = group group_row in
+      let page = Form.members form in
+      let rows =
+        List.map (page_items page) ~f:(fun row ->
+          View.column
+            ~style:(style [ Gap (px 2.); Padding (px 5.) ])
+            [ note ~tone:Primary (session_name row)
+            ; (match row.session.spec.workspace with
+               | Configured id ->
+                 Theme.text
+                   ~size:11.
+                   ~tone:Secondary
+                   (P.Id.Workspace_definition.to_string id)
+               | Current | Local_path _ -> View.row [])
+            ])
+      in
+      let feedback =
+        match page with
+        | Library_pages.Failed { error; _ } -> [ note ~tone:Attention error.message ]
+        | Loading _ | Unloaded -> [ note ~tone:Secondary "Checking members…" ]
+        | Ready { items = []; _ } ->
+          [ note ~tone:Secondary ("No sessions in this " ^ kind_name ^ " yet.") ]
+        | Ready _ -> []
+      in
+      let restart, previous, next = Form.members_paging form in
+      let actions =
+        if writable
+        then
+          [ button "Rename" (change (Rename_group group_row))
+          ; button "Delete…" (change (Verify_delete group_row))
+          ]
+        else []
+      in
+      card
+        ([ heading 19. name ]
+         @ feedback
+         @ rows
+         @ pager
+             ~kind:"members"
+             ~restart
+             ~previous
+             ~next
+             (Form.move_members organizer form)
+         @ [ View.row ~style:(style [ Gap (px 7.); Wrap Wrap ]) actions ])
+  in
+  let kind_tab candidate =
+    let label = String.capitalize (group_kind candidate) ^ "s" in
+    Theme.button
+      ~kind:(if String.equal label plural then Primary_button else Quiet)
+      ~label
+      ~on_press:(change (Organize (candidate, None)))
+      ()
+  in
+  let columns =
+    let properties = [ Style.Property.Gap (px 13.); Align_items Stretch ] in
+    if compact
+    then View.column ~style:(style properties) [ browser; detail ]
+    else View.row ~style:(style (Wrap Wrap :: properties)) [ browser; detail ]
+  in
+  [ note
+      ~tone:Secondary
+      (match kind with
+       | M.Project -> "Keep related sessions together."
+       | Collection -> "Bring sessions together across projects.")
+  ; View.row
+      ~style:(style [ Gap (px 7.); Wrap Wrap ])
+      [ kind_tab Project; kind_tab Collection ]
+  ]
+  @ (if writable then [] else [ note ~tone:Secondary "Browsing only on this host." ])
+  @ [ columns ]
 ;;
 
 let render organizer library form ~layout ~name ~tags =
@@ -251,6 +400,34 @@ let render organizer library form ~layout ~name ~tags =
       , Theme.text ~size:14. ~weight:650 (session_name row)
         :: membership organizer library form
       , submit )
+    | Organize (kind, selected) ->
+      let destination =
+        match selected with
+        | None -> Form.dismiss organizer
+        | Some (M.Project_row row) ->
+          Bonsai.Effect.Many
+            [ Form.view_group
+                organizer
+                form
+                (Project row.id)
+                ~title:(P.Organization_group.Name.to_string row.name)
+            ; Form.dismiss organizer
+            ]
+        | Some (Collection_row row) ->
+          Bonsai.Effect.Many
+            [ Form.view_group
+                organizer
+                form
+                (Collection row.id)
+                ~title:(P.Organization_group.Name.to_string row.name)
+            ; Form.dismiss organizer
+            ]
+      in
+      ( "Organize sessions"
+      , (if Option.is_some selected then "View in library" else "Done")
+      , false
+      , organizer_body organizer library form ~kind ~selected ~compact
+      , fun () -> destination )
     | Create_group kind ->
       let description = group_kind kind in
       "New " ^ description, "Create " ^ description, false, [ name_field "Name" ], submit
@@ -305,7 +482,11 @@ let render organizer library form ~layout ~name ~tags =
   Confirmation_sheet.create_with_content
     ~key:(key ("organize-" ^ Form.Form_id.to_string (Form.id form)))
     ~title
-    ~width:490.
+    ~standard:(not destructive)
+    ~width:
+      (match Form.page form with
+       | Organize _ -> 720.
+       | _ -> 490.)
     ~content:
       (View.column ~style:(style [ Gap (px 10.); Min_width (px 0.) ]) (content @ notice))
     ~cancel:(fun () -> Form.dismiss organizer)

@@ -168,15 +168,19 @@ let catalog_choice ~compact ~busy ~title ~choices ~describe ~select ~move =
       ()
   in
   let pager =
-    if choices.previous || choices.next
+    if choices.restart || choices.previous || choices.next
     then
       [ View.row
           ~style:(style [ Gap (px 5.); Wrap Wrap ])
           [ Theme.button
               ~kind:Quiet
-              ~enabled:((not busy) && choices.previous)
-              ~label:("Previous " ^ String.lowercase title ^ " choices")
-              ~on_press:(fun () -> move Library_pages.Previous)
+              ~enabled:((not busy) && (choices.restart || choices.previous))
+              ~label:
+                ((if choices.restart then "First " else "Previous ")
+                 ^ String.lowercase title
+                 ^ " choices")
+              ~on_press:(fun () ->
+                move (if choices.restart then Library_pages.First else Previous))
               ()
           ; Theme.button
               ~kind:Quiet

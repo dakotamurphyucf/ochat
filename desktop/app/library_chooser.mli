@@ -8,6 +8,7 @@ type t
 type 'a choices =
   { page : 'a S.Offered.t Library_pages.state
   ; selected : 'a S.Offered.t option
+  ; restart : bool
   ; previous : bool
   ; next : bool
   }

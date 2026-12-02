@@ -18,9 +18,18 @@
  (preprocess
   (pps ppx_jane)))
 
+(library
+ (name ochat_desktop_library_pages)
+ (wrapped false)
+ (modules library_pages)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core agent_protocol)
+ (inline_tests)
+ (preprocess (pps ppx_jane ppx_expect)))
+
 (executable
  (name ochat_desktop)
- (modules (:standard \ desktop_drafts desktop_session_pool))
+ (modules (:standard \ desktop_drafts desktop_session_pool library_pages))
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (modes exe)
  (libraries
@@ -40,6 +49,7 @@
   ochat_desktop_hosts
   ochat_desktop_drafts
   ochat_desktop_session_pool
+  ochat_desktop_library_pages
   ochat_desktop_ui)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))

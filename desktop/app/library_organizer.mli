@@ -10,6 +10,7 @@ type page =
   | Manage of P.Session_catalog.t
   | Rename_and_tag of P.Session_catalog.t
   | Membership of P.Session_catalog.t
+  | Organize of M.group_kind * M.group option
   | Create_group of M.group_kind
   | Rename_group of M.group
   | Verify_delete of M.group
@@ -32,6 +33,9 @@ val advance : t -> form -> page -> Workbench.action
 val dismiss : t -> Workbench.action
 val hide : t -> unit
 val presentation : t -> form option
+val hidden_request : t -> bool
+val can_show_request : t -> bool
+val show_request : t -> Workbench.action
 val id : form -> Form_id.t
 val page : form -> page
 val error : form -> P.Error.t option
@@ -43,6 +47,10 @@ val initial_name : form -> string
 val initial_tags : form -> string
 val project : form -> P.Id.Project.t option
 val collections : form -> P.Id.Collection.t list
+val view_group : t -> form -> Library_browser.group -> title:string -> Workbench.action
+val members : form -> P.Session_catalog.t Library_pages.state
+val members_paging : form -> bool * bool * bool
+val move_members : t -> form -> Library_pages.direction -> Workbench.action
 val set_project : t -> form -> P.Id.Project.t option -> Workbench.action
 
 val toggle_collection

@@ -64,10 +64,29 @@ let filters t active =
   ; Archived, "Archived"
   ]
   |> List.map ~f:(fun (filter, label) ->
-    button
-      ~kind:(if Browser.equal_filter active filter then Theme.Primary_button else Quiet)
-      ~label
-      (fun () -> Browser.filter t filter))
+    let selected = Browser.equal_filter active filter in
+    let normal =
+      style
+        ([ Style.Property.Min_height (px 34.)
+         ; Padding (px 8.)
+         ; Padding_left (px 10.)
+         ; Padding_right (px 10.)
+         ; Radius 5.
+         ; Font_size 12.
+         ; Font_weight 650
+         ; Foreground (Theme.color (if selected then Primary else Secondary))
+         ; solid (rgb (if selected then 0x28243a else 0x161721))
+         ]
+         @
+         if selected then [ Border_bottom_width 2.; Border_color (rgb 0xad97f2) ] else []
+        )
+      |> fun style -> Style.with_state_exn style Hovered [ solid (rgb 0x2d3040) ]
+    in
+    View.button
+      ~key:(key ("session-filter-" ^ label))
+      ~style:normal
+      ~on_click:(fun () -> Browser.filter t filter)
+      label)
 ;;
 
 let status (row : P.Session_catalog.t) =
@@ -78,7 +97,7 @@ let status (row : P.Session_catalog.t) =
   then Theme.Attention, "Resume required"
   else (
     match row.session.observed_state with
-    | Running_turn _ -> Theme.Accent, "Running"
+    | Running_turn _ -> Theme.Success, "Running"
     | Waiting_for_permission _ -> Attention, "Needs input"
     | Queued_for_slot -> Secondary, "Queued"
     | Starting | Recovering -> Secondary, "Starting"
@@ -93,21 +112,94 @@ let session_name (session : P.Session.t) =
   Option.value session.spec.display_name ~default:(P.Id.Session.to_string session.id)
 ;;
 
+let fixed_column ~minimum child =
+  View.row ~style:(style [ Basis (pct 15.); Min_width (px minimum); Shrink 0. ]) [ child ]
+;;
+
+let table_header () =
+  let header label = Theme.text ~size:12. ~weight:600 ~tone:Secondary label in
+  View.row
+    ~style:
+      (style
+         [ Min_height (px 31.)
+         ; Padding_left (px 9.)
+         ; Padding_right (px 9.)
+         ; Gap (px 11.)
+         ; Align_items Center
+         ; Radius 6.
+         ; solid (rgb 0x1c1e27)
+         ])
+    [ View.row ~style:(style [ Grow 1.; Min_width (px 0.) ]) [ header "Session" ]
+    ; fixed_column ~minimum:97. (header "Host")
+    ; fixed_column ~minimum:98. (header "Status")
+    ; View.row ~style:(style [ Width (px 34.); Shrink 0. ]) []
+    ]
+;;
+
+let session_metadata (session : P.Session.t) =
+  let values =
+    [ (match session.spec.prompt with
+       | Catalog id -> Some (P.Id.Prompt_definition.to_string id)
+       | Local_path path -> Some (Filename.basename path)
+       | Generated _ -> Some "Generated agent")
+    ; Option.map session.prompt_revision ~f:(fun id ->
+        P.Id.Prompt_revision.to_string id |> fun text -> String.prefix text 13)
+    ; (match session.spec.workspace with
+       | Configured id -> Some (P.Id.Workspace_definition.to_string id)
+       | Current | Local_path _ -> None)
+    ]
+  in
+  List.filter_opt values |> String.concat ~sep:" · "
+;;
+
 let session_row ~compact ~resources ~host_name ~server ~open_session ~manage row =
   let session = row.P.Session_catalog.session in
   let name = session_name session in
   let id = P.Id.Session.to_string session.id in
   let tone, label = status row in
+  let title =
+    View.text
+      ~style:
+        (style
+           (Theme.text_style ~size:15. ~weight:610 ~tone:Primary
+            @ [ Min_width (px 0.); White_space Normal ]))
+      name
+  in
+  let metadata = session_metadata session in
   let body =
     View.row
       ~style:(style [ Width (pct 100.); Align_items Center; Gap (px 10.) ])
-      [ Resources.icon resources Messages ~size:17. ~color:(Theme.color Accent) ()
-      ; View.text
+      [ View.row
           ~style:
             (style
-               (Theme.text_style ~size:14. ~weight:650 ~tone:Primary
-                @ [ Grow 1.; Min_width (px 0.); White_space Normal ]))
-          name
+               [ Width (px 32.)
+               ; Height (px 33.)
+               ; Shrink 0.
+               ; Radius 8.
+               ; Border_width 1.
+               ; Border_color (rgb 0x535174)
+               ; solid (rgb 0x2b283c)
+               ; Align_items Center
+               ; Justify_content Center
+               ])
+          [ Resources.icon resources Messages ~size:17. ~color:(Theme.color Accent) () ]
+      ; View.column
+          ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 2.) ])
+          (title
+           ::
+           (if String.is_empty metadata
+            then []
+            else
+              [ View.text
+                  ~style:
+                    (style
+                       (Theme.text_style ~size:12.5 ~weight:500 ~tone:Secondary
+                        @ [ Min_width (px 0.)
+                          ; White_space No_wrap
+                          ; Text_overflow Ellipsis
+                          ]))
+                  metadata
+              ]))
       ]
   in
   let main =
@@ -115,10 +207,24 @@ let session_row ~compact ~resources ~host_name ~server ~open_session ~manage row
     | Some open_session
       when (not row.archived)
            && P.Session_lifecycle.Result.Admission.equal row.admission Automatic ->
+      let base =
+        style
+          [ Display Flex
+          ; Grow 1.
+          ; Min_width (px 0.)
+          ; Min_height (px 44.)
+          ; Padding (px 3.)
+          ; Radius 6.
+          ; solid (rgb 0x161721)
+          ]
+        |> fun style ->
+        Style.with_state_exn style Hovered [ solid (rgb 0x1d1f29) ]
+        |> fun style -> Style.with_state_exn style Focused [ solid (rgb 0x22232e) ]
+      in
       View.button_with_content
         ~key:(key ("open-session-" ^ id))
         ~accessible_name:name
-        ~style:(style [ Display Flex; Grow 1.; Min_width (px 0.); Padding (px 4.) ])
+        ~style:base
         ~on_click:(fun () ->
           let reference = P.Session_ref.create ~server_id:server ~session_id:session.id in
           open_session reference)
@@ -126,18 +232,46 @@ let session_row ~compact ~resources ~host_name ~server ~open_session ~manage row
       |> Or_error.ok_exn
     | _ -> View.row ~style:(style [ Grow 1.; Min_width (px 0.) ]) [ body ]
   in
+  let menu_style =
+    Style.merge
+      [ Theme.button_style ~kind:Quiet ~compact:false
+      ; style [ Width (px 34.); Height (px 34.); Shrink 0.; Padding (px 0.) ]
+      ]
+  in
   let controls =
-    Option.map manage ~f:(fun manage ->
+    match manage with
+    | None -> View.row ~style:(style [ Width (px 34.); Shrink 0. ]) []
+    | Some manage ->
       View.button_with_content
         ~key:(key ("manage-session-" ^ id))
         ~accessible_name:("Manage " ^ name)
-        ~style:(Theme.button_style ~kind:Quiet ~compact)
+        ~style:menu_style
         ~on_click:(fun () -> manage row)
         (Theme.text ~size:16. ~weight:630 "⋯")
-      |> Or_error.ok_exn)
+      |> Or_error.ok_exn
   in
-  let host = paragraph host_name in
-  let status = Theme.text ~size:12. ~weight:620 ~tone label in
+  let host =
+    View.row
+      ~style:(style [ Gap (px 6.); Align_items Center ])
+      [ Resources.icon
+          resources
+          (if String.equal host_name "This Mac" then Laptop else Server)
+          ~size:13.
+          ~color:(Theme.color Secondary)
+          ()
+      ; Theme.text ~size:12.5 ~weight:540 ~tone:Secondary host_name
+      ]
+  in
+  let status =
+    View.row
+      ~style:(style [ Gap (px 6.); Align_items Center ])
+      [ View.row
+          ~style:
+            (style [ Width (px 6.); Height (px 6.); Radius 3.; solid (Theme.color tone) ])
+          []
+      ; Theme.text ~size:12.5 ~weight:540 ~tone label
+      ]
+  in
   let details =
     if compact
     then
@@ -145,34 +279,26 @@ let session_row ~compact ~resources ~host_name ~server ~open_session ~manage row
           ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 2.) ])
           [ main
           ; View.row
-              ~style:
-                (style
-                   [ Padding_left (px 31.)
-                   ; Gap (px 8.)
-                   ; Align_items Center
-                   ; Justify_content Space_between
-                   ])
+              ~style:(style [ Padding_left (px 45.); Gap (px 10.); Align_items Center ])
               [ host; status ]
           ]
       ]
-    else
-      [ main
-      ; View.row ~style:(style [ Width (px 100.); Shrink 0. ]) [ host ]
-      ; View.row ~style:(style [ Width (px 100.); Shrink 0. ]) [ status ]
-      ]
+    else [ main; fixed_column ~minimum:97. host; fixed_column ~minimum:98. status ]
   in
   View.row
     ~key:(key ("library-session-" ^ id))
     ~style:
       (style
-         [ Gap (px 6.)
+         [ Gap (px 11.)
+         ; Min_height (px 56.)
+         ; Padding (px 5.)
+         ; Padding_left (px 9.)
+         ; Padding_right (px 9.)
          ; Border_top_width 1.
          ; Border_color Theme.line
-         ; Padding_top (px 9.)
-         ; Padding_bottom (px 9.)
          ; Align_items Center
          ])
-    (details @ Option.to_list controls)
+    (details @ [ controls ])
 ;;
 
 let search_text snippet =
@@ -257,34 +383,13 @@ let context_view t (data : Browser.hit) ~open_at =
 let paging t (state : Browser.presentation) =
   View.row
     ~style:(style [ Align_items Center; Justify_content Space_between; Gap (px 7.) ])
-    [ button ~disabled:(not state.previous) ~label:"Previous" (fun () ->
-        Browser.move t Previous)
+    [ button
+        ~disabled:(not (state.restart || state.previous))
+        ~label:(if state.restart then "First" else "Previous")
+        (fun () -> Browser.move t (if state.restart then First else Previous))
     ; paragraph ("Page " ^ Int.to_string state.page_number)
     ; button ~disabled:(not state.next) ~label:"Next" (fun () -> Browser.move t Next)
     ]
-;;
-
-let group_commands organizer authority (state : Browser.presentation) =
-  let module Form = Library_organizer in
-  let module M = Library_mutations in
-  let group =
-    match state.group with
-    | Sessions -> None
-    | Project id ->
-      List.find (page_items state.projects) ~f:(fun row ->
-        P.Id.Project.equal id row.P.Organization_group.Project.id)
-      |> Option.map ~f:(fun row -> M.Project_row row)
-    | Collection id ->
-      List.find (page_items state.collections) ~f:(fun row ->
-        P.Id.Collection.equal id row.P.Organization_group.Collection.id)
-      |> Option.map ~f:(fun row -> M.Collection_row row)
-  in
-  List.concat_map (Option.to_list group) ~f:(fun group ->
-    [ button ~kind:Quiet ~label:"Rename group" (fun () ->
-        Form.activate organizer ~authority (Rename_group group))
-    ; button ~kind:Quiet ~label:"Delete group" (fun () ->
-        Form.activate organizer ~authority (Verify_delete group))
-    ])
 ;;
 
 let permission_request
@@ -328,7 +433,13 @@ let permission_request
                  ; Background (Theme.gradient ~angle:110. 0x34273a 0x292539)
                  ])
             [ View.row
-                ~style:(style [ Gap (px 7.); Align_items Center; Wrap Wrap ])
+                ~style:
+                  (style
+                     [ Gap (px 7.)
+                     ; Align_items Center
+                     ; Justify_content Space_between
+                     ; Wrap Wrap
+                     ])
                 [ Resources.icon
                     resources
                     Circle_alert
@@ -348,6 +459,131 @@ let permission_request
   | _ -> None
 ;;
 
+let group_tone = function
+  | Browser.Project _ | Sessions -> 0xc5b0f5
+  | Collection value ->
+    let hash =
+      String.fold (P.Id.Collection.to_string value) ~init:0 ~f:(fun acc ch ->
+        ((31 * acc) + Char.to_int ch) land 3)
+    in
+    [| 0x9ad8cb; 0xefbb96; 0xc5b0f5; 0xacc5f7 |].(hash)
+;;
+
+let blend from toward alpha =
+  List.fold [ 16; 8; 0 ] ~init:0 ~f:(fun combined shift ->
+    let channel color = (color lsr shift) land 255 in
+    let interpolated =
+      ((channel from * (100 - alpha)) + (channel toward * alpha)) / 100
+    in
+    combined lor (interpolated lsl shift))
+;;
+
+let collection_cover ~resources ~layout ~name ~host_name ~tone ~manage =
+  let width = Workbench.Layout.width layout in
+  let compact = Workbench.Layout.compact layout in
+  let emblem_size = if compact then 43. else 62. in
+  let image =
+    View.row
+      ~style:
+        (style
+           [ Width (px emblem_size)
+           ; Height (px emblem_size)
+           ; Shrink 0.
+           ; Border_width 1.
+           ; Border_color (rgb (blend 0x363849 tone 38))
+           ; Background
+               (Theme.gradient
+                  ~angle:145.
+                  (blend 0x1d1f2b tone 20)
+                  (blend 0x1d1f2b tone 6))
+           ; Radius (if compact then 10. else 15.)
+           ; Justify_content Center
+           ; Align_items Center
+           ])
+      [ Resources.icon
+          resources
+          Inspector_layers
+          ~size:(if compact then 22. else 28.)
+          ~color:(rgb tone)
+          ()
+      ]
+  in
+  let text =
+    View.column
+      ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 3.) ])
+      [ heading (Float.clamp_exn (width *. 0.0285) ~min:28. ~max:37.) name
+      ; View.text
+          ~style:
+            (style
+               (Theme.text_style ~size:13. ~weight:500 ~tone:Secondary
+                @ [ Foreground (rgb (blend 0xbbc0d1 tone 60)); White_space Normal ]))
+          ("Collection · " ^ host_name)
+      ]
+  in
+  let button =
+    Option.map manage ~f:(fun on_click ->
+      let button_style =
+        Style.merge
+          [ Theme.button_style ~kind:Default ~compact
+          ; style
+              [ Min_height (px 34.)
+              ; Padding_left (px 10.)
+              ; Padding_right (px 10.)
+              ; Border_color (rgb (blend 0x363849 tone 31))
+              ; solid (rgb (blend 0x1d1f2b tone 11))
+              ]
+          ]
+      in
+      View.button_with_content
+        ~key:(key "manage-library-collection")
+        ~style:button_style
+        ~accessible_name:"Manage collection"
+        ~on_click
+        (View.row
+           ~style:(style [ Gap (px 7.); Align_items Center ])
+           [ Resources.icon
+               resources
+               Inspector_sliders_horizontal
+               ~size:14.
+               ~color:(rgb tone)
+               ()
+           ; View.text
+               ~style:
+                 (style
+                    (Theme.text_style ~size:12. ~weight:610 ~tone:Primary
+                     @ [ Foreground (rgb (blend 0xf5f3fb tone 57)) ]))
+               "Manage collection"
+           ])
+      |> Or_error.ok_exn)
+  in
+  let body =
+    View.row
+      ~style:
+        (style
+           [ Grow 1.
+           ; Min_width (px 0.)
+           ; Align_items Center
+           ; Gap (px (if compact then 12. else 19.))
+           ])
+      [ image; text ]
+  in
+  let size = if compact then 14. else 26. in
+  let layout = if compact then View.column else View.row in
+  layout
+    ~style:
+      (style
+         [ Min_height (px (if compact then 106. else 138.))
+         ; Gap (px (if compact then 12. else 19.))
+         ; Padding (px size)
+         ; Radius 14.
+         ; Border_width 1.
+         ; Border_color (rgb (blend 0x343645 tone 26))
+         ; Background (Theme.gradient ~angle:108. (blend 0x24242e tone 15) 0x1b1b24)
+         ; Align_items (if compact then Start else Center)
+         ])
+    (body :: Option.to_list button)
+;;
+
 let render
       t
       ~resources
@@ -365,13 +601,21 @@ let render
     let server = Library_service.Scope.server_id authority in
     let compact = Workbench.Layout.compact layout in
     let toolbar =
-      View.column
-        ~style:(style [ Gap (px 8.) ])
-        [ View.row ~style:(style [ Gap (px 5.); Wrap Wrap ]) (filters t state.filter)
-        ; View.row
-            ~style:(style [ Gap (px 8.); Align_items Center; Wrap Wrap ])
-            (search :: Option.to_list host_picker)
-        ]
+      let status =
+        View.row
+          ~style:(style [ Grow 1.; Gap (px 4.); Wrap Wrap ])
+          (filters t state.filter)
+      in
+      let scope =
+        View.row
+          ~style:(style [ Gap (px 10.); Align_items Center; Wrap Wrap ])
+          (Option.to_list host_picker @ [ search ])
+      in
+      let stacked = Float.(Workbench.Layout.content_width layout <= 645.) in
+      let layout = if stacked then View.column else View.row in
+      layout
+        ~style:(style [ Gap (px 8.); Align_items (if stacked then Stretch else Center) ])
+        [ status; scope ]
     in
     let results =
       let session_rows =
@@ -387,6 +631,7 @@ let render
              then "No matching sessions on this page."
              else "No matching sessions.")
           state.sessions
+        @ (if compact || List.is_empty session_rows then [] else [ table_header () ])
         @ session_rows
       | Browser.Search_page ->
         [ heading 15. "Session name and tags" ]
@@ -394,14 +639,20 @@ let render
             ~empty:"No matching session names or tags on this page."
             state.sessions
         @ session_rows
-        @ (if state.name_previous || state.name_next
+        @ (if state.name_restart || state.name_previous || state.name_next
            then
              [ View.row
                  ~style:(style [ Gap (px 7.); Wrap Wrap ])
                  [ button
-                     ~disabled:(not state.name_previous)
-                     ~label:"Previous session names"
-                     (fun () -> Browser.move_names t Previous)
+                     ~disabled:(not (state.name_restart || state.name_previous))
+                     ~label:
+                       (if state.name_restart
+                        then "First session names"
+                        else "Previous session names")
+                     (fun () ->
+                        Browser.move_names
+                          t
+                          (if state.name_restart then First else Previous))
                  ; button
                      ~disabled:(not state.name_next)
                      ~label:"More session names"
@@ -429,9 +680,7 @@ let render
       | Project _ ->
         ( "Session library"
         , Some (state.group_title, "Project · " ^ host_name, "New session") )
-      | Collection _ ->
-        ( "Collection sessions"
-        , Some (state.group_title, "Collection · " ^ host_name, "Manage collection") )
+      | Collection _ -> "Collection sessions", None
     in
     let featured =
       permission_request t ~resources ~server ~host_name ~open_session state
@@ -466,18 +715,39 @@ let render
         ]
       | _ -> []
     in
+    let original_request =
+      Option.value_map organize ~default:[] ~f:(fun organizer ->
+        if Library_organizer.hidden_request organizer
+        then
+          if Library_organizer.can_show_request organizer
+          then
+            [ button ~kind:Quiet ~label:"Check original Organizer request" (fun () ->
+                Library_organizer.show_request organizer)
+            ]
+          else
+            [ paragraph
+                "Return to the original approved runtime to check an Organizer request."
+            ]
+        else [])
+    in
     let section =
       let group_actions =
-        Option.value_map organize ~default:[] ~f:(fun organizer ->
-          group_commands organizer authority state)
+        match state.group, organize with
+        | Browser.Collection _, _ | _, None -> []
+        | (Sessions | Project _), Some organizer ->
+          [ button ~kind:Quiet ~label:"Organize" (fun () ->
+              Library_organizer.activate organizer ~authority (Organize (Project, None)))
+          ]
       in
-      panel
+      View.column
+        ~style:(style [ Gap (px 8.); Margin_top (px 6.) ])
         ([ View.row
              ~style:(style [ Gap (px 7.); Align_items Center; Wrap Wrap ])
              (heading 19. group_title :: group_actions)
          ; toolbar
          ]
          @ List.map (Option.to_list state.notice) ~f:error_view
+         @ original_request
          @ results
          @ (if
               match state.results, state.sessions, state.hits with
@@ -488,27 +758,42 @@ let render
                   Browser.move t First)
               ]
             else [])
-         @ [ paging t state ])
+         @
+         if state.page_number > 1 || state.next || state.restart
+         then [ paging t state ]
+         else [])
     in
     let open_at = if Browser.equal_filter state.filter Archived then None else open_at in
     let context = List.map (Option.to_list state.context) ~f:(context_view t ~open_at) in
-    let new_session =
-      match state.group, organize with
-      | Collection id, Some organizer ->
-        List.find (page_items state.collections) ~f:(fun row ->
-          P.Id.Collection.equal id row.P.Organization_group.Collection.id)
-        |> Option.map ~f:(fun row () ->
-          Library_organizer.activate
-            organizer
-            ~authority
-            (Rename_group (Library_mutations.Collection_row row)))
-      | _ -> new_session
+    let collection =
+      match state.group with
+      | Browser.Collection id ->
+        let manage =
+          Option.bind organize ~f:(fun organizer ->
+            List.find (page_items state.collections) ~f:(fun row ->
+              P.Id.Collection.equal id row.P.Organization_group.Collection.id)
+            |> Option.map ~f:(fun row () ->
+              Library_organizer.activate
+                organizer
+                ~authority
+                (Organize (Collection, Some (Library_mutations.Collection_row row)))))
+        in
+        Some
+          (collection_cover
+             ~resources
+             ~layout
+             ~name:state.group_title
+             ~host_name
+             ~tone:(group_tone state.group)
+             ~manage)
+      | _ -> None
     in
     Session_library.render_body
       ~resources
       ~layout
       ~workspace
       ?heading:cover
+      ?cover:collection
       ~new_session
       (Option.to_list featured @ empty_workspace @ [ section ] @ context))
 ;;
@@ -537,7 +822,7 @@ let sidebar t ~organize =
             Browser.workspace t ~authority (Some (row.id, row.name)))))
     in
     let group kind label rows move =
-      let before, after = Browser.group_paging t kind in
+      let restart, before, after = Browser.group_paging t kind in
       let create =
         let action =
           match kind with
@@ -550,13 +835,13 @@ let sidebar t ~organize =
             Library_organizer.activate organizer ~authority (Create_group action)))
       in
       let page =
-        if before || after
+        if restart || before || after
         then
           [ button
               ~kind:Quiet
-              ~disabled:(not before)
-              ~label:("Previous " ^ label)
-              (fun () -> move Library_pages.Previous)
+              ~disabled:(not (restart || before))
+              ~label:((if restart then "First " else "Previous ") ^ label)
+              (fun () -> move (if restart then Library_pages.First else Previous))
           ; button ~kind:Quiet ~disabled:(not after) ~label:("More " ^ label) (fun () ->
               move Library_pages.Next)
           ]

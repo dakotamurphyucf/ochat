@@ -9,6 +9,7 @@ module Scope = Gpuio_eio.Scope
 type 'a choices =
   { page : 'a S.Offered.t Pages.state
   ; selected : 'a S.Offered.t option
+  ; restart : bool
   ; previous : bool
   ; next : bool
   }
@@ -50,6 +51,7 @@ let agent_problem t (row : P.Prompt.t) =
 let snapshot pages selected =
   { page = Pages.state pages
   ; selected
+  ; restart = Pages.can_restart pages
   ; previous = Pages.can_previous pages
   ; next = Pages.can_next pages
   }

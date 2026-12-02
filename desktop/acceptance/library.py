@@ -11,6 +11,7 @@ import session
 
 FIRST = "Review the editor changes"
 SECOND = "Verify another workspace"
+FIRST_DRAFT = "This unsent draft belongs to the original workspace."
 SECOND_DRAFT = "This unsent draft belongs to another workspace."
 SEARCH = "library canonical phrase"
 COLLECTION = "Editor work"
@@ -78,11 +79,13 @@ def choose_session(mac, child, name, workspace=None, definition=None):
                  f"mounted conversation {name}", child)
 
 
-def membership(mac, child, name, project, collection):
+def membership(mac, child, name, project, collection, *, capture=None):
     press(mac, child, f"Manage {name}")
     press(mac, child, "Edit membership")
     choose(mac, child, "Project", project)
     activate(mac, collection, "AXCheckBox")
+    if capture:
+        capture()
     press(mac, child, "Save membership")
     session.wait(lambda: not session.find(mac, "Save membership"), "membership readback", child)
 
@@ -121,6 +124,9 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         session.wait(lambda: session.transcript_contains(mac, "Original partial response."),
                      "first provider is streaming", child)
 
+        session.set_field(mac, "Message", "AXTextArea", FIRST_DRAFT)
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
+                     "original conversation draft while its turn is active", child)
         enter_library(mac, child)
         choose_session(mac, child, SECOND, "Writing-workspace", "Writing-agent")
         session.wait(lambda: session.transcript_contains(mac, "Writing-workspace")
@@ -138,7 +144,9 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
         add_group(mac, child, "project", "Writing project")
         add_group(mac, child, "collection", COLLECTION)
         enter_library(mac, child)
-        membership(mac, child, FIRST, "Editor project", COLLECTION)
+        membership(mac, child, FIRST, "Editor project", COLLECTION,
+                   capture=lambda: screenshot(mac, run_dir / "membership.png",
+                                              title=session.TITLE))
         membership(mac, child, SECOND, "Writing project", COLLECTION)
         in_sidebar(mac, child, COLLECTION)
         session.wait(lambda: session.enabled_button(mac, FIRST)
@@ -146,6 +154,13 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
                      "both project sessions in one independent collection", child)
         screenshot(mac, run_dir / "collection.png", title=session.TITLE)
         press(mac, child, "Manage collection")
+        session.wait(lambda: session.find(mac, "Organize sessions")
+                     and session.transcript_contains(mac, FIRST)
+                     and session.transcript_contains(mac, SECOND),
+                     "the organizer independently read back both members of the selected collection",
+                     child)
+        screenshot(mac, run_dir / "organization.png", title=session.TITLE)
+        press(mac, child, "Rename")
         session.set_field(mac, "Name", "AXTextField", RENAMED_COLLECTION)
         press(mac, child, "Save name")
         session.wait(lambda: not session.find(mac, "Name", "AXTextField"),
@@ -154,7 +169,9 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
 
         active.perform(lambda stream:
                        (stream.append_text(" " + SEARCH, finalize=True), stream.complete()))
+        active.perform(None)
         session.wait(lambda: active.finished.is_set(), "held original finished", child)
+        assert active.error is None
         panel_key(mac, session.KEY_ESCAPE)
         session.set_field(mac, "Search this runtime", "AXTextField", SEARCH)
         panel_key(mac, session.RETURN)
@@ -163,12 +180,18 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
                      "authorized canonical search hit", child)
         with session.retained(mac, mac.wait_find(session.TITLE, "Preview match:", "AXButton", contains=True)) as result:
             mac.perform(result, "AXPress")
+        screenshot(mac, run_dir / "search-preview.png", title=session.TITLE)
         press(mac, child, "Open in conversation")
         session.wait(lambda: session.transcript_contains(mac, FIRST)
                      and session.transcript_contains(mac, SEARCH),
                      "the original canonical text in its actual conversation", child)
         screenshot(mac, run_dir / "exact-search-anchor.png", title=session.TITLE)
-        press(mac, child, "Back")
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
+                     "the original draft is restored with its own completed result", child)
+        session.set_field(mac, "Message", "AXTextArea", "")
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", ""),
+                     "intentional clear of the original validation draft", child)
+        press(mac, child, "Go back")
         session.wait(lambda: session.field_equals(mac, "Search this runtime", "AXTextField", SEARCH),
                      "Back restores the same scoped query", child)
         screenshot(mac, run_dir / "restored-search.png", title=session.TITLE)
@@ -188,7 +211,8 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox):
     finally:
         session.stop_owned(child)
         if active:
-            active.perform(None)
+            if not active.finished.is_set():
+                active.perform(None)
 
 
 def main():

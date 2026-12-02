@@ -26,6 +26,7 @@ val create : unit -> 'a t
 val state : 'a t -> 'a state
 val number : 'a t -> int
 val can_previous : 'a t -> bool
+val can_restart : 'a t -> bool
 val can_next : 'a t -> bool
 
 (** Start one named page request. [First] reinstates the original scope, with

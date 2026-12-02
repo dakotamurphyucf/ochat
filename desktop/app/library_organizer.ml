@@ -11,6 +11,7 @@ type page =
   | Manage of P.Session_catalog.t
   | Rename_and_tag of P.Session_catalog.t
   | Membership of P.Session_catalog.t
+  | Organize of M.group_kind * M.group option
   | Create_group of M.group_kind
   | Rename_group of M.group
   | Verify_delete of M.group
@@ -21,10 +22,12 @@ type page =
 type form =
   { id : Form_id.t
   ; page : page
+  ; return_to : page option
   ; authority : Authority.t
   ; mutable error : P.Error.t option
   ; mutable working : bool
   ; mutable pending : Authority.pending option
+  ; members : P.Session_catalog.t Library_pages.t
   ; mutable project : P.Id.Project.t option
   ; mutable collections : P.Id.Collection.t list
   }
@@ -36,6 +39,7 @@ type t =
   ; current : unit -> bool
   ; changed : unit -> unit
   ; mutable form : form option
+  ; mutable panel_open : bool
   ; mutable view_token : unit ref
   ; mutable form_request : unit ref
   }
@@ -47,6 +51,7 @@ let create ~browser ~scope ~clock ~current ~changed =
   ; current
   ; changed
   ; form = None
+  ; panel_open = false
   ; view_token = ref ()
   ; form_request = ref ()
   }
@@ -70,9 +75,23 @@ let visible_authority t form =
         || (pending form && Authority.same_approval current form.authority)))
 ;;
 
-let shown t form = Option.is_some (visible_authority t form)
+let shown t form = t.panel_open && Option.is_some (visible_authority t form)
 let allows f scope = Authority.has_scope f.authority scope
 let presentation t = Option.filter t.form ~f:(shown t)
+let hidden_request t = in_flight t && Option.is_none (presentation t)
+
+let can_show_request t =
+  hidden_request t
+  && Option.exists t.form ~f:(fun form -> Option.is_some (visible_authority t form))
+;;
+
+let show_request t =
+  Effect.of_thunk (fun () ->
+    if can_show_request t
+    then (
+      t.panel_open <- true;
+      t.changed ()))
+;;
 
 let group_name = function
   | M.Project_row row -> P.Organization_group.Name.to_string row.name
@@ -92,7 +111,72 @@ let initial_tags f =
   | _ -> ""
 ;;
 
-let activate_on t ~authority ~still_selected page =
+let page_members t form direction =
+  let query = function
+    | M.Project_row row ->
+      P.Session_organization.Query.create ~project:(Project row.id) ~collection_all_of:[]
+    | Collection_row row ->
+      P.Session_organization.Query.create ~project:Any ~collection_all_of:[ row.id ]
+  in
+  match form.page with
+  | Organize (_, Some group) when same_form t form && shown t form ->
+    Option.iter (Library_pages.open_page form.members direction) ~f:(fun request ->
+      let original = form.authority in
+      let current () = same_form t form && shown t form in
+      let scope = Authority.restrict original ~current in
+      let f () =
+        let open Result.Let_syntax in
+        let%bind organization = query group in
+        let list =
+          Library_service.catalog_query ~organization ~workspace_id:None ~archive:Active
+        in
+        Library_service.sessions
+          scope
+          { list with page = { list.page with cursor = Library_pages.cursor request } }
+      in
+      let apply result =
+        if current ()
+        then (
+          match
+            Authority.publish scope (fun () ->
+              if Library_pages.finish form.members request result then t.changed ())
+          with
+          | Ok () -> ()
+          | Error error when current () -> Library_browser.deny t.browser error
+          | Error _ -> ())
+      in
+      let on_result result =
+        Effect.of_thunk (fun () ->
+          let result =
+            Result.join
+              (Result.map_error result ~f:(fun _ ->
+                 P.Error.invalid_request "The group members could not be read."))
+          in
+          ignore
+            (Scope.start
+               t.scope
+               ~f:(fun () -> apply result)
+               ~on_result:(fun _ -> Effect.Ignore)))
+      in
+      match Scope.start t.scope ~f ~on_result with
+      | Ok _ -> t.changed ()
+      | Error _ -> apply (Error (P.Error.invalid_request "The app is closing.")))
+  | _ -> ()
+;;
+
+let members form = Library_pages.state form.members
+
+let members_paging form =
+  ( Library_pages.can_restart form.members
+  , Library_pages.can_previous form.members
+  , Library_pages.can_next form.members )
+;;
+
+let move_members t form direction =
+  Effect.of_thunk (fun () -> page_members t form direction)
+;;
+
+let activate_on t ~authority ~still_selected ~return_to page =
   Effect.of_thunk (fun () ->
     let eligible () =
       t.current ()
@@ -119,51 +203,88 @@ let activate_on t ~authority ~still_selected page =
                     , row.effective_organization.collection_ids )
                   | _ -> None, []
                 in
-                t.form
-                <- Some
-                     { id = Form_id.create ()
-                     ; page
-                     ; authority
-                     ; error = None
-                     ; working = false
-                     ; pending = None
-                     ; project
-                     ; collections
-                     };
+                let form =
+                  { id = Form_id.create ()
+                  ; page
+                  ; return_to
+                  ; authority
+                  ; error = None
+                  ; working = false
+                  ; pending = None
+                  ; members = Library_pages.create ()
+                  ; project
+                  ; collections
+                  }
+                in
+                t.form <- Some form;
+                t.panel_open <- true;
                 t.changed ()))
           with
           | Ok () -> ()
           | Error error when current () -> Library_browser.deny t.browser error
           | Error _ -> ())
       in
-      ignore (Scope.start t.scope ~f ~on_result:(fun _ -> Effect.Ignore))))
+      let on_result _ =
+        Effect.of_thunk (fun () ->
+          if phys_equal request t.form_request
+          then Option.iter t.form ~f:(fun form -> page_members t form First))
+      in
+      ignore (Scope.start t.scope ~f ~on_result)))
 ;;
 
 let activate t ~authority page =
-  activate_on t ~authority ~still_selected:(fun () -> true) page
+  activate_on t ~authority ~still_selected:(fun () -> true) ~return_to:None page
 ;;
 
 let advance t form page =
+  let return_to =
+    match form.page, page with
+    | Organize _, (Create_group _ | Rename_group _ | Verify_delete _)
+    | ( Manage _
+      , ( Rename_and_tag _
+        | Membership _
+        | Confirm_archive _
+        | Confirm_restore _
+        | Confirm_resume _ ) ) -> Some form.page
+    | _ -> None
+  in
   activate_on
     t
     ~authority:form.authority
-    ~still_selected:(fun () -> same_form t form)
+    ~still_selected:(fun () -> same_form t form && shown t form)
+    ~return_to
     page
-;;
-
-let dismiss t =
-  Effect.of_thunk (fun () ->
-    if not (in_flight t)
-    then (
-      t.form_request <- ref ();
-      t.form <- None;
-      t.changed ()))
 ;;
 
 let hide t =
   t.view_token <- ref ();
   t.form_request <- ref ();
+  t.panel_open <- false;
   if not (in_flight t) then t.form <- None
+;;
+
+let dismiss t =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       match t.form with
+       | Some form when shown t form && not (in_flight t) ->
+         (match form.return_to with
+          | Some parent ->
+            activate_on
+              t
+              ~authority:form.authority
+              ~still_selected:(fun () -> same_form t form && shown t form)
+              ~return_to:None
+              parent
+          | None ->
+            hide t;
+            t.changed ();
+            Effect.Ignore)
+       | Some _ | None ->
+         hide t;
+         t.changed ();
+         Effect.Ignore))
+    ~f:Fn.id
 ;;
 
 let edit t form f =
@@ -186,11 +307,17 @@ let toggle_collection t form collection ~selected =
     form.collections <- (if selected then collection :: other else other))
 ;;
 
+let view_group t form group ~title =
+  if same_form t form && shown t form
+  then Library_browser.group t.browser ~authority:form.authority group ~title
+  else Effect.Ignore
+;;
+
 let request f ~name ~tags =
   let open Result.Let_syntax in
   let group_name () = P.Organization_group.Name.create (String.strip name) in
   match f.page with
-  | Manage _ -> Ok None
+  | Manage _ | Organize _ -> Ok None
   | Create_group kind ->
     let%map name = group_name () in
     Some (M.Create_group (kind, name))
@@ -238,6 +365,7 @@ let deliver t form result =
        form.pending <- Some pending;
        form.error <- Some (failure "The result is unknown. Check the original receipt.")
      | Error _ -> form.error <- Some (failure "The runtime request did not finish."));
+    if (not t.panel_open) && not (in_flight t) then t.form <- None;
     t.changed ())
 ;;
 
