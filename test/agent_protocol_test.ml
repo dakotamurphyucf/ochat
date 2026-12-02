@@ -721,6 +721,7 @@ let architecture_methods =
   ; "session.inference_summary"
   ; "session.inference_observations"
   ; "session.attach"
+  ; "session.attach_observed"
   ; "session.detach"
   ; "session.renew_owner"
   ; "session.start"
@@ -774,6 +775,7 @@ let architecture_methods =
   ; "session.seed"
   ; "session.upgrade_prompt"
   ; "session.delete"
+  ; "session.retained_delete"
   ; "session.restore"
   ; "session.resume"
   ; "permission.list"
@@ -825,7 +827,7 @@ let%expect_test "every architecture method has request and result dispatch" =
           (List.equal String.equal expected (normalize Method_result.supported_methods)
            : bool)
       }];
-  [%expect {| ((method_count 129) (requests true) (results true)) |}]
+  [%expect {| ((method_count 131) (requests true) (results true)) |}]
 ;;
 
 let%expect_test "note share management binds a closed receipt to its exact request" =
