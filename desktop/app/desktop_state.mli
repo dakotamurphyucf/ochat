@@ -13,6 +13,7 @@ val create : env:Eio_unix.Stdenv.base -> app:Gpuio_eio.App.t -> t
 val changes : t -> int Bonsai.Cont.t
 val status : t -> string
 val workspace : t -> string option
+val local_host : t -> Local_host.t option
 val notice : t -> notice option
 
 val catalog

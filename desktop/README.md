@@ -6,6 +6,12 @@ The first message can start a new session. Use **Start** explicitly when opening
 
 The app keeps up to eight draft and reading positions for verified local sessions in memory. If all eight contain unsent text, open an existing conversation and send or clear its draft before opening another session.
 
+## Runtime hosts
+
+Open **Runtime hosts** to inspect **This Mac** or pair a named daemon. **Pair runtime** takes the host’s address and, for HTTP, an optional local daemon credential file. Use HTTPS for remote HTTP endpoints. Plain HTTP accepts literal loopback addresses such as `127.0.0.1` and `[::1]`. A Unix socket is also supported. Review the host identity and authenticated account before confirming.
+
+A named profile saves the credential file reference and the verified server, principal and authentication kind. **Reconnect** checks that authority again and shows the scope granted by the daemon. If the identity or account changes, review the expected and received facts before pairing the new authority. **Forget profile** removes the local profile and leaves work on the daemon running. Selecting a host for inspection leaves local sessions running. **Browse sessions** on **This Mac** opens the local Sessions library.
+
 ## Build and open
 
 Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO preview alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256, builds the OCaml libraries and Rust bridge, and records the installed SDK digest in `stage.json`. Packaging reads this receipt alongside `prefix/`. The package records the verified GPUIO revision. A local prefix without a complete staging receipt can still produce a development build with an unverified SDK. Integrated qualification requires the pinned SDK receipt.
@@ -55,6 +61,19 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 ```
 
 CI routes desktop smoke and integrated profiles through the same producer. The integrated profile additionally requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. A draft or unrelated change does not run native desktop qualification.
+
+For focused Runtime hosts qualification, build the loopback fixture and run its service tests, then drive the same extracted package through the native pairing and review flow. The fixture uses synthetic credentials and an Embedded session that keeps running while a named host is inspected.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  dune build --build-dir _build --no-config --cache=disabled \
+  @desktop/hosts/test/desktop-hosts bin/main.exe
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/acceptance/runtime_hosts.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" --gpuio-prefix "$work/gpuio/prefix" \
+  --runtime-fixture _build/default/desktop/hosts/test/runtime_hosts_test.exe \
+  --output "$work/runtime-hosts"
+```
 
 To exercise the local session independently, launch the same extracted package with the session harness. The harness provisions the existing provider CLI in a private home and connects only to its loopback inference fixture. It creates through the native file pickers, submits Unicode from the focused composer, observes real streaming and tool activity, cancels the exact operation, then reconnects to retained history after an app restart. Its output directory holds both native captures and `session.json`.
 

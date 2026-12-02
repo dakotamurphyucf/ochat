@@ -26,6 +26,7 @@
   agent_server
   inference_composition
   ochat_desktop_session
+  ochat_desktop_hosts
   ochat_desktop_conversation
   ochat_desktop_drafts
   ochat_desktop_ui)

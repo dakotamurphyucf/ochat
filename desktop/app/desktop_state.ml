@@ -70,6 +70,7 @@ let active t reference =
 ;;
 
 let mounted t = Option.filter t.active ~f:Conversation.current
+let local_host t = t.host
 let form t = t.form
 let notice t = t.notice
 let last_route t = t.route

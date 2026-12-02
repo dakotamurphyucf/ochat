@@ -13,10 +13,12 @@ val create
   -> 'action Gpuio.View.t
 
 (** The same native modal with a structured body and optional decorative
-    leading view. The caller supplies the desired panel width in points. *)
+    leading view. The caller supplies the desired panel width in points.
+    [standard] uses an ordinary dialog for entry forms with an initial field. *)
 val create_with_content
   :  key:Gpuio.Key.t
   -> title:string
+  -> ?standard:bool
   -> ?leading:'action Gpuio.View.t
   -> width:float
   -> content:'action Gpuio.View.t
