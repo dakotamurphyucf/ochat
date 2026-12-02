@@ -226,11 +226,17 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         session.connect_local(mac, child, workspace, definition, expected="New session")
         choose_session(mac, child, FIRST)
         if lifecycle_only:
+            from test_gallery import element_rect
+
+            with session.retained(mac, mac.window(session.TITLE)) as window:
+                measured = element_rect(mac, window)[2:]
+            assert all(abs(a - b) <= 1 for a, b in zip(measured, dimensions)), measured
             qualify_lifecycle(mac, child, run_dir)
             assert arrivals.empty()
             session.dock_quit(Mac, app, child)
             assert child.wait(timeout=20) == 0
-            return {"size": list(dimensions), "loadedArchiveRestoreResume": True,
+            return {"size": list(dimensions), "measuredWindow": measured,
+                    "loadedArchiveRestoreResume": True,
                     "sheetPointerActionsAndFocus": True, "providerCalls": 0}
         active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
         active.perform(lambda stream: stream.message("Original partial response.", finalize=False))
