@@ -101,9 +101,15 @@ stays with the original invocation and its receipt.
 - **Connection and capability.** A missing profile, wrong host or principal,
   stale attachment and unavailable feature are distinct causes. Reauthorize on
   reconnect before issuing controls. `Reconnect` already binds basic turn
-  controls, including approval responses. Extend its typed surface for the
-  additional selected features that exist on `Session_handle`. Child capability
-  handles need the current attachment, including after reattach.
+  controls, including approval responses. The desktop controller's
+  `Selected` capability binds pending input, canonical edit and continuation,
+  configuration, organization, permission responses and child controls to
+  one verified Initialize, attachment generation and mounted view binding.
+  Reacquire on an authorized reattach. A view can check the current scope and
+  mode before offering an action. The serialized request lane repeats those
+  checks against the bound connection before it sends the command. Goal,
+  recurrence and recovery operations check their own negotiated features. A
+  retired child declines new work and suppresses replies to in-flight reads.
 - **Session and operation.** Desired `Running`/`Stopped`, observed activity
   such as `Idle`, `Waiting_for_permission` or `Failed`, and the client connection
   each have independent status. Disconnect is different from confirmed server
@@ -119,6 +125,10 @@ stays with the original invocation and its receipt.
   `Missing`, `Unavailable`, `Pending`, `Failed` and `Committed` have different
   meanings. A transport failure alone cannot authorize resubmission. Durable
   host Run evidence survives beyond the client's in-memory command originals.
+  Reconciliation may confirm a pending input or metadata mutation at a
+  session revision. Read the current typed disposition to learn whether an
+  item is queued, adopted, cancelled or unavailable. Goal, recurrence,
+  instruction and recovery actions keep their own intent and key contracts.
 - **Restart and mutation.** Read stored state before choosing explicit resume or
   another operation. Surface interrupted work and uncertain tool effects.
   Refresh after revision conflicts, expired approval or stale search

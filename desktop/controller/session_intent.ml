@@ -10,6 +10,18 @@ module Mutation = struct
     | Send
     | Cancel
     | Detach
+    | Cancel_pending
+    | Replace_pending
+    | Edit_history of
+        { id : P.History.Id.t
+        ; expected_content_revision : P.History.Content_revision.t
+        }
+    | Continue_history
+    | Update_configuration
+    | Update_metadata
+    | Update_organization
+    | Respond_permission of P.Id.Permission.t
+    | Start_run
   [@@deriving equal]
 
   let method_name = function
@@ -19,6 +31,15 @@ module Mutation = struct
     | Send -> "session.send_message"
     | Cancel -> "session.cancel_operation"
     | Detach -> "session.detach"
+    | Cancel_pending -> "session.cancel_pending_input"
+    | Replace_pending -> "session.replace_pending_input"
+    | Edit_history _ -> "session.edit_history"
+    | Continue_history -> "session.continue_history"
+    | Update_configuration -> "session.configuration_update"
+    | Update_metadata -> "session.update_metadata"
+    | Update_organization -> "session.update_organization"
+    | Respond_permission _ -> "permission.respond"
+    | Start_run -> "session.run.start"
   ;;
 end
 
@@ -112,8 +133,32 @@ let accept t (token : Pending.t) ~reference (receipt : P.Command_receipt.t) =
     for_session session_id Recovered_attach
   | Detach, Committed (Session_mutation { session_id; _ }) ->
     for_session session_id Recovered_detach
-  | (Start | Cancel), Committed (Session_mutation { session_id; _ })
-  | Send, Committed (Sent_message { session_id; _ }) -> for_session session_id Settled
+  | ( ( Start
+      | Cancel
+      | Cancel_pending
+      | Replace_pending
+      | Update_metadata
+      | Update_organization )
+    , Committed (Session_mutation { session_id; _ }) )
+  | Send, Committed (Sent_message { session_id; _ })
+  | Continue_history, Committed (Continued_history { session_id; _ })
+  | Update_configuration, Committed (Configuration_updated { session_id; _ }) ->
+    for_session session_id Settled
+  | ( Edit_history { id; expected_content_revision }
+    , Committed (Edited_history { session_id; history_id; content_revision; _ }) )
+    when P.History.Id.equal id history_id
+         && Option.exists
+              (P.History.Content_revision.succ expected_content_revision |> Result.ok)
+              ~f:(P.History.Content_revision.equal content_revision) ->
+    for_session session_id Settled
+  | Respond_permission expected, Committed (Permission_response (id, _))
+    when P.Id.Permission.equal expected id -> retire Settled
+  | Start_run, Committed (Accepted_run { session_id; receipt })
+    when P.Run_receipt.Kind.equal receipt.kind Admission
+         && Option.equal
+              P.Idempotency_key.equal
+              (Pending.identity token).idempotency_key
+              (Some receipt.key) -> for_session session_id Settled
   | _, Committed _ ->
     Error (P.Error.invalid_request "unexpected committed command receipt")
 ;;

@@ -27,6 +27,8 @@
   instruction_controls
   goal_controls
   recurrence_controls
+  selected_session_policy
+  selected_session_request
   session_handle
   session_commands
   session_command_catalog
@@ -34,6 +36,6 @@
   canonical_export
   reconnect)
  (libraries core eio base64 digestif ochat.agent_protocol ochat.transcript ochat.document_schema ochat.chatml_source)
- (private_modules authoring_connection session_command_catalog)
+ (private_modules authoring_connection session_command_catalog selected_session_policy selected_session_request)
  (preprocess
   (pps ppx_jane)))

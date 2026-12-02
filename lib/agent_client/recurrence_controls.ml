@@ -4,15 +4,30 @@ module Q = P.Recurrence_query
 module W = P.Recurrence_control
 
 type t =
-  { connection : Connection.t
+  { initialization : unit -> P.Initialize.Response.t option
+  ; request : P.Command.t -> (P.Method_result.t, P.Error.t) result
   ; session : P.Session_ref.t
   ; attachment : (unit -> P.Id.Attachment.t) option
   }
 
-let create connection ~session ?attachment () = { connection; session; attachment }
+let create connection ~session ?attachment () =
+  { initialization = (fun () -> Connection.initialization connection)
+  ; request = Connection.request_without_history connection
+  ; session
+  ; attachment
+  }
+;;
+
+let create_selected selected ~session ~attachment =
+  { initialization = (fun () -> Some (Connection.Selected_session.admitted_as selected))
+  ; request = Connection.Selected_session.request selected
+  ; session
+  ; attachment = Some attachment
+  }
+;;
 
 let initialized t =
-  match Connection.initialization t.connection with
+  match t.initialization () with
   | None ->
     Error
       (P.Error.invalid_request "recurrence operations require an initialized connection")
@@ -25,9 +40,7 @@ let initialized t =
 let query t selector =
   let%bind.Result _ = initialized t in
   let attachment_id = Option.map t.attachment ~f:(fun attachment -> attachment ()) in
-  Connection.request_without_history
-    t.connection
-    (P.Command.Recurrence_query { session = t.session; attachment_id; selector })
+  t.request (P.Command.Recurrence_query { session = t.session; attachment_id; selector })
 ;;
 
 let matches_query t outcome = P.Session_ref.equal t.session (Q.Result.session outcome)
@@ -88,9 +101,7 @@ let command t (intent : W.Intent.t) =
       Error (P.Error.invalid_request "recurrence command requires a writer attachment")
   in
   let%bind request = W.Request.create ~session:t.session ~attachment_id intent in
-  match%bind
-    Connection.request_without_history t.connection (P.Command.Recurrence_control request)
-  with
+  match%bind t.request (P.Command.Recurrence_control request) with
   | P.Method_result.Recurrence_control receipt ->
     let%map () =
       W.Receipt.check_intent

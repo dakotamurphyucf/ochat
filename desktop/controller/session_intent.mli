@@ -9,6 +9,18 @@ module Mutation : sig
     | Send
     | Cancel
     | Detach
+    | Cancel_pending
+    | Replace_pending
+    | Edit_history of
+        { id : Agent_protocol.History.Id.t
+        ; expected_content_revision : Agent_protocol.History.Content_revision.t
+        }
+    | Continue_history
+    | Update_configuration
+    | Update_metadata
+    | Update_organization
+    | Respond_permission of Agent_protocol.Id.Permission.t
+    | Start_run
 end
 
 module Pending : sig

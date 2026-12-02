@@ -88,8 +88,8 @@ let bind t =
   else Ok (Binding.create t.view)
 ;;
 
-let schedule t ~binding ~work ~response ~resolve run =
-  let ticket = Request.create binding response in
+let schedule t ~binding ?still_current ~work ~response ~resolve run =
+  let ticket = Request.create ?still_current binding response in
   t.work <- work;
   (* Admission holds [work] until the worker finishes, so the single-slot
      mailbox has space without waiting for the service or the view. *)
@@ -100,12 +100,12 @@ let schedule t ~binding ~work ~response ~resolve run =
   ticket
 ;;
 
-let admit t ~binding run =
+let admit t ~binding ?still_current run =
   match t.work with
   | Running | Checking _ -> Error (conflict "a session command is already in progress")
   | Idle ->
     let response, resolve = Eio.Promise.create () in
-    Ok (schedule t ~binding ~work:Running ~response ~resolve run)
+    Ok (schedule t ~binding ?still_current ~work:Running ~response ~resolve run)
 ;;
 
 let new_connection t =
@@ -613,3 +613,93 @@ let reconcile t ~binding token =
                 let%bind receipt = read_receipt t token in
                 accept_receipt t token receipt))))
 ;;
+
+module Selected = struct
+  module Client = C.Reconnect.Selected
+
+  type controller = t
+
+  type t =
+    { controller : controller
+    ; binding : Binding.t
+    ; client : Client.t
+    }
+
+  let acquire controller ~binding =
+    let open Result.Let_syntax in
+    let%bind () = check_binding controller binding in
+    let%bind manager, _, _ = ready controller in
+    let still_selected () =
+      Binding.active binding
+      && Option.exists controller.manager ~f:(phys_equal manager)
+      &&
+      match current controller with
+      | Ready _ -> true
+      | _ -> false
+    in
+    let%map client = C.Reconnect.select manager ~still_selected in
+    { controller; binding; client }
+  ;;
+
+  let reference t = Client.reference t.client
+  let generation t = Client.generation t.client
+  let attachment_id t = Client.attachment_id t.client
+  let is_current t = Client.is_current t.client
+  let can_write t command = Client.can_write t.client command
+
+  let read t command =
+    let%bind.Result () = Client.can_read t.client in
+    admit
+      t.controller
+      ~binding:t.binding
+      ~still_current:(fun () -> is_current t)
+      (fun _ -> Client.read t.client command)
+  ;;
+
+  let mutation (type a) (command : a Client.write) =
+    match command with
+    | Send _ -> Mutation.Send
+    | Cancel_pending _ -> Cancel_pending
+    | Replace_pending _ -> Replace_pending
+    | Edit_history { edit; _ } ->
+      Edit_history
+        { id = P.History_edit.history_id edit
+        ; expected_content_revision = P.History_edit.expected_content_revision edit
+        }
+    | Continue_history _ -> Continue_history
+    | Update_configuration _ -> Update_configuration
+    | Update_metadata _ -> Update_metadata
+    | Update_organization _ -> Update_organization
+    | Respond_permission { id; _ } -> Respond_permission id
+    | Start_run _ -> Start_run
+  ;;
+
+  let write t command =
+    let kind = mutation command in
+    if has_pending t.controller kind
+    then Error (unresolved ())
+    else (
+      let%bind.Result prepared = Client.prepare t.client command in
+      let key = Client.key prepared in
+      admit
+        t.controller
+        ~binding:t.binding
+        ~still_current:(fun () -> is_current t)
+        (fun _ ->
+           let before = Client.pending_commands t.client in
+           let result = Client.execute prepared in
+           settle_command
+             t.controller
+             kind
+             ~key
+             ~before
+             ~pending:(fun () -> Client.pending_commands t.client)
+             result))
+  ;;
+
+  let goals t = Client.goals t.client
+  let recurrences t = Client.recurrences t.client
+  let instructions t = Client.instructions t.client
+  let runs t = Client.runs t.client
+  let recovery_windows t = Client.recovery_windows t.client
+end

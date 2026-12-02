@@ -631,3 +631,11 @@ let close t =
 
 let pending_commands t = Connection.pending_commands t.connection
 let reconcile t pending = Connection.reconcile t.connection pending
+
+module Selected = Session_handle.Selected
+
+let select t ~still_selected =
+  let open Result.Let_syntax in
+  let%bind handle = current_handle t in
+  Selected.create handle ~still_selected
+;;

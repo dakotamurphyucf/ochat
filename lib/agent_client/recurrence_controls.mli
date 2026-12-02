@@ -11,6 +11,12 @@ val create
   -> unit
   -> t
 
+val create_selected
+  :  Connection.Selected_session.t
+  -> session:Agent_protocol.Session_ref.t
+  -> attachment:(unit -> Agent_protocol.Id.Attachment.t)
+  -> t
+
 val list
   :  t
   -> ( Agent_protocol.Recurrence_query.Definition.t list

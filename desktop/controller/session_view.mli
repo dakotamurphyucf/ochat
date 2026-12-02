@@ -60,7 +60,7 @@ end
 module Request : sig
   type 'a t
 
-  val create : Binding.t -> 'a Eio.Promise.t -> 'a t
+  val create : ?still_current:(unit -> bool) -> Binding.t -> 'a Eio.Promise.t -> 'a t
   val is_current : 'a t -> for_binding:Binding.t -> bool
   val await : 'a t -> for_binding:Binding.t -> 'a option
 end
