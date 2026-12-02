@@ -219,7 +219,7 @@ let close_context t (request : P.Context.Close_request.t) =
     | Ok (W.Response.Context_close result)
       when Id.Authoring_context.equal result.id request.expected.context_id
            && Id.Server.equal result.host t.host
-           && result.generation = request.expected.generation + 1 ->
+           && Int.equal result.generation request.expected.generation ->
       Hashtbl.remove t.contexts result.id;
       Ok result
     | Ok _ -> incompatible "authoring close returned a foreign generation"

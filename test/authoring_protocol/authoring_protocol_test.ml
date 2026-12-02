@@ -364,6 +364,7 @@ let%expect_test "client binds source, document transitions and initialization" =
     in
     let open_view = ref foreign_view in
     let refresh_view = ref context in
+    let context_close_generation = ref 0 in
     let version_reply = ref None in
     let replace_reply = ref None in
     let close_reply = ref None in
@@ -394,6 +395,14 @@ let%expect_test "client binds source, document transitions and initialization" =
             return (W.Response.Context_open !open_view)
           | P.Command.Authoring (W.Request.Context_refresh _) ->
             return (W.Response.Context_refresh !refresh_view)
+          | P.Command.Authoring (W.Request.Context_close request) ->
+            return
+              (W.Response.Context_close
+                 (A.Context.Close_result.create
+                    ~id:request.expected.context_id
+                    ~host
+                    ~generation:!context_close_generation
+                  |> ok))
           | P.Command.Authoring (W.Request.Document_version _) ->
             return (W.Response.Document_version (Option.value_exn !version_reply))
           | P.Command.Authoring (W.Request.Document_replace _) ->
@@ -896,6 +905,13 @@ let%expect_test "client binds source, document transitions and initialization" =
     cancel_read := None;
     print_s
       [%sexp (Agent_client.Authoring.is_current_context client cancel_expected : bool)];
+    let close = A.Context.Close_request.create ~expected:cancel_expected in
+    context_close_generation := cancel_expected.generation + 1;
+    assert (Result.is_error (Agent_client.Authoring.close_context client close));
+    assert (Agent_client.Authoring.is_current_context client cancel_expected);
+    context_close_generation := cancel_expected.generation;
+    ignore (Agent_client.Authoring.close_context client close |> ok);
+    assert (not (Agent_client.Authoring.is_current_context client cancel_expected));
     current_initialization
     := { initialization with enabled_features = [ A.Features.core ] };
     let without_semantic = { request with features = [ A.Features.core ] } in

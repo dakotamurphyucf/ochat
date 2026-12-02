@@ -185,7 +185,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `authoring.host.read` | `Authoring.Source_read.Host_read_request` | `authoring.core.v1` plus installed native source policy | Fresh exact host read with source digest. |
 | `authoring.context.open` | `Authoring.Context.Open_request` | `authoring.core.v1` selected | Project or standalone document capture. |
 | `authoring.context.refresh` | `Authoring.Context.Refresh_request` | `authoring.core.v1` selected | Explicit recapture against context CAS. |
-| `authoring.context.close` | `Authoring.Context.Close_request` | `authoring.core.v1` selected | Close current context generation. |
+| `authoring.context.close` | `Authoring.Context.Close_request` | `authoring.core.v1` selected | Close the current generation and return its host, context ID and generation. |
 | `authoring.source.list` | `Authoring.Source_read.List_request` | `authoring.core.v1` selected | Captured context source inventory. |
 | `authoring.source.read` | `Authoring.Source_read.Read_request` | `authoring.core.v1` selected | Captured exact source read. |
 | `authoring.document.version` | `Authoring.Document.Version_request` | `authoring.core.v1` selected | Current source/context CAS version. |

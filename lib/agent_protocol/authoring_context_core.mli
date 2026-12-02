@@ -191,7 +191,8 @@ module Context : sig
   end
 
   module Close_result : sig
-    (** Final generation of a closed context; no active view is returned. *)
+    (** Closing removes the requested active generation. The receipt identifies that
+        same generation. *)
     type t = private
       { id : Id.Authoring_context.t
       ; host : Id.Server.t
