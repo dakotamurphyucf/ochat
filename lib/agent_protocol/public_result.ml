@@ -11,7 +11,8 @@ module Non_history = struct
     | Method_result.Provider_login_challenge _
     | Session_get _
     | Session_create _
-    | Session_attach _ ->
+    | Session_attach _
+    | Session_attach_observed _ ->
       Error
         (Protocol_error.invalid_request
            "response requires an explicit history or private projection")
@@ -262,6 +263,7 @@ type t =
   | Private_provider_challenge of Provider_operator.Private_challenge.t
   | Session_get of Public_snapshot.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_create of Create.t
   | Non_history of Non_history.t
 [@@deriving sexp_of]
@@ -270,6 +272,7 @@ let method_name = function
   | Private_provider_challenge _ -> "provider.login.challenge"
   | Session_get _ -> "session.get"
   | Session_attach _ -> "session.attach"
+  | Session_attach_observed _ -> "session.attach_observed"
   | Session_create _ -> "session.create"
   | Non_history value -> Method_result.method_name (Non_history.value value)
 ;;
@@ -278,7 +281,7 @@ let to_json = function
   | Private_provider_challenge value ->
     Provider_operator.Private_challenge.Authorized_transport.to_json value
   | Session_get snapshot -> Public_snapshot.to_json snapshot
-  | Session_attach attached -> Attach.to_json attached
+  | Session_attach attached | Session_attach_observed attached -> Attach.to_json attached
   | Session_create created -> Create.to_json created
   | Non_history value -> Method_result.to_json (Non_history.value value)
 ;;
@@ -295,6 +298,8 @@ let of_json ~method_ json =
     Result.map (Public_snapshot.of_json json) ~f:(fun value -> Session_get value)
   | "session.attach" ->
     Result.map (Attach.of_json json) ~f:(fun value -> Session_attach value)
+  | "session.attach_observed" ->
+    Result.map (Attach.of_json json) ~f:(fun value -> Session_attach_observed value)
   | "session.create" ->
     Result.map (Create.of_json json) ~f:(fun value -> Session_create value)
   | _ ->

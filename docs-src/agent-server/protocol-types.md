@@ -2769,7 +2769,8 @@ module Context : sig
   end
 
   module Close_result : sig
-    (** Final generation of a closed context; no active view is returned. *)
+    (** Closing removes the requested active generation. The receipt identifies that
+        same generation. *)
     type t = private
       { id : Id.Authoring_context.t
       ; host : Id.Server.t
@@ -3395,6 +3396,47 @@ module Chunk : sig
 end
 ```
 
+## bounded_history
+
+[implementation](../../lib/agent_protocol/bounded_history.ml) · [interface](../../lib/agent_protocol/bounded_history.mli)
+
+```ocaml
+(** Shared serialization accounting and tail admission for subscribed history.
+    The budget applies independently to canonical history, effective history
+    and deferred entries. A clipped tail preserves contiguous order. *)
+
+val entry_bytes : Public_history.t -> int
+
+val admit_entry
+  :  History_budget.t
+  -> Public_history.t
+  -> (Public_history.t * int, Error.t) result
+
+(** Select a contiguous newest suffix. The input is newest first, the result
+    oldest first. The boolean reports whether an older entry was omitted. *)
+val take_tail
+  :  History_budget.t
+  -> 'a list
+  -> project:('a -> (Public_history.t, Error.t) result)
+  -> (Public_history.t list * bool, Error.t) result
+
+val append
+  :  History_budget.t
+  -> Public_history.Window.t
+  -> Public_history.t list
+  -> discard_previous:bool
+  -> (Public_history.Window.t, Error.t) result
+
+val validate_entries : History_budget.t -> Public_history.t list -> (unit, Error.t) result
+val validate_snapshot : History_budget.t -> Public_snapshot.t -> (unit, Error.t) result
+
+val advance_deferred
+  :  History_budget.t
+  -> Public_history.t list
+  -> Public_durable_event.t
+  -> (Public_history.t list, Error.t) result
+```
+
 ## command
 
 [implementation](../../lib/agent_protocol/command.ml) · [interface](../../lib/agent_protocol/command.mli)
@@ -3450,6 +3492,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary_request.t
   | Session_inference_observations of Inference_query.Request.t
   | Session_attach of Session.Attach_request.t
+  | Session_attach_observed of Session_lifecycle.Observed_attach.t
   | Session_detach of Session.Detach_request.t
   | Session_renew_owner of Session.Renew_owner_request.t
   | Session_start of Session.Start_request.t
@@ -3501,6 +3544,9 @@ type t =
   | Ingress_submit of Ingress.Submit_request.t
   | Authoring of (Authoring_wire.Request.t[@sexp.opaque])
 [@@deriving sexp]
+
+(** The individual attach and page frames on the bounded subscribed path. *)
+val requests_bounded_history : t -> bool
 
 (** [method_name t] returns the stable protocol method. *)
 val method_name : t -> string
@@ -4842,6 +4888,15 @@ module Completion_page = Developer_repl_wire_completion.Page
 module Features : sig
   val repl : string
   val events : string
+  val close_observed_epoch : string
+end
+
+module Observed_close_rejection : sig
+  (** A settled rejection recorded under the guarded Close key. Generic lease
+      expiry or an unknown comparison ID does not resolve an uncertain Close. *)
+  val epoch_changed : Error.t
+
+  val is_epoch_changed : Error.t -> bool
 end
 
 module Limits : sig
@@ -5358,6 +5413,7 @@ module Request : sig
     | Task_cancel_and_wait of Developer_common.Lookup.t
     | Reset_and_wait of Current_epoch.t
     | Close_and_wait of Lookup.t
+    | Close_observed_epoch_and_wait of Current_epoch.t
     | Watch of Watch_key.t
     | Unwatch of Watch_key.t
 
@@ -5389,6 +5445,7 @@ module Response : sig
     | Task_cancel_and_wait of Task_view.t
     | Reset_and_wait of View.t
     | Close_and_wait
+    | Close_observed_epoch_and_wait
     | Watch
     | Unwatch
 
@@ -5432,6 +5489,7 @@ end
 module Features : sig
   val repl : string
   val events : string
+  val close_observed_epoch : string
 end
 
 module Limits : sig
@@ -8284,6 +8342,7 @@ end
     Entry equality preserves exact JSON payload structure and object field order. *)
 
 type delivery_id = Id.Delivery.t [@@deriving equal, sexp]
+type attachment_id = Id.Attachment.t [@@deriving sexp]
 
 module Id : sig
   type t = History_entry.Id.t [@@deriving compare, equal, hash, sexp]
@@ -8360,11 +8419,33 @@ val validate_entry : entry -> (unit, Error.t) result
 val entry_of_json : Jsonaf.t -> (entry, Error.t) result
 
 module Window_request : sig
+  type anchor =
+    { id : History_entry.Id.t
+    ; content_revision : Content_revision.t
+    ; generation : int
+    }
+  [@@deriving sexp]
+
+  type subscribed_position =
+    | Latest
+    | At of anchor
+    | Older of anchor
+    | Continue of Page.Cursor.t
+  [@@deriving sexp]
+
+  type subscribed =
+    { attachment_id : attachment_id
+    ; budget : History_budget.t
+    ; position : subscribed_position
+    }
+  [@@deriving sexp]
+
   type position =
     | Tail of int
-    | After of Id.t
-    | Before of Id.t
+    | After of History_entry.Id.t
+    | Before of History_entry.Id.t
     | Cursor of Page.Cursor.t
+    | Subscribed of subscribed
   [@@deriving sexp]
 
   type t =
@@ -8373,6 +8454,15 @@ module Window_request : sig
     ; effective : bool
     }
   [@@deriving sexp]
+
+  (** A separately read canonical page. It never changes the live subscription.
+      An exact saved [At] anchor must still have the same generation and content
+      revision. [Older] ends immediately before that verified anchor. *)
+  val subscribed
+    :  attachment_id:attachment_id
+    -> budget:History_budget.t
+    -> position:subscribed_position
+    -> t
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
@@ -8392,6 +8482,27 @@ module Window : sig
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
+```
+
+## history_budget
+
+[implementation](../../lib/agent_protocol/history_budget.ml) · [interface](../../lib/agent_protocol/history_budget.mli)
+
+```ocaml
+(** Opt-in history budget on a subscribed attachment. Bytes count each compact
+    JSON public entry plus one array separator. The host can lower the budget
+    to leave room for the enclosing frame. *)
+val feature : string
+
+type t = private
+  { max_entries : int
+  ; max_bytes : int
+  }
+[@@deriving equal, sexp]
+
+val create : max_entries:int -> max_bytes:int -> (t, Error.t) result
+val to_json : t -> Jsonaf.t
+val of_json : Jsonaf.t -> (t, Error.t) result
 ```
 
 ## history_edit
@@ -10364,6 +10475,7 @@ module Attach : sig
     | Current
     | Events of Event.Durable.t list
     | Snapshot of Snapshot.t
+    | Bounded_snapshot of Jsonaf.t
   [@@deriving sexp]
 
   type t =
@@ -10480,6 +10592,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary.t
   | Session_inference_observations of Inference_query.Response.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_detach of Mutation_result.t
   | Session_renew_owner of Session.Owner_lease.t * Mutation_result.t
   | Session_start of Session_mutation.t
@@ -12183,6 +12296,11 @@ type overlay =
 type payload =
   | History_message_deferred of Public_history.t
   | History_appended of Public_history.t list
+  | Bounded_append of
+      { entries : Public_history.t list
+      ; discard_previous : bool
+      ; deferred_entries : Public_history.t list
+      }
   | History_replaced of Public_history.Window.t
   | Moderator_overlay_changed of overlay
   | Shared of Shared_payload.t
@@ -12280,6 +12398,7 @@ type body =
   | Full of History_entry.Payload.t
   | Visible of Visible.t
   | Redacted of Redaction.t
+  | Oversized of { encoded_bytes : int }
 [@@deriving sexp_of]
 
 type t = private
@@ -12290,25 +12409,34 @@ type t = private
   }
 [@@deriving sexp_of]
 
+(** The optional subscriber budget can admit an oversized identity after
+    validating the principal's projected body. *)
 val full
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History_entry.t
   -> provenance:History.provenance
   -> (t, Error.t) result
 
 val visible
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History.Id.t
   -> provenance:History.provenance
   -> Visible.t
   -> (t, Error.t) result
 
 val redacted
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History.Id.t
   -> provenance:History.provenance
   -> Redaction.t
   -> (t, Error.t) result
+
+(** Preserves the item identity and provenance while withholding a body
+    whose principal-projected encoding cannot fit the admitted budget. *)
+val oversized : t -> encoded_bytes:int -> (t, Error.t) result
 
 val header : t -> Transcript.Header.t option
 val full_payload : t -> History_entry.Payload.t option
@@ -12367,6 +12495,10 @@ module Attach : sig
     | Current
     | Events of Public_durable_event.t list
     | Snapshot of Public_snapshot.t
+    | Bounded_snapshot of
+        { snapshot : Public_snapshot.t
+        ; budget : History_budget.t
+        }
   [@@deriving sexp_of]
 
   type t =
@@ -12377,6 +12509,8 @@ module Attach : sig
     }
   [@@deriving sexp_of]
 
+  val replay_to_json : replay -> Jsonaf.t
+  val replay_of_json : Jsonaf.t -> (replay, Error.t) result
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
@@ -12397,6 +12531,7 @@ type t =
   | Private_provider_challenge of Provider_operator.Private_challenge.t
   | Session_get of Public_snapshot.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_create of Create.t
   | Non_history of Non_history.t
 [@@deriving sexp_of]
@@ -15056,6 +15191,7 @@ module Attach_request : sig
     ; requested_mode : attachment_mode
     ; subscribe : bool
     ; after_sequence : int64 option
+    ; history_budget : History_budget.t option [@sexp.option]
     ; reclaim_token : string option
     ; idempotency_key : Idempotency_key.t
     }
@@ -15643,6 +15779,41 @@ module Request : sig
   val idempotency_key : t -> Idempotency_key.t
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) Result.t
+end
+
+(** A bounded, nonowner attachment to an observed active incarnation. Session
+    revision is a floor. Ordinary content advances within the same lifecycle do
+    not invalidate selection. *)
+module Observed_attach : sig
+  val feature : string
+
+  module Mode : sig
+    type t =
+      | Read_only
+      | Read_write
+    [@@deriving sexp]
+
+    val attachment_mode : t -> Session.attachment_mode
+  end
+
+  type t = private
+    { expected : Expected.t
+    ; mode : Mode.t
+    ; history_budget : History_budget.t
+    ; idempotency_key : Idempotency_key.t
+    }
+  [@@deriving sexp]
+
+  val create
+    :  expected:Expected.t
+    -> mode:Mode.t
+    -> history_budget:History_budget.t
+    -> idempotency_key:Idempotency_key.t
+    -> t
+
+  val reference : t -> Session_ref.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) Core.Result.t
 end
 
 module Result : sig

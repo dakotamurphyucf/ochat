@@ -127,6 +127,70 @@ module Request = struct
   ;;
 end
 
+module Observed_attach = struct
+  let feature = "sessions.attach_observed_lifecycle.v1"
+
+  module Mode = struct
+    type t =
+      | Read_only
+      | Read_write
+    [@@deriving sexp]
+
+    let attachment_mode = function
+      | Read_only -> Session.Read_only
+      | Read_write -> Session.Read_write
+    ;;
+
+    let to_json = function
+      | Read_only -> `String "read_only"
+      | Read_write -> `String "read_write"
+    ;;
+
+    let of_json =
+      Json_codec.enum
+        ~name:"nonowner attachment mode"
+        [ "read_only", Read_only; "read_write", Read_write ]
+    ;;
+  end
+
+  type t =
+    { expected : Expected.t
+    ; mode : Mode.t
+    ; history_budget : History_budget.t
+    ; idempotency_key : Idempotency_key.t
+    }
+  [@@deriving sexp]
+
+  let create ~expected ~mode ~history_budget ~idempotency_key =
+    { expected; mode; history_budget; idempotency_key }
+  ;;
+
+  let reference t = Expected.reference t.expected
+
+  let to_json t =
+    `Object
+      [ "expected", Expected.to_json t.expected
+      ; "requested_mode", Mode.to_json t.mode
+      ; "history_budget", History_budget.to_json t.history_budget
+      ; "idempotency_key", Idempotency_key.to_json t.idempotency_key
+      ]
+  ;;
+
+  let of_json json =
+    let open Result.Let_syntax in
+    let%bind fields = Json_codec.fields json in
+    let%bind expected = Json_codec.required_as fields "expected" Expected.of_json in
+    let%bind mode = Json_codec.required_as fields "requested_mode" Mode.of_json in
+    let%bind history_budget =
+      Json_codec.required_as fields "history_budget" History_budget.of_json
+    in
+    let%map idempotency_key =
+      Json_codec.required_as fields "idempotency_key" Idempotency_key.of_json
+    in
+    create ~expected ~mode ~history_budget ~idempotency_key
+  ;;
+end
+
 module Result = struct
   module Status = struct
     type t =

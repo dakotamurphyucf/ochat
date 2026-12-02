@@ -22,8 +22,12 @@ let begin_login connection request =
 let challenge connection request =
   match Connection.request connection (Provider_login_challenge request) with
   | Ok (Private_provider_challenge result) -> Ok result
-  | Ok (Non_history _ | Session_get _ | Session_attach _ | Session_create _) ->
-    unexpected "provider.login.challenge"
+  | Ok
+      ( Non_history _
+      | Session_get _
+      | Session_attach _
+      | Session_attach_observed _
+      | Session_create _ ) -> unexpected "provider.login.challenge"
   | Error _ as failure -> failure
 ;;
 
