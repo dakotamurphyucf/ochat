@@ -112,7 +112,11 @@ let request_without_history = Agent_client.Connection.request_without_history
 let non_history = function
   | Agent_protocol.Public.Result.Non_history value ->
     Agent_protocol.Public.Result.Non_history.value value
-  | Session_get _ | Session_attach _ | Session_create _ | Private_provider_challenge _ ->
+  | Session_get _
+  | Session_attach _
+  | Session_attach_observed _
+  | Session_create _
+  | Private_provider_challenge _ ->
     failwith "expected non-history result"
 ;;
 

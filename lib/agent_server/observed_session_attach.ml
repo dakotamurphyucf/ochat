@@ -121,6 +121,13 @@ let check_loaded t (entry : Session_registry.entry) =
 let prepare_snapshot t (snapshot : P.Snapshot.t) =
   let open Result.Let_syntax in
   let%bind () = check_session t snapshot.session in
+  (* This candidate includes its one Attachment_added revision. That
+     prospective mutation cannot satisfy the previously witnessed floor. *)
+  let%bind () =
+    if Int64.(snapshot.session.revision > Expected.session_revision t.expected)
+    then Ok ()
+    else fail Conflict "observed session incarnation changed"
+  in
   let%bind expected =
     Expected.create
       ~reference:(Expected.reference t.expected)
