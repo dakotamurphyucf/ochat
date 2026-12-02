@@ -619,24 +619,41 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
   in
   let selector_width = Float.max 186. (available *. 0.26) in
   let selectors =
+    (* Keep each row's parent across the responsive breakpoint. In particular,
+       changing the layout must not mount a fresh post-pair focus scope. *)
+    let cell_width =
+      if stack
+      then
+        px
+          (Float.max
+             1.
+             (if Float.(available >= 300.) then (available -. 7.) /. 2. else available))
+      else pct 100.
+    in
+    let cell id row =
+      View.column ~key:(key id) ~style:(style [ Width cell_width; Shrink 0. ]) [ row ]
+    in
     let rows =
-      selector
-        resources
-        ~selected:detail_local
-        ~compact:true
-        ~local:true
-        ~press:(fun () -> Hosts.select_local hosts)
-        ~name:"This Mac"
-        ~status:
-          (if Option.is_some local
-           then "Connected", Theme.Success
-           else "Not configured", Muted)
+      cell
+        "runtime-local-cell"
+        (selector
+           resources
+           ~selected:detail_local
+           ~compact:true
+           ~local:true
+           ~press:(fun () -> Hosts.select_local hosts)
+           ~name:"This Mac"
+           ~status:
+             (if Option.is_some local
+              then "Connected", Theme.Success
+              else "Not configured", Muted))
       :: List.map (Hosts.profiles hosts) ~f:(fun profile ->
         let selected, state =
           match Hosts.selection hosts with
           | Named (selected, state) when phys_equal selected profile -> true, state
           | _ -> false, Hosts.Saved
         in
+        let name = Profile.name profile in
         let row =
           selector
             resources
@@ -644,26 +661,20 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
             ~compact:true
             ~local:false
             ~press:(fun () -> Hosts.select hosts profile)
-            ~name:(Profile.name profile)
+            ~name
             ~status:(remote_status state)
         in
-        match Hosts.requested_focus hosts with
-        | Some (id, Paired_profile exact) when selected && phys_equal exact profile ->
-          focus_after_write id row
-        | _ -> row)
+        let row =
+          match Hosts.requested_focus hosts with
+          | Some (id, Paired_profile exact) when selected && phys_equal exact profile ->
+            focus_after_write id row
+          | _ -> row
+        in
+        cell ("runtime-named-cell:" ^ name) row)
     in
     let view =
       if stack
-      then (
-        let cell_width =
-          Float.max
-            1.
-            (if Float.(available >= 300.) then (available -. 7.) /. 2. else available)
-        in
-        View.row
-          ~style:(style [ Width (pct 100.); Wrap Wrap; Gap (px 7.) ])
-          (List.map rows ~f:(fun row ->
-             View.column ~style:(style [ Width (px cell_width); Shrink 0. ]) [ row ])))
+      then View.row ~style:(style [ Width (pct 100.); Wrap Wrap; Gap (px 7.) ]) rows
       else
         View.column
           ~style:(style [ Width (px selector_width); Shrink 0.; Gap (px 7.) ])

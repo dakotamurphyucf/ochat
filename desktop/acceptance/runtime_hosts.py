@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager
+import ctypes as C
 from pathlib import Path
 import select
 import subprocess
@@ -13,7 +14,7 @@ from session import (
     send_message, set_field, stop_owned, transcript_contains,
 )
 from session_provider import serving
-from smoke import KEY_ESCAPE, TITLE, deny_profile, find, wait
+from smoke import KEY_ESCAPE, TITLE, deny_profile, find, wait, window_dimensions
 from qualification import BINARY, REPO, check_host, extract, run, write_json
 
 
@@ -94,6 +95,42 @@ def pair_form(mac, child, credential, endpoint):
     set_field(mac, "Profile name", "AXTextField", "This Mac")
     set_field(mac, "Daemon endpoint", "AXTextField", endpoint)
     choose(mac, child, credential, label="Choose file…", accept="Choose file")
+
+
+def resize_host_width(mac, child, width, height, *, stacked):
+    from test_gallery import element_rect
+
+    window = mac.window(TITLE)
+    create = mac.ax.AXValueCreate
+    create.restype, create.argtypes = C.c_void_p, [C.c_int, C.c_void_p]
+    size = create(2, (C.c_double * 2)(width, height))
+    try:
+        mac.set(window, "AXSize", size)
+    finally:
+        mac.release(size)
+        mac.release(window)
+
+    def layout_changed():
+        bounds = window_dimensions(mac)
+        if not bounds or abs(bounds[0] - width) > 1:
+            return False
+        local = mac.find(TITLE, "This Mac", "AXButton")
+        remote = mac.find(TITLE, "Build host", "AXButton")
+        try:
+            if not local or not remote:
+                return False
+            local_x = element_rect(mac, local)[0]
+            remote_x = element_rect(mac, remote)[0]
+            return (remote_x > local_x + 20) == stacked
+        finally:
+            if local:
+                mac.release(local)
+            if remote:
+                mac.release(remote)
+
+    wait(layout_changed, f"host selector reflow at {width} points", child)
+    wait(lambda: focused(mac, "Pair runtime", "AXButton"),
+         "resizing does not replay completed pairing focus", child)
 
 
 def open_local_session(mac, child, workspace, definition):
@@ -190,6 +227,16 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         wait(lambda: transcript_contains(mac, "has provider view permission"),
              "provider-only grant distinguished from session authority", child)
         capture("remote-provider-only")
+        if size[0] == 1280:
+            pair = mac.wait_find(TITLE, "Pair runtime", "AXButton")
+            try:
+                mac.set(pair, "AXFocused", mac.true)
+                wait(lambda: focused(mac, "Pair runtime", "AXButton"), "focus moved off the paired row", child)
+            finally:
+                mac.release(pair)
+            resize_host_width(mac, child, 390, size[1], stacked=True)
+            capture("resized-retained-focus")
+            resize_host_width(mac, child, *size, stacked=False)
 
         replace_credential(credential, "write")
         mac.press(TITLE, "Reconnect")
@@ -254,9 +301,12 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         raise
     finally:
         stop_owned(child)
-    return {"size": list(size), "localWorkPreserved": True, "nativePairing": True,
-            "restrictedGrant": True, "identityReview": True, "offline": True, "confirmedForget": True,
-            "settledFocus": True, "cancelledFocusRestored": True}
+    receipt = {"size": list(size), "localWorkPreserved": True, "nativePairing": True,
+               "restrictedGrant": True, "identityReview": True, "offline": True, "confirmedForget": True,
+               "settledFocus": True, "cancelledFocusRestored": True}
+    if size[0] == 1280:
+        receipt["resizeRetainedFocus"] = True
+    return receipt
 
 
 def main():
