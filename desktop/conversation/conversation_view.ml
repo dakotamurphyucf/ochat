@@ -480,10 +480,13 @@ let operation_status view projection composer : (string * Theme.tone) option =
     Some ("Cancellation requested…", Theme.Attention)
   | Some (Controller.State.Ready _), Some projection ->
     let fields = Public.Snapshot.fields (Projection.snapshot projection) in
-    (match fields.session.active_operation with
-     | Some { state = Starting | Running; _ } -> Some ("Working…", Theme.Accent)
-     | Some { state = Cancelling; _ } -> Some ("Cancellation requested…", Theme.Attention)
-     | Some { state = Completed | Failed _ | Cancelled | Interrupted _; _ } | None ->
+    (match fields.session.active_operation, fields.session.observed_state with
+     | Some { state = Cancelling; _ }, _ ->
+       Some ("Cancellation requested…", Theme.Attention)
+     | Some { state = Starting | Running; _ }, Waiting_for_permission _ ->
+       Some ("Waiting for approval", Theme.Attention)
+     | Some { state = Starting | Running; _ }, _ -> Some ("Working…", Theme.Accent)
+     | (Some { state = Completed | Failed _ | Cancelled | Interrupted _; _ } | None), _ ->
        Option.bind (Projection.terminal_operation projection) ~f:(fun operation ->
          let subject =
            match operation.kind with

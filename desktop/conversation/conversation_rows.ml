@@ -296,7 +296,7 @@ let tool_target name arguments =
 ;;
 
 let tool ~resources ~compact ~expanded ~toggle (tool : Transcript.tool) =
-  let label, tone, outcome_icon =
+  let status_label, tone, outcome_icon =
     match tool.status with
     | Awaiting_result -> "Awaiting result", Theme.Muted, None
     | Running -> "Running", Accent, Some Resources.Icon.Activity
@@ -336,11 +336,12 @@ let tool ~resources ~compact ~expanded ~toggle (tool : Transcript.tool) =
   let trigger =
     let size = if compact then 10.5 else 11.5 in
     let label = (if expanded then "⌄ " else "› ") ^ name in
-    let accessible_name =
+    let details_label =
       Option.value_map target ~default:(name ^ " tool detail") ~f:(fun target ->
         let target, _ = preview target ~bytes:640 in
         name ^ " tool detail, " ^ target)
     in
+    let accessible_name = details_label ^ ", " ^ status_label in
     let properties =
       Theme.mono_style ~size ~weight:500 ~tone:Accent
       @ [ Style.Property.Min_height (px 34.)
@@ -365,7 +366,7 @@ let tool ~resources ~compact ~expanded ~toggle (tool : Transcript.tool) =
         (Option.to_list
            (Option.map outcome_icon ~f:(fun icon ->
               Resources.icon resources icon ~size:13. ~color:(Theme.color tone) ()))
-         @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~tone label ])
+         @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~tone status_label ])
     in
     let target =
       let text = Option.value target ~default:"" in
@@ -390,7 +391,8 @@ let tool ~resources ~compact ~expanded ~toggle (tool : Transcript.tool) =
     ~hidden:Unmount
     ~header_style:
       (style
-         [ Padding_left (px (if compact then 5. else 9.))
+         [ Direction Row_reverse
+         ; Padding_left (px (if compact then 5. else 9.))
          ; Padding_right (px (if compact then 6. else 11.))
          ; Align_items Center
          ; Gap (px (if compact then 4. else 8.))
