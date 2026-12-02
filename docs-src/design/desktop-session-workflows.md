@@ -1,0 +1,122 @@
+# Desktop session workflows and parity
+
+The first Apple Silicon desktop slice connects to one local OChat host, creates
+or reattaches to a session in an explicit workspace, and supports a complete
+conversation turn and clean exit. The full command center also finds,
+organizes, configures and controls sessions. Both use the shared OChat services
+for state, workspace and source resolution, tool execution, permission,
+scheduling and recovery. Provider credentials stay on the runtime host.
+
+This design was checked against OChat source at
+`71f569d575da16cf318053f0e0ec915448cd9c08` and the [qualified GPUIO developer preview](../development/gpuio-preview-qualification.md),
+`v0.1.0-preview.2` at `ac6f67de76be298e7e79f4796d1292c0a4b1bb83`.
+The preview qualification establishes an integration baseline. Desktop
+product qualification covers the selected macOS features first, then Linux
+x86-64 and ARM64.
+
+## First session slice
+
+Use the local host lifecycle and explicit workspace/prompt resolution. Attach
+through the shared client, with one notification owner per physical connection.
+Read bounded initial and live transcript views, send a message, show model and
+authorized tool activity, and observe the turn's terminal result. Exercise
+cancellation and connection loss in the normal path, reattach without a
+duplicate send, and retire scopes and subscriptions on exit. Qualify a
+repository fixture and an explicit custom workspace. Editor, language tooling,
+remote host selection and full session management can ship independently.
+[Desktop runtime integration](desktop-runtime-integration.md) ·
+[Embedded host](../../lib/agent_server/embedded.mli) ·
+[Session handle](../../lib/agent_client/session_handle.mli) ·
+[Reconnect](../../lib/agent_client/reconnect.mli)
+
+## Workflow parity
+
+| Workflow | Current terminal or shared service | Desktop contract |
+| --- | --- | --- |
+| Connect, identify a host and choose a session | `chat_tui` can attach locally or via Unix/HTTP. Named nonsecret profiles can pin server identity. The embedded host can use a durable workspace store and has an isolated transient mode. [CLI](../../bin/chat_tui.ml) · [Profiles](../../lib/agent_transport_client/connection_profile.mli) | Start with the local fixture flow. Later connect to named hosts, scope selections to the `(server, session)` pair, and verify the authenticated principal at reconnect. Transport access and host provider login are separate. |
+| Find, switch and organize | TUI history find searches materialized messages. Shared admin/catalog clients support paging, projects, workspaces, names/labels and cross-project collections. Conversation search returns bounded results and revision-aware history locations. [Admin](../../lib/agent_client/admin.mli) · [Search](../../lib/agent_client/conversation_search.mli) | Browse without activation. Bind search and switching to current authority, bound history around a hit, and refresh stale hits or metadata edits. Collection membership leaves the session's runtime, prompt and physical workspace intact. |
+| Inspect and manage | `chat_tui` admin and shared clients provide typed lifecycle/read operations. A retained session may be restored and resumed explicitly. Start, stop, detach, export and destructive operations have distinct effects. [Sessions and workspaces](../agent-server/sessions-and-workspaces.md) | Expose eligible lifecycle actions and clear failure or confirmation states. Opening a retained session and starting a new operation are separate user actions. |
+| Live turn, tool activity, approvals and pending input | TUI already sends, streams, cancels and answers current permissions. Shared controls add catalogued pending input, safe-boundary/deferred admission and revisioned replacement/cancellation. A permission response uses its offered choice, identifier and generation. [TUI loop](../../lib/chat_tui/app.ml) · [Shared controls](../../lib/agent_client/session_handle.mli) | Show acknowledgement, progress and terminal outcome distinctly. Adopt shared approval and pending controls with fresh attachment state. Use exact revision checks, and read current state if permission or pending-input ownership races another actor. |
+| Edit, continue and upgrade a pinned prompt | The TUI's edit command copies into a fresh draft. A canonical history edit and explicit continuation are already typed. The daemon also handles `Session_upgrade_prompt`, with stopped revision, verified target and migration approval checks. [TUI commands](../../lib/chat_tui/controller_cmdline.ml) · [Session handle](../../lib/agent_client/session_handle.mli) · [Daemon handler](../../lib/agent_server/command_handler.ml) | Adopt revisioned canonical edits and explicit continuation. Add the missing typed upgrade client and preserve history under the upgrade contract. Keep upgrade, rebuild and draft copy as distinct actions. |
+| Effective model, configuration and provider login | The installed provider CLI uses selected host login/status/challenge/cancel/logout operations. Session configuration reports effective values and accepts a validated patch. [Provider CLI](../../bin/provider_commands.ml) · [Configuration](../../lib/agent_protocol/session_configuration.mli) | Surface effective settings and next-request changes separately. Initiate the host's login flow and present only shared nonsecret status and authorized challenge data. TUI private client-side typeahead execution is outside the selected desktop scope. |
+| Goals, Runs and automation | Managed completion uses shared Run admission/status. Goal and recurrence clients expose existing sessions and authored fresh runs; the service owns due times, occurrence history and late/missed policy. [Run views](../../lib/agent_client/run_views.mli) · [Goals](../../lib/agent_client/goal_controls.mli) · [Recurrence](../agent-server/recurring-automation.md) | Reuse exact plan/source admission and typed results. Expose selected goal and interval/calendar controls and host availability policy through the shared scheduler. IDE run/test tools retain their developer-specific source and execution views. |
+| Skills, instruction packages and context | Existing instruction APIs expose selection, availability and control. Recovery APIs expose scoped bounded reads, transition/rollover status and explicit note shares. [Instruction controls](../../lib/agent_client/instruction_controls.mli) · [Recovery windows](../../lib/agent_client/recovery_windows.mli) | Reflect effective capability state under current host scope. A per-session note share is an explicit owner operation with a selected note basis, recipient, expiry and revocation. Package selection confers no tool permissions. |
+| Discover commands | The TUI has a small modal command set and individual CLI entry points. It lowercases whole command lines and includes draft editing, deletion, compaction, work and shell-security actions. [Terminal command dispatch](../../lib/chat_tui/controller_cmdline.ml) | Share command IDs, typed arguments, context availability and help with the terminal work. The approved desktop design will choose presentation and resolve text-input/command entry behavior. |
+
+## State and recovery
+
+- **Connection and capability.** A missing profile, wrong host or principal,
+  stale attachment and unavailable feature are distinct causes. Reauthorize on
+  reconnect before issuing controls. `Reconnect` already binds basic turn
+  controls, including approval responses. Extend its typed surface for the
+  additional selected features that exist on `Session_handle`. Child capability
+  handles need the current attachment, including after reattach.
+- **Session and operation.** Desired `Running`/`Stopped`, observed activity
+  such as `Idle`, `Waiting_for_permission` or `Failed`, and the client connection
+  each have independent status. Disconnect is different from confirmed server
+  detach or stop. A cancellation request needs terminal readback. Explicit
+  detach must surface server failure, including a retryable lifecycle conflict.
+- **Projection and replay.** Preserve the last authoritative view as stale
+  during disconnect. Use cursor recovery or a fresh snapshot when recovery
+  cannot continue from the cursor. Replace retired transient draft output.
+  Durable events, ephemeral updates and authorized redaction have different
+  replay behavior.
+- **Uncertain work.** Associate an ambiguous submission with its original
+  identity/key and query its typed receipt from the same authenticated host.
+  `Missing`, `Unavailable`, `Pending`, `Failed` and `Committed` have different
+  meanings. A transport failure alone cannot authorize resubmission. Durable
+  host Run evidence survives beyond the client's in-memory command originals.
+- **Restart and mutation.** Read stored state before choosing explicit resume or
+  another operation. Surface interrupted work and uncertain tool effects.
+  Refresh after revision conflicts, expired approval or stale search
+  navigation. Source preparation rollback is distinct from rolling back
+  external effects.
+
+[Session lifecycle](../../lib/agent_protocol/session.mli) ·
+[Reconnect implementation](../../lib/agent_client/reconnect.ml) ·
+[Command receipts](../../lib/agent_protocol/command_receipt.mli) ·
+[Permissions and security](../agent-server/permissions-and-security.md)
+
+## Codex comparison and open decisions
+
+Published Codex desktop docs describe chats grouped by project, cross-chat
+search and in-chat find, discoverable commands, and SSH-backed remote
+connections with remote files, tools and credentials. They also document
+scheduled work, integrated terminal and worktree handoff. These are documented
+workflows. They establish the visible behavior used in this comparison.
+[Commands](https://learn.chatgpt.com/docs/reference/commands#search-past-chats-and-find-in-a-chat) ·
+[Remote connections](https://learn.chatgpt.com/docs/remote-connections) ·
+[Schedules](https://learn.chatgpt.com/docs/automations?surface=app) ·
+[Worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees)
+
+Codex CLI `main` at `ba4148faafaa9868d6b0fa74b570ec97ad0869c4`, inspected
+2026-12-02, provides a slash-command list, resume/fork entry points and explicit
+queue controls. These are source observations at that revision. Functional
+parity can come from an existing OChat tool or authored workflow. The selected
+scope includes canonical edit/continue and deferred pending input. Durable
+branching, queue reordering and native managed worktrees remain unselected.
+[Slash commands](https://github.com/openai/codex/blob/ba4148faafaa9868d6b0fa74b570ec97ad0869c4/codex-rs/tui/src/slash_command.rs#L100-L151) ·
+[Resume/fork](https://github.com/openai/codex/blob/ba4148faafaa9868d6b0fa74b570ec97ad0869c4/codex-rs/tui/src/app/session_lifecycle.rs#L2038) ·
+[Queue controls](https://github.com/openai/codex/blob/ba4148faafaa9868d6b0fa74b570ec97ad0869c4/codex-rs/tui/src/session_queue_commands.rs#L146)
+
+Review local host lifetime, the number of simultaneously viewed hosts and
+sessions, background subscription, remote pairing and command discovery before
+desktop implementation. Diff review, terminal integration and workspace
+handoff remain optional until selected in the joint mockup review.
+
+## Acceptance
+
+Qualify one representative command-center session flow through normal built
+app entry points, reusing the first slice's host fixture and lifecycle proof.
+Use an authorized profile to find and switch sessions, navigate bounded
+history, run and cancel real fixture work, and recover after a controlled
+connection loss. Include a selected authority-sensitive operator action and
+verify terminal host state and shutdown. Record where existing service and
+client checks prove the remaining state transitions, conflicts and failure
+paths. Keep focused workflow checks with their features and reuse their
+results instead of rerunning each check in the integrated flow. [Authoring
+acceptance](desktop-authoring-integration.md) covers the separate edit/build/run
+workflow. Packaging reuses the
+representative flow at the installed boundary where appropriate. Unrelated
+changes add no UI jobs. See the [agent-server scenarios](../../test/agent_server_e2e/scenarios/)
+and [catalog contracts](../../test/session_catalog/).

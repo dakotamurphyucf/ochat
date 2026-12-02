@@ -4,6 +4,8 @@ The first desktop session should prove that OChat can open a native window, atta
 
 ## Checks for the first session
 
+The runtime plan defines ownership and bounded history. The session and authoring plans identify which user actions require the native app and which can reuse shared-service evidence. Use those boundaries when selecting the scenarios below. [Runtime](desktop-runtime-integration.md) · [Session workflows](desktop-session-workflows.md) · [Authoring](desktop-authoring-integration.md)
+
 Use a disposable store, a deterministic provider fixture and the real session client and runtime. Drive a keyboard action through the native app. Observe an acknowledged command, streamed output and a terminal operation. Interrupt a stream, detach and reconnect. Compare the recovered session identity, revision and final history with the host. Deliver a stale callback after switching sessions and verify it cannot change the new session. Share this fixture with later command-center acceptance. [Reconnect contract](../../lib/agent_client/reconnect.mli) · [Session handle](../../lib/agent_client/session_handle.mli)
 
 Check both shutdown boundaries. After closing a remote window, connect a second client and verify the daemon session and its work remain accessible. After releasing an app-owned embedded runtime, check that its fibers, subscriptions and native resources retire and that durable session data can be reopened. Record active resources before opening, at steady state and after closing. Exercise a pending request during close, with a deadline and a diagnostic on timeout. The existing probe covers native asset retirement and Eio shutdown at library level. [Probe source](../../tooling/gpuio-preview/macos_probe.ml)
