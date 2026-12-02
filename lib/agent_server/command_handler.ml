@@ -164,7 +164,8 @@ let create
     Option.value_map authoring ~default:[] ~f:Authoring_installation.available_features
   in
   let operator_features =
-    [ Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
+    [ Agent_protocol.History_budget.feature, true
+    ; Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
     ; Agent_protocol.Recovery_history_request.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_text_range.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_asset_read.feature, Option.is_some seed_factory
@@ -207,7 +208,23 @@ let create
       in
       let operator_features =
         List.filter installed_operator_features ~f:(fun feature ->
-          List.mem request.features feature ~equal:String.equal)
+          List.mem request.features feature ~equal:String.equal
+          && ((not (String.equal feature Agent_protocol.History_budget.feature))
+              || Int.min response.limits.max_event_bytes request.max_inbound_event_bytes
+                 >= 2_048))
+      in
+      let limits =
+        if
+          List.mem
+            operator_features
+            Agent_protocol.History_budget.feature
+            ~equal:String.equal
+        then
+          { response.limits with
+            max_event_bytes =
+              Int.min response.limits.max_event_bytes request.max_inbound_event_bytes
+          }
+        else response.limits
       in
       Agent_protocol.Initialize.Response.create
         ~protocol_name:response.protocol_name
@@ -218,7 +235,7 @@ let create
           (base_features response.enabled_features @ requested @ operator_features)
         ~extensions:response.extensions
         ~principal:response.principal
-        ~limits:response.limits
+        ~limits
         ~event_retention:response.event_retention
         ~timing:response.timing
         ~server_time:response.server_time)
@@ -960,95 +977,196 @@ let handle_blob_read t context (request : Agent_protocol.Blob.Read_request.t) =
            }))
 ;;
 
-let rec forward_subscriber context ~attachment subscriber =
-  let fail () =
-    Agent_session.Subscriber.close subscriber;
-    let error =
-      error Snapshot_required "session event stream requires a fresh snapshot"
-    in
-    Connection_context.publish_notification
+let bounded_history_cap context =
+  Result.of_option
+    (Connection_context.bounded_history_cap context)
+    ~error:(error Incompatible_protocol "bounded session history was not negotiated")
+;;
+
+let stream_failure context attachment subscriber =
+  Agent_session.Subscriber.close subscriber;
+  let error = error Snapshot_required "session event stream requires a fresh snapshot" in
+  Connection_context.publish_notification
+    context
+    (Agent_protocol.Stream_error.create
+       ~session_id:attachment.Agent_protocol.Session.Attachment.session_id
+       ~attachment_id:attachment.id
+       error
+     |> Agent_protocol.Stream_error.to_notification)
+;;
+
+let rec forward_subscriber context ~attachment ~bounded ~after_sequence subscriber =
+  let principal = Connection_context.principal context in
+  let owns () =
+    Connection_context.owns_attachment
       context
-      (Agent_protocol.Stream_error.create
-         ~session_id:attachment.Agent_protocol.Session.Attachment.session_id
-         ~attachment_id:attachment.id
-         error
-       |> Agent_protocol.Stream_error.to_notification)
+      ~session_id:attachment.Agent_protocol.Session.Attachment.session_id
+      ~attachment_id:attachment.id
+  in
+  let publish ~bounded envelope =
+    if not (owns ())
+    then false
+    else (
+      match bounded with
+      | None ->
+        Connection_context.publish_notification context envelope;
+        true
+      | Some _ ->
+        (match bounded_history_cap context with
+         | Error _ -> false
+         | Ok cap ->
+           if not (Subscribed_history_response.fits_envelope ~frame:cap envelope)
+           then false
+           else (
+             Connection_context.publish_notification context envelope;
+             true)))
   in
   match Agent_session.Subscriber.take subscriber with
   | None -> ()
-  | Some (Error _) -> fail ()
+  | Some _ when not (owns ()) -> Agent_session.Subscriber.close subscriber
+  | Some (Error _) -> stream_failure context attachment subscriber
+  | Some (Ok (Durable event))
+    when Option.exists after_sequence ~f:(fun sequence ->
+           Int64.(event.sequence <= sequence)) ->
+    forward_subscriber context ~attachment ~bounded ~after_sequence subscriber
   | Some (Ok (Durable event)) ->
-    (match Principal_projection.durable (Connection_context.principal context) event with
-     | Error _ -> fail ()
-     | Ok event ->
-       Connection_context.publish_notification
-         context
-         (Agent_protocol.Public.Durable.to_notification event);
-       forward_subscriber context ~attachment subscriber)
+    let projected =
+      match bounded with
+      | None ->
+        Result.map (Principal_projection.durable principal event) ~f:(fun event ->
+          event, None)
+      | Some (budget, deferred) ->
+        Result.map
+          (Principal_projection.bounded_durable principal budget ~deferred event)
+          ~f:(fun (event, deferred) -> event, Some (budget, deferred))
+    in
+    (match projected with
+     | Error _ -> stream_failure context attachment subscriber
+     | Ok (event, bounded) ->
+       if publish ~bounded (Agent_protocol.Public.Durable.to_notification event)
+       then forward_subscriber context ~attachment ~bounded ~after_sequence subscriber
+       else stream_failure context attachment subscriber)
   | Some (Ok (Recoverable event)) ->
-    Option.iter
-      (Principal_projection.recoverable (Connection_context.principal context) event)
-      ~f:(fun event ->
-        Connection_context.publish_notification
-          context
-          (Agent_protocol.Event.Recoverable.to_notification event));
-    forward_subscriber context ~attachment subscriber
+    Option.iter (Principal_projection.recoverable principal event) ~f:(fun event ->
+      (* Recoverable events can be omitted. Durability and the next committed
+         projection are independent of these lossy updates. *)
+      ignore
+        (publish ~bounded (Agent_protocol.Event.Recoverable.to_notification event) : bool));
+    forward_subscriber context ~attachment ~bounded ~after_sequence subscriber
+;;
+
+let with_attachment_reservation context ~subscribe ~history_budget f =
+  let subscription =
+    match subscribe, history_budget with
+    | false, _ -> Connection_context.Unsubscribed
+    | true, None -> Legacy_subscription
+    | true, Some _ -> Bounded_subscription
+  in
+  let%bind.Result reservation =
+    Connection_context.reserve_attachment context ~subscription
+  in
+  Exn.protect
+    ~f:(fun () -> f reservation)
+    ~finally:(fun () ->
+      Connection_context.release_attachment_reservation context reservation)
 ;;
 
 let attach_entry
       t
       context
       entry
+      ~reservation
       ~command_audit
       ~mode
       ~subscribe
       ~after_sequence
       ~reclaim_token
+      ~history_budget
   =
   let open Result.Let_syntax in
-  let%bind () = Connection_context.reserve_attachment context in
+  let%bind bounded =
+    match history_budget with
+    | None -> Ok None
+    | Some requested ->
+      if not subscribe
+      then
+        Error (error Invalid_request "bounded history requires a subscribed attachment")
+      else (
+        let%map frame = bounded_history_cap context in
+        Some (frame, requested))
+  in
   let principal_id = (Connection_context.principal context).id in
+  let admitted_replay = ref None in
   let attached =
-    actor_command
-      command_audit
-      ~plain:(fun () ->
-        Agent_session.Session_actor.attach_with_snapshot
-          entry.Session_registry.actor
-          ~principal_id:(Some principal_id)
-          ~reclaim_token
-          ~mode
-          ~subscribe)
-      ~audited:(fun command_audit ->
-        Agent_session.Session_actor.attach_with_snapshot_and_command_audit
-          entry.actor
-          ~command_audit
-          ~principal_id:(Some principal_id)
-          ~reclaim_token
-          ~mode
-          ~subscribe)
+    match bounded with
+    | Some (frame, requested) ->
+      Agent_session.Session_actor.attach_checked_with_snapshot
+        entry.Session_registry.actor
+        ?command_audit
+        ~principal_id:(Some principal_id)
+        ~reclaim_token
+        ~mode
+        ~admit:(fun attachment snapshot ~reclaim_token ->
+          let%map admitted =
+            Subscribed_history_response.attach
+              (Connection_context.principal context)
+              ~frame
+              ~requested
+              attachment
+              snapshot
+              ~reclaim_token
+          in
+          admitted_replay := Some admitted)
+        ()
+    | None ->
+      actor_command
+        command_audit
+        ~plain:(fun () ->
+          Agent_session.Session_actor.attach_with_snapshot
+            entry.Session_registry.actor
+            ~principal_id:(Some principal_id)
+            ~reclaim_token
+            ~mode
+            ~subscribe)
+        ~audited:(fun command_audit ->
+          Agent_session.Session_actor.attach_with_snapshot_and_command_audit
+            entry.actor
+            ~command_audit
+            ~principal_id:(Some principal_id)
+            ~reclaim_token
+            ~mode
+            ~subscribe)
   in
   match attached with
-  | Error _ as failure ->
-    Connection_context.release_attachment_reservation context;
-    failure
+  | Error _ as failure -> failure
   | Ok (attachment, subscriber, snapshot, issued_reclaim_token) ->
-    Connection_context.register_reserved_attachment context attachment;
-    Option.iter subscriber ~f:(fun subscriber ->
-      Eio.Fiber.fork ~sw:t.sw (fun () ->
-        forward_subscriber context ~attachment subscriber));
-    let replay =
-      match after_sequence with
-      | None -> Agent_protocol.Method_result.Attach.Snapshot snapshot
-      | Some after_sequence ->
+    let replay, bounded =
+      match bounded, !admitted_replay, after_sequence with
+      | Some _, Some { replay; budget; deferred }, _ -> replay, Some (budget, deferred)
+      | Some _, None, _ | None, Some _, _ ->
+        invalid_arg "checked attachment did not produce its admitted snapshot"
+      | None, None, None -> Agent_protocol.Method_result.Attach.Snapshot snapshot, None
+      | None, None, Some after_sequence ->
         (match
            Agent_session.Durable_event_log.replay
              entry.durable_events
              ~after_sequence
              ~through_sequence:snapshot.latest_event_sequence
          with
-         | Available events -> Events events
-         | Snapshot_required -> Snapshot snapshot)
+         | Available events -> Events events, None
+         | Snapshot_required -> Snapshot snapshot, None)
     in
+    Connection_context.register_reserved_attachment
+      context
+      reservation
+      ?history_budget:(Option.map bounded ~f:fst)
+      attachment;
+    let after_sequence =
+      Option.map bounded ~f:(fun _ -> snapshot.latest_event_sequence)
+    in
+    Option.iter subscriber ~f:(fun subscriber ->
+      Eio.Fiber.fork ~sw:t.sw (fun () ->
+        forward_subscriber context ~attachment ~bounded ~after_sequence subscriber));
     Ok
       Agent_protocol.Method_result.Attach.
         { attachment
@@ -1078,41 +1196,55 @@ let handle_session_create t ~agent_actor context command_audit request =
     | None, false -> Ok ()
     | Some _, _ -> Ok ()
   in
-  let%bind entry =
-    match agent_actor, t.create_session_authenticated with
-    | Some actor, Some create -> create ~command_audit ~actor request
-    | None, _ ->
-      t.create_session
-        ~command_audit
-        ~principal:(Connection_context.principal context)
-        request
-    | Some _, None ->
-      Error (error Invalid_state "authenticated session initialization is unavailable")
+  let create reservation =
+    let%bind entry =
+      match agent_actor, t.create_session_authenticated with
+      | Some actor, Some create -> create ~command_audit ~actor request
+      | None, _ ->
+        t.create_session
+          ~command_audit
+          ~principal:(Connection_context.principal context)
+          request
+      | Some _, None ->
+        Error (error Invalid_state "authenticated session initialization is unavailable")
+    in
+    let%bind state = Agent_session.Session_actor.state entry.actor in
+    let%bind () =
+      Session_registry.add t.registry ~session_id:state.identity.session_id entry
+    in
+    let%bind attachment =
+      match request.requested_mode, reservation with
+      | None, None -> Ok None
+      | Some mode, Some reservation ->
+        Result.map
+          (attach_entry
+             t
+             context
+             entry
+             ~reservation
+             ~command_audit:None
+             ~mode
+             ~subscribe:request.subscribe
+             ~after_sequence:None
+             ~reclaim_token:None
+             ~history_budget:None)
+          ~f:Option.some
+      | None, Some _ | Some _, None ->
+        invalid_arg "session creation attachment reservation mismatch"
+    in
+    let%map state = Agent_session.Session_actor.state entry.actor in
+    let session = Agent_session.Session_state.summary state in
+    Agent_protocol.Method_result.Session_create
+      { session; mutation = mutation session; attachment }
   in
-  let%bind state = Agent_session.Session_actor.state entry.actor in
-  let%bind () =
-    Session_registry.add t.registry ~session_id:state.identity.session_id entry
-  in
-  let%bind attachment =
-    match request.requested_mode with
-    | None -> Ok None
-    | Some mode ->
-      Result.map
-        (attach_entry
-           t
-           context
-           entry
-           ~command_audit:None
-           ~mode
-           ~subscribe:request.subscribe
-           ~after_sequence:None
-           ~reclaim_token:None)
-        ~f:Option.some
-  in
-  let%map state = Agent_session.Session_actor.state entry.actor in
-  let session = Agent_session.Session_state.summary state in
-  Agent_protocol.Method_result.Session_create
-    { session; mutation = mutation session; attachment }
+  match request.requested_mode with
+  | None -> create None
+  | Some _ ->
+    with_attachment_reservation
+      context
+      ~subscribe:request.subscribe
+      ~history_budget:None
+      (fun reservation -> create (Some reservation))
 ;;
 
 let read_catalog t context (request : Agent_protocol.Session.List_request.t) =
@@ -1229,7 +1361,39 @@ let handle_session_work t context (request : Agent_protocol.Session_work.Query.t
   Agent_protocol.Method_result.Session_work page
 ;;
 
-let handle_session_get t context request =
+let subscribed_history_request (request : Agent_protocol.Session.Get_request.t) =
+  match request.history with
+  | Some { position = Subscribed page; _ } -> Some page
+  | Some { position = Tail _ | After _ | Before _ | Cursor _; _ } | None -> None
+;;
+
+let authorize_subscribed_history
+      context
+      session_id
+      (request : Agent_protocol.History.Window_request.subscribed)
+  =
+  let module P = Agent_protocol in
+  let open Result.Let_syntax in
+  let%bind _ = bounded_history_cap context in
+  let principal = Connection_context.principal context in
+  if not (P.Principal.has_scope principal View_session_transcript)
+  then Error (error Permission_denied "reading history requires transcript access")
+  else (
+    match
+      Connection_context.attachment_history_budget
+        context
+        ~session_id
+        ~attachment_id:request.attachment_id
+    with
+    | Some budget when P.History_budget.equal request.budget budget -> Ok ()
+    | Some _ | None ->
+      Error
+        (error
+           Permission_denied
+           "bounded history attachment or budget is not owned by this connection"))
+;;
+
+let handle_legacy_session_get t context request =
   let open Result.Let_syntax in
   let principal = Connection_context.principal context in
   let session_id = request.Agent_protocol.Session.Get_request.session_id in
@@ -1273,6 +1437,33 @@ let handle_session_get t context request =
   let snapshot = { snapshot with Agent_protocol.Snapshot.lifecycle = Some lifecycle } in
   let%map snapshot = Pagination.history t.pagination principal request snapshot in
   Agent_protocol.Method_result.Session_get snapshot
+;;
+
+let handle_session_get
+      t
+      ~on_release
+      context
+      (request : Agent_protocol.Session.Get_request.t)
+  =
+  match subscribed_history_request request with
+  | None -> handle_legacy_session_get t context request
+  | Some page ->
+    let module P = Agent_protocol in
+    let open Result.Let_syntax in
+    let check () = authorize_subscribed_history context request.session_id page in
+    let%bind () = check () in
+    let%bind snapshot =
+      Session_registry.with_loaded_read t.registry request.session_id (fun entry ->
+        let%bind state, snapshot = Agent_session.Session_actor.observe entry.actor in
+        if
+          session_visible_to (Connection_context.principal context) snapshot.session
+          && List.exists state.attachments ~f:(fun attachment ->
+            P.Id.Attachment.equal attachment.id page.attachment_id)
+        then Ok snapshot
+        else Error (error Permission_denied "session or attachment is no longer current"))
+    in
+    on_release check;
+    Ok (P.Method_result.Session_get snapshot)
 ;;
 
 let read_visible_state t context session_id =
@@ -1540,15 +1731,22 @@ let handle_session_attach t context command_audit request =
     find_visible_entry t context request.Agent_protocol.Session.Attach_request.session_id
   in
   let%map attachment =
-    attach_entry
-      t
+    with_attachment_reservation
       context
-      entry
-      ~command_audit
-      ~mode:request.requested_mode
       ~subscribe:request.subscribe
-      ~after_sequence:request.after_sequence
-      ~reclaim_token:request.reclaim_token
+      ~history_budget:request.history_budget
+      (fun reservation ->
+         attach_entry
+           t
+           context
+           entry
+           ~reservation
+           ~command_audit
+           ~mode:request.requested_mode
+           ~subscribe:request.subscribe
+           ~after_sequence:request.after_sequence
+           ~reclaim_token:request.reclaim_token
+           ~history_budget:request.history_budget)
   in
   Agent_protocol.Method_result.Session_attach attachment
 ;;
@@ -3164,22 +3362,27 @@ let dispatch_authorized
     | Provider_configure_environment _ ) as command ->
     Provider_operator_port.dispatch t.provider_operator ~actor command
   | Agent_protocol.Command.Protocol_initialize request ->
-    let open Result.Let_syntax in
-    let%bind response =
-      t.initialize ~principal:(Connection_context.principal context) request
-    in
-    let%map () =
-      match t.authoring with
-      | None ->
-        Connection_context.mark_initialized ~version:response.selected_version context;
-        Ok ()
-      | Some authoring ->
-        Authoring_installation.publish_initialize_and_wait
-          authoring
-          ~connection:context
-          ~response
-    in
-    Agent_protocol.Method_result.Protocol_initialize response
+    Connection_context.with_initialization context (fun () ->
+      let open Result.Let_syntax in
+      let%bind response =
+        t.initialize ~principal:(Connection_context.principal context) request
+      in
+      let%map () =
+        match t.authoring with
+        | None ->
+          Connection_context.mark_initialized
+            ~version:response.selected_version
+            ~enabled_features:response.enabled_features
+            ~max_event_bytes:response.limits.max_event_bytes
+            context;
+          Ok ()
+        | Some authoring ->
+          Authoring_installation.publish_initialize_and_wait
+            authoring
+            ~connection:context
+            ~response
+      in
+      Agent_protocol.Method_result.Protocol_initialize response)
   | Protocol_ping request ->
     Ok (Agent_protocol.Method_result.Protocol_ping (t.ping request))
   | Server_info -> Ok (Agent_protocol.Method_result.Server_info (t.server_info ()))
@@ -3225,7 +3428,7 @@ let dispatch_authorized
       ~f:(fun response -> Agent_protocol.Method_result.Session_search_navigate response)
   | Activity_list request -> handle_activity_list t context request
   | Session_work request -> handle_session_work t context request
-  | Session_get request -> handle_session_get t context request
+  | Session_get request -> handle_session_get t ~on_release context request
   | Session_inference_summary request -> handle_inference_summary t context request
   | Session_inference_observations request ->
     handle_inference_observations t context inference_budget request
@@ -4244,6 +4447,32 @@ let execute t ~on_release ~actor ~agent_actor context ~inference_budget command 
                command)))
 ;;
 
+let project_result t context command result =
+  let module P = Agent_protocol in
+  let open Result.Let_syntax in
+  let principal = Connection_context.principal context in
+  match command, result with
+  | P.Command.Session_get request, P.Method_result.Session_get snapshot ->
+    (match subscribed_history_request request with
+     | None -> Principal_projection.result principal result
+     | Some page ->
+       let%bind () = authorize_subscribed_history context request.session_id page in
+       let%map projected =
+         Subscribed_history_response.page t.pagination principal page snapshot
+       in
+       P.Public.Result.Session_get projected)
+  | Session_attach { history_budget = Some _; _ }, Session_attach attached ->
+    let%bind () =
+      require_connection_attachment
+        context
+        ~session_id:attached.attachment.session_id
+        ~attachment_id:attached.attachment.id
+    in
+    let%bind _ = bounded_history_cap context in
+    Principal_projection.result principal result
+  | _ -> Principal_projection.result principal result
+;;
+
 let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
   let open Result.Let_syntax in
   let agent_actor = Option.first_some actor (Connection_context.original_actor context) in
@@ -4298,8 +4527,15 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
     let register check = release := Some check in
     let outcome =
       Result.bind
-        (execute t ~on_release:register ~actor ~agent_actor context ~inference_budget command)
-        ~f:(Principal_projection.result (Connection_context.principal context))
+        (execute
+           t
+           ~on_release:register
+           ~actor
+           ~agent_actor
+           context
+           ~inference_budget
+           command)
+        ~f:(project_result t context command)
     in
     let outcome =
       match command with
@@ -4353,7 +4589,15 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
          Result.bind (operator.check_disclosure ~actor ~context request) ~f:(fun () ->
            outcome)
        | _ -> outcome)
-    | Ok _, _, _ | Error _, Error _, _ -> outcome
+    | Ok _, Ok _, None ->
+      (match command, !release with
+       | Session_get request, Some check
+         when Option.is_some (subscribed_history_request request) ->
+         let%bind () = check () in
+         on_release check;
+         outcome
+       | _ -> outcome)
+    | Ok _, Error _, _ | Error _, Error _, _ -> outcome
     | Error failure, Ok _, Some name ->
       Error
         (Agent_protocol.Error.create

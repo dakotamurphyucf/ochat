@@ -16,6 +16,12 @@ val readable_history_entry
   -> Agent_protocol.History.entry
   -> (Agent_protocol.Public_history.t, Agent_protocol.Error.t) result
 
+val bounded_readable_history_entry
+  :  Agent_protocol.Principal.t
+  -> Agent_protocol.History_budget.t
+  -> Agent_protocol.History.entry
+  -> (Agent_protocol.Public_history.t, Agent_protocol.Error.t) result
+
 val durable
   :  Agent_protocol.Principal.t
   -> Agent_protocol.Event.Durable.t
@@ -46,3 +52,25 @@ val pending_history_entry
   :  Agent_protocol.Principal.t
   -> Agent_protocol.History.entry
   -> (Agent_protocol.Public_history.t, Agent_protocol.Error.t) result
+
+(** The visible pending-input window and whether the host has older inputs. *)
+type bounded_deferred
+
+val bounded_snapshot
+  :  Agent_protocol.Principal.t
+  -> Agent_protocol.History_budget.t
+  -> Agent_protocol.Snapshot.t
+  -> (Agent_protocol.Public.Snapshot.t * bounded_deferred, Agent_protocol.Error.t) result
+
+val page_snapshot
+  :  Agent_protocol.Principal.t
+  -> Agent_protocol.Snapshot.t
+  -> Agent_protocol.Public.History.Window.t
+  -> (Agent_protocol.Public.Snapshot.t, Agent_protocol.Error.t) result
+
+val bounded_durable
+  :  Agent_protocol.Principal.t
+  -> Agent_protocol.History_budget.t
+  -> deferred:bounded_deferred
+  -> Agent_protocol.Event.Durable.t
+  -> (Agent_protocol.Public.Durable.t * bounded_deferred, Agent_protocol.Error.t) result

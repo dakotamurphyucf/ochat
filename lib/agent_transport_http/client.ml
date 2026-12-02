@@ -16,6 +16,8 @@ type t =
   ; mutex : Eio.Mutex.t
   ; control_mutex : Eio.Mutex.t
   ; mutable connection_id : string option
+  ; mutable bounded_history_cap : int option
+  ; mutable bounded_session_stream : bool
   ; mutable next_request_id : int64
   ; mutable event_reader_started : bool
   ; mutable failed : bool
@@ -73,7 +75,7 @@ let read_body response =
 
 exception Response_body_too_large
 
-let read_body_bounded response ~max_bytes =
+let read_body_bounded response ~name ~max_bytes =
   let body = Buffer.create (Int.min max_bytes 4096) in
   match
     P.Body.iter response.P.Response.body ~f:(fun { buffer; off; len } ->
@@ -85,7 +87,7 @@ let read_body_bounded response ~max_bytes =
   | Ok () -> Ok (Buffer.contents body)
   | Error failure -> Error (interrupted (P.Error.to_string failure))
   | exception Response_body_too_large ->
-    Error (interrupted "Developer HTTP response exceeds its negotiated body limit")
+    Error (interrupted (name ^ " HTTP response exceeds its negotiated body limit"))
 ;;
 
 let capture_connection_id t response =
@@ -159,10 +161,15 @@ let parse_sse_data t lines =
     |> String.concat ~sep:"\n"
   in
   if not (String.is_empty data)
-  then (
-    match parse_json data |> Result.bind ~f:Agent_protocol.Envelope.of_json with
-    | Ok (Notification _ as envelope) -> push_notification t envelope
-    | Ok (Request _ | Response _) | Error _ -> fail_connection t)
+  then
+    if
+      t.bounded_session_stream
+      && Option.exists t.bounded_history_cap ~f:(fun cap -> String.length data > cap)
+    then fail_connection t
+    else (
+      match parse_json data |> Result.bind ~f:Agent_protocol.Envelope.of_json with
+      | Ok (Notification _ as envelope) -> push_notification t envelope
+      | Ok (Request _ | Response _) | Error _ -> fail_connection t)
 ;;
 
 let rec read_sse_lines t reader lines =
@@ -307,17 +314,52 @@ let request_locked
 ;;
 
 let request_command_locked t command =
-  request_locked
-    t
-    ~rpc_client:t.rpc_client
-    ~control:false
-    ~method_:(Agent_protocol.Command.method_name command)
-    ~params:(Agent_protocol.Command.params command)
-    ~max_payload_bytes:None
-    ~max_envelope_bytes:None
-    ~read_body:(fun _ response -> read_body response)
-    ~validate_json:(fun _ -> Ok ())
-    ~decode:(response_result command)
+  let module Agent = Agent_protocol in
+  let read_body =
+    match Agent.Command.requests_bounded_history command, t.bounded_history_cap with
+    | true, Some max_bytes ->
+      fun _ response -> read_body_bounded response ~name:"Bounded history" ~max_bytes
+    | false, _ | true, None -> fun _ response -> read_body response
+  in
+  let was_bounded = t.bounded_session_stream in
+  (match command, t.bounded_history_cap with
+   | Session_attach { history_budget = Some _; _ }, Some _ ->
+     (* Live frames can arrive before the attach response finishes reading. *)
+     t.bounded_session_stream <- true
+   | _ -> ());
+  let result =
+    request_locked
+      t
+      ~rpc_client:t.rpc_client
+      ~control:false
+      ~method_:(Agent.Command.method_name command)
+      ~params:(Agent.Command.params command)
+      ~max_payload_bytes:None
+      ~max_envelope_bytes:None
+      ~read_body
+      ~validate_json:(fun _ -> Ok ())
+      ~decode:(response_result command)
+  in
+  (match command, result with
+   | ( Session_attach { history_budget = Some _; _ }
+     , Ok (Agent.Public.Result.Session_attach { replay = Bounded_snapshot _; _ }) ) -> ()
+   | Session_attach _, _ -> t.bounded_session_stream <- was_bounded
+   | Protocol_initialize request, Ok (Agent.Public.Result.Non_history response) ->
+     (match Agent.Public.Result.Non_history.value response with
+      | Protocol_initialize result ->
+        let chosen =
+          List.mem
+            result.enabled_features
+            Agent.History_budget.feature
+            ~equal:String.equal
+        in
+        t.bounded_history_cap
+        <- Option.some_if
+             chosen
+             (Int.min request.max_inbound_event_bytes result.limits.max_event_bytes)
+      | _ -> ())
+   | _ -> ());
+  result
 ;;
 
 let closed_response_result ~name ~error_within_bound request_id envelope =
@@ -357,7 +399,7 @@ let read_closed_body ~name ~max_result_bytes ~max_error_bytes id response =
   if
     P.Status.to_code response.P.Response.status < 200
     || P.Status.to_code response.P.Response.status >= 300
-  then read_body_bounded response ~max_bytes:max_error_bytes
+  then read_body_bounded response ~name ~max_bytes:max_error_bytes
   else (
     let success_framing =
       Agent_protocol.Envelope.success ~id `Null
@@ -385,6 +427,7 @@ let read_closed_body ~name ~max_result_bytes ~max_error_bytes id response =
     else
       read_body_bounded
         response
+        ~name
         ~max_bytes:
           (Int.max (max_result_bytes + success_framing) (max_error_bytes + error_framing)))
 ;;
@@ -602,6 +645,8 @@ let connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity =
       ; mutex = Eio.Mutex.create ()
       ; control_mutex = Eio.Mutex.create ()
       ; connection_id = None
+      ; bounded_history_cap = None
+      ; bounded_session_stream = false
       ; next_request_id = 1L
       ; event_reader_started = false
       ; failed = false

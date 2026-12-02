@@ -24,6 +24,8 @@ type t =
   ; reconnect : (unit -> (Connection.t, Agent_protocol.Error.t) result) option
   ; session_id : Agent_protocol.Id.Session.t
   ; mode : Agent_protocol.Session.attachment_mode
+  ; history_budget : Agent_protocol.History_budget.t option
+  ; max_inbound_event_bytes : int option
   ; policy : policy
   ; mutex : Eio.Mutex.t
   ; closed_signal : unit Eio.Promise.t
@@ -78,8 +80,10 @@ let initialized_identity connection =
     ~error:(interrupted "connection has no validated host identity")
 ;;
 
-let initialize connection =
+let initialize ?history_budget ?max_inbound_event_bytes connection =
   Session_handle.initialize
+    ~bounded_history:(Option.is_some history_budget)
+    ?max_inbound_event_bytes
     connection
     ~implementation_name:"ochat-agent-client"
     ~implementation_version:"dev"
@@ -129,7 +133,12 @@ let attach_callbacks t =
 
 let reconnect_once t connection ~force_snapshot =
   let open Result.Let_syntax in
-  let%bind () = initialize connection in
+  let%bind () =
+    initialize
+      ?history_budget:t.history_budget
+      ?max_inbound_event_bytes:t.max_inbound_event_bytes
+      connection
+  in
   let%bind () =
     match Connection.initialization connection with
     | Some initialized
@@ -173,6 +182,7 @@ let reconnect_once t connection ~force_snapshot =
       ?after_sequence
       ?reclaim_token
       ?previous_projection:(if force_snapshot then None else Some projection)
+      ?history_budget:t.history_budget
       ~on_update
       ~on_error
       ()
@@ -292,6 +302,8 @@ let make
       ~reconnect
       ~session_id
       ~mode
+      ~history_budget
+      ~max_inbound_event_bytes
       ~policy
       ~on_update
       ~on_status
@@ -300,7 +312,14 @@ let make
   =
   let open Result.Let_syntax in
   let%bind () = validate_policy policy in
-  let%bind () = initialize connection in
+  let max_inbound_event_bytes =
+    match max_inbound_event_bytes, history_budget with
+    | None, Some _ ->
+      Option.map (Connection.initialization connection) ~f:(fun response ->
+        response.limits.max_event_bytes)
+    | specified, _ -> specified
+  in
+  let%bind () = initialize ?history_budget ?max_inbound_event_bytes connection in
   let%bind identity = initialized_identity connection in
   let owner = ref None in
   let handle_update projection =
@@ -317,6 +336,8 @@ let make
     ; reconnect
     ; session_id
     ; mode
+    ; history_budget
+    ; max_inbound_event_bytes
     ; policy
     ; mutex = Eio.Mutex.create ()
     ; closed_signal
@@ -348,6 +369,8 @@ let attach
       ~reconnect
       ~session_id
       ~mode
+      ?history_budget
+      ?max_inbound_event_bytes
       ?(policy = default_policy)
       ?on_update
       ?on_status
@@ -361,6 +384,8 @@ let attach
     ~reconnect
     ~session_id
     ~mode
+    ~history_budget
+    ~max_inbound_event_bytes
     ~policy
     ~on_update
     ~on_status
@@ -372,6 +397,7 @@ let attach
          ~connection
          ~session_id
          ~mode
+         ?history_budget
          ~on_update
          ~on_error
          ())
@@ -422,6 +448,8 @@ let create
     ; reconnect
     ; session_id
     ; mode
+    ; history_budget = None
+    ; max_inbound_event_bytes = None
     ; policy
     ; mutex = Eio.Mutex.create ()
     ; closed_signal
@@ -451,6 +479,12 @@ let session_ref t =
 ;;
 
 let session_id t = t.session_id
+
+let history_page t ~position =
+  let%bind.Result handle = current_handle t in
+  Session_handle.history_page handle ~position
+;;
+
 let attachment t = Result.ok (current_handle t) |> Option.map ~f:Session_handle.attachment
 let reclaim_token t = Eio.Mutex.use_ro t.mutex (fun () -> t.reclaim_token)
 let projection t = Eio.Mutex.use_ro t.mutex (fun () -> t.projection)

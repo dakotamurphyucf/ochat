@@ -542,6 +542,7 @@ let attach connection ~mode session_id =
       ; requested_mode = mode
       ; subscribe = true
       ; after_sequence = None
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key
       }

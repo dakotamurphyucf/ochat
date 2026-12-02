@@ -6630,7 +6630,12 @@ type _ request =
       (Agent_protocol.Session.attachment_mode
       * bool
       * Agent_protocol.Id.Principal.t option
-      * string option)
+      * string option
+      * (Agent_protocol.Session.Attachment.t
+         -> Agent_protocol.Snapshot.t
+         -> reclaim_token:string option
+         -> (unit, Agent_protocol.Error.t) result)
+          option)
       -> (Agent_protocol.Session.Attachment.t
          * Subscriber.t option
          * Agent_protocol.Snapshot.t
@@ -14119,6 +14124,7 @@ let transition
       ?idle_completion_step
       ?goal_runtime_scope
       ?check_before_commit
+      ?admit_prepared
       ?constructor_stop_acknowledgement
       ?admission_hold
       ?retire_legacy_custody
@@ -14138,6 +14144,10 @@ let transition
       let completion_sample = producer_completion_sample ?completion_sample t ~delta in
       let%bind transition =
         prepare_transition ?completion_sample ?run_preparation t ~delta ~payloads
+      in
+      let%bind () =
+        Option.value_map admit_prepared ~default:(Ok ()) ~f:(fun admit ->
+          admit transition)
       in
       let commit_attempted =
         match idle_completion_step with
@@ -35356,6 +35366,7 @@ let validate_job_generation t (job : Agent_protocol.Job.t) generation =
 let install_held_authored_fact
       ?job_custody
       ?completion_sample
+      ?admit_prepared
       t
       (scope : Held_authored_start.t)
       ~delta
@@ -35374,6 +35385,9 @@ let install_held_authored_fact
   let run_preparation = held_authored_factual_preparation t scope in
   let completion_sample = producer_completion_sample ?completion_sample t ~delta in
   let%bind candidate = prepare_transition ?completion_sample t ~delta ~payloads in
+  let%bind () =
+    Option.value_map admit_prepared ~default:(Ok ()) ~f:(fun admit -> admit candidate)
+  in
   let%bind held_authored_callback_acknowledgement =
     Held_authored_callback_acknowledgement.prepare t scope ~candidate
   in
@@ -49724,13 +49738,66 @@ let validate_attachment_capacity t ~replacing =
   else Error (error Resource_limit "session attachment limit reached")
 ;;
 
-let attach_owner t subscribe ~principal_id ~reclaim_token =
+let commit_attachment
+      t
+      ~subscribe
+      ~admit
+      (attachment : Agent_protocol.Session.Attachment.t)
+      ~reclaim_token
+      ~commit
+  =
+  let open Result.Let_syntax in
+  let admitted = ref None in
+  let completed = ref false in
+  let admit_prepared =
+    Option.map admit ~f:(fun admit (candidate : Session_transition.t) ->
+      Eio.Mutex.use_rw ~protect:true t.subscriber_mutex (fun () ->
+        let active_tool_calls, active_agent_calls =
+          Active_calls.snapshot t.active_calls
+        in
+        let snapshot =
+          { (Session_state.snapshot ~now:(t.services.now ()) candidate.state) with
+            active_tool_calls
+          ; active_agent_calls
+          }
+        in
+        let%map () = admit attachment snapshot ~reclaim_token in
+        (* Capture active calls and start buffering under one lock. Tool fibers
+           may publish while the prepared durable attachment waits on I/O. *)
+        let subscriber = Subscriber.create ~capacity:t.subscriber_capacity in
+        t.subscribers := Map.set !(t.subscribers) ~key:attachment.id ~data:subscriber;
+        admitted := Some (subscriber, snapshot)))
+  in
+  Exn.protect
+    ~f:(fun () ->
+      let%map _ = commit admit_prepared in
+      let subscriber, snapshot =
+        match !admitted with
+        | Some (subscriber, snapshot) -> Some subscriber, snapshot
+        | None -> install_subscriber t attachment.id subscribe, current_snapshot t
+      in
+      completed := true;
+      attachment, subscriber, snapshot, reclaim_token)
+    ~finally:(fun () ->
+      if not !completed
+      then
+        Option.iter !admitted ~f:(fun (subscriber, _) ->
+          Eio.Mutex.use_rw ~protect:true t.subscriber_mutex (fun () ->
+            Subscriber.close subscriber;
+            t.subscribers := Map.remove !(t.subscribers) attachment.id)))
+;;
+
+let attach_owner t subscribe ~principal_id ~reclaim_token ~admit =
   let open Result.Let_syntax in
   let%bind () =
     match owner_attachment t with
     | Some { owner_lease = Some lease; _ }
       when Agent_protocol.Timestamp.compare (lease_deadline lease) (t.services.now ())
-           <= 0 -> owner_expired t lease.generation
+           <= 0 ->
+      (match admit with
+       | None -> owner_expired t lease.generation
+       | Some _ ->
+         Error (error Lease_stale "owner expiry is pending; retry on the current lease"))
     | _ -> Ok ()
   in
   let previous = owner_attachment t in
@@ -49777,17 +49844,25 @@ let attach_owner t subscribe ~principal_id ~reclaim_token =
       ; Session_delta.Owner_lease_generation_changed generation
       ]
   in
-  let%bind _ =
-    transition
+  let%map attached =
+    commit_attachment
       t
-      ~delta:(Session_delta.Batch deltas)
-      ~payloads:
-        [ Agent_protocol.Event.Durable.Payload.Attachment_owner_changed (Some attachment)
-        ]
+      ~subscribe
+      ~admit
+      attachment
+      ~reclaim_token:(Some issued_reclaim_token)
+      ~commit:(fun admit_prepared ->
+        transition
+          ?admit_prepared
+          t
+          ~delta:(Session_delta.Batch deltas)
+          ~payloads:
+            [ Agent_protocol.Event.Durable.Payload.Attachment_owner_changed
+                (Some attachment)
+            ])
   in
   schedule_owner_lease t lease;
-  let subscriber = install_subscriber t attachment_id subscribe in
-  Ok (attachment, subscriber, current_snapshot t, Some issued_reclaim_token)
+  attached
 ;;
 
 (* Nonowner membership changes preserve only an already installed startup's
@@ -49807,7 +49882,7 @@ let held_authored_attachment_scope t mode : Held_authored_start.t option =
      | None, _ | Some _, Some _ -> None)
 ;;
 
-let attach_nonowner t mode subscribe =
+let attach_nonowner t mode subscribe ~admit =
   let open Result.Let_syntax in
   let%bind () = validate_attachment_capacity t ~replacing:false in
   let attachment_id = t.services.create_attachment_id () in
@@ -49819,22 +49894,27 @@ let attach_nonowner t mode subscribe =
       ; owner_lease = None
       }
   in
-  let%bind _ =
-    let delta = Session_delta.Attachment_added attachment in
-    match held_authored_attachment_scope t mode with
-    | Some scope -> install_held_authored_fact t scope ~delta ~payloads:[]
-    | None -> transition t ~delta ~payloads:[]
-  in
-  let subscriber = install_subscriber t attachment_id subscribe in
-  Ok (attachment, subscriber, current_snapshot t, None)
+  commit_attachment
+    t
+    ~subscribe
+    ~admit
+    attachment
+    ~reclaim_token:None
+    ~commit:(fun admit_prepared ->
+      let delta = Session_delta.Attachment_added attachment in
+      match held_authored_attachment_scope t mode with
+      | Some scope ->
+        install_held_authored_fact ?admit_prepared t scope ~delta ~payloads:[]
+      | None -> transition ?admit_prepared t ~delta ~payloads:[])
 ;;
 
-let attach t mode subscribe principal_id reclaim_token =
+let attach t mode subscribe principal_id reclaim_token admit =
   match mode, t.state.spec.protocol.liveness with
   | Agent_protocol.Session.Owner_read_write, Agent_protocol.Session.Owner_bound _ ->
-    attach_owner t subscribe ~principal_id ~reclaim_token
-  | Owner_read_write, (Detached | Process_bound) -> attach_nonowner t mode subscribe
-  | (Read_write | Read_only), _ -> attach_nonowner t mode subscribe
+    attach_owner t subscribe ~principal_id ~reclaim_token ~admit
+  | Owner_read_write, (Detached | Process_bound) ->
+    attach_nonowner t mode subscribe ~admit
+  | (Read_write | Read_only), _ -> attach_nonowner t mode subscribe ~admit
 ;;
 
 let detach t attachment_id =
@@ -63015,8 +63095,8 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
       fail_schedule t schedule_id generation failure
     | Skip_schedule (schedule_id, generation) -> skip_schedule t schedule_id generation
     | Idle_completion request -> handle_idle_completion_request t request
-    | Attach (mode, subscribe, principal_id, reclaim_token) ->
-      attach t mode subscribe principal_id reclaim_token
+    | Attach (mode, subscribe, principal_id, reclaim_token, admit) ->
+      attach t mode subscribe principal_id reclaim_token admit
     | Detach attachment_id -> detach t attachment_id
     | Renew_owner (attachment_id, generation) -> renew_owner t attachment_id generation
     | Owner_expired generation -> owner_expired t generation
@@ -66492,7 +66572,7 @@ let fail_idle_moderator t failure =
 ;;
 
 let attach_with_snapshot t ~principal_id ~reclaim_token ~mode ~subscribe =
-  call t (Attach (mode, subscribe, principal_id, reclaim_token))
+  call t (Attach (mode, subscribe, principal_id, reclaim_token, None))
 ;;
 
 let attach_with_snapshot_and_command_audit
@@ -66503,7 +66583,19 @@ let attach_with_snapshot_and_command_audit
       ~mode
       ~subscribe
   =
-  call t ~command_audit (Attach (mode, subscribe, principal_id, reclaim_token))
+  call t ~command_audit (Attach (mode, subscribe, principal_id, reclaim_token, None))
+;;
+
+let attach_checked_with_snapshot
+      t
+      ?command_audit
+      ~principal_id
+      ~reclaim_token
+      ~mode
+      ~admit
+      ()
+  =
+  call t ?command_audit (Attach (mode, true, principal_id, reclaim_token, Some admit))
 ;;
 
 let attach t ~mode ~subscribe =

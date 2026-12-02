@@ -501,6 +501,7 @@ let%expect_test "read-only sends do not consume history IDs" =
              ; requested_mode = Read_only
              ; subscribe = false
              ; after_sequence = None
+             ; history_budget = None
              ; reclaim_token = None
              ; idempotency_key =
                  Agent_protocol.Idempotency_key.of_string "readonly-history:attach"

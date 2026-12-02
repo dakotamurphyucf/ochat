@@ -726,6 +726,7 @@ let attach_replay connection session_id ~key =
       ; requested_mode = Read_only
       ; subscribe = false
       ; after_sequence = Some 0L
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key key
       }
@@ -745,7 +746,7 @@ let attach_replay connection session_id ~key =
 let replay_events connection session_id ~key =
   match (attach_replay connection session_id ~key).replay with
   | Events events -> events
-  | Current | Snapshot _ -> assert false
+  | Current | Snapshot _ | Bounded_snapshot _ -> assert false
 ;;
 
 let list_contains_session connection session_id =
@@ -818,7 +819,7 @@ let lifecycle_observation connection ~key_prefix =
   let events =
     match replay.replay with
     | Events events -> events
-    | Current | Snapshot _ -> assert false
+    | Current | Snapshot _ | Bounded_snapshot _ -> assert false
   in
   let detached =
     detach connection created.session.id replay.attachment.id ~key:(key_prefix ^ ":detach")
@@ -1228,6 +1229,7 @@ let attach_read_only ?(subscribe = false) connection session_id ~key =
       ; requested_mode = Read_only
       ; subscribe
       ; after_sequence = None
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key key
       }
@@ -3659,6 +3661,7 @@ module History_editing = struct
              ; requested_mode = mode
              ; subscribe = false
              ; after_sequence = None
+             ; history_budget = None
              ; reclaim_token = None
              ; idempotency_key = idempotency_key (key_prefix ^ suffix)
              })

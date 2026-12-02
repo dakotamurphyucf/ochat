@@ -108,3 +108,12 @@ val runs
   -> ( Agent_protocol.Run_query.View.t Agent_protocol.Page.t
        , Agent_protocol.Error.t )
        result
+
+module Subscribed_history : sig
+  val page
+    :  t
+    -> Agent_protocol.Principal.t
+    -> Agent_protocol.History.Window_request.subscribed
+    -> Agent_protocol.Snapshot.t
+    -> (Agent_protocol.Public.History.Window.t, Agent_protocol.Error.t) result
+end

@@ -59,6 +59,7 @@ module Attach : sig
     | Current
     | Events of Event.Durable.t list
     | Snapshot of Snapshot.t
+    | Bounded_snapshot of Jsonaf.t
   [@@deriving sexp]
 
   type t =

@@ -30,6 +30,8 @@ val attach
   -> reconnect:(unit -> (Connection.t, Agent_protocol.Error.t) result) option
   -> session_id:Agent_protocol.Id.Session.t
   -> mode:Agent_protocol.Session.attachment_mode
+  -> ?history_budget:Agent_protocol.History_budget.t
+  -> ?max_inbound_event_bytes:int
   -> ?policy:policy
   -> ?on_update:(Projection.t -> unit)
   -> ?on_status:(status -> unit)
@@ -53,6 +55,14 @@ val create
 
 val session_ref : t -> Agent_protocol.Session_ref.t
 val session_id : t -> Agent_protocol.Id.Session.t
+
+(** A bounded, separately read canonical page on the current verified
+    attachment. Reattachment leaves the caller's exact reading anchor intact. *)
+val history_page
+  :  t
+  -> position:Agent_protocol.History.Window_request.subscribed_position
+  -> (Session_handle.history_page, Agent_protocol.Error.t) result
+
 val attachment : t -> Agent_protocol.Session.Attachment.t option
 val reclaim_token : t -> string option
 val projection : t -> Projection.t

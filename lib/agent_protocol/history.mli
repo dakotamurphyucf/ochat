@@ -2,6 +2,7 @@
     Entry equality preserves exact JSON payload structure and object field order. *)
 
 type delivery_id = Id.Delivery.t [@@deriving equal, sexp]
+type attachment_id = Id.Attachment.t [@@deriving sexp]
 
 module Id : sig
   type t = History_entry.Id.t [@@deriving compare, equal, hash, sexp]
@@ -78,11 +79,33 @@ val validate_entry : entry -> (unit, Error.t) result
 val entry_of_json : Jsonaf.t -> (entry, Error.t) result
 
 module Window_request : sig
+  type anchor =
+    { id : History_entry.Id.t
+    ; content_revision : Content_revision.t
+    ; generation : int
+    }
+  [@@deriving sexp]
+
+  type subscribed_position =
+    | Latest
+    | At of anchor
+    | Older of anchor
+    | Continue of Page.Cursor.t
+  [@@deriving sexp]
+
+  type subscribed =
+    { attachment_id : attachment_id
+    ; budget : History_budget.t
+    ; position : subscribed_position
+    }
+  [@@deriving sexp]
+
   type position =
     | Tail of int
-    | After of Id.t
-    | Before of Id.t
+    | After of History_entry.Id.t
+    | Before of History_entry.Id.t
     | Cursor of Page.Cursor.t
+    | Subscribed of subscribed
   [@@deriving sexp]
 
   type t =
@@ -91,6 +114,15 @@ module Window_request : sig
     ; effective : bool
     }
   [@@deriving sexp]
+
+  (** A separately read canonical page. It never changes the live subscription.
+      An exact saved [At] anchor must still have the same generation and content
+      revision. [Older] ends immediately before that verified anchor. *)
+  val subscribed
+    :  attachment_id:attachment_id
+    -> budget:History_budget.t
+    -> position:subscribed_position
+    -> t
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result

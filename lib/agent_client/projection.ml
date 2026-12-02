@@ -11,6 +11,7 @@ type t =
   ; live : Live_projection.t
   ; terminal_operation : P.Operation.t option
   ; synchronization : synchronization
+  ; history_budget : P.History_budget.t option
   }
 
 let install_snapshot ?live_limits snapshot =
@@ -30,9 +31,15 @@ let install_snapshot ?live_limits snapshot =
     | Ok live -> live, Current
     | Error failure -> live, Snapshot_required failure
   in
-  { snapshot; live; terminal_operation = None; synchronization }
+  { snapshot; live; terminal_operation = None; synchronization; history_budget = None }
 ;;
 
+let install_bounded_snapshot ?live_limits budget snapshot =
+  let%map.Result () = P.Bounded_history.validate_snapshot budget snapshot in
+  { (install_snapshot ?live_limits snapshot) with history_budget = Some budget }
+;;
+
+let history_budget t = t.history_budget
 let snapshot t = t.snapshot
 let live t = t.live
 let terminal_operation t = t.terminal_operation
@@ -143,9 +150,25 @@ let shared_payload (fields : Public.Snapshot.Fields.t) = function
     Error (error Invalid_state "history payload crossed the shared event boundary")
 ;;
 
-let payload (fields : Public.Snapshot.Fields.t) = function
+let payload budget (fields : Public.Snapshot.Fields.t) = function
   | Public.Durable.History_message_deferred entry ->
-    Ok { fields with deferred_entries = fields.deferred_entries @ [ entry ] }
+    (match budget with
+     | None -> Ok { fields with deferred_entries = fields.deferred_entries @ [ entry ] }
+     | Some _ -> Ok fields)
+  | Bounded_append { entries; discard_previous; deferred_entries = _ } ->
+    (match budget with
+     | None -> Error (error Invalid_state "bounded append requires a bounded attachment")
+     | Some budget ->
+       let%map.Result canonical_history =
+         P.Bounded_history.append
+           budget
+           fields.canonical_history
+           entries
+           ~discard_previous
+       in
+       { fields with canonical_history })
+  | History_appended _ when Option.is_some budget ->
+    Error (error Snapshot_required "bounded attachment received a legacy history append")
   | History_appended entries ->
     Ok
       { fields with
@@ -201,6 +224,7 @@ let observed_terminal previous = function
   | Some
       ( History_message_deferred _
       | History_appended _
+      | Bounded_append _
       | History_replaced _
       | Moderator_overlay_changed _ )
   | None -> previous
@@ -253,6 +277,13 @@ let apply_event t event =
       ~default:previous
       ~f:Public.Snapshot.fields
   in
+  let%bind deferred_entries =
+    match t.history_budget with
+    | None -> Ok fields.deferred_entries
+    | Some budget ->
+      P.Bounded_history.advance_deferred budget fields.deferred_entries event
+  in
+  let fields = { fields with deferred_entries } in
   let%bind fields, observed_payload =
     match event.body with
     | Hidden ->
@@ -291,7 +322,8 @@ let apply_event t event =
       in
       Ok (fields, None)
     | Full value | Filtered value ->
-      Result.map (payload fields value) ~f:(fun fields -> fields, Some value)
+      Result.map (payload t.history_budget fields value) ~f:(fun fields ->
+        fields, Some value)
   in
   let fields =
     Option.value_map event.extension_status ~default:fields ~f:(fun extension_status ->
@@ -322,8 +354,14 @@ let apply_event t event =
       ~active_operation:fields.session.active_operation
       ~canonical_history:fields.canonical_history.entries
   in
-  let%map snapshot = Public.Snapshot.create (activity_fields fields live) in
-  { snapshot
+  let%bind snapshot = Public.Snapshot.create (activity_fields fields live) in
+  let%map () =
+    match t.history_budget with
+    | None -> Ok ()
+    | Some budget -> P.Bounded_history.validate_snapshot budget snapshot
+  in
+  { t with
+    snapshot
   ; live
   ; terminal_operation = observed_terminal t.terminal_operation observed_payload
   ; synchronization = Current

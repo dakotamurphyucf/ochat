@@ -9,7 +9,9 @@ open! Core
 type t
 
 val initialize
-  :  Connection.t
+  :  ?bounded_history:bool
+  -> ?max_inbound_event_bytes:int
+  -> Connection.t
   -> implementation_name:string
   -> implementation_version:string
   -> (Agent_protocol.Initialize.Response.t, Agent_protocol.Error.t) result
@@ -19,7 +21,8 @@ val initialize
     must check it before using a feature-specific client. The ordinary
     [initialize] retains its inference feature set. *)
 val initialize_with_features
-  :  Connection.t
+  :  ?max_inbound_event_bytes:int
+  -> Connection.t
   -> implementation_name:string
   -> implementation_version:string
   -> features:string list
@@ -35,6 +38,7 @@ val attach
   -> ?after_sequence:int64
   -> ?reclaim_token:string
   -> ?previous_projection:Projection.t
+  -> ?history_budget:Agent_protocol.History_budget.t
   -> ?on_update:(Projection.t -> unit)
   -> ?on_error:(Agent_protocol.Error.t -> unit)
   -> unit
@@ -70,6 +74,22 @@ val attachment : t -> Agent_protocol.Session.Attachment.t
 val reclaim_token : t -> string option
 
 val projection : t -> Projection.t
+
+type history_page =
+  { window : Agent_protocol.Public.History.Window.t
+  ; generation : int
+  ; revision : int64
+  ; latest_event_sequence : int64
+  }
+
+(** Read a separate canonical page on this bounded attachment. Its editing
+    and reading anchor lives in the caller. [Cursor_expired] calls for an
+    exact saved anchor or a fresh [Latest] page. *)
+val history_page
+  :  t
+  -> position:Agent_protocol.History.Window_request.subscribed_position
+  -> (history_page, Agent_protocol.Error.t) result
+
 val last_error : t -> Agent_protocol.Error.t option
 
 (** An explicit close releases a blocked notification reader and preserves its

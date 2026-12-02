@@ -203,6 +203,7 @@ let attach_after connection session_id sequence key =
       ; requested_mode = Read_only
       ; subscribe = false
       ; after_sequence = Some sequence
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key key
       }
@@ -263,7 +264,8 @@ let test_detached_reconnect env environment =
                (replay_contains_delivery events)
                "reconnect replay omitted background schedule delivery"
            | Current -> fail "reconnect replay unexpectedly reported current"
-           | Snapshot _ -> fail "recent reconnect unexpectedly required a snapshot");
+           | Snapshot _ | Bounded_snapshot _ ->
+             fail "recent reconnect unexpectedly required a snapshot");
           Agent_client.Connection.close connection))
       ~finally:(fun () -> stop_daemon env daemon))
 ;;
@@ -351,6 +353,7 @@ let attach_owner_result client session_id reclaim_token key =
       ; requested_mode = Owner_read_write
       ; subscribe = false
       ; after_sequence = None
+      ; history_budget = None
       ; reclaim_token = Some reclaim_token
       ; idempotency_key = idempotency_key key
       }

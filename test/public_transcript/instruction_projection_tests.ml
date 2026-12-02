@@ -187,6 +187,7 @@ let%expect_test "actual daemon dispatcher get and attach expose supported empty 
                          ; requested_mode = Read_only
                          ; subscribe = false
                          ; after_sequence = None
+                         ; history_budget = None
                          ; reclaim_token = None
                          ; idempotency_key =
                              P.Idempotency_key.of_string "instruction-projection-attach"

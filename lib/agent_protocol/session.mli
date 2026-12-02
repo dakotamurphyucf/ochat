@@ -232,6 +232,7 @@ module Attach_request : sig
     ; requested_mode : attachment_mode
     ; subscribe : bool
     ; after_sequence : int64 option
+    ; history_budget : History_budget.t option [@sexp.option]
     ; reclaim_token : string option
     ; idempotency_key : Idempotency_key.t
     }

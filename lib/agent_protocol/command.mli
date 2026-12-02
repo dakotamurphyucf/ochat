@@ -100,6 +100,9 @@ type t =
   | Authoring of (Authoring_wire.Request.t[@sexp.opaque])
 [@@deriving sexp]
 
+(** The individual attach and page frames on the bounded subscribed path. *)
+val requests_bounded_history : t -> bool
+
 (** [method_name t] returns the stable protocol method. *)
 val method_name : t -> string
 

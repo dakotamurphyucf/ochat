@@ -3724,6 +3724,29 @@ val attach_with_snapshot_and_command_audit
        , Agent_protocol.Error.t )
        result
 
+(** Bounded subscribed attachment admission runs with the exact prospective
+    snapshot and owner credential before the transition is persisted. The
+    callback must be nonyielding and must not perform effects. On rejection no
+    membership or lease change is installed. *)
+val attach_checked_with_snapshot
+  :  t
+  -> ?command_audit:Document_schema.Document.t
+  -> principal_id:Agent_protocol.Id.Principal.t option
+  -> reclaim_token:string option
+  -> mode:Agent_protocol.Session.attachment_mode
+  -> admit:
+       (Agent_protocol.Session.Attachment.t
+        -> Agent_protocol.Snapshot.t
+        -> reclaim_token:string option
+        -> (unit, Agent_protocol.Error.t) result)
+  -> unit
+  -> ( Agent_protocol.Session.Attachment.t
+       * Subscriber.t option
+       * Agent_protocol.Snapshot.t
+       * string option
+       , Agent_protocol.Error.t )
+       result
+
 val detach : t -> Agent_protocol.Id.Attachment.t -> (unit, Agent_protocol.Error.t) result
 
 val detach_with_command_audit

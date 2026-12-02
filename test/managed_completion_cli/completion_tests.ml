@@ -365,6 +365,7 @@ let%test_unit "ordinary captured source executes one foreground turn, no synthet
             ; requested_mode = Read_only
             ; subscribe = false
             ; after_sequence = None
+            ; history_budget = None
             ; reclaim_token = None
             ; idempotency_key = P.Idempotency_key.of_string "other-reader" |> protocol_ok
             }

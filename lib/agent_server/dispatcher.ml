@@ -266,6 +266,25 @@ let inference_method method_ =
   || String.equal method_ "session.inference_observations"
 ;;
 
+let bounded_history_response ~context (request : Agent_protocol.Envelope.request) response
+  =
+  let module P = Agent_protocol in
+  let fits cap = Subscribed_history_response.fits_envelope ~frame:cap in
+  match Connection_context.bounded_history_cap context with
+  | None -> Ok (Some response)
+  | Some cap when fits cap response -> Ok (Some response)
+  | Some cap ->
+    let failure =
+      P.Error.create
+        Resource_limit
+        ~message:"bounded session response exceeds the negotiated frame"
+        ~retryable:false
+        ()
+    in
+    let response = P.Envelope.failure ~id:request.P.Envelope.id failure in
+    if fits cap response then Ok (Some response) else Error failure
+;;
+
 let request t ?actor ~on_release context (request : Agent_protocol.Envelope.request) =
   if developer_trace_method request.method_
   then
@@ -399,9 +418,17 @@ let request t ?actor ~on_release context (request : Agent_protocol.Envelope.requ
     Ok (Some response))
   else (
     let query = inference_method request.method_ in
+    let decoded = decode request.method_ request.params in
+    let bounded =
+      Result.ok decoded
+      |> Option.exists ~f:Agent_protocol.Command.requests_bounded_history
+    in
     let outcome =
       let open Result.Let_syntax in
-      let%bind command = decode request.method_ request.params in
+      let%bind command = decoded in
+      let%bind () =
+        if bounded then bounded_request_id ~family:"bounded history" request.id else Ok ()
+      in
       let%bind () = t.admit command in
       if query
       then (
@@ -418,7 +445,9 @@ let request t ?actor ~on_release context (request : Agent_protocol.Envelope.requ
         |> Agent_protocol.Envelope.success ~id:request.id
       | Error error -> Agent_protocol.Envelope.failure ~id:request.id error
     in
-    if query
+    if bounded
+    then bounded_history_response ~context request response
+    else if query
     then
       (* A correlated error may itself exceed the policy for a huge request ID.
        Refuse publication through the transport error path in that case. *)
@@ -528,9 +557,13 @@ module Output = struct
       (match check () with
        | Ok () -> envelope
        | Error _ ->
-         Agent_protocol.Envelope.failure ~id
-           (Agent_protocol.Error.create Permission_denied
-              ~message:"recovery result is no longer available" ~retryable:false ()))
+         Agent_protocol.Envelope.failure
+           ~id
+           (Agent_protocol.Error.create
+              Permission_denied
+              ~message:"response authority is no longer available"
+              ~retryable:false
+              ()))
   ;;
 end
 

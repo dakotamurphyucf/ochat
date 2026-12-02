@@ -514,6 +514,7 @@ let rec attach_after_cleanup env connection session_id deadline =
       ; requested_mode = Read_only
       ; subscribe = false
       ; after_sequence = None
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key =
           idempotency_key

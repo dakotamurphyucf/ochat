@@ -407,6 +407,7 @@ let attach client summary key =
       ; requested_mode = Read_write
       ; subscribe = false
       ; after_sequence = Some summary.latest_event_sequence
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key key
       }

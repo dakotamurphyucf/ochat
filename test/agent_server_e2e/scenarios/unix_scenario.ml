@@ -138,6 +138,7 @@ let attach connection ~session_id ~mode ~subscribe ~after_sequence ~key =
       ; requested_mode = mode
       ; subscribe
       ; after_sequence
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key key
       }
@@ -313,7 +314,8 @@ let first_replay_event attached =
   | Events (event :: _) -> event
   | Events [] -> fail "attach replay was empty"
   | Current -> fail "attach replay unexpectedly returned current"
-  | Snapshot _ -> fail "attach replay unexpectedly required a snapshot"
+  | Snapshot _ | Bounded_snapshot _ ->
+    fail "attach replay unexpectedly required a snapshot"
 ;;
 
 let test_session_created_first env environment =

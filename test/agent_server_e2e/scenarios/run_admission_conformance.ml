@@ -48,6 +48,7 @@ let check (created : P.Public.Result.Create.t) ~request ~key_prefix =
            ; requested_mode = Read_only
            ; subscribe = false
            ; after_sequence = None
+           ; history_budget = None
            ; reclaim_token = None
            ; idempotency_key = key ":reader"
            })

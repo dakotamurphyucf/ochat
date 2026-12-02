@@ -68,7 +68,7 @@ let decode_snapshot json ~checkpoint =
         poll ~checkpoint;
         match entry.Public.History.body with
         | Full _ -> Ok ()
-        | Visible _ | Redacted _ ->
+        | Visible _ | Redacted _ | Oversized _ ->
           Error
             (P.Error.create
                Permission_denied

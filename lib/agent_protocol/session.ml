@@ -919,6 +919,7 @@ module Attach_request = struct
     ; requested_mode : attachment_mode
     ; subscribe : bool
     ; after_sequence : int64 option
+    ; history_budget : History_budget.t option [@sexp.option]
     ; reclaim_token : string option
     ; idempotency_key : Idempotency_key.t
     }
@@ -929,6 +930,7 @@ module Attach_request = struct
       [ Some ("session_id", Id.Session.to_json t.session_id)
       ; Some ("requested_mode", `String (attachment_mode_to_string t.requested_mode))
       ; Some ("subscribe", if t.subscribe then `True else `False)
+      ; optional_field "history_budget" t.history_budget History_budget.to_json
       ; optional_field "after_sequence" t.after_sequence int64_to_json
       ; optional_field "reclaim_token" t.reclaim_token (fun value -> `String value)
       ; Some ("idempotency_key", Idempotency_key.to_json t.idempotency_key)
@@ -949,6 +951,9 @@ module Attach_request = struct
     let%bind after_sequence =
       Json_codec.optional_as fields "after_sequence" nonnegative_int64
     in
+    let%bind history_budget =
+      Json_codec.optional_as fields "history_budget" History_budget.of_json
+    in
     let%bind reclaim_token =
       Json_codec.optional_as fields "reclaim_token" Json_codec.string
     in
@@ -960,6 +965,7 @@ module Attach_request = struct
       ; requested_mode
       ; subscribe
       ; after_sequence
+      ; history_budget
       ; reclaim_token
       ; idempotency_key
       })

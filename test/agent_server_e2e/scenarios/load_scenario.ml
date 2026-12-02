@@ -287,7 +287,7 @@ let reconnect_once ~sw env fixture writer session index cycle =
     F.close_client client;
     match replay with
     | Snapshot _ -> true
-    | Events _ | Current -> false)
+    | Events _ | Current | Bounded_snapshot _ -> false)
 ;;
 
 let reconnect_sessions ~sw env fixture writer total cycles sessions =

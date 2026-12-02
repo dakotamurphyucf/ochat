@@ -270,6 +270,7 @@ let run_trial env environment trial =
                     ; requested_mode = Read_only
                     ; subscribe = false
                     ; after_sequence = Some sequence
+                    ; history_budget = None
                     ; reclaim_token = None
                     ; idempotency_key = F.key "ordinary-wake-terminal-events"
                     })

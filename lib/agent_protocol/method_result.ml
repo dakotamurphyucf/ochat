@@ -176,6 +176,7 @@ module Attach = struct
     | Current
     | Events of Event.Durable.t list
     | Snapshot of Snapshot.t
+    | Bounded_snapshot of Jsonaf.t
   [@@deriving sexp]
 
   type t =
@@ -193,6 +194,7 @@ module Attach = struct
         [ "type", `String "events"
         ; "events", `Array (List.map events ~f:Event.Durable.to_json)
         ]
+    | Bounded_snapshot value -> value
     | Snapshot snapshot ->
       `Object [ "type", `String "snapshot"; "snapshot", Snapshot.to_json snapshot ]
   ;;
@@ -210,6 +212,7 @@ module Attach = struct
     | "snapshot" ->
       Result.map (Json_codec.required_as fields "snapshot" Snapshot.of_json) ~f:(fun x ->
         Snapshot x)
+    | "bounded_snapshot" -> Ok (Bounded_snapshot json)
     | _ -> Error (Protocol_error.invalid_request "unknown attach replay disposition")
   ;;
 

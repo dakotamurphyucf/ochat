@@ -508,6 +508,7 @@ module Handoff = struct
            ; requested_mode = Owner_read_write
            ; subscribe = false
            ; after_sequence = None
+           ; history_budget = None
            ; reclaim_token = None
            ; idempotency_key = key name
            })

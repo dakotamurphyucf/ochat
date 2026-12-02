@@ -32,6 +32,7 @@ let interrupted message =
 ;;
 
 let initialize_with_features
+      ?(max_inbound_event_bytes = 16 * 1024 * 1024)
       connection
       ~implementation_name
       ~implementation_version
@@ -50,7 +51,7 @@ let initialize_with_features
       ~protocol_max:Agent_protocol.Version.current
       ~features
       ~event_encodings:[ Json ]
-      ~max_inbound_event_bytes:(16 * 1024 * 1024)
+      ~max_inbound_event_bytes
       ()
   in
   match Connection.request_without_history connection (Protocol_initialize request) with
@@ -59,8 +60,15 @@ let initialize_with_features
   | Error _ as failure -> failure
 ;;
 
-let initialize connection ~implementation_name ~implementation_version =
+let initialize
+      ?(bounded_history = false)
+      ?max_inbound_event_bytes
+      connection
+      ~implementation_name
+      ~implementation_version
+  =
   initialize_with_features
+    ?max_inbound_event_bytes
     connection
     ~implementation_name
     ~implementation_version
@@ -77,15 +85,50 @@ let initialize connection ~implementation_name ~implementation_version =
          ; Agent_protocol.Goal_control.Features.control
          ; Agent_protocol.Recurrence_query.Features.inspect
          ; Agent_protocol.Recurrence_control.Features.control
-         ])
+         ]
+       @ List.filter_opt
+           [ Option.some_if bounded_history Agent_protocol.History_budget.feature ])
 ;;
 
-let initial_projection connection session_id replay previous_projection =
+let history_unavailable () =
+  Agent_protocol.Error.create
+    Incompatible_protocol
+    ~message:"bounded session history was not negotiated"
+    ~retryable:false
+    ()
+;;
+
+let check_history_negotiation connection =
+  match Connection.initialization connection with
+  | Some initialized
+    when List.mem
+           initialized.enabled_features
+           Agent_protocol.History_budget.feature
+           ~equal:String.equal -> Ok ()
+  | Some _ | None -> Error (history_unavailable ())
+;;
+
+let initial_projection
+      connection
+      session_id
+      replay
+      previous_projection
+      requested_history_budget
+  =
   let open Result.Let_syntax in
   let%bind () =
+    match requested_history_budget, replay with
+    | Some _, Agent_protocol.Public.Result.Attach.Bounded_snapshot _ -> Ok ()
+    | Some _, (Snapshot _ | Current | Events _) -> Error (history_unavailable ())
+    | None, Bounded_snapshot _ ->
+      Error
+        (Agent_protocol.Error.invalid_request "unsolicited bounded attachment snapshot")
+    | None, (Snapshot _ | Current | Events _) -> Ok ()
+  in
+  let%bind () =
     match previous_projection, replay with
-    | _, Agent_protocol.Public.Result.Attach.Snapshot _ | None, (Current | Events _) ->
-      Ok ()
+    | _, (Agent_protocol.Public.Result.Attach.Snapshot _ | Bounded_snapshot _)
+    | None, (Current | Events _) -> Ok ()
     | Some projection, (Current | Events _) ->
       let fields =
         Agent_protocol.Public.Snapshot.fields (Projection.snapshot projection)
@@ -103,6 +146,16 @@ let initial_projection connection session_id replay previous_projection =
   match replay with
   | Agent_protocol.Public.Result.Attach.Snapshot snapshot ->
     Ok (Projection.install_snapshot snapshot)
+  | Bounded_snapshot { snapshot; budget } ->
+    (match requested_history_budget with
+     | Some (requested : Agent_protocol.History_budget.t)
+       when budget.max_bytes <= requested.max_bytes
+            && budget.max_entries <= requested.max_entries ->
+       Projection.install_bounded_snapshot budget snapshot
+     | Some _ | None ->
+       Error
+         (Agent_protocol.Error.invalid_request
+            "bounded snapshot exceeded the requested history budget"))
   | Current ->
     (match previous_projection with
      | Some projection -> Ok projection
@@ -263,12 +316,13 @@ let make_handle
       ~replay
       ~latest_event_sequence
       ?previous_projection
+      ?history_budget
       ?on_update
       ?on_error
       ()
   =
   Result.bind
-    (initial_projection connection session_id replay previous_projection)
+    (initial_projection connection session_id replay previous_projection history_budget)
     ~f:(fun projection ->
       let fields =
         Agent_protocol.Public.Snapshot.fields (Projection.snapshot projection)
@@ -325,11 +379,19 @@ let attach_with_lease
       ?after_sequence
       ?reclaim_token
       ?previous_projection
+      ?history_budget
       ?on_update
       ?on_error
       ()
   =
   let open Result.Let_syntax in
+  let%bind () =
+    match history_budget with
+    | None -> Ok ()
+    | Some _ when subscribe -> check_history_negotiation connection
+    | Some _ ->
+      Error (Agent_protocol.Error.invalid_request "bounded history requires subscription")
+  in
   let%bind idempotency_key = key () in
   let request =
     Agent_protocol.Session.Attach_request.
@@ -337,6 +399,7 @@ let attach_with_lease
       ; requested_mode = mode
       ; subscribe
       ; after_sequence
+      ; history_budget
       ; reclaim_token
       ; idempotency_key
       }
@@ -355,6 +418,7 @@ let attach_with_lease
       ~replay:response.replay
       ~latest_event_sequence:response.latest_event_sequence
       ?previous_projection
+      ?history_budget
       ?on_update
       ?on_error
       ()
@@ -424,6 +488,7 @@ let attach
       ?after_sequence
       ?reclaim_token
       ?previous_projection
+      ?history_budget
       ?on_update
       ?on_error
       ()
@@ -440,6 +505,7 @@ let attach
       ?after_sequence
       ?reclaim_token
       ?previous_projection
+      ?history_budget
       ?on_update
       ?on_error
       ()
@@ -480,6 +546,52 @@ let session_id t = t.session_id
 let attachment t = Eio.Mutex.use_ro t.mutex (fun () -> t.attachment)
 let reclaim_token t = t.reclaim_token
 let projection t = Eio.Mutex.use_ro t.mutex (fun () -> t.projection)
+
+type history_page =
+  { window : Agent_protocol.Public.History.Window.t
+  ; generation : int
+  ; revision : int64
+  ; latest_event_sequence : int64
+  }
+
+let history_page t ~position =
+  let module P = Agent_protocol in
+  let open Result.Let_syntax in
+  let%bind budget, attachment =
+    Eio.Mutex.use_ro t.mutex (fun () ->
+      if t.closed
+      then Error (interrupted "session attachment is unavailable")
+      else (
+        match Projection.history_budget t.projection with
+        | Some budget -> Ok (budget, t.attachment)
+        | None -> Error (history_unavailable ())))
+  in
+  let history =
+    P.History.Window_request.subscribed ~attachment_id:attachment.id ~budget ~position
+  in
+  let%bind result =
+    Connection.request
+      t.connection
+      (Session_get { session_id = t.session_id; history = Some history })
+  in
+  match result with
+  | Session_get snapshot ->
+    let%bind () = P.Bounded_history.validate_snapshot budget snapshot in
+    let fields = P.Public.Snapshot.fields snapshot in
+    if not (P.Id.Session.equal fields.session.id t.session_id)
+    then Error (P.Error.invalid_request "bounded history page belongs to another session")
+    else if Eio.Mutex.use_ro t.mutex (fun () -> t.closed)
+    then Error (interrupted "session attachment closed during history read")
+    else
+      Ok
+        { window = fields.canonical_history
+        ; generation = fields.session.generation
+        ; revision = fields.revision
+        ; latest_event_sequence = fields.latest_event_sequence
+        }
+  | _ -> Error (P.Error.invalid_request "unexpected bounded history page result")
+;;
+
 let last_error t = Eio.Mutex.use_ro t.mutex (fun () -> t.last_error)
 let await_closed t = Eio.Promise.await t.closed_signal
 let is_closed t = Eio.Mutex.use_ro t.mutex (fun () -> t.closed)

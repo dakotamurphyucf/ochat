@@ -385,6 +385,8 @@ let reconcile drafts canonical_history =
        with
        | None -> Ok drafts
        | Some { body = Visible _ | Redacted _; _ } -> Ok drafts
+       | Some { body = Oversized _; _ } ->
+         Ok (Transcript.Draft.remove_item drafts (Transcript.Item.key item.descriptor))
        | Some { body = Full payload; _ } ->
          if
            Jsonaf.exactly_equal
@@ -703,11 +705,13 @@ let terminal_id event active_operation =
   | Full
       ( History_message_deferred _
       | History_appended _
+      | Bounded_append _
       | History_replaced _
       | Moderator_overlay_changed _ )
   | Filtered
       ( History_message_deferred _
       | History_appended _
+      | Bounded_append _
       | History_replaced _
       | Moderator_overlay_changed _ ) -> None
 ;;

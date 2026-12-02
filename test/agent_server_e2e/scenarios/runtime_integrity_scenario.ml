@@ -36,6 +36,7 @@ let failed_operations client session_id =
          ; requested_mode = Read_only
          ; subscribe = false
          ; after_sequence = Some 0L
+         ; history_budget = None
          ; reclaim_token = None
          ; idempotency_key = key "runtime:terminal-replay"
          })

@@ -962,7 +962,7 @@ let implementation_sources =
   ; ( "lib/agent_session/failed_startup_data.mli"
     , "30a8caafe8f5ffb683f9a00a934110545ef2457ad6829383473738f5b379683f" )
   ; ( "lib/agent_session/session_actor.mli"
-    , "d30d19b4f30a49111ced2dd8d8f55318442b433ac255a4e37f743c535fb63a3d" )
+    , "52c9e856aedb1cdf5e9f0e23d8740a90594de7236392cfda859b31549e6c35eb" )
   ; ( "lib/agent_session/session_persistence.mli"
     , "fd13e81f17215a612657f31190b8e046ab8d10629c60a17458bd3d8d65abbef6" )
   ; ( "lib/agent_session/policy_restore_basis.ml"
@@ -1196,7 +1196,7 @@ let implementation_sources =
   ; ( "lib/agent_client/in_memory.ml"
     , "c2729b79245910c4b772535bb5bc71028380b9ce01f57181b8078283e9e4f204" )
   ; ( "lib/agent_transport_http/client.ml"
-    , "663a0a0be532725d433ef1828e71b01928dcb9c37843b96d4938ab82082956c9" )
+    , "3174a2469f4b2070b4e00f7e692ffc697e9ec82559dc00fb34a8513bb050e451" )
   ; ( "lib/agent_transport_ndjson/client.ml"
     , "d0455e5ec03f882f1dc249eee5d571df3cef7f916b0c6dfbb8447e825c2db0a4" )
   ; ( "lib/agent_transport_stdio/gateway.ml"
@@ -1212,7 +1212,7 @@ let implementation_sources =
   ; ( "lib/agent_server/embedded_local_template.ml"
     , "93691f37b0b11d3b5ef3303d2d6f35d7bdffe2ea2eb360db9d007ab841210e3e" )
   ; ( "lib/agent_server/embedded.ml"
-    , "44e93330ef3535e87f3990e481a32106cf8e01d1bfe489a8122cffff38502507" )
+    , "517e5f0f686ed7c28e880522582cfeeae7df6b6c034c4c28518ace7891d4db5c" )
   ; ( "bin/ochat_agent_stdio.ml"
     , "8073971f80cc5cacc975ea12c13fba9630dc70a5e20f5ea1fce8f7579561943f" )
   ; ( "lib/agent_server/native_resource_authority.ml"
@@ -1274,11 +1274,11 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_change_hub.ml"
     , "6c034e4b3e9c6010aa9596d468b753f28cee092b01393bea645668d1984f58fc" )
   ; ( "lib/agent_server/dispatcher.ml"
-    , "c696fd31b8bc0a82588f6d86ad1412b07c1ad6f87a711c99c3d99f70b87c79d6" )
+    , "c5f3a560cb22dc69c7c73515727af4209cbc7954f7888e84afb1fc2271106476" )
   ; ( "lib/agent_server/authoring_installation.ml"
     , "c153b07c85dae5395d4a5a4e30a0d430dcf922c23d29cc3f302a70c490b4a94b" )
   ; ( "lib/agent_server/connection_context.ml"
-    , "f9a0481a7151da1864ff8680c8d75fb0381e5a4889fa09d0269d349d993ee052" )
+    , "37eee62b4b07e8e4a4349c842f0a387025e70b69633e01c0b536a991d31244df" )
   ; ( "lib/agent_server/startup_cleanup.ml"
     , "856d23d016d852c26dd8290d006fa0553ea3040aea31e6566cf4ff7528f337a1" )
   ; ( "bin/ochat_agent_server.ml"
@@ -1344,7 +1344,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "29d697815480be5b07accc55de73e6389d142da4e799b3b3ed28ed7fa00333ff" )
+    , "5527484c03f2a68402c0a6e4c0c8fccc44c101844201a542faeafd07341df51f" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"
@@ -1540,7 +1540,7 @@ let implementation_sources =
   ; ( "lib/agent_session/goal_continuation_phase.ml"
     , "e24a210492bfcc9e94c7bf472603531eb053eb7654de7c6100083464da9b1b51" )
   ; ( "lib/agent_session/session_actor.ml"
-    , "c8ce92dbd049eeedb198e8d3b1125e727f59eed18733859d1a6d6dadb6d42968" )
+    , "02221d2f868a5dfec04b63f46763286acb0a18a54a5bc673278124e4a0987ce2" )
   ; ( "lib/agent_session/idle_completion_write.ml"
     , "d427fa80c4346b64f3f9bf4d5025ad2218403278816ade76ff17ba1adaa426d9" )
   ; ( "lib/agent_session/goal_descendant_admission_custody.ml"
@@ -1604,7 +1604,7 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_historical_source.ml"
     , "57397ec74cd606e528c2c5954fe150decc65834cee02504bd3e3b67e3ccce0c5" )
   ; ( "lib/agent_server/authoring_context_service_core.ml"
-    , "7c58f58bdcd48344d17a1209a0431d7d80616c4688db6f9ec42411b6d7bc9061" )
+    , "6161283a3d6f31540a2cd75e52e2caea7099269ead4a2953a63a864b000ae5da" )
   ; ( "lib/agent_server/authoring_context_service.ml"
     , "514a11a719d6156fcda7bb5c71348a17b45c3863ab5f966baa5053c93d29213c" )
   ; ( "lib/agent_server/authoring_host_policy.ml"

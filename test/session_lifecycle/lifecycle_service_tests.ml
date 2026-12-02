@@ -179,6 +179,7 @@ let%expect_test
                  ; requested_mode = Read_write
                  ; subscribe = false
                  ; after_sequence = None
+                 ; history_budget = None
                  ; reclaim_token = None
                  ; idempotency_key = key "before-resume"
                  })
@@ -229,6 +230,7 @@ let%expect_test
                    ; requested_mode = Read_write
                    ; subscribe = false
                    ; after_sequence = None
+                   ; history_budget = None
                    ; reclaim_token = None
                    ; idempotency_key = key "after-resume"
                    })

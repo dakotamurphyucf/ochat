@@ -118,6 +118,10 @@ module Attach = struct
     | Current
     | Events of Public_durable_event.t list
     | Snapshot of Public_snapshot.t
+    | Bounded_snapshot of
+        { snapshot : Public_snapshot.t
+        ; budget : History_budget.t
+        }
   [@@deriving sexp_of]
 
   type t =
@@ -134,6 +138,12 @@ module Attach = struct
       `Object
         [ "type", `String "events"
         ; "events", `Array (List.map events ~f:Public_durable_event.to_json)
+        ]
+    | Bounded_snapshot { snapshot; budget } ->
+      `Object
+        [ "type", `String "bounded_snapshot"
+        ; "snapshot", Public_snapshot.to_json snapshot
+        ; "budget", History_budget.to_json budget
         ]
     | Snapshot snapshot ->
       `Object [ "type", `String "snapshot"; "snapshot", Public_snapshot.to_json snapshot ]
@@ -156,6 +166,13 @@ module Attach = struct
       Result.map
         (Json_codec.required_as fields "snapshot" Public_snapshot.of_json)
         ~f:(fun x -> Snapshot x)
+    | "bounded_snapshot" ->
+      let%bind budget = Json_codec.required_as fields "budget" History_budget.of_json in
+      let%bind snapshot =
+        Json_codec.required_as fields "snapshot" Public_snapshot.of_json
+      in
+      let%map () = Bounded_history.validate_snapshot budget snapshot in
+      Bounded_snapshot { snapshot; budget }
     | _ -> Error (Protocol_error.invalid_request "unknown attach replay disposition")
   ;;
 
@@ -187,7 +204,7 @@ module Attach = struct
     let%map () =
       match replay with
       | Current -> Ok ()
-      | Snapshot snapshot ->
+      | Snapshot snapshot | Bounded_snapshot { snapshot; _ } ->
         let snapshot = Public_snapshot.fields snapshot in
         if
           Id.Session.equal attachment.session_id snapshot.session.id

@@ -12,6 +12,15 @@ val install_snapshot
   -> Agent_protocol.Public.Snapshot.t
   -> t
 
+(** Checks the negotiated count and bytes before retaining the projection.
+    The same budget applies to every subsequent durable reduction. *)
+val install_bounded_snapshot
+  :  ?live_limits:Live_projection.Limits.t
+  -> Agent_protocol.History_budget.t
+  -> Agent_protocol.Public.Snapshot.t
+  -> (t, Agent_protocol.Error.t) result
+
+val history_budget : t -> Agent_protocol.History_budget.t option
 val snapshot : t -> Agent_protocol.Public.Snapshot.t
 val synchronization : t -> synchronization
 

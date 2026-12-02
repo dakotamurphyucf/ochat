@@ -4189,7 +4189,7 @@ let rebuild_tool_output_index_for_public model entries =
     (List.filter_map entries ~f:(fun (entry : Agent_protocol.Public.History.t) ->
        match entry.body with
        | Full payload -> Some (entry.id, payload)
-       | Visible _ | Redacted _ -> None))
+       | Visible _ | Redacted _ | Oversized _ -> None))
 ;;
 
 let rebuild_tool_output_index model =

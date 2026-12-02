@@ -232,6 +232,7 @@ let attach_reader host session_id =
          ; requested_mode = Read_only
          ; subscribe = false
          ; after_sequence = None
+         ; history_budget = None
          ; reclaim_token = None
          ; idempotency_key = key "attach-reader"
          })
@@ -507,6 +508,7 @@ let%expect_test "attachment mode checks cover original requests and cached retri
                   ; requested_mode = Owner_read_write
                   ; subscribe = false
                   ; after_sequence = None
+                  ; history_budget = None
                   ; reclaim_token = None
                   ; idempotency_key = key "scope-retry-attach"
                   }
@@ -683,6 +685,7 @@ let%expect_test
            ; requested_mode = Read_only
            ; subscribe = true
            ; after_sequence
+           ; history_budget = None
            ; reclaim_token = None
            ; idempotency_key
            })

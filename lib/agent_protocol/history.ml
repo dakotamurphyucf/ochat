@@ -10,6 +10,9 @@ end
 type delivery_id = Id.Delivery.t [@@deriving equal, sexp]
 
 module Delivery_id = Id.Delivery
+module Attachment_id = Id.Attachment
+
+type attachment_id = Attachment_id.t [@@deriving sexp]
 
 module Id = struct
   type t = History_entry.Id.t [@@deriving compare, equal, hash, sexp]
@@ -221,11 +224,33 @@ let entry_of_json json =
 ;;
 
 module Window_request = struct
+  type anchor =
+    { id : Id.t
+    ; content_revision : Content_revision.t
+    ; generation : int
+    }
+  [@@deriving sexp]
+
+  type subscribed_position =
+    | Latest
+    | At of anchor
+    | Older of anchor
+    | Continue of Page.Cursor.t
+  [@@deriving sexp]
+
+  type subscribed =
+    { attachment_id : attachment_id
+    ; budget : History_budget.t
+    ; position : subscribed_position
+    }
+  [@@deriving sexp]
+
   type position =
     | Tail of int
     | After of Id.t
     | Before of Id.t
     | Cursor of Page.Cursor.t
+    | Subscribed of subscribed
   [@@deriving sexp]
 
   type t =
@@ -235,6 +260,29 @@ module Window_request = struct
     }
   [@@deriving sexp]
 
+  let anchor_fields { id; content_revision; generation } =
+    [ "history_id", Id.to_json id
+    ; "content_revision", Content_revision.to_json content_revision
+    ; "generation", `Number (Int.to_string generation)
+    ]
+  ;;
+
+  let subscribed_fields { attachment_id; budget; position } =
+    let position =
+      match position with
+      | Latest -> [ "anchor", `String "latest" ]
+      | At anchor -> ("anchor", `String "at") :: anchor_fields anchor
+      | Older anchor -> ("anchor", `String "older") :: anchor_fields anchor
+      | Continue cursor ->
+        [ "anchor", `String "cursor"; "window_cursor", Page.Cursor.to_json cursor ]
+    in
+    [ "position", `String "subscribed"
+    ; "attachment_id", Attachment_id.to_json attachment_id
+    ; "budget", History_budget.to_json budget
+    ]
+    @ position
+  ;;
+
   let position_fields = function
     | Tail count ->
       [ "position", `String "tail"; "tail_count", `Number (Int.to_string count) ]
@@ -242,6 +290,7 @@ module Window_request = struct
     | Before id -> [ "position", `String "before"; "history_id", Id.to_json id ]
     | Cursor cursor ->
       [ "position", `String "cursor"; "window_cursor", Page.Cursor.to_json cursor ]
+    | Subscribed request -> subscribed_fields request
   ;;
 
   let to_json t =
@@ -250,6 +299,42 @@ module Window_request = struct
        @ [ "limit", `Number (Int.to_string t.limit)
          ; ("effective", if t.effective then `True else `False)
          ])
+  ;;
+
+  let decode_anchor fields =
+    let open Result.Let_syntax in
+    let%bind id = Json_codec.required_as fields "history_id" Id.of_json in
+    let%bind content_revision =
+      Json_codec.required_as fields "content_revision" Content_revision.of_json
+    in
+    let%map generation =
+      Json_codec.required_as
+        fields
+        "generation"
+        (Json_codec.bounded_int ~min:0 ~max:Int.max_value)
+    in
+    { id; content_revision; generation }
+  ;;
+
+  let decode_subscribed fields =
+    let open Result.Let_syntax in
+    let%bind attachment_id =
+      Json_codec.required_as fields "attachment_id" Attachment_id.of_json
+    in
+    let%bind budget = Json_codec.required_as fields "budget" History_budget.of_json in
+    let%bind name = Json_codec.required_as fields "anchor" Json_codec.string in
+    let%map position =
+      match name with
+      | "latest" -> Ok Latest
+      | "at" -> Result.map (decode_anchor fields) ~f:(fun anchor -> At anchor)
+      | "older" -> Result.map (decode_anchor fields) ~f:(fun anchor -> Older anchor)
+      | "cursor" ->
+        Result.map
+          (Json_codec.required_as fields "window_cursor" Page.Cursor.of_json)
+          ~f:(fun cursor -> Continue cursor)
+      | _ -> Error (Protocol_error.invalid_request "unknown subscribed history anchor")
+    in
+    Subscribed { attachment_id; budget; position }
   ;;
 
   let decode_position fields =
@@ -273,7 +358,15 @@ module Window_request = struct
       Result.map
         (Json_codec.required_as fields "window_cursor" Page.Cursor.of_json)
         ~f:(fun cursor -> Cursor cursor)
+    | "subscribed" -> decode_subscribed fields
     | _ -> Error (Protocol_error.invalid_request "unknown history window position")
+  ;;
+
+  let subscribed ~attachment_id ~budget ~position =
+    { position = Subscribed { attachment_id; budget; position }
+    ; limit = budget.History_budget.max_entries
+    ; effective = false
+    }
   ;;
 
   let of_json json =
@@ -283,8 +376,12 @@ module Window_request = struct
     let%bind limit =
       Json_codec.required_as fields "limit" (Json_codec.bounded_int ~min:1 ~max:1_000_000)
     in
-    let%map effective = Json_codec.required_as fields "effective" Json_codec.bool in
-    { position; limit; effective }
+    let%bind effective = Json_codec.required_as fields "effective" Json_codec.bool in
+    match position with
+    | Subscribed { budget; _ } when effective || limit <> budget.max_entries ->
+      Error (Protocol_error.invalid_request "inconsistent subscribed history page")
+    | Subscribed _ | Tail _ | Before _ | After _ | Cursor _ ->
+      Ok { position; limit; effective }
   ;;
 end
 

@@ -100,6 +100,12 @@ type t =
   | Authoring of (Authoring_wire.Request.t[@sexp.opaque])
 [@@deriving sexp]
 
+let requests_bounded_history = function
+  | Session_attach { history_budget = Some _; _ }
+  | Session_get { history = Some { position = Subscribed _; _ }; _ } -> true
+  | _ -> false
+;;
+
 let method_name = function
   | Protocol_initialize _ -> "protocol.initialize"
   | Command_receipt _ -> "command.receipt"

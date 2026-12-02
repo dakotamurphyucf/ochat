@@ -231,6 +231,26 @@ live activity. A host message ID, content revision and generation locate
 a row. A stale anchor either refreshes to the nearest authorized surviving
 location or offers **Jump to latest** with a concise explanation.
 
+The shared client requests `sessions.bounded_history.v1` during initialization
+and supplies a history budget on subscribed attach. The host accepts up to 256
+entries and 8 MiB per history window, with a minimum budget of one entry and
+512 bytes. It may lower the byte budget so the attach fits the negotiated
+JSON-RPC frame. A bounded subscription uses a dedicated physical connection.
+Reattach over a new connection so queued notifications belong to one attachment. Canonical history, effective history and pending entries each
+use the accepted budget. The frame cap applies to each bounded RPC response
+and each session notification's compact JSON envelope. An oversized row
+retains its identity and content revision and reports its projected encoded
+size. The stored transcript remains intact.
+
+The subscribed projection follows the live tail. Read an independent window
+through `Session_handle.history_page` or `Reconnect.history_page`. The reply
+carries the exact generation, revision and event sequence of the observation.
+Cursors are bound to the authenticated principal, attachment, accepted budget
+and observed generation and revision. After a `Cursor_expired` response, use
+the reading anchor's message identity, content revision and generation to
+request a fresh window. Reattach after a notification gap to install a fresh
+bounded tail, then resolve the saved reading anchor separately.
+
 - **Load older history** moves to the preceding bounded view. **Newer
   history** advances one window. **Jump to latest** clears the older location
   and reveals the current end. Preserve deliberate away-from-tail reading

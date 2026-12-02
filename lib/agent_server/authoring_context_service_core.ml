@@ -926,6 +926,7 @@ let publish_initialize_and_wait t ~connection ~response =
               Connection_context.try_mark_initialized
                 ~version:response.selected_version
                 ~enabled_features:response.enabled_features
+                ~max_event_bytes:response.limits.max_event_bytes
                 connection
             then Ok ()
             else Error Error.Closed
