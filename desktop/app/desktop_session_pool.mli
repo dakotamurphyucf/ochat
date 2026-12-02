@@ -31,6 +31,8 @@ val create : capacity:int -> 'a t
 (** [Place (Some owner)] transfers a reclaimable owner to the caller for
     cleanup before opening another controller. The caller serializes new
     admission through installation. Exact lookup remains available at capacity. *)
+val can_reserve : 'a t -> is_busy:('a -> bool) -> bool
+
 val reserve : 'a t -> is_busy:('a -> bool) -> 'a reservation
 
 val find

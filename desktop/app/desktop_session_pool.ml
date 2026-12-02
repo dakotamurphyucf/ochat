@@ -67,6 +67,11 @@ let add t ~origin ~principal reference owner =
   t.recent <- (key, owner) :: rest
 ;;
 
+let can_reserve t ~is_busy =
+  List.length t.recent < t.capacity
+  || List.exists t.recent ~f:(fun (_, owner) -> not (is_busy owner))
+;;
+
 let reserve t ~is_busy =
   if List.length t.recent < t.capacity
   then Place None

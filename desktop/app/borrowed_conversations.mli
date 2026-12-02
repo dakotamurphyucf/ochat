@@ -14,7 +14,12 @@ type opened =
   ; workspace : string
   }
 
-val create : env:Eio_unix.Stdenv.base -> scope:Gpuio_eio.Scope.t -> t
+val create
+  :  env:Eio_unix.Stdenv.base
+  -> scope:Gpuio_eio.Scope.t
+  -> pool:Desktop_conversation.owned Desktop_session_pool.t
+  -> drafts:Desktop_drafts.t
+  -> t
 
 val watch
   :  t
@@ -27,6 +32,33 @@ val profiles_changed : t -> unit
 val find : t -> P.Session_ref.t -> destination option
 val remember : t -> destination -> unit
 val is_current : t -> destination -> bool
+val principal : Borrowed_host.t -> P.Id.Principal.t
+
+val find_owner
+  :  t
+  -> Borrowed_host.t
+  -> P.Session_ref.t
+  -> Desktop_conversation.owned option
+
+val editable : Desktop_conversation.owned -> bool
+
+(** Check pressure without evicting the previous exact owner. *)
+val preflight
+  :  t
+  -> Borrowed_host.t
+  -> reference:P.Session_ref.t option
+  -> (unit, P.Error.t) result
+
+(** Install a completed admission. Only this operation may reclaim an older
+    owner after actual verified selection. *)
+val install
+  :  t
+  -> Borrowed_host.t
+  -> opened
+  -> changed:(unit -> unit)
+  -> describe_error:(P.Error.t -> string)
+  -> before_renew:(Desktop_conversation.owned -> unit)
+  -> (Desktop_conversation.owned, P.Error.t) result
 
 val with_selection
   :  t

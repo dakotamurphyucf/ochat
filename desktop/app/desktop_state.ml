@@ -48,6 +48,8 @@ type t =
   }
 
 let create ~env ~app ~local_catalog_path =
+  let owned = Pool.create ~capacity:Drafts.capacity in
+  let drafts = Drafts.create () in
   { env
   ; app
   ; local_catalog_path
@@ -60,12 +62,12 @@ let create ~env ~app ~local_catalog_path =
   ; form = None
   ; selecting = false
   ; pending_creation = None
-  ; borrowed = Borrowed.create ~env ~scope:(App.scope app)
+  ; borrowed = Borrowed.create ~env ~scope:(App.scope app) ~pool:owned ~drafts
   ; borrowing = false
   ; watching_approvals = false
-  ; owned = Pool.create ~capacity:Drafts.capacity
+  ; owned
   ; active = None
-  ; drafts = Drafts.create ()
+  ; drafts
   ; windows = Windows.create ()
   ; route = Library
   ; route_epoch = Pool.Selection.create ()
@@ -374,8 +376,6 @@ let borrowed_unavailable t error =
 ;;
 
 let borrowed_revoked t host =
-  let origin = Borrowed_host.origin host in
-  Pool.retire_origin t.owned ~origin ~retain:Conversation.has_receipt_custody;
   match t.route with
   | Conversation reference
     when Option.exists (Borrowed.find t.borrowed reference) ~f:(fun selected ->
@@ -387,19 +387,6 @@ let borrowed_revoked t host =
       ~tone:Attention
       "This saved approval changed. Select the current pairing in Library."
   | Library | Runtime_hosts | Studio _ | Conversation _ -> ()
-;;
-
-let principal host =
-  let authority = Borrowed_host.Profile.authority (Borrowed_host.profile host) in
-  authority.account.principal
-;;
-
-let named_owner t host reference =
-  Pool.find
-    t.owned
-    ~origin:(Borrowed_host.origin host)
-    ~principal:(principal host)
-    reference
 ;;
 
 let mount_named t ~window (destination : Borrowed.destination) =
@@ -419,24 +406,19 @@ let mount_named t ~window (destination : Borrowed.destination) =
           Borrowed_host.publish_current host ~still_selecting ~apply:(function
             | Error error -> failed t ~title:"Named runtime access unavailable" error
             | Ok () ->
-              (match named_owner t host reference with
+              (match Borrowed.find_owner t.borrowed host reference with
                | None ->
                  failed
                    t
                    ~title:"Named session unavailable"
                    (P.Error.invalid_request "Select this session again in Library.")
                | Some owned ->
-                 let editable =
-                   match Desktop_session.current (Conversation.session owned) with
-                   | Some (_, Read_write) | None -> true
-                   | Some (_, (Owner_read_write | Read_only)) -> false
-                 in
                  mount_owner
                    ~borrowed:host
                    t
                    ~origin:(Borrowed_host.origin host)
-                   ~principal:(principal host)
-                   ~editable
+                   ~principal:(Borrowed.principal host)
+                   ~editable:(Borrowed.editable owned)
                    reference
                    owned)))
         ~deliver:(fun _ -> Effect.Ignore))
@@ -667,81 +649,12 @@ let close_session t session =
   run t ~f:(fun () -> Desktop_session.close session) ~deliver:(fun _ -> Effect.Ignore)
 ;;
 
-let editable_owned owned =
-  match Desktop_session.current (Conversation.session owned) with
-  | Some (_, Read_write) | None -> true
-  | Some (_, (Owner_read_write | Read_only)) -> false
-;;
-
-let keep_named t host (opened : Borrowed.opened) =
-  let { Borrowed.session; reference; agent; workspace } = opened in
-  retain_owner
-    t
-    ~origin:(Borrowed_host.origin host)
-    ~principal:(principal host)
-    ~host_name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
-    session
-    ~reference
-    ~agent
-    ~workspace
-;;
-
-let compare_named_sessions old fresh =
-  let observed local =
-    Controller.observed_incarnation (Desktop_session.controller local)
-  in
-  match observed old, observed fresh with
-  | Some a, Some b ->
-    let module Expected = P.Session_lifecycle.Expected in
-    Int.equal (Expected.generation a) (Expected.generation b)
-    && P.Session_lifecycle.Revision.equal
-         (Expected.lifecycle_revision a)
-         (Expected.lifecycle_revision b)
-  | _ -> false
-;;
-
-let choose_named_owner t host (opened : Borrowed.opened) =
-  match named_owner t host opened.reference with
-  | None -> Ok (keep_named t host opened)
-  | Some owned ->
-    let old = Conversation.session owned in
-    let fresh = opened.session in
-    let same_incarnation = compare_named_sessions old fresh in
-    let mode local = Option.map (Desktop_session.current local) ~f:snd in
-    if
-      same_incarnation
-      && Option.is_some (mode old)
-      && Option.equal P.Session.equal_attachment_mode (mode old) (mode fresh)
-    then (
-      close_session t fresh;
-      Ok owned)
-    else (
-      let custody =
-        if not (Conversation.has_receipt_custody owned)
-        then Ok ()
-        else if same_incarnation && Conversation.needs_reopen owned
-        then Conversation.take_receipts owned fresh
-        else
-          Error
-            (P.Error.invalid_request
-               "Check the original requests on this pairing before replacing the \
-                conversation.")
-      in
-      match custody with
-      | Error _ as failure ->
-        close_session t fresh;
-        failure
-      | Ok () ->
-        Option.iter (active t opened.reference) ~f:(fun _ -> retire_view t);
-        let previous = Conversation.renew owned fresh in
-        Pool.add
-          t.owned
-          ~origin:(Borrowed_host.origin host)
-          ~principal:(principal host)
-          opened.reference
-          owned;
-        close_session t previous;
-        Ok owned)
+let install_named t host opened =
+  Borrowed.install t.borrowed host opened
+    ~changed:(fun () -> publish t) ~describe_error:format_error
+    ~before_renew:(fun owned ->
+      if Option.exists t.active ~f:(fun view -> phys_equal (Conversation.owner view) owned)
+      then retire_view t)
 ;;
 
 let activate_named
@@ -798,26 +711,13 @@ let activate_named
              t
              ~f:(fun () ->
                Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun host ->
-                 let reference = Borrowed_target.reference target in
-                 let origin = Borrowed_host.origin host in
-                 let principal = principal host in
-                 let existing = Option.bind reference ~f:(named_owner t host) in
                  let%bind.Result () =
-                   if not (Drafts.can_open t.drafts ~origin ~principal ~reference)
-                   then Error draft_pressure
-                   else if Option.is_some existing
-                   then Ok ()
-                   else (
-                     match Pool.reserve t.owned ~is_busy:owner_busy with
-                     | Full -> Error owner_pressure
-                     | Place reclaim ->
-                       Option.iter reclaim ~f:Conversation.close;
-                       Ok ())
+                   Borrowed.preflight t.borrowed host ~reference:(Borrowed_target.reference target)
                  in
                  let%bind.Result opened =
                    Borrowed.select t.borrowed host target ~still_selected
                  in
-                 let%map.Result _ = choose_named_owner t host opened in
+                 let%map.Result _ = install_named t host opened in
                  opened))
              ~deliver:(function
                | Error _ ->
@@ -883,7 +783,7 @@ let reconnect_named t mounted (destination : Borrowed.destination) =
           close_session t opened.session;
           Ok ())
         else (
-          let%map.Result replacement = choose_named_owner t host opened in
+          let%map.Result replacement = install_named t host opened in
           let still_selecting () =
             Option.exists window ~f:(Windows.is_current t.windows)
             && Workbench.Route.equal t.route (Conversation reference)
@@ -896,8 +796,8 @@ let reconnect_named t mounted (destination : Borrowed.destination) =
                 ~borrowed:host
                 t
                 ~origin:(Borrowed_host.origin host)
-                ~principal:(principal host)
-                ~editable:(editable_owned replacement)
+                ~principal:(Borrowed.principal host)
+                ~editable:(Borrowed.editable replacement)
                 reference
                 replacement)))
       ~deliver:(fun result ->

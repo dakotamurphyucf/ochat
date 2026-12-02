@@ -1,7 +1,10 @@
 open! Core
 module P = Agent_protocol
 module Creation = Desktop_setup.Creation
-module Origin = Desktop_session_pool.Origin
+module Pool = Desktop_session_pool
+module Origin = Pool.Origin
+module Conversation = Desktop_conversation
+module Controller = Desktop_session.Controller
 
 type destination =
   { host : Borrowed_host.t
@@ -17,13 +20,19 @@ type opened =
 
 type t =
   { clock : Eio_unix.Stdenv.base
+  ; scope : Gpuio_eio.Scope.t
+  ; pool : Conversation.owned Pool.t
+  ; drafts : Desktop_drafts.t
   ; runtimes : Borrowed_runtimes.t
   ; mutable destinations : destination list
   ; mutable pending_creates : (Origin.t * Creation.t) list
   }
 
-let create ~env ~scope =
+let create ~env ~scope ~pool ~drafts =
   { clock = env
+  ; scope
+  ; pool
+  ; drafts
   ; runtimes = Borrowed_runtimes.create ~env ~scope
   ; destinations = []
   ; pending_creates = []
@@ -33,7 +42,14 @@ let create ~env ~scope =
 let profiles_changed t = Borrowed_runtimes.request_refresh t.runtimes
 
 let watch t ~revoked ~confirmed ~unavailable =
-  Borrowed_runtimes.watch t.runtimes ~revoked ~confirmed ~unavailable
+  let revoke host =
+    Pool.retire_origin
+      t.pool
+      ~origin:(Borrowed_host.origin host)
+      ~retain:Conversation.has_receipt_custody;
+    revoked host
+  in
+  Borrowed_runtimes.watch t.runtimes ~revoked:revoke ~confirmed ~unavailable
 ;;
 
 let find t reference =
@@ -52,6 +68,131 @@ let remember t (destination : destination) =
 let is_current t (destination : destination) =
   Option.exists (find t destination.reference) ~f:(fun stored ->
     phys_equal stored.host destination.host)
+;;
+
+let principal host =
+  let authority = Borrowed_host.Profile.authority (Borrowed_host.profile host) in
+  authority.account.principal
+;;
+
+let find_owner t host reference =
+  Pool.find
+    t.pool
+    ~origin:(Borrowed_host.origin host)
+    ~principal:(principal host)
+    reference
+;;
+
+let editable owned =
+  match Desktop_session.current (Conversation.session owned) with
+  | Some (_, Read_write) | None -> true
+  | Some (_, (Owner_read_write | Read_only)) -> false
+;;
+
+let owner_busy owned =
+  Conversation.may_own_work owned || Conversation.has_receipt_custody owned
+;;
+
+let owner_pressure =
+  P.Error.invalid_request "Open conversations are still working or awaiting a receipt."
+;;
+
+let preflight t host ~reference =
+  let origin = Borrowed_host.origin host in
+  let principal = principal host in
+  if not (Desktop_drafts.can_open t.drafts ~origin ~principal ~reference)
+  then
+    Error
+      (P.Error.invalid_request
+         "Draft storage is full. Open a conversation and send or clear an unsent draft.")
+  else if
+    Option.exists reference ~f:(fun reference ->
+      Option.is_some (find_owner t host reference))
+    || Pool.can_reserve t.pool ~is_busy:owner_busy
+  then Ok ()
+  else Error owner_pressure
+;;
+
+let close t session =
+  Gpuio_eio.Scope.start
+    t.scope
+    ~f:(fun () -> Desktop_session.close session)
+    ~on_result:(fun _ -> Bonsai.Effect.Ignore)
+  |> ignore
+;;
+
+let same_incarnation old fresh =
+  let observed session =
+    Controller.observed_incarnation (Desktop_session.controller session)
+  in
+  match observed old, observed fresh with
+  | Some left, Some right ->
+    let module Expected = P.Session_lifecycle.Expected in
+    Int.equal (Expected.generation left) (Expected.generation right)
+    && P.Session_lifecycle.Revision.equal
+         (Expected.lifecycle_revision left)
+         (Expected.lifecycle_revision right)
+  | _ -> false
+;;
+
+let install t host (opened : opened) ~changed ~describe_error ~before_renew =
+  let origin = Borrowed_host.origin host in
+  let principal = principal host in
+  let fresh = opened.session in
+  let add owned = Pool.add t.pool ~origin ~principal opened.reference owned in
+  match find_owner t host opened.reference with
+  | None ->
+    (match Pool.reserve t.pool ~is_busy:owner_busy with
+     | Full ->
+       close t fresh;
+       Error owner_pressure
+     | Place reclaim ->
+       Option.iter reclaim ~f:(fun owned -> close t (Conversation.session owned));
+       let owned =
+         Conversation.own
+           ~scope:t.scope
+           ~session:fresh
+           ~reference:opened.reference
+           ~agent:opened.agent
+           ~workspace:opened.workspace
+           ~host_name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
+           ~changed
+           ~describe_error
+       in
+       add owned;
+       Ok owned)
+  | Some owned ->
+    let old = Conversation.session owned in
+    let same = same_incarnation old fresh in
+    let mode session = Option.map (Desktop_session.current session) ~f:snd in
+    if
+      same
+      && Option.is_some (mode old)
+      && Option.equal P.Session.equal_attachment_mode (mode old) (mode fresh)
+    then (
+      close t fresh;
+      Ok owned)
+    else (
+      let custody =
+        if not (Conversation.has_receipt_custody owned)
+        then Ok ()
+        else if same && Conversation.needs_reopen owned
+        then Conversation.take_receipts owned fresh
+        else
+          Error
+            (P.Error.invalid_request
+               "Check original requests before replacing this conversation.")
+      in
+      match custody with
+      | Error _ as failure ->
+        close t fresh;
+        failure
+      | Ok () ->
+        before_renew owned;
+        let previous = Conversation.renew owned fresh in
+        add owned;
+        close t previous;
+        Ok owned)
 ;;
 
 let interrupted () =
