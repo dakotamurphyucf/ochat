@@ -1,0 +1,170 @@
+open! Core
+open Gpuio
+open Dock_style
+module Theme = Ochat_desktop_ui.Desktop_theme
+
+module Panel = struct
+  type t =
+    | Problems
+    | Testing
+    | Traces
+    | Repl
+  [@@deriving enumerate, equal, sexp_of]
+
+  let label = function
+    | Problems -> "Problems"
+    | Testing -> "Testing"
+    | Traces -> "Traces"
+    | Repl -> "REPL"
+  ;;
+
+  let id t = Choice.Id.of_string (label t) |> Or_error.ok_exn
+
+  let accent = function
+    | Problems -> problems
+    | Testing -> testing
+    | Traces -> traces
+    | Repl -> repl
+  ;;
+end
+
+let tab_style (panel : Panel.t) =
+  let accent = Panel.accent panel in
+  let fade =
+    Background.linear_gradient
+      ~angle:180.
+      ~from:(opacity accent 0., 0.)
+      ~to_:(opacity accent 0.10, 0.95)
+    |> Or_error.ok_exn
+  in
+  style (Theme.text_style ~size:12. ~weight:550 ~tone:Muted)
+  |> fun base ->
+  Style.with_state_exn base Hovered [ fill (Color.rgb_exn 0x292e3a) ]
+  |> fun hovered ->
+  Style.with_state_exn
+    hovered
+    Selected
+    [ Background fade
+    ; Border_bottom_width 2.
+    ; Border_color accent
+    ; Foreground (Theme.color Primary)
+    ]
+;;
+
+let tab ~width ~selected ~expanded ~available ~tab_icon ~on_select ~on_toggle =
+  let compact = Float.(width <= 570.) in
+  let choice panel =
+    Choice.create
+      ~id:(Panel.id panel)
+      ~label:(Panel.label panel)
+      ~disabled:(not (available panel))
+      ()
+    |> Or_error.ok_exn
+  in
+  let options =
+    List.map Panel.all ~f:choice |> Choice.Collection.create |> Or_error.ok_exn
+  in
+  let config =
+    Choice.Config.create
+      ~label:"Developer tools"
+      ~options
+      ~selected:(Some (Panel.id selected))
+      ()
+    |> Or_error.ok_exn
+  in
+  let appearance =
+    Tab_bar.Appearance.create
+      ~variant:Underline
+      ~height:41.
+      ~gap:(if compact then 5. else 2.)
+      ~padding:(if compact then 7. else 12.)
+      ~item_styles:(List.map Panel.all ~f:(fun panel -> Panel.id panel, tab_style panel))
+      ()
+    |> Or_error.ok_exn
+  in
+  let content =
+    if Float.(width <= 420.)
+    then []
+    else
+      List.filter_map Panel.all ~f:(fun panel ->
+        let%map.Option icon = tab_icon panel in
+        let tone : Theme.tone = if Panel.equal selected panel then Primary else Muted in
+        let label =
+          View.row
+            ~style:(style [ Align_items Center; Gap (px 7.) ])
+            [ icon; Theme.text ~size:12. ~weight:550 ~tone (Panel.label panel) ]
+        in
+        ( Panel.id panel
+        , View.Tab_content.create ~label:(Custom label) () |> Or_error.ok_exn ))
+  in
+  let tabs =
+    View.tab_bar_with_content
+      ~key:(key "developer-dock-tabs")
+      ~appearance
+      ~config
+      ~content
+      ~on_select:(fun id ->
+        List.find Panel.all ~f:(fun panel -> Choice.Id.equal (Panel.id panel) id)
+        |> Option.value ~default:selected
+        |> on_select)
+      ()
+    |> Or_error.ok_exn
+  in
+  let toggle =
+    View.button
+      ~key:(key "developer-dock-toggle")
+      ~style:(Theme.button_style ~kind:Quiet ~compact:false)
+      ~accessible_name:
+        (if expanded then "Hide developer panel" else "Open developer panel")
+      ~on_click:on_toggle
+      (if expanded then "⌄" else "⌃")
+  in
+  let inset = if compact then 5. else 10. in
+  View.tab_bar_frame
+    ~style:
+      (style
+         [ Height (px 42.)
+         ; Shrink 0.
+         ; Padding_left (px inset)
+         ; Padding_right (px inset)
+         ; fill strip
+         ; Border_bottom_width 1.
+         ; Border_color line
+         ])
+    ~suffix:toggle
+    tabs
+  |> Or_error.ok_exn
+;;
+
+let render
+      ~selected
+      ~expanded
+      ~width
+      ~window_height
+      ~available
+      ~content
+      ~tab_icon
+      ~on_select
+      ~on_toggle
+  =
+  let minimum, fraction, maximum =
+    if Float.(width <= 570.) && Panel.equal selected Repl
+    then 230., 0.36, 280.
+    else if Float.(window_height <= 700.)
+    then 182., 0.32, 230.
+    else 198., 0.30, 268.
+  in
+  let height =
+    if expanded
+    then Float.clamp_exn (fraction *. window_height) ~min:minimum ~max:maximum
+    else 42.
+  in
+  let header =
+    tab ~width ~selected ~expanded ~available ~tab_icon ~on_select ~on_toggle
+  in
+  let children = if expanded then [ header; content ] else [ header ] in
+  View.column
+    ~key:(key "developer-dock")
+    ~style:(style [ Height (px height); Shrink 0.; Min_width (px 0.) ])
+    children
+;;

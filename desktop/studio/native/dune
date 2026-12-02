@@ -1,0 +1,13 @@
+(library
+ (name studio_testing_native)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  gpuio
+  studio_testing
+  ochat_desktop_ui
+  ochat.agent_protocol
+  ochat.chatml_source)
+ (preprocess
+  (pps ppx_jane)))

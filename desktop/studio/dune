@@ -1,0 +1,15 @@
+(library
+ (name studio_testing)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (modules run_capture testing_state testing_service testing_model)
+ (private_modules testing_state)
+ (libraries
+  core
+  eio
+  jsonaf
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source)
+ (preprocess
+  (pps ppx_jane)))

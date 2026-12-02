@@ -1,0 +1,23 @@
+(executable
+ (name testing_dock_acceptance)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  agent_server_test_support
+  bonsai
+  core
+  eio
+  eio_main
+  gpuio
+  gpuio.eio
+  jsonaf
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat.chatml_source
+  ochat_desktop_ui
+  studio_testing
+  studio_testing_native)
+ (preprocess
+  (pps ppx_jane))
+ (modes exe))

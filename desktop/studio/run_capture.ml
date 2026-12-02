@@ -1,0 +1,106 @@
+open! Core
+module Protocol = Agent_protocol
+module Developer = Protocol.Developer_common
+module Context = Protocol.Authoring.Context
+
+module Source = struct
+  type t =
+    | Saved
+    | Published of Protocol.Id.Authoring_bundle.t
+  [@@deriving equal, sexp_of]
+end
+
+module Selection = struct
+  type t =
+    | Project
+    | Script of Protocol.Authoring.Analysis.Target.selector
+  [@@deriving equal, sexp_of]
+end
+
+module Summary = struct
+  type t =
+    { host : Protocol.Id.Server.t
+    ; source : Source.t
+    ; basis : Chatml_source.Digest.t
+    ; environment : string
+    ; target : Developer.Target.t
+    ; entrypoint : string
+    }
+  [@@deriving equal, sexp_of]
+end
+
+type t =
+  { authoring : Agent_client.Authoring.t
+  ; expected : Context.Expected.t
+  ; selection : Selection.t
+  ; summary : Summary.t
+  }
+
+let conflict message = Error (Protocol.Error.create Conflict ~message ~retryable:false ())
+
+let create ~authoring ~context ~selection ~target ~entrypoint =
+  let expected = Context.Expected.of_view context in
+  if
+    (not (Int.equal expected.generation 0))
+    || not (Agent_client.Authoring.is_current_context authoring expected)
+  then conflict "Testing requires a current, unedited capture on its authoring connection"
+  else
+    let open Result.Let_syntax in
+    let%bind source, environment =
+      match Context.origin context, Context.basis context, selection with
+      | Host_project _, Project { selection; _ }, Selection.Project ->
+        Ok (Source.Saved, selection.environment)
+      | Uploaded_project bundle, Project { selection; _ }, Selection.Project ->
+        Ok (Source.Published bundle, selection.environment)
+      | ( Host_document _
+        , Document { selection = Some selection; _ }
+        , Selection.Script (Selected_script _) ) ->
+        Ok (Source.Saved, selection.environment)
+      | ( Uploaded_project bundle
+        , Document { selection = Some selection; _ }
+        , Selection.Script (Selected_script _) ) ->
+        Ok (Source.Published bundle, selection.environment)
+      | _ ->
+        conflict
+          "The capture has no admitted environment for the chosen Project or script"
+    in
+    let summary =
+      { Summary.host = expected.host
+      ; source
+      ; basis = expected.basis_fingerprint
+      ; environment
+      ; target
+      ; entrypoint
+      }
+    in
+    Ok { authoring; expected; selection; summary }
+;;
+
+let equal t other =
+  phys_equal t.authoring other.authoring
+  && Context.Expected.equal t.expected other.expected
+  && Selection.equal t.selection other.selection
+  && Summary.equal t.summary other.summary
+;;
+
+let summary t = t.summary
+
+let route t ~authoring ~limits =
+  if
+    (not (phys_equal t.authoring authoring))
+    || not (Agent_client.Authoring.is_current_context authoring t.expected)
+  then conflict "The Testing capture is no longer current on this connection"
+  else (
+    let limits = Developer.Limits.request limits in
+    let expected = t.expected in
+    match t.selection with
+    | Project -> Developer.Route.authoring_project ~limits ~expected
+    | Script selector -> Developer.Route.document_script ~limits ~expected ~selector)
+;;
+
+let close t =
+  Agent_client.Authoring.close_context
+    t.authoring
+    (Context.Close_request.create ~expected:t.expected)
+  |> Result.map ~f:ignore
+;;

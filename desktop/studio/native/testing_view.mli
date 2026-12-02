@@ -1,0 +1,17 @@
+(** Native Testing content. All interaction routes back into the app's single
+    [Testing_model] and service owner. Mount this below the developer tab strip. *)
+
+module Receipt_action : sig
+  type t =
+    | Receipt
+    | Trace
+    | Unavailable
+end
+
+val render
+  :  Studio_testing.Testing_model.t
+  -> compact:bool
+  -> host_name:(Agent_protocol.Id.Server.t -> string option)
+  -> receipt_action:(Studio_testing.Testing_service.Receipt_link.t -> Receipt_action.t)
+  -> on_action:(Studio_testing.Testing_model.action -> 'action)
+  -> 'action Gpuio.View.t
