@@ -16,14 +16,29 @@ x86-64 and ARM64.
 
 ## First session slice
 
-Use the local host lifecycle and explicit workspace/prompt resolution. Attach
-through the shared client, with one notification owner per physical connection.
-Read bounded initial and live transcript views, send a message, show model and
-authorized tool activity, and observe the turn's terminal result. Exercise
-cancellation and connection loss in the normal path, reattach without a
-duplicate send, and retire scopes and subscriptions on exit. Qualify a
-repository fixture and an explicit custom workspace. Editor, language tooling,
-remote host selection and full session management can ship independently.
+From Sessions, **New session** selects a workspace and a ChatMD definition for
+**This Mac**. The first message can start the turn. **Connect This Mac** opens
+the durable session catalog so the user can return to an existing conversation.
+A retained session keeps its captured prompt revision. Selecting a different
+file in the connection sheet does not change the definition that session runs.
+
+In the composer, Return inserts a newline and ⌘Return submits the text.
+**Cancel operation** targets the displayed operation. If the provider stream
+fails, the status shelf reports the failure and keeps any newer unsent draft.
+Closing the last window leaves local work running. The Dock reopens the app.
+Quit asks for confirmation when there is active work or unsent text, including
+drafts belonging to a background session. After confirmed Quit, reconnect to
+the same local store to read committed history.
+
+The shared client owns one notification stream per physical connection. It
+reads a bounded transcript and reconciles uncertain submissions with the
+original receipt on an authorized reconnect. The packaged session fixture
+exercises native input, tool activity, failed streams, cancellation, draft
+limits, shutdown and reopening against a real local store. Qualify both the
+repository fixture and an explicitly selected custom workspace. Editor,
+language tooling, remote host selection and full session management can ship
+independently.
+[Run the packaged session fixture](../../desktop/README.md#native-qualification) ·
 [Desktop runtime integration](desktop-runtime-integration.md) ·
 [Embedded host](../../lib/agent_server/embedded.mli) ·
 [Session handle](../../lib/agent_client/session_handle.mli) ·
