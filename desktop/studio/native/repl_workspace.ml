@@ -669,22 +669,10 @@ let render t ~layout ~resources ~host_name ~source_label ~source ?explorer ?insp
     then [], None
     else Option.to_list explorer, if compact then None else inspector
   in
-  let console_width =
-    if expanded
-    then width
-    else (
-      let left = if List.is_empty left then 0. else if compact then 150. else 178. in
-      let chrome =
-        if compact
-        then left
-        else left +. (if Option.is_some right then 217. else 0.) +. 232.
-      in
-      Float.max 0. (width -. chrome))
-  in
   let console =
     Repl_view.render
       ~placement:t.local.placement
-      ~width:console_width
+      ~width
       ~resources
       ~snapshot:t.local.snapshot
       ~selected:t.selected

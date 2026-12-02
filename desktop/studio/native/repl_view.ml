@@ -42,6 +42,7 @@ let grow : Style.Property.t list = [ Grow 1.; Min_width (px 0.); Min_height (px 
 let button
       ?(primary = false)
       ?(quiet = false)
+      ?foreground
       ?width
       ?(height = 28.)
       ?(enabled = true)
@@ -60,7 +61,10 @@ let button
           | None -> [ Padding_left (px 8.); Padding_right (px 8.) ])
        @ [ Min_height (px height)
          ; Radius 6.
-         ; Foreground (if quiet then Theme.color Secondary else rgb text)
+         ; Foreground
+             (Option.value
+                foreground
+                ~default:(if quiet then Theme.color Secondary else rgb text))
          ]
        @ [ Border_width 1.
          ; Border_color (if quiet then transparent else rgb border)
@@ -110,6 +114,41 @@ let pill text =
 ;;
 
 let short text = String.prefix text 8
+
+let identity ~label ~description ?(tone = Theme.Primary) ?(weight = 500) id =
+  let fingerprint =
+    Chatml_source.Digest.of_contents id ~checkpoint:Fn.ignore
+    |> Chatml_source.Digest.to_hex
+    |> short
+  in
+  let compact = label ^ " " ^ fingerprint in
+  let exact = description ^ " " ^ id in
+  let anchor =
+    Theme.text ~weight ~tone ~size:12. compact
+    |> fun text ->
+    View.with_accessibility
+      text
+      (Accessibility.create ~role:Label ~label:compact ~description:exact () |> ok)
+    |> ok
+  in
+  let width = 40 in
+  let length = String.length id in
+  let lines =
+    List.init
+      ((length + width - 1) / width)
+      ~f:(fun index ->
+        let pos = index * width in
+        String.sub id ~pos ~len:(Int.min width (length - pos)))
+  in
+  View.tooltip
+    ~config:(Tooltip.Config.create ~label:exact ~width:310. () |> ok)
+    ~anchor
+    ~content:
+      (View.column
+         (Theme.text ~size:12. description :: List.map lines ~f:(Theme.mono ~size:11.)))
+    ()
+;;
+
 let operation (snapshot : Service.Snapshot.t) = Service.Snapshot.operation snapshot
 
 let is_idle snapshot =
@@ -135,8 +174,12 @@ let header ~placement ~compact ~resources ~active ~selected ~host_name ~enabled 
         [ (if compact
            then icon "Open REPL as tab" "⇥" (Move Editor_tab)
            else
-             button ~quiet:true ~name:"Open REPL as tab" "⇥  Open as tab" (fun () ->
-               on_action (Move Editor_tab)))
+             button
+               ~quiet:true
+               ~foreground:repl
+               ~name:"Open REPL as tab"
+               "⇥  Open as tab"
+               (fun () -> on_action (Move Editor_tab)))
         ; icon "Expand REPL" "↗" (Move (Expanded Dock))
         ]
       | Editor_tab ->
@@ -172,17 +215,19 @@ let header ~placement ~compact ~resources ~active ~selected ~host_name ~enabled 
     | Some instance, _ ->
       let capture = Service.Instance.captured instance in
       let wire = Service.Instance.wire instance in
-      [ Theme.text
+      [ identity
+          ~label:"REPL"
+          ~description:"REPL instance ID"
           ~weight:620
-          ~size:12.
-          ("REPL " ^ short (Wire.Wire_id.Instance.to_string (Wire.View.instance wire)))
+          (Wire.Wire_id.Instance.to_string (Wire.View.instance wire))
       ; pill (short (Chatml_source.Digest.to_hex capture.basis))
       ; Theme.text ~tone:Secondary ~size:12. (host_name capture.host)
       ; pill capture.environment
-      ; Theme.text
+      ; identity
+          ~label:"Epoch"
+          ~description:"REPL epoch ID"
           ~tone:Secondary
-          ~size:12.
-          ("Epoch " ^ short (Wire.Wire_id.Epoch.to_string (Wire.View.epoch wire)))
+          (Wire.Wire_id.Epoch.to_string (Wire.View.epoch wire))
       ]
     | None, Some selection ->
       let capture = Service.Selection.capture selection in

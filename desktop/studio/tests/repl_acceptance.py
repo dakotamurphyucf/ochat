@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -135,6 +136,39 @@ def source_pixels(mac, output):
         return hashlib.sha256(image.crop(bounds).tobytes()).hexdigest()
 
 
+def exact_identity(mac, visible_label, description, wire_prefix):
+    node = mac.find(TITLE, description, "AXStaticText", contains=True)
+    if not node:
+        return None
+    try:
+        values = [mac.text(node, field) for field in ("AXTitle", "AXDescription", "AXValue")]
+    finally:
+        mac.release(node)
+    compact = next((value for value in values
+                    if value and re.fullmatch(visible_label + r" [a-f0-9]{8}", value)), None)
+    exact = next((value.removeprefix(description + " ") for value in values
+                  if value and value.startswith(description + " " + wire_prefix)), None)
+    return (compact, exact) if compact and exact else None
+
+
+def verify_reset_identity(mac, width):
+    def current():
+        instance = exact_identity(mac, "REPL", "REPL instance ID", "ri_")
+        epoch = exact_identity(mac, "Epoch", "REPL epoch ID", "re_")
+        return (instance, epoch) if instance and epoch else None
+
+    original_instance, original_epoch = wait_for(current, "Missing exact REPL identities")
+    press(mac, "Reset REPL")
+    instance, epoch = wait_for(
+        lambda: result if (result := current()) and result[1] != original_epoch else None,
+        "Real Reset did not publish a changed Epoch label and identity",
+    )
+    assert instance == original_instance, (instance, original_instance)
+    assert epoch[0] != original_epoch[0] and epoch[1] != original_epoch[1]
+    print(f"REPL_RESET_IDENTITY_OK {width} {instance[0]} {original_epoch[0]} -> {epoch[0]}",
+          flush=True)
+
+
 def exercise(mac, log, output, width, height):
     from PIL import Image
     from mac_input_source import MODE, Sources, foreground_keys, japanese_source
@@ -198,6 +232,7 @@ def exercise(mac, log, output, width, height):
     print("REPL_SOURCE_SCROLL_RETAINED", width, scrolled, flush=True)
 
     if width <= 570:
+        verify_reset_identity(mac, width)
         return
 
     # This second pass uses enough real submissions to place a stable reading
@@ -247,8 +282,8 @@ def exercise(mac, log, output, width, height):
                 # Focus the field through the real input context before
                 # selecting Japanese. macOS can restore a remembered per-app
                 # source when the newly raised window receives key focus.
-                x, y, width, height = rectangle(mac, COMPOSER, "AXTextField")
-                point = x + width * .75, y + height / 2
+                x, y, field_width, field_height = rectangle(mac, COMPOSER, "AXTextField")
+                point = x + field_width * .75, y + field_height / 2
                 mouse = GalleryMouse(mac)
                 for event in (5, 1, 2):
                     mouse.check_owner(point)
@@ -291,6 +326,7 @@ def exercise(mac, log, output, width, height):
     finally:
         sources.close()
     print("REPL_IME_ESCAPE_OK", flush=True)
+    verify_reset_identity(mac, width)
 
 
 def launch(args, width, height):
