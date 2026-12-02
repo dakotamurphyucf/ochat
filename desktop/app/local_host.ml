@@ -61,7 +61,7 @@ let catalog_authority t ~current =
       run ();
       Ok ())
     ~connect:(fun ~sw:_ ->
-      Runtime.connect
+      Runtime.connect_with_features
         t.runtime
         ~features:Library_service.features
         ~max_inbound_event_bytes:None

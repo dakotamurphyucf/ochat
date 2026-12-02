@@ -57,11 +57,20 @@ type connection_failure =
   | Authority_changed of Agent_protocol.Error.t
 
 (** A fresh bounded connection, verified against the expected identity and
-    transferred to the caller. On failure the candidate is closed here.
-    [features] selects negotiation on a connection that still needs Initialize. *)
+    transferred to the caller. On failure the candidate is closed here. *)
 val connect
   :  t
-  -> ?features:string list
+  -> max_inbound_event_bytes:int option
+  -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
+       , connection_failure )
+       result
+
+(** Use an explicit negotiation offer when a fresh physical connection still
+    needs Initialize. Include the bounded history capability. An already
+    initialized connection retains its accepted offer. *)
+val connect_with_features
+  :  t
+  -> features:string list
   -> max_inbound_event_bytes:int option
   -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
        , connection_failure )
