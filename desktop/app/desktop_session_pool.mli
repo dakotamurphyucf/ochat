@@ -30,3 +30,16 @@ val exists : 'a t -> f:('a -> bool) -> bool
 
 (** The runtime has already joined its controllers when it releases this index. *)
 val clear : 'a t -> unit
+
+(** An async selection must resume the latest route after the originating
+    view leaves, whether the original attachment succeeds or fails. *)
+module Selection : sig
+  type t
+  type stamp
+
+  val create : unit -> t
+  val capture : t -> stamp
+  val invalidate : t -> unit
+  val is_current : t -> stamp -> bool
+  val finish : t -> stamp -> current:(unit -> 'a) -> superseded:(unit -> 'a) -> 'a
+end

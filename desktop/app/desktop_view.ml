@@ -276,7 +276,7 @@ let component t ~app ~resources ~window ~width ~height graph =
           (Confirmation_sheet.create_with_content
              ~key:(key "quit-owned-runtime")
              ~title
-             ~width:468.
+             ~width:490.
              ~content:(Desktop_theme.text ~tone:Secondary description)
              ~cancel_label:"Keep OChat open"
              ~promote_cancel:true

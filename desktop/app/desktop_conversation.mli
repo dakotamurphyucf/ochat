@@ -26,6 +26,7 @@ val own
 val may_own_work : owned -> bool
 val has_active_turn : owned -> bool
 val needs_reopen : owned -> bool
+val take_receipts : owned -> Local_session.t -> (unit, Agent_protocol.Error.t) result
 
 (** Replace an inaccessible controller after verifying the same authority and
     session. Return the old controller for the caller to join. *)

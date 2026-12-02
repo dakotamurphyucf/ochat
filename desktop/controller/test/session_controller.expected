@@ -1,6 +1,7 @@
 bounded live Embedded session, exact submission, identified cancellation, and coalesced bindings
 lost create reply, one coalesced receipt, and exact create-then-attach retry
 lost send reply, same-authority reconnect, and one original receipt and inference
+lost send stays protected through access loss, unavailable receipt and verified reauthorization
 selected pending CAS reconnects with the original key and retires old children
 wrong host and wrong principal fence stale views while a held turn survives until verified reattachment
 retryable detach keeps the live handle and original key; borrowed quit closes only clients

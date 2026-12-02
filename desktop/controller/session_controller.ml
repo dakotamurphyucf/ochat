@@ -36,7 +36,9 @@ type t =
   ; joined : unit Eio.Promise.t
   ; intents : Session_intent.t
   ; mutable work : work
-  ; mutable command_in_flight : bool
+  ; mutable command_in_flight : unit Eio.Promise.t option
+  ; mutable unverified_command : bool
+  ; mutable accepted_floor : (int64 * int64) option
   ; mutable reference : P.Session_ref.t option
   ; mutable manager : C.Reconnect.t option
   }
@@ -55,12 +57,20 @@ let is_access_error (failure : P.Error.t) =
 let is_fenced t = Session_view.is_fenced t.view
 
 let fence t failure =
-  Session_view.fence t.view ~command_in_flight:t.command_in_flight failure
+  let unresolved =
+    t.unverified_command
+    || Option.is_some t.command_in_flight
+    || Option.is_some t.accepted_floor
+  in
+  Session_view.fence t.view ~command_in_flight:unresolved failure
 ;;
 
 let run_mutation t f =
-  t.command_in_flight <- true;
-  Exn.protect ~f ~finally:(fun () -> t.command_in_flight <- false)
+  let settled, settle = Eio.Promise.create () in
+  t.command_in_flight <- Some settled;
+  Exn.protect ~f ~finally:(fun () ->
+    t.command_in_flight <- None;
+    Eio.Promise.resolve settle ())
 ;;
 
 let current t = Session_view.current t.view
@@ -71,6 +81,7 @@ let set_view t view =
     t.view
     ~session:t.reference
     ~pending:(Session_intent.all t.intents)
+    ~fenced_command:t.unverified_command
     view
 ;;
 
@@ -80,9 +91,39 @@ let settle_command t mutation ?key ~before ~pending result =
   let pending = Session_intent.all t.intents in
   if not (phys_equal originals pending) then set_view t (current t);
   (match outcome with
-   | Rejected _ when List.is_empty pending -> Session_view.clear_fenced_command t.view
+   | Rejected _
+     when List.is_empty pending
+          && (not t.unverified_command)
+          && Option.is_none t.accepted_floor -> Session_view.clear_fenced_command t.view
    | _ -> ());
   outcome
+;;
+
+let clear_observed_floor t projection =
+  let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+  Option.iter t.accepted_floor ~f:(fun (revision, sequence) ->
+    if Int64.(fields.revision >= revision && fields.latest_event_sequence >= sequence)
+    then t.accepted_floor <- None)
+;;
+
+let note_accepted t ~revision ~sequence =
+  let revision, sequence =
+    Option.value_map t.accepted_floor ~default:(revision, sequence) ~f:(fun (r, s) ->
+      Int64.max revision r, Int64.max sequence s)
+  in
+  t.accepted_floor <- Some (revision, sequence);
+  match current t with
+  | Ready { projection; _ } -> clear_observed_floor t projection
+  | _ -> ()
+;;
+
+let note_session t (session : P.Session.t) =
+  note_accepted t ~revision:session.revision ~sequence:0L
+;;
+
+let note_message t (result : P.Method_result.Send_message.t) =
+  let mutation = result.mutation in
+  note_accepted t ~revision:mutation.revision ~sequence:mutation.latest_event_sequence
 ;;
 
 let check_binding t (binding : Binding.t) =
@@ -160,6 +201,7 @@ let refresh t manager projection =
     , C.Projection.synchronization projection )
   with
   | Connected, Some attachment, Some _, Current ->
+    clear_observed_floor t projection;
     set_view t (Ready { projection; mode = attachment.mode })
   | status, _, _, _ -> set_view t (Recovering (Some projection, status))
 ;;
@@ -407,7 +449,9 @@ let open_session
     ; joined
     ; intents = Session_intent.create ()
     ; work = Running
-    ; command_in_flight = false
+    ; command_in_flight = None
+    ; unverified_command = false
+    ; accepted_floor = None
     ; reference = None
     ; manager = None
     }
@@ -432,6 +476,44 @@ let ready t =
     Error (error Interrupted ~retryable:true "a current session attachment is required")
 ;;
 
+let take_receipts t ~from =
+  Session_view.check_domain t.view;
+  let open Result.Let_syntax in
+  let check () =
+    match current t, t.work, current from with
+    | ( Ready { projection; _ }
+      , Idle
+      , (Access_fenced _ | Failed _ | Recovering (_, Failed _)) )
+      when phys_equal t.runtime from.runtime
+           && (not (phys_equal t from))
+           && Option.exists t.reference ~f:(fun reference ->
+             Option.exists from.reference ~f:(P.Session_ref.equal reference))
+           && List.is_empty (Session_intent.all t.intents) -> Ok projection
+    | _ ->
+      Error
+        (error
+           Permission_denied
+           ~retryable:false
+           "Receipt custody requires the original verified runtime and session.")
+  in
+  let%bind _ = check () in
+  Option.iter from.command_in_flight ~f:Eio.Promise.await;
+  (match from.work with
+   | Checking (_, response) -> ignore (Eio.Promise.await response : receipt_result)
+   | Idle | Running -> ());
+  let%map projection = check () in
+  let pending = Session_intent.all from.intents in
+  t.unverified_command
+  <- from.unverified_command
+     || (Session_view.has_fenced_command from.view
+         && List.is_empty pending
+         && Option.is_none from.accepted_floor);
+  t.accepted_floor <- from.accepted_floor;
+  clear_observed_floor t projection;
+  Session_intent.transfer t.intents ~from:from.intents;
+  set_view t (current t)
+;;
+
 let writable t =
   let open Result.Let_syntax in
   let%bind manager, session, mode = ready t in
@@ -442,7 +524,7 @@ let writable t =
   | Read_write | Owner_read_write -> Ok (manager, session)
 ;;
 
-let command t ~binding mutation ~prepare run =
+let command t ~binding mutation ~prepare ?(on_accept = ignore) run =
   let open Result.Let_syntax in
   let%bind () = check_binding t binding in
   if has_pending t mutation
@@ -456,6 +538,7 @@ let command t ~binding mutation ~prepare run =
         let before = C.Reconnect.pending_commands manager in
         run_mutation t (fun () ->
           let result = run manager in
+          Result.iter result ~f:on_accept;
           settle_command
             t
             mutation
@@ -472,7 +555,7 @@ let submit t ~binding content =
     then Ok manager
     else Error (error Invalid_state ~retryable:false "the session must be started first")
   in
-  command t ~binding Send ~prepare (fun manager ->
+  command t ~binding Send ~prepare ~on_accept:(note_message t) (fun manager ->
     C.Reconnect.send_message manager content)
 ;;
 
@@ -487,7 +570,7 @@ let cancel t ~binding ~generation ~operation_id =
            && P.Id.Operation.equal operation_id operation.id -> Ok manager
     | _ -> Error (conflict "the selected operation is no longer active")
   in
-  command t ~binding Cancel ~prepare (fun manager ->
+  command t ~binding Cancel ~prepare ~on_accept:(note_session t) (fun manager ->
     C.Reconnect.cancel_operation manager operation_id)
 ;;
 
@@ -499,7 +582,7 @@ let start t ~binding ~queue_if_limited =
     | Stopped -> Ok manager
     | _ -> Error (error Invalid_state ~retryable:false "the session is not stopped")
   in
-  command t ~binding Start ~prepare (fun manager ->
+  command t ~binding Start ~prepare ~on_accept:(note_session t) (fun manager ->
     C.Reconnect.start manager ~queue_if_limited)
 ;;
 
@@ -706,7 +789,23 @@ module Selected = struct
     | Start_run _ -> Start_run
   ;;
 
-  let write t ?receipt_binding command =
+  let note_selected (type a) t (command : a Client.write) (value : a) =
+    match command with
+    | Send _ -> note_message t value
+    | Start _ -> note_session t value
+    | Cancel_operation _ -> note_session t value
+    | Cancel_pending _
+    | Replace_pending _
+    | Edit_history _
+    | Continue_history _
+    | Update_configuration _
+    | Update_metadata _
+    | Update_organization _
+    | Respond_permission _
+    | Start_run _ -> ()
+  ;;
+
+  let write t ?receipt_binding ?(on_accept = ignore) command =
     let open Result.Let_syntax in
     let kind = mutation command in
     if has_pending t.controller kind
@@ -724,6 +823,9 @@ module Selected = struct
         let before = Client.pending_commands t.client in
         run_mutation t.controller (fun () ->
           let result = Client.execute prepared in
+          Result.iter result ~f:(fun result ->
+            note_selected t.controller command result;
+            on_accept result);
           settle_command
             t.controller
             kind

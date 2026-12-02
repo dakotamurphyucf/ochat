@@ -23,6 +23,7 @@ type notice =
 type submission =
   { draft : D.Entry.t
   ; edit : D.Entry.edit
+  ; mutable sent : bool
   }
 
 type owned =
@@ -36,7 +37,7 @@ type owned =
   ; mutable view : t option
   ; mutable notice : notice option
   ; mutable submitting : bool
-  ; mutable uncertain_submission : (Controller.Pending.t * submission) option
+  ; mutable uncertain_submission : submission option
   ; mutable commands : int
   ; mutable cancelling : bool
   }
@@ -98,7 +99,7 @@ let mount owned ~window ~draft =
 
 let current t = Option.exists t.owned.view ~f:(phys_equal t)
 
-let clear_saved { draft; edit } =
+let clear_saved { draft; edit; sent = _ } =
   if D.Entry.matches_edit draft edit
   then Option.iter (D.Entry.stamp draft) ~f:(D.Entry.clear_if_unchanged draft)
 ;;
@@ -173,12 +174,29 @@ let needs_reopen owned =
   (not owned.submitting) && owned.commands = 0 && Local_session.needs_reopen owned.local
 ;;
 
+let take_receipts owned session =
+  Controller.take_receipts
+    (Local_session.controller session)
+    ~from:(Local_session.controller owned.local)
+;;
+
 let renew owned session =
   let previous = owned.local in
   Local_session.carry_work session ~from:previous;
   owned.local <- session;
   owned.notice <- None;
-  owned.uncertain_submission <- None;
+  Option.iter owned.uncertain_submission ~f:(fun original ->
+    if original.sent
+    then (
+      clear_saved original;
+      owned.uncertain_submission <- None)
+    else if
+      Option.exists (Local_session.state session) ~f:(fun state ->
+        let pending_send =
+          List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send
+        in
+        not (Controller.State.fenced_command state || pending_send))
+    then owned.uncertain_submission <- None);
   previous
 ;;
 
@@ -195,7 +213,22 @@ let notice t =
              "To write here, send or clear an unsent draft in another conversation."
          ; tone = Attention
          }
-     | _ -> t.owned.notice)
+     | _ ->
+       (match t.owned.notice, t.owned.uncertain_submission with
+        | None, Some _ ->
+          let detail =
+            if List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send
+            then "Check the original receipt before sending again."
+            else "The original receipt is unavailable. The draft remains protected."
+          in
+          Some { title = "Message outcome unknown"; detail; tone = Attention }
+        | None, None when Controller.State.fenced_command state ->
+          Some
+            { title = "Original request outcome unknown"
+            ; detail = "The host has not confirmed the original request."
+            ; tone = Attention
+            }
+        | notice, _ -> notice))
 ;;
 
 let can_show_draft t =
@@ -388,7 +421,7 @@ let submit t submission ~window =
       then (
         let snapshot = Input.Expert.submission_snapshot submission in
         D.Entry.update t.draft snapshot;
-        let original = { draft = t.draft; edit = D.Entry.edit t.draft } in
+        let original = { draft = t.draft; edit = D.Entry.edit t.draft; sent = false } in
         owned.submitting <- true;
         owned.notice <- None;
         publish t;
@@ -398,17 +431,23 @@ let submit t submission ~window =
             (* The native submit event is queued. A retired view has not
                admitted an action until this fiber starts. *)
             if current t
-            then Some (Local_session.submit owned.local ~view:t.binding text)
+            then
+              Some
+                (Local_session.submit
+                   owned.local
+                   ~view:t.binding
+                   ~on_sent:(fun () -> original.sent <- true)
+                   text)
             else None)
           ~deliver:(fun result ->
             owned.submitting <- false;
             owned.changed ();
             match result with
             | Ok None -> Effect.Ignore
-            | Ok (Some (Submitted (Accepted _, is_current))) when is_current () ->
+            | Ok (Some (Submitted (Accepted _) | Send_unverified)) when original.sent ->
               clear_submission owned original
-            | Ok (Some (Submitted (Uncertain pending, is_current))) when is_current () ->
-              owned.uncertain_submission <- Some (pending, original);
+            | Ok (Some (Submitted (Uncertain _) | Send_unverified)) ->
+              owned.uncertain_submission <- Some original;
               set_notice
                 owned
                 ~title:"Message outcome unknown"
@@ -422,7 +461,7 @@ let submit t submission ~window =
                 ~tone:Attention
                 "The draft remains. Check the original start receipt.";
               Effect.Ignore
-            | Ok (Some (Submitted (Rejected error, _) | Start_failed error)) ->
+            | Ok (Some (Submitted (Rejected error) | Start_failed error)) ->
               failed owned ~title:"Message was not sent" error;
               Effect.Ignore
             | Ok (Some (Retired | Submitted _)) | Error _ ->
@@ -548,11 +587,14 @@ let reconcile t =
   Effect.bind
     (Effect.of_thunk (fun () ->
        let pending =
-         match t.owned.uncertain_submission with
-         | Some (pending, _) -> Some pending
-         | None ->
-           Option.bind (state t) ~f:(fun state ->
-             List.hd (Controller.State.pending state))
+         Option.bind (state t) ~f:(fun state ->
+           let pending = Controller.State.pending state in
+           if Option.is_some t.owned.uncertain_submission
+           then
+             Option.first_some
+               (List.find pending ~f:Controller.Pending.is_send)
+               (List.hd pending)
+           else List.hd pending)
        in
        match pending with
        | Some pending when current t ->
@@ -582,7 +624,7 @@ let reconcile t =
                  ~tone:Success
                  "The host confirmed the original message.";
                (match unresolved with
-                | Some (_, original) -> clear_submission t.owned original
+                | Some original -> clear_submission t.owned original
                 | None -> Effect.Ignore)
              | Ok (Committed committed) ->
                (match committed with
@@ -599,7 +641,8 @@ let reconcile t =
                  "The host confirmed the original request.";
                Effect.Ignore
              | Ok (Failed error) ->
-               t.owned.uncertain_submission <- None;
+               if Controller.Pending.is_send pending
+               then t.owned.uncertain_submission <- None;
                failed t.owned ~title:"Original request failed" error;
                Effect.Ignore
              | Ok (Pending _) ->

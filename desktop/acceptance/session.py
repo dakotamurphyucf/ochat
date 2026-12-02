@@ -512,7 +512,9 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
              "safe initial quit focus on a real reopened workbench", child)
-        wait(lambda: transcript_contains(mac, "interrupts local work that is still running and discards unsent drafts"),
+        wait(lambda: transcript_contains(mac, "Quit with local work and unsent drafts?"),
+             "the contextual question for work and an unsent draft", child)
+        wait(lambda: transcript_contains(mac, "Local work can be interrupted, and unsent drafts will be discarded"),
              "both real quit consequences", child)
         screenshot(mac, run_dir / "quit-owned-work.png", title=TITLE)
         mac.close(TITLE)

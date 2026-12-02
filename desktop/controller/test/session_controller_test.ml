@@ -469,7 +469,7 @@ let create_receipt_and_exact_retry () =
     "lost create reply, one coalesced receipt, and exact create-then-attach retry"
 ;;
 
-let lost_send_reconnects () =
+let lost_send_reconnects ~fence_before_retry =
   let provider_calls = ref 0 in
   Harness.with_host
     ~post_stream:(fun ~sw:_ ~inputs:_ ->
@@ -479,6 +479,7 @@ let lost_send_reconnects () =
        let sends = ref [] in
        let attaches = ref 0 in
        let receipt_reads = ref 0 in
+       let wrong_principal = ref false in
        let holding_request, hold_request = Eio.Promise.create () in
        let release_request, free_request = Eio.Promise.create () in
        let forwarded, note_forwarded = Eio.Promise.create () in
@@ -488,6 +489,18 @@ let lost_send_reconnects () =
        peer.on_request
        <- (fun request ~forward ->
             match request with
+            | Protocol_initialize _ when !wrong_principal ->
+              let result = forward () |> ok in
+              (match result with
+               | Non_history result ->
+                 (match P.Public.Result.Non_history.value result with
+                  | Protocol_initialize response ->
+                    let principal =
+                      { response.principal with id = P.Id.Principal.create () }
+                    in
+                    request_result (Protocol_initialize { response with principal })
+                  | _ -> failwith "unexpected Initialize response")
+               | _ -> failwith "unexpected Initialize envelope")
             | Session_configuration_get _ ->
               Eio.Promise.resolve hold_request ();
               Eio.Promise.await release_request;
@@ -507,10 +520,13 @@ let lost_send_reconnects () =
               forward ()
             | Command_receipt _ ->
               Int.incr receipt_reads;
-              let result = forward () in
-              Eio.Promise.resolve start_receipt ();
-              Eio.Promise.await early_receipt;
-              result
+              if fence_before_retry && Int.equal !receipt_reads 1
+              then request_result (Command_receipt Unavailable)
+              else (
+                let result = forward () in
+                Eio.Promise.resolve start_receipt ();
+                Eio.Promise.await early_receipt;
+                result)
             | _ -> forward ());
        Harness.with_runtime peer ~f:(fun runtime ->
          let controller =
@@ -533,9 +549,8 @@ let lost_send_reconnects () =
            |> ok
          in
          let first_view = Controller.bind controller |> ok in
-         let session_id =
-           P.Session_ref.session_id (Selected.reference (selected first_view))
-         in
+         let reference = Selected.reference (selected first_view) in
+         let session_id = P.Session_ref.session_id reference in
          Eio.Switch.run (fun sw ->
            let client = Option.value_exn peer.last_client in
            let blocker =
@@ -558,13 +573,68 @@ let lost_send_reconnects () =
          Binding.close second_view;
          assert (
            Option.is_none (Controller.Request.await original ~for_binding:second_view));
+         wrong_principal := fence_before_retry;
          Eio.Promise.resolve free_send ();
-         let token = await binding original |> uncertain in
-         let fresh_view = Controller.bind controller |> ok in
-         let fresh_pending =
-           Controller.Binding.read fresh_view |> Option.value_exn |> State.pending
+         let controller, binding, token =
+           if not fence_before_retry
+           then (
+             let token = await binding original |> uncertain in
+             let fresh_view = Controller.bind controller |> ok in
+             let pending =
+               Controller.Binding.read fresh_view |> Option.value_exn |> State.pending
+             in
+             assert (List.exists pending ~f:(phys_equal token));
+             controller, binding, token)
+           else (
+             let fenced, () =
+               observe binding ~find:(function
+                 | Access_fenced _ -> Some ()
+                 | _ -> None)
+             in
+             assert (State.fenced_command fenced);
+             assert (List.is_empty (State.pending fenced));
+             assert (
+               Option.is_none (Controller.Request.await original ~for_binding:binding));
+             let unavailable =
+               start_controller env runtime (Attach reference) Read_write
+             in
+             let hidden = Controller.bind unavailable |> ok in
+             ignore
+               (observe hidden ~find:(function
+                  | Access_fenced _ -> Some ()
+                  | _ -> None)
+                : State.t * unit);
+             expect_code
+               Permission_denied
+               (Controller.take_receipts unavailable ~from:controller);
+             assert (
+               List.is_empty
+                 (Controller.Binding.read hidden |> Option.value_exn |> State.pending));
+             Controller.close unavailable;
+             wrong_principal := false;
+             let renewed = start_controller env runtime (Attach reference) Read_write in
+             let fresh = Controller.bind renewed |> ok in
+             ignore (ready fresh : State.t * (C.Projection.t * P.Session.attachment_mode));
+             Controller.take_receipts renewed ~from:controller |> ok;
+             Controller.close controller;
+             let token =
+               Controller.Binding.read fresh
+               |> Option.value_exn
+               |> State.pending
+               |> List.hd_exn
+             in
+             assert (Controller.Pending.is_send token);
+             (match
+                Controller.reconcile renewed ~binding:fresh token
+                |> ok
+                |> await fresh
+                |> ok
+              with
+              | Unavailable -> ()
+              | _ -> failwith "expected the first receipt read to be unavailable");
+             expect_code Conflict (Controller.submit renewed ~binding:fresh message);
+             renewed, fresh, token)
          in
-         assert (List.exists fresh_pending ~f:(phys_equal token));
          let identity = Controller.Pending.identity token in
          [%test_eq: string] identity.method_name "session.send_message";
          [%test_eq: P.Idempotency_key.t option] identity.idempotency_key (List.hd !sends);
@@ -601,7 +671,7 @@ let lost_send_reconnects () =
           | _ -> raise_s [%sexp (receipt : P.Command_receipt.t)]);
          ignore (idle binding : C.Projection.t);
          [%test_eq: int] !provider_calls 1;
-         [%test_eq: int] !receipt_reads 1;
+         [%test_eq: int] !receipt_reads (if fence_before_retry then 2 else 1);
          [%test_eq: int] (List.length !sends) 1;
          [%test_eq: int]
            (Binding.read binding |> Option.value_exn |> State.pending |> List.length)
@@ -614,7 +684,12 @@ let lost_send_reconnects () =
          [%test_eq: int] (List.length !sends) 2);
        [%test_eq: int] peer.open_clients 0);
   print_endline
-    "lost send reply, same-authority reconnect, and one original receipt and inference"
+    (if fence_before_retry
+     then
+       "lost send stays protected through access loss, unavailable receipt and verified \
+        reauthorization"
+     else
+       "lost send reply, same-authority reconnect, and one original receipt and inference")
 ;;
 
 let selected_pending_workflow () =
@@ -1511,7 +1586,8 @@ let retired_projections_collect () =
 let () =
   live_workflow ();
   create_receipt_and_exact_retry ();
-  lost_send_reconnects ();
+  lost_send_reconnects ~fence_before_retry:false;
+  lost_send_reconnects ~fence_before_retry:true;
   selected_pending_workflow ();
   authority_fence ();
   detach_and_borrowed_quit ();

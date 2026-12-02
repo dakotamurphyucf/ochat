@@ -9,7 +9,6 @@ type t =
   ; mutable first_message_may_start : bool
   ; mutable accepted_revision : int64
   ; mutable accepted_sequence : int64
-  ; mutable fenced_command : bool
   }
 
 let controller t = t.controller
@@ -39,7 +38,6 @@ let open_ ~clock host ~selection =
       ; first_message_may_start
       ; accepted_revision = 0L
       ; accepted_sequence = 0L
-      ; fenced_command = false
       }
   | Error failure ->
     Controller.close controller;
@@ -115,8 +113,14 @@ let may_start t =
     | _ -> false)
 ;;
 
+let has_unsettled_send t =
+  Option.exists (state t) ~f:(fun state ->
+    Controller.State.fenced_command state
+    || List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send)
+;;
+
 let may_send t =
-  (not (awaiting_work t))
+  (not (awaiting_work t || has_unsettled_send t))
   && Option.exists (current_writable t) ~f:(fun session ->
     match session.observed_state with
     | Idle -> P.Session.equal_desired_state session.desired_state Running
@@ -132,8 +136,7 @@ let may_send t =
 ;;
 
 let may_own_work t =
-  t.fenced_command
-  || Option.exists (state t) ~f:(fun state ->
+  Option.exists (state t) ~f:(fun state ->
     Controller.State.observed_work state
     || Controller.State.fenced_command state
     || (not (List.is_empty (Controller.State.pending state)))
@@ -150,9 +153,7 @@ let may_own_work t =
 let carry_work t ~from =
   t.first_message_may_start <- from.first_message_may_start;
   t.accepted_revision <- from.accepted_revision;
-  t.accepted_sequence <- from.accepted_sequence;
-  t.fenced_command
-  <- from.fenced_command || Option.exists (state from) ~f:Controller.State.fenced_command
+  t.accepted_sequence <- from.accepted_sequence
 ;;
 
 let needs_reopen t =
@@ -165,15 +166,16 @@ let needs_reopen t =
 ;;
 
 type submit_result =
-  | Submitted of P.Method_result.Send_message.t Controller.Outcome.t * (unit -> bool)
+  | Submitted of P.Method_result.Send_message.t Controller.Outcome.t
   | Start_failed of P.Error.t
   | Start_uncertain of Controller.Pending.t
+  | Send_unverified
   | Retired
 
-let selected t ~view command =
+let selected t ~view ?on_accept command =
   let open Result.Let_syntax in
   let%bind selected = Controller.Selected.acquire t.controller ~binding:view in
-  Controller.Selected.write selected ~receipt_binding:t.binding command
+  Controller.Selected.write selected ~receipt_binding:t.binding ?on_accept command
 ;;
 
 let await t = function
@@ -216,23 +218,23 @@ let rec await_started view (started : P.Session.t) state =
   | Unattached _ | Created_unattached _ | Detached -> None
 ;;
 
-let submit t ~view text =
+let submit t ~view ~on_sent text =
   let send () =
     let content =
       P.Session.Message_content.{ kind = Plain_text; text; attachments = [] }
     in
-    match selected t ~view (C.Reconnect.Selected.Send (Safe_boundary, content)) with
-    | Error failure -> Submitted (Rejected failure, fun () -> true)
+    let on_accept (result : P.Method_result.Send_message.t) =
+      note_mutation t result.mutation;
+      on_sent ()
+    in
+    match
+      selected t ~view ~on_accept (C.Reconnect.Selected.Send (Safe_boundary, content))
+    with
+    | Error failure -> Submitted (Rejected failure)
     | Ok request ->
       (match Controller.Request.await request ~for_binding:t.binding with
-       | Some outcome ->
-         (match outcome with
-          | Accepted result -> note_mutation t result.mutation
-          | Rejected _ | Uncertain _ -> ());
-         Submitted
-           ( outcome
-           , fun () -> Controller.Request.is_current request ~for_binding:t.binding )
-       | None -> Retired)
+       | Some outcome -> Submitted outcome
+       | None -> Send_unverified)
   in
   match current_writable t with
   | Some { P.Session.observed_state = Stopped; _ } when t.first_message_may_start ->

@@ -13,6 +13,7 @@ module Pending : sig
   type t
 
   val identity : t -> Agent_client.Connection.Pending_identity.t
+  val is_send : t -> bool
 end
 
 module Outcome : sig
@@ -92,6 +93,11 @@ val open_session
   -> ?reconnect_policy:Agent_client.Reconnect.policy
   -> unit
   -> (t, Agent_protocol.Error.t) result
+
+(** Move original opaque receipts only to a fresh verified attachment of the
+    same runtime and session. Wait for any active old mutation to settle
+    before transferring custody. Does not reissue a mutation. *)
+val take_receipts : t -> from:t -> (unit, Agent_protocol.Error.t) result
 
 val bind : t -> (Binding.t, Agent_protocol.Error.t) result
 
@@ -185,10 +191,13 @@ module Selected : sig
 
   (** Dispatch still requires this exact mounted selection. An optional
       same-controller [receipt_binding] delivers settlement to its app owner
-      after view retirement. It grants no authority to send a command. *)
+      after view retirement. It grants no authority to send a command.
+      [on_accept] records the validated response for app custody before
+      presentation delivery. It must not yield or publish view state. *)
   val write
     :  t
     -> ?receipt_binding:Binding.t
+    -> ?on_accept:('a -> unit)
     -> 'a Agent_client.Reconnect.Selected.write
     -> ('a Outcome.t Request.t, Agent_protocol.Error.t) result
 

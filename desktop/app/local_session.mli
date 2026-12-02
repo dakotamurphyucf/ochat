@@ -36,21 +36,27 @@ val note_mutation : t -> Agent_protocol.Mutation_result.t -> unit
 val close : t -> unit
 
 type submit_result =
-  | Submitted of
-      Agent_protocol.Method_result.Send_message.t Controller.Outcome.t * (unit -> bool)
+  | Submitted of Agent_protocol.Method_result.Send_message.t Controller.Outcome.t
   | Start_failed of Agent_protocol.Error.t
   | Start_uncertain of Controller.Pending.t
+  | Send_unverified
   | Retired
 
 (** One calling fiber owns the submit action, with app-owned receipt bookkeeping.
     This may join the first explicit Start within the same original action. *)
-val submit : t -> view:Controller.Binding.t -> string -> submit_result
+val submit
+  :  t
+  -> view:Controller.Binding.t
+  -> on_sent:(unit -> unit)
+  -> string
+  -> submit_result
 
 (** Require the mounted view at the physical request lane. A result from an
     admitted command is settled through the retained owner's receipt binding. *)
 val selected
   :  t
   -> view:Controller.Binding.t
+  -> ?on_accept:('a -> unit)
   -> 'a Agent_client.Reconnect.Selected.write
   -> ('a Controller.Outcome.t Controller.Request.t, Agent_protocol.Error.t) result
 

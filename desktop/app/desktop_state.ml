@@ -37,7 +37,7 @@ type t =
   ; drafts : Drafts.t
   ; windows : Windows.t
   ; mutable route : Workbench.Route.t
-  ; mutable route_epoch : unit ref
+  ; route_epoch : Pool.Selection.t
   }
 
 let create ~env ~app =
@@ -57,7 +57,7 @@ let create ~env ~app =
   ; drafts = Drafts.create ()
   ; windows = Windows.create ()
   ; route = Library
-  ; route_epoch = ref ()
+  ; route_epoch = Pool.Selection.create ()
   }
 ;;
 
@@ -285,8 +285,8 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
     (match Pool.reserve t.owned ~is_busy:Conversation.may_own_work with
      | Full -> finish (Error owner_pressure)
      | Place reclaim ->
-       let route_epoch = t.route_epoch in
-       let current_route () = phys_equal route_epoch t.route_epoch in
+       let route_epoch = Pool.Selection.capture t.route_epoch in
+       let current_route () = Pool.Selection.is_current t.route_epoch route_epoch in
        t.selecting <- true;
        let original =
          Option.bind t.active ~f:(fun view ->
@@ -361,7 +361,7 @@ and reopen_owned t host reference owned ~finish =
   let still_selected () =
     same host t.host && Workbench.Route.equal t.route (Conversation reference)
   in
-  let route_epoch = t.route_epoch in
+  let route_epoch = Pool.Selection.capture t.route_epoch in
   t.selecting <- true;
   publish t;
   run
@@ -377,7 +377,12 @@ and reopen_owned t host reference owned ~finish =
       with
       | Ok (Selected (session, selected))
         when P.Session_ref.equal reference selected
-             && Option.is_some (Local_session.current session) -> Ok session
+             && Option.is_some (Local_session.current session) ->
+        (match Conversation.take_receipts owned session with
+         | Ok () -> Ok session
+         | Error error ->
+           Local_session.close session;
+           Error error)
       | Ok (Selected (session, _) | Pending (session, _)) ->
         Local_session.close session;
         Error (runtime_failure "Could not verify a fresh attachment for this session.")
@@ -385,13 +390,23 @@ and reopen_owned t host reference owned ~finish =
     ~deliver:(fun result ->
       t.selecting <- false;
       publish t;
-      let current_route () = still_selected () && phys_equal t.route_epoch route_epoch in
+      let finish_route result =
+        let superseded () = resume_selection t in
+        if still_selected ()
+        then
+          Pool.Selection.finish
+            t.route_epoch
+            route_epoch
+            ~current:(fun () -> finish result)
+            ~superseded
+        else superseded ()
+      in
       match
         Result.join
           (Result.map_error result ~f:(fun _ ->
              runtime_failure "Could not recheck this session on the original runtime."))
       with
-      | Error error -> if current_route () then finish (Error error) else Effect.Ignore
+      | Error error -> finish_route (Error error)
       | Ok session when same host t.host ->
         Option.iter (active t reference) ~f:(fun _ -> retire_view t);
         let previous = Conversation.renew owned session in
@@ -401,11 +416,16 @@ and reopen_owned t host reference owned ~finish =
           t
           ~f:(fun () -> Local_session.close previous)
           ~deliver:(fun _ -> Effect.Ignore);
-        finish (Ok reference)
+        finish_route (Ok reference)
       | Ok session ->
         run t ~f:(fun () -> Local_session.close session) ~deliver:(fun _ -> Effect.Ignore);
-        Effect.Ignore);
+        resume_selection t);
   Effect.Ignore
+
+and resume_selection t =
+  match Windows.current t.windows, t.route with
+  | Some window, Conversation reference -> select_retained t ~window reference
+  | _ -> Effect.Ignore
 
 and select_retained t ~window ?expected_generation reference =
   Effect.bind
@@ -442,10 +462,7 @@ and select_retained t ~window ?expected_generation reference =
              | Ok _ -> Effect.Ignore
              | Error error ->
                Effect.of_thunk (fun () -> failed t ~title:"Session unavailable" error))
-           ~superseded:(fun () ->
-             match Windows.current t.windows, t.route with
-             | Some window, Conversation latest -> select_retained t ~window latest
-             | _ -> Effect.Ignore)
+           ~superseded:(fun () -> resume_selection t)
        | _ -> Effect.Ignore))
     ~f:Fn.id
 ;;
@@ -472,7 +489,7 @@ let bind_window t window =
   Windows.bind t.windows window ~on_close:(fun () ->
     retire_view t;
     t.form <- None;
-    t.route_epoch <- ref ());
+    Pool.Selection.invalidate t.route_epoch);
   match t.route with
   | Conversation reference -> Effect.Expert.handle (select_retained t ~window reference)
   | _ -> ()
@@ -654,7 +671,7 @@ let visit t ~window route =
       then (
         retire_view t;
         t.route <- route;
-        t.route_epoch <- ref ();
+        Pool.Selection.invalidate t.route_epoch;
         t.notice <- None;
         publish t);
       current)

@@ -50,6 +50,44 @@ let reserve t ~is_busy =
       Place (Some owner))
 ;;
 
+module Selection = struct
+  type stamp = unit ref
+  type t = { mutable stamp : stamp }
+
+  let create () = { stamp = ref () }
+  let capture t = t.stamp
+  let invalidate t = t.stamp <- ref ()
+  let is_current t stamp = phys_equal t.stamp stamp
+
+  let finish t stamp ~current ~superseded =
+    if is_current t stamp then current () else superseded ()
+  ;;
+
+  let%expect_test "a deferred selection completes the latest route after renewal" =
+    let selection = create () in
+    let route = ref "session A" in
+    let stamp = capture selection in
+    let settled outcome =
+      finish
+        selection
+        stamp
+        ~current:(fun () -> print_endline ("A " ^ outcome))
+        ~superseded:(fun () -> print_endline ("select " ^ !route))
+    in
+    (* The first attachment is held while the user chooses B. That route has
+       no controller yet. Complete its selection after A releases the lane. *)
+    route := "session B";
+    invalidate selection;
+    settled "renewed";
+    settled "failed";
+    [%expect
+      {|
+      select session B
+      select session B
+      |}]
+  ;;
+end
+
 let%expect_test "return to a busy owner, reclaim idle, never drop unresolved work" =
   let module State = struct
     type t =

@@ -51,6 +51,7 @@ module Pending = struct
 
   let identity t = C.Connection.pending_identity t.command
   let original t = t.command
+  let is_send t = Mutation.equal t.mutation Send
 end
 
 module Outcome = struct
@@ -66,6 +67,11 @@ let create () = { commands = [] }
 let all t = t.commands
 let clear t = t.commands <- []
 let contains t token = List.mem t.commands token ~equal:phys_equal
+
+let transfer t ~from =
+  t.commands <- from.commands;
+  clear from
+;;
 
 let retain_pending t mutation command =
   let token = { Pending.mutation; command } in

@@ -44,11 +44,13 @@ val publish
   :  t
   -> session:Agent_protocol.Session_ref.t option
   -> pending:Session_intent.Pending.t list
+  -> fenced_command:bool
   -> State.view
   -> unit
 
 val fence : t -> command_in_flight:bool -> Agent_protocol.Error.t -> unit
 val is_fenced : t -> bool
+val has_fenced_command : t -> bool
 val clear_fenced_command : t -> unit
 val stop : t -> unit
 val stopping : t -> unit Eio.Promise.t

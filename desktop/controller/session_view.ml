@@ -88,6 +88,7 @@ let stopping t = t.stopping.promise
 let is_stopping t = Signal.resolved t.stopping
 let current t = State.view t.latest
 let is_fenced t = t.fenced
+let has_fenced_command t = State.fenced_command t.latest
 
 let reports_work (session : P.Session.t) =
   Option.is_some session.active_operation
@@ -126,9 +127,9 @@ let replace t ~session ~pending ~fenced_command view =
   Signal.resolve changed
 ;;
 
-let publish t ~session ~pending view =
+let publish t ~session ~pending ~fenced_command view =
   if not (is_stopping t || is_fenced t)
-  then replace t ~session ~pending ~fenced_command:false view
+  then replace t ~session ~pending ~fenced_command view
 ;;
 
 let fence t ~command_in_flight failure =

@@ -28,6 +28,7 @@ module Pending : sig
 
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val original : t -> Agent_client.Connection.pending_command
+  val is_send : t -> bool
 end
 
 module Outcome : sig
@@ -42,6 +43,7 @@ type t
 val create : unit -> t
 val all : t -> Pending.t list
 val clear : t -> unit
+val transfer : t -> from:t -> unit
 val contains : t -> Pending.t -> bool
 val has_mutation : t -> Mutation.t -> bool
 
