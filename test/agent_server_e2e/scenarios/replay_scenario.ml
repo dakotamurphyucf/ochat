@@ -1058,6 +1058,12 @@ let test_bounded_history env environment =
       let initialized = negotiate connection in
       let handle = attach connection |> protocol_ok in
       let projection () = Agent_client.Session_handle.projection handle in
+      let projection_through (page : Handle.history_page) =
+        ignore
+          (await_projection env projection page.latest_event_sequence 500
+           : P.Public.Snapshot.Fields.t);
+        projection ()
+      in
       let current () =
         P.Public.Snapshot.fields (Agent_client.Projection.snapshot (projection ()))
       in
@@ -1094,7 +1100,7 @@ let test_bounded_history env environment =
         |> protocol_ok
       in
       check older.window.entries;
-      let before_append = projection () in
+      let before_append = projection_through older in
       (match Handle.history_page_status older ~projection:before_append with
        | Current -> ()
        | Awaiting_projection | Stale -> fail "older page did not match its attachment");
@@ -1144,10 +1150,10 @@ let test_bounded_history env environment =
       (match Handle.history_page_status anchored ~projection:before_append with
        | Awaiting_projection -> ()
        | Current | Stale -> fail "a newer page was visible before its durable basis");
-      (match Handle.history_page_status anchored ~projection:(projection ()) with
+      let before_edit = projection_through anchored in
+      (match Handle.history_page_status anchored ~projection:before_edit with
        | Current -> ()
        | Awaiting_projection | Stale -> fail "known append did not unlock the newer page");
-      let before_edit = projection () in
       let reattached =
         Projection.install_bounded_snapshot budget (Projection.snapshot before_edit)
         |> protocol_ok
@@ -1291,7 +1297,8 @@ let test_bounded_history env environment =
               anchor.content_revision))
         "live replacement did not advance the edited content revision";
       let fresh = Handle.history_page handle ~position:Latest |> protocol_ok in
-      (match Handle.history_page_status fresh ~projection:(projection ()) with
+      let after_replacement = projection_through fresh in
+      (match Handle.history_page_status fresh ~projection:after_replacement with
        | Current -> ()
        | Awaiting_projection | Stale -> fail "replacement did not admit a fresh page");
       (match Handle.history_page_status fresh ~projection:before_edit with
@@ -1305,7 +1312,7 @@ let test_bounded_history env environment =
         ~attachment:(Handle.attachment handle)
         ~budget
         ~before:(Projection.snapshot before_edit)
-        ~after:(Projection.snapshot (projection ()));
+        ~after:(Projection.snapshot after_replacement);
       (match Agent_client.Session_handle.history_page handle ~position:(At anchor) with
        | Error { code = Cursor_expired; _ } -> ()
        | Ok _ | Error _ -> fail "replaced anchor did not require refresh");
