@@ -410,17 +410,20 @@ let rec choose t host ~reference ~choose_session ~finish ~superseded =
          ~f:(fun () ->
            let open Result.Let_syntax in
            Option.iter reclaim ~f:Conversation.close;
-           if Option.is_some reference && not (current_route ())
+           if not (current_route ())
            then Ok None
            else (
              let%bind choice = choose_session () in
-             let%map outcome =
-               Creation.select
-                 host
-                 ~clock:(Eio.Stdenv.clock t.env)
-                 ~selection:choice.selection
-             in
-             Some (choice, outcome)))
+             if not (current_route ())
+             then Ok None
+             else (
+               let%map outcome =
+                 Creation.select
+                   host
+                   ~clock:(Eio.Stdenv.clock t.env)
+                   ~selection:choice.selection
+               in
+               Some (choice, outcome))))
          ~deliver:(fun result ->
            t.selecting <- false;
            publish t;

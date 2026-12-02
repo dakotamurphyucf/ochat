@@ -2,6 +2,7 @@
 """Qualify Sessions organization, catalog selection and exact search in the installed app."""
 
 import argparse
+import ctypes
 from pathlib import Path
 import subprocess
 import sys
@@ -22,10 +23,23 @@ def activate(mac, label, role="AXButton"):
 
 
 def choose(mac, child, label, value):
+    def expanded(expected):
+        node = mac.find(session.TITLE, label, "AXPopUpButton")
+        if not node:
+            return False
+        with session.retained(mac, node):
+            attribute = mac.attr(node, "AXExpanded")
+            if not attribute:
+                return False
+            with session.retained(mac, attribute):
+                get = mac.cf.CFBooleanGetValue
+                get.restype, get.argtypes = ctypes.c_bool, [ctypes.c_void_p]
+                return bool(get(attribute)) is expected
+
     activate(mac, label, "AXPopUpButton")
+    session.wait(lambda: expanded(True), f"open {label} choices", child)
     activate(mac, value, "AXStaticText")
-    session.wait(lambda: not session.find(mac, value, "AXStaticText"),
-                 "close the native choice list", child)
+    session.wait(lambda: expanded(False), f"close {label} choices", child)
 
 
 def press(mac, child, label):

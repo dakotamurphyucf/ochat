@@ -77,6 +77,19 @@ module Selection : sig
         ; session : P.Session.t
         }
 
+  type admission = private
+    { approval : Scope.approval
+    ; server_id : P.Id.Server.t
+    ; principal_id : P.Id.Principal.t
+    ; authentication_kind : string
+    ; subject : subject
+    }
+
+  (** Seal the selection during the live Library route after checking exact
+      durable approval. A later runtime owner must verify the same approval
+      and actual connection before admitting the operation. *)
+  val admission : t -> (admission, P.Error.t) Result.t
+
   val for_create
     :  Scope.t
     -> prompt:P.Prompt.t Offered.t

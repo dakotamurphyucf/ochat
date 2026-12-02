@@ -629,6 +629,7 @@ def create_saved(mac, child, name):
     mac.press(TITLE, "New session")
     wait(lambda: focused(mac, "Session name", "AXTextField"), "initial New Session focus", child)
     set_field(mac, "Session name", "AXTextField", name)
+    wait(lambda: enabled_button(mac, "Create session"), "authorized New Session selection", child)
     mac.press(TITLE, "Create session")
     wait(lambda: transcript_contains(mac, name) and find(mac, "Message", "AXTextArea"),
          "the exact new conversation", child)

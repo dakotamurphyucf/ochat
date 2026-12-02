@@ -194,6 +194,24 @@ module Selection = struct
     else Error (denied "This library selection has been retired.")
   ;;
 
+  type admission =
+    { approval : Scope.approval
+    ; server_id : P.Id.Server.t
+    ; principal_id : P.Id.Principal.t
+    ; authentication_kind : string
+    ; subject : subject
+    }
+
+  let admission t =
+    Result.map (Scope.check t.scope) ~f:(fun () ->
+      { approval = t.scope.approval
+      ; server_id = t.scope.server_id
+      ; principal_id = t.scope.principal_id
+      ; authentication_kind = t.scope.authentication_kind
+      ; subject = t.subject
+      })
+  ;;
+
   let for_create scope ~prompt ~workspace =
     let open Result.Let_syntax in
     let { Offered.scope = offered_prompt; data = (prompt : P.Prompt.t) } = prompt in
