@@ -1,6 +1,10 @@
 # OChat Desktop
 
-The workbench is an opt-in native macOS arm64 application. Open the package to see the Sessions library. When no runtime is connected, the library shows that status and an empty catalog. Runtime-backed session actions appear when the application mounts an authorized session client.
+The workbench is an opt-in native macOS arm64 application with a local Sessions library. Use **New session** to name a conversation, choose a workspace folder and select the ChatMD definition for **This Mac**. The app opens the same embedded runtime and provider configuration as the local terminal client. Set up a provider with the existing `ochat provider` commands before sending. Use **Connect This Mac** with the authorized workspace and definition to open retained sessions without creating another session.
+
+The first message can start a new session. Use **Start** explicitly when opening a previously stopped session. Return inserts a newline in the composer. **⌘Return** sends from the focused composer, and **Send** is available from the conversation. Closing the window retains this process’s unsent draft and leaves local work running. The Dock reopens the workbench. Quitting with active local work or an unsent draft asks for confirmation, including after the last window closes.
+
+The app keeps up to eight draft and reading positions for verified local sessions in memory. If all eight contain unsent text, open an existing conversation and send or clear its draft before opening another session.
 
 ## Build and open
 
@@ -51,3 +55,12 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 ```
 
 CI routes desktop smoke and integrated profiles through the same producer. The integrated profile additionally requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. A draft or unrelated change does not run native desktop qualification.
+
+To exercise the local session independently, launch the same extracted package with the session harness. The harness provisions the existing provider CLI in a private home and connects only to its loopback inference fixture. It creates through the native file pickers, submits Unicode from the focused composer, observes real streaming and tool activity, cancels the exact operation, then reconnects to retained history after an app restart. Its output directory holds both native captures and `session.json`.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/acceptance/session.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" \
+  --gpuio-prefix "$work/gpuio/prefix" --output "$work/local-session"
+```

@@ -50,7 +50,12 @@ type slots =
     its widget's public focus controller once mounted. Modal focus restoration
     uses GPUIO's native policy. *)
 val component
-  :  app:Gpuio_eio.App.t
+  :  ?initial_route:Route.t
+  -> ?on_route:(Route.t -> action)
+  -> ?overlay:
+       (layout:Layout.t -> resources:Resources.registered -> action Gpuio.View.t option)
+         Bonsai.Cont.t
+  -> app:Gpuio_eio.App.t
   -> resources:Resources.t
   -> window:Gpuio_eio.App.Window.t
   -> initial_width:float

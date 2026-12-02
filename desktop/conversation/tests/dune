@@ -1,0 +1,12 @@
+(library
+ (name conversation_view_test)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  ochat.agent_protocol
+  ochat.history_entry
+  ochat_desktop_conversation)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests))

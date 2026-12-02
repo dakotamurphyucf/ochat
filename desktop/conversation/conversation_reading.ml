@@ -1,0 +1,103 @@
+open! Core
+open Gpuio
+module Var = Bonsai.Cont.Expert.Var
+module Effect = Bonsai.Effect
+
+module Timeline = struct
+  type t =
+    | Latest
+    | Earlier of Key.t
+end
+
+type bookmark =
+  | Tail
+  | Row of Key.t * float
+
+type request =
+  { serial : int64
+  ; latest : bookmark option
+  ; earlier : (Key.t * bookmark) option
+  }
+
+type t =
+  { expanded : string list Var.t
+  ; request : request Var.t
+  ; on_change : unit -> unit
+  ; mutable canonical : bookmark option
+  ; mutable older : (Key.t * bookmark) option
+  }
+
+type presentation =
+  { owner : t
+  ; expanded : string list
+  ; request : request
+  }
+
+let create ?(on_change = fun () -> ()) () =
+  { expanded = Var.create []
+  ; request = Var.create { serial = 1L; latest = Some Tail; earlier = None }
+  ; on_change
+  ; canonical = None
+  ; older = None
+  }
+;;
+
+let observe (t : t) =
+  Bonsai.Cont.map2
+    (Var.value t.expanded)
+    (Var.value t.request)
+    ~f:(fun expanded request -> { owner = t; expanded; request })
+;;
+
+let current (t : t) =
+  { owner = t; expanded = Var.get t.expanded; request = Var.get t.request }
+;;
+
+let issue (t : t) ~latest ~earlier =
+  Var.update t.request ~f:(fun t -> { serial = Int64.succ t.serial; latest; earlier });
+  t.on_change ()
+;;
+
+let restore t = issue t ~latest:t.canonical ~earlier:t.older
+
+let latest t =
+  t.canonical <- Some Tail;
+  issue t ~latest:t.canonical ~earlier:None
+;;
+
+let is_open t row = List.mem t.expanded row ~equal:String.equal
+
+let toggle t row =
+  Effect.of_thunk (fun () ->
+    Var.update t.owner.expanded ~f:(fun expanded ->
+      if List.mem expanded row ~equal:String.equal
+      then List.filter expanded ~f:(fun value -> not (String.equal row value))
+      else row :: List.take expanded 23);
+    t.owner.on_change ())
+;;
+
+let scroll t ~(timeline : Timeline.t) ~contains =
+  let { serial; latest; earlier } = t.request in
+  let anchor =
+    match timeline with
+    | Latest -> latest
+    | Earlier page ->
+      Option.bind earlier ~f:(fun (window, bookmark) ->
+        Option.some_if (Key.equal page window) bookmark)
+  in
+  Option.bind anchor ~f:(function
+    | Row (row, offset) when contains row ->
+      Virtual_list.Scroll_request.to_row ~serial ~offset row |> Or_error.ok
+    | Tail | Row _ ->
+      (match timeline with
+       | Latest -> Virtual_list.Scroll_request.to_end ~serial () |> Or_error.ok
+       | Earlier _ -> None))
+;;
+
+let on_viewport t ~(timeline : Timeline.t) (view : Virtual_list.Viewport.t) =
+  Effect.of_thunk (fun () ->
+    let anchor = Option.map view.anchor ~f:(fun (row, offset) -> Row (row, offset)) in
+    match timeline with
+    | Latest -> t.owner.canonical <- (if view.at_end then Some Tail else anchor)
+    | Earlier page -> t.owner.older <- Option.map anchor ~f:(fun anchor -> page, anchor))
+;;

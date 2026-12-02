@@ -4,6 +4,9 @@ open Gpuio
 module Icon = struct
   type t =
     | Brand
+    | Bot
+    | Close
+    | User_round
     | Sessions
     | Sidebar
     | Search
@@ -21,6 +24,9 @@ module Icon = struct
 
   let file = function
     | Brand -> "brand.svg"
+    | Bot -> "bot.svg"
+    | Close -> "x.svg"
+    | User_round -> "user-round.svg"
     | Sessions -> "sessions.svg"
     | Sidebar -> "sidebar.svg"
     | Search -> "search.svg"
@@ -102,6 +108,9 @@ let icon t name ~size ~color ?on_change () =
          ?on_change
          ~style:(icon_style size [])
          (Image.Config.create ~asset ~description ())
+     | Bot
+     | Close
+     | User_round
      | Sessions
      | Sidebar
      | Search

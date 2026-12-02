@@ -555,19 +555,61 @@ type history_page =
   ; generation : int
   ; revision : int64
   ; latest_event_sequence : int64
+  ; basis : Projection.history_basis
   }
+
+type history_page_status =
+  | Current
+  | Awaiting_projection
+  | Stale
+
+let history_page_status page ~projection =
+  let open Agent_protocol in
+  let fields = Public.Snapshot.fields (Projection.snapshot projection) in
+  match Projection.synchronization projection with
+  | Snapshot_required _ -> Stale
+  | Current ->
+    if
+      (not (Projection.same_history_basis projection page.basis))
+      || not (Int.equal page.generation fields.session.generation)
+    then
+      Stale
+      (* Commits without a durable event can advance the revision at the
+       same sequence. Only a newer sequence has notifications to await. *)
+    else if Int64.(page.latest_event_sequence > fields.latest_event_sequence)
+    then Awaiting_projection
+    else Current
+;;
+
+let expired_history_read () =
+  Agent_protocol.Error.create
+    Cursor_expired
+    ~message:"history changed while reading this page"
+    ~retryable:true
+    ()
+;;
 
 let history_page t ~position =
   let module P = Agent_protocol in
   let open Result.Let_syntax in
-  let%bind budget, attachment =
+  let%bind budget, attachment, basis, floor_revision, floor_sequence =
     Eio.Mutex.use_ro t.mutex (fun () ->
       if t.closed
       then Error (interrupted "session attachment is unavailable")
       else (
-        match Projection.history_budget t.projection with
-        | Some budget -> Ok (budget, t.attachment)
-        | None -> Error (history_unavailable ())))
+        match
+          Projection.synchronization t.projection, Projection.history_budget t.projection
+        with
+        | Current, Some budget ->
+          let fields = P.Public.Snapshot.fields (Projection.snapshot t.projection) in
+          Ok
+            ( budget
+            , t.attachment
+            , Projection.history_basis t.projection
+            , fields.revision
+            , fields.latest_event_sequence )
+        | Current, None -> Error (history_unavailable ())
+        | Snapshot_required failure, _ -> Error failure))
   in
   let history =
     P.History.Window_request.subscribed ~attachment_id:attachment.id ~budget ~position
@@ -583,15 +625,26 @@ let history_page t ~position =
     let fields = P.Public.Snapshot.fields snapshot in
     if not (P.Id.Session.equal fields.session.id t.session_id)
     then Error (P.Error.invalid_request "bounded history page belongs to another session")
-    else if Eio.Mutex.use_ro t.mutex (fun () -> t.closed)
-    then Error (interrupted "session attachment closed during history read")
+    else if
+      Int64.(
+        fields.revision < floor_revision || fields.latest_event_sequence < floor_sequence)
+    then Error (expired_history_read ())
     else
-      Ok
-        { window = fields.canonical_history
-        ; generation = fields.session.generation
-        ; revision = fields.revision
-        ; latest_event_sequence = fields.latest_event_sequence
-        }
+      Eio.Mutex.use_ro t.mutex (fun () ->
+        if t.closed
+        then Error (interrupted "session attachment closed during history read")
+        else (
+          let page =
+            { window = fields.canonical_history
+            ; generation = fields.session.generation
+            ; revision = fields.revision
+            ; latest_event_sequence = fields.latest_event_sequence
+            ; basis
+            }
+          in
+          match history_page_status page ~projection:t.projection with
+          | Current | Awaiting_projection -> Ok page
+          | Stale -> Error (expired_history_read ())))
   | _ -> Error (P.Error.invalid_request "unexpected bounded history page result")
 ;;
 

@@ -918,8 +918,87 @@ let check_wire_events env stream ~session_id ~through_sequence ~cap =
   read 64
 ;;
 
+let require_history_read_floor ~sw ~clock ~initialized ~attachment ~budget ~before ~after =
+  let module P = Agent_protocol in
+  let module Client = Agent_client in
+  let fields = P.Public.Snapshot.fields after in
+  let reply = ref before in
+  let notifications = Eio.Stream.create 1 in
+  let non_history response =
+    P.Public.Result.Non_history.of_internal response
+    |> Result.map ~f:(fun value -> P.Public.Result.Non_history value)
+  in
+  let request = function
+    | P.Command.Protocol_initialize _ -> non_history (Protocol_initialize initialized)
+    | Session_attach _ ->
+      Ok
+        (P.Public.Result.Session_attach
+           { attachment
+           ; replay = Bounded_snapshot { snapshot = after; budget }
+           ; latest_event_sequence = fields.latest_event_sequence
+           ; reclaim_token = None
+           })
+    | Session_get _ -> Ok (P.Public.Result.Session_get !reply)
+    | Session_detach _ ->
+      non_history
+        (Session_detach
+           { revision = fields.revision
+           ; latest_event_sequence = fields.latest_event_sequence
+           })
+    | _ -> Error (P.Error.invalid_request "unexpected history floor fixture request")
+  in
+  let connection =
+    Client.Transport.create
+      ~request
+      ~next_notification:(fun () -> Eio.Stream.take notifications)
+      ~close:Fn.ignore
+    |> Client.Connection.create
+  in
+  ignore
+    (Client.Session_handle.initialize_with_features
+       connection
+       ~implementation_name:"bounded-history-floor"
+       ~implementation_version:"dev"
+       ~features:[ P.History_budget.feature ]
+     |> protocol_ok
+     : P.Initialize.Response.t);
+  let handle =
+    Client.Session_handle.attach
+      ~sw
+      ~clock
+      ~connection
+      ~session_id:fields.session.id
+      ~mode:Read_only
+      ~history_budget:budget
+      ()
+    |> protocol_ok
+  in
+  Exn.protect
+    ~finally:(fun () ->
+      Client.Session_handle.close handle;
+      Client.Connection.close connection)
+    ~f:(fun () ->
+      (match Client.Session_handle.history_page handle ~position:Latest with
+       | Error { code = Cursor_expired; _ } -> ()
+       | Ok _ | Error _ -> fail "a regressing page acquired the post-replacement basis");
+      reply := after;
+      let fresh =
+        Client.Session_handle.history_page handle ~position:Latest |> protocol_ok
+      in
+      match
+        Client.Session_handle.history_page_status
+          fresh
+          ~projection:(Client.Session_handle.projection handle)
+      with
+      | Current -> ()
+      | Awaiting_projection | Stale ->
+        fail "a page at the admitted read floor was rejected")
+;;
+
 let test_bounded_history env environment =
   let module P = Agent_protocol in
+  let module Handle = Agent_client.Session_handle in
+  let module Projection = Agent_client.Projection in
   let fixture = fixture env environment "bounded-history" ~retained_events:4 in
   let cap = 8_192 in
   let requested =
@@ -973,11 +1052,18 @@ let test_bounded_history env environment =
         in
         require
           (initialized.limits.max_event_bytes = cap)
-          "bounded frame cap was not negotiated"
+          "bounded frame cap was not negotiated";
+        initialized
       in
-      negotiate connection;
+      let initialized = negotiate connection in
       let handle = attach connection |> protocol_ok in
       let projection () = Agent_client.Session_handle.projection handle in
+      let projection_through (page : Handle.history_page) =
+        ignore
+          (await_projection env projection page.latest_event_sequence 500
+           : P.Public.Snapshot.Fields.t);
+        projection ()
+      in
       let current () =
         P.Public.Snapshot.fields (Agent_client.Projection.snapshot (projection ()))
       in
@@ -1014,6 +1100,10 @@ let test_bounded_history env environment =
         |> protocol_ok
       in
       check older.window.entries;
+      let before_append = projection_through older in
+      (match Handle.history_page_status older ~projection:before_append with
+       | Current -> ()
+       | Awaiting_projection | Stale -> fail "older page did not match its attachment");
       let item = List.last_exn older.window.entries in
       let anchor =
         P.History.Window_request.
@@ -1041,6 +1131,9 @@ let test_bounded_history env environment =
         await_projection env projection session.summary.latest_event_sequence 500
       in
       check live.canonical_history.entries;
+      (match Handle.history_page_status older ~projection:(projection ()) with
+       | Current -> ()
+       | Awaiting_projection | Stale -> fail "ordinary append interrupted earlier reading");
       (match
          Agent_client.Session_handle.history_page handle ~position:(Continue cursor)
        with
@@ -1054,8 +1147,66 @@ let test_bounded_history env environment =
         (List.exists anchored.window.entries ~f:(fun entry ->
            P.History.Id.equal entry.id anchor.id))
         "an append displaced an exact older reading anchor";
+      (match Handle.history_page_status anchored ~projection:before_append with
+       | Awaiting_projection -> ()
+       | Current | Stale -> fail "a newer page was visible before its durable basis");
+      let before_edit = projection_through anchored in
+      (match Handle.history_page_status anchored ~projection:before_edit with
+       | Current -> ()
+       | Awaiting_projection | Stale -> fail "known append did not unlock the newer page");
+      let reattached =
+        Projection.install_bounded_snapshot budget (Projection.snapshot before_edit)
+        |> protocol_ok
+      in
+      (match Handle.history_page_status anchored ~projection:reattached with
+       | Stale -> ()
+       | Current | Awaiting_projection ->
+         fail "identical snapshot counters reused another projection's page");
+      let last_observed = Projection.snapshot before_edit |> P.Public.Snapshot.fields in
+      let require_invalidated ~kind ~visibility ~body =
+        let envelope =
+          P.Event.Durable.
+            { session_id = last_observed.session.id
+            ; sequence = Int64.succ last_observed.latest_event_sequence
+            ; revision = Int64.succ last_observed.revision
+            ; timestamp = last_observed.session.updated_at
+            ; kind
+            ; visibility
+            ; payload = `Null
+            }
+        in
+        let event =
+          P.Public.Durable.of_internal_envelope
+            envelope
+            ~body
+            ~instruction_status:None
+            ~extension_status:None
+            ~replacement_snapshot:None
+          |> protocol_ok
+        in
+        let changed = Projection.apply_event before_edit event |> protocol_ok in
+        match Handle.history_page_status anchored ~projection:changed with
+        | Stale -> ()
+        | Current | Awaiting_projection ->
+          raise_s
+            [%sexp
+              "authority change left old history visible", (kind : P.Event.Durable.kind)]
+      in
+      require_invalidated ~kind:Grant_revoked ~visibility:Hidden ~body:Hidden;
+      let other_creator =
+        P.Id.Principal.of_string "pri_bounded_new_creator" |> protocol_ok
+      in
+      let authority_update =
+        P.Public.Durable.Shared_payload.of_internal
+          (Session_updated { last_observed.session with creator = Some other_creator })
+        |> protocol_ok
+      in
+      require_invalidated
+        ~kind:Session_updated
+        ~visibility:Full
+        ~body:(Full (Shared authority_update));
       let foreign = connect_typed ~sw env fixture in
-      negotiate foreign;
+      ignore (negotiate foreign : P.Initialize.Response.t);
       let attachment_id = (Agent_client.Session_handle.attachment handle).id in
       let history =
         P.History.Window_request.subscribed ~attachment_id ~budget ~position:(At anchor)
@@ -1095,6 +1246,13 @@ let test_bounded_history env environment =
       let replaced =
         await_projection env projection after_edit.latest_event_sequence 500
       in
+      require
+        (Int.equal anchored.generation replaced.session.generation)
+        "editing earlier history unexpectedly changed the generation";
+      (match Handle.history_page_status anchored ~projection:(projection ()) with
+       | Stale -> ()
+       | Current | Awaiting_projection ->
+         fail "an earlier page survived a same-generation history replacement");
       check_wire_events
         env
         wire
@@ -1138,6 +1296,29 @@ let test_bounded_history env environment =
               last.content_revision
               anchor.content_revision))
         "live replacement did not advance the edited content revision";
+      let fresh = Handle.history_page handle ~position:Latest |> protocol_ok in
+      let after_replacement = projection_through fresh in
+      let observed = Projection.snapshot after_replacement |> P.Public.Snapshot.fields in
+      require
+        (Int64.equal fresh.latest_event_sequence observed.latest_event_sequence
+         && Int64.(fresh.revision > observed.revision))
+        "raw detach did not advance revision without a durable notification";
+      (match Handle.history_page_status fresh ~projection:after_replacement with
+       | Current -> ()
+       | Awaiting_projection | Stale ->
+         fail "a notification-free revision hid a freshly authorized page");
+      (match Handle.history_page_status fresh ~projection:before_edit with
+       | Stale -> ()
+       | Current | Awaiting_projection ->
+         fail "a page from after the replacement appeared in the old projection lineage");
+      require_history_read_floor
+        ~sw
+        ~clock:(Eio.Stdenv.clock env)
+        ~initialized
+        ~attachment:(Handle.attachment handle)
+        ~budget
+        ~before:(Projection.snapshot before_edit)
+        ~after:(Projection.snapshot after_replacement);
       (match Agent_client.Session_handle.history_page handle ~position:(At anchor) with
        | Error { code = Cursor_expired; _ } -> ()
        | Ok _ | Error _ -> fail "replaced anchor did not require refresh");
@@ -1147,7 +1328,7 @@ let test_bounded_history env environment =
         generate_events writer { session with summary = after_edit.session } 5
       in
       let recovered = connect_typed ~sw env fixture in
-      negotiate recovered;
+      ignore (negotiate recovered : P.Initialize.Response.t);
       let handle =
         attach recovered ~after_sequence:initial.latest_event_sequence |> protocol_ok
       in
@@ -1171,7 +1352,7 @@ let test_bounded_history env environment =
       Agent_client.Session_handle.close handle;
       Agent_client.Connection.close recovered;
       let current = ref (connect_typed ~sw env fixture) in
-      negotiate !current;
+      ignore (negotiate !current : P.Initialize.Response.t);
       let ready, allow_reconnect = Eio.Promise.create () in
       let reconnect () =
         Eio.Promise.await ready;

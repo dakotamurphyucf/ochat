@@ -4,3 +4,27 @@ val unavailable
   :  resources:Resources.registered
   -> layout:Workbench.Layout.t
   -> Workbench.content
+
+type row =
+  { key : Gpuio.Key.t
+  ; name : string
+  ; status : string
+  ; open_session : unit -> Workbench.action
+  }
+
+type catalog =
+  | Unavailable of string
+  | Loading
+  | Ready of
+      { rows : row list
+      ; more : bool
+      }
+
+val render
+  :  resources:Resources.registered
+  -> layout:Workbench.Layout.t
+  -> workspace:string option
+  -> catalog:catalog
+  -> configure:(unit -> Workbench.action) option
+  -> new_session:(unit -> Workbench.action) option
+  -> Workbench.content

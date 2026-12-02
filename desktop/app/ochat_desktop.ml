@@ -42,42 +42,36 @@ let () =
      | System_mono -> Eio.traceln "OChat Desktop fonts: system monospace");
     let resource_dir = Eio.Path.(Eio.Stdenv.fs env / !resources) in
     let resources = Resources.load resource_dir in
-    let slots =
-      Bonsai.Cont.return (fun ~layout:_ ~resources ->
-        { Workbench.library =
-            (fun context -> Session_library.unavailable ~resources ~layout:context.layout)
-        ; conversation = None
-        ; studio = None
-        ; runtime_hosts = None
-        ; sidebar = None
-        ; status = "No runtime connected"
-        })
-    in
+    let state = Desktop_state.create ~env ~app in
     let current_window = ref None in
     let open_window () =
-      let window =
-        App.open_window
-          app
-          ~chrome:Custom
-          ~title:"OChat Desktop"
-          ~width:!width
-          ~height:!height
-          (fun window ->
-             Workbench.component
-               ~app
-               ~resources
-               ~window
-               ~initial_width:!width
-               ~initial_height:!height
-               ~slots)
-        |> Or_error.ok_exn
-      in
-      current_window := Some window
+      App.open_window
+        app
+        ~focus:true
+        ~chrome:Custom
+        ~title:"OChat Desktop"
+        ~width:!width
+        ~height:!height
+        (fun window ->
+           Desktop_view.component
+             state
+             ~app
+             ~resources
+             ~window
+             ~width:!width
+             ~height:!height)
+      |> Or_error.map ~f:(fun window ->
+        current_window := Some window;
+        Desktop_state.bind_window state window;
+        App.Window.set_close_handler window (Desktop_state.close_window state))
     in
-    App.on_reopen app (fun () ->
+    let reveal () =
       match !current_window with
       | Some window when not (App.Window.is_closed window) ->
-        Effect.map (App.Window.command window Activate) ~f:ignore
-      | None | Some _ -> Effect.of_thunk open_window);
-    open_window ())
+        Effect.map (App.Window.command window Activate) ~f:Result.is_ok
+      | None | Some _ -> Effect.of_thunk (fun () -> Result.is_ok (open_window ()))
+    in
+    App.on_reopen app (fun () -> Effect.map (reveal ()) ~f:ignore);
+    App.set_quit_handler app (fun () -> Desktop_state.request_quit state ~reveal);
+    open_window () |> Or_error.ok_exn)
 ;;

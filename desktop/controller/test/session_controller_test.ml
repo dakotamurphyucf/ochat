@@ -852,6 +852,19 @@ let quit_during_reconnect () =
   print_endline "quit cancels and joins an in-flight reconnect candidate"
 ;;
 
+exception Application_scope_closed
+
+let retained_expected connection target =
+  let session_id = P.Session_ref.session_id target in
+  match
+    C.Connection.request connection (Session_get { session_id; history = None }) |> ok
+  with
+  | Session_get snapshot ->
+    let observation = (P.Public.Snapshot.fields snapshot).lifecycle |> Option.value_exn in
+    P.Session_lifecycle.Observation.expected observation
+  | _ -> failwith "unexpected retained observation"
+;;
+
 let reopen_owned_host () =
   with_fixture (fun env sw (options : Embedded.options) ->
     let root =
@@ -870,36 +883,71 @@ let reopen_owned_host () =
         Int.incr provider_calls;
         Seq.empty)
     in
-    let target =
-      Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
-        let controller =
-          start_controller
-            env
-            runtime
-            (Create (Embedded.session_spec options |> ok))
-            Read_write
-        in
-        let binding = Controller.bind controller |> ok in
-        let state, (projection, _) = ready binding in
-        (match (fields projection).session.observed_state with
-         | Stopped -> ()
-         | _ -> failwith "creating a stopped session started it");
-        Ok (State.session state |> Option.value_exn))
-      |> ok
-    in
+    let ready_for_quit, prepared = Eio.Promise.create () in
+    let stopping, request_stop = Eio.Promise.create () in
+    let joined, finish = Eio.Promise.create () in
+    Eio.Fiber.fork ~sw (fun () ->
+      (try
+         Eio.Cancel.sub (fun application_scope ->
+           Eio.Cancel.protect (fun () ->
+             Eio.Switch.run (fun host_switch ->
+               Runtime.with_local
+                 ~sw:host_switch
+                 ~env
+                 ~daemon_options
+                 options
+                 ~f:(fun runtime ->
+                   let spec = Embedded.session_spec options |> ok in
+                   let first = start_controller env runtime (Create spec) Read_write in
+                   let first_binding = Controller.bind first |> ok in
+                   let state, (projection, _) = ready first_binding in
+                   (match (fields projection).session.observed_state with
+                    | Stopped -> ()
+                    | _ -> failwith "creating a stopped session started it");
+                   let target = State.session state |> Option.value_exn in
+                   Controller.close first;
+                   let second = start_controller env runtime (Create spec) Read_write in
+                   let second_binding = Controller.bind second |> ok in
+                   let second_state, _ = ready second_binding in
+                   assert (
+                     not
+                       (P.Session_ref.equal
+                          target
+                          (State.session second_state |> Option.value_exn)));
+                   Controller.close second;
+                   let connection, _ =
+                     Runtime.connect runtime ~max_inbound_event_bytes:None
+                     |> Result.map_error ~f:(function
+                         | Unavailable error | Authority_changed error -> error)
+                     |> ok
+                   in
+                   let expected =
+                     Exn.protect
+                       ~f:(fun () -> retained_expected connection target)
+                       ~finally:(fun () -> C.Connection.close connection)
+                   in
+                   let reopened =
+                     start_controller env runtime (Select_retained expected) Read_write
+                   in
+                   let binding = Controller.bind reopened |> ok in
+                   let reopened_state, _ = ready binding in
+                   [%test_eq: P.Session_ref.t]
+                     (State.session reopened_state |> Option.value_exn)
+                     target;
+                   Eio.Promise.resolve prepared (application_scope, target);
+                   Eio.Promise.await stopping;
+                   Ok ())
+               |> ok)))
+       with
+       | Eio.Cancel.Cancelled Application_scope_closed -> ());
+      Eio.Promise.resolve finish ());
+    let application_scope, target = Eio.Promise.await ready_for_quit in
+    Eio.Cancel.cancel application_scope Application_scope_closed;
+    Eio.Promise.resolve request_stop ();
+    Eio.Promise.await joined;
     let expected =
       Embedded.with_local_host ~sw ~env ~daemon_options options ~f:(fun host ->
-        let session_id = P.Session_ref.session_id target in
-        let probe = Embedded.host_connection host in
-        match
-          C.Connection.request probe (Session_get { session_id; history = None }) |> ok
-        with
-        | Session_get snapshot ->
-          let observation =
-            (P.Public.Snapshot.fields snapshot).lifecycle |> Option.value_exn
-          in
-          Ok (P.Session_lifecycle.Observation.expected observation)
-        | _ -> failwith "unexpected retained observation")
+        Ok (retained_expected (Embedded.host_connection host) target))
       |> ok
     in
     Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->

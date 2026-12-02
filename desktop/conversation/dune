@@ -1,0 +1,19 @@
+(library
+ (name ochat_desktop_conversation)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  bonsai
+  core
+  digestif
+  gpuio
+  jsonaf
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.markdown_fences
+  ochat.history_entry
+  ochat.transcript
+  ochat_desktop_session
+  ochat_desktop_ui)
+ (preprocess
+  (pps ppx_jane)))

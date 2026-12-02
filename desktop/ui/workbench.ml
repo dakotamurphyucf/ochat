@@ -171,10 +171,23 @@ let forward_id = current "ochat.view.forward"
 let close_id = current "ochat.window.close"
 let quit_id = current "ochat.application.quit"
 
-let command ?(enabled = true) ?checked ?(shortcuts = []) id ~label on_invoke =
+let command
+      ?(enabled = true)
+      ?checked
+      ?(shortcuts = [])
+      ?(in_editor = false)
+      id
+      ~label
+      on_invoke
+  =
   let shortcuts =
     List.map shortcuts ~f:(fun shortcut ->
-      Shortcut.create ~key:shortcut ~modifiers:[ Primary ] ~text_input:Never ()
+      let priority, text_input =
+        if in_editor
+        then Shortcut.Priority.Override, Shortcut.Text_input.Modified_only
+        else Native_first, Never
+      in
+      Shortcut.create ~key:shortcut ~modifiers:[ Primary ] ~priority ~text_input ()
       |> Or_error.ok_exn)
   in
   Command.create ~id ~label ~enabled ?checked ~shortcuts ~on_invoke () |> Or_error.ok_exn
@@ -502,7 +515,7 @@ let launcher layout destinations ~dismiss =
     ()
 ;;
 
-let render ~app ~window resources layout model slots dispatch =
+let render ~app ~window ~extra_overlay resources layout model slots dispatch =
   let compact = Layout.compact layout in
   let destinations = destinations slots in
   let destination, render_route =
@@ -551,6 +564,7 @@ let render ~app ~window resources layout model slots dispatch =
              toggle
          ; command
              ~shortcuts:[ "k" ]
+             ~in_editor:true
              launcher_id
              ~label:"Search or run a command"
              open_launcher
@@ -561,10 +575,18 @@ let render ~app ~window resources layout model slots dispatch =
              forward_id
              ~label:"Go forward"
              go_forward
-         ; command ~shortcuts:[ "w" ] close_id ~label:"Close Window" (fun () ->
-             Effect.of_thunk (fun () -> App.Window.request_close window))
-         ; command ~shortcuts:[ "q" ] quit_id ~label:"Quit OChat" (fun () ->
-             Effect.of_thunk (fun () -> App.request_quit app))
+         ; command
+             ~shortcuts:[ "w" ]
+             ~in_editor:true
+             close_id
+             ~label:"Close Window"
+             (fun () -> Effect.of_thunk (fun () -> App.Window.request_close window))
+         ; command
+             ~shortcuts:[ "q" ]
+             ~in_editor:true
+             quit_id
+             ~label:"Quit OChat"
+             (fun () -> Effect.of_thunk (fun () -> App.request_quit app))
          ])
     |> Or_error.ok_exn
   in
@@ -715,10 +737,22 @@ let render ~app ~window resources layout model slots dispatch =
          (bars @ [ main ])
      ; ax status ~label:slots.status Status
      ]
-     @ overlay)
+     @ overlay
+     @ Option.to_list extra_overlay)
 ;;
 
-let component ~app ~resources ~window ~initial_width ~initial_height ~slots graph =
+let component
+      ?(initial_route = Route.Library)
+      ?(on_route = fun _ -> Effect.Ignore)
+      ?(overlay = Cont.return (fun ~layout:_ ~resources:_ -> None))
+      ~app
+      ~resources
+      ~window
+      ~initial_width
+      ~initial_height
+      ~slots
+      graph
+  =
   let open Cont.Let_syntax in
   let layout =
     Cont.Expert.Var.create
@@ -726,10 +760,15 @@ let component ~app ~resources ~window ~initial_width ~initial_height ~slots grap
   in
   let model, dispatch =
     Cont.state_machine0
-      ~default_model:Model.initial
+      ~default_model:{ Model.initial with destination = initial_route }
       ~apply_action:(fun _ model action -> Model.apply model action)
       graph
   in
+  let route =
+    let%arr model = model in
+    model.Model.destination
+  in
+  Cont.Edge.on_change ~equal:Route.equal route ~callback:(Cont.return on_route) graph;
   let registered, publish = Cont.state Resources.empty graph in
   let on_activate =
     let%arr publish = publish
@@ -758,10 +797,12 @@ let component ~app ~resources ~window ~initial_width ~initial_height ~slots grap
   and model = model
   and registered = registered
   and dispatch = dispatch
-  and slots = slots in
+  and slots = slots
+  and overlay = overlay in
   render
     ~app
     ~window
+    ~extra_overlay:(overlay ~layout:viewport ~resources:registered)
     registered
     viewport
     model

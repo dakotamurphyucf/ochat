@@ -76,7 +76,7 @@ let cover_lines () =
     bars
 ;;
 
-let header resources ~layout =
+let header resources ~layout ~workspace ~new_session =
   let width = Workbench.Layout.width layout in
   let compact = Workbench.Layout.compact layout in
   let emblem_size = if compact then 40. else 50. in
@@ -120,10 +120,36 @@ let header resources ~layout =
       [ title
       ; View.text
           ~style:(style [ Font_size 13.; Foreground (rgb 0xc8cce3) ])
-          "OChat workspace"
+          (Option.value workspace ~default:"OChat workspace")
       ]
   in
-  View.row
+  let icon_and_text =
+    View.row
+      ~style:
+        (style [ Gap (px (if compact then 11. else 16.)); Align_items Center; Grow 1. ])
+      [ emblem; text ]
+  in
+  let narrow = Float.(width <= 445.) in
+  let create =
+    Option.map new_session ~f:(fun on_press ->
+      let button =
+        Theme.button
+          ~key:(Key.of_string_exn "new-session")
+          ~kind:Primary_button
+          ~compact
+          ~label:"New session"
+          ~on_press
+          ()
+      in
+      if narrow
+      then
+        View.row
+          ~style:(style [ Width (Length.percent_exn 100.); Justify_content End ])
+          [ button ]
+      else button)
+  in
+  let cover = if narrow then View.column else View.row in
+  cover
     ~style:
       (style
          [ Position Relative
@@ -137,13 +163,30 @@ let header resources ~layout =
          ; Border_width 1.
          ; Border_color (rgb 0x46516a)
          ; Background (Theme.gradient ~angle:108. 0x2c2c44 0x202532)
-         ; Align_items Center
+         ; Align_items (if narrow then Start else Center)
          ; Overflow Hidden
          ])
-    ((if compact then [] else [ cover_lines () ]) @ [ emblem; text ])
+    ((if compact then [] else [ cover_lines () ])
+     @ [ icon_and_text ]
+     @ Option.to_list create)
 ;;
 
-let unavailable ~resources ~layout =
+type row =
+  { key : Key.t
+  ; name : string
+  ; status : string
+  ; open_session : unit -> Workbench.action
+  }
+
+type catalog =
+  | Unavailable of string
+  | Loading
+  | Ready of
+      { rows : row list
+      ; more : bool
+      }
+
+let render ~resources ~layout ~workspace ~catalog ~configure ~new_session =
   let compact = Workbench.Layout.compact layout in
   let width = Workbench.Layout.width layout in
   let inset =
@@ -160,7 +203,7 @@ let unavailable ~resources ~layout =
     then 22.
     else Float.min 37. (Float.max 25. (width *. 0.0265))
   in
-  let empty =
+  let panel ~title ~detail ~action =
     View.column
       ~style:
         (style
@@ -175,32 +218,94 @@ let unavailable ~resources ~layout =
            ; solid (rgb 0x1d1c25)
            ; Gap (px 9.)
            ])
-      [ Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) ()
-      ; role (Theme.text ~size:20. ~weight:680 "Connect a runtime") (Heading 2)
-      ; View.text
+      ([ Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) ()
+       ; role (Theme.text ~size:20. ~weight:680 title) (Heading 2)
+       ; View.text
+           ~style:
+             (style
+                (Theme.text_style ~size:14. ~weight:500 ~tone:Secondary
+                 @ [ Text_align Center ]))
+           detail
+       ]
+       @ Option.to_list action)
+  in
+  let invitation action label =
+    Option.map action ~f:(fun on_press ->
+      Theme.button ~kind:Primary_button ~compact ~label ~on_press ())
+  in
+  let panel =
+    match catalog with
+    | Unavailable detail ->
+      Some
+        (panel
+           ~title:"Connect a runtime"
+           ~detail
+           ~action:(invitation configure "Connect This Mac"))
+    | Loading ->
+      Some
+        (panel
+           ~title:"Loading sessions"
+           ~detail:"Checking the local runtime."
+           ~action:None)
+    | Ready { rows = []; _ } ->
+      Some
+        (panel
+           ~title:"Start your first session"
+           ~detail:"Choose an agent definition and the host that will run it."
+           ~action:(invitation new_session "Choose an agent"))
+    | Ready { rows = _ :: _; _ } -> None
+  in
+  let empty_rows text =
+    View.row
+      ~style:
+        (style
+           [ Min_height (px 55.)
+           ; Padding (px 10.)
+           ; Align_items Center
+           ; Justify_content Center
+           ; Border_top_width 1.
+           ; Border_color Theme.line
+           ])
+      [ Theme.text ~size:13. ~tone:Secondary text ]
+  in
+  let rows =
+    match catalog with
+    | Ready { rows = _ :: _ as rows; more } ->
+      List.map rows ~f:(fun row ->
+        View.button_with_content
+          ~key:row.key
+          ~accessible_name:row.name
           ~style:
             (style
-               (Theme.text_style ~size:14. ~weight:500 ~tone:Secondary
-                @ [ Text_align Center ]))
-          "Your sessions will appear here after connecting."
-      ]
+               [ Display Flex
+               ; Width (pct 100.)
+               ; Min_height (px 52.)
+               ; Padding (px 10.)
+               ; Gap (px 10.)
+               ; Align_items Center
+               ; Border_top_width 1.
+               ; Border_color Theme.line
+               ])
+          ~on_click:row.open_session
+          (View.row
+             ~style:(style [ Gap (px 10.); Align_items Center; Width (pct 100.) ])
+             [ Resources.icon resources Messages ~size:17. ~color:(Theme.color Accent) ()
+             ; View.column
+                 ~style:(style [ Min_width (px 0.); Grow 1.; Gap (px 3.) ])
+                 [ Theme.text ~weight:650 row.name
+                 ; Theme.text ~size:12. ~tone:Secondary row.status
+                 ]
+             ])
+        |> Or_error.ok_exn)
+      @ if more then [ empty_rows "More sessions are stored on This Mac." ] else []
+    | Ready { rows = []; _ } -> [ empty_rows "No sessions yet." ]
+    | Loading -> [ empty_rows "Refreshing the catalog…" ]
+    | Unavailable _ -> [ empty_rows "No catalog available." ]
   in
   let library =
     View.column
       ~style:(style [ Gap (px 8.); Margin_top (px 7.) ])
-      [ role (Theme.text ~size:19. ~weight:700 "Session library") (Heading 2)
-      ; View.row
-          ~style:
-            (style
-               [ Min_height (px 55.)
-               ; Padding (px 10.)
-               ; Align_items Center
-               ; Justify_content Center
-               ; Border_top_width 1.
-               ; Border_color Theme.line
-               ])
-          [ Theme.text ~size:13. ~tone:Secondary "No catalog available." ]
-      ]
+      (role (Theme.text ~size:19. ~weight:700 "Session library") (Heading 2) :: rows)
   in
   let body =
     View.column
@@ -219,8 +324,20 @@ let unavailable ~resources ~layout =
            ])
       [ View.column
           ~style:(style [ Width (pct 100.); Max_width (px 1200.); Gap (px 14.) ])
-          [ header resources ~layout; empty; library ]
+          ([ header resources ~layout ~workspace ~new_session ]
+           @ Option.to_list panel
+           @ [ library ])
       ]
   in
   { Workbench.title = "Sessions"; body; inspector = None; developer_dock = None }
+;;
+
+let unavailable ~resources ~layout =
+  render
+    ~resources
+    ~layout
+    ~workspace:None
+    ~catalog:(Unavailable "Your sessions will appear here after connecting.")
+    ~configure:None
+    ~new_session:None
 ;;

@@ -20,6 +20,7 @@ val create_with_content
   -> ?leading:'action Gpuio.View.t
   -> width:float
   -> content:'action Gpuio.View.t
+  -> ?cancel_label:string
   -> cancel:(unit -> 'action)
   -> confirm_label:string
   -> confirm:(unit -> 'action)

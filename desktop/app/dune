@@ -1,7 +1,33 @@
-(executable
- (name ochat_desktop)
+(library
+ (name ochat_desktop_drafts)
+ (wrapped false)
+ (modules desktop_drafts)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
- (modes exe)
- (libraries core eio eio.unix gpuio gpuio.eio bonsai ochat_desktop_ui)
+ (libraries core gpuio gpuio.protocol agent_protocol ochat_desktop_conversation)
+ (inline_tests)
  (preprocess
   (pps ppx_jane)))
+
+(executable
+ (name ochat_desktop)
+ (modules (:standard \ desktop_drafts))
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core
+  eio
+  eio.unix
+  gpuio
+  gpuio.eio
+  gpuio.protocol
+  bonsai
+  agent_client
+  agent_protocol
+  agent_server
+  inference_composition
+  ochat_desktop_session
+  ochat_desktop_conversation
+  ochat_desktop_drafts
+  ochat_desktop_ui)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))

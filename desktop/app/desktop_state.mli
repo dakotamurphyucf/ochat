@@ -1,0 +1,55 @@
+open! Core
+open Ochat_desktop_ui
+
+type t
+
+type notice =
+  { title : string
+  ; detail : string
+  ; tone : Desktop_theme.tone
+  }
+
+val create : env:Eio_unix.Stdenv.base -> app:Gpuio_eio.App.t -> t
+val changes : t -> int Bonsai.Cont.t
+val status : t -> string
+val workspace : t -> string option
+val notice : t -> notice option
+
+val catalog
+  :  t
+  -> open_session:(Agent_protocol.Session_ref.t -> Workbench.action)
+  -> Session_library.catalog
+
+val form : t -> Desktop_setup.t option
+val form_fields : t -> Desktop_setup.t -> New_session.fields
+
+val new_session
+  :  t
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Workbench.action
+
+val configure : t -> navigate:(Workbench.Route.t -> Workbench.action) -> Workbench.action
+val dismiss_form : t -> Desktop_setup.t -> Workbench.action
+val pick_workspace : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
+val pick_definition : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
+val submit_form : t -> string -> Workbench.action
+val active : t -> Agent_protocol.Session_ref.t -> Desktop_conversation.t option
+val mounted : t -> Desktop_conversation.t option
+val select_retained : t -> Agent_protocol.Session_ref.t -> Workbench.action
+val last_route : t -> Workbench.Route.t
+val visit : t -> Workbench.Route.t -> Workbench.action
+val bind_window : t -> Gpuio_eio.App.Window.t -> unit
+
+val request_quit
+  :  t
+  -> reveal:(unit -> bool Bonsai.Effect.t)
+  -> Gpuio.Window.Close_decision.t Bonsai.Effect.t
+
+val close_window
+  :  t
+  -> Gpuio.Window.Close_reason.t
+  -> Gpuio.Window.Close_decision.t Bonsai.Effect.t
+
+val quit_confirmation : t -> (string * string) option
+val keep_open : t -> Workbench.action
+val confirm_quit : t -> Workbench.action

@@ -1,0 +1,775 @@
+open! Core
+open Gpuio
+module Workbench = Ochat_desktop_ui.Workbench
+module Theme = Ochat_desktop_ui.Desktop_theme
+module Resources = Ochat_desktop_ui.Resources
+module Controller = Ochat_desktop_session.Session_controller
+module Protocol = Agent_protocol
+module Projection = Agent_client.Projection
+module Public = Protocol.Public
+module Effect = Bonsai.Effect
+
+type identity =
+  { agent : string
+  ; workspace : string
+  ; host : string
+  }
+
+type composer =
+  { editor : style:Style.t -> Workbench.action View.t
+  ; has_text : bool
+  ; submitting : bool
+  ; cancelling : bool
+  }
+
+type actions =
+  { overview : unit -> Workbench.action
+  ; submit : (unit -> Workbench.action) option
+  ; cancel : (unit -> Workbench.action) option
+  ; start : (unit -> Workbench.action) option
+  ; reconnect : (unit -> Workbench.action) option
+  ; reconcile : (unit -> Workbench.action) option
+  ; load_older : (unit -> Workbench.action) option
+  ; jump_to_latest : (unit -> Workbench.action) option
+  }
+
+type notice =
+  { title : string
+  ; detail : string
+  ; tone : Theme.tone
+  }
+
+module Reading = Conversation_reading
+
+let px = Length.px_exn
+let pc = Length.percent_exn
+let rgb = Color.rgb_exn
+let key = Key.of_string_exn
+let style = Style.create_exn
+let fill color = Style.Property.Background (Background.solid color)
+let state_view state = Option.map state ~f:Controller.State.view
+
+let projection = function
+  | Some (Controller.State.Ready { projection; _ } | Recovering (Some projection, _)) ->
+    Some projection
+  | Some
+      ( Opening | Unattached _ | Created_unattached _
+      | Recovering (None, _)
+      | Failed _ | Access_fenced _ | Detached )
+  | None -> None
+;;
+
+let can_write = function
+  | Some (Controller.State.Ready { projection; mode = Read_write | Owner_read_write }) ->
+    (match Projection.synchronization projection with
+     | Current -> true
+     | Snapshot_required _ -> false)
+  | _ -> false
+;;
+
+let access_fenced = function
+  | Some (Controller.State.Access_fenced _) -> true
+  | _ -> false
+;;
+
+let status_line ~resources label ~tone =
+  let icon =
+    match tone with
+    | Theme.Success -> Resources.Icon.Circle_check
+    | Danger -> Circle_x
+    | Attention -> Circle_minus
+    | Primary | Secondary | Muted | Accent -> Activity
+  in
+  let node =
+    View.row
+      ~style:(style [ Align_items Center; Gap (px 7.); Padding_left (px 3.) ])
+      [ Resources.icon resources icon ~size:13. ~color:(Theme.color tone) ()
+      ; Theme.text ~size:12. ~weight:610 ~tone label
+      ]
+  in
+  let accessibility = Accessibility.create ~role:Status () |> Or_error.ok_exn in
+  View.with_accessibility node accessibility |> Or_error.ok_exn
+;;
+
+let session_status view composer : string * Theme.tone =
+  let ready (snapshot : Public.Snapshot.Fields.t) =
+    match snapshot.session.observed_state with
+    | Stopped -> "Stopped", Theme.Muted
+    | Queued_for_slot -> "Waiting to start", Attention
+    | Starting -> "Starting", Attention
+    | Recovering -> "Recovering", Attention
+    | Idle -> "Ready", Success
+    | Running_turn _ when composer.cancelling -> "Cancelling", Attention
+    | Running_turn _ ->
+      (match snapshot.session.active_operation with
+       | Some { state = Cancelling; _ } -> "Cancelling", Attention
+       | _ -> "Running", Success)
+    | Compacting _ -> "Compacting", Accent
+    | Waiting_for_permission _ -> "Needs approval", Attention
+    | Stopping -> "Stopping", Attention
+    | Failed _ -> "Failed", Danger
+  in
+  match view with
+  | Some (Controller.State.Ready { projection; _ }) ->
+    (match Projection.synchronization projection with
+     | Snapshot_required _ -> "Refreshing", Attention
+     | Current -> ready (Public.Snapshot.fields (Projection.snapshot projection)))
+  | Some (Recovering (_, Reconnecting _)) -> "Reconnecting", Attention
+  | Some
+      ( Recovering (_, (Connected | Disconnected | Failed _))
+      | Unattached _ | Created_unattached _ | Detached ) -> "Disconnected", Attention
+  | Some (Failed _) -> "Unavailable", Danger
+  | Some (Access_fenced _) -> "Access unavailable", Attention
+  | Some Opening | None -> "Opening", Attention
+;;
+
+let session_title fields =
+  match fields with
+  | Some (snapshot : Public.Snapshot.Fields.t) ->
+    Option.value snapshot.session.spec.display_name ~default:"Conversation"
+  | None -> "Conversation"
+;;
+
+let display_revision fields =
+  Option.bind fields ~f:(fun (snapshot : Public.Snapshot.Fields.t) ->
+    snapshot.session.prompt_revision)
+  |> Option.map ~f:(fun revision ->
+    let id = Protocol.Id.Prompt_revision.to_string revision in
+    if String.length id <= 18 then id else String.prefix id 14 ^ "…")
+;;
+
+let status_capsule ~compact ~fenced identity (label, tone) =
+  let ink = Theme.color tone in
+  let border, background =
+    match tone with
+    | Theme.Success -> rgb 0x485e66, rgb 0x222933
+    | Attention | Danger -> rgb 0x615757, rgb 0x282730
+    | Primary | Secondary | Muted | Accent -> rgb 0x555768, rgb 0x252733
+  in
+  View.row
+    ~style:
+      (style
+         [ Align_items Center
+         ; Shrink 0.
+         ; Gap (px 7.)
+         ; Min_height (px (if compact then 22. else 28.))
+         ; Max_width (px (if compact then 145. else 200.))
+         ; Padding_left (px (if compact then 6. else 9.))
+         ; Padding_right (px (if compact then 6. else 9.))
+         ; Border_width 1.
+         ; Border_color border
+         ; Radius 7.
+         ; fill background
+         ])
+    ([ View.row ~style:(style [ Width (px 6.); Height (px 6.); Radius 3.; fill ink ]) [] ]
+     @ (if compact || fenced
+        then []
+        else [ Theme.text ~size:11.5 ~tone:Muted identity.host ])
+     @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone label ])
+;;
+
+let header ~resources ~identity ~title ~revision ~status ~fenced ~overview =
+  let compact_id = Container_query.Branch_id.of_string "compact" |> Or_error.ok_exn in
+  let wide_id = Container_query.Branch_id.of_string "regular" |> Or_error.ok_exn in
+  let condition =
+    Container_query.Range.create ~maximum:441. ()
+    |> Or_error.ok_exn
+    |> fun width -> Container_query.Predicate.create ~width ()
+  in
+  let config =
+    Container_query.Config.create
+      ~default:wide_id
+      [ Container_query.Rule.create ~condition ~branch:compact_id ]
+    |> Or_error.ok_exn
+  in
+  let overview_button =
+    let button_style =
+      Style.merge
+        [ Theme.button_style ~kind:Quiet ~compact:false
+        ; style [ Min_width (px 26.); Padding_left (px 5.); Padding_right (px 5.) ]
+        ]
+    in
+    View.button
+      ~key:(key "conversation-overview")
+      ~style:button_style
+      ~accessible_name:"Session overview"
+      ~on_click:overview
+      "‹"
+  in
+  let headline ~compact =
+    let properties =
+      Theme.text_style ~size:(if compact then 15. else 18.) ~weight:680 ~tone:Primary
+      @ [ White_space No_wrap
+        ; Text_overflow Ellipsis
+        ; Min_width (px 0.)
+        ; Accessible_name title
+        ]
+    in
+    View.text ~style:(style properties) title
+  in
+  let meta ~compact =
+    let segments =
+      if fenced
+      then []
+      else if compact
+      then [ Theme.text ~size:11. ~tone:Muted identity.agent ]
+      else
+        [ Theme.text ~size:12. ~tone:Muted identity.agent
+        ; Theme.text ~size:12. ~tone:Muted "·"
+        ; Theme.text ~size:12. ~tone:Muted identity.workspace
+        ]
+    in
+    let revision = Option.map revision ~f:(Theme.mono ~size:11.) in
+    View.row
+      ~style:(style [ Gap (px 8.); Align_items Center; Min_width (px 0.) ])
+      (segments @ Option.to_list revision)
+  in
+  let wide =
+    let emblem =
+      let frame =
+        style
+          [ Width (px 40.)
+          ; Min_width (px 40.)
+          ; Max_width (px 40.)
+          ; Height (px 40.)
+          ; Min_height (px 40.)
+          ; Max_height (px 40.)
+          ; Padding (px 0.)
+          ; Shrink 0.
+          ; Align_items Center
+          ; Justify_content Center
+          ; Radius 11.
+          ; Border_width 1.
+          ; Border_color (rgb 0x565475)
+          ; fill (rgb 0x36374e)
+          ]
+      in
+      View.button_with_content
+        ~key:(key "conversation-overview")
+        ~style:(Style.merge [ Theme.button_style ~kind:Quiet ~compact:false; frame ])
+        ~accessible_name:"Session overview"
+        ~on_click:overview
+        (View.row
+           ~style:
+             (style
+                [ Width (px 38.)
+                ; Height (px 38.)
+                ; Align_items Center
+                ; Justify_content Center
+                ])
+           [ Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) () ])
+      |> Or_error.ok_exn
+    in
+    View.row
+      ~style:
+        (style
+           [ Height (pc 100.)
+           ; Padding_left (px 23.)
+           ; Padding_right (px 23.)
+           ; Gap (px 13.)
+           ; Align_items Center
+           ])
+      [ emblem
+      ; View.column
+          ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 5.) ])
+          [ headline ~compact:false; meta ~compact:false ]
+      ; status_capsule ~compact:false ~fenced identity status
+      ]
+  in
+  let compact =
+    View.column
+      ~style:
+        (style
+           [ Height (pc 100.)
+           ; Padding_left (px 10.)
+           ; Padding_right (px 10.)
+           ; Gap (px 3.)
+           ; Justify_content Center
+           ])
+      [ View.row
+          ~style:(style [ Align_items Center; Gap (px 7.); Min_width (px 0.) ])
+          [ overview_button; headline ~compact:true ]
+      ; View.row
+          ~style:
+            (style
+               [ Align_items Center
+               ; Justify_content Space_between
+               ; Gap (px 8.)
+               ; Padding_left (px 33.)
+               ])
+          [ meta ~compact:true; status_capsule ~compact:true ~fenced identity status ]
+      ]
+  in
+  View.container_query
+    ~key:(key "conversation-header")
+    ~style:
+      (style
+         [ Height (px 73.)
+         ; Shrink 0.
+         ; Border_bottom_width 1.
+         ; Border_color Theme.line
+         ; Background (Theme.gradient ~angle:106. 0x232533 0x1c1e2a)
+         ])
+    config
+    [ wide_id, wide; compact_id, compact ]
+  |> Or_error.ok_exn
+;;
+
+let empty_timeline ~resources ~identity view =
+  let title, detail, tone =
+    match view with
+    | Some (Controller.State.Ready _) ->
+      ( "Start the conversation"
+      , sprintf "Your message will go to %s in %s." identity.agent identity.workspace
+      , Theme.Secondary )
+    | Some (Access_fenced _) ->
+      ( "Session access unavailable"
+      , "Return to the original host or session to verify access."
+      , Attention )
+    | Some (Unattached _ | Created_unattached _ | Recovering _ | Failed _ | Detached) ->
+      ( "Session is unavailable"
+      , "Connect to the session to view its conversation."
+      , Attention )
+    | Some Opening | None ->
+      "Opening conversation…", "Connecting to the selected session.", Muted
+  in
+  View.column
+    ~style:
+      (style
+         [ Grow 1.
+         ; Min_height (px 0.)
+         ; Gap (px 8.)
+         ; Align_items Center
+         ; Padding_top (px 50.)
+         ; Padding_bottom (px 35.)
+         ])
+    [ Resources.icon resources Messages ~size:29. ~color:(Theme.color Accent) ()
+    ; Theme.text ~size:16. ~weight:650 title
+    ; Theme.text ~size:13. ~tone detail
+    ]
+;;
+
+let history_divider ~loading ~actions =
+  let rule = View.row ~style:(style [ Grow 1.; Height (px 1.); fill Theme.line ]) [] in
+  let load label = Theme.button ~key:(key "conversation-load-older") ~kind:Quiet ~label in
+  let navigation =
+    match loading, actions.load_older, actions.jump_to_latest with
+    | true, _, _ ->
+      [ Theme.text ~size:12. ~tone:Muted "Older history" ]
+      @ Option.to_list
+          (Option.map actions.jump_to_latest ~f:(fun on_press ->
+             Theme.button ~kind:Quiet ~label:"Jump to latest" ~on_press ()))
+      @ Option.to_list
+          (Option.map actions.load_older ~f:(fun on_press ->
+             load "Load older history" ~on_press ()))
+    | false, Some on_press, _ -> [ load "Load older history" ~on_press () ]
+    | false, None, _ -> []
+  in
+  let divider =
+    View.row
+      ~style:(style [ Align_items Center; Gap (px 12.); Margin_bottom (px 16.) ])
+      [ rule; Theme.text ~size:11.5 ~weight:590 ~tone:Muted "Conversation history"; rule ]
+  in
+  divider :: navigation
+;;
+
+let timeline ~resources ~identity ~view ~reading ~compact ~actions ~page ~projection =
+  match projection with
+  | None -> empty_timeline ~resources ~identity view
+  | Some projection ->
+    let fields = Public.Snapshot.fields (Projection.snapshot projection) in
+    let page =
+      match view with
+      | Some (Controller.State.Ready _) ->
+        Option.filter page ~f:(fun page ->
+          match Agent_client.Session_handle.history_page_status page ~projection with
+          | Current -> true
+          | Awaiting_projection | Stale -> false)
+      | _ -> None
+    in
+    let window =
+      Option.value_map page ~default:fields.canonical_history ~f:(fun page -> page.window)
+    in
+    let live =
+      match page, view with
+      | None, Some (Controller.State.Ready _) -> Some (Projection.live projection)
+      | _ -> None
+    in
+    let entries = Transcript_view.rows window ~live in
+    if List.is_empty entries
+    then empty_timeline ~resources ~identity view
+    else (
+      let loading = Option.is_some page in
+      let config =
+        Virtual_list.Config.create
+          ~height:(Estimated 96.)
+          ~overscan:160.
+          ~max_active:24
+          ~scroll:(if loading then Keep_position else Follow_tail_when_at_end)
+          ()
+        |> Or_error.ok_exn
+      in
+      let header =
+        View.column
+          ~style:
+            (style
+               [ Padding_top (px (if compact then 16. else 25.)); Padding_bottom (px 6.) ])
+          (history_divider ~loading ~actions)
+      in
+      let rows =
+        (key "conversation-history-divider", header)
+        :: Conversation_rows.rows
+             ~resources
+             ~agent:identity.agent
+             ~compact
+             ~expanded:(Reading.is_open reading)
+             ~toggle:(Reading.toggle reading)
+             entries
+      in
+      let timeline, list_key =
+        if loading
+        then (
+          let first = (List.hd_exn entries).key in
+          Reading.Timeline.Earlier (key first), key ("older-" ^ first))
+        else Reading.Timeline.Latest, key "conversation-live-history"
+      in
+      let contains row =
+        List.exists rows ~f:(fun (candidate, _) -> Key.equal candidate row)
+      in
+      View.virtual_list
+        ~key:list_key
+        ?scroll:(Reading.scroll reading ~timeline ~contains)
+        ~on_viewport:(Reading.on_viewport reading ~timeline)
+        ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.) ])
+        ~config
+        rows
+      |> Or_error.ok_exn)
+;;
+
+let connection_notice view =
+  let error title (error : Protocol.Error.t) =
+    { title; detail = error.message; tone = Danger }
+  in
+  match view with
+  | Some (Controller.State.Access_fenced _) ->
+    Some
+      { title = "Access unavailable"
+      ; detail = "Verify your current session on the original host."
+      ; tone = Attention
+      }
+  | Some (Created_unattached (_, Some cause)) ->
+    Some (error "Session created, connection needed" cause)
+  | Some (Unattached (_, Some cause) | Recovering (_, Failed cause)) ->
+    Some (error "Session connection interrupted" cause)
+  | Some (Failed cause) -> Some (error "Session unavailable" cause)
+  | Some (Recovering (_, (Connected | Reconnecting _ | Disconnected))) ->
+    Some
+      { title = "Session connection interrupted"
+      ; detail = "The conversation may be out of date."
+      ; tone = Attention
+      }
+  | Some (Ready { mode = Read_only; _ }) ->
+    Some
+      { title = "Read-only session"
+      ; detail = "This attachment cannot send messages."
+      ; tone = Muted
+      }
+  | Some (Ready _ | Opening | Unattached _ | Created_unattached _ | Detached) | None ->
+    None
+;;
+
+let operation_status view projection composer : (string * Theme.tone) option =
+  let open Protocol.Operation in
+  match view, projection with
+  | Some (Controller.State.Ready _), _ when composer.cancelling ->
+    Some ("Cancellation requested…", Theme.Attention)
+  | Some (Controller.State.Ready _), Some projection ->
+    let fields = Public.Snapshot.fields (Projection.snapshot projection) in
+    (match fields.session.active_operation, fields.session.observed_state with
+     | Some { state = Cancelling; _ }, _ ->
+       Some ("Cancellation requested…", Theme.Attention)
+     | Some { state = Starting | Running; _ }, Waiting_for_permission _ ->
+       Some ("Waiting for approval", Theme.Attention)
+     | Some { state = Starting | Running; _ }, _ -> Some ("Working…", Theme.Accent)
+     | (Some { state = Completed | Failed _ | Cancelled | Interrupted _; _ } | None), _ ->
+       Option.bind (Projection.terminal_operation projection) ~f:(fun operation ->
+         let subject =
+           match operation.kind with
+           | Turn _ -> "Turn"
+           | Compaction -> "History compaction"
+         in
+         match operation.state with
+         | Starting | Running | Cancelling -> None
+         | Completed -> Some (subject ^ " completed", Theme.Success)
+         | Failed _ -> Some (subject ^ " failed", Theme.Danger)
+         | Cancelled -> Some (subject ^ " cancelled", Theme.Attention)
+         | Interrupted _ -> Some (subject ^ " interrupted", Theme.Attention)))
+  | _ -> None
+;;
+
+let notice_view (notice : notice) =
+  let detail, _ = Conversation_rows.preview notice.detail ~bytes:512 in
+  View.column
+    ~style:
+      (style
+         [ Padding (px 9.)
+         ; Gap (px 3.)
+         ; Border_width 1.
+         ; Border_color (rgb 0x72635d)
+         ; Radius 7.
+         ; fill (rgb 0x2c2a32)
+         ])
+    [ Theme.text ~size:12.5 ~weight:650 ~tone:notice.tone notice.title
+    ; Theme.text ~size:12. ~tone:Secondary detail
+    ]
+;;
+
+let composer_shelf
+      ~resources
+      ~inset:reading_inset
+      ~layout
+      ~view
+      ~projection
+      ~composer
+      ~actions
+      ~notice
+  =
+  let compact = Float.(Workbench.Layout.width layout <= 440.) in
+  let fenced = access_fenced view in
+  let writable = can_write view in
+  let field_style =
+    style
+      [ Min_height (px 46.)
+      ; Max_height (px 135.)
+      ; Height (px 46.)
+      ; Min_width (px 0.)
+      ; Font_size 14.
+      ; Line_height (pc 145.)
+      ; Padding_top (px 4.)
+      ; Padding_bottom (px 4.)
+      ; Padding_left (px 5.)
+      ; Padding_right (px 5.)
+      ; Foreground (Theme.color Primary)
+      ]
+  in
+  let send_label = if composer.submitting then "Sending…" else "Send" in
+  let send =
+    let action =
+      if writable && composer.has_text && not composer.submitting
+      then actions.submit
+      else None
+    in
+    let enabled = Option.is_some action in
+    let primary = Theme.button_style ~kind:Primary_button ~compact:false in
+    let height = px (if compact then 36. else 32.) in
+    let style =
+      Style.merge
+        [ primary; style [ Height height; Min_height height; Max_height height ] ]
+      |> fun button_style ->
+      Style.with_state_exn
+        button_style
+        Disabled
+        [ Opacity 1.
+        ; fill (rgb 0x35384b)
+        ; Border_color (rgb 0x35384b)
+        ; Foreground (Theme.color Secondary)
+        ]
+    in
+    View.button
+      ~key:(key "conversation-send")
+      ~style
+      ~disabled:(not enabled)
+      ~accessible_name:send_label
+      ~on_click:(Option.value action ~default:(fun () -> Effect.Ignore))
+      (send_label ^ "  ↑")
+  in
+  let available label callback =
+    Option.map callback ~f:(fun on_press -> Theme.button ~label ~on_press ())
+  in
+  let actions_row =
+    let cancel_action =
+      if writable && not composer.cancelling
+      then available "Cancel operation" actions.cancel
+      else None
+    in
+    let assists =
+      if fenced
+      then []
+      else
+        List.filter_opt
+          [ available "Start" actions.start
+          ; available "Reconnect" actions.reconnect
+          ; available "Check delivery" actions.reconcile
+          ]
+    in
+    View.row
+      ~style:(style [ Wrap Wrap; Gap (px 5.); Justify_content End; Align_items Center ])
+      (assists @ Option.to_list cancel_action @ [ send ])
+  in
+  let inset = if compact then 7. else 9. in
+  let box =
+    View.column
+      ~key:(key "conversation-composer-box")
+      ~style:
+        (style
+           ([ Style.Property.Gap (px 5.)
+            ; Padding (px inset)
+            ; Border_width 1.
+            ; Border_color (rgb 0x4b4b66)
+            ; Radius 13.
+            ; fill Theme.panel
+            ]
+            @ if fenced then [ Style.Property.Display Hidden ] else []))
+      [ composer.editor ~style:field_style; actions_row ]
+  in
+  let status =
+    Option.map (operation_status view projection composer) ~f:(fun (label, tone) ->
+      status_line ~resources label ~tone)
+  in
+  let operation_notice =
+    match view, projection with
+    | Some (Controller.State.Ready _), Some projection ->
+      Option.bind (Projection.terminal_operation projection) ~f:(fun operation ->
+        match operation.state with
+        | Failed error ->
+          Some { title = "Turn failure"; detail = error.message; tone = Danger }
+        | Interrupted { reason; _ } ->
+          Some { title = "Turn interruption"; detail = reason; tone = Attention }
+        | Starting | Running | Cancelling | Completed | Cancelled -> None)
+    | _ -> None
+  in
+  let notices =
+    if fenced
+    then Option.to_list (connection_notice view)
+    else List.filter_opt [ connection_notice view; notice; operation_notice ]
+  in
+  let help =
+    if compact || (not writable) || Option.is_none actions.submit
+    then []
+    else (
+      let keycap =
+        View.row
+          ~style:
+            (style
+               [ Border_width 1.
+               ; Border_color Theme.line
+               ; Radius 4.
+               ; Padding_left (px 4.)
+               ; Padding_right (px 4.)
+               ])
+          [ Theme.text ~size:11. ~tone:Muted "⌘ ↵" ]
+      in
+      [ View.row
+          ~style:(style [ Justify_content End; Align_items Center; Gap (px 7.) ])
+          [ keycap; Theme.text ~size:11.5 ~tone:Muted "to send" ]
+      ])
+  in
+  let column =
+    View.column
+      ~style:
+        (style [ Width (pc 100.); Max_width (px 725.); Gap (px 7.); Min_width (px 0.) ])
+      (Option.to_list status @ List.map notices ~f:notice_view @ [ box ] @ help)
+  in
+  View.column
+    ~key:(key "conversation-composer-shelf")
+    ~style:
+      (style
+         [ Shrink 0.
+         ; Align_items Center
+         ; Padding_left (px reading_inset)
+         ; Padding_right (px reading_inset)
+         ; Padding_top (px 12.)
+         ; Padding_bottom (px 10.)
+         ; Border_top_width 1.
+         ; Border_color Theme.line
+         ; Max_height (pc 58.)
+         ; Overflow_y Scroll
+         ])
+    [ column ]
+;;
+
+let render
+      ~layout
+      ~resources
+      ~identity
+      ~state
+      ~composer
+      ~actions
+      ~reading
+      ~notice
+      ?history_page
+      ()
+  =
+  let view = state_view state in
+  let projection = projection view in
+  let fields =
+    Option.map projection ~f:(fun p -> Public.Snapshot.fields (Projection.snapshot p))
+  in
+  let title = session_title fields in
+  let compact = Float.(Workbench.Layout.width layout <= 440.) in
+  let inset =
+    if compact
+    then 12.
+    else if Float.(Workbench.Layout.width layout <= 950.)
+    then 18.
+    else 26.
+  in
+  let status = session_status view composer in
+  let fenced = access_fenced view in
+  let body =
+    View.column
+      ~key:(key "conversation")
+      ~style:(style [ Grow 1.; Min_width (px 0.); Min_height (px 0.); fill Theme.canvas ])
+      [ header
+          ~resources
+          ~identity
+          ~title
+          ~revision:(display_revision fields)
+          ~status
+          ~fenced
+          ~overview:actions.overview
+      ; View.column
+          ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.) ])
+          [ View.column
+              ~style:
+                (style
+                   [ Grow 1.
+                   ; Min_height (px 0.)
+                   ; Align_items Center
+                   ; Padding_left (px inset)
+                   ; Padding_right (px inset)
+                   ])
+              [ View.column
+                  ~style:
+                    (style
+                       [ Grow 1.
+                       ; Min_height (px 0.)
+                       ; Min_width (px 0.)
+                       ; Width (pc 100.)
+                       ; Max_width (px 725.)
+                       ])
+                  [ timeline
+                      ~resources
+                      ~identity
+                      ~view
+                      ~reading
+                      ~compact
+                      ~actions
+                      ~page:history_page
+                      ~projection
+                  ]
+              ]
+          ; composer_shelf
+              ~resources
+              ~inset
+              ~layout
+              ~view
+              ~projection
+              ~composer
+              ~actions
+              ~notice
+          ]
+      ]
+  in
+  { Workbench.title; body; inspector = None; developer_dock = None }
+;;

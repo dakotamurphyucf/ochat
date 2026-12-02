@@ -10,6 +10,7 @@ let create_with_content
       ?leading
       ~width
       ~content
+      ?(cancel_label = "Cancel")
       ~cancel
       ~confirm_label
       ~confirm
@@ -82,7 +83,7 @@ let create_with_content
            ])
       [ Desktop_theme.button
           ~key:(Key.of_string_exn "cancel")
-          ~label:"Cancel"
+          ~label:cancel_label
           ~compact
           ~on_press:cancel
           ()
