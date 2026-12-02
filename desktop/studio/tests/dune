@@ -68,3 +68,30 @@
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai))
  (modes exe))
+
+(executable
+ (name trace_acceptance)
+ (modules trace_acceptance trace_fixture)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  bonsai
+  core
+  eio
+  eio_main
+  gpuio
+  gpuio.eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat.chatml_source
+  ochat_desktop_ui
+  studio_repl
+  studio_test_fixture
+  studio_testing
+  studio_testing_native
+  studio_trace
+  studio_trace_native)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai))
+ (modes exe))

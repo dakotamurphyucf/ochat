@@ -62,6 +62,10 @@ let create connection =
 
 let capabilities t = Authoring_connection.capabilities t.endpoint
 
+let is_on_connection t connection =
+  Authoring_connection.is_on_connection t.endpoint connection
+;;
+
 let is_current_context t (expected : P.Context.Expected.t) =
   Eio.Mutex.use_ro t.mutex (fun () ->
     match require_connection t, Hashtbl.find t.contexts expected.context_id with

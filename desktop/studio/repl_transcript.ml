@@ -46,8 +46,16 @@ module Output = struct
 end
 
 module Entry = struct
+  type outcome =
+    | Awaiting_more
+    | Finished
+    | Rejected
+    | Stopped
+
   type t =
     { key : Protocol.Idempotency_key.t
+    ; epoch : Wire.Wire_id.Epoch.t
+    ; outcome : outcome
     ; source : string
     ; output : Output.t list
     ; tasks : Task.t list
@@ -55,6 +63,8 @@ module Entry = struct
     }
 
   let key t = t.key
+  let epoch t = t.epoch
+  let outcome t = t.outcome
   let source t = t.source
   let output t = t.output
   let tasks t = t.tasks
@@ -144,15 +154,17 @@ let append t ~key ~source reply =
     |> List.mapi ~f:(fun position reference ->
       { Task.reference; key; position; number = t.next_task + position })
   in
-  let status =
+  let outcome, status =
     match Reply.status reply with
-    | Finished -> None
-    | Need_more _ -> Some "Incomplete expression"
-    | Rejected diagnostic -> Some (preview (Reply.Diagnostic.message diagnostic))
+    | Finished -> Entry.Finished, None
+    | Need_more _ -> Awaiting_more, Some "Incomplete expression"
+    | Rejected diagnostic ->
+      Rejected, Some (preview (Reply.Diagnostic.message diagnostic))
     | Stopped diagnostic ->
-      Some
-        (Option.value_map diagnostic ~default:"Statement stopped" ~f:(fun error ->
-           preview (Reply.Diagnostic.message error)))
+      ( Stopped
+      , Some
+          (Option.value_map diagnostic ~default:"Statement stopped" ~f:(fun error ->
+             preview (Reply.Diagnostic.message error))) )
   in
   let limit =
     match Reply.details reply with
@@ -172,6 +184,8 @@ let append t ~key ~source reply =
   in
   let entry =
     { Entry.key
+    ; epoch = Reply.epoch reply
+    ; outcome
     ; source = preview ~max_bytes:2048 source
     ; output
     ; tasks

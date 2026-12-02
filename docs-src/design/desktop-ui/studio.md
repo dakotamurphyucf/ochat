@@ -173,6 +173,20 @@ Use `Developer_connection.send`, `watch_and_observe`, and its exact pending iden
 
 The trace layer owns read-only `Developer_trace_connection.page` under its locator, execution ID, selection and submission fingerprint. A cursor conveys comparison state for the current identity. Source opening negotiates its own read. Cache only bounded pages under the original authorized association. [Trace client](../../../lib/agent_client/developer_trace_connection.mli) · [Trace wire](../../../lib/agent_protocol/developer_trace_wire.mli) · [Execution tracing](../chatml-execution-tracing.md)
 
+The retained reader consumes links from the Testing and REPL services and
+keeps one visible page with bounded cursor history. It checks the selected
+execution header across pages, resumes an incomplete recording from its
+host-issued resume cursor, and clears protected projections when the mounted
+authority changes. Trace source reads independently verify the retained
+capture, source identity, digest, and exact UTF-8 byte range. A working copy
+with matching bytes reveals the range through its editor lease. A changed
+working copy opens the verified read-only excerpt with a persistent mark over
+the original byte range and the recorded source line endings. Synthesized REPL text has
+no saved authoring member unless the source owner can resolve one with that
+exact identity. A missing or expired source leaves the authorized trace
+available. [Studio trace service](../../../desktop/studio/trace_service.mli) ·
+[Native trace panel](../../../desktop/studio/native/trace_panel.mli)
+
 Reference anchors `studio.js` functions `renderDock`, `setPanel`, `renderProblems`, `renderTests`, `startTest`, `settleRun`, `renderTraces` and `openTraceSource`. Also see `.st-dock`, `.st-problem`, `.st-segmented`, `.st-run-result` and `.st-trace-list` in `studio-beauty.css`.
 
 ## ChatML REPL

@@ -104,3 +104,31 @@ let close t =
     (Context.Close_request.create ~expected:t.expected)
   |> Result.map ~f:ignore
 ;;
+
+let read_source t ~connection source_id =
+  let open Result.Let_syntax in
+  let%bind () =
+    if Agent_client.Authoring.is_on_connection t.authoring connection
+    then Ok ()
+    else
+      Error
+        (Protocol.Error.create
+           Operation_not_found
+           ~message:"The captured source has no retained context on this connection"
+           ~retryable:false
+           ())
+  in
+  let%bind request =
+    Protocol.Authoring.Source_read.Read_request.create ~context:t.expected ~source_id
+  in
+  match Agent_client.Authoring.read_source t.authoring request with
+  | Error { code = Conflict; _ }
+    when not (Agent_client.Authoring.is_current_context t.authoring t.expected) ->
+    Error
+      (Protocol.Error.create
+         Lease_stale
+         ~message:"The original source context is no longer retained"
+         ~retryable:false
+         ())
+  | result -> result
+;;

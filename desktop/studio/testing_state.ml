@@ -36,12 +36,20 @@ module Attempt = struct
 end
 
 module Receipt_link = struct
+  type outcome =
+    | Passed
+    | Failed
+    | Cancelled
+    | Interrupted
+
   type t =
     { attempt : Attempt.t
     ; command_id : Protocol.Developer_command_id.t
     ; owner : Protocol.Execution_owner.developer
     ; capture_fingerprint : Chatml_source.Digest.t
     ; request_fingerprint : Chatml_source.Digest.t
+    ; outcome : outcome
+    ; graph_fingerprint : Chatml_source.Digest.t option
     }
 
   let attempt t = t.attempt
@@ -49,6 +57,23 @@ module Receipt_link = struct
   let owner t = t.owner
   let capture_fingerprint t = t.capture_fingerprint
   let request_fingerprint t = t.request_fingerprint
+  let outcome t = t.outcome
+  let graph_fingerprint t = t.graph_fingerprint
+
+  let describe receipt =
+    match Protocol.Developer_receipt.value receipt with
+    | Check Ready | Live (Succeeded _) -> Passed, None
+    | Check (Rejected _) | Live (Failed _ | Limited _) -> Failed, None
+    | Check Cancelled | Fixture Cancelled | Live Cancelled -> Cancelled, None
+    | Check Interrupted | Fixture Interrupted | Live Interrupted -> Interrupted, None
+    | Fixture (Completed result) ->
+      let outcome =
+        match result.outcome with
+        | Succeeded _ -> Passed
+        | Tool_failed _ | Failed _ -> Failed
+      in
+      outcome, Some result.graph_fingerprint
+  ;;
 end
 
 let is_terminal view =
@@ -141,12 +166,15 @@ let accept_observed (t : Snapshot.t) ~attempt view =
   match Developer.View.phase view with
   | Reserved | Waiting_permission | Execution_started -> { t with activity }
   | Terminal { receipt; _ } ->
+    let outcome, graph_fingerprint = Receipt_link.describe receipt in
     let link =
       { Receipt_link.attempt
       ; command_id = Developer.View.command_id view
       ; owner = Developer.View.owner view
       ; capture_fingerprint = Developer.View.capture_fingerprint view
       ; request_fingerprint = Developer.View.request_fingerprint view
+      ; outcome
+      ; graph_fingerprint
       }
     in
     let recent =

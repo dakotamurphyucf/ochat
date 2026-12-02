@@ -106,6 +106,7 @@ let publish t snapshot =
 
 let set_activity t activity = publish t { t.snapshot with activity }
 let snapshot t = t.snapshot
+let receipt_origin t = t.endpoint.initialization
 
 let await_after t previous =
   if phys_equal t.snapshot previous then Eio.Promise.await (fst t.changed)
