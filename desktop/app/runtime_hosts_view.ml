@@ -23,6 +23,14 @@ let role ?description ?current role view =
   View.with_accessibility view accessibility |> Or_error.ok_exn
 ;;
 
+let focus_after_write id view =
+  (* A fresh scope requests native entry once for this settled dialog. *)
+  View.focus_scope
+    ~key:(key ("runtime-focus:" ^ Int.to_string id))
+    ~config:(Focus_scope.create ~auto_focus:true ())
+    [ view ]
+;;
+
 let glyph resources icon size color = Resources.icon resources icon ~size ~color ()
 
 let mark resources ~large ~local =
@@ -629,14 +637,20 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
           | Named (selected, state) when phys_equal selected profile -> true, state
           | _ -> false, Hosts.Saved
         in
-        selector
-          resources
-          ~selected
-          ~compact:true
-          ~local:false
-          ~press:(fun () -> Hosts.select hosts profile)
-          ~name:(Profile.name profile)
-          ~status:(remote_status state))
+        let row =
+          selector
+            resources
+            ~selected
+            ~compact:true
+            ~local:false
+            ~press:(fun () -> Hosts.select hosts profile)
+            ~name:(Profile.name profile)
+            ~status:(remote_status state)
+        in
+        match Hosts.requested_focus hosts with
+        | Some (id, Paired_profile exact) when selected && phys_equal exact profile ->
+          focus_after_write id row
+        | _ -> row)
     in
     let view =
       if stack
@@ -659,6 +673,21 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
   in
   let grid = if stack then View.column else View.row in
   let title_size = Float.clamp_exn (0.032 *. width) ~min:27. ~max:38. in
+  let pair =
+    control
+      resources
+      ~compact
+      ~kind:Quiet
+      ~enabled:(Hosts.can_pair hosts)
+      ~icon:Link
+      ~label:"Pair runtime"
+      (fun () -> Hosts.pair hosts)
+  in
+  let pair =
+    match Hosts.requested_focus hosts with
+    | Some (id, Pair_runtime) -> focus_after_write id pair
+    | _ -> pair
+  in
   let body =
     View.column
       ~key:(key "runtime-hosts-scroll")
@@ -701,14 +730,7 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
                                   ~tone:Primary))
                        "Runtime hosts"
                      |> role (Some (Heading 1))
-                   ; control
-                       resources
-                       ~compact
-                       ~kind:Quiet
-                       ~enabled:(Hosts.can_pair hosts)
-                       ~icon:Link
-                       ~label:"Pair runtime"
-                       (fun () -> Hosts.pair hosts)
+                   ; pair
                    ]
                ; Theme.text
                    ~size:(if details_compact then 12. else 14.)
