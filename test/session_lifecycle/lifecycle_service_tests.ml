@@ -439,7 +439,7 @@ let%expect_test "retained archive and removal use the exact cold incarnation and
             let reduced =
               principal_with_scopes
                 (P.Id.Principal.to_string original_principal.id)
-                (P.Scope.Set.remove original_principal.scopes Delete_sessions)
+                (Set.remove original_principal.scopes P.Scope.Delete_sessions)
             in
             let unauthorized, _ =
               connect

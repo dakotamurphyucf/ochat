@@ -3527,6 +3527,7 @@ type t =
   | Session_rebuild of Session.Rebuild_request.t
   | Session_upgrade_prompt of Session.Upgrade_prompt_request.t
   | Session_delete of Session.Delete_request.t
+  | Session_retained_delete of Session_lifecycle.Retained_delete.t
   | Session_restore of Session_lifecycle.Request.t
   | Session_resume of Session_lifecycle.Request.t
   | Permission_list of Permission.List_request.t
@@ -10627,6 +10628,7 @@ type t =
   | Session_rebuild of Session_mutation.t
   | Session_upgrade_prompt of Session_mutation.t
   | Session_delete of Delete.t
+  | Session_retained_delete of Session_lifecycle.Result.t
   | Session_restore of Session_lifecycle.Result.t
   | Session_resume of Session_lifecycle.Result.t
   | Permission_list of Permission.t Page.t
@@ -15414,6 +15416,8 @@ module Delete_request : sig
     }
   [@@deriving sexp]
 
+  val policy_to_string : policy -> string
+  val policy_of_json : Jsonaf.t -> (policy, Error.t) result
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
@@ -15816,6 +15820,34 @@ module Observed_attach : sig
   val of_json : Jsonaf.t -> (t, Protocol_error.t) Core.Result.t
 end
 
+(** An exact, explicit action on a stopped retained session. Both generation
+    and revisions must still match. The host checks authority and archived or
+    explicit-resume eligibility under its lifecycle reservation. *)
+module Retained_delete : sig
+  val feature : string
+  val method_name : string
+
+  type t = private
+    { expected : Expected.t
+    ; policy : Session.Delete_request.policy
+    ; confirmation : string
+    ; idempotency_key : Idempotency_key.t
+    }
+  [@@deriving sexp]
+
+  (** [confirmation] must equal the session ID in [expected]. *)
+  val create
+    :  expected:Expected.t
+    -> policy:Session.Delete_request.policy
+    -> confirmation:string
+    -> idempotency_key:Idempotency_key.t
+    -> (t, Protocol_error.t) Result.t
+
+  val reference : t -> Session_ref.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) Result.t
+end
+
 module Result : sig
   module Status : sig
     type t =
@@ -15882,6 +15914,9 @@ module Result : sig
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) Core.Result.t
+
+  (** Validate the original reference/action, canonical position and lifecycle outcome. *)
+  val matches_retained_delete : t -> Retained_delete.t -> bool
 end
 
 module Observation : sig
