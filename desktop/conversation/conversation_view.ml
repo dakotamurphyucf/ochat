@@ -379,8 +379,13 @@ let timeline ~resources ~identity ~view ~reading ~compact ~actions ~page ~projec
   | Some projection ->
     let fields = Public.Snapshot.fields (Projection.snapshot projection) in
     let page =
-      Option.filter page ~f:(fun (page : Agent_client.Session_handle.history_page) ->
-        Int.equal page.generation fields.session.generation)
+      match view with
+      | Some (Controller.State.Ready _) ->
+        Option.filter page ~f:(fun page ->
+          match Agent_client.Session_handle.history_page_status page ~projection with
+          | Current -> true
+          | Awaiting_projection | Stale -> false)
+      | _ -> None
     in
     let window =
       Option.value_map page ~default:fields.canonical_history ~f:(fun page -> page.window)

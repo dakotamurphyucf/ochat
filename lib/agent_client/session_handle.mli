@@ -78,16 +78,29 @@ val reclaim_token : t -> string option
 
 val projection : t -> Projection.t
 
-type history_page =
+type history_page = private
   { window : Agent_protocol.Public.History.Window.t
   ; generation : int
   ; revision : int64
   ; latest_event_sequence : int64
+  ; basis : Projection.history_basis
   }
+
+type history_page_status =
+  | Current
+  | Awaiting_projection
+  | Stale
+
+(** A page never confers authority beyond the current synchronized projection.
+    In-flight notification delivery can lag a page read. Keep an awaiting page
+    private until both counters catch up on the same lineage. Discard a stale
+    page and request its exact anchor again if the current authority allows it. *)
+val history_page_status : history_page -> projection:Projection.t -> history_page_status
 
 (** Read a separate canonical page on this bounded attachment. Its editing
     and reading anchor lives in the caller. [Cursor_expired] calls for an
-    exact saved anchor or a fresh [Latest] page. *)
+    exact saved anchor or a fresh [Latest] page. A reply must cover both
+    counters already observed at read admission. *)
 val history_page
   :  t
   -> position:Agent_protocol.History.Window_request.subscribed_position

@@ -6,8 +6,11 @@ type synchronization =
   | Current
   | Snapshot_required of P.Error.t
 
+type history_basis = unit ref
+
 type t =
-  { snapshot : Public.Snapshot.t
+  { history_basis : history_basis
+  ; snapshot : Public.Snapshot.t
   ; live : Live_projection.t
   ; terminal_operation : P.Operation.t option
   ; synchronization : synchronization
@@ -31,7 +34,13 @@ let install_snapshot ?live_limits snapshot =
     | Ok live -> live, Current
     | Error failure -> live, Snapshot_required failure
   in
-  { snapshot; live; terminal_operation = None; synchronization; history_budget = None }
+  { history_basis = ref ()
+  ; snapshot
+  ; live
+  ; terminal_operation = None
+  ; synchronization
+  ; history_budget = None
+  }
 ;;
 
 let install_bounded_snapshot ?live_limits budget snapshot =
@@ -39,6 +48,8 @@ let install_bounded_snapshot ?live_limits budget snapshot =
   { (install_snapshot ?live_limits snapshot) with history_budget = Some budget }
 ;;
 
+let history_basis t = t.history_basis
+let same_history_basis t basis = phys_equal t.history_basis basis
 let history_budget t = t.history_budget
 let snapshot t = t.snapshot
 let live t = t.live
@@ -48,7 +59,8 @@ let error code message = P.Error.create code ~message ~retryable:true ()
 
 let mark_stale t failure =
   { t with
-    live = Live_projection.clear t.live
+    history_basis = ref ()
+  ; live = Live_projection.clear t.live
   ; synchronization = Snapshot_required failure
   }
 ;;
@@ -267,6 +279,41 @@ let activity_fields (fields : Public.Snapshot.Fields.t) live =
   { fields with active_tool_calls = running; active_agent_calls = agents }
 ;;
 
+let preserves_history previous fields (event : Public.Durable.t) =
+  let open P.Public.Snapshot.Fields in
+  match event.body, event.replacement_snapshot with
+  | Hidden, _ | _, Some _ -> false
+  | (Full _ | Filtered _), None ->
+    Int.equal previous.session.generation fields.session.generation
+    &&
+      (match event.kind with
+      | Session_state_changed
+      | History_message_deferred
+      | History_appended
+      | Permission_requested
+      | Permission_resolved
+      | Operation_started
+      | Operation_completed
+      | Operation_failed
+      | Operation_cancelled
+      | Operation_interrupted
+      | Job_state_changed
+      | Schedule_created
+      | Schedule_state_changed
+      | Schedule_cancelled
+      | Session_error -> true
+      | Session_created
+      | Session_updated
+      | Attachment_owner_changed
+      | History_replaced
+      | Moderator_overlay_changed
+      | Moderator_notification
+      | Grant_created
+      | Grant_revoked
+      | Prompt_upgraded
+      | Workspace_state_changed -> false)
+;;
+
 let apply_event t event =
   let open Result.Let_syntax in
   let%bind () = validate_event t event in
@@ -360,8 +407,12 @@ let apply_event t event =
     | None -> Ok ()
     | Some budget -> P.Bounded_history.validate_snapshot budget snapshot
   in
+  let history_basis =
+    if preserves_history previous fields event then t.history_basis else ref ()
+  in
   { t with
-    snapshot
+    history_basis
+  ; snapshot
   ; live
   ; terminal_operation = observed_terminal t.terminal_operation observed_payload
   ; synchronization = Current
