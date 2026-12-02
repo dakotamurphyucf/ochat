@@ -31,7 +31,7 @@ def write_credential(file, value):
 
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
           provider_endpoint, arrivals):
-    from library import choose, choose_session, enter_library, press
+    from library import choose, choose_session, in_sidebar, press
     from test_agent_chat import Mac
     from test_canvas import screenshot
 
@@ -53,14 +53,26 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
         screenshot(mac, run_dir / f"{name}.png", title=TITLE)
 
     def host(name):
-        enter_library(mac, child)
+        in_sidebar(mac, child, "Sessions")
+        wait(lambda: session.find(mac, "Runtime host", "AXPopUpButton"),
+             "the current Library host chooser", child)
         choose(mac, child, "Runtime host", name)
+        wait(lambda: session.find(mac, "Search this runtime", "AXTextField"),
+             f"authorized Library on {name}", child)
+
+    def verify_named_identity():
+        if size[0] <= 440:
+            press(mac, child, "Session inspector")
+            wait(lambda: contains(mac, HOST), "the native Details runtime host", child)
+            capture("named-runtime-details")
+            press(mac, child, "Close inspector")
+        else:
+            wait(lambda: contains(mac, HOST), "the native Conversation runtime host", child)
 
     def open_named_session(*, readonly=False):
         host(HOST)
         press(mac, child, REMOTE)
-        wait(lambda: contains(mac, REMOTE) and contains(mac, HOST),
-             "the exact named conversation", child)
+        wait(lambda: contains(mac, REMOTE), "the exact named conversation", child)
         if readonly:
             wait(lambda: not session.find(mac, "Message", "AXTextArea")
                  and not enabled(mac, "Send"), "read-only composition", child)
@@ -105,10 +117,12 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
         session.set_field(mac, "Session name", "AXTextField", REMOTE)
         choose(mac, child, "Workspace", "restart.workspace")
         choose(mac, child, "Agent definition", "restart.prompt")
+        assert contains(mac, HOST)
         capture("named-new-session")
         press(mac, child, "Create session")
-        wait(lambda: contains(mac, REMOTE) and contains(mac, HOST)
+        wait(lambda: contains(mac, REMOTE)
              and session.find(mac, "Message", "AXTextArea"), "verified borrowed create", child)
+        verify_named_identity()
         assert not (daemon_dir / "provider-request-1").exists()
         send_remote(1, "Send exactly this borrowed message.")
         release_remote(1)
