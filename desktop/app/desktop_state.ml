@@ -934,17 +934,17 @@ let open_library_selection
   | Retained { expected; session } ->
     let navigate reference =
       let open Effect.Let_syntax in
-      let%bind () =
+      let%bind allowed =
         Effect.of_thunk (fun () ->
-          t.search_target <- Option.map anchor ~f:(fun anchor -> expected, anchor))
+          let allowed = Windows.is_current t.windows window && still_selected () in
+          if allowed
+          then t.search_target <- Option.map anchor ~f:(fun anchor -> expected, anchor);
+          allowed)
       in
-      navigate (Workbench.Route.Conversation reference)
+      if allowed then navigate (Workbench.Route.Conversation reference) else Effect.Ignore
     in
     (match admission.approval with
-     | Embedded ->
-       if still_selected ()
-       then navigate (P.Session_lifecycle.Expected.reference expected)
-       else Effect.Ignore
+     | Embedded -> navigate (P.Session_lifecycle.Expected.reference expected)
      | Named profile ->
        activate_named
          t
