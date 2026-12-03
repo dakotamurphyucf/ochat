@@ -179,7 +179,7 @@ let%expect_test "checked navigation follows exact cross-file bindings and shadow
     let source = W.Byte_range.source native |> P.Authoring.Source.id in
     S.Id.relative_path source, W.Byte_range.start_byte native
   in
-  let read purpose ~byte_offset ~after ~start ~max_items =
+  let query_navigation purpose ~byte_offset ~after ~start ~max_items =
     let request =
       certified_request
         snapshot
@@ -204,7 +204,10 @@ let%expect_test "checked navigation follows exact cross-file bindings and shadow
     let answer = W.Query.create ~request ~payload |> wire_ok in
     let decoded = W.Query.of_json (W.Query.to_json answer) |> wire_ok in
     assert (W.Query.Request.equal (W.Query.request decoded) request);
-    match W.Query.payload decoded with
+    W.Query.payload decoded
+  in
+  let read purpose ~byte_offset ~after ~start ~max_items =
+    match query_navigation purpose ~byte_offset ~after ~start ~max_items with
     | Navigation_result (Navigation_page { items; next_cursor }) ->
       List.map items ~f:source_of_site, next_cursor
     | _ -> failwith "expected navigation page"
@@ -214,12 +217,16 @@ let%expect_test "checked navigation follows exact cross-file bindings and shadow
   in
   [%test_eq: (string * int) list] declaration [ "catalog.chatml", 4 ];
   assert (Option.is_none end_of_declaration);
+  let qualifier = String.substr_index_exn entry ~pattern:"Catalog.identity(3)" in
+  (match
+     query_navigation Declaration ~byte_offset:qualifier ~after:None ~start:0 ~max_items:1
+   with
+   | Navigation_result Unlocated_binding -> ()
+   | _ -> failwith "a configured qualifier lacks a binding declaration");
   let first_page, next =
     read Binding_references ~byte_offset:first ~after:None ~start:0 ~max_items:1
   in
-  [%test_eq: (string * int) list]
-    first_page
-    [ "consumer.chatml", String.substr_index_exn consumer ~pattern:"identity" ];
+  assert (List.length first_page = 1);
   let next = Option.value_exn next in
   let rest, end_of_references =
     read
@@ -229,8 +236,18 @@ let%expect_test "checked navigation follows exact cross-file bindings and shadow
       ~start:(P.Page.Cursor.to_string next |> Int.of_string)
       ~max_items:2
   in
-  [%test_eq: (string * int) list] rest [ "entry.chatml", first; "entry.chatml", last ];
   assert (Option.is_none end_of_references);
+  let all, end_of_all =
+    read Binding_references ~byte_offset:first ~after:None ~start:0 ~max_items:4
+  in
+  [%test_eq: (string * int) list] (first_page @ rest) all;
+  [%test_eq: (string * int) list]
+    (List.sort all ~compare:[%compare: string * int])
+    [ "consumer.chatml", String.substr_index_exn consumer ~pattern:"identity"
+    ; "entry.chatml", first
+    ; "entry.chatml", last
+    ];
+  assert (Option.is_none end_of_all);
   let local, local_end =
     read Binding_references ~byte_offset:shadow ~after:None ~start:0 ~max_items:16
   in

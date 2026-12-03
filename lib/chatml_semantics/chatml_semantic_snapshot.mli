@@ -259,7 +259,9 @@ val binding_at
   -> (Binding_at.t, Error.t) Result.t
 
 (** Enumerate unique recorded uses of this snapshot-affine binding. The offset
-    counts sites in capture-source and byte order within this snapshot only. *)
+    counts sites in checker encounter order within this snapshot only. Scans under
+    the query work limit and retains at most the skipped and returned sites during
+    the request. *)
 val binding_references
   :  t
   -> Symbol_id.t
@@ -401,6 +403,5 @@ module Private : sig
     -> exports:(Prepared.Module_id.t * Exports.t) list
     -> host_requirements:Host_requirement.t list
     -> checked_sources:(Captured.Id.t * Chatml_configured_lookup.Phase.t) list
-    -> checkpoint:(unit -> unit)
     -> t
 end

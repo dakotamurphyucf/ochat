@@ -283,11 +283,14 @@ an exact point through the retained extraction map. Legacy `references` and
 `definitions` continue to describe facts at the supplied point.
 
 A declaration returns the checked binding's owned authored site. References
-return unique recorded uses in captured source and byte order. Present the
+return unique recorded uses in stable checker encounter order. Present the
 native range and its authored exact, approximate or external projection when
 supplied. An empty references page describes a resolved binding with no recorded
 uses. Separate statuses describe a missing or ambiguous binding, an unlocated
 binding, an unchecked source or an authored point with no exact projection.
+Configured module qualifiers identify a target module that several aliases can
+share. They report `unlocated_binding`. A checked imported member with a recorded
+symbol can resolve to its declaration independently of its qualifier.
 
 Continue references by copying the returned `next_cursor` into `kind.after`
 and repeating the same source, point, evidence, purpose and page size. Pages

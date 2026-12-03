@@ -249,7 +249,6 @@ type t =
   ; contexts : context_row array
   ; aliases : Alias.t list
   ; references : Reference.t list
-  ; binding_sites : Captured.Location.t array array
   ; regions : region list
   ; exports : (Prepared.Module_id.t * Exports.t) list
   ; host_requirements : Host_requirement.t list
@@ -466,18 +465,65 @@ let binding_at t point ~limits ~checkpoint =
 let binding_references t id ~start ~limits ~checkpoint =
   Result.bind (symbol t id) ~f:(fun _ ->
     Query.run limits ~checkpoint ~f:(fun ~checkpoint ->
-      let sites = t.binding_sites.(Symbol_id.index id) in
-      let length = Array.length sites in
-      if start < 0 || start > length then Query.reject Invalid_reference_start;
-      let count = Int.min (length - start) (Query_limits.max_results limits) in
-      let rec collect remaining items =
-        if remaining = 0
-        then items
-        else (
-          checkpoint ();
-          collect (remaining - 1) (sites.(start + remaining - 1) :: items))
+      if start < 0 then Query.reject Invalid_reference_start;
+      let compare_locations left right =
+        checkpoint ();
+        let left_id = Captured.Location.source left in
+        let right_id = Captured.Location.source right in
+        let compare get = Query.compare_string (get left_id) (get right_id) ~checkpoint in
+        let order =
+          if phys_equal left_id right_id
+          then 0
+          else (
+            match compare Captured.Id.package_namespace with
+            | 0 -> compare Captured.Id.relative_path
+            | order -> order)
+        in
+        match order with
+        | 0 ->
+          let a = Captured.Location.span left in
+          let b = Captured.Location.span right in
+          (match Int.compare a.left.offset b.left.offset with
+           | 0 -> Int.compare a.right.offset b.right.offset
+           | order -> order)
+        | order -> order
       in
-      { items = collect count []; truncated = start + count < length }))
+      let module Site = struct
+        module T = struct
+          type t = Captured.Location.t
+
+          let compare = compare_locations
+          let sexp_of_t = Captured.Location.sexp_of_t
+        end
+
+        include T
+        include Comparator.Make (T)
+      end
+      in
+      let rec collect references seen skip remaining selected =
+        checkpoint ();
+        match references with
+        | [] when skip > 0 -> Query.reject Invalid_reference_start
+        | [] -> { items = reverse selected ~checkpoint; truncated = false }
+        | reference :: rest ->
+          (match Reference.target reference with
+           | Symbol target when Symbol_id.equal id target ->
+             let site = Reference.selection reference in
+             if Set.mem seen site
+             then collect rest seen skip remaining selected
+             else if skip > 0
+             then collect rest (Set.add seen site) (skip - 1) remaining selected
+             else if remaining = 0
+             then { items = reverse selected ~checkpoint; truncated = true }
+             else collect rest (Set.add seen site) 0 (remaining - 1) (site :: selected)
+           | _ -> collect rest seen skip remaining selected)
+      in
+      collect
+        t.references
+        (Set.empty (module Site))
+        start
+        (Query_limits.max_results limits)
+        []))
 ;;
 
 let selection limits values ~equal ~missing ~checkpoint =
@@ -731,37 +777,7 @@ module Private = struct
         ~exports
         ~host_requirements
         ~checked_sources
-        ~checkpoint
     =
-    let groups = Array.create ~len:(Array.length symbols) [] in
-    List.iter references ~f:(fun reference ->
-      checkpoint ();
-      match Reference.target reference with
-      | Symbol id ->
-        let index = Symbol_id.index id in
-        groups.(index) <- Reference.selection reference :: groups.(index)
-      | Configured_module _ | Structural_label | Unlocated_module_member | Language_type _
-        -> ());
-    let compare_locations left right =
-      checkpoint ();
-      match
-        Captured.Id.compare
-          (Captured.Location.source left)
-          (Captured.Location.source right)
-      with
-      | 0 ->
-        let a = Captured.Location.span left in
-        let b = Captured.Location.span right in
-        (match Int.compare a.left.offset b.left.offset with
-         | 0 -> Int.compare a.right.offset b.right.offset
-         | order -> order)
-      | order -> order
-    in
-    let binding_sites =
-      Array.map groups ~f:(fun sites ->
-        checkpoint ();
-        List.dedup_and_sort sites ~compare:compare_locations |> Array.of_list)
-    in
     { owner
     ; identity
     ; prepared
@@ -772,7 +788,6 @@ module Private = struct
     ; contexts
     ; aliases
     ; references
-    ; binding_sites
     ; regions
     ; exports
     ; host_requirements
