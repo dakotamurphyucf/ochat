@@ -101,6 +101,28 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --output "$work/borrowed-conversation"
 ```
 
+The Conversation input drive qualifies the real host approval and pending
+input paths on this same extracted package. An isolated loopback daemon
+offers an actual tool permission. Native controls deny one request and
+observe host expiry of another. The drive sends both queue timings, edits an
+exact deferred message, checks that the host adopts the updated bytes and
+verifies a separately removed message stays out of inference. It checks
+native sheet focus and preserves the original composer draft when returning
+from Sessions. The daemon only uses synthetic provider output and temporary
+workspaces.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/acceptance/conversation_input.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" \
+  --gpuio-prefix "$work/gpuio/prefix" \
+  --runtime-fixture _build/default/desktop/hosts/test/runtime_hosts_test.exe \
+  --output "$work/conversation-input"
+```
+
+The native captures and `conversation-input.json` record both regular and
+compact sizes for the package revision and archive digest.
+
 To exercise the local session independently, launch the same extracted package with the session harness. The harness provisions the existing provider CLI in a private home and connects only to its loopback inference fixture. It creates through the native file pickers, submits Unicode from the focused composer, observes real streaming and tool activity, cancels the exact operation, then reconnects to retained history after an app restart. Its output directory holds both native captures and `session.json`.
 
 ```sh
