@@ -1,7 +1,7 @@
 """Drive the shared commands via the retained native composer and launcher."""
 
 from conversation_find import close_inspector
-from inspector import selected
+from inspector import TAB, selected
 from session import (RETURN, connect_local, create_saved, dock_quit, enabled_button, field_equals,
                      focused, launch, retained, send_message, set_field, setup_run, stop_owned,
                      transcript_contains)
@@ -130,6 +130,10 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         capture("launcher-commands")
         with retained(mac, mac.wait_find(TITLE, CLOSE_LAUNCHER, "AXButton")) as button:
             x, y, width, height = element_rect(mac, button)
+        with retained(mac, mac.wait_find(TITLE, LAUNCHER, "AXComboBox")) as query:
+            query_x, query_y, query_width, query_height = element_rect(mac, query)
+        assert query_width > 100 and query_x + query_width <= x
+        assert abs((query_y + query_height / 2) - (y + height / 2)) <= 3
         assert width > 0 and height > 0, "Launcher Close has no pointer bounds"
         point = (x + width / 2, y + height / 2)
         mouse.check_owner(point)
@@ -139,6 +143,18 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
              and focused(mac, MESSAGE, "AXTextArea")
              and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
              "pointer Close returns to the intact composer", child)
+        with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
+            selection.expect(field, SELECTED_TEXT, *SELECTION)
+
+        search_launcher()
+        panel_key(mac, TAB)
+        wait(lambda: focused(mac, CLOSE_LAUNCHER, "AXButton"),
+             "Tab moves from the native query to the inline Close", child)
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not find(mac, LAUNCHER, "AXComboBox")
+             and focused(mac, MESSAGE, "AXTextArea")
+             and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
+             "Escape from the inline Close restores the original composer", child)
         with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
             selection.expect(field, SELECTED_TEXT, *SELECTION)
 
@@ -164,6 +180,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         assert child.wait(timeout=20) == 0
         return {"contentSize": list(dimensions), "realEmbedded": True, "launcher": True,
                 "launcherCloseRestoredSelection": True,
+                "inlineLauncherRowAndKeyboardDismissal": True,
                 "draftAndSelectionRetained": True, "commandArgumentExact": True,
                 "unavailableVisible": True, "literalMultiline": True,
                 "selectedCancellation": True, "providerCalls": 1}
