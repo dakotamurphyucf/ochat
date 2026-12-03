@@ -300,8 +300,11 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
         choose_session(mac, child, FIRST)
         if export_only:
             active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
-            active.perform(lambda stream: (stream.message("Original partial response. " + SEARCH),
-                                           stream.complete()))
+            def saved_reply(stream):
+                stream.message("Original partial response. " + SEARCH, finalize=True)
+                stream.complete()
+
+            active.perform(saved_reply)
             active.perform(None)
             session.wait(lambda: active.finished.is_set() and session.transcript_contains(mac, SEARCH),
                          "the controlled saved conversation", child)
