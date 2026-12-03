@@ -443,3 +443,166 @@ let%expect_test
     only the current writer can change the recurrence and stale intents leave no frames
     |}]
 ;;
+
+let with_revocable_writer ~negotiated env sw daemon session_id f =
+  let module Context = Agent_server.Connection_context in
+  let module Dispatch = Agent_server.Dispatcher in
+  let active = Atomic.make true in
+  let notifications = Eio.Stream.create 64 in
+  let actor =
+    Operator_authorization.guarded ~principal ~is_current:(fun () -> Atomic.get active)
+  in
+  let context =
+    Context.create_authenticated
+      ~actor
+      ~connection_id:"schedule-release-fixture"
+      ~transport:In_memory
+      ~publish_notification:(Eio.Stream.add notifications)
+      ~max_attachments:4
+  in
+  let dispatcher = Daemon.dispatcher daemon in
+  let connection =
+    Client.In_memory.create
+      ~notifications
+      ~request:(Dispatch.dispatch_command dispatcher ~context)
+      ~close:(fun () ->
+        Atomic.set active false;
+        Daemon.close_connection daemon context)
+  in
+  protect_cleanup
+    ~finally:(fun () -> Client.Connection.close connection)
+    (fun () ->
+       let features = [ Query.Features.inspect; Control.Features.control ] in
+       let features =
+         if negotiated then Control.Features.acknowledgement :: features else features
+       in
+       let initialized =
+         Handle.initialize_with_features
+           connection
+           ~implementation_name:"recurrence-release"
+           ~implementation_version:"1"
+           ~features
+         |> protocol_ok
+       in
+       assert (
+         Bool.equal
+           negotiated
+           (List.mem
+              initialized.enabled_features
+              Control.Features.acknowledgement
+              ~equal:String.equal));
+       Support.with_writer env sw connection ~session_id (fun handle ->
+         f dispatcher context handle ~revoke:(fun () -> Atomic.set active false)))
+;;
+
+let%expect_test
+    "release authorization withholds committed recurrence acknowledgement without losing \
+     the original"
+  =
+  with_fixture (fun env sw daemon controller _ _ counters ->
+    with_planner env sw daemon controller (fun () ->
+      let session_id = (state controller).identity.session_id in
+      let session =
+        P.Session_ref.create
+          ~server_id:(Agent_store.Session_store.server_id (Daemon.store daemon))
+          ~session_id
+      in
+      let period =
+        Recurrence_rules.Rule.Period.create_ms 60_000L |> Result.ok |> Option.value_exn
+      in
+      let schedule =
+        P.Recurrence_schedule.Interval
+          { rule = Recurrence_rules.Rule.Interval.create ~mode:Fixed_rate ~period
+          ; first_due = Time_ns.add (Time_ns.now ()) (Time_ns.Span.of_sec 3_600.)
+          }
+      in
+      let private_input =
+        "The private operator message is never in the denied envelope."
+      in
+      List.iter [ true; false ] ~f:(fun negotiated ->
+        let original =
+          with_revocable_writer
+            ~negotiated
+            env
+            sw
+            daemon
+            session_id
+            (fun dispatcher context handle ~revoke ->
+               let controls = Handle.recurrences handle |> protocol_ok in
+               let original_basis = Recurrences.list controls |> protocol_ok |> view in
+               let id = P.Id.Recurrence.create () in
+               let original =
+                 intent
+                   original_basis.basis
+                   ~key:(key (P.Id.Recurrence.to_string id))
+                   (Create
+                      { id
+                      ; basis = source_basis original_basis.basis
+                      ; capture = capture schedule session private_input
+                      })
+               in
+               let request =
+                 Control.Request.create
+                   ~session
+                   ~attachment_id:(Handle.attachment handle).id
+                   original
+                 |> protocol_ok
+               in
+               let id_token =
+                 P.Envelope.Request_id.of_json (`String "withhold-recurrence-receipt")
+                 |> protocol_ok
+               in
+               let output =
+                 P.Envelope.request
+                   ~id:id_token
+                   ~method_:(Control.Request.method_name request)
+                   ~params:(Control.Request.params request)
+                   ()
+                 |> Agent_server.Dispatcher.dispatch_output dispatcher ~context
+                 |> protocol_ok
+                 |> Option.value_exn
+               in
+               assert (Agent_server.Dispatcher.Output.requires_check output);
+               revoke ();
+               let denial =
+                 match Agent_server.Dispatcher.Output.materialize output with
+                 | P.Envelope.Response { outcome = Error error; _ } -> error
+                 | _ ->
+                   failwith "a revoked writer received the committed recurrence receipt"
+               in
+               assert (
+                 P.Error.equal_code denial.code Permission_denied && not denial.retryable);
+               assert (
+                 Bool.equal negotiated (Control.Acknowledgement.is_unavailable denial));
+               let json = P.Error.to_json denial |> Jsonaf.to_string in
+               assert (
+                 not (String.is_substring json ~substring:(P.Id.Recurrence.to_string id)));
+               assert (not (String.is_substring json ~substring:private_input));
+               original)
+        in
+        Support.with_operator daemon (fun connection ->
+          Support.with_writer env sw connection ~session_id (fun handle ->
+            let controls = Handle.recurrences handle |> protocol_ok in
+            let before = Recurrences.list controls |> protocol_ok |> view in
+            let replay = Recurrences.command controls original |> protocol_ok in
+            let again = Recurrences.command controls original |> protocol_ok in
+            let after = Recurrences.list controls |> protocol_ok |> view in
+            assert (
+              Jsonaf.exactly_equal
+                (Control.Result.payload replay)
+                (Control.Result.payload again));
+            assert (Int64.equal before.basis.catalog_revision after.basis.catalog_revision);
+            assert (
+              List.count after.value ~f:(fun row ->
+                P.Id.Recurrence.equal row.id replay.recurrence_id)
+              = 1);
+            assert (Int.equal !(counters.providers) 0);
+            printf
+              "%s client recovered one retained paused revision\n"
+              (if negotiated then "Negotiated" else "Legacy"))))));
+  [%expect
+    {|
+    Negotiated client recovered one retained paused revision
+    Legacy client recovered one retained paused revision
+    |}]
+;;

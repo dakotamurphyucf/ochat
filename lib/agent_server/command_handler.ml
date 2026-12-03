@@ -194,6 +194,8 @@ let create
     ; Agent_protocol.Recurrence_query.Features.inspect, Option.is_some recurrence_read
     ; ( Agent_protocol.Recurrence_control.Features.control
       , Option.is_some recurrence_operator )
+    ; ( Agent_protocol.Recurrence_control.Features.acknowledgement
+      , Option.is_some recurrence_operator )
     ]
   in
   let installed_operator_features =
@@ -234,6 +236,14 @@ let create
       let operator_features =
         List.filter installed_operator_features ~f:(fun feature ->
           List.mem request.features feature ~equal:String.equal
+          && ((not
+                 (String.equal
+                    feature
+                    Agent_protocol.Recurrence_control.Features.acknowledgement))
+              || List.mem
+                   request.features
+                   Agent_protocol.Recurrence_control.Features.control
+                   ~equal:String.equal)
           && (bounded_history
               || not
                    (String.equal feature Agent_protocol.History_budget.feature
@@ -5099,10 +5109,31 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       | Recovery_note_shared_read _ -> Ok ()
       | _ -> audit_outcome t context command outcome |> Result.map ~f:ignore
     in
+    let module Recurrence = Agent_protocol.Recurrence_control in
+    let recurrence_acknowledgement =
+      match command with
+      | Recurrence_control _ ->
+        Some
+          (Connection_context.feature_selected context Recurrence.Features.acknowledgement)
+      | _ -> None
+    in
+    let unavailable_outcome failure =
+      match recurrence_acknowledgement with
+      | Some true -> Recurrence.Acknowledgement.unavailable failure
+      | None | Some false -> failure
+    in
+    let visible_error (failure : Agent_protocol.Error.t) =
+      match recurrence_acknowledgement with
+      | Some false when Recurrence.Acknowledgement.is_unavailable failure ->
+        { failure with data = `Null }
+      | None | Some _ -> failure
+    in
     match audited, outcome, operator with
     | Ok _, Ok _, Some name when not (Operator_authorization.is_current actor) ->
       (* Audit publication can yield after the original snapshot/receipt check. *)
-      Error (error Permission_denied (name ^ " authority expired or was revoked"))
+      Error
+        (unavailable_outcome
+           (error Permission_denied (name ^ " authority expired or was revoked")))
     | Ok _, Ok _, Some _ ->
       (match command, t.recurrence_operator with
        | ( ( Recovery_enable _
@@ -5130,14 +5161,21 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
          on_release check;
          outcome
        | Recurrence_control request, Some operator ->
-         Result.bind (operator.check_disclosure ~actor ~context request) ~f:(fun () ->
-           outcome)
+         let check () =
+           operator.check_disclosure ~actor ~context request
+           |> Result.map_error ~f:visible_error
+         in
+         let%bind () = check () in
+         on_release check;
+         outcome
        | _ -> outcome)
     | Ok _, Ok _, None ->
       (match command, !release with
        | Recovery_note_shared_read _, release ->
          let%bind check =
-           Result.of_option release ~error:(Agent_protocol.Recovery_note_shared_read.unavailable ())
+           Result.of_option
+             release
+             ~error:(Agent_protocol.Recovery_note_shared_read.unavailable ())
          in
          let%bind () = check () in
          on_release check;
@@ -5152,14 +5190,15 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
          on_release check;
          outcome
        | _ -> outcome)
-    | Ok _, Error _, _ | Error _, Error _, _ -> outcome
+    | Ok _, Error failure, _ | Error _, Error failure, _ -> Error (visible_error failure)
     | Error failure, Ok _, Some name ->
       Error
-        (Agent_protocol.Error.create
-           failure.code
-           ~message:(name ^ " response audit could not be published")
-           ~retryable:failure.retryable
-           ())
+        (unavailable_outcome
+           (Agent_protocol.Error.create
+              failure.code
+              ~message:(name ^ " response audit could not be published")
+              ~retryable:failure.retryable
+              ()))
     | Error failure, Ok _, None -> Error failure)
 ;;
 

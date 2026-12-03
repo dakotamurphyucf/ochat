@@ -72,6 +72,7 @@
   ochat.agent_session
   ochat.document_schema
   ochat.history_chatmd
+  ochat.recurrence_rules
   ochat.source
   agent_client
   agent_protocol

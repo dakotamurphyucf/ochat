@@ -54,6 +54,9 @@ end
 
 val authoring_negotiation : t -> Authoring_negotiation.t option
 
+(** Whether the current physical Initialize selected this wire feature. *)
+val feature_selected : t -> string -> bool
+
 (** Nonyielding physical-connection/lease comparison. Reinitialization and
     terminal close revoke an earlier lease atomically; this check grants no
     actor or method authority. *)

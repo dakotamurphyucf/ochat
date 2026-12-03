@@ -157,6 +157,7 @@ let with_http
       ?(configure = Fn.id)
       ?profile
       ?config
+      ?daemon_env
       ?(before_listening = fun ~sw:_ _ -> ())
       env
       ~root
@@ -178,7 +179,7 @@ let with_http
     let daemon =
       Daemon.start
         ~sw
-        ~env
+        ~env:(Option.value daemon_env ~default:env)
         ~config:
           (configure
              (Option.value_or_thunk config ~default:(fun () ->
@@ -343,6 +344,8 @@ let authenticate_fixture _ token =
       ; Answer_approvals
       ; View_security_state
       ]
+  | Some token when String.equal token Runtime_schedules_fixture.token ->
+    actor "pri_named_fixture" "synthetic.bearer" Runtime_schedules_fixture.scopes
   | Some "fixture-daemon-control" ->
     actor "pri_named_fixture" "synthetic.bearer" [ Stop_sessions ]
   | Some "fixture-daemon-reader-control" ->
@@ -1140,7 +1143,9 @@ let serve
       ?configure
       ?profile
       ?before_listening
+      ?daemon_env
       ?(prompt_source = "<developer>Named runtime acceptance.</developer>")
+      ?(control = fun _ -> failwith "invalid fixture control")
       env
       root
   =
@@ -1152,6 +1157,7 @@ let serve
     ?configure
     ?profile
     ?before_listening
+    ?daemon_env
     env
     ~root
     ~prompt
@@ -1159,11 +1165,16 @@ let serve
     (fun ~server_id port ->
        printf "http://127.0.0.1:%d %s\n%!" port (P.Id.Server.to_string server_id);
        (* The native driver owns this stdin and closes it before waiting for shutdown. *)
-       let reader = Eio.Buf_read.of_flow ~max_size:32 (Eio.Stdenv.stdin env) in
-       match Eio.Buf_read.line reader with
-       | "stop" -> ()
-       | _ -> failwith "invalid fixture control"
-       | exception End_of_file -> ())
+       let reader = Eio.Buf_read.of_flow ~max_size:64 (Eio.Stdenv.stdin env) in
+       let rec read () =
+         match Eio.Buf_read.line reader with
+         | "stop" -> ()
+         | command ->
+           control command;
+           read ()
+         | exception End_of_file -> ()
+       in
+       read ())
 ;;
 
 let serve_authorized_sources env root ~prepare =
@@ -1280,7 +1291,17 @@ let serve_prompt_upgrade env root =
        control ())
 ;;
 
-let serve_conversation ?configure ?profile ?prompt_source ?tool_approval ?hold env root =
+let serve_conversation
+      ?configure
+      ?profile
+      ?prompt_source
+      ?tool_approval
+      ?hold
+      ?control
+      ?daemon_env
+      env
+      root
+  =
   let module Res = Openai.Responses in
   let operation = ref 0 in
   let file name = Eio.Path.(Eio.Stdenv.fs env / root / name) in
@@ -1364,7 +1385,7 @@ let serve_conversation ?configure ?profile ?prompt_source ?tool_approval ?hold e
       ]
       |> Stdlib.List.to_seq
   in
-  serve ~post_stream ?configure ?profile ?prompt_source env root
+  serve ~post_stream ?configure ?profile ?prompt_source ?control ?daemon_env env root
 ;;
 
 let serve_recovery_chooser env root =
@@ -1456,6 +1477,40 @@ let on_event ctx state event = match (|state, event|) with
   serve_conversation ~profile ~prompt_source ~tool_approval ~hold env root
 ;;
 
+let serve_schedules env root =
+  let module Fixture = Runtime_schedules_fixture in
+  let clocked, advance = Fixture.clock env in
+  let prompt = Filename.concat root "named-runtime.chatmd" in
+  save Eio.Path.(env#fs / prompt) Fixture.prompt;
+  save
+    Eio.Path.(env#fs / root / "worker.chatmd")
+    "<developer>Review the offline schedule.</developer>";
+  let controller = ref None in
+  with_http
+    env
+    ~daemon_env:clocked
+    ~root
+    ~prompt
+    ~authenticate:authenticate_fixture
+    ~before_listening:(fun ~sw daemon ->
+      controller := Some (Fixture.prepare env ~sw daemon))
+    (fun ~server_id:_ _ -> ());
+  let configure = Fixture.configure env root (Option.value_exn !controller) in
+  let control command =
+    match String.chop_prefix command ~prefix:"advance " with
+    | Some instant -> advance instant
+    | None -> failwith "invalid schedule fixture control"
+  in
+  serve_conversation
+    ~configure
+    ~control
+    ~prompt_source:Fixture.prompt
+    ~hold:(fun _ -> false)
+    ~daemon_env:clocked
+    env
+    root
+;;
+
 (* Acts as another store owner while the packaged app keeps its original live
    client. Readback uses the normal verified daemon path before the new Pair. *)
 let repair_approval env home name =
@@ -1519,6 +1574,8 @@ let () =
       serve_conversation ~prompt_source ~hold:(fun _ -> false) env root
     | [ _; "--serve-managed-runs"; root ] when Filename.is_absolute root ->
       serve_managed_runs env root
+    | [ _; "--serve-schedules"; root ] when Filename.is_absolute root ->
+      serve_schedules env root
     | [ _; "--serve-prompt-upgrade"; root ] when Filename.is_absolute root ->
       serve_prompt_upgrade env root
     | [ _; "--repair-approval"; home; name ] when Filename.is_absolute home ->

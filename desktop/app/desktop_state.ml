@@ -579,6 +579,7 @@ let observe ?borrowed t window mounted =
       Conversation.observe_instructions mounted;
       Conversation.observe_runs mounted;
       Conversation.observe_goals mounted;
+      Conversation.observe_schedules mounted;
       Conversation.observe_recovery_notes mounted;
       Conversation.observe_context_windows mounted;
       conversation_sidebar t window mounted borrowed;
@@ -747,6 +748,7 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
       Conversation.observe_instructions mounted;
       Conversation.observe_runs mounted;
       Conversation.observe_goals mounted;
+      Conversation.observe_schedules mounted;
       Conversation.observe_context_windows mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)

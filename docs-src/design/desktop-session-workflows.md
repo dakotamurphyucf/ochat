@@ -163,7 +163,9 @@ stays with the original invocation and its receipt.
   Reacquire on an authorized reattach. A view can check the current scope and
   mode before offering an action. The serialized request lane repeats those
   checks against the bound connection before it sends the command. Goal,
-  recurrence and recovery operations check their own negotiated features. A
+  recurrence and recovery operations check their own negotiated features. Schedule
+  writes also require explicit acknowledgement uncertainty, so a withheld receipt
+  can retain its exact original intent for an operator-requested check. A
   retired child declines new work and suppresses replies to in-flight reads.
 - **Session and operation.** Desired `Running`/`Stopped`, observed activity
   such as `Idle`, `Waiting_for_permission` or `Failed`, and the client connection

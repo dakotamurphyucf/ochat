@@ -12,6 +12,12 @@ module Definition_id = struct
     ; revision : int64
     }
 
+  let equal t other =
+    Session_ref.equal t.controller other.controller
+    && Id.Recurrence.equal t.recurrence_id other.recurrence_id
+    && Int64.equal t.revision other.revision
+  ;;
+
   let to_json t =
     `Object
       [ "controller", Session_ref.to_json t.controller
@@ -35,6 +41,10 @@ module Occurrence_id = struct
     { definition : Definition_id.t
     ; slot : int64
     }
+
+  let equal t other =
+    Definition_id.equal t.definition other.definition && Int64.equal t.slot other.slot
+  ;;
 
   let to_json t =
     `Object

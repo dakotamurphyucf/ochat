@@ -395,7 +395,12 @@ let conversation
           (Desktop_goals_view.rows
              mounted
              ~compact:(Workbench.Layout.compact context.layout))
-      | Schedules -> None
+      | Schedules ->
+        Some
+          (Desktop_schedules_view.rows
+             mounted
+             ~compact:(Workbench.Layout.compact context.layout)
+             ~named:(Option.is_some (State.named_profile t mounted)))
     in
     Conversation.render
       ~delivery_actions:(Mounted.send_shelf_actions mounted ~width ~new_session)
@@ -456,6 +461,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let run_sheet = Desktop_run_sheet.component t ~window ~changes graph in
   let goal_sheet = Desktop_goal_sheet.component t ~window ~changes graph in
+  let schedule_sheet = Desktop_schedule_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
   let studio = State.studio t in
@@ -595,6 +601,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and pending_sheet = pending_sheet
     and run_sheet = run_sheet
     and goal_sheet = goal_sheet
+    and schedule_sheet = schedule_sheet
     and studio_files = studio_files
     and organize = organize in
     fun ~layout ~resources ->
@@ -670,17 +677,18 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 let windows, access = Mounted.context_windows mounted in
                 Desktop_context_windows_view.sheet windows access ~compact)
             in
-            Option.first_some
-              stop
-              (Option.first_some
-                 (history_sheet ~compact)
-                 (Option.first_some
-                    (pending_sheet ~compact)
-                    (Option.first_some
-                       (run_sheet ~compact)
-                       (Option.first_some
-                          (goal_sheet ~compact ~resources)
-                          (Option.first_some upgrade (Option.first_some notes rollover))))))
+            List.find_map
+              [ stop
+              ; history_sheet ~compact
+              ; pending_sheet ~compact
+              ; run_sheet ~compact
+              ; goal_sheet ~compact ~resources
+              ; schedule_sheet ~layout ~resources
+              ; upgrade
+              ; notes
+              ; rollover
+              ]
+              ~f:Fn.id
           | Library | Runtime_hosts -> None
         in
         (match route_sheet with

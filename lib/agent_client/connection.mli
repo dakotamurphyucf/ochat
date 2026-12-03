@@ -87,6 +87,15 @@ module Selected_session : sig
     -> Agent_protocol.Command.t
     -> (Agent_protocol.Method_result.t, Agent_protocol.Error.t) result
 
+  (** Revalidate the exact retained occurrence and attempt on the selected
+      controller. Its resolved Run also requires current target authorization. *)
+  val request_occurrence_run
+    :  t
+    -> Agent_protocol.Recurrence_query.Occurrence_id.t
+    -> attempt:int
+    -> target:Agent_protocol.Recurrence_query.Target.t
+    -> (Agent_protocol.Method_result.t option, Agent_protocol.Error.t) result
+
   (** Intents remain in the physical owner's ledger even after retirement.
       The caller settles them through the reconnecting owner. *)
   val pending_commands : t -> pending_command list
