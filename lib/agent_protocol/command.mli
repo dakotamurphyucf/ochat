@@ -11,6 +11,7 @@ type t =
   | Provider_logout of Provider_operator.Logout_request.t
   | Provider_select of Provider_operator.Select_request.t
   | Provider_configure_environment of Provider_operator.Environment_request.t
+  | Provider_observed of Provider_operator.Observed_request.t
   | Protocol_ping of Ping.Request.t
   | Server_info
   | Server_health of Health.Request.t

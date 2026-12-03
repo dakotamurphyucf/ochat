@@ -9,6 +9,7 @@ module Error : sig
     | Missing_secret
     | Binding_unavailable
     | Authorization_denied
+    | Observation_changed
     | Busy
     | Timed_out
     | Closed
@@ -227,12 +228,23 @@ module Candidate : sig
   type t
 end
 
+type credential_observation =
+  | Absent
+  | Present of
+      { auth_epoch : int64
+      ; credential_revision : string option
+      }
+
 (** These administrative calls use the host's explicit M admission policy. They
     wait only before acquiring the lock and join owned native work without
     claiming a hard I/O deadline. Callers may cancel;
-    metadata ambiguity must reconcile the original operation, never new-key retry. *)
+    metadata ambiguity must reconcile the original operation, never new-key retry.
+    The nonyielding authorization callback and exact credential observation are
+    checked under the metadata lease before a fresh candidate is admitted. *)
 val begin_candidate
-  :  t
+  :  ?authorize_begin:(unit -> bool)
+  -> ?observed:credential_observation
+  -> t
   -> binding:Credential_registry_model.Id.t
   -> operation:Credential_registry_model.Id.t
   -> expectation:Credential_registry_model.Expectation.t
@@ -351,6 +363,8 @@ end
 type removal =
   { disabled : bool
   ; cleanup : Status.cleanup
+  ; auth_epoch : int64
+  ; retired_candidate : Credential_registry_model.Id.t option
   }
 [@@deriving sexp_of]
 
@@ -376,8 +390,10 @@ val disable
     original command intent; Reconcile never creates a missing operation. A proven
     committed original tombstone may finish its local drain/owned cleanup on retry
     after an exact recheck under the dispatch/refresh locks: no epoch increment,
-    revocation retry or mutation of a later reauthorized binding. Superseded or
-    unavailable proof returns Binding_unavailable. *)
+    revocation retry or mutation of a later reauthorized binding. An original
+    retained tombstone provides its own epoch and retired candidate, including
+    after another login. Unavailable proof returns Binding_unavailable. For a fresh operation the
+    credential observation is compared under the same lease as the tombstone. *)
 type operation_mode =
   | Fresh
   | Reconcile
@@ -385,6 +401,7 @@ type operation_mode =
 
 val disable_with_operation
   :  ?authorize_disable:(unit -> bool)
+  -> ?observed:credential_observation
   -> t
   -> sw:Eio.Switch.t
   -> clock:_ Eio.Time.Mono.t

@@ -116,11 +116,11 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `protocol.initialize` | `Initialize.Request` | Authentication only | Negotiate protocol; must precede other methods. |
 | `command.receipt` | `Command_receipt.Request` | Original request authorization plus current session visibility | Read-only bounded committed summary or unresolved/unavailable status; never retries execution. |
 | `provider.setup` | `Provider_operator.Setup_request` | `provider.manage` | Explicit create-only trusted host bootstrap; returns host incarnation, never a credential. |
-| `provider.status` | `Provider_operator.Status_request` | `provider.view` plus profile policy | Bounded authorized nonsecret profiles, owner flows and current selection/CAS revision. |
-| `provider.login.begin` | `Provider_operator.Login_request` | `provider.manage` plus profile policy | Explicit browser/device acquisition; receipt contains only a host-qualified flow reference. |
+| `provider.status` | `Provider_operator.Status_request` or `Provider_operator.Observed_request.Status` | `provider.view` plus profile policy | Bounded authorized profiles, owner flows and current selection revision. Explicit negotiated status adds current actions and credential anchors. |
+| `provider.login.begin` | `Provider_operator.Login_request` or `Provider_operator.Observed_request.Login` | `provider.manage` plus profile policy | Explicit browser/device acquisition with a host-qualified flow receipt. An observed request atomically compares the reviewed credential before admitting a candidate. |
 | `provider.login.challenge` | `Provider_operator.Challenge_request` | `provider.manage` plus exact live flow ownership | Owner-private authorized transport result; no receipt, event, history or audit payload. |
 | `provider.login.cancel` | `Provider_operator.Cancel_request` | `provider.manage` plus flow ownership | Cancel/join only the original owned flow; preserve a working login. |
-| `provider.logout` | `Provider_operator.Logout_request` | `provider.manage` plus profile policy | Local disable epoch first, then bounded drain and owned cleanup; no provider revocation claim. |
+| `provider.logout` | `Provider_operator.Logout_request` or `Provider_operator.Observed_request.Logout` | `provider.manage` plus profile policy | Local disable followed by bounded drain and owned cleanup. An observed request atomically compares the reviewed credential before disabling it. |
 | `provider.select` | `Provider_operator.Select_request` | `provider.select` plus profile policy | Selection revision CAS changes future default captures. Existing targets/plans remain pinned. |
 | `provider.configure_environment` | `Provider_operator.Environment_request` | `provider.manage` plus profile policy | Enroll a predeclared host source ID; no arbitrary environment name, key or path. |
 | `protocol.ping` | `Ping.Request` | Authentication only | Ping response; not proof of a model completing work. |

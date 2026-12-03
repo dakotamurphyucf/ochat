@@ -41,6 +41,11 @@ module Template : sig
     -> mapping:(M.Identity.t -> (Bridge.Mapping.t, Bridge.Error.t) Result.t)
     -> (t, Error.t) Result.t
 
+  val binding_revision
+    :  t
+    -> incarnation:M.Id.t
+    -> (DTO.Binding_revision.t, Error.t) result
+
   val profile : t -> DTO.Profile_id.t
   val binding : t -> M.Id.t
   val expectation : t -> M.Expectation.t

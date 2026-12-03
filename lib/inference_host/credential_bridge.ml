@@ -228,7 +228,7 @@ type t =
   }
 
 let auth_error = function
-  | C.Error.Authorization_denied -> D.Auth.Denied
+  | C.Error.Authorization_denied | Observation_changed -> D.Auth.Denied
   | C.Error.Model (Disabled | Stale_epoch | Stale_revision | Wrong_incarnation) ->
     D.Auth.Denied
   | Model Renewal_uncertain | Renewal_rejected -> Reauthorization_required

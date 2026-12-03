@@ -275,6 +275,8 @@ module Acquisition = struct
   ;;
 
   let start
+        ?authorize_begin
+        ?observed
         adapter
         ~registry
         ~sw
@@ -287,7 +289,13 @@ module Acquisition = struct
     =
     let open Result.Let_syntax in
     let%bind candidate =
-      C.begin_candidate registry ~binding ~operation ~expectation
+      C.begin_candidate
+        ?authorize_begin
+        ?observed
+        registry
+        ~binding
+        ~operation
+        ~expectation
       |> Result.map_error ~f:(fun error -> Error.Registry error)
     in
     let cancel_original () =

@@ -3,13 +3,15 @@ open Core
 let required_scope = function
   | Agent_protocol.Command.Prompt_dependencies_status | Prompt_dependencies_update _ ->
     Some Agent_protocol.Scope.Administer_configuration
-  | Agent_protocol.Command.Provider_status _ -> Some Agent_protocol.Scope.Provider_view
+  | Agent_protocol.Command.Provider_status _ | Provider_observed (Status _) ->
+    Some Agent_protocol.Scope.Provider_view
   | Provider_select _ -> Some Agent_protocol.Scope.Provider_select
   | Provider_setup _
   | Provider_login_begin _
   | Provider_login_challenge _
   | Provider_login_cancel _
   | Provider_logout _
+  | Provider_observed (Login _ | Logout _)
   | Provider_configure_environment _ -> Some Agent_protocol.Scope.Provider_manage
   | Agent_protocol.Command.Protocol_initialize _
   | Authoring _

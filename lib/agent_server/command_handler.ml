@@ -164,7 +164,9 @@ let create
     Option.value_map authoring ~default:[] ~f:Authoring_installation.available_features
   in
   let operator_features =
-    [ Agent_protocol.History_budget.feature, true
+    [ ( Agent_protocol.Provider_operator.observed_feature
+      , Option.exists provider_operator ~f:Provider_operator_port.supports_observed )
+    ; Agent_protocol.History_budget.feature, true
     ; Agent_protocol.Session_lifecycle.Observed_attach.feature, true
     ; Agent_protocol.Session_lifecycle.Retained_delete.feature, true
     ; Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
@@ -538,7 +540,8 @@ let idempotency = function
   | Provider_login_cancel _
   | Provider_logout _
   | Provider_select _
-  | Provider_configure_environment _ -> None
+  | Provider_configure_environment _
+  | Provider_observed _ -> None
   | Agent_protocol.Command.Ingress_submit _ -> None
   (* Instruction receipts live in the sole selection transaction. Re-enter its
      current operator/source checks on every retry; do not cache this response. *)
@@ -3355,6 +3358,7 @@ let prepared_writer_attachment command =
   | Provider_logout _
   | Provider_select _
   | Provider_configure_environment _
+  | Provider_observed _
   | Protocol_ping _
   | Server_info
   | Server_health _
@@ -3472,6 +3476,17 @@ let authorize_mutation t ?prepared_writer context command =
        with_writer t ?prepared_writer context ~session_id ~attachment_id (fun _ -> Ok ()))
 ;;
 
+let observed_provider_admission context =
+  match Connection_context.authoring_negotiation context with
+  | Some lease
+    when Connection_context.Authoring_negotiation.selected
+           lease
+           Agent_protocol.Provider_operator.observed_feature ->
+    Ok (fun () -> Connection_context.current_authoring_negotiation context lease)
+  | Some _ | None ->
+    Error (error Incompatible_protocol "observed provider operations were not negotiated")
+;;
+
 let dispatch_authorized
       t
       ?prepared_writer
@@ -3482,6 +3497,10 @@ let dispatch_authorized
       ~command_audit
       ~inference_budget
   = function
+  | Agent_protocol.Command.Provider_observed request ->
+    let open Result.Let_syntax in
+    let%bind admit = observed_provider_admission context in
+    Provider_operator_port.dispatch_observed t.provider_operator ~actor ~admit request
   | ( Agent_protocol.Command.Provider_setup _
     | Provider_status _
     | Provider_login_begin _
@@ -3786,6 +3805,7 @@ let command_session_id = function
   | Provider_logout _
   | Provider_select _
   | Provider_configure_environment _
+  | Provider_observed _
   | Session_create _
   | Session_seed _
   | Protocol_initialize _
@@ -4228,9 +4248,23 @@ let handle_command_receipt
       command
     |> Result.map ~f:(fun value -> Agent_protocol.Method_result.Command_receipt value)
   else if Provider_operator_port.is_provider_command command
-  then
-    Provider_operator_port.receipt t.provider_operator ~actor command
-    |> Result.map ~f:(fun receipt -> Agent_protocol.Method_result.Command_receipt receipt)
+  then (
+    let%bind actor =
+      match command with
+      | Provider_observed _ ->
+        let%map is_current = observed_provider_admission context in
+        Operator_authorization.restrict actor ~is_current
+      | _ -> Ok actor
+    in
+    let%bind receipt =
+      Provider_operator_port.receipt t.provider_operator ~actor command
+    in
+    let%map () =
+      if Operator_authorization.is_current actor
+      then Ok ()
+      else Error (error Permission_denied "provider receipt authorization changed")
+    in
+    Agent_protocol.Method_result.Command_receipt receipt)
   else (
     let%bind identity =
       Result.of_option

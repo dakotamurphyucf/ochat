@@ -11,11 +11,18 @@ module Close_state = struct
     | Closed
 end
 
+type observed_dispatch =
+  actor:Operator_authorization.t
+  -> admit:(unit -> bool)
+  -> DTO.Observed_request.t
+  -> (P.Method_result.t, DTO.Error.t) Result.t
+
 type t =
   { dispatch :
       actor:Operator_authorization.t
       -> P.Command.t
       -> (P.Method_result.t, DTO.Error.t) Result.t
+  ; observed_dispatch : observed_dispatch option
   ; receipt :
       actor:Operator_authorization.t
       -> P.Command.t
@@ -26,8 +33,9 @@ type t =
   ; close_mutex : Eio.Mutex.t
   }
 
-let create ~dispatch ~receipt ~current_model_bridge ~close =
+let create_port ~dispatch ~observed_dispatch ~receipt ~current_model_bridge ~close =
   { dispatch
+  ; observed_dispatch
   ; receipt
   ; current_model_bridge
   ; close
@@ -35,6 +43,14 @@ let create ~dispatch ~receipt ~current_model_bridge ~close =
   ; close_mutex = Eio.Mutex.create ()
   }
 ;;
+
+let create = create_port ~observed_dispatch:None
+
+let create_with_observed ~observed_dispatch =
+  create_port ~observed_dispatch:(Some observed_dispatch)
+;;
+
+let supports_observed t = Option.is_some t.observed_dispatch
 
 let admission_open t =
   match Atomic.get t.close_state with
@@ -44,7 +60,7 @@ let admission_open t =
 
 type factory = sw:Eio.Switch.t -> server_id:P.Id.Server.t -> (t, P.Error.t) Result.t
 
-let protocol_error provider_error =
+let ordinary_protocol_error provider_error =
   let code =
     match provider_error with
     | DTO.Error.Unsupported -> P.Error.Method_not_found
@@ -53,6 +69,7 @@ let protocol_error provider_error =
     | Store_unavailable -> Persistence_error
     | Submission_uncertain | Flow_interrupted -> Interrupted
     | Missing_profile -> Invalid_request
+    | Observation_changed -> Conflict
     | Closed -> Server_shutting_down
     | Invalid_request -> Invalid_request
     | Flow_expired | Challenge_unavailable | Network -> Invalid_state
@@ -63,6 +80,11 @@ let protocol_error provider_error =
     ~retryable:(DTO.Error.equal provider_error Busy)
     ~data:(`Object [ "provider_error", DTO.Error.to_json provider_error ])
     ()
+;;
+
+let protocol_error = function
+  | DTO.Error.Observation_changed -> DTO.Observation.changed_error
+  | error -> ordinary_protocol_error error
 ;;
 
 let model_unavailable () =
@@ -164,6 +186,17 @@ let dispatch t ~actor command =
   | Some t -> t.dispatch ~actor command |> Result.map_error ~f:protocol_error
 ;;
 
+let dispatch_observed t ~actor ~admit request =
+  match t with
+  | None -> Error (protocol_error Unsupported)
+  | Some t when not (admission_open t) -> Error (protocol_error Closed)
+  | Some _ when not (admit () && Operator_authorization.is_current actor) ->
+    Error (protocol_error Denied)
+  | Some { observed_dispatch = None; _ } -> Error (protocol_error Unsupported)
+  | Some { observed_dispatch = Some dispatch; _ } ->
+    dispatch ~actor ~admit request |> Result.map_error ~f:protocol_error
+;;
+
 let receipt t ~actor command =
   match t with
   | None -> Error (protocol_error Unsupported)
@@ -194,6 +227,7 @@ let is_provider_command = function
   | Provider_login_cancel _
   | Provider_logout _
   | Provider_select _
-  | Provider_configure_environment _ -> true
+  | Provider_configure_environment _
+  | Provider_observed _ -> true
   | _ -> false
 ;;
