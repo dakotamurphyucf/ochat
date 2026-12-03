@@ -2,6 +2,12 @@ open! Core
 module J = Json_codec
 module W = Recovery_wire
 
+module Wire = struct
+  let limits = W.limits
+  let measure = W.measure
+  let fields = W.fields
+end
+
 let method_name = "session.recovery.query"
 let feature = "recovery.history_query"
 

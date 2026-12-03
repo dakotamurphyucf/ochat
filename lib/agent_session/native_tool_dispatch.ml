@@ -3,6 +3,7 @@ module C = Chat_response.Tool_capability
 module I = Agent_protocol.Invocation
 module D = Chat_response.In_memory_stream.Tool_dispatch
 module S = Chatmd_shell_spec.Tool_schema
+module Protected_approval = Protected_native_call.Approval
 
 exception Dispatch_error of Agent_protocol.Error.t
 

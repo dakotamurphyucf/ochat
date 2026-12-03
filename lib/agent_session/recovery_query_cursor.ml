@@ -63,7 +63,9 @@ let read t ~now ~audience cursor =
      (* Only this module can produce an authenticated plaintext. Decode it
        strictly as the current purpose's bounded schema. *)
      let%bind fields =
-       P.Recovery_wire.fields (Jsonaf.of_string plaintext) [ "expires"; "page" ]
+       P.Recovery_history_request.Wire.fields
+         (Jsonaf.of_string plaintext)
+         [ "expires"; "page" ]
      in
      let%bind expires = X.required fields "expires" X.int64 in
      if Mtime.compare now (Mtime.of_uint64_ns expires) >= 0
