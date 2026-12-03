@@ -234,8 +234,18 @@ def qualify_managed_runtime(mac, child, run_dir, arrivals):
         pointer_press(mac, child, "Attach to edit")
         session.wait(lambda: session.focused(mac, "Session name", "AXTextField"),
                      "explicit reattach focuses the name on the newly admitted writer", child)
-        assert attachment_events(run_dir) == (detached[0] + 1, detached[1])
+        attached = (detached[0] + 1, detached[1])
+        assert attachment_events(run_dir) == attached
         screenshot(mac, run_dir / "manage-attached.png", title=session.TITLE)
+        reveal_control(mac, child, "Stop session")
+        pointer_press(mac, child, "Stop session")
+        session.wait(lambda: session.enabled_button(mac, "Start session"),
+                     "the newly admitted guarded writer can Stop", child)
+        reveal_control(mac, child, "Start session")
+        pointer_press(mac, child, "Start session")
+        session.wait(lambda: session.enabled_button(mac, "Stop session"),
+                     "the same guarded writer can Start", child)
+        assert attachment_events(run_dir) == attached
         close_settings(mac, child, FIRST)
     finally:
         if not turn.finished.is_set():
