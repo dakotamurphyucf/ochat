@@ -739,7 +739,9 @@ let selected_pending_workflow () =
                     let principal =
                       { initialized.principal with
                         scopes =
-                          Set.remove initialized.principal.scopes Manage_organization
+                          Set.remove
+                            (Set.remove initialized.principal.scopes Manage_organization)
+                            View_security_state
                       }
                     in
                     assert (
@@ -797,6 +799,7 @@ let selected_pending_workflow () =
          let retired = Controller.bind controller |> ok in
          let projection = idle binding in
          let old = Selected.acquire controller ~binding |> ok in
+         assert (Selected.can_inspect_full_history old);
          let retiring = Selected.acquire controller ~binding:retired |> ok in
          let child = Selected.goals retiring |> ok in
          ignore (C.Goal_controls.list child |> ok : P.Goal_query.Result.outcome);
@@ -928,6 +931,8 @@ let selected_pending_workflow () =
          let current = Selected.acquire controller ~binding |> ok in
          [%test_eq: int] !attaches 2;
          [%test_eq: P.Session_ref.t] (Selected.reference current) (Selected.reference old);
+         assert (not (Selected.can_inspect_full_history old));
+         assert (not (Selected.can_inspect_full_history current));
          let control_only = Selected.goals current |> ok in
          expect_code Incompatible_protocol (C.Goal_controls.list control_only);
          let control_intent =
