@@ -474,7 +474,7 @@ type removal =
   }
 
 let removal_row review = review.row
-let removal_reference review = L.Expected.reference review.expected
+let removal_expected review = review.expected
 let removal_pending review = Option.is_some review.original
 
 let available_remove t =

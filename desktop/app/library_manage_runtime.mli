@@ -52,7 +52,7 @@ val can_remove : t -> bool
 
 val review_removal : t -> (removal, P.Error.t) result
 val removal_row : removal -> P.Session_catalog.t
-val removal_reference : removal -> P.Session_ref.t
+val removal_expected : removal -> P.Session_lifecycle.Expected.t
 val removal_current : t -> removal -> bool
 val removal_pending : removal -> bool
 val remove : t -> removal -> current:(unit -> bool) -> unit Authority.outcome

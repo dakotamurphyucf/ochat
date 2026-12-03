@@ -99,7 +99,11 @@ val organizer_committed
   -> unit
 
 (** Refresh the remaining rows and any scoped search after a confirmed removal. *)
-val session_removed : t -> authority:Library_service.Scope.t -> unit
+val session_removed
+  :  t
+  -> authority:Library_service.Scope.t
+  -> P.Session_lifecycle.Expected.t
+  -> unit
 
 val view : t -> presentation option
 val host : t -> (string * bool * P.Id.Server.t) option

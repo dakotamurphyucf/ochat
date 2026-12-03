@@ -572,7 +572,10 @@ let deliver t form result =
         | Some (runtime, review) ->
           t.row_focus <- focus_surviving_row t form review;
           Runtime.retire_removed runtime review;
-          Library_browser.session_removed t.browser ~authority:form.authority
+          Library_browser.session_removed
+            t.browser
+            ~authority:form.authority
+            (Runtime.removal_expected review)
         | None ->
           let deleted =
             match form.page with

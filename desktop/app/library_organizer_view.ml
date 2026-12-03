@@ -2,6 +2,7 @@ open! Core
 open Gpuio
 open Ochat_desktop_ui
 module P = Agent_protocol
+module Runtime = Library_manage_runtime
 module Form = Library_organizer
 module Browser = Library_browser
 module M = Library_mutations
@@ -16,14 +17,16 @@ let style = Style.create_exn
 open Library_organizer_content
 
 let remove_session organizer library window form review ~layout ~resources =
-  let row = Library_manage_runtime.removal_row review in
+  let row = Runtime.removal_row review in
   let compact = Workbench.Layout.compact layout in
   let busy = Form.working form in
   let pending = Form.pending form in
   let can_confirm = Form.can_confirm_removal form review in
   let name = session_name row in
   let server =
-    P.Session_ref.server_id (Library_manage_runtime.removal_reference review)
+    Runtime.removal_expected review
+    |> P.Session_lifecycle.Expected.reference
+    |> P.Session_ref.server_id
   in
   let host, local =
     match Browser.host library with
