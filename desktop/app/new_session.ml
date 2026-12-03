@@ -181,30 +181,40 @@ let catalog_choice ~compact ~busy ~title ~choices ~describe ~select ~move =
         | None -> Bonsai.Effect.Ignore)
       ()
   in
-  let pager =
-    if choices.restart || choices.previous || choices.next
-    then
-      [ View.row
-          ~style:(style [ Gap (px 5.); Wrap Wrap ])
-          [ Theme.button
-              ~kind:Quiet
-              ~enabled:((not busy) && (choices.restart || choices.previous))
-              ~label:
-                ((if choices.restart then "First " else "Previous ")
-                 ^ String.lowercase title
-                 ^ " choices")
-              ~on_press:(fun () ->
-                move (if choices.restart then Library_pages.First else Previous))
-              ()
-          ; Theme.button
-              ~kind:Quiet
-              ~enabled:((not busy) && choices.next)
-              ~label:("More " ^ String.lowercase title ^ " choices")
-              ~on_press:(fun () -> move Library_pages.Next)
-              ()
-          ]
+  let controls =
+    List.filter_opt
+      [ (if choices.restart || choices.previous
+         then
+           Some
+             (Theme.button
+                ~key:(key (title ^ "-previous-page"))
+                ~kind:Quiet
+                ~enabled:(not busy)
+                ~label:
+                  ((if choices.restart then "First " else "Previous ")
+                   ^ String.lowercase title
+                   ^ " choices")
+                ~on_press:(fun () ->
+                  move (if choices.restart then Library_pages.First else Previous))
+                ())
+         else None)
+      ; (if choices.next
+         then
+           Some
+             (Theme.button
+                ~key:(key (title ^ "-next-page"))
+                ~kind:Quiet
+                ~enabled:(not busy)
+                ~label:("More " ^ String.lowercase title ^ " choices")
+                ~on_press:(fun () -> move Library_pages.Next)
+                ())
+         else None)
       ]
-    else []
+  in
+  let pager =
+    if List.is_empty controls
+    then []
+    else [ View.row ~style:(style [ Gap (px 5.); Wrap Wrap ]) controls ]
   in
   let notice =
     match choices.page with
@@ -219,7 +229,7 @@ let catalog_choice ~compact ~busy ~title ~choices ~describe ~select ~move =
       ]
     | Ready _ -> []
   in
-  View.column ~style:(style [ Gap (px 4.) ]) (menu :: (pager @ notice))
+  menu, pager @ notice
 ;;
 
 let render ~layout ~resources ~fields ?catalog ~name ~actions () =
@@ -280,13 +290,14 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
   let select ~title ~value ~choose =
     chooser ~compact ~locked:fields.locked ~busy:fields.busy ~title ~value ~choose
   in
-  let workspace_control =
+  let workspace_control, workspace_extras =
     match catalog with
     | None ->
-      select
-        ~title:"Workspace"
-        ~value:fields.workspace_name
-        ~choose:actions.choose_workspace
+      ( select
+          ~title:"Workspace"
+          ~value:fields.workspace_name
+          ~choose:actions.choose_workspace
+      , [] )
     | Some catalog ->
       catalog_choice
         ~compact
@@ -305,13 +316,14 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
         ~select:(Library_chooser.select_workspace catalog)
         ~move:(Library_chooser.move_workspaces catalog)
   in
-  let agent_control =
+  let agent_control, agent_extras =
     match catalog with
     | None ->
-      select
-        ~title:"Agent definition"
-        ~value:(Option.map fields.agent_name ~f:definition_name)
-        ~choose:actions.choose_agent
+      ( select
+          ~title:"Agent definition"
+          ~value:(Option.map fields.agent_name ~f:definition_name)
+          ~choose:actions.choose_agent
+      , [] )
     | Some catalog ->
       catalog_choice
         ~compact
@@ -326,10 +338,7 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
         ~move:(Library_chooser.move_agents catalog)
   in
   let workspace =
-    let narrow =
-      let width = Workbench.Layout.width layout in
-      Float.(width <= if Option.is_some catalog then 400. else 360.)
-    in
+    let narrow = Float.(Workbench.Layout.width layout <= 360.) in
     let container = if narrow then View.column else View.row in
     let properties = if narrow then [] else [ Style.Property.Basis (px 0.); Grow 1. ] in
     let runtime_name =
@@ -353,6 +362,9 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
              ])
       ; label ~properties "Workspace" workspace_control
       ]
+  in
+  let workspace =
+    View.column ~style:(style [ Gap (px 4.) ]) (workspace :: workspace_extras)
   in
   let agent =
     View.row
@@ -380,11 +392,11 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
           [ Resources.icon resources Bot ~size:22. ~color:(rgb 0xace5d4) () ]
       ; View.column
           ~style:(style [ Gap (px 5.); Grow 1.; Min_width (px 0.) ])
-          [ label "Agent definition" agent_control
-          ; (match fields.agent_detail with
-             | None -> View.row []
-             | Some source -> Theme.mono ~size:12. ~tone:Secondary source)
-          ]
+          ([ label "Agent definition" agent_control ]
+           @ agent_extras
+           @ Option.to_list
+               (Option.map fields.agent_detail ~f:(fun source ->
+                  Theme.mono ~size:12. ~tone:Secondary source)))
       ]
   in
   let readiness =
