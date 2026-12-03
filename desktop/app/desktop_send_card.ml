@@ -52,7 +52,7 @@ let view ~status ~host ~request ~text ~expanded ~toggle ~actions =
             @ [ White_space Normal; Min_width (px 0.) ]))
       text
   in
-  let field label typography value =
+  let field label (typography : Style.Property.t list) value =
     View.row
       ~style:(style [ Align_items Start; Gap (px 8.) ])
       [ View.text
