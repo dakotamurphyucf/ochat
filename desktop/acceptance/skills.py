@@ -15,7 +15,7 @@ from qualification import BINARY, REPO, check_host, extract, run, write_json
 import runtime_hosts
 import session
 from session_provider import serving
-from smoke import TITLE, deny_profile, window_dimensions
+from smoke import TITLE, deny_profile, enabled, window_dimensions
 
 
 HOST = "Skills host"
@@ -74,11 +74,16 @@ def inspector_scroll(mac, child, available, description):
 
 
 def card_press(mac, child, card, label):
-    inspector_scroll(mac, child, lambda: card_has(mac, card, label), f"{label} for {card}")
-    with session.retained(mac, mac.wait_find(TITLE, card, "AXGroup")) as group:
-        with session.retained(mac, descendant(mac, group, label)) as item:
-            mac.perform(item, "AXScrollToVisible")
-            mac.perform(item, "AXPress")
+    def press_when_enabled():
+        with session.retained(mac, mac.find(TITLE, card, "AXGroup")) as group:
+            with session.retained(mac, descendant(mac, group, label) if group else None) as item:
+                if not item or not enabled(mac, item):
+                    return False
+                mac.perform(item, "AXScrollToVisible")
+                mac.perform(item, "AXPress")
+                return True
+
+    inspector_scroll(mac, child, press_when_enabled, f"enabled {label} for {card}")
 
 
 def panel_press(mac, child, label):
