@@ -119,7 +119,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
             session.wait(lambda: session.focused(mac, "Next request model", "AXPopUpButton"),
                          "the actual Details picker focus after the composer shortcut", child)
         else:
-            assert not session.enabled_button(mac, "Open model configuration")
+            assert not session.find(mac, "Open model configuration", "AXButton")
         session.wait(lambda: effective_is(INITIAL), "the actual effective held settings", child)
         capture("effective-before-save")
 
@@ -145,9 +145,15 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         open_details()
         session.wait(lambda: effective_is(NEXT), "the next effective settings", child)
         capture("next-request-effective")
-        finish(second, "The next request used the saved reasoning effort.")
-        wait_for("The next request used the saved reasoning effort.")
+        second_result = "The next request used the saved reasoning effort."
+        finish(second, second_result)
+        if not wide:
+            press(mac, child, "Close inspector")
+        session.wait(lambda: session.transcript_contains(mac, second_result),
+                     "the next request result", child)
         wait_for("Turn completed")
+        if not wide:
+            open_details()
         save_choice(INITIAL, excluded=(PORTABLE,))
         press(mac, child, "Close inspector")
 
@@ -236,13 +242,18 @@ def main():
     sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(roots)]
     dimensions = [tuple(map(int, size.split("x"))) for size in (args.size or ["1280x800", "390x760"])]
     cases = []
+    artifact = {
+        "outcome": "pass", "revision": manifest["revision"],
+        "artifactSha256": manifest["artifactSha256"],
+    }
     for size in dimensions:
         with serving() as (endpoint, arrivals):
-            cases.append(drive(binary, output, size, sandbox, endpoint, arrivals))
-    write_json(output / "conversation-configuration.json", {
-        "outcome": "pass", "revision": manifest["revision"],
-        "artifactSha256": manifest["artifactSha256"], "cases": cases,
-    })
+            case = drive(binary, output, size, sandbox, endpoint, arrivals)
+        width, height = size
+        write_json(output / f"configuration-{width}x{height}" / "receipt.json",
+                   {**artifact, "case": case})
+        cases.append(case)
+    write_json(output / "conversation-configuration.json", {**artifact, "cases": cases})
 
 
 if __name__ == "__main__":
