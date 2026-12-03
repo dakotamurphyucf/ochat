@@ -105,13 +105,32 @@ let expected t = t.expected
 let recipe t = t.recipe
 let notes t = t.notes
 
-let check_contents t ~history ~catalog =
+let check_history t history =
   let open Result.Let_syntax in
-  let%bind () = check_notes t.expected t.notes ~catalog ~recipe:t.recipe in
   let%bind current = history_digest history in
   if Chatml_source.Digest.equal current t.through_history
   then Ok ()
   else conflict "rollover checkpoint covers different canonical history"
+;;
+
+let verify_archived_history t history =
+  let open Result.Let_syntax in
+  let%bind covered =
+    match t.recipe with
+    | Authored binding ->
+      if Stdlib.List.compare_length_with history binding.covered_rows < 0
+      then conflict "rollover archive does not contain the attested checkpoint prefix"
+      else Ok (List.take history binding.covered_rows)
+    | _ -> Ok history
+  in
+  let%map () = check_history t covered in
+  covered
+;;
+
+let check_contents t ~history ~catalog =
+  let open Result.Let_syntax in
+  let%bind () = check_notes t.expected t.notes ~catalog ~recipe:t.recipe in
+  check_history t history
 ;;
 
 let recipe_to_json = function

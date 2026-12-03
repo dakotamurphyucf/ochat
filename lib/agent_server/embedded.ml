@@ -484,6 +484,7 @@ let initialize connection =
         ; Agent_protocol.Developer_trace_wire.Features.trace
         ; Agent_protocol.Recovery_query.Features.windows
         ; Agent_protocol.Recovery_rollover_control.feature
+        ; Agent_protocol.Recovery_context_facts.feature
         ; Agent_protocol.Recovery_followup.feature
         ; Agent_protocol.Session_configuration_options.feature
         ; Agent_protocol.Session.Upgrade_prompt_request.current_catalog_feature

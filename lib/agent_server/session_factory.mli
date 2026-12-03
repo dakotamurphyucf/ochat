@@ -771,6 +771,13 @@ module Recovery_history : sig
     | Range of Agent_protocol.Error.t
   [@@deriving sexp_of]
 
+  val context_facts
+    :  t
+    -> on_release:((unit -> (unit, Agent_protocol.Error.t) result) -> unit)
+    -> authorize:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
+    -> Agent_protocol.Recovery_context_facts.t
+    -> (Agent_protocol.Recovery_context_facts.Reply.t, Agent_protocol.Error.t) result
+
   (** Read bounded status from the exact retained owner and supply its
       nonyielding disclosure check for the eventual transport write. *)
   val inspect_rollover

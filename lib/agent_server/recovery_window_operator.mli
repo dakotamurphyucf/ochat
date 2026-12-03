@@ -46,6 +46,12 @@ val read_asset
   -> Agent_protocol.Recovery_asset_read.t
   -> (Agent_protocol.Recovery_asset_read.Reply.t, Agent_protocol.Error.t) result
 
+val context_facts
+  :  t
+  -> on_release:(release -> unit)
+  -> Agent_protocol.Recovery_context_facts.t
+  -> (Agent_protocol.Recovery_context_facts.Reply.t, Agent_protocol.Error.t) result
+
 val inspect_rollover
   :  t
   -> on_release:(release -> unit)

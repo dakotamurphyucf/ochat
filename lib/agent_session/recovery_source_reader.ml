@@ -77,16 +77,15 @@ let nth work values index =
   loop index values
 ;;
 
-let lookup work state member =
-  match
-    nth
-      work
-      state.Session_state.conversation.canonical_history
-      (Member.source_ordinal member)
-  with
+let lookup_history work history member =
+  match nth work history (Member.source_ordinal member) with
   | Some row when Member.matches member row ->
     if row.redacted then Error Withdrawn else Ok row
   | Some _ | None -> Error Corrupt
+;;
+
+let lookup work state member =
+  lookup_history work state.Session_state.conversation.canonical_history member
 ;;
 
 let archive_reference work state ~kind ~operation ~revision ~digest =
@@ -129,7 +128,7 @@ let read_archived_state work handle reference ~max_frame_bytes =
   result
 ;;
 
-let archive_row work handle state member (root : Ledger.Source.archive) ~max_frame_bytes =
+let read_archive_history work handle state (root : Ledger.Source.archive) ~max_frame_bytes =
   let open Result.Let_syntax in
   let%bind reference =
     archive_reference
@@ -140,10 +139,17 @@ let archive_row work handle state member (root : Ledger.Source.archive) ~max_fra
       ~revision:root.basis.revision
       ~digest:root.digest
   in
+  let max_frame_bytes = Int.min max_frame_bytes (8 * 1024 * 1024) in
   let%bind archived = read_archived_state work handle reference ~max_frame_bytes in
   if Int.equal archived.identity.generation root.basis.generation
-  then lookup work archived member
+  then Ok archived.conversation.canonical_history
   else Error Corrupt
+;;
+
+let archive_row work handle state member root ~max_frame_bytes =
+  let open Result.Let_syntax in
+  let%bind history = read_archive_history work handle state root ~max_frame_bytes in
+  lookup_history work history member
 ;;
 
 let current_visibility work store handle ~current ~visible =

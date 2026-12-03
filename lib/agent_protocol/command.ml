@@ -38,6 +38,7 @@ type t =
   | Recovery_history of (Recovery_history_request.t[@sexp.opaque])
   | Recovery_range of (Recovery_text_range.t[@sexp.opaque])
   | Recovery_asset_read of (Recovery_asset_read.t[@sexp.opaque])
+  | Recovery_context_facts of (Recovery_context_facts.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
@@ -148,6 +149,7 @@ let method_name = function
   | Recovery_history _ -> Recovery_history_request.method_name
   | Recovery_range _ -> Recovery_text_range.method_name
   | Recovery_asset_read _ -> Recovery_asset_read.method_name
+  | Recovery_context_facts _ -> Recovery_context_facts.method_name
   | Recovery_status _ -> Recovery_rollover_control.Inspect.method_name
   | Recovery_rollover _ -> Recovery_rollover_control.Request.method_name
   | Recovery_followup _ -> Recovery_followup.method_name
@@ -256,6 +258,7 @@ let params = function
   | Recovery_history v -> Recovery_history_request.to_json v
   | Recovery_range v -> Recovery_text_range.to_json v
   | Recovery_asset_read v -> Recovery_asset_read.to_json v
+  | Recovery_context_facts v -> Recovery_context_facts.to_json v
   | Recovery_status v -> Recovery_rollover_control.Inspect.to_json v
   | Recovery_rollover v -> Recovery_rollover_control.Request.to_json v
   | Recovery_followup v -> Recovery_followup.to_json v
@@ -467,6 +470,8 @@ let decoders =
     , map Recovery_text_range.of_json (fun x -> Recovery_range x) )
   ; ( Recovery_asset_read.method_name
     , map Recovery_asset_read.of_json (fun x -> Recovery_asset_read x) )
+  ; ( Recovery_context_facts.method_name
+    , map Recovery_context_facts.of_json (fun x -> Recovery_context_facts x) )
   ; ( Recovery_rollover_control.Inspect.method_name
     , map Recovery_rollover_control.Inspect.of_json (fun x -> Recovery_status x) )
   ; ( Recovery_rollover_control.Request.method_name

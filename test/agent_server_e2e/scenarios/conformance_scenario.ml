@@ -4342,6 +4342,7 @@ let method_coverage =
   ; "session.recovery.read_text", "daemon-recovery.converter-adoption"
   ; "session.recovery.rollover", "daemon-recovery.operator-rollover"
   ; "session.recovery.followup", "daemon-recovery.connected-followup"
+  ; "session.recovery.context_facts", "daemon-recovery.authored-checkpoint"
   ; "session.recovery.status", "daemon-recovery.operator-rollover"
   ; "session.recovery.windows", "daemon-recovery.converter-adoption"
   ; "session.goals", "conformance.goal-operator"

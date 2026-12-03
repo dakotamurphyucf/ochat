@@ -63,6 +63,13 @@ module Checkpoint : sig
   val recipe : t -> recipe
   val notes : t -> Recovery_notes.Catalog.selection list
 
+  (** Verify the canonical component of a committed proof against its exact
+      archive. Authored checkpoints attest to their recorded prefix. *)
+  val verify_archived_history
+    :  t
+    -> P.History.entry list
+    -> (P.History.entry list, P.Error.t) result
+
   val check_contents
     :  t
     -> history:P.History.entry list

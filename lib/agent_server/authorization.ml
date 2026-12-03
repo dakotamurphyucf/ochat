@@ -44,6 +44,7 @@ let required_scope = function
   | Session_run _
   | Recurrence_query _
   | Recovery_windows _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_history _
   | Recovery_range _

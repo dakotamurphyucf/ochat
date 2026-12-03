@@ -206,6 +206,76 @@ let excerpt source text =
 
 let require_local_hint input = require_hints input [ excerpt "local_note" note_body ]
 
+let check_public_context_facts connection scope session attachment expected_text =
+  let module Facts = P.Recovery_context_facts in
+  let module Client = Agent_client.Recovery_windows in
+  let module Wire = P.Recovery_rollover_control in
+  let reference = Scope.session scope in
+  let request = Facts.create reference ~generation:session.P.Session.generation |> protocol_ok in
+  let lookup () = Client.context_facts connection request |> protocol_ok in
+  let commit facts =
+    (* The successor carries the original user turn and takes one queued user
+       turn, then receives one assistant response. The predecessor has only
+       the original user's ordinary message, plus checkpoint tool traffic. *)
+    match facts.Facts.Reply.view with
+    | Available
+        { current = { basis; message_count = Some 3 }
+        ; previous = Some { scope = previous; expired = false; message_count = Some 1 }
+        ; commit = Some { receipt; target = Some target }
+        }
+      when Scope.equal scope previous -> basis, receipt, target
+    | _ ->
+      failwith ("unexpected committed facts: " ^ Jsonaf.to_string (Facts.Reply.to_json facts))
+  in
+  let first = lookup () in
+  let basis, original, target = commit first in
+  let serialized = Facts.Reply.to_json first |> Jsonaf.to_string in
+  List.iter [ expected_text; note_body; "archive_sha256"; "attachment_id" ] ~f:(fun substring ->
+    require (not (String.is_substring serialized ~substring)) "facts exposed private content");
+  let excerpt = Option.value_exn target.excerpt in
+  let read = Client.read_text connection excerpt |> protocol_ok in
+  require
+    (String.equal read.text expected_text && Option.is_none read.next_offset)
+    "checkpoint target did not disclose the exact last included message";
+  let page =
+    let start = target.ordinal in
+    P.Recovery_history_request.create
+      ~session:reference ~window:scope ~family:Canonical
+      ~ordinals:(start, start + 1)
+      ~page:(P.Page.Request.create ~limit:1 () |> protocol_ok)
+      List_items
+    |> protocol_ok
+    |> Client.query connection
+    |> protocol_ok
+  in
+  require
+    (match page.rows with
+     | [ row ] -> P.Recovery_window.Citation.equal row.citation target.citation
+     | _ -> false)
+    "checkpoint target did not identify the exact authorized historical ordinal";
+  let failed =
+    Client.request_rollover connection
+      { expected = basis
+      ; attachment_id = attachment
+      ; key = Fixture.key "later-no-checkpoint"
+      ; force = false
+      }
+    |> protocol_ok
+  in
+  (match failed.outcome with
+   | Failed Checkpoint_required -> ()
+   | _ -> Fixture.fail "later ordinary attempt did not settle as a failed receipt");
+  let _, still_latest, same_target = commit (lookup ()) in
+  require
+    (Wire.Receipt.equal still_latest original
+     && P.Recovery_window.Citation.equal target.citation same_target.citation)
+    "later failure replaced the committed cut or its exact target";
+  let stale = Facts.create reference ~generation:(session.generation + 1) |> protocol_ok in
+  match Client.context_facts connection stale with
+  | Error { code = Conflict; _ } -> ()
+  | _ -> Fixture.fail "foreign generation could read current context window facts"
+;;
+
 let run env environment =
   let fixture = Fixture.fixture env environment "authored-checkpoint" in
   write_prompt env fixture ~select:true;
@@ -224,16 +294,19 @@ let run env environment =
     let provider = Provider.start ~sw ~env ~port in
     let request index = Provider.await_request provider env index in
     let saved, saved_scope, registration =
-      Stock.with_stock env fixture ~port ~config_path (fun client connection server_id ->
+      Stock.with_stock
+        ~extra_features:
+          [ P.Recovery_context_facts.feature
+          ; P.Recovery_history_request.feature
+          ; P.Recovery_text_range.feature
+          ; P.Recovery_rollover_control.feature
+          ]
+        env fixture ~port ~config_path (fun client connection server_id ->
         let session, attachment, scope =
           enabled_session client connection ~server_id "checkpoint-then-rollover"
         in
-        send
-          client
-          session
-          attachment
-          ~key:"start-checkpoint"
-          "record and start a new local context";
+        let included_message = "record and start a new local context" in
+        send client session attachment ~key:"start-checkpoint" included_message;
         let queued_message = "Also inspect the failing parser assertion." in
         let before_checkpoint () =
           let receipt =
@@ -284,6 +357,7 @@ let run env environment =
          | _ -> Fixture.fail "the observed request has no committed successor admission");
         Provider.reply_summary successor "Continuing in the new local window.";
         await_idle env client session;
+        check_public_context_facts connection scope session attachment included_message;
         let saved, attachment, saved_scope =
           enabled_session client connection ~server_id "checkpoint-before-restart"
         in

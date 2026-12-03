@@ -406,6 +406,7 @@
   recovery_effective_release
   recovery_image
   recovery_item_text
+  recovery_context_facts_projection
   recovery_history_query_basis
   recovery_history_query
   recovery_query_cursor

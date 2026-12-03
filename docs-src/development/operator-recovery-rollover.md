@@ -189,3 +189,31 @@ archive-only cut sends a full successor-local input on the same physical
 connection. Ordinary prefix reuse can work within each window. An in-flight
 successor can own a new binding. This checks request construction and actual
 writes, while live provider behavior depends on your configured profile.
+
+## Read current and previous window facts
+
+Negotiate `recovery.context_facts`. Send the exact host-qualified `session`
+and its observed `generation` to `session.recovery.context_facts`. A mounted
+client can call `Agent_client.Recovery_windows.Selected.context_facts` on its
+selected recovery connection. The host requires current session transcript
+access. An unadmitted generation cannot retrieve another generation's facts.
+
+An available result includes the current window with its observed session
+revision and the immediate previous window, when it belongs to the same
+generation. A present `message_count` is the complete currently authorized
+count of canonical user and assistant messages in that window. Derived
+summaries, tool traffic, runtime guidance and withdrawn messages are excluded.
+A count is absent if the window has expired or the host cannot verify its full
+authorized count under the source bounds. An omitted count does not represent
+zero. The result carries no transcript bodies.
+
+The optional `commit` identifies the rollover that published the current
+successor. Its terminal receipt still identifies the committed cut and quality
+after a newer attempt fails. Only a verified checkpoint with an eligible last
+included ordinary message has a `target`. The host verifies the exact archive
+and the checkpoint's canonical digest. Authored checkpoints attest to an
+explicit prefix of that archive. An empty, unavailable, expired or withdrawn
+target is absent. The returned canonical citation and ledger ordinal can
+select the archived occurrence through `session.recovery.query`. If available,
+`excerpt` is an exact bounded `session.recovery.read_text` request for its first
+nonempty text part. Both reads recheck current authority and visibility.

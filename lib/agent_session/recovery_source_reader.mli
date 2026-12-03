@@ -86,3 +86,16 @@ val with_entry
   -> P.Recovery_window.Citation.t
   -> f:(P.History.entry -> check:(unit -> (unit, error) result) -> ('a, error) result)
   -> ('a, error) result
+
+(** Trusted batched projection only. The supplied work must already hold a
+    current borrow for this exact handle. Verify the retained reference,
+    frame, and generation before exposing its neutral canonical entries
+    within the caller's scope. The caller owns per-member visibility and
+    a fresh authorization before any result can be released. *)
+val read_archive_history
+  :  Recovery_source_work.t
+  -> Agent_store.Session_store.Handle.t
+  -> Session_state.t
+  -> Recovery_window_ledger.Source.archive
+  -> max_frame_bytes:int
+  -> (P.History.entry list, error) result

@@ -78,3 +78,24 @@ val check_ordinary_release
   -> selection
   -> checkpoint:(unit -> unit)
   -> (Session_state.t -> bool, Recovery_source_reader.error) result
+
+(** Trusted metadata projection under a currently borrowed source allowance.
+    Hidden ordinary entries can terminate the search for a last checkpoint
+    message but must not contribute to a disclosed count or excerpt. *)
+type ordinary_canonical =
+  | Non_message
+  | Hidden_message
+  | Ordinary_message
+
+val ordinary_canonical
+  :  Recovery_source_work.t
+  -> max_payload_bytes:int
+  -> P.History.entry
+  -> (ordinary_canonical, Recovery_source_reader.error) result
+
+val canonical_excerpt
+  :  Recovery_source_work.t
+  -> max_payload_bytes:int
+  -> P.Recovery_window.Citation.t
+  -> P.History.entry
+  -> (P.Recovery_text_range.t option, Recovery_source_reader.error) result
