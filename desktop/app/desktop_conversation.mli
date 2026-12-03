@@ -26,7 +26,7 @@ val own
   -> owned
 
 val may_own_work : owned -> bool
-val has_schedule_receipt : owned -> bool
+val has_unresolved_operator_request : owned -> bool
 val has_receipt_custody : owned -> bool
 val has_active_turn : owned -> bool
 val needs_reopen : owned -> bool

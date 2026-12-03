@@ -1921,7 +1921,9 @@ let has_owned_work t =
   || Pool.exists t.owned ~origin:local_origin ~f:Conversation.may_own_work
 ;;
 
-let has_schedule_receipt t = Pool.exists t.owned ~f:Conversation.has_schedule_receipt
+let has_unresolved_operator_request t =
+  Pool.exists t.owned ~f:Conversation.has_unresolved_operator_request
+;;
 
 let quit_confirmation t =
   if Windows.confirming_quit t.windows
@@ -1946,12 +1948,13 @@ let quit_confirmation t =
         ( title
         , "Quitting ends the runtime owned by this Mac app. Local work can be \
            interrupted." )
-      | false, true when has_schedule_receipt t ->
-        ( "Quit with an unresolved schedule change and unsent drafts?"
-        , "Keep OChat open to check the original schedule request and return to your drafts." )
-      | false, false when has_schedule_receipt t ->
-        ( "Quit with an unresolved schedule change?"
-        , "Keep OChat open to check the original schedule request." )
+      | false, true when has_unresolved_operator_request t ->
+        ( "Quit with an unresolved session request and unsent drafts?"
+        , "Keep OChat open to check the original session request and return to your \
+           drafts." )
+      | false, false when has_unresolved_operator_request t ->
+        ( "Quit with an unresolved session request?"
+        , "Keep OChat open to check the original session request." )
       | false, true ->
         ( "Quit with unsent drafts?"
         , "Quitting discards unsent drafts. Keep OChat open to return to them." )
@@ -1975,7 +1978,7 @@ let request_quit t ~reveal =
   in
   let needs_confirmation =
     has_owned_work t
-    || has_schedule_receipt t
+    || has_unresolved_operator_request t
     || Drafts.has_unsent t.drafts
     || source_drafts
     || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)

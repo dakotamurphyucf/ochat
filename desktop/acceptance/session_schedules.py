@@ -228,7 +228,7 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         wait(lambda: enabled("Reconnect"), "named session can reverify access")
         panel_key(mac, KEY_Q, KEY_COMMAND)
         wait(lambda: session.focused(mac, "Keep OChat open", "AXButton")
-             and seen("Keep OChat open to check the original schedule request"),
+             and seen("Keep OChat open to check the original session request"),
              "Quit protects named original-request custody")
         click("Keep OChat open")
         wait(lambda: not enabled("Keep OChat open") and enabled("Reconnect"),
