@@ -433,9 +433,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
           last_connection := Some opened.connection;
           opened.connection))
       ~f:(fun runtime ->
-        f runtime ~disconnect:(fun () ->
-          let connection = Option.value_exn !last_connection in
-          fun () -> C.Connection.close connection))
+        f runtime ~selected_connection:(fun () -> Option.value_exn !last_connection))
   in
   let choose_catalog () =
     Eio.Switch.run (fun sw ->
@@ -509,7 +507,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
     |> ok
   in
   let expected =
-    with_runtime profile ~f:(fun runtime ~disconnect ->
+    with_runtime profile ~f:(fun runtime ~selected_connection ->
       let prompt_revision = Option.value_exn prompt.current_revision in
       with_controller
         runtime
@@ -543,7 +541,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
             in
             assert (P.Id.Prompt_definition.equal lookup.id prompt.id);
             let ready = Controller.Binding.read binding |> Option.value_exn in
-            disconnect () ();
+            C.Connection.close (selected_connection ());
             let disconnected =
               Controller.Binding.await_after binding (Controller.State.revision ready)
               |> Option.value_exn
@@ -559,7 +557,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
               (Attach_verified observed)
               ~f:(fun fresh binding -> function
               | Ready { projection; mode = Read_write } ->
-                let disconnect = disconnect () in
+                let original_connection = selected_connection () in
                 let row =
                   (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
                 in
@@ -604,15 +602,27 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
                  | Reattach_writer -> preserved ()
                  | Reuse_writer -> failwith "a reduced grant reused the live writer");
                 save credential "fixture-daemon-conversation";
-                with_controller runtime (Attach_verified observed) ~f:(fun _ _ -> function
-                  | Ready { mode = Read_write; _ } -> ()
+                with_controller
+                  runtime
+                  (Attach_verified observed)
+                  ~f:(fun temporary binding -> function
+                  | Ready { mode = Read_write; _ } ->
+                    let selected = Controller.Selected.acquire temporary ~binding |> ok in
+                    let settlement =
+                      Controller.Selected.detach selected ~receipt_binding:binding
+                      |> ok
+                      |> Controller.Selected.await_detach ~for_binding:binding
+                    in
+                    (match settlement, wait binding with
+                     | Some (Accepted ()), Detached -> ()
+                     | _ -> failwith "detach acknowledgement kept a writer in Ready")
                   | _ -> failwith "independent attachment failed");
                 (match verify_reselection () with
                  | Reattach_writer -> preserved ()
                  | Reuse_writer ->
                    failwith "a revision-only host advance reused a stale writer");
                 let ready = Controller.Binding.read binding |> Option.value_exn in
-                disconnect ();
+                C.Connection.close original_connection;
                 let disconnected =
                   Controller.Binding.await_after binding (Controller.State.revision ready)
                   |> Option.value_exn
@@ -634,9 +644,61 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
           | Access_fenced error -> raise_s [%sexp (error : P.Error.t)]
           | _ -> failwith "borrowed create did not install the negotiated writer"))
   in
+  save credential "fixture-daemon-conversation";
+  with_runtime profile ~f:(fun runtime ~selected_connection ->
+    with_controller runtime (Attach_verified expected) ~f:(fun owner binding -> function
+      | Ready { mode = Read_write; _ } ->
+        let original =
+          Controller.command_observation owner ~binding |> Option.value_exn
+        in
+        let key = P.Idempotency_key.of_string "retained-writer-detached-by-peer" |> ok in
+        let detached =
+          C.Connection.request
+            (selected_connection ())
+            (Session_detach
+               { session_id = original.attachment.session_id
+               ; attachment_id = original.attachment.id
+               ; idempotency_key = key
+               })
+          |> ok
+        in
+        (match detached with
+         | Non_history result ->
+           (match P.Public.Result.Non_history.value result with
+            | Session_detach _ -> ()
+            | _ -> failwith "the fixture did not acknowledge the external detach")
+         | _ -> failwith "the fixture returned an unexpected detach response");
+        let request =
+          Controller.verify_writer_reselection
+            owner
+            ~binding
+            ~expected
+            ~require_writer:false
+            ~still_selected:live
+          |> ok
+        in
+        assert (Option.is_none (Controller.Request.await request ~for_binding:binding));
+        let fenced = Controller.Binding.read binding |> Option.value_exn in
+        (match Controller.State.view fenced with
+         | Access_fenced { code = Permission_denied; _ } ->
+           assert (Controller.State.can_reconnect_verified fenced)
+         | _ -> failwith "a missing writer did not preserve verified reconnect");
+        with_controller
+          runtime
+          (Attach_verified expected)
+          ~f:(fun fresh binding -> function
+          | Ready { mode = Read_write; _ } ->
+            Controller.take_receipts fresh ~from:owner |> ok;
+            let current =
+              Controller.command_observation fresh ~binding |> Option.value_exn
+            in
+            assert (
+              not (P.Id.Attachment.equal original.attachment.id current.attachment.id))
+          | _ -> failwith "the missing writer could not be reopened")
+      | _ -> failwith "the old attachment was unavailable before the fixture detach"));
   save credential "fixture-daemon-reader";
   let replacement =
-    with_runtime profile ~f:(fun runtime ~disconnect:_ ->
+    with_runtime profile ~f:(fun runtime ~selected_connection:_ ->
       let stale =
         Expected.create
           ~reference:(Expected.reference expected)
@@ -674,7 +736,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
         | _ ->
           failwith "the actual fresh account did not reduce the attachment to read only"))
   in
-  with_runtime replacement ~f:(fun runtime ~disconnect:_ ->
+  with_runtime replacement ~f:(fun runtime ~selected_connection:_ ->
     with_controller runtime (Attach_verified expected) ~f:(fun _ _ -> function
       | Ready { projection; mode = Read_only } ->
         let row = (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session in

@@ -327,6 +327,13 @@ module Selected : sig
     -> receipt_binding:Binding.t
     -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
 
+  (** Await settlement with the original receipt owner even if its visible
+      authority changes as the attachment closes. *)
+  val await_detach
+    :  unit Outcome.t Request.t
+    -> for_binding:Binding.t
+    -> unit Outcome.t option
+
   (** Preserve the owner's exact outcome even if removal retired its attachment.
       Only app receipt custody may use this delivery. *)
   val await_delete

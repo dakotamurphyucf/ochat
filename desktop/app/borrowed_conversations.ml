@@ -518,7 +518,7 @@ let retire_stale_writer owned ~still_selected =
         ~still_selected
     in
     let%bind request = Controller.Selected.detach selected ~receipt_binding:binding in
-    match Controller.Request.await request ~for_binding:binding with
+    match Controller.Selected.await_detach request ~for_binding:binding with
     | Some (Accepted ()) -> admission still_selected ()
     | Some (Rejected error) -> Error error
     | Some (Uncertain _) | None ->
@@ -557,19 +557,17 @@ let try_retain_writer t host expected ~require_writer ~still_selected ~agent ~wo
            ~require_writer
            ~still_selected
        in
-       let%bind decision =
-         Result.of_option
-           (Controller.Request.await request ~for_binding:binding)
-           ~error:(interrupted ())
-         |> Result.join
-       in
+       let verified = Controller.Request.await request ~for_binding:binding in
        let%bind () = admission still_selected () in
-       (match decision with
-        | Reuse_writer ->
+       (match verified with
+        | Some (Ok Reuse_writer) ->
           Ok (Some { session; reference; agent; workspace; custody = Retained owned })
-        | Reattach_writer ->
+        | Some (Ok Reattach_writer) ->
           let%map () = retire_stale_writer owned ~still_selected in
-          None)
+          None
+        | None when Conversation.needs_reopen owned -> Ok None
+        | Some (Error failure) -> Error failure
+        | None -> Error (interrupted ()))
      | _ -> Ok None)
 ;;
 

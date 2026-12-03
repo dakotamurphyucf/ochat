@@ -1021,8 +1021,18 @@ let verify_writer_reselection t ~binding ~expected ~require_writer ~still_select
     else (
       (* The page proves the old attachment still exists. Its payload is not a
          replacement for the full live projection held by this controller. *)
-      let%bind page = C.Reconnect.history_page manager ~position:Latest in
+      let page = C.Reconnect.history_page manager ~position:Latest in
       let%bind () = verify_admission t in
+      let%bind page =
+        match page with
+        | Error ({ code = Permission_denied; _ } as failure) when is_current () ->
+          (* The fresh connection proved active admission under this same grant,
+             but the old physical attachment no longer authorizes the read.
+             Keep its receipt custody for the verified reopen. *)
+          fence t ~can_reconnect_verified:true failure;
+          Error failure
+        | result -> result
+      in
       let fields =
         C.Reconnect.projection manager
         |> C.Projection.snapshot
@@ -1417,6 +1427,7 @@ module Selected = struct
             outcome))
   ;;
 
+  let await_detach request ~for_binding = Request.await_custody request ~for_binding
   let await_delete request ~for_binding = Request.await_custody request ~for_binding
 
   let delete t ~receipt_binding ~expected_revision ~policy =
