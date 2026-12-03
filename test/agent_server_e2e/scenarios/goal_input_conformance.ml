@@ -228,7 +228,13 @@ let exercise ~sw ~env fixture ~provider (retained : Checkpoint.retained) =
           (Int64.equal
              (Int64.( + ) initial_turns 2L)
              (admitted_turns controls retained.goal_id))
-          "the Goal was not charged exactly two host Turns"));
+          "the Goal was not charged exactly two host Turns";
+        (* The next process tests a retained receipt read, without starting an
+           automatic recovery Turn on its behalf. *)
+        let stopped = H.stop handle ~mode:Graceful |> checked in
+        check
+          (P.Session.equal_desired_state stopped.desired_state Stopped)
+          "Graceful Stop did not retain the session for receipt reopen"));
   check
     (Int.equal (Provider.request_count provider) 2)
     "recovery duplicated provider work";
