@@ -62,7 +62,10 @@ type sharing =
 
 type dialog =
   | Sharing of sharing
-  | Revoking of Delivery.Issued.t
+  | Revoking of
+      { issued : Delivery.Issued.t
+      ; recipient_name : string option
+      }
 
 type review =
   { dialog : dialog
@@ -82,7 +85,7 @@ type share_form =
 
 type draft =
   | Share_note of share_form
-  | Revoke_share of Delivery.Issued.t * Share.Basis.t
+  | Revoke_share of Delivery.Issued.t * Share.Basis.t * string option
 
 type form =
   { id : int
@@ -118,6 +121,7 @@ type t =
   ; mutable form : form option
   ; mutable form_id : int
   ; disclosure : Disclosure.t
+  ; mutable recipient_name : (P.Session_ref.t * string) option
   ; mutable notice : string option
   }
 
@@ -133,6 +137,7 @@ let mount owner =
   ; form = None
   ; form_id = 0
   ; disclosure = Disclosure.create ()
+  ; recipient_name = None
   ; notice = None
   }
 ;;
@@ -145,6 +150,7 @@ let hide t =
   t.catalog <- None;
   t.loading <- false;
   t.form <- None;
+  t.recipient_name <- None;
   t.notice <- None;
   clear_body t
 ;;
@@ -397,8 +403,8 @@ let form_id form = form.id
 
 let review (form : form) =
   match form.draft with
-  | Revoke_share (issued, _) ->
-    { dialog = Revoking issued
+  | Revoke_share (issued, _, recipient_name) ->
+    { dialog = Revoking { issued; recipient_name }
     ; busy = form.busy
     ; message = form.issue
     ; can_submit = (not form.busy) && unexpired issued.expires_at
@@ -509,7 +515,12 @@ let open_revoke t access issued =
            && unexpired issued.expires_at
            && List.exists management.issued ~f:(Delivery.Issued.equal issued) ->
       clear_body t;
-      ignore (fresh_form t (Revoke_share (issued, management.basis)) : form);
+      let recipient_name =
+        Option.bind t.recipient_name ~f:(fun (reference, name) ->
+          Option.some_if (P.Session_ref.equal reference issued.recipient) name)
+      in
+      ignore
+        (fresh_form t (Revoke_share (issued, management.basis, recipient_name)) : form);
       access.changed ()
     | _ -> ())
 ;;
@@ -534,7 +545,11 @@ let choose t access form row =
           then (
             form.busy <- false;
             (match result with
-             | Ok observed -> share.recipient <- Some (row, Some observed)
+             | Ok observed ->
+               share.recipient <- Some (row, Some observed);
+               t.recipient_name
+               <- Option.map row.session.spec.display_name ~f:(fun name ->
+                    Delivery.Recipient.session observed, name)
              | Error _ ->
                form.issue
                <- Some "This recipient is unavailable. Choose another session or refresh.");
@@ -629,7 +644,7 @@ let submit t access form =
           |> P.Idempotency_key.of_string
         in
         match form.draft with
-        | Revoke_share (issued, expected) ->
+        | Revoke_share (issued, expected, _) ->
           Ok
             (Requests.Revoke
                { source = basis.source

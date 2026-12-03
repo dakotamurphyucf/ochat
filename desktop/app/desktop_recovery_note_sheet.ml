@@ -27,9 +27,9 @@ let card content =
   View.column
     ~style:
       (style
-         [ Gap (px 8.)
-         ; Padding_top (px 8.)
-         ; Padding_bottom (px 8.)
+         [ Gap (px 6.)
+         ; Padding_top (px 7.)
+         ; Padding_bottom (px 7.)
          ; Padding_left (px 9.)
          ; Padding_right (px 9.)
          ; Border_width 1.
@@ -81,7 +81,7 @@ let select ~compact ~label ~placeholder ~disabled ~chosen ~choices ~pick =
         (style
            [ Width (pc 100.)
            ; Min_width (px 0.)
-           ; Min_height (px (if compact then 44. else 39.))
+           ; Min_height (px (if compact then 36. else 33.))
            ; Padding_left (px 10.)
            ; Padding_right (px 10.)
            ; Radius 8.
@@ -100,17 +100,23 @@ let select ~compact ~label ~placeholder ~disabled ~chosen ~choices ~pick =
       ()
   in
   View.column
-    ~style:(style [ Gap (px 7.); Min_width (px 0.) ])
-    [ text ~size:13. ~weight:600 ~tone:Primary label; control ]
+    ~style:(style [ Gap (px 5.); Min_width (px 0.) ])
+    [ text ~tone:Secondary label; control ]
 ;;
 
-let form_body controller access form (review : Model.review) ~compact =
+let form_body controller access form (review : Model.review) ~host ~compact =
   let children =
     match review.dialog with
-    | Revoking issued ->
-      [ text
-          (session_identity issued.recipient
-           ^ " will lose future access to this shared note.")
+    | Revoking { issued; recipient_name } ->
+      let recipient = Option.value recipient_name ~default:"The selected recipient" in
+      let reference = host ^ " · " ^ session_identity issued.recipient in
+      [ text (recipient ^ " will lose future access to this shared note.")
+      ; View.text
+          ~style:
+            (style
+               (Theme.mono_style ~size:11. ~weight:400 ~tone:Muted
+                @ [ Min_width (px 0.); White_space No_wrap; Text_overflow Ellipsis ]))
+          reference
       ]
     | Sharing choice ->
       let row_id row = P.Id.Session.to_string row.P.Session_catalog.session.id in
@@ -189,22 +195,20 @@ let form_body controller access form (review : Model.review) ~compact =
       @ [ duration ]
   in
   View.column
-    ~style:(style [ Gap (px 14.); Min_width (px 0.) ])
+    ~style:(style [ Gap (px 8.); Min_width (px 0.) ])
     (children @ Option.to_list (Option.map review.message ~f:(text ~tone:Attention)))
 ;;
 
 let render mounted ~resources ~compact =
   let controller, access = Mounted.recovery_notes mounted in
+  let host = Mounted.host_name mounted in
   Option.map (Model.form controller access) ~f:(fun form ->
     let review = Model.review form in
     let title, subtitle, confirm_label, destructive =
       match review.dialog with
       | Sharing _ ->
         ( "Share recovery note"
-        , Some
-            ("Share the exact note revision with one session on "
-             ^ Mounted.host_name mounted
-             ^ ".")
+        , Some ("Share the exact note revision with one session on " ^ host ^ ".")
         , "Share exact revision"
         , false )
       | Revoking _ -> "Revoke recovery note share", None, "Revoke share", true
@@ -213,11 +217,12 @@ let render mounted ~resources ~compact =
       ~key:(key (sprintf "recovery-note-form-%d" (Model.form_id form)))
       ~title
       ~standard:(not destructive)
+      ~appearance:Compact_decision
       ?subtitle
-      ~width:468.
+      ~width:(if compact then 356. else 510.)
       ~body_max_height:(if compact then 310. else 420.)
       ~close:(resources, "Close recovery note sheet")
-      ~content:(form_body controller access form review ~compact)
+      ~content:(form_body controller access form review ~host ~compact)
       ~focus_cancel:destructive
       ~cancel:(fun () -> Model.dismiss controller access form)
       ~confirm_label

@@ -95,7 +95,10 @@ type sharing =
 
 type dialog =
   | Sharing of sharing
-  | Revoking of Delivery.Issued.t
+  | Revoking of
+      { issued : Delivery.Issued.t
+      ; recipient_name : string option
+      }
 
 type review =
   { dialog : dialog
