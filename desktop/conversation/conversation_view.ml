@@ -233,7 +233,9 @@ let header
     View.text ~style:(style properties) title
   in
   let meta ~compact =
-    let ellipsis = [ Min_width (px 0.); White_space No_wrap; Text_overflow Ellipsis ] in
+    let ellipsis : Style.Property.t list =
+      [ Min_width (px 0.); White_space No_wrap; Text_overflow Ellipsis ]
+    in
     let label text =
       let size = if compact then 11. else 12. in
       View.text
@@ -265,7 +267,7 @@ let header
         in
         segments @ Option.to_list (Option.map revision ~f:pin_label))
     in
-    let compact_width = if compact then [ Grow 1. ] else [] in
+    let compact_width : Style.Property.t list = if compact then [ Grow 1. ] else [] in
     View.row
       ~style:
         (style
