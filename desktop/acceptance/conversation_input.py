@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Qualify native approval and pending input against an owned real daemon."""
+
+import argparse
+from contextlib import redirect_stdout
+from datetime import datetime
+import json
+from pathlib import Path
+import sys
+
+import runtime_hosts
+from borrowed_conversation import write_credential
+from qualification import BINARY, REPO, check_host, extract, write_json
+import session
+from session_provider import serving
+from smoke import KEY_ESCAPE, TITLE, deny_profile, window_dimensions
+
+
+HOST = "Build host"
+NAME = "Prepare the preview release notes"
+HELD = "Hold this approval workflow."
+EXPIRE = "Expire the held approval."
+QUEUED = "Review the previews."
+EDITED = "Review the previews from cafés 🧪.\nThen verify the exact receipt."
+REMOVED = "Remove this queued instruction before admission."
+DRAFT = "Keep this unsent composer text."
+
+
+def model_users(daemon_dir):
+    users = []
+    for path in sorted(daemon_dir.glob("provider-request-*")):
+        if path.suffix == ".next":
+            continue
+        items = json.loads(path.read_text())
+        for item in items:
+            if item.get("role") == "user":
+                content = item["content"]
+                users.append(content if isinstance(content, str) else "".join(
+                    part.get("text", "") for part in content
+                ))
+    return users
+
+
+def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint):
+    from library import choose, in_sidebar, press
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    run_dir, env, workspace, definition, *_ = session.setup_run(
+        output, provider_endpoint, size, "inputs"
+    )
+    credential = run_dir / "input-fixture.token"
+    write_credential(credential, "fixture-daemon-inputs")
+    child = session.launch(binary, run_dir, env, "inputs", size, sandbox)
+    wait = session.wait
+    dimensions = {}
+
+    def capture(name):
+        bounds = window_dimensions(mac)
+        if bounds:
+            dimensions[name] = list(bounds)
+        screenshot(mac, run_dir / f"{name}.png", title=TITLE)
+
+    def contains(text):
+        return session.transcript_contains(mac, text)
+
+    def focused(label, role="AXButton"):
+        return session.focused(mac, label, role)
+
+    def send(label, text):
+        session.set_field(mac, "Message", "AXTextArea", text)
+        press(mac, child, label)
+
+    def queue(text, timing):
+        choose(mac, child, "Pending input timing", timing)
+        send("Queue", text)
+        expected_binding = ("After current operation" if timing == "After current"
+                            else "At the next safe boundary")
+        wait(lambda: contains(expected_binding) and contains(text)
+             and session.field_equals(mac, "Message", "AXTextArea", ""),
+             "the exact deferred item and timing with cleared composer", child)
+
+    def open_queued_row(label):
+        wait(lambda: session.enabled_button(mac, label), label, child)
+        with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as button:
+            mac.set(button, "AXFocused", mac.true)
+            mac.perform(button, "AXPress")
+
+    def removal_subject():
+        with session.retained(mac, mac.find(TITLE, "Queued message to remove", "AXGroup")) as group:
+            return bool(group and contains_descendant(mac, group, REMOVED))
+
+    def host_timestamp(prefix):
+        with session.retained(mac, mac.find(TITLE, prefix, "AXStaticText", contains=True)) as node:
+            if node:
+                text = mac.text(node, "AXValue") or mac.text(node, "AXTitle")
+                if text and text.startswith(prefix):
+                    return datetime.fromisoformat(text.partition(" ")[2])
+
+    def arm():
+        wait(lambda: contains("Tool permission requested") and contains("append_to_file")
+             and session.enabled_button(mac, "Deny"),
+             "the real host-held permission request", child)
+
+    pairing = False
+    try:
+        mac = Mac(child.pid, child)
+        session.connect_local(mac, child, workspace, definition, expected="New session")
+        runtime_hosts.activate(mac, child)
+        pairing = True
+        runtime_hosts.pair_form(mac, child, credential, endpoint)
+        session.set_field(mac, "Profile name", "AXTextField", HOST)
+        press(mac, child, "Review pairing")
+        wait(lambda: focused("Cancel"), "safe focus on verified Pair review", child)
+        press(mac, child, "Confirm pairing")
+        wait(lambda: contains(f"{HOST} paired"), "paired daemon authority", child)
+        pairing = False
+
+        in_sidebar(mac, child, "Sessions")
+        choose(mac, child, "Runtime host", HOST)
+        press(mac, child, "New session")
+        session.set_field(mac, "Session name", "AXTextField", NAME)
+        choose(mac, child, "Workspace", "restart.workspace")
+        choose(mac, child, "Agent definition", "restart.prompt")
+        press(mac, child, "Create session")
+        wait(lambda: contains(NAME) and session.find(mac, "Message", "AXTextArea"),
+             "the exact verified host composer", child)
+
+        send("Send", HELD)
+        wait(lambda: model_users(daemon_dir) == [HELD], "first actual model admission", child)
+        queue(QUEUED, "After current")
+        queue(REMOVED, "At safe boundary")
+        assert model_users(daemon_dir) == [HELD], "Deferred text reached the provider too soon"
+        session.set_field(mac, "Message", "AXTextArea", DRAFT)
+        capture("queued")
+
+        open_queued_row("Edit pending input 1")
+        wait(lambda: focused("Queued message", "AXTextArea")
+             and session.field_equals(mac, "Queued message", "AXTextArea", QUEUED),
+             "native edit initial focus and exact original text", child)
+        session.set_field(mac, "Queued message", "AXTextArea", EDITED)
+        wait(lambda: session.field_equals(mac, "Queued message", "AXTextArea", EDITED),
+             "amended native editor content", child)
+        capture("edit")
+        press(mac, child, "Save queued message")
+        wait(lambda: not session.find(mac, "Queued message", "AXTextArea")
+             and contains("Review the previews from cafés 🧪.")
+             and session.field_equals(mac, "Message", "AXTextArea", DRAFT),
+             "real edit readback without overwriting composer draft", child)
+
+        open_queued_row("Remove pending input 2")
+        wait(lambda: focused("Cancel") and removal_subject(),
+             "safe Cancel and the exact message to withdraw", child)
+        capture("remove")
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not session.enabled_button(mac, "Remove message") and contains(REMOVED)
+             and focused("Remove pending input 2"), "Escape restores the exact remove control", child)
+        open_queued_row("Remove pending input 2")
+        wait(removal_subject, "the same exact message is still selected for withdrawal", child)
+        press(mac, child, "Remove message")
+        wait(lambda: not contains(REMOVED) and not session.enabled_button(mac, "Remove message")
+             and contains("Review the previews from cafés 🧪."),
+             "host removed exact deferred item", child)
+
+        (daemon_dir / "release-1").touch()
+        arm()
+        capture("approval")
+        press(mac, child, "Scope and request details")
+        wait(lambda: contains("Allow once applies to this invocation."),
+             "actual exact approval scope disclosure", child)
+        capture("approval-scope")
+        press(mac, child, "Deny")
+        wait(lambda: contains("Tool permission denied") and not session.enabled_button(mac, "Deny"),
+             "authoritative terminal denied offer", child)
+        capture("approval-denied")
+        wait(lambda: EDITED in model_users(daemon_dir)
+             and contains("Then verify the exact receipt.")
+             and not contains("Message queued")
+             and not contains("After current operation"),
+             "actual adopted edit in daemon inference and canonical native history", child, timeout=30)
+        assert REMOVED not in model_users(daemon_dir)
+        assert QUEUED not in model_users(daemon_dir)
+        assert not (daemon_dir / "denied-marker.txt").exists()
+        assert session.field_equals(mac, "Message", "AXTextArea", DRAFT)
+        capture("adopted")
+
+        in_sidebar(mac, child, "Sessions")
+        wait(lambda: not session.find(mac, "Message", "AXTextArea"), "separate Library mount", child)
+        press(mac, child, NAME)
+        wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
+             "same approved session restores only its own composer draft", child)
+        send("Send", EXPIRE)
+        arm()
+        press(mac, child, "Scope and request details")
+        deadline = wait(lambda: host_timestamp("Expires 20"),
+                        "the second offer's host deadline", child)
+        wait(lambda: contains("Tool permission denied")
+             and contains("Resolved without an operator")
+             and contains("no permission responder is available")
+             and not session.enabled_button(mac, "Deny"),
+             "host deadline fallback denies and removes authority to answer", child, timeout=25)
+        settled = wait(lambda: host_timestamp("Resolved 20"),
+                       "the second offer's authoritative resolution time", child)
+        assert settled >= deadline, "The unattended decision predates the offered host deadline"
+        capture("approval-timeout-fallback")
+        assert not (daemon_dir / "expired-marker.txt").exists()
+        session.dock_quit(Mac, binary, child)
+        assert child.wait(timeout=20) == 0
+    except Exception as error:
+        if child.poll() is None and not pairing:
+            try:
+                capture("failed-drive")
+                with (run_dir / "failed-accessibility.txt").open("w") as report:
+                    with redirect_stdout(report):
+                        mac.dump(TITLE)
+            except Exception as diagnostic_error:
+                error.add_note(f"Could not capture native diagnostic: {diagnostic_error}")
+        raise
+    finally:
+        session.stop_owned(child)
+
+    return {
+        "requestedContentSize": list(size), "windowDimensions": dimensions,
+        "offeredDenialAndHostDeadlineFallback": True, "scopedSheetFocus": True,
+        "actualBothTimingChoicesAndDeferredReceipts": True,
+        "exactEditedTextAdoptedAndRemovedTextAbsent": True,
+        "sameOriginComposerDraft": True,
+    }
+
+
+def contains_descendant(mac, root, value):
+    children = mac.children(root)
+    try:
+        return any(value in (mac.text(child, "AXValue") or mac.text(child, "AXTitle") or "")
+                   or contains_descendant(mac, child, value) for child in children)
+    finally:
+        for child in children:
+            mac.release(child)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--runtime-fixture", type=Path, required=True)
+    parser.add_argument("--gpuio-scripts", type=Path, required=True)
+    parser.add_argument("--gpuio-prefix", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--size", action="append")
+    args = parser.parse_args()
+    check_host()
+    sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
+    from test_agent_chat import Mac
+
+    Mac.require_accessibility()
+    output = args.output.resolve()
+    output.mkdir(mode=0o700)
+    extracted = output / "extracted"
+    extracted.mkdir()
+    package = args.package.resolve(strict=True)
+    manifest = extract(package, extracted)
+    binary = extracted / BINARY
+    roots = [REPO, package, args.gpuio_scripts.resolve().parent, args.gpuio_prefix.resolve()]
+    if any(binary.is_relative_to(root) for root in roots):
+        raise ValueError("Extract the package outside development roots")
+    sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(roots)]
+    sizes = [tuple(map(int, raw.split("x"))) for raw in (args.size or ["1280x800", "390x760"])]
+    fixture = args.runtime_fixture.resolve(strict=True)
+    cases = []
+    for size in sizes:
+        daemon_dir = output / f"daemon-{size[0]}x{size[1]}"
+        with (runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-input-workflow") as
+              (daemon_endpoint, _server_id, _shutdown),
+              serving() as (provider_endpoint, _arrivals)):
+            cases.append(drive(binary, output, size, sandbox, daemon_endpoint,
+                               daemon_dir, provider_endpoint))
+    write_json(output / "conversation-input.json", {
+        "outcome": "pass", "revision": manifest["revision"],
+        "artifactSha256": manifest["artifactSha256"], "cases": cases,
+    })
+
+
+if __name__ == "__main__":
+    main()

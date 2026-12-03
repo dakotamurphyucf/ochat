@@ -372,13 +372,16 @@ let empty_timeline ~resources ~identity ~can_reconnect view =
     ]
 ;;
 
-let history_divider ~loading ~actions =
+let history_divider ~loading ~actions ~jump_to_approval =
   let rule = View.row ~style:(style [ Grow 1.; Height (px 1.); fill Theme.line ]) [] in
   let load label = Theme.button ~key:(key "conversation-load-older") ~kind:Quiet ~label in
   let navigation =
     match loading, actions.load_older, actions.jump_to_latest with
     | true, _, _ ->
       [ Theme.text ~size:12. ~tone:Muted "Older history" ]
+      @ Option.to_list
+          (Option.map jump_to_approval ~f:(fun on_press ->
+             Theme.button ~kind:Quiet ~label:"Go to approval" ~on_press ()))
       @ Option.to_list
           (Option.map actions.jump_to_latest ~f:(fun on_press ->
              Theme.button ~kind:Quiet ~label:"Jump to latest" ~on_press ()))
@@ -405,6 +408,7 @@ let timeline
       ~compact
       ~actions
       ~page
+      ~(input : Conversation_input_view.t)
       ~projection
   =
   match projection with
@@ -429,7 +433,7 @@ let timeline
       | _ -> None
     in
     let entries = Transcript_view.rows window ~live in
-    if List.is_empty entries
+    if List.is_empty entries && (Option.is_some page || List.is_empty input.approvals)
     then empty_timeline ~resources ~identity ~can_reconnect view
     else (
       let loading = Option.is_some page in
@@ -447,17 +451,29 @@ let timeline
           ~style:
             (style
                [ Padding_top (px (if compact then 16. else 25.)); Padding_bottom (px 6.) ])
-          (history_divider ~loading ~actions)
+          (history_divider ~loading ~actions ~jump_to_approval:input.jump_to_approval)
       in
       let rows =
-        (key "conversation-history-divider", header)
-        :: Conversation_rows.rows
-             ~resources
-             ~agent:identity.agent
-             ~compact
-             ~expanded:(Reading.is_open reading)
-             ~toggle:(Reading.toggle reading)
-             entries
+        ((key "conversation-history-divider", header)
+         :: Conversation_rows.rows
+              ~resources
+              ~agent:identity.agent
+              ~compact
+              ~expanded:(Reading.is_open reading)
+              ~toggle:(Reading.toggle reading)
+              entries)
+        @
+        if loading
+        then []
+        else
+          List.map
+            input.approvals
+            ~f:
+              (Conversation_input_view.approval
+                 ~resources
+                 ~compact
+                 ~agent:identity.agent
+                 ~host:identity.host)
       in
       let timeline, list_key =
         if loading
@@ -541,19 +557,30 @@ let operation_status view projection composer : (string * Theme.tone) option =
   | _ -> None
 ;;
 
-let notice_view (notice : notice) =
+let notice_view ~resources (notice : notice) =
   let detail, _ = Conversation_rows.preview notice.detail ~bytes:512 in
+  let border, background, icon =
+    match notice.tone with
+    | Theme.Secondary -> Theme.line, Theme.panel, Resources.Icon.List_end
+    | Success -> Theme.line, Theme.panel, Circle_check
+    | Primary | Muted | Accent | Attention | Danger ->
+      rgb 0x72635d, rgb 0x2c2a32, Circle_alert
+  in
   View.column
     ~style:
       (style
          [ Padding (px 9.)
          ; Gap (px 3.)
          ; Border_width 1.
-         ; Border_color (rgb 0x72635d)
-         ; Radius 7.
-         ; fill (rgb 0x2c2a32)
+         ; Border_color border
+         ; Radius 10.
+         ; fill background
          ])
-    [ Theme.text ~size:12.5 ~weight:650 ~tone:notice.tone notice.title
+    [ View.row
+        ~style:(style [ Align_items Center; Gap (px 9.) ])
+        [ Resources.icon resources icon ~size:17. ~color:(Theme.color notice.tone) ()
+        ; Theme.text ~size:13. ~weight:650 ~tone:notice.tone notice.title
+        ]
     ; Theme.text ~size:12. ~tone:Secondary detail
     ]
 ;;
@@ -568,6 +595,7 @@ let composer_shelf
       ~composer
       ~actions
       ~notice
+      ~(input : Conversation_input_view.t)
   =
   let fenced = access_fenced view in
   let writable = can_write view in
@@ -586,7 +614,14 @@ let composer_shelf
       ; Foreground (Theme.color Primary)
       ]
   in
-  let send_label = if composer.submitting then "Sending…" else "Send" in
+  let queueing = Option.is_some input.timing in
+  let send_label =
+    match composer.submitting, queueing with
+    | true, true -> "Queueing…"
+    | true, false -> "Sending…"
+    | false, true -> "Queue"
+    | false, false -> "Send"
+  in
   let send =
     let action =
       if writable && composer.has_text && not composer.submitting
@@ -596,12 +631,12 @@ let composer_shelf
     let enabled = Option.is_some action in
     let primary = Theme.button_style ~kind:Primary_button ~compact:false in
     let height = px (if compact then 36. else 32.) in
-    let style =
+    let button_style =
       Style.merge
         [ primary; style [ Height height; Min_height height; Max_height height ] ]
-      |> fun button_style ->
+      |> fun merged ->
       Style.with_state_exn
-        button_style
+        merged
         Disabled
         [ Opacity 1.
         ; fill (rgb 0x35384b)
@@ -609,13 +644,24 @@ let composer_shelf
         ; Foreground (Theme.color Secondary)
         ]
     in
-    View.button
+    let ink = if enabled then rgb 0x231a3c else Theme.color Secondary in
+    View.button_with_content
       ~key:(key "conversation-send")
-      ~style
+      ~style:button_style
       ~disabled:(not enabled)
       ~accessible_name:send_label
       ~on_click:(Option.value action ~default:(fun () -> Effect.Ignore))
-      (send_label ^ "  ↑")
+      (View.row
+         ~style:(style [ Gap (px 5.); Align_items Center; Justify_content Center ])
+         ([ View.text
+              ~style:(style [ Font_size 13.; Font_weight 650; Foreground ink ])
+              (send_label ^ if queueing then "" else "  ↑")
+          ]
+          @
+          if queueing
+          then [ Resources.icon resources List_end ~size:14. ~color:ink () ]
+          else []))
+    |> Or_error.ok_exn
   in
   let available label callback =
     Option.map callback ~f:(fun on_press -> Theme.button ~label ~on_press ())
@@ -623,7 +669,36 @@ let composer_shelf
   let actions_row =
     let cancel_action =
       if writable && not composer.cancelling
-      then available "Cancel operation" actions.cancel
+      then
+        Option.map actions.cancel ~f:(fun on_click ->
+          let size = px (if compact then 44. else 32.) in
+          let button_style =
+            Style.merge
+              [ Theme.button_style ~kind:Quiet ~compact
+              ; style
+                  [ Min_width size
+                  ; Height size
+                  ; Min_height size
+                  ; Align_items Center
+                  ; Justify_content Center
+                  ]
+              ]
+          in
+          View.button_with_content
+            ~key:(key "conversation-cancel-operation")
+            ~style:button_style
+            ~accessible_name:"Cancel operation"
+            ~on_click
+            (View.row
+               ~style:
+                 (style
+                    [ Width (px 9.)
+                    ; Height (px 9.)
+                    ; Radius 1.5
+                    ; fill (Theme.color Secondary)
+                    ])
+               [])
+          |> Or_error.ok_exn)
       else None
     in
     let assists =
@@ -638,7 +713,10 @@ let composer_shelf
     in
     View.row
       ~style:(style [ Wrap Wrap; Gap (px 5.); Justify_content End; Align_items Center ])
-      (assists @ Option.to_list cancel_action @ [ send ])
+      (Option.to_list (Option.map input.timing ~f:Conversation_input_view.timing)
+       @ assists
+       @ Option.to_list cancel_action
+       @ [ send ])
   in
   let inset = if compact then 7. else 9. in
   let box =
@@ -711,7 +789,9 @@ let composer_shelf
       in
       [ View.row
           ~style:(style [ Justify_content End; Align_items Center; Gap (px 7.) ])
-          [ keycap; Theme.text ~size:11.5 ~tone:Muted "to send" ]
+          [ keycap
+          ; Theme.text ~size:11.5 ~tone:Muted (if queueing then "to queue" else "to send")
+          ]
       ])
   in
   let column =
@@ -719,8 +799,26 @@ let composer_shelf
       ~style:
         (style [ Width (pc 100.); Max_width (px 725.); Gap (px 7.); Min_width (px 0.) ])
       (Option.to_list status
-       @ List.map notices ~f:notice_view
+       @ List.map notices ~f:(notice_view ~resources)
        @ recovery
+       @ Option.to_list
+           (Option.map input.review ~f:(fun on_press ->
+              Theme.button
+                ~kind:Quiet
+                ~compact:true
+                ~label:"Review queued input"
+                ~on_press
+                ()))
+       @ Option.to_list
+           (Option.map input.refresh_queue ~f:(fun on_press ->
+              Theme.button
+                ~kind:Quiet
+                ~compact:true
+                ~label:"Refresh queued messages"
+                ~on_press
+                ()))
+       @ Option.to_list
+           (Option.map input.queue ~f:(Conversation_input_view.queue ~resources ~compact))
        @ [ box ]
        @ help)
   in
@@ -751,6 +849,7 @@ let render
       ~actions
       ~reading
       ~notice
+      ?(input = Conversation_input_view.empty)
       ?history_page
       ?inspector
       ?inspector_rows
@@ -819,6 +918,7 @@ let render
                   ~compact
                   ~actions
                   ~page:history_page
+                  ~input
                   ~projection
               ]
           ]
@@ -832,6 +932,7 @@ let render
           ~composer
           ~actions
           ~notice
+          ~input
       ]
   in
   let inspector =

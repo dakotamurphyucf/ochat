@@ -1,9 +1,17 @@
 (library
  (name ochat_desktop_drafts)
  (wrapped false)
- (modules desktop_drafts)
+ (modules desktop_drafts desktop_pending_review)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
- (libraries core gpuio gpuio.protocol agent_protocol ochat_desktop_conversation ochat_desktop_session_pool)
+ (libraries
+  core
+  gpuio
+  gpuio.protocol
+  agent_client
+  agent_protocol
+  ochat_desktop_conversation
+  ochat_desktop_session
+  ochat_desktop_session_pool)
  (inline_tests)
  (preprocess
   (pps ppx_jane)))
@@ -48,7 +56,7 @@
 (library
  (name ochat_desktop_app)
  (wrapped false)
- (modules (:standard \ desktop_drafts desktop_session_pool local_host library_pages ochat_desktop))
+ (modules (:standard \ desktop_drafts desktop_pending_review desktop_session_pool local_host library_pages ochat_desktop))
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (foreign_stubs (language c) (names provider_browser_stubs))
  (libraries

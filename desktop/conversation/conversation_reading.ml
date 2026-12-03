@@ -13,11 +13,15 @@ type bookmark =
   | Tail
   | Row of Key.t * float
 
+type placement =
+  | Live_tail
+  | Paged_history
+
 type request =
   { serial : int64
   ; latest : bookmark option
   ; earlier : (Key.t * bookmark) option
-  ; reveal : Key.t option
+  ; reveal : (placement * Key.t) option
   }
 
 type t =
@@ -70,7 +74,12 @@ let latest t =
 
 let reveal t id =
   let row = Key.of_string_exn (Transcript_view.history_key id) in
-  issue t ~latest:None ~earlier:None ~reveal:(Some row)
+  (* Older page identity is determined when its matching row mounts. *)
+  issue t ~latest:None ~earlier:None ~reveal:(Some (Paged_history, row))
+;;
+
+let reveal_latest t row =
+  issue t ~latest:None ~earlier:None ~reveal:(Some (Live_tail, row))
 ;;
 
 let is_open t row = List.mem t.expanded row ~equal:String.equal
@@ -87,8 +96,8 @@ let toggle t row =
 let scroll t ~(timeline : Timeline.t) ~contains =
   let { serial; latest; earlier; reveal } = t.request in
   match timeline, reveal with
-  | Earlier _, Some row when contains row ->
-    Virtual_list.Scroll_request.reveal ~serial row |> Or_error.ok
+  | (Earlier _, Some (Paged_history, row) | Latest, Some (Live_tail, row))
+    when contains row -> Virtual_list.Scroll_request.reveal ~serial row |> Or_error.ok
   | _ ->
     let anchor =
       match timeline with

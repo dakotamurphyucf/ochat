@@ -31,6 +31,9 @@ module Icon = struct
     | Power
     | Arrow_right
     | Shield_alert
+    | Shield_check
+    | List_end
+    | Pencil
     | Unplug
     | Refresh_cw
     | Inspector_panel_right
@@ -70,6 +73,9 @@ module Icon = struct
     | Power -> "power.svg"
     | Arrow_right -> "arrow-right.svg"
     | Shield_alert -> "shield-alert.svg"
+    | Shield_check -> "shield-check.svg"
+    | List_end -> "list-end.svg"
+    | Pencil -> "pencil.svg"
     | Unplug -> "unplug.svg"
     | Refresh_cw -> "refresh-cw.svg"
     | Inspector_panel_right -> "inspector-panel-right.svg"
