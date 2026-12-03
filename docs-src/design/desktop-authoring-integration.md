@@ -56,7 +56,7 @@ the first member to open, and choose the parent of a new local folder. The
 folder is owned by the local Studio workspace. Saving its members updates only
 that folder.
 
-After Save, use **Capture saved sources**, then **File actions → Publish**. The
+After Save, use **Capture saved sources**, then **Publish…** in the Studio title bar. The
 review shows the saved revision, complete member count and original authorized
 runtime. Studio reobserves the saved Project before beginning the upload. The
 publication retains the same manifest, parent and idempotency key until the

@@ -926,6 +926,8 @@ let current_import (t : t) =
   else None
 ;;
 
+let has_imported_project t = Option.is_some (current_import t)
+
 let source_available t source =
   let host = source.host in
   (not host.suspended)
@@ -968,7 +970,11 @@ let publish_review t (review : Publication_review.t) =
 
 let publication_view t =
   Option.bind (current_import t) ~f:(fun (_, source) ->
-    if source_available t source then Publication.view source.publication else None)
+    if source_available t source
+    then
+      Option.map (Publication.view source.publication) ~f:(fun view ->
+        Endpoint.name source.host.endpoint, view)
+    else None)
 ;;
 
 let publication_unavailable t =

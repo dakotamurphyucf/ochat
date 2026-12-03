@@ -137,14 +137,14 @@ def local_root(mac, child, compact):
 
 
 def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
-    studio_files.action(mac, child, "Capture saved sources")
-    if not find(mac, "Saved capture"):
-        if not find(mac, "Capture saved sources", "AXButton") and find(mac, "Toggle agent definition", "AXButton"):
-            library.press(mac, child, "Toggle agent definition")
-        wait(lambda: find(mac, "Saved capture"), "the complete reobserved saved Project", child)
+    if not find(mac, "Capture saved sources", "AXButton"):
+        library.press(mac, child, "Toggle agent definition")
+    library.press(mac, child, "Capture saved sources")
+    wait(lambda: session.transcript_contains(mac, "4 saved sources"),
+         "the complete reobserved saved Project", child)
     if find(mac, "Hide Agent definition", "AXButton") and session.enabled_button(mac, "Toggle Explorer"):
-        library.press(mac, child, "Hide Agent definition")
-    studio_files.action(mac, child, "Publish…")
+        studio_files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
+    library.press(mac, child, "Publish…")
     wait(lambda: session.focused(mac, "Cancel", "AXButton"), "safe Publish confirmation", child)
     screenshot(mac, path / "publish-review.png", title=TITLE)
     library.press(mac, child, "Publish revision")

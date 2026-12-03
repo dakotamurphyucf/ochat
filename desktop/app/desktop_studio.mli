@@ -154,7 +154,8 @@ end
 val review_publication : t -> independent:bool -> Publication_review.t option
 val publication_review_current : t -> Publication_review.t -> bool
 val publish_review : t -> Publication_review.t -> unit Bonsai.Effect.t
-val publication_view : t -> Studio_publication_owner.View.t option
+val publication_view : t -> (string * Studio_publication_owner.View.t) option
+val has_imported_project : t -> bool
 val publication_unavailable : t -> bool
 val check_publication : t -> unit Bonsai.Effect.t
 val resume_publication : t -> unit Bonsai.Effect.t

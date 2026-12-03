@@ -178,7 +178,7 @@ let render
         ; runtime_name = Studio.Endpoint.name endpoint
         })
   in
-  let file_actions, file_commands = files.Studio_file_view.controls () in
+  let file_actions, file_commands = files.Studio_file_view.controls ~compact in
   let header =
     Studio_header.render
       resources

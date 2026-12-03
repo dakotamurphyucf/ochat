@@ -20,7 +20,7 @@ type action = Workbench.action
 type t =
   { open_copy : unit -> action
   ; publication_banner : compact:bool -> action View.t option
-  ; controls : unit -> action View.t * action Command.Registry.t
+  ; controls : compact:bool -> action View.t list * action Command.Registry.t
   ; sheet : resources:Resources.registered -> compact:bool -> action View.t option
   }
 
@@ -299,7 +299,7 @@ let menu_style =
   |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
 ;;
 
-let controls studio forms serial ~open_copy ~publish_revision =
+let controls studio forms serial ~open_copy ~publish_revision ~compact =
   let docs = Studio.documents studio in
   let edit = Studio.file_edits studio in
   let doc = Docs.current docs in
@@ -375,12 +375,6 @@ let controls studio forms serial ~open_copy ~publish_revision =
         (Option.exists target ~f:(Edits.has_backup edit))
         None
         (with_target Edits.restore)
-    ; action
-        "publish"
-        "Publish…"
-        (Option.is_some (Studio.review_publication studio ~independent:false))
-        None
-        publish_revision
     ; action "capture" "Capture saved sources" (Studio.can_capture studio) None (fun () ->
         Studio.capture_saved studio)
     ; action "close" "Close source tab" (Option.is_some doc) (shortcut "w") (fun () ->
@@ -389,7 +383,20 @@ let controls studio forms serial ~open_copy ~publish_revision =
   in
   let items, commands = List.unzip actions in
   let menu = Menu.create ~label:"File actions" items |> Or_error.ok_exn in
+  let publish =
+    Option.some_if (Studio.has_imported_project studio) ()
+    |> Option.map ~f:(fun () ->
+      Theme.button
+        ~key:(key "studio-publish")
+        ~compact
+        ~enabled:
+          (enabled && Option.is_some (Studio.review_publication studio ~independent:false))
+        ~label:"Publish…"
+        ~on_press:publish_revision
+        ())
+  in
   ( View.menu_button ~key:(key "studio-file-actions") ~style:menu_style ~menu ()
+    :: Option.to_list publish
   , Command.Registry.create commands |> Or_error.ok_exn )
 ;;
 
@@ -443,13 +450,14 @@ let component studio ~window graph =
   { open_copy = copy.open_
   ; publication_banner = publication.banner
   ; controls =
-      (fun () ->
+      (fun ~compact ->
         controls
           studio
           forms
           serial
           ~open_copy:copy.open_
-          ~publish_revision:publication.publish)
+          ~publish_revision:publication.publish
+          ~compact)
   ; sheet =
       (fun ~resources ~compact ->
         match current with

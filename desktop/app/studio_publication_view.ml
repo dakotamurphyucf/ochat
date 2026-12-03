@@ -23,11 +23,11 @@ let pc = Length.percent_exn
 let css = Style.create_exn
 let revision digest = Chatml_source.Digest.to_hex digest |> Fn.flip String.prefix 12
 
-let copy ~tone message =
+let copy ?(weight = 500) ~tone message =
   View.text
     ~style:
       (css
-         (Theme.text_style ~size:12. ~weight:500 ~tone
+         (Theme.text_style ~size:12. ~weight ~tone
           @ [ Min_width (px 0.); Max_width (pc 100.); White_space Normal ]))
     message
 ;;
@@ -95,12 +95,16 @@ let render_review studio form review ~resources ~compact =
     ()
 ;;
 
-let state_banner studio observed (view : Stage.t) ~review_independent ~compact =
+let state_banner studio observed ~destination (view : Stage.t) ~review_independent ~compact =
   let open Stage in
   let buttons =
     List.map ~f:(fun (label, action) ->
-      Studio_widgets.button ~compact ~enabled:(not view.busy) label (fun () ->
-        Studio.act studio observed action))
+      Studio_widgets.button
+        ~compact
+        ~kind:Theme.Default
+        ~enabled:(not view.busy)
+        label
+        (fun () -> Studio.act studio observed action))
   in
   let check = "Check status", fun () -> Studio.check_publication studio in
   let dismiss = "Dismiss", fun () -> Studio.dismiss_publication studio in
@@ -141,7 +145,7 @@ let state_banner studio observed (view : Stage.t) ~review_independent ~compact =
       , [ ("Open published bundle", fun () -> Studio.open_published studio) ]
       , false )
     | Ready id ->
-      ( "Bundle ready"
+      ( "Bundle ready on " ^ destination
       , Agent_protocol.Id.Authoring_bundle.to_string id
       , Muted
       , [ dismiss ]
@@ -161,12 +165,6 @@ let state_banner studio observed (view : Stage.t) ~review_independent ~compact =
          else [ dismiss ])
       , false )
   in
-  let key =
-    Option.filter view.original_key ~f:(fun _ -> show_key)
-    |> Option.to_list
-    |> List.map ~f:(fun token ->
-      Theme.mono ~size:11. ~tone:Muted (Agent_protocol.Idempotency_key.to_string token))
-  in
   let detail =
     Option.value view.message ~default:description
     ^
@@ -178,6 +176,37 @@ let state_banner studio observed (view : Stage.t) ~review_independent ~compact =
             | _ -> false)
     then " The previously opened bundle is still selected."
     else ""
+  in
+  let key =
+    Option.filter view.original_key ~f:(fun _ -> show_key)
+    |> Option.to_list
+    |> List.map ~f:(fun token ->
+      View.text
+        ~style:
+          (css
+             (Theme.mono_style ~size:11. ~weight:450 ~tone:Muted
+              @ [ Min_width (px 0.); White_space Normal ]))
+        (Agent_protocol.Idempotency_key.to_string token))
+  in
+  let description = copy ~tone:Muted ("Saved " ^ revision view.revision ^ " · " ^ detail) in
+  let evidence =
+    if compact
+    then description :: key
+    else
+      [ View.row
+          ~style:(css [ Min_width (px 0.); Column_gap (px 9.); Align_items Center ])
+          (description :: key)
+      ]
+  in
+  let stacked = compact && List.length actions > 1 in
+  let controls =
+    match buttons actions with
+    | [] -> []
+    | buttons ->
+      [ View.row
+          ~style:(css [ Shrink 0.; Gap (px 7.); Align_items Center ])
+          buttons
+      ]
   in
   View.row
     ~key:(Key.of_string_exn "studio-publication-status")
@@ -191,20 +220,20 @@ let state_banner studio observed (view : Stage.t) ~review_independent ~compact =
          ; Padding_left (px 15.)
          ; Padding_right (px 15.)
          ; Gap (px 12.)
-         ; Wrap Wrap
-         ; Align_items Center
-         ; Justify_content Space_between
+         ; Direction (if stacked then Column else Row)
+         ; Align_items (if stacked then Start else Center)
          ; Border_bottom_width 1.
          ; Border_color Theme.line
-         ; Background (Background.solid Theme.panel)
+         ; Background
+             (Background.solid
+                (match tone with
+                 | Attention -> Color.rgb_exn 0x2d2931
+                 | _ -> Theme.panel))
          ])
     (View.column
-       ~style:(css [ Min_width (px 0.); Max_width (pc 100.); Gap (px 4.) ])
-       ([ Theme.text ~size:12. ~weight:600 ~tone label
-        ; copy ~tone:Muted ("Saved " ^ revision view.revision ^ " · " ^ detail)
-        ]
-        @ key)
-     :: buttons actions)
+       ~style:(css [ Grow 1.; Min_width (px 0.); Gap (px 4.) ])
+       (copy ~weight:600 ~tone label :: evidence)
+     :: controls)
 ;;
 
 let component studio graph =
@@ -226,10 +255,11 @@ let component studio graph =
           ~f:(fun review -> render_review studio form review ~resources ~compact))
   ; banner =
       (fun ~compact ->
-        Option.map (Studio.publication_view studio) ~f:(fun view ->
+        Option.map (Studio.publication_view studio) ~f:(fun (destination, view) ->
           state_banner
             studio
             observed
+            ~destination
             view
             ~review_independent:(open_review ~independent:true)
             ~compact))

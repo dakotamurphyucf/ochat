@@ -76,8 +76,8 @@ let title
     ; View.row
         ~style:(css [ Wrap Wrap; Gap (px 7.); Align_items Center ])
         (Option.to_list runtime_selector
-         @ [ file_actions
-           ; Theme.button
+         @ file_actions
+         @ [ Theme.button
                ~compact
                ~kind:Quiet
                ~label:"Open working copy…"
