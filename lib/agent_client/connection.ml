@@ -1359,7 +1359,12 @@ module Selected_session = struct
     request_with_access t access command
   ;;
 
-  let request_occurrence_run t (occurrence : P.Recurrence_query.Occurrence_id.t) ~attempt ~target =
+  let request_occurrence_run
+        t
+        (occurrence : P.Recurrence_query.Occurrence_id.t)
+        ~attempt
+        ~target
+    =
     let module Q = P.Recurrence_query in
     let open Result.Let_syntax in
     let request_history =
@@ -1374,19 +1379,29 @@ module Selected_session = struct
       match response with
       | Recurrence_query (History (Available history))
         when P.Session_ref.equal history.basis.session t.session
-          && P.Id.Recurrence.equal history.value.entry.id occurrence.definition.recurrence_id ->
+             && P.Id.Recurrence.equal
+                  history.value.entry.id
+                  occurrence.definition.recurrence_id ->
         let open Option.Let_syntax in
-        let%bind row = List.find history.value.occurrences ~f:(fun (row : Q.Occurrence.t) ->
-          Q.Occurrence_id.equal row.nominal.occurrence occurrence) in
-        let%map item = List.find row.attempts ~f:(fun (item : Q.Attempt.t) -> Int.equal item.number attempt) in
+        let%bind row =
+          List.find history.value.occurrences ~f:(fun (row : Q.Occurrence.t) ->
+            Q.Occurrence_id.equal row.nominal.occurrence occurrence)
+        in
+        let%map item =
+          List.find row.attempts ~f:(fun (item : Q.Attempt.t) ->
+            Int.equal item.number attempt)
+        in
         item.target
       | _ -> None
     in
     match (target : Q.Target.t), observed with
     | Visible { session; run = Some run; _ }, Some (Visible visible)
-      when P.Id.Server.equal (P.Session_ref.server_id session) (P.Session_ref.server_id t.session)
+      when P.Id.Server.equal
+             (P.Session_ref.server_id session)
+             (P.Session_ref.server_id t.session)
            && P.Session_ref.equal session visible.session
-           && Option.exists visible.run ~f:(fun current -> P.Id.Run.equal current.id run.id) ->
+           && Option.exists visible.run ~f:(fun current ->
+             P.Id.Run.equal current.id run.id) ->
       let access = read ~feature:Q.Features.inspect () in
       request_with_access t access (P.Command.Session_run { session; run_id = run.id })
       |> Result.map ~f:Option.some
