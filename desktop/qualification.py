@@ -256,8 +256,8 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
     if profile == "integrated":
         if package_receipt.get("sourceClean") is not True:
             raise ValueError("Integrated qualification requires a clean worktree candidate")
-        if revision != run("/usr/bin/git", "rev-parse", "HEAD", cwd=REPO, capture=True).strip():
-            raise ValueError("Integrated package does not match the qualification source revision")
+        if source_identity() != (revision, True):
+            raise ValueError("Integrated qualification requires the package's clean source revision")
         cli = verified_fixture_cli(package_dir, package_receipt)
         bridge = digest(prefix / BRIDGE)
         sdk = verified_sdk(prefix, bridge)
@@ -294,6 +294,8 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
                **{f"{scenario}Sha256": artifact for scenario in scenarios}}
     if cli is not None:
         verified_fixture_cli(package_dir, package_receipt)
+        if source_identity() != (revision, True):
+            raise ValueError("Integrated qualification source changed during the native scenarios")
         outputs["fixtureCliSha256"] = package_receipt["fixtureCli"]["sha256"]
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as handle:
