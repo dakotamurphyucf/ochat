@@ -57,6 +57,34 @@ def visible(mac, child, label):
     recovery_scroll(mac, child, lambda: session.transcript_contains(mac, label), label)
 
 
+def confirm_revoke(mac, child):
+    from test_gallery import GalleryMouse, element_rect
+
+    title = "Revoke recovery note share"
+    with session.retained(mac, mac.wait_find(TITLE, title, "AXWindow")) as sheet:
+        children = mac.children(sheet)
+        try:
+            targets = [node for node in children
+                       if mac.text(node, "AXRole") == "AXButton"
+                       and mac.text(node, "AXTitle") == "Revoke share"]
+            assert len(targets) == 1, "The revoke sheet needs an exact confirmation control"
+            x, y, width, height = element_rect(mac, targets[0])
+        finally:
+            for node in children:
+                mac.release(node)
+    assert width >= 24 and height >= 24, (x, y, width, height)
+    point = (x + width / 2, y + height * .68)
+    mouse = GalleryMouse(mac)
+    session.wait(lambda: mouse.owner_at(point)["actual_pid"] == child.pid,
+                 "the visible revoke confirmation", child)
+    mouse.check_owner(point)
+    mouse.send(5, point)
+    mouse.send(1, point)
+    mouse.send(2, point)
+    session.wait(lambda: not session.find(mac, title, "AXWindow"),
+                 "confirmed revoke closes the sheet", child)
+
+
 def capture(mac, root, name, dimensions):
     from test_canvas import screenshot
 
@@ -204,7 +232,7 @@ def drive_local(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli)
         session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
                      "safe initial revoke focus", child)
         capture(mac, root, "revoke-confirm", dimensions)
-        library.press(mac, child, "Revoke share")
+        confirm_revoke(mac, child)
         visible(mac, child, "Revoked")
         close_if_open(mac, child)
         session.open_saved(mac, child, RECIPIENT)
@@ -244,8 +272,7 @@ def drive_named(binary, output, dimensions, sandbox, endpoint, set_online, *, cl
         mac = Mac(child.pid, child)
         contains = lambda label: session.transcript_contains(mac, label)
         runtime_hosts.activate(mac, child)
-        runtime_hosts.pair_form(mac, child, credential, endpoint)
-        session.set_field(mac, "Profile name", "AXTextField", host)
+        runtime_hosts.pair_form(mac, child, credential, endpoint, name=host)
         library.press(mac, child, "Review pairing")
         session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
                      "the explicit credential review", child)
