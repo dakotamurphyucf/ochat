@@ -93,7 +93,7 @@ module Unavailable = struct
     | Session_not_ready_to_compact ->
       "Compaction requires an idle or stopped session without an active operation."
     | Admission_unresolved -> "Resolve the earlier command outcome first."
-    | No_saved_user_history -> "There is no saved user message to continue from."
+    | No_saved_user_history -> "No saved user message was verified for this command."
     | Provider_unavailable -> "The selected provider is unavailable."
     | No_cancellable_operation -> "There is no cancellable foreground operation."
     | Source_unavailable -> "Pinned source is unavailable in Agent Studio."

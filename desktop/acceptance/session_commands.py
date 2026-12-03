@@ -43,6 +43,11 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         wait(lambda: field_equals(mac, MESSAGE, "AXTextArea", text), "exact draft", child)
         focus_draft()
 
+    def highlighted(label):
+        with retained(mac, mac.find(TITLE, label, "AXButton")) as node:
+            return node and any("Highlighted command" in (mac.text(node, attribute) or "")
+                                for attribute in ("AXDescription", "AXHelp"))
+
     def capture(name):
         screenshot(mac, directory / f"{name}.png", title=TITLE)
 
@@ -66,7 +71,10 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
             selection.expect(field, SELECTED_TEXT, *SELECTION)
 
         press("Session commands")
+        wait(lambda: highlighted("Find in conversation")
+             and focused(mac, MESSAGE, "AXTextArea"), "accepted menu and native focus", child)
         panel_key(mac, 125)  # Down to Details from Find.
+        wait(lambda: highlighted("Session details and model"), "highlighted Details row", child)
         panel_key(mac, RETURN)
         wait(lambda: selected(mac, "Details"), "keyboard command opens exact Details", child)
         press("Close inspector")

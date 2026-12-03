@@ -161,6 +161,9 @@ let launcher mounted ~find_editor ~resources ~close_inspector =
     else None)
 ;;
 
+let row_key id = key ("slash-command-" ^ Commands.Id.name id)
+let row_height row = if Option.is_some (reason row) then 55. else 35.
+
 let popup ~resources ~max_height menu ~activate =
   let shadow =
     Shadow.create
@@ -179,7 +182,7 @@ let popup ~resources ~max_height menu ~activate =
       let selected = Option.exists menu.selected ~f:(Commands.Id.equal id) in
       let base =
         style
-          [ Min_height (px 34.)
+          [ Min_height (px (row_height row))
           ; Padding_top (px 7.)
           ; Padding_bottom (px 7.)
           ; Padding_left (px 8.)
@@ -198,27 +201,41 @@ let popup ~resources ~max_height menu ~activate =
         Style.with_state_exn
           style
           Hovered
-          [ fill (rgb 0x36384d); Border_color Theme.line ]
+          [ fill (rgb 0x2d3040); Border_color Theme.line ]
         |> fun style ->
         Style.with_state_exn
           style
           Pressed
           [ fill (rgb 0x3e3d56); Border_color Theme.line ]
-        |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
+        |> fun style ->
+        Style.with_state_exn style Focused [ Border_color Theme.focus ]
+        |> fun style -> Style.with_state_exn style Disabled [ Opacity 0.64 ]
       in
       let accessible_name =
         match reason row with
         | Some message -> row.metadata.title ^ ". " ^ message
         | None -> row.metadata.title
       in
-      View.button_with_content
-        ~key:(key ("slash-command-" ^ Commands.Id.name id))
-        ~style:ink
-        ~accessible_name
-        ~disabled:(Option.is_some (reason row))
-        ~on_click:(fun () -> activate id)
-        (row_content ~resources ~alias:true row)
-      |> Or_error.ok_exn)
+      let button =
+        View.button_with_content
+          ~style:ink
+          ~accessible_name
+          ~disabled:(Option.is_some (reason row))
+          ~on_click:(fun () -> activate id)
+          (row_content ~resources ~alias:true row)
+        |> Or_error.ok_exn
+      in
+      let button =
+        if selected
+        then (
+          let highlighted =
+            Accessibility.create ~current:True ~description:"Highlighted command" ()
+            |> Or_error.ok_exn
+          in
+          View.with_accessibility button highlighted |> Or_error.ok_exn)
+        else button
+      in
+      row_key id, button)
   in
   let message =
     Option.first_some
@@ -226,6 +243,37 @@ let popup ~resources ~max_height menu ~activate =
       (Option.some_if
          (List.is_empty rows)
          "No matching command. Press Escape to keep editing.")
+  in
+  let list =
+    if List.is_empty rows
+    then []
+    else (
+      let viewport = max_height -. if Option.is_some message then 52. else 28. in
+      let rows_height =
+        List.fold menu.rows ~init:0. ~f:(fun sum row -> sum +. row_height row)
+      in
+      let height = Float.max 1. (Float.min viewport rows_height) in
+      let config =
+        Virtual_list.Config.create ~height:(Estimated 42.) ~overscan:48. ~max_active:16 ()
+        |> Or_error.ok_exn
+      in
+      let scroll =
+        Option.bind menu.selected ~f:(fun id ->
+          if Int64.(menu.scroll_serial > 0L)
+          then
+            Some
+              (Virtual_list.Scroll_request.reveal ~serial:menu.scroll_serial (row_key id)
+               |> Or_error.ok_exn)
+          else None)
+      in
+      [ View.virtual_list
+          ~key:(key "session-command-rows")
+          ~style:(style [ Height (px height); Width (pct 100.) ])
+          ~config
+          ?scroll
+          rows
+        |> Or_error.ok_exn
+      ])
   in
   View.column
     ~key:(key "session-commands-popup")
@@ -238,7 +286,6 @@ let popup ~resources ~max_height menu ~activate =
          ; Width (pct 100.)
          ; Max_width (px 410.)
          ; Max_height (px max_height)
-         ; Overflow_y Scroll
          ; Gap (px 1.)
          ; Padding (px 5.)
          ; Radius 10.
@@ -250,7 +297,7 @@ let popup ~resources ~max_height menu ~activate =
          ])
     ((Theme.text ~size:12. ~weight:620 ~tone:Secondary "Session commands"
       :: List.map (Option.to_list message) ~f:(Theme.text ~size:12. ~tone:Attention))
-     @ rows)
+     @ list)
 ;;
 
 let composer mounted ~window ~editor ~find_editor ~layout ~resources ~close_inspector =
@@ -336,6 +383,14 @@ let composer mounted ~window ~editor ~find_editor ~layout ~resources ~close_insp
       then Effect.map (Input.submit editor) ~f:ignore
       else Effect.Ignore)
   in
+  let move direction () =
+    with_draft (fun snapshot ->
+      let text = Text.Snapshot.text snapshot in
+      let context = Mounted.command_context mounted in
+      Effect.of_thunk (fun () ->
+        Option.iter (Inline.menu commands context ~text) ~f:(fun menu ->
+          Inline.move commands menu direction)))
+  in
   let native_command name label ~key:chord modifiers run =
     let on_invoke () =
       let open Effect.Let_syntax in
@@ -363,7 +418,7 @@ let composer mounted ~window ~editor ~find_editor ~layout ~resources ~close_insp
       (if active
        then [ native_command "submit" "Submit composer" ~key:"enter" [ Primary ] submit ]
        else [])
-      @ Option.value_map menu ~default:[] ~f:(fun menu ->
+      @ Option.value_map menu ~default:[] ~f:(fun _ ->
         [ native_command
             "pick-slash"
             "Run highlighted command"
@@ -376,9 +431,8 @@ let composer mounted ~window ~editor ~find_editor ~layout ~resources ~close_insp
             "Previous session command"
             ~key:"up"
             []
-            (fun () -> Effect.of_thunk (fun () -> Inline.move commands menu Previous))
-        ; native_command "next-slash" "Next session command" ~key:"down" [] (fun () ->
-            Effect.of_thunk (fun () -> Inline.move commands menu Next))
+            (move Previous)
+        ; native_command "next-slash" "Next session command" ~key:"down" [] (move Next)
         ])
     in
     View.command_scope

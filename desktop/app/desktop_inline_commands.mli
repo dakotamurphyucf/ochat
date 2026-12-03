@@ -13,6 +13,7 @@ type menu =
   { rows : Commands.Row.t list
   ; selected : Commands.Id.t option
   ; error : string option
+  ; scroll_serial : int64
   }
 
 val create : changed:(unit -> unit) -> t

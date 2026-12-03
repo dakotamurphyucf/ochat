@@ -1953,7 +1953,8 @@ let command_context t =
         Configured
     in
     let admission_resolved =
-      List.is_empty (Controller.State.pending state)
+      List.is_empty fields.deferred_entries
+      && List.is_empty (Controller.State.pending state)
       && (not (Controller.State.fenced_command state))
       && Desktop_session.observed_accepted_work (local t) projection
     in
