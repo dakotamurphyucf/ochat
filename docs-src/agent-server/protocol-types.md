@@ -15697,6 +15697,13 @@ type t =
   }
 [@@deriving sexp]
 
+(** Bind the original catalog row revisions to the verified server that supplied
+    them. Refreshing the row before building this witness loses the selection. *)
+val lifecycle_expected
+  :  t
+  -> server_id:Id.Server.t
+  -> (Session_lifecycle.Expected.t, Error.t) result
+
 val to_json : t -> Jsonaf.t
 val of_json : Jsonaf.t -> (t, Error.t) result
 ```
