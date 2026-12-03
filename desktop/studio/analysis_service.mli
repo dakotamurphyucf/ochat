@@ -94,6 +94,22 @@ module Assistance : sig
     -> max_items:int
     -> (Suggestions.Result.t, P.Error.t) result
 
+  type member = private
+    { name : string
+    ; replace : A.Analysis.Byte_range.t
+    ; display : Query.Display.t option
+    ; provisional : bool
+    }
+
+  (** Checked exports of an admitted configured qualifier. On invalid input,
+      require the host's checked complete-prefix context and label the result
+      provisional. No available exports means no member suggestions. *)
+  val qualified_members
+    :  prepared
+    -> byte_offset:int
+    -> max_items:int
+    -> (member list, P.Error.t) result
+
   type checked
 
   (** A live checked result, with the selected environment and exact input
@@ -109,4 +125,23 @@ module Assistance : sig
     :  checked
     -> byte_offset:int
     -> (Query.Display.t Query.selected option, P.Error.t) result
+
+  val navigate
+    :  checked
+    -> byte_offset:int
+    -> purpose:Query.navigation_purpose
+    -> after:P.Page.Cursor.t option
+    -> max_items:int
+    -> (Query.navigation, P.Error.t) result
+
+  (** A checked site plus the matching bytes and authorization needed for a
+      precise working-copy reveal. Sites without such a match retain their
+      original projection and are available for display only. At most four
+      uncached working-copy members of up to 256 KiB can be read per query. *)
+  type destination = private
+    { site : A.Analysis.Site.t
+    ; exact : Analysis_locations.exact option
+    }
+
+  val destination : checked -> A.Analysis.Site.t -> (destination, P.Error.t) result
 end

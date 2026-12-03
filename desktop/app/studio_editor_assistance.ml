@@ -10,25 +10,65 @@ module Value = Gpuio.Editor_document
 module Assistance = Gpuio.Editor_assistance
 module Service = Analysis.Service.Assistance
 module Values = Studio_assistance_values
+module Query = A.Analysis.Query
 
 type command =
   | Completions
   | Symbol_information
+  | Go_to_definition
+  | Find_references
+
+type reference =
+  { kind : Gpuio.Editor_navigation.Kind.t
+  ; destination : Service.destination
+  }
+
+type references =
+  { rows : reference list
+  ; partial : bool
+  ; byte_offset : int
+  }
+
+type symbol =
+  { display : Query.Display.t
+  ; environment : string
+  }
+
+type content =
+  | Symbol of symbol
+  | Reference_list of references
+
+type popover =
+  { content : content
+  ; anchor : Gpuio.Editor_geometry.t option
+  }
+
+type intent =
+  | Command of command
+  | Reveal_reference of references * reference
+
+type navigation =
+  | Definition of Service.destination
+  | References of references
+  | Unavailable of string
 
 type placement =
   { request : Analysis.request
   ; editor : Analysis.editor
   ; caller : Assistance.Caller_generation.t
-  ; mutable intent : command option
+  ; mutable intent : intent option
+  ; mutable pending : Assistance.Request_id.t option
   ; mutable offered : bool
   ; mutable tracking_pointer : bool
   ; mutable painted : Analysis.receipt option
   }
 
 type t =
-  { window : Gpuio_eio.App.Window.t
+  { studio : Desktop_studio.t
+  ; window : Gpuio_eio.App.Window.t
   ; analysis : Analysis.t
   ; pause_hover : unit -> unit
+  ; pause_mount : unit -> unit
   ; complete :
       Analysis.request
       -> current:(unit -> bool)
@@ -38,8 +78,15 @@ type t =
       Analysis.request
       -> current:(unit -> bool)
       -> byte_offset:int
-      -> (Gpuio.Editor_information.t option, Agent_protocol.Error.t) result
+      -> (symbol option, Agent_protocol.Error.t) result
+  ; navigation :
+      Analysis.request
+      -> current:(unit -> bool)
+      -> byte_offset:int
+      -> references:bool
+      -> (navigation, Agent_protocol.Error.t) result
   ; message : string option Var.t
+  ; popover : popover option Var.t
   ; mutable serial : int64
   ; mutable placement : placement option
   ; mutable receipt : Analysis.receipt option
@@ -47,12 +94,82 @@ type t =
   ; mutable work : Scope.Task.t option
   }
 
-let create ~window ~clock analysis =
+let navigation_message = function
+  | Query.No_binding -> "Place the caret on a checked binding."
+  | Ambiguous_binding -> "The compiler found more than one binding at this position."
+  | Unlocated_binding -> "This binding has no authored declaration."
+  | Unchecked_source -> "This source has no current checked evidence."
+  | No_exact_document_point -> "This position has no exact authored script mapping."
+  | Navigation_page _ -> "No declaration was recorded at this position."
+;;
+
+let checked_navigation source ~byte_offset ~references =
+  let open Result.Let_syntax in
+  let%bind checked = Service.check source in
+  match checked with
+  | None -> Ok (Unavailable "This source has no current checked evidence.")
+  | Some checked ->
+    let%bind definition =
+      Service.navigate checked ~byte_offset ~purpose:Declaration ~after:None ~max_items:1
+    in
+    let project kind sites =
+      List.fold_result sites ~init:[] ~f:(fun reversed site ->
+        let%map destination = Service.destination checked site in
+        { kind; destination } :: reversed)
+      |> Result.map ~f:List.rev
+    in
+    let rec collect ~pages ~after reversed =
+      let%bind page =
+        Service.navigate
+          checked
+          ~byte_offset
+          ~purpose:Binding_references
+          ~after
+          ~max_items:8
+      in
+      match page with
+      | Navigation_page { items; next_cursor } ->
+        let%bind rows = project Reference items in
+        let reversed = List.rev_append rows reversed in
+        (match next_cursor with
+         | Some after when pages > 1 ->
+           collect ~pages:(pages - 1) ~after:(Some after) reversed
+         | _ ->
+           Ok
+             (References
+                { rows = List.rev reversed
+                ; partial = Option.is_some next_cursor
+                ; byte_offset
+                }))
+      | _ -> Ok (Unavailable (navigation_message page))
+    in
+    if references
+    then (
+      let%bind initial =
+        match definition with
+        | Navigation_page { items; _ } -> project Definition items
+        | _ -> Ok []
+      in
+      collect ~pages:2 ~after:None (List.rev initial))
+    else (
+      match definition with
+      | Navigation_page { items = [ site ]; _ } ->
+        let%map destination = Service.destination checked site in
+        Definition destination
+      | _ -> Ok (Unavailable (navigation_message definition)))
+;;
+
+let create studio ~window ~clock analysis =
   let complete input ~current ~byte_offset =
     Analysis.with_source ~clock input ~current ~f:(fun source ->
       let open Result.Let_syntax in
-      let%map answer = Service.complete source ~byte_offset ~max_items:16 in
-      Values.completions ~source:(Service.source source) answer)
+      let metadata = Service.source source in
+      match Service.qualified_members source ~byte_offset ~max_items:16 with
+      | Ok (_ :: _ as members) -> Ok (Values.members ~source:metadata members)
+      | Error ({ code = Interrupted; _ } as error) -> Error error
+      | Ok [] | Error _ ->
+        let%map answer = Service.complete source ~byte_offset ~max_items:16 in
+        Values.completions ~source:metadata answer)
   in
   let information input ~current ~byte_offset =
     Analysis.with_source ~clock input ~current ~f:(fun source ->
@@ -64,15 +181,23 @@ let create ~window ~clock analysis =
         let%map selected = Service.type_at checked ~byte_offset in
         (match selected with
          | Some (Selected display) ->
-           Values.information ~environment:(Service.environment checked) display
+           Some { display; environment = Service.environment checked }
          | Some (Missing _ | Ambiguous _) | None -> None))
   in
-  { window
+  let navigation input ~current ~byte_offset ~references =
+    Analysis.with_source ~clock input ~current ~f:(fun source ->
+      checked_navigation source ~byte_offset ~references)
+  in
+  { studio
+  ; window
   ; analysis
   ; pause_hover = (fun () -> Eio.Time.Mono.sleep clock 0.425)
+  ; pause_mount = (fun () -> Eio.Time.Mono.sleep clock 0.025)
   ; complete
   ; information
+  ; navigation
   ; message = Var.create None
+  ; popover = Var.create None
   ; serial = 0L
   ; placement = None
   ; receipt = None
@@ -82,6 +207,13 @@ let create ~window ~clock analysis =
 ;;
 
 let message t = Var.value t.message
+let popover t = Var.value t.popover
+
+let current_references t =
+  match Var.get t.popover with
+  | Some { content = Reference_list references; _ } -> Some references
+  | Some { content = Symbol _; _ } | None -> None
+;;
 
 let await request =
   let result, resolve = Eio.Promise.create () in
@@ -147,15 +279,37 @@ let paint t placement request =
     | Ok _ | Error _ -> ())
 ;;
 
+let refresh_diagnostics t placement =
+  if
+    active t placement
+    && (not placement.offered)
+    && (not placement.tracking_pointer)
+    && Option.is_none placement.pending
+    && Option.is_none placement.intent
+    && not (Option.equal phys_equal (current_receipt t placement) placement.painted)
+  then ignore (await (Native.Assistance.trigger (document placement)) : (_, _) result)
+;;
+
 let error_message (error : Agent_protocol.Error.t) =
-  match error.code with
-  | Interrupted | Stale_context | Stale_source -> None
-  | Permission_denied -> Some "The selected runtime denied assistance."
-  | Resource_limit -> Some "The source exceeds an assistance limit."
+  match error.code, A.Failure.classify error with
+  | Interrupted, _ | _, (Stale_context | Stale_source) -> None
+  | Permission_denied, _ -> Some "The selected runtime denied assistance."
+  | Resource_limit, _ -> Some "The source exceeds an assistance limit."
   | _ -> Some "Assistance is unavailable for this source."
 ;;
 
-let query t placement request command ~pointer =
+let same_reference (first : reference) (second : reference) =
+  Gpuio.Editor_navigation.Kind.equal first.kind second.kind
+  && Option.exists first.destination.exact ~f:(fun first ->
+    Option.exists second.destination.exact ~f:(fun second ->
+      let a = Chatml_source.Location.span first.bytes in
+      let b = Chatml_source.Location.span second.bytes in
+      A.Source.equal first.source second.source
+      && Int.equal a.left.offset b.left.offset
+      && Int.equal a.right.offset b.right.offset))
+;;
+
+let query t placement request intent ~pointer =
   let native = document placement in
   let context = Native.Assistance.Request.context request in
   let byte_offset =
@@ -164,9 +318,51 @@ let query t placement request command ~pointer =
   in
   let current () = active t placement in
   let tell message = if current () then Var.set t.message message in
-  let release () =
-    if current ()
-    then ignore (await (Native.Assistance.cancel native request) : (_, _) result)
+  let consume () =
+    current () && Result.is_ok (await (Native.Assistance.cancel native request))
+  in
+  let release () = ignore (consume () : bool) in
+  let show content =
+    let scope = Native.Anchor.Scope.of_assistance request in
+    let rec anchor ~retry =
+      match await (Native.Anchor.read native ~scope Caret) with
+      | Ok observation when current () ->
+        (match Native.Anchor.Observation.value observation with
+         | Visible { geometry; _ } -> Some geometry
+         | Unavailable Unpainted when retry ->
+           t.pause_mount ();
+           if current () then anchor ~retry:false else None
+         | Unavailable _ -> None)
+      | Ok _ | Error _ -> None
+    in
+    let anchor = anchor ~retry:true in
+    if consume () && current () then Var.set t.popover (Some { content; anchor })
+  in
+  let reveal kind (destination : Service.destination) =
+    Var.set t.popover None;
+    match destination.exact with
+    | Some exact ->
+      Studio_editor_navigation.reveal
+        t.studio
+        ~window:t.window
+        ~pause:t.pause_mount
+        placement.request
+        placement.editor
+        request
+        ~kind
+        exact
+        ~current
+        ~changed:(fun () ->
+          Var.set t.message (Some "The destination changed. Look up the binding again."))
+    | None ->
+      release ();
+      (match A.Analysis.Site.projection destination.site with
+       | Some (Approximate_declaration _) ->
+         tell (Some "The declaration has an approximate authored location.")
+       | Some (External_origin _) ->
+         tell (Some "This declaration comes from an external script attachment.")
+       | Some (Authored_exact _) | None ->
+         tell (Some "The checked destination is unavailable in this working copy."))
   in
   if Option.is_some pointer then t.pause_hover ();
   if
@@ -175,8 +371,8 @@ let query t placement request command ~pointer =
     && Assistance.Context.focused context
     && Option.is_none (Assistance.Context.composition context)
   then (
-    match command with
-    | Completions ->
+    match intent with
+    | Command Completions ->
       (match t.complete placement.request ~current ~byte_offset with
        | Ok (Values.Candidates batch) when current () ->
          (match await (Native.Completion.present native ~if_current:request batch) with
@@ -194,24 +390,30 @@ let query t placement request command ~pointer =
          release ();
          tell (error_message error)
        | Ok (Values.Candidates _) -> ())
-    | Symbol_information ->
+    | Command Symbol_information ->
       (match t.information placement.request ~current ~byte_offset with
-       | Ok (Some information) when current () ->
+       | Ok (Some symbol) when current () && Option.is_none pointer ->
+         show (Symbol symbol)
+       | Ok (Some symbol) when current () ->
          let anchor =
            Option.bind pointer ~f:(fun offset ->
              Assistance.Range.create ~byte_start:offset ~byte_end:offset |> Result.ok)
            |> Option.value_map ~default:Gpuio.Editor_anchor.Target.Caret ~f:(fun range ->
              Gpuio.Editor_anchor.Target.Range range)
          in
-         (match
-            await
-              (Native.Information.present native ~if_current:request ~anchor information)
-          with
-          | Ok _ when current () -> placement.offered <- true
-          | Error View_hidden when Option.is_none pointer ->
-            tell
-              (Some "Place the caret in the visible source to show symbol information.")
-          | Ok _ | Error _ -> ())
+         (match Values.information ~environment:symbol.environment symbol.display with
+          | Some information ->
+            (match
+               await
+                 (Native.Information.present
+                    native
+                    ~if_current:request
+                    ~anchor
+                    information)
+             with
+             | Ok _ when current () -> placement.offered <- true
+             | Ok _ | Error _ -> ())
+          | None -> release ())
        | Ok None ->
          release ();
          if Option.is_none pointer
@@ -219,7 +421,44 @@ let query t placement request command ~pointer =
        | Error error ->
          release ();
          if Option.is_none pointer then tell (error_message error)
-       | Ok (Some _) -> ()))
+       | Ok (Some _) -> ())
+    | Command Go_to_definition ->
+      (match t.navigation placement.request ~current ~byte_offset ~references:false with
+       | Ok (Definition destination) when current () -> reveal Definition destination
+       | Ok (Unavailable message) ->
+         release ();
+         tell (Some message)
+       | Error error ->
+         release ();
+         tell (error_message error)
+       | Ok (Definition _ | References _) -> ())
+    | Command Find_references ->
+      (match t.navigation placement.request ~current ~byte_offset ~references:true with
+       | Ok (References references) when current () -> show (Reference_list references)
+       | Ok (Unavailable message) ->
+         release ();
+         tell (Some message)
+       | Error error ->
+         release ();
+         tell (error_message error)
+       | Ok (Definition _ | References _) -> ())
+    | Reveal_reference (old, reference) ->
+      if
+        Int.equal old.byte_offset byte_offset
+        && Option.exists (current_references t) ~f:(phys_equal old)
+      then (
+        match t.navigation placement.request ~current ~byte_offset ~references:true with
+        | Ok (References fresh) when current () ->
+          (match List.find fresh.rows ~f:(same_reference reference) with
+           | Some row -> reveal row.kind row.destination
+           | None ->
+             release ();
+             Var.set t.popover None;
+             tell (Some "The reference changed. Look up the binding again."))
+        | Error error ->
+          release ();
+          tell (error_message error)
+        | Ok _ -> release ()))
 ;;
 
 let route t placement request =
@@ -232,27 +471,42 @@ let route t placement request =
          (Assistance.Context.revision (Request.context request))
          (Value.Guard.revision placement.editor.guard)
   then (
+    placement.pending <- None;
     Option.iter t.work ~f:Scope.Task.cancel;
     t.work <- None;
+    let start_query intent pointer =
+      let id = Request.id request in
+      placement.pending <- Some id;
+      t.work
+      <- start t (fun () ->
+           query t placement request intent ~pointer;
+           if Option.exists placement.pending ~f:(Assistance.Request_id.equal id)
+           then (
+             placement.pending <- None;
+             refresh_diagnostics t placement))
+    in
     match Request.trigger request with
     | Explicit ->
+      placement.tracking_pointer <- false;
       let command = placement.intent in
       placement.intent <- None;
       (match command with
        | Some command ->
          placement.offered <- false;
-         t.work <- start t (fun () -> query t placement request command ~pointer:None)
+         start_query command None
        | None -> paint t placement request)
     | At_pointer offset ->
       placement.offered <- false;
-      t.work
-      <- start t (fun () ->
-           query t placement request Symbol_information ~pointer:(Some offset))
+      if Option.is_none (Var.get t.popover)
+      then start_query (Command Symbol_information) (Some offset)
     | Initial | Source_changed | Selection_changed | Eligibility_changed | Pointer_left ->
       placement.offered <- false;
       (match Request.trigger request with
        | Pointer_left | Eligibility_changed | Source_changed ->
          placement.tracking_pointer <- false
+       | _ -> ());
+      (match Request.trigger request with
+       | Initial | Source_changed | Selection_changed -> Var.set t.popover None
        | _ -> ());
       Var.set t.message None;
       paint t placement request)
@@ -266,6 +520,7 @@ let activate t input =
     t.serial <- Int64.succ t.serial;
     let serial = t.serial in
     Var.set t.message None;
+    Var.set t.popover None;
     let next =
       let open Option.Let_syntax in
       let%bind request = input in
@@ -274,6 +529,7 @@ let activate t input =
       ; editor
       ; caller = Assistance.Caller_generation.of_int64 serial |> Or_error.ok_exn
       ; intent = None
+      ; pending = None
       ; offered = false
       ; tracking_pointer = false
       ; painted = None
@@ -314,25 +570,10 @@ let diagnostics t receipt =
   Effect.of_thunk (fun () ->
     t.receipt <- receipt;
     Option.iter t.placement ~f:(fun placement ->
-      if (not placement.offered) && Option.is_none placement.intent
-      then
-        ignore
-          (start t (fun () ->
-             if
-               active t placement
-               && (not
-                     (Option.equal
-                        phys_equal
-                        (current_receipt t placement)
-                        placement.painted))
-               && Option.is_none placement.intent
-             then
-               ignore
-                 (await (Native.Assistance.trigger (document placement)) : (_, _) result))
-           : Scope.Task.t option)))
+      ignore (start t (fun () -> refresh_diagnostics t placement) : Scope.Task.t option)))
 ;;
 
-let command t ~view tab command =
+let invoke t ~view tab intent =
   Effect.of_thunk (fun () ->
     Option.iter t.placement ~f:(fun placement ->
       if active t placement && phys_equal placement.editor.tab tab
@@ -344,7 +585,7 @@ let command t ~view tab command =
                (match await (Native.View.command view ~if_attached:snapshot Focus) with
                 | Ok () when active t placement ->
                   Var.set t.message None;
-                  placement.intent <- Some command;
+                  placement.intent <- Some intent;
                   (match await (Native.Assistance.trigger (document placement)) with
                    | Ok () -> ()
                    | Error _ when active t placement ->
@@ -356,6 +597,40 @@ let command t ~view tab command =
            : Scope.Task.t option)))
 ;;
 
+let command t ~view tab command =
+  Effect.Many
+    [ Effect.of_thunk (fun () -> Var.set t.popover None)
+    ; invoke t ~view tab (Command command)
+    ]
+;;
+
+let reveal_reference t ~view tab list row =
+  Effect.of_thunk (fun () ->
+    if
+      Option.exists (current_references t) ~f:(phys_equal list)
+      && Option.is_some row.destination.exact
+    then Effect.Expert.handle (invoke t ~view tab (Reveal_reference (list, row))))
+;;
+
+let close_popover t ~view tab =
+  Effect.of_thunk (fun () ->
+    if Option.is_some (Var.get t.popover)
+    then (
+      Var.set t.popover None;
+      Option.iter t.placement ~f:(fun placement ->
+        if active t placement && phys_equal placement.editor.tab tab
+        then
+          ignore
+            (start t (fun () ->
+               Option.iter (read t placement) ~f:(fun snapshot ->
+                 ignore
+                   (await (Native.View.command view ~if_attached:snapshot Focus)
+                    : (_, _) result)))
+             : Scope.Task.t option))))
+;;
+
+let dismiss_popover t = Effect.of_thunk (fun () -> Var.set t.popover None)
+
 let pointer t tab =
   Effect.of_thunk (fun () ->
     Option.iter t.placement ~f:(fun placement ->
@@ -364,6 +639,7 @@ let pointer t tab =
         && phys_equal placement.editor.tab tab
         && (not placement.tracking_pointer)
         && Option.is_none placement.intent
+        && Option.is_none placement.pending
         && not placement.offered
       then (
         placement.tracking_pointer <- true;

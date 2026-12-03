@@ -32,6 +32,16 @@ val open_member
   -> on_selected:(unit -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
+(** Reobserve one analysis-authorized member of the selected copy and select
+    it only if its live backing matches the checked source revision. *)
+val open_navigation_member
+  :  t
+  -> Agent_protocol.Authoring.Source.t
+  -> current:(unit -> bool)
+  -> on_selected:(unit -> unit Bonsai.Effect.t)
+  -> on_changed:(unit -> unit Bonsai.Effect.t)
+  -> unit Bonsai.Effect.t
+
 val can_install : t -> bool
 
 val install_copy

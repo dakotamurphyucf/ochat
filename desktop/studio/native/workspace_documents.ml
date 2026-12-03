@@ -196,6 +196,11 @@ let select t tab =
     if belongs t tab && tab.visible then show t tab ~focus_editor:false)
 ;;
 
+let select_for_reveal t tab =
+  Effect.of_thunk (fun () ->
+    if belongs t tab && tab.visible then show t tab ~focus_editor:true)
+;;
+
 let await_effect request =
   let result, resolve = Eio.Promise.create () in
   Effect.Expert.handle (Effect.map request ~f:(Eio.Promise.resolve resolve));

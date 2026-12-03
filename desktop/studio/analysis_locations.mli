@@ -27,6 +27,13 @@ type attribution =
       ; admitted : exact option
       }
 
+(** Resolve only the supplied range at the immutable indexed source's exact
+    metadata and UTF-8 boundaries. *)
+val exact_range
+  :  A.Analysis.Byte_range.t
+  -> authored:(A.Source.t -> index option)
+  -> exact option
+
 type site = private
   { native : A.Analysis.Byte_range.t
   ; attribution : attribution

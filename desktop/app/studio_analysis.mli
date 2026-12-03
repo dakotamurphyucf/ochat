@@ -58,6 +58,11 @@ val active_editor : request -> editor option
 
 val request_is_current : request -> bool
 
+(** Keep the Project, host, principal and original source revisions across an
+    intended tab activation. Callers separately guard the permitted selection
+    transition and the destination attachment. *)
+val request_authority_current : request -> bool
+
 (** Reuse the analysis request's source admission and current placement before
     issuing assistance RPCs. The result is discarded if any participating
     native source revision or attachment changes during the callback. *)

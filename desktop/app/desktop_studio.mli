@@ -106,6 +106,14 @@ val open_member
   -> on_selected:(unit -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
+val open_navigation_member
+  :  t
+  -> Agent_protocol.Authoring.Source.t
+  -> current:(unit -> bool)
+  -> on_selected:(unit -> unit Bonsai.Effect.t)
+  -> on_changed:(unit -> unit Bonsai.Effect.t)
+  -> unit Bonsai.Effect.t
+
 val read_project : t -> string -> unit Bonsai.Effect.t
 val select_entry : t -> string option -> unit Bonsai.Effect.t
 val select_environment : t -> string option -> unit Bonsai.Effect.t

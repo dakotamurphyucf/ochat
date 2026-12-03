@@ -748,6 +748,49 @@ let open_member (t : t) member ~on_selected =
   else open_host_member t member ~on_selected
 ;;
 
+let open_navigation_member t source ~current:operation_current ~on_selected ~on_changed =
+  let module Authored = P.Authoring.Source in
+  if Local.active t.local
+  then
+    Local.open_navigation_member
+      t.local
+      source
+      ~current:operation_current
+      ~on_selected
+      ~on_changed
+  else
+    with_copy t (fun host client copy ->
+      let member = Authored.id source |> Chatml_source.Id.relative_path in
+      let current () = is_copy t host copy && operation_current () in
+      if current ()
+      then
+        run
+          ~describe_error:member_read_failed
+          t
+          host
+          ~f:(fun () -> Sources.read_member client ~root:copy.root ~member)
+          ~on_ok:(fun read ->
+            let observed = Sources.Source.metadata read in
+            if
+              current ()
+              && Chatml_source.Digest.equal
+                   (Authored.digest source)
+                   (Authored.digest observed)
+              && Int.equal (Authored.byte_length source) (Authored.byte_length observed)
+            then
+              Documents.open_source
+                t.documents
+                ~copy:copy.id
+                ~origin:Working_copy
+                ~label:member
+                read
+                ~authorized:(may_mount host copy)
+                ~on_selected
+                ~still_current:current
+            else on_changed ())
+      else on_changed ())
+;;
+
 let read_project (t : t) member =
   if Local.active t.local
   then Local.read_project t.local member

@@ -12,6 +12,7 @@ module Effect = Bonsai.Effect
 module Theme = Desktop_theme
 module View = Gpuio.View
 module Assistance = Studio_editor_assistance
+module A = Agent_protocol.Authoring
 
 let px = Length.px_exn
 let pc = Length.percent_exn
@@ -205,13 +206,13 @@ let assistance_controls editors assistance active =
       | Working_copy -> Option.map (editor editors tab) ~f:(fun view -> tab, view)
       | Captured _ -> None)
   in
-  let command name label shortcuts request =
+  let command name label shortcuts on_invoke =
     let id =
       Command.Id.of_string ("ochat.studio.assistance." ^ name) |> Or_error.ok_exn
     in
     let on_invoke () =
       Option.value_map editable ~default:Effect.Ignore ~f:(fun (tab, view) ->
-        Assistance.command assistance ~view tab request)
+        on_invoke tab view)
     in
     Command.create ~id ~label ~enabled:(Option.is_some editable) ~shortcuts ~on_invoke ()
     |> Or_error.ok_exn
@@ -220,9 +221,19 @@ let assistance_controls editors assistance active =
     Shortcut.create ~key:"space" ~modifiers:[ Control ] ~priority:Override ()
     |> Or_error.ok_exn
   in
+  let function_key modifiers =
+    Shortcut.create ~key:"f12" ~modifiers ~text_input:Always () |> Or_error.ok_exn
+  in
+  let run request tab view = Assistance.command assistance ~view tab request in
   let commands =
-    [ command "complete" "Show completions" [ complete ] Completions
-    ; command "information" "Show symbol info" [] Symbol_information
+    [ command "complete" "Show completions" [ complete ] (run Completions)
+    ; command "information" "Show symbol info" [] (run Symbol_information)
+    ; command "definition" "Go to definition" [ function_key [] ] (run Go_to_definition)
+    ; command
+        "references"
+        "Find references"
+        [ function_key [ Shift ] ]
+        (run Find_references)
     ]
   in
   let menu =
@@ -241,8 +252,184 @@ let assistance_controls editors assistance active =
 ;;
 
 let pointer_input =
-  let subscription = Input_region.Subscription.create Mouse_move () |> Or_error.ok_exn in
-  Input_region.Config.create ~label:"Source hover" [ subscription ] |> Or_error.ok_exn
+  let subscribe kind = Input_region.Subscription.create kind () |> Or_error.ok_exn in
+  Input_region.Config.create
+    ~label:"Source hover"
+    [ subscribe Mouse_move; subscribe Scroll ]
+  |> Or_error.ok_exn
+;;
+
+let reference_label (value : Assistance.reference) =
+  let source offset =
+    let source = A.Analysis.Byte_range.source offset in
+    A.Source.id source |> Chatml_source.Id.relative_path
+  in
+  let format range =
+    sprintf "%s · byte %d" (source range) (A.Analysis.Byte_range.start_byte range)
+  in
+  match value.destination.exact with
+  | Some exact ->
+    let span = Chatml_source.Location.span exact.bytes in
+    let path = A.Source.id exact.source |> Chatml_source.Id.relative_path in
+    sprintf "%s:%d:%d" path span.left.line (exact.grapheme_column + 1), None
+  | None ->
+    (match A.Analysis.Site.projection value.destination.site with
+     | Some (Approximate_declaration range) -> format range, Some "Approximate"
+     | Some (External_origin { member; _ }) -> member, Some "External attachment"
+     | Some (Authored_exact range) -> format range, Some "Source unavailable"
+     | None ->
+       format (A.Analysis.Site.native value.destination.site), Some "Source unavailable")
+;;
+
+let references_panel assistance tab view (references : Assistance.references) ~compact =
+  let close () = Assistance.close_popover assistance ~view tab in
+  let row index (value : Assistance.reference) =
+    let name, accuracy = reference_label value in
+    let role =
+      match value.kind with
+      | Definition -> "Declaration"
+      | Reference -> "Reference"
+    in
+    let text =
+      View.row
+        ~style:(css [ Gap (px 6.); Align_items Center; Justify_content Space_between ])
+        [ Theme.text ~size:11. ~tone:Primary name
+        ; Theme.text
+            ~size:10.
+            ~tone:Muted
+            (String.concat ~sep:" · " (role :: Option.to_list accuracy))
+        ]
+    in
+    match value.destination.exact with
+    | Some _ ->
+      View.button_with_content
+        ~key:(Key.of_int index)
+        ~accessible_name:(role ^ " " ^ name)
+        ~style:(css [ Min_height (px (if compact then 44. else 29.)); Width (pc 100.) ])
+        ~on_click:(fun () ->
+          Assistance.reveal_reference assistance ~view tab references value)
+        text
+      |> Or_error.ok_exn
+    | None -> text
+  in
+  let count =
+    List.count references.rows ~f:(fun row ->
+      Gpuio.Editor_navigation.Kind.equal row.kind Reference)
+  in
+  let title =
+    match count, references.partial with
+    | 0, _ -> "No recorded references"
+    | _, true -> sprintf "%d references shown" count
+    | 1, false -> "1 reference"
+    | _, false -> sprintf "%d references" count
+  in
+  [ Theme.text ~size:11. ~weight:650 ~tone:Accent title
+  ; View.column
+      ~style:(css [ Overflow_y Scroll; Min_height (px 0.); Gap (px 5.) ])
+      (List.mapi references.rows ~f:row)
+  ; button ~compact "Close references" close
+  ]
+;;
+
+let symbol_panel assistance tab view (symbol : Assistance.symbol) ~compact =
+  let module Display = A.Analysis.Query.Display in
+  let label =
+    match Display.kind symbol.display with
+    | Type -> "Symbol info"
+    | Signature -> "Signature"
+  in
+  let provenance =
+    match Display.completeness symbol.display with
+    | Complete -> "Checked"
+    | Truncated _ -> "Checked · Display shortened"
+  in
+  let run command () = Assistance.command assistance ~view tab command in
+  [ Theme.text ~size:11. ~weight:650 ~tone:Accent label
+  ; View.column
+      ~style:(css [ Min_height (px 0.); Overflow_y Scroll; Padding (px 5.); fill base ])
+      [ Theme.mono ~size:11. (Display.text symbol.display) ]
+  ; Theme.text ~tone:Muted ~size:10. (provenance ^ " · " ^ symbol.environment)
+  ; View.row
+      ~style:(css [ Gap (px 5.) ])
+      [ button ~compact "Definition" (run Go_to_definition)
+      ; button ~compact "References" (run Find_references)
+      ]
+  ]
+;;
+
+let assistance_popover
+      editors
+      assistance
+      active
+      data
+      ~compact
+      ~editor_left
+      ~editor_width
+      ~window_height
+      anchor
+  =
+  let owner =
+    Option.bind active ~f:(fun tab ->
+      Option.map (editor editors tab) ~f:(fun view -> tab, view))
+  in
+  let close = function
+    | Overlay.Dismissal.Escape ->
+      Option.value_map owner ~default:Effect.Ignore ~f:(fun (tab, view) ->
+        Assistance.close_popover assistance ~view tab)
+    | Outside_pointer -> Assistance.dismiss_popover assistance
+  in
+  let width = Float.max 1. (Float.min 330. (editor_width -. 24.)) in
+  let max_height = 180. in
+  let placement =
+    Option.bind data ~f:(fun (data : Assistance.popover) -> data.anchor)
+    |> Option.map ~f:(fun geometry ->
+      let x = Editor_geometry.x geometry in
+      let top = Editor_geometry.y geometry in
+      let bottom = top +. Editor_geometry.height geometry in
+      let left = editor_left +. 12. in
+      let right = editor_left +. editor_width -. 12. -. width in
+      let x = Float.max left (Float.min x right) in
+      let corner, y =
+        if
+          Float.(
+            bottom +. 5. +. max_height <= window_height -. 5. || top < max_height +. 5.)
+        then Placement.Corner.Top_left, bottom +. 5.
+        else Bottom_left, top -. 5.
+      in
+      Placement.at_point ~corner ~viewport_margin:5. ~x ~y () |> Or_error.ok_exn)
+    |> Option.value_or_thunk ~default:(fun () ->
+      Placement.create ~side:Bottom ~align:End ~offset:5. () |> Or_error.ok_exn)
+  in
+  let content =
+    Option.map2 owner data ~f:(fun (tab, view) data ->
+      let rows =
+        match data.Assistance.content with
+        | Symbol symbol -> symbol_panel assistance tab view symbol ~compact
+        | Reference_list references ->
+          references_panel assistance tab view references ~compact
+      in
+      View.column
+        ~style:(css [ Max_height (px max_height); Min_height (px 0.); Gap (px 5.) ])
+        rows)
+  in
+  let config =
+    Overlay.Config.create
+      ~label:"Source assistance"
+      ~width
+      ~placement
+      ~dismiss_on_outside_pointer:true
+      ()
+    |> Or_error.ok_exn
+  in
+  View.popover
+    ~key:(key "studio-source-assistance-popover")
+    ~style:
+      (css
+         [ Padding (px 7.); Border_width 1.; Border_color rule; Radius 7.; fill toolbar ])
+    ~config
+    ~anchor
+    ~on_dismiss:close
+    content
 ;;
 
 let render
@@ -257,6 +444,10 @@ let render
       ~diagnostic
       ~assistance
       ~assistance_message
+      ~assistance_popover:popover
+      ~editor_left
+      ~editor_width
+      ~window_height
       ~open_copy
   =
   let tabs = if source_host_visible then Docs.tabs docs else [] in
@@ -266,6 +457,20 @@ let render
   in
   let strip = source_tabs docs resources ~compact tabs active in
   let commands, assistance_menu = assistance_controls editors assistance active in
+  let assistance_menu =
+    Option.map
+      assistance_menu
+      ~f:
+        (assistance_popover
+           editors
+           assistance
+           active
+           popover
+           ~compact
+           ~editor_left
+           ~editor_width
+           ~window_height)
+  in
   let empty =
     Option.some_if
       (List.is_empty tabs)
@@ -314,6 +519,7 @@ let render
                     ~on_event:(function
                       | Mouse_move { pressed_button = None; _ } ->
                         Assistance.pointer assistance tab
+                      | Scroll _ -> Assistance.dismiss_popover assistance
                       | _ -> Effect.Ignore)
                     [ Native.View.view
                         ~style:

@@ -297,6 +297,36 @@ let open_member t member ~on_selected =
      | Ok _ | Error _ -> Effect.Ignore)
 ;;
 
+let open_navigation_member t source ~current ~on_selected ~on_changed =
+  let module Authored = Agent_protocol.Authoring.Source in
+  let path = Authored.id source |> Chatml_source.Id.relative_path in
+  match selected_local t, Member.create path with
+  | Some copy, Ok member when current () ->
+    read_local
+      t
+      copy
+      ~f:(fun files -> Files.observe files member)
+      ~on_ok:(fun observed ->
+        if
+          current ()
+          && Chatml_source.Digest.equal
+               (Authored.digest source)
+               (Files.Observation.digest observed)
+          && Int.equal
+               (Authored.byte_length source)
+               (String.length (Files.Observation.contents observed))
+        then
+          Documents.open_local
+            t.documents
+            ~copy:copy.id
+            observed
+            ~authorized:(fun () -> List.exists t.local_copies ~f:(phys_equal copy))
+            ~still_current:(fun () -> current () && local_current t copy)
+            ~on_selected
+        else on_changed ())
+  | Some _, _ | None, _ -> on_changed ()
+;;
+
 let can_install t = t.visible && List.length t.local_copies < 8 && Option.is_none t.picker
 
 let install_copy

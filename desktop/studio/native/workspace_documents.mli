@@ -90,6 +90,7 @@ val observe_snapshot : t -> Tab.t -> Native.Snapshot.t -> unit
 val select_copy : t -> int option -> unit
 
 val select : t -> Tab.t -> unit Bonsai.Effect.t
+val select_for_reveal : t -> Tab.t -> unit Bonsai.Effect.t
 val selection_revision : t -> int
 val focus_request : t -> (int * int) option
 

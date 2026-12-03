@@ -156,6 +156,15 @@ let current input =
 
 let request_is_current = current
 
+let request_authority_current input =
+  input.authority_current ()
+  && List.for_all (input.active :: input.related) ~f:(fun before ->
+    Option.exists (observe before.tab) ~f:(fun now ->
+      Value.Guard.equal before.guard now.guard
+      && P.Authoring.Source.equal before.baseline now.baseline
+      && String.equal before.path now.path))
+;;
+
 let await_effect request =
   let result, resolved = Eio.Promise.create () in
   Effect.Expert.handle (Effect.map request ~f:(Eio.Promise.resolve resolved));

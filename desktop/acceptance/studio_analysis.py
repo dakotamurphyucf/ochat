@@ -357,14 +357,15 @@ def exercise(mac, child, path, width, working):
                         "dense_line_to_fallback": dense_seconds}}
 
 
-def drive(binary, output, dimensions, endpoint, arrivals, *, cli):
+def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
+          prepare_fixture=fixture, exercise_studio=exercise):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
     from test_gallery_desktop_macos import panel_key
 
     output.mkdir(mode=0o700)
-    working, policy = fixture(output)
+    working, policy = prepare_fixture(output)
     environment = {"HOME": str(output / "home"), "TMPDIR": str(output / "tmp"),
                    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
                    "API_URL": endpoint, "OPENAI_API_KEY": "studio-analysis-loopback-only"}
@@ -384,7 +385,7 @@ def drive(binary, output, dimensions, endpoint, arrivals, *, cli):
             measured = element_rect(mac, window)[2:]
         assert all(abs(a - b) <= 2 for a, b in zip(measured, dimensions)), measured
         session.create_saved(mac, child, studio.NAME)
-        interactions = exercise(mac, child, output, dimensions[0], working)
+        interactions = exercise_studio(mac, child, output, dimensions[0], working)
         panel_key(mac, KEY_Q, COMMAND)
         library.press(mac, child, "Quit OChat")
         assert child.wait(timeout=20) == 0

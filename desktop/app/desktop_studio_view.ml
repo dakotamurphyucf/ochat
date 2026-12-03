@@ -74,6 +74,7 @@ let render
       ~problems
       ~assistance
       ~assistance_message
+      ~assistance_popover
       (context : Workbench.context)
       resources
   =
@@ -156,15 +157,14 @@ let render
   let side_width which visible =
     if visible then Pane.width which ~available:width ~overlaid:false else 0.
   in
+  let explorer_width = side_width Pane.Explorer explorer_inline in
+  let inspector_width = side_width Pane.Inspector inspector_inline in
+  let editor_left = Workbench.Layout.width context.layout -. width +. explorer_width in
+  let editor_width = width -. explorer_width -. inspector_width in
+  let window_height = Workbench.Layout.height context.layout in
   let developer_dock =
     Option.some_if (source_visible && Option.is_some (Docs.current docs)) ()
-    |> Option.map ~f:(fun () ->
-      let width =
-        width
-        -. side_width Pane.Explorer explorer_inline
-        -. side_width Pane.Inspector inspector_inline
-      in
-      problems ~width ~window_height:(Workbench.Layout.height context.layout) resources)
+    |> Option.map ~f:(fun () -> problems ~width:editor_width ~window_height resources)
   in
   let inline =
     (if explorer_inline then [ pane Pane.Explorer ~overlaid:false ] else [])
@@ -180,6 +180,10 @@ let render
           ~diagnostic:(if explorer_overlay then None else diagnostic)
           ~assistance
           ~assistance_message
+          ~assistance_popover
+          ~editor_left
+          ~editor_width
+          ~window_height
           ~open_copy
       ]
     @ if inspector_inline then [ pane Pane.Inspector ~overlaid:false ] else []
@@ -247,7 +251,12 @@ let component studio ~window ~clock ~files graph =
   let editors = Studio_editor_view.component studio ~window graph in
   let analysis = Studio.analysis studio in
   let paint = Studio_problem_paint.create ~window analysis in
-  let assistance = Studio_editor_assistance.create ~window ~clock analysis in
+  let assistance = Studio_editor_assistance.create studio ~window ~clock analysis in
+  Cont.Edge.on_change
+    (Var.value panes)
+    ~equal:phys_equal
+    ~callback:(Cont.return (fun _ -> Studio_editor_assistance.dismiss_popover assistance))
+    graph;
   let expanded = Var.create false in
   let input =
     let%arr _sources = Studio.changes studio
@@ -289,6 +298,7 @@ let component studio ~window ~clock ~files graph =
   and files = files
   and state = state
   and assistance_message = Studio_editor_assistance.message assistance
+  and assistance_popover = Studio_editor_assistance.popover assistance
   and shown_problems = Var.value expanded
   and _sources = Studio.changes studio
   and _documents = Docs.changes docs in
@@ -303,6 +313,7 @@ let component studio ~window ~clock ~files graph =
       ~origin
       ~assistance
       ~assistance_message
+      ~assistance_popover
       ~problems:(fun ~width ~window_height resources ->
         let actions =
           Studio_problem_actions.create analysis ~documents:docs ~window ~clock ~editors

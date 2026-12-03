@@ -3,9 +3,37 @@ type t
 type command =
   | Completions
   | Symbol_information
+  | Go_to_definition
+  | Find_references
+
+type reference = private
+  { kind : Gpuio.Editor_navigation.Kind.t
+  ; destination : Studio_analysis.Service.Assistance.destination
+  }
+
+type references = private
+  { rows : reference list
+  ; partial : bool
+  ; byte_offset : int
+  }
+
+type symbol = private
+  { display : Agent_protocol.Authoring.Analysis.Query.Display.t
+  ; environment : string
+  }
+
+type content =
+  | Symbol of symbol
+  | Reference_list of references
+
+type popover = private
+  { content : content
+  ; anchor : Gpuio.Editor_geometry.t option
+  }
 
 val create
-  :  window:Gpuio_eio.App.Window.t
+  :  Desktop_studio.t
+  -> window:Gpuio_eio.App.Window.t
   -> clock:_ Eio.Time.Mono.t
   -> Studio_analysis.t
   -> t
@@ -28,3 +56,20 @@ val command
 
 val pointer : t -> Studio_analysis.Documents.Tab.t -> unit Bonsai.Effect.t
 val message : t -> string option Bonsai.Cont.t
+val popover : t -> popover option Bonsai.Cont.t
+
+val reveal_reference
+  :  t
+  -> view:Gpuio_eio.Editor_document.View.t
+  -> Studio_analysis.Documents.Tab.t
+  -> references
+  -> reference
+  -> unit Bonsai.Effect.t
+
+val close_popover
+  :  t
+  -> view:Gpuio_eio.Editor_document.View.t
+  -> Studio_analysis.Documents.Tab.t
+  -> unit Bonsai.Effect.t
+
+val dismiss_popover : t -> unit Bonsai.Effect.t

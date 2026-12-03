@@ -26,6 +26,10 @@ val render
   -> diagnostic:string option
   -> assistance:Studio_editor_assistance.t
   -> assistance_message:string option
+  -> assistance_popover:Studio_editor_assistance.popover option
+  -> editor_left:float
+  -> editor_width:float
+  -> window_height:float
   -> open_copy:(unit -> Ochat_desktop_ui.Workbench.action)
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t
 

@@ -172,7 +172,8 @@ module Classification = struct
             | Type_result _
             | Candidates_result _
             | Configured_modules_result _
-            | Syntax_result _ ) -> spans, true)
+            | Syntax_result _
+            | Navigation_result _ ) -> spans, true)
       else spans, true
     in
     let spans, partial =
@@ -208,17 +209,12 @@ let check current =
   if current () then Ok () else failure Interrupted "The analysis input changed."
 ;;
 
-let provisional client ~current ~context ~source target =
+let provisional client ~current ~context ~source ~byte_offset target =
   let module Prefix = A.Analysis.Prefix in
   let open Option.Let_syntax in
   let%bind () = Option.some_if (current ()) () in
   let%bind request =
-    Prefix.Request.create
-      ~context
-      ~target
-      ~source
-      ~cursor_byte:(A.Source.byte_length source)
-    |> Result.ok
+    Prefix.Request.create ~context ~target ~source ~cursor_byte:byte_offset |> Result.ok
   in
   match Client.analyze_prefix client request with
   | Ok (Provisional receipt) -> Some receipt
@@ -422,7 +418,13 @@ let analyze { client; current; input; context; source; active; sources } =
            match target, evidence with
            | Project, Checked (Failed { phase = Parse { source = parsed; _ }; _ }, _)
              when A.Source.equal source parsed ->
-             provisional client ~current ~context ~source target
+             provisional
+               client
+               ~current
+               ~context
+               ~source
+               ~byte_offset:(A.Source.byte_length source)
+               target
            | _ -> None
          in
          Ok (evidence, lexical, classification, provisional))
@@ -460,9 +462,15 @@ module Assistance = struct
     ; capture : A.Analysis.Capture.t
     ; snapshot : A.Analysis.Snapshot_id.t
     ; validated_graph : Bytes.Digest.t
+    ; mutable indexes : (A.Source.t * Locations.index option) list
+    ; mutable remaining_reads : int
     }
 
-  let query { prepared; capture; snapshot; validated_graph } ~byte_offset ~kind ~max_items
+  let query
+        { prepared; capture; snapshot; validated_graph; _ }
+        ~byte_offset
+        ~kind
+        ~max_items
     =
     let open Result.Let_syntax in
     let%bind () = check prepared.current in
@@ -487,11 +495,149 @@ module Assistance = struct
       let%map answer = Client.analyze prepared.client request in
       (match answer with
        | Complete { capture; snapshot; validated_graph; _ } ->
-         Some { prepared; capture; snapshot; validated_graph }
+         Some
+           { prepared
+           ; capture
+           ; snapshot
+           ; validated_graph
+           ; indexes = []
+           ; remaining_reads = 4
+           }
        | Failed _ | Unavailable _ -> None)
   ;;
 
   let environment checked = A.Analysis.Capture.environment checked.capture
+
+  type member =
+    { name : string
+    ; replace : A.Analysis.Byte_range.t
+    ; display : Query.Display.t option
+    ; provisional : bool
+    }
+
+  let qualifier (prepared : prepared) ~byte_offset =
+    let open Result.Let_syntax in
+    let%bind request =
+      Lexical.Request.create
+        ~context:prepared.context
+        ~source:prepared.source
+        ~view:Chatml
+    in
+    let%map scan = Client.lexical prepared.client request in
+    let identifiers =
+      List.filter_map (Lexical.Result.spans scan) ~f:(fun span ->
+        match Lexical.Span.role span with
+        | Identifier ->
+          let range = Lexical.Span.range span in
+          Some (Lexical.Range.start_byte range, Lexical.Range.end_byte range)
+        | _ -> None)
+    in
+    let first, last =
+      List.find identifiers ~f:(fun (start, finish) ->
+        start <= byte_offset && byte_offset <= finish)
+      |> Option.value ~default:(byte_offset, byte_offset)
+    in
+    let contents = prepared.active.contents in
+    let open Option.Let_syntax in
+    let%bind () = Option.some_if (first > 0 && Char.equal contents.[first - 1] '.') () in
+    let%bind start, stop =
+      List.find identifiers ~f:(fun (_, stop) -> Int.equal stop (first - 1))
+    in
+    let%bind () =
+      Option.some_if (start < stop && Char.is_uppercase contents.[start]) ()
+    in
+    let%map replace =
+      A.Analysis.Byte_range.create
+        ~source:prepared.source
+        ~start_byte:first
+        ~end_byte:last
+      |> Result.ok
+    in
+    ( String.sub contents ~pos:start ~len:(stop - start)
+    , String.sub contents ~pos:first ~len:(byte_offset - first)
+    , start
+    , replace )
+  ;;
+
+  let module_exports answer ~qualifier =
+    let open Option.Let_syntax in
+    let%bind modules =
+      match answer with
+      | Query.Configured_modules_result (Selected page) -> Some page.items
+      | _ -> None
+    in
+    let%bind found =
+      match
+        List.filter modules ~f:(fun item ->
+          String.equal qualifier (Query.Item.configured_module_name item)
+          && Option.is_none (Query.Item.configured_module_shadowed_by item))
+      with
+      | [ item ] -> Some item
+      | _ -> None
+    in
+    match Query.Item.configured_module_exports found with
+    | Available exports -> Some (Query.Item.export_values exports).items
+    | Unavailable _ -> None
+  ;;
+
+  let qualified_members (prepared : prepared) ~byte_offset ~max_items =
+    let open Result.Let_syntax in
+    match prepared.input with
+    | Semantic (Project, Chatml) ->
+      let%bind () =
+        if prepared.current () then Ok () else failure Interrupted "The source changed."
+      in
+      let%bind qualifier = qualifier prepared ~byte_offset in
+      (match qualifier with
+       | None -> Ok []
+       | Some (qualifier, prefix, alias_byte, replace) ->
+         let%bind checked = check prepared in
+         let%map answer =
+           match checked with
+           | Some checked ->
+             query checked ~byte_offset:alias_byte ~kind:Configured_modules ~max_items
+             |> Result.map ~f:(fun answer -> Some (answer, false))
+           | None ->
+             (match
+                provisional
+                  prepared.client
+                  ~current:prepared.current
+                  ~context:prepared.context
+                  ~source:prepared.source
+                  ~byte_offset
+                  A.Analysis.Target.project
+              with
+              | None -> Ok None
+              | Some receipt ->
+                let%bind () =
+                  if prepared.current ()
+                  then Ok ()
+                  else failure Interrupted "The source changed."
+                in
+                let%bind request =
+                  Query.Request.create
+                    ~evidence:(Provisional receipt)
+                    ~source:(A.Analysis.Prefix.prefix_source receipt)
+                    ~byte_offset:(A.Analysis.Prefix.end_byte receipt)
+                    ~kind:Configured_modules
+                    ~max_items
+                in
+                Client.query_semantics prepared.client request
+                |> Result.map ~f:(fun answer -> Some (Query.payload answer, true)))
+         in
+         Option.value_map answer ~default:[] ~f:(fun (answer, provisional) ->
+           let items = module_exports answer ~qualifier |> Option.value ~default:[] in
+           List.filter_map items ~f:(fun item ->
+             let name = Query.Item.binding_name item in
+             Option.some_if
+               (String.is_prefix name ~prefix)
+               { name
+               ; replace
+               ; display = Query.Item.binding_selected_signature item
+               ; provisional
+               })))
+    | Semantic ((Selected_script _ | Project), _) | Lexical _ -> Ok []
+  ;;
 
   let type_at checked ~byte_offset =
     match checked.prepared.input with
@@ -502,5 +648,85 @@ module Assistance = struct
        | Type_result value -> Ok (Some value)
        | _ -> failure Conflict "The host returned different symbol information.")
     | Semantic (_, (Chatmd_authored | Chatmd_effective)) | Lexical _ -> Ok None
+  ;;
+
+  let navigate checked ~byte_offset ~purpose ~after ~max_items =
+    let open Result.Let_syntax in
+    let coordinates : Query.navigation_coordinates =
+      match checked.prepared.input with
+      | Semantic (_, Chatml) | Lexical Chatml -> Compiled_source
+      | Semantic (_, (Chatmd_authored | Chatmd_effective))
+      | Lexical (Chatmd_authored | Chatmd_effective) -> Authored_document
+    in
+    let kind = Query.Navigate { purpose; coordinates; after } in
+    let%bind answer = query checked ~byte_offset ~kind ~max_items in
+    match answer with
+    | Navigation_result value -> Ok value
+    | _ -> failure Conflict "The host returned a different navigation result."
+  ;;
+
+  type destination =
+    { site : A.Analysis.Site.t
+    ; exact : Locations.exact option
+    }
+
+  let index checked source =
+    match List.Assoc.find checked.indexes source ~equal:A.Source.equal with
+    | Some index -> index
+    | None ->
+      let prepared = checked.prepared in
+      let contents =
+        match List.Assoc.find prepared.sources source ~equal:A.Source.equal with
+        | Some draft -> Some draft.contents
+        | None ->
+          let open Option.Let_syntax in
+          let identity = A.Source.id source in
+          let%bind () =
+            Option.some_if
+              (checked.remaining_reads > 0
+               && A.Source.byte_length source <= 256 * 1024
+               && String.equal
+                    (Bytes.Id.package_namespace identity)
+                    (Bytes.Id.package_namespace (A.Source.id prepared.source)))
+              ()
+          in
+          checked.remaining_reads <- checked.remaining_reads - 1;
+          let%bind request =
+            A.Source_read.Read_request.create
+              ~context:prepared.context
+              ~source_id:identity
+            |> Result.ok
+          in
+          let%bind receipt = Client.read_source prepared.client request |> Result.ok in
+          Option.some_if
+            (A.Source.equal source (A.Source_read.Read_result.source receipt))
+            (A.Source_read.Read_result.contents receipt)
+      in
+      let index =
+        Option.bind contents ~f:(fun contents -> Locations.create source ~contents)
+      in
+      checked.indexes <- (source, index) :: checked.indexes;
+      index
+  ;;
+
+  let destination checked site =
+    let open Result.Let_syntax in
+    let prepared = checked.prepared in
+    let%bind () =
+      if prepared.current () then Ok () else failure Interrupted "The source changed."
+    in
+    let range =
+      match A.Analysis.Site.projection site with
+      | Some (Authored_exact range) -> Some range
+      | None -> Some (A.Analysis.Site.native site)
+      | Some (Approximate_declaration _ | External_origin _) -> None
+    in
+    let exact =
+      Option.bind range ~f:(fun range ->
+        Locations.exact_range range ~authored:(index checked))
+    in
+    if prepared.current ()
+    then Ok { site; exact }
+    else failure Interrupted "The source changed."
   ;;
 end
