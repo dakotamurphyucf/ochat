@@ -92,6 +92,7 @@ type page =
 type presentation =
   { page : page
   ; can_start : bool
+  ; start_block : string option
   ; check_original : bool
   ; reconciling : bool
   ; issue : string option
@@ -214,19 +215,23 @@ let current_run t scope id =
     List.find page.items ~f:(fun view -> P.Id.Run.equal view.run.id id))
 ;;
 
-let ready (session : P.Session.t) =
-  match session.desired_state, session.observed_state, session.active_operation with
-  | Running, Idle, None -> true
-  | _ -> false
+let start_block t access scope =
+  let _, (fields : P.Public.Snapshot.Fields.t), _ = scope in
+  if Option.is_some (access.pending ())
+  then Some "Check the original Run receipt before starting another run."
+  else (
+    match fields.session.desired_state, fields.session.observed_state with
+    | Stopped, Stopped -> Some "Start this session before starting a managed run."
+    | Running, Idle when Option.is_none fields.session.active_operation ->
+      if not (access.writer ())
+      then Some "Starting a run requires a ready write attachment."
+      else if Option.is_none (page_value t scope)
+      then Some "Managed run inspection is unavailable."
+      else None
+    | _ -> Some "Wait until this session is idle before starting a managed run.")
 ;;
 
-let can_begin t access scope =
-  let _, fields, _ = scope in
-  access.writer ()
-  && ready fields.P.Public.Snapshot.Fields.session
-  && Option.is_none (access.pending ())
-  && Option.is_some (page_value t scope)
-;;
+let can_begin t access scope = Option.is_none (start_block t access scope)
 
 let owns (run : P.Run.t) ~generation key =
   List.exists run.owned_work ~f:(fun work ->
@@ -292,9 +297,12 @@ let page_issue (error : P.Error.t) =
 ;;
 
 let present t access =
-  let page, can_start, check_original =
+  let page, start_block, check_original =
     match snapshot t access with
-    | None -> Unavailable "Verify the runtime before viewing managed runs.", false, false
+    | None ->
+      ( Unavailable "Verify the runtime before viewing managed runs."
+      , Some "A verified session is required."
+      , false )
     | Some scope ->
       let page =
         match current_page t scope with
@@ -316,9 +324,15 @@ let present t access =
             ; has_latest = Option.is_some t.cursor
             }
       in
-      page, can_begin t access scope, Option.is_some (access.pending ())
+      page, start_block t access scope, Option.is_some (access.pending ())
   in
-  { page; can_start; check_original; reconciling = t.owner.reconciling; issue = t.issue }
+  { page
+  ; can_start = Option.is_none start_block
+  ; start_block
+  ; check_original
+  ; reconciling = t.owner.reconciling
+  ; issue = t.issue
+  }
 ;;
 
 let toggle_receipt t access id =

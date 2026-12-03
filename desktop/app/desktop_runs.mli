@@ -61,6 +61,7 @@ type page =
 type presentation =
   { page : page
   ; can_start : bool
+  ; start_block : string option
   ; check_original : bool
   ; reconciling : bool
   ; issue : string option

@@ -59,6 +59,17 @@ let fact ~mono label value =
     [ muted label; render ~size:12. ~tone:Secondary value ]
 ;;
 
+let digest value =
+  let prefix = String.prefix value 32 in
+  let suffix = String.drop_prefix value 32 in
+  View.column
+    ~style:(gap 2.)
+    [ muted "Source digest"
+    ; Theme.mono ~size:11. ~tone:Secondary prefix
+    ; Theme.mono ~size:11. ~tone:Secondary suffix
+    ]
+;;
+
 let wait_detail (run : P.Run.t) =
   match run.lifecycle with
   | Waiting wake ->
@@ -103,7 +114,7 @@ let receipt ~host (view : P.Run_query.View.t) =
                "Target session"
                (P.Session_ref.session_id run.session |> P.Id.Session.to_string))
         ; Some (code "Pinned source" run.source.observer.script_id)
-        ; Some (code "Source digest" run.source.observer.source_sha256)
+        ; Some (digest run.source.observer.source_sha256)
         ; Some
             (field "Source installation" (Int64.to_string run.source.installation_epoch))
         ; Some (field "Run revision" (Int64.to_string run.revision))
@@ -225,10 +236,20 @@ let rows mounted ~compact =
             ] )
       ]
     | Rows { cards = []; has_latest = false; _ } ->
-      [ key "run-empty", muted "Start a managed run in this session." ]
+      [ ( key "run-empty"
+        , muted
+            (Option.value
+               presentation.start_block
+               ~default:"Start a managed run in this session.") )
+      ]
     | Rows { cards; has_older; has_latest } ->
       let name = name mounted in
-      List.map cards ~f:(fun item ->
+      Option.to_list
+        (Option.map
+           (Option.filter presentation.start_block ~f:(fun _ ->
+              not presentation.check_original))
+           ~f:(fun message -> key "run-start-block", muted message))
+      @ List.map cards ~f:(fun item ->
         ( key ("run-" ^ P.Id.Run.to_string item.view.run.id)
         , card mounted model access ~compact ~name item ))
       @ List.filter_opt

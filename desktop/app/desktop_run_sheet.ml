@@ -67,20 +67,39 @@ let mode_field model access form ~compact =
 ;;
 
 let target mounted access =
-  let name =
-    Option.bind (access.Model.input.projection ()) ~f:(fun projection ->
+  let session =
+    Option.map (access.Model.input.projection ()) ~f:(fun projection ->
       let fields = P.Public.Snapshot.fields (Model.C.Projection.snapshot projection) in
-      fields.session.spec.display_name)
+      fields.session)
+  in
+  let name =
+    Option.bind session ~f:(fun session -> session.spec.display_name)
     |> Option.value ~default:"Conversation"
+  in
+  let source =
+    [ Some (Mounted.host_name mounted)
+    ; Some (Mounted.agent mounted)
+    ; Option.bind session ~f:(fun session ->
+        Option.map session.prompt_revision ~f:P.Id.Prompt_revision.to_string)
+    ]
+    |> List.filter_opt
+    |> String.concat ~sep:" · "
+  in
+  let summary =
+    style
+      [ Min_width (px 0.)
+      ; Padding (px 8.)
+      ; Radius 6.
+      ; Border_width 1.
+      ; Border_color Theme.line
+      ; Background (Background.solid Theme.canvas)
+      ]
   in
   [ View.column
       ~style:(style [ Gap (px 6.) ])
       [ label "Run target"
-      ; Theme.text ~size:13. ("Existing session · " ^ name)
-      ; Theme.mono
-          ~size:12.
-          ~tone:Secondary
-          (Mounted.host_name mounted ^ " · " ^ Mounted.agent mounted)
+      ; View.column ~style:summary [ Theme.text ~size:13. ("Existing session · " ^ name) ]
+      ; View.column ~style:summary [ Theme.mono ~size:12. ~tone:Secondary source ]
       ]
   ]
 ;;
