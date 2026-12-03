@@ -6,6 +6,7 @@ module Input = Gpuio_eio.Text_input
 module Text = Gpuio.Text_input
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
+module Find_view = Desktop_conversation_find_view
 
 let px = Gpuio.Length.px_exn
 let pct = Gpuio.Length.percent_exn
@@ -216,14 +217,16 @@ let submit_shortcut mounted window editor ~style =
     ]
 ;;
 
-let exact_editors state window changes graph =
+let mounted_values state changes =
   let open Cont.Let_syntax in
-  let mounted =
-    let%arr _revision = changes in
-    match State.mounted state with
-    | None -> Map.empty (module Mounted.Mount_id)
-    | Some mounted -> Map.singleton (module Mounted.Mount_id) (Mounted.id mounted) mounted
-  in
+  let%arr _revision = changes in
+  match State.mounted state with
+  | None -> Map.empty (module Mounted.Mount_id)
+  | Some mounted -> Map.singleton (module Mounted.Mount_id) (Mounted.id mounted) mounted
+;;
+
+let exact_editors mounted window changes graph =
+  let open Cont.Let_syntax in
   Cont.assoc
     (module Mounted.Mount_id)
     mounted
@@ -249,7 +252,21 @@ let exact_editors state window changes graph =
     graph
 ;;
 
-let conversation t hosts window reference (context : Workbench.context) resources editors =
+let recovery_overlays width =
+  let module Inspector = Ochat_desktop_conversation.Conversation_inspector in
+  not (Inspector.equal_placement (Inspector.placement ~width) Docked)
+;;
+
+let conversation
+      t
+      hosts
+      window
+      reference
+      (context : Workbench.context)
+      resources
+      editors
+      find_editors
+  =
   let module Conversation = Ochat_desktop_conversation.Conversation_view in
   let active =
     if Workbench.Route.equal context.route (State.last_route t)
@@ -331,20 +348,24 @@ let conversation t hosts window reference (context : Workbench.context) resource
       State.recovery_new_session t ~window mounted ~navigate:context.navigate
     in
     let windows, recovery_access = Mounted.context_windows mounted in
-    let close_recovery_overlay =
-      let module Inspector = Ochat_desktop_conversation.Conversation_inspector in
-      not (Inspector.equal_placement (Inspector.placement ~width) Docked)
+    let close_recovery_overlay = recovery_overlays width in
+    let find =
+      Find_view.render
+        mounted
+        ~editor:(Map.find find_editors (Mounted.id mounted))
+        ~close_inspector:close_recovery_overlay
     in
     let checkpoint_history =
-      Option.map (Desktop_context_windows.historical windows recovery_access)
+      Option.map
+        (Desktop_context_windows.historical windows recovery_access)
         ~f:(fun historical ->
           let selected =
             match historical with
             | Desktop_context_windows.Current selected -> Some selected
             | Stale -> None
           in
-          Desktop_checkpoint_history.render selected
-            ~return:(fun () -> Desktop_context_windows.return_to_history windows recovery_access))
+          Desktop_checkpoint_history.render selected ~return:(fun () ->
+            Desktop_context_windows.return_to_history windows recovery_access))
     in
     let inspector_rows = function
       | Ochat_desktop_conversation.Conversation_inspector_state.Section.Details ->
@@ -376,8 +397,12 @@ let conversation t hosts window reference (context : Workbench.context) resource
           (Option.value
              (Mounted.send_receipt_rows mounted ~width ~new_session)
              ~default:[]
-           @ Desktop_context_windows_view.rows windows recovery_access
+           @ Desktop_context_windows_view.rows
+               windows
+               recovery_access
                ~close_inspector:close_recovery_overlay
+               ?find:(Option.map find ~f:(fun find -> find.open_))
+               ()
            @ Desktop_recovery_notes_view.rows mounted)
       | Skills -> Some (Desktop_instructions_view.rows mounted ~resources)
       | Runs ->
@@ -407,6 +432,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ?continue_history:(Mounted.continue_history mounted)
       ?history_page:(Mounted.history_page mounted)
       ?checkpoint_history
+      ?find
       ()
   | None -> context_button t ~window context
 ;;
@@ -432,7 +458,15 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       ~local:(fun () -> State.local_host t)
       graph
   in
-  let editors = exact_editors t window changes graph in
+  let mounted = mounted_values t changes in
+  let editors = exact_editors mounted window changes graph in
+  let find_editors =
+    Cont.assoc
+      (module Mounted.Mount_id)
+      mounted
+      ~f:(fun _ _ graph -> Find_view.editor window graph)
+      graph
+  in
   let history_sheet = Desktop_history_sheet.component t ~window ~changes graph in
   let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let run_sheet = Desktop_run_sheet.component t ~window ~changes graph in
@@ -460,6 +494,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     let%arr _revision = changes
     and runtime_content = runtimes.content
     and editors = editors
+    and find_editors = find_editors
     and studio = studio
     and search = search in
     fun ~layout ~resources ->
@@ -542,7 +577,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       ; conversation =
           Some
             (fun reference context ->
-              conversation t hosts window reference context resources editors)
+              conversation t hosts window reference context resources editors find_editors)
       ; studio =
           Some
             (fun ~origin context ->
@@ -670,7 +705,41 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             | Some _ as overlay -> overlay
             | None -> runtime_overlay ~layout ~resources))
   in
+  let launcher_actions =
+    let%arr find_editors = find_editors
+    and _revision = changes in
+    fun (context : Workbench.context) ->
+      if not (Workbench.Route.equal context.route (State.last_route t))
+      then []
+      else (
+        let mounted =
+          Option.bind (Workbench.Route.reference context.route) ~f:(State.active t)
+        in
+        let close_inspector =
+          recovery_overlays (Workbench.Layout.content_width context.layout)
+        in
+        List.filter_map (Option.to_list mounted) ~f:(fun mounted ->
+          let _, access = Mounted.find mounted in
+          if Desktop_conversation_find.available access
+          then (
+            let name = Agent_client.Session_commands.Id.name Find in
+            let id =
+              Gpuio.Command.Id.of_string ("ochat.conversation." ^ name) |> Or_error.ok_exn
+            in
+            Some
+              { Workbench.id
+              ; label = "Find in conversation"
+              ; invoke =
+                  (fun () ->
+                    Find_view.open_
+                      mounted
+                      ~editor:(Map.find find_editors (Mounted.id mounted))
+                      ~close_inspector)
+              })
+          else None))
+  in
   Workbench.component
+    ~launcher_actions
     ~app
     ~window
     ~resources

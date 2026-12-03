@@ -168,8 +168,28 @@ let status_capsule ~compact ~show_host identity (label, tone) =
      @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone label ])
 ;;
 
-let header ~resources ~identity ~title ~revision ~status ~fenced ~overview ~inspector =
-  let inspector_inset = if Option.is_some inspector then 35. else 0. in
+let header
+      ~resources
+      ~identity
+      ~title
+      ~revision
+      ~status
+      ~fenced
+      ~overview
+      ~inspector
+      ~find
+      ~content_width
+  =
+  let inset control = if Option.is_some control then 35. else 0. in
+  let inspector_inset = inset inspector +. inset find in
+  let find =
+    Option.map find ~f:(fun find ->
+      Conversation_find_view.trigger
+        find
+        ~width:content_width
+        ~inspector:(Option.is_some inspector)
+        ~resources)
+  in
   let compact_id = Container_query.Branch_id.of_string "compact" |> Or_error.ok_exn in
   let narrow_id = Container_query.Branch_id.of_string "narrow" |> Or_error.ok_exn in
   let medium_id = Container_query.Branch_id.of_string "medium" |> Or_error.ok_exn in
@@ -331,7 +351,7 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview ~insp
          ; Border_color Theme.line
          ; Background (Theme.gradient ~angle:106. 0x232533 0x1c1e2a)
          ])
-    (layout :: Option.to_list inspector)
+    ((layout :: Option.to_list find) @ Option.to_list inspector)
 ;;
 
 let empty_timeline ~resources ~identity ~can_reconnect view =
@@ -408,6 +428,7 @@ let timeline
       ~compact
       ~actions
       ~page
+      ~found
       ~edit_history
       ~continue_history
       ~(input : Conversation_input_view.t)
@@ -417,6 +438,10 @@ let timeline
   | None -> empty_timeline ~resources ~identity ~can_reconnect view
   | Some projection ->
     let fields = Public.Snapshot.fields (Projection.snapshot projection) in
+    let page =
+      Option.value_map found ~default:page ~f:(fun result ->
+        Some result.Conversation_find_view.page)
+    in
     let page =
       match view with
       | Some (Controller.State.Ready _) ->
@@ -435,8 +460,11 @@ let timeline
       | _ -> None
     in
     let edit_history =
-      match view, fields.session.active_operation, fields.session.observed_state with
-      | ( Some (Controller.State.Ready { mode = Owner_read_write | Read_write; _ })
+      match
+        found, view, fields.session.active_operation, fields.session.observed_state
+      with
+      | ( None
+        , Some (Controller.State.Ready { mode = Owner_read_write | Read_write; _ })
         , None
         , (Idle | Stopped) ) -> edit_history
       | _ -> None
@@ -468,11 +496,17 @@ let timeline
         |> Or_error.ok_exn
       in
       let header =
+        let loading, actions, jump_to_approval, continue_history =
+          match found with
+          | None -> loading, actions, input.jump_to_approval, continue_history
+          | Some _ ->
+            false, { actions with load_older = None; jump_to_latest = None }, None, None
+        in
         View.column
           ~style:
             (style
                [ Padding_top (px (if compact then 16. else 25.)); Padding_bottom (px 6.) ])
-          (history_divider ~loading ~actions ~jump_to_approval:input.jump_to_approval
+          (history_divider ~loading ~actions ~jump_to_approval
            @ Option.to_list
                (Option.map continue_history ~f:(fun on_press ->
                   Theme.button ~kind:Quiet ~label:"Continue saved history" ~on_press ()))
@@ -482,6 +516,12 @@ let timeline
         ((key "conversation-history-divider", header)
          :: Conversation_rows.rows
               ~edit:(Map.find edits)
+              ~match_fragment:(fun key ->
+                Option.bind found ~f:(fun result ->
+                  let hit = result.Conversation_find_view.hit in
+                  Option.some_if
+                    (String.equal key (Transcript_view.history_key hit.anchor.id))
+                    (hit.part, result.fragment)))
               ~resources
               ~agent:identity.agent
               ~compact
@@ -502,11 +542,12 @@ let timeline
                  ~host:identity.host)
       in
       let timeline, list_key =
-        if loading
-        then (
+        match found with
+        | Some _ -> Reading.Timeline.Find, key "conversation-find-history"
+        | None when loading ->
           let first = (List.hd_exn entries).key in
-          Reading.Timeline.Earlier (key first), key ("older-" ^ first))
-        else Reading.Timeline.Latest, key "conversation-live-history"
+          Reading.Timeline.Earlier (key first), key ("older-" ^ first)
+        | None -> Reading.Timeline.Latest, key "conversation-live-history"
       in
       let contains row =
         List.exists rows ~f:(fun (candidate, _) -> Key.equal candidate row)
@@ -902,6 +943,7 @@ let render
       ?(input = Conversation_input_view.empty)
       ?history_page
       ?checkpoint_history
+      ?find
       ?inspector
       ?inspector_rows
       ?configuration
@@ -966,60 +1008,64 @@ let render
          (Conversation_inspector.placement ~width:content_width)
          Full_track
   in
+  let find_bar = Option.bind find ~f:(fun view -> view.Conversation_find_view.bar) in
+  let found = Option.bind find_bar ~f:(fun bar -> bar.result) in
   let track =
     View.column
       ~key:(key "conversation-track")
       ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.); Inert covered ])
-      [ View.column
-          ~style:
-            (style
-               [ Grow 1.
-               ; Min_height (px 0.)
-               ; Align_items Center
-               ; Padding_left (px inset)
-               ; Padding_right (px inset)
-               ])
-          [ View.column
-              ~style:
-                (style
-                   [ Grow 1.
-                   ; Min_height (px 0.)
-                   ; Min_width (px 0.)
-                   ; Width (pc 100.)
-                   ; Max_width (px 725.)
-                   ])
-              [ (match checkpoint_history with
-                 | Some history -> history
-                 | None ->
-                   timeline
-                     ~resources
-                     ~identity
-                     ~can_reconnect
-                     ~view
-                     ~reading
-                     ~compact
-                     ~actions
-                     ~edit_history
-                     ~continue_history
-                     ~page:history_page
-                     ~input
-                     ~projection)
-              ]
-          ]
-      ; composer_shelf
-          ~resources
-          ~inset
-          ~compact
-          ~view
-          ~can_reconnect
-          ~projection
-          ~composer
-          ~actions
-          ~notice
-          ~delivery_actions
-          ~configuration_shortcut
-          ~input
-      ]
+      (Option.to_list (Option.map find_bar ~f:(Conversation_find_view.render ~resources))
+       @ [ View.column
+             ~style:
+               (style
+                  [ Grow 1.
+                  ; Min_height (px 0.)
+                  ; Align_items Center
+                  ; Padding_left (px inset)
+                  ; Padding_right (px inset)
+                  ])
+             [ View.column
+                 ~style:
+                   (style
+                      [ Grow 1.
+                      ; Min_height (px 0.)
+                      ; Min_width (px 0.)
+                      ; Width (pc 100.)
+                      ; Max_width (px 725.)
+                      ])
+                 [ (match checkpoint_history, found with
+                    | Some history, None -> history
+                    | _ ->
+                      timeline
+                        ~resources
+                        ~identity
+                        ~can_reconnect
+                        ~view
+                        ~reading
+                        ~compact
+                        ~actions
+                        ~edit_history
+                        ~continue_history
+                        ~page:history_page
+                        ~found
+                        ~input
+                        ~projection)
+                 ]
+             ]
+         ; composer_shelf
+             ~resources
+             ~inset
+             ~compact
+             ~view
+             ~can_reconnect
+             ~projection
+             ~composer
+             ~actions
+             ~notice
+             ~delivery_actions
+             ~configuration_shortcut
+             ~input
+         ])
   in
   let inspector =
     Option.map pane ~f:(fun pane ->
@@ -1055,6 +1101,8 @@ let render
           ~fenced
           ~overview:actions.overview
           ~inspector:trigger
+          ~find
+          ~content_width
       ; View.row
           ~key:(key "conversation-reading-area")
           ~style:

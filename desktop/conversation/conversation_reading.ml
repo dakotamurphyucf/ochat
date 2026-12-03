@@ -7,6 +7,7 @@ module Timeline = struct
   type t =
     | Latest
     | Earlier of Key.t
+    | Find
 end
 
 type bookmark =
@@ -30,6 +31,7 @@ type t =
   ; on_change : unit -> unit
   ; mutable canonical : bookmark option
   ; mutable older : (Key.t * bookmark) option
+  ; mutable finding : bool
   }
 
 type presentation =
@@ -45,6 +47,7 @@ let create ?(on_change = fun () -> ()) () =
   ; on_change
   ; canonical = None
   ; older = None
+  ; finding = false
   }
 ;;
 
@@ -66,6 +69,14 @@ let issue (t : t) ~latest ~earlier ~reveal =
 ;;
 
 let restore t = issue t ~latest:t.canonical ~earlier:t.older ~reveal:None
+let begin_find t = t.finding <- true
+
+let end_find t =
+  if t.finding
+  then (
+    t.finding <- false;
+    restore t)
+;;
 
 let latest t =
   t.canonical <- Some Tail;
@@ -96,12 +107,13 @@ let toggle t row =
 let scroll t ~(timeline : Timeline.t) ~contains =
   let { serial; latest; earlier; reveal } = t.request in
   match timeline, reveal with
-  | (Earlier _, Some (Paged_history, row) | Latest, Some (Live_tail, row))
+  | ((Earlier _ | Find), Some (Paged_history, row) | Latest, Some (Live_tail, row))
     when contains row -> Virtual_list.Scroll_request.reveal ~serial row |> Or_error.ok
   | _ ->
     let anchor =
       match timeline with
       | Latest -> latest
+      | Find -> None
       | Earlier page ->
         Option.bind earlier ~f:(fun (window, bookmark) ->
           Option.some_if (Key.equal page window) bookmark)
@@ -112,13 +124,17 @@ let scroll t ~(timeline : Timeline.t) ~contains =
       | Tail | Row _ ->
         (match timeline with
          | Latest -> Virtual_list.Scroll_request.to_end ~serial () |> Or_error.ok
-         | Earlier _ -> None))
+         | Earlier _ | Find -> None))
 ;;
 
 let on_viewport t ~(timeline : Timeline.t) (view : Virtual_list.Viewport.t) =
   Effect.of_thunk (fun () ->
-    let anchor = Option.map view.anchor ~f:(fun (row, offset) -> Row (row, offset)) in
-    match timeline with
-    | Latest -> t.owner.canonical <- (if view.at_end then Some Tail else anchor)
-    | Earlier page -> t.owner.older <- Option.map anchor ~f:(fun anchor -> page, anchor))
+    let current = Var.get t.owner.request in
+    if (not t.owner.finding) && Int64.equal t.request.serial current.serial
+    then (
+      let anchor = Option.map view.anchor ~f:(fun (row, offset) -> Row (row, offset)) in
+      match timeline with
+      | Latest -> t.owner.canonical <- (if view.at_end then Some Tail else anchor)
+      | Earlier page -> t.owner.older <- Option.map anchor ~f:(fun anchor -> page, anchor)
+      | Find -> ()))
 ;;

@@ -12,6 +12,13 @@ val observe : t -> presentation Bonsai.Cont.t
 val current : t -> presentation
 
 val restore : t -> unit
+
+(** Keep the ordinary bookmark until Find returns ownership of the track.
+    Viewport events produced while the Find bar changes its layout do not
+    move the ordinary reading position. *)
+val begin_find : t -> unit
+
+val end_find : t -> unit
 val latest : t -> unit
 val reveal : t -> Agent_protocol.History.Id.t -> unit
 val reveal_latest : t -> Key.t -> unit
@@ -22,6 +29,7 @@ module Timeline : sig
   type t =
     | Latest
     | Earlier of Key.t
+    | Find
 end
 
 val scroll
