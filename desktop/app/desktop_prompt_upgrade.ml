@@ -230,19 +230,22 @@ let row t access =
     match pending access source with
     | Some _ -> Some Check_receipt
     | None ->
-      (match Option.bind t.owner.completion ~f:(completion source) with
-       | Some _ as row -> row
-       | None ->
-         Option.map (observed t access source) ~f:(fun catalog ->
-           let write = command (intent source catalog) ~allow_migration:false in
-           let eligibility =
-             if not (access.can_write write)
-             then `Unavailable
-             else if stopped source
-             then `Review
-             else `Stop
-           in
-           Target (catalog.target, eligibility))))
+      let completed = Option.bind t.owner.completion ~f:(completion source) in
+      (match completed with
+       | Some Awaiting_readback -> completed
+       | _ ->
+         (match observed t access source with
+          | None -> completed
+          | Some catalog ->
+            let write = command (intent source catalog) ~allow_migration:false in
+            let eligibility =
+              if not (access.can_write write)
+              then `Unavailable
+              else if stopped source
+              then `Review
+              else `Stop
+            in
+            Some (Target (catalog.target, eligibility)))))
 ;;
 
 let form t access =

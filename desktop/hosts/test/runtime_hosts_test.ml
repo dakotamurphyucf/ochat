@@ -1108,21 +1108,22 @@ let serve_prompt_upgrade env root =
   let module Fixture = Runtime_prompt_upgrade_fixture in
   let prompt = Filename.concat root "named-runtime.chatmd" in
   let provider_requested = ref false in
-  let verify = ref (fun () -> failwith "prompt upgrade fixture not prepared") in
+  let witness = ref None in
   with_http
     ~post_stream:(fun ~sw:_ ~inputs:_ ->
       provider_requested := true;
       failwith "prompt upgrade must not dispatch inference")
     ~config:(Fixture.config env ~root ~prompt)
     ~before_listening:(fun ~sw daemon ->
-      verify
-      := Fixture.prepare
-           ~sw
-           env
-           ~root
-           ~prompt
-           ~provider_requested:(fun () -> !provider_requested)
-           daemon)
+      witness
+      := Some
+           (Fixture.prepare
+              ~sw
+              env
+              ~root
+              ~prompt
+              ~provider_requested:(fun () -> !provider_requested)
+              daemon))
     env
     ~root
     ~prompt
@@ -1130,10 +1131,17 @@ let serve_prompt_upgrade env root =
     (fun ~server_id port ->
        printf "http://127.0.0.1:%d %s\n%!" port (P.Id.Server.to_string server_id);
        let reader = Eio.Buf_read.of_flow ~max_size:32 (Eio.Stdenv.stdin env) in
-       match Eio.Buf_read.line reader with
-       | "stop" -> !verify ()
-       | _ -> failwith "invalid fixture control"
-       | exception End_of_file -> ())
+       let witness = Option.value_exn !witness in
+       let rec control () =
+         match Eio.Buf_read.line reader with
+         | "publish-next" ->
+           witness.publish_next ();
+           control ()
+         | "stop" -> witness.verify ()
+         | _ -> failwith "invalid fixture control"
+         | exception End_of_file -> ()
+       in
+       control ())
 ;;
 
 let serve_conversation ?profile ?prompt_source ?tool_approval env root =

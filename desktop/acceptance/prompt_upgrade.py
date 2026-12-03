@@ -24,7 +24,7 @@ REVIEW = "Review prompt upgrade"
 CONFIRM = "Upgrade prompt"
 
 
-def drive(binary, directory, size, sandbox, endpoint, revisions):
+def drive(binary, directory, size, sandbox, endpoint, revisions, next_revision):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -111,6 +111,15 @@ def drive(binary, directory, size, sandbox, endpoint, revisions):
         session.wait(lambda: seen(HISTORY) and session.field_equals(mac, "Message", "AXTextArea", DRAFT),
                      "exact canonical text and original composer draft", child)
         capture("preserved-conversation")
+
+        subsequent_pin = next_revision(child)
+        press(mac, child, "Session inspector")
+        session.wait(lambda: session.enabled_button(mac, REVIEW)
+                     and exact("Pinned revision " + revisions["target"], "AXGroup")
+                     and exact("Catalog target " + subsequent_pin, "AXGroup"),
+                     "a subsequent catalog update becomes reviewable after the receipt", child)
+        capture("next-review-available")
+        press(mac, child, "Close inspector")
         session.dock_quit(Mac, binary, child)
         session.wait(lambda: session.focused(mac, "Keep OChat open", "AXButton"),
                      "ordinary Quit preserves the draft until consent", child)
@@ -127,7 +136,8 @@ def drive(binary, directory, size, sandbox, endpoint, revisions):
 
     return {"requestedContentSize": list(size), "windowDimensions": dimensions,
             "initialSafeFocus": True, "cancelRestoredFocus": True, "typedModeratorConsent": True,
-            "newStoppedPin": True, "originalHistoryAndDraft": True}
+            "newStoppedPin": True, "originalHistoryAndDraft": True,
+            "subsequentRevisionReviewable": True}
 
 
 def main():
@@ -160,9 +170,17 @@ def main():
     for size in sizes:
         width, height = size
         daemon_dir = output / f"daemon-{width}x{height}"
-        with runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-prompt-upgrade") as (endpoint, _, _):
+        with runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-prompt-upgrade") as (endpoint, _, control):
             revisions = json.loads((daemon_dir / "reviewed-revisions.json").read_text())
-            case = drive(binary, output / f"upgrade-{width}x{height}", size, sandbox, endpoint, revisions)
+
+            def next_revision(child):
+                published = daemon_dir / "next-revision"
+                control("publish-next")
+                session.wait(published.is_file, "subsequent runtime catalog publication", child)
+                return published.read_text().strip()
+
+            case = drive(binary, output / f"upgrade-{width}x{height}", size, sandbox,
+                         endpoint, revisions, next_revision)
         case["host"] = json.loads((daemon_dir / "verified-upgrade.json").read_text())
         cases.append(case)
         write_json(output / f"prompt-upgrade-{width}x{height}.json", case)

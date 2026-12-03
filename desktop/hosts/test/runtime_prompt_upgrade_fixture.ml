@@ -33,6 +33,10 @@ let on_event : context -> state -> event -> state task =
 let initial = "<developer>Keep the original prompt and messages.</developer>" ^ moderator
 let updated = "<developer>Use the new verified catalog prompt.</developer>" ^ moderator
 
+let next =
+  "<developer>Offer a subsequent verified catalog update.</developer>" ^ moderator
+;;
+
 let config_text =
   {|(version 1)
 (server ((data_dir "./data") (unix_socket "./agent.sock")))
@@ -68,13 +72,13 @@ let auth () =
   |> Support.protocol_ok
 ;;
 
-let prepare ~sw env ~root ~prompt ~provider_requested daemon =
+let with_connection daemon ~id ~features ~f =
   let ok = Support.protocol_ok in
   let notifications = Eio.Stream.create 32 in
   let context =
     Server.Connection_context.create_authenticated
       ~actor:(Operator_authorization.trusted_local (auth ()))
-      ~connection_id:"prompt-upgrade-fixture"
+      ~connection_id:id
       ~transport:In_memory
       ~publish_notification:(Eio.Stream.add notifications)
       ~max_attachments:4
@@ -93,9 +97,24 @@ let prepare ~sw env ~root ~prompt ~provider_requested daemon =
         connection
         ~implementation_name:"prompt-upgrade-fixture"
         ~implementation_version:"1"
-        ~features:[ "sessions.seed" ]
+        ~features
       |> ok
       |> ignore;
+      f connection)
+;;
+
+type witness =
+  { publish_next : unit -> unit
+  ; verify : unit -> unit
+  }
+
+let prepare ~sw env ~root ~prompt ~provider_requested daemon =
+  let ok = Support.protocol_ok in
+  with_connection
+    daemon
+    ~id:"prompt-upgrade-fixture"
+    ~features:[ "sessions.seed" ]
+    ~f:(fun connection ->
       let definition = C.Catalog.resolve_prompt connection ~name:"restart.prompt" |> ok in
       let workspace =
         C.Catalog.resolve_workspace connection ~name:"restart.workspace" |> ok
@@ -185,7 +204,24 @@ let prepare ~sw env ~root ~prompt ~provider_requested daemon =
           ~f:P.History.entry_to_json
       in
       let original_history = history state in
-      fun () ->
+      let publish_next () =
+        save Eio.Path.(Eio.Stdenv.fs env / prompt) next;
+        Server.Daemon.reload_config daemon |> diagnostics_ok |> ignore;
+        let revision =
+          with_connection
+            daemon
+            ~id:"prompt-upgrade-readback"
+            ~features:[]
+            ~f:(fun inspector ->
+              let prompt = C.Catalog.get_prompt inspector definition.id |> ok in
+              Option.value_exn prompt.current_revision)
+        in
+        assert (not (P.Id.Prompt_revision.equal target revision));
+        save
+          Eio.Path.(Eio.Stdenv.fs env / root / "next-revision")
+          (P.Id.Prompt_revision.to_string revision ^ "\n")
+      in
+      let verify () =
         let upgraded = Agent_session.Session_actor.state entry.actor |> ok in
         let same_generation =
           Int.equal state.identity.generation upgraded.identity.generation
@@ -230,5 +266,7 @@ let prepare ~sw env ~root ~prompt ~provider_requested daemon =
                  ; "sameDefinition", `True
                  ; "stopped", `True
                  ; "noProviderRequests", `True
-                 ])))
+                 ]))
+      in
+      { publish_next; verify })
 ;;

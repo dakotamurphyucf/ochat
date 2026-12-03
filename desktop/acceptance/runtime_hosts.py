@@ -43,15 +43,15 @@ def daemon(fixture, directory, *, mode="--serve"):
             if len(registration) != 2 or not registration[0].startswith("http://127.0.0.1:"):
                 raise RuntimeError("Fixture did not publish a literal loopback endpoint and identity")
             endpoint, server_id = registration
-            def shutdown():
+            def control(command="stop"):
                 if child.poll() is None:
-                    child.stdin.write(b"stop\n")
+                    child.stdin.write(command.encode("ascii") + b"\n")
                     child.stdin.flush()
-                if child.wait(timeout=15):
+                if command == "stop" and child.wait(timeout=15):
                     raise RuntimeError("Loopback daemon did not close cleanly")
 
-            yield endpoint, server_id, shutdown
-            shutdown()
+            yield endpoint, server_id, control
+            control()
         finally:
             stop_owned(child)
             child.stdin.close()
