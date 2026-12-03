@@ -332,7 +332,7 @@ def main():
     package_command.add_argument("--prefix", required=True, type=Path)
     package_command.add_argument("--bridge-sha256", required=True)
     package_command.add_argument("--profile", choices=("smoke", "integrated"), default="smoke",
-                                 help="Build the fixture CLI only for integrated qualification")
+                                 help="Build the CLI and named-runtime fixtures with the integrated profile")
     package_command.add_argument("--build-dir", type=Path, default=REPO / "_build",
                                  help="Reuse the Dune build directory for this checkout")
     for producer in (stage_command, package_command):
