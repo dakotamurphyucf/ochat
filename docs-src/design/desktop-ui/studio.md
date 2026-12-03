@@ -29,7 +29,8 @@ The desktop workspace opens source through an authorized Authoring connection
 to the selected runtime. Choose an admitted source root in Explorer, then a
 member of that root. An explicit Developer policy can grant local root reads
 and separate Project entry and environment selections. Opening a Project
-prepares the selected host context and presents its captured sources.
+prepares the selected host context and presents its captured sources in
+read-only tabs, separate from any working-copy draft of the same path.
 
 Conversation Details opens Studio with the exact conversation return route.
 When the captured prompt has no authorized source binding, Studio prompts for

@@ -38,7 +38,8 @@ val has_dirty : t -> bool
 val confirm_quit : t -> bool Bonsai.Effect.t
 
 (** A copy's integer identity is assigned by its one workspace owner.
-    Files with the same source ID in separate copies get separate drafts. *)
+    Files with the same source ID in separate copies get separate drafts.
+    [on_selected] runs only after revealing the admitted document. *)
 val open_source
   :  t
   -> copy:int
@@ -47,6 +48,7 @@ val open_source
   -> Sources.Source.t
   -> still_current:(unit -> bool)
   -> authorized:(unit -> bool)
+  -> on_selected:(unit -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
 (** Show only the given authorized copy, retaining other drafts. *)

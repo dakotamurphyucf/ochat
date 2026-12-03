@@ -96,6 +96,7 @@ def reopen_explorer(mac, child, *, compact):
 def exercise_project_and_bounds(mac, child, workspace, output):
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection
 
     library.press(mac, child, "Up to parent folder")
     for filename, diagnosis in (
@@ -147,6 +148,16 @@ def exercise_project_and_bounds(mac, child, workspace, output):
     wait(lambda: find(mac, "Captured src/review.chatml", TAB_ROLE)
          and find(mac, "src/review.chatml", TAB_ROLE),
          "separate captured and working-copy tabs for the same path", child)
+    wait(lambda: session.focused(mac, EDITOR, ROLE)
+         and session.transcript_contains(mac, "Read-only capture"),
+         "the focused native read-only source", child)
+    selection = Selection(mac)
+    with session.retained(mac, mac.wait_find(TITLE, EDITOR, ROLE)) as node:
+        selection.set(node, 0, 3)
+        panel_key(mac, BACKSPACE)
+        panel_key(mac, RIGHT)
+        selection.expect(node, "", 3, 0)
+    expect_editor(mac, child, INPUT)
     assert (workspace / "broken.chatml").read_bytes() == b"\xff"
     assert (workspace / "binary.chatml").read_bytes() == b"let x = 1\x00"
     assert (workspace / "oversized.chatml").stat().st_size == 256 * 1024 + 1
@@ -251,6 +262,12 @@ def drive(binary, output, dimensions, endpoint, arrivals, named):
             library.press(mac, child, "Toggle Explorer")
         wait(lambda: find(mac, "Source root", "AXPopUpButton"), "the real grant-backed root selector", child)
         library.choose(mac, child, "Source root", "Root 1")
+        if compact:
+            library.press(mac, child, "Open broken.chatml")
+            wait(lambda: session.transcript_contains(mac, "valid UTF-8")
+                 and find(mac, "Hide Explorer", "AXButton")
+                 and not find(mac, EDITOR, ROLE),
+                 "the denied file diagnosis inside the still-open Explorer", child)
         library.press(mac, child, "Open review.chatmd")
         expect_editor(mac, child, DEFINITION)
         wait(lambda: session.focused(mac, EDITOR, ROLE), "focus in the exact opened source", child)

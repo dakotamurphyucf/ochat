@@ -255,7 +255,7 @@ let file_button
   |> Or_error.ok_exn
 ;;
 
-let explorer studio (view : Studio.view) resources open_file =
+let explorer studio (view : Studio.view) resources ~notice ~on_selected =
   let root_id (root : Sources.Read.Root.t) = root.id in
   let root_items =
     List.map view.roots ~f:(fun root -> root.Sources.Read.Root.display_name, root)
@@ -311,7 +311,7 @@ let explorer studio (view : Studio.view) resources open_file =
           ~active:(Option.exists active ~f:(String.equal member))
           (fun () ->
              Studio.act studio view (fun () ->
-               open_file (Studio.open_member studio member)))
+               Studio.open_member studio member ~on_selected))
       else
         file_button
           resources
@@ -340,9 +340,12 @@ let explorer studio (view : Studio.view) resources open_file =
              ~active:(Option.exists active ~f:(String.equal member))
              (fun () ->
                 Studio.act studio view (fun () ->
-                  open_file (Studio.open_captured studio id))))))
+                  Studio.open_captured studio id ~on_selected)))))
   in
-  root @ parent @ members @ captured
+  let notice =
+    Option.map notice ~f:(Theme.text ~size:11. ~tone:Attention) |> Option.to_list
+  in
+  root @ notice @ parent @ members @ captured
 ;;
 
 let inspected studio (view : Studio.view) resources =
@@ -426,12 +429,7 @@ let inspected studio (view : Studio.view) resources =
          |> Option.map ~f:(Theme.mono ~tone:Muted ~size:10.)))
 ;;
 
-let editor_status view docs active =
-  let diagnostic =
-    Option.first_some
-      (Option.bind view.Studio.endpoint ~f:(fun _ -> Docs.error docs))
-      view.message
-  in
+let editor_status docs active ~diagnostic =
   let content =
     match diagnostic with
     | Some message -> [ Theme.text ~size:11. ~tone:Attention message ]
@@ -441,10 +439,11 @@ let editor_status view docs active =
       Option.to_list
         (Option.map active ~f:(fun tab ->
            let status =
-             match Tab.status tab with
-             | Clean -> "Opened source"
-             | Dirty -> "Unsaved draft"
-             | Composing -> "Composing text"
+             match Tab.origin tab, Tab.status tab with
+             | Captured _, _ -> "Read-only capture"
+             | Working_copy, Clean -> "Opened source"
+             | Working_copy, Dirty -> "Unsaved draft"
+             | Working_copy, Composing -> "Composing text"
            in
            let name = Tab.label tab in
            let format =
@@ -498,7 +497,7 @@ let open_pane panes pane ~overlaid =
       | Explorer, false -> { old with explorer = true }
       | Inspector, false -> { old with inspector = true }
     in
-    Var.set panes { next with restored = None })
+    Var.set panes { next with restored = None; generation = old.generation + 1 })
 ;;
 
 let close_command on_invoke =
@@ -514,7 +513,7 @@ let close_command on_invoke =
   Command.Registry.create [ command ] |> Or_error.ok_exn
 ;;
 
-let side resources pane controls ~width ~overlaid ~close =
+let side resources pane controls ~footer ~width ~overlaid ~close =
   let title =
     match pane with
     | Explorer -> "Explorer"
@@ -522,21 +521,32 @@ let side resources pane controls ~width ~overlaid ~close =
   in
   let position : Style.Property.t list =
     if overlaid
-    then
+    then (
+      let offset_x = if equal_pane pane Explorer then 8. else -8. in
+      let shadow =
+        Shadow.create
+          ~color:(Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:84 |> Or_error.ok_exn)
+          ~offset_x
+          ~offset_y:0.
+          ~blur:16.
+          ~spread:0.
+          ()
+        |> Or_error.ok_exn
+      in
       [ Position Absolute
       ; (match pane with
          | Explorer -> Style.Property.Left (px 0.)
          | Inspector -> Right (px 0.))
-      ; Top (px 0.)
+      ; Top (px 40.)
       ; Bottom (px 0.)
-      ]
-    else []
+      ; Shadows [ shadow ]
+      ])
+    else [ Height (pc 100.) ]
   in
   let surface =
     css
       ([ Width (px width)
        ; Min_height (px 0.)
-       ; Height (pc 100.)
        ; Shrink 0.
        ; Direction Column
        ; fill toolbar
@@ -585,6 +595,7 @@ let side resources pane controls ~width ~overlaid ~close =
            ])
       controls
   in
+  let content = header :: panel :: Option.to_list footer in
   if overlaid
   then
     View.focus_scope
@@ -594,9 +605,32 @@ let side resources pane controls ~width ~overlaid ~close =
       [ View.command_scope
           ~style:(css [ Direction Column; Grow 1.; Min_height (px 0.) ])
           ~commands:(close_command close)
-          [ header; panel ]
+          content
       ]
-  else View.column ~key:(key ("studio-pane-" ^ title)) ~style:surface [ header; panel ]
+  else View.column ~key:(key ("studio-pane-" ^ title)) ~style:surface content
+;;
+
+let working_copy_footer resources (view : Studio.view) =
+  Option.map
+    (Option.both view.root view.endpoint)
+    ~f:(fun (_, endpoint) ->
+      View.row
+        ~style:
+          (css
+             [ Min_height (px 39.)
+             ; Padding_left (px 12.)
+             ; Padding_right (px 12.)
+             ; Align_items Center
+             ; Gap (px 7.)
+             ; Border_top_width 1.
+             ; Border_color rule
+             ])
+        [ icon resources Workspace ~size:14. Muted
+        ; Theme.text
+            ~size:10.5
+            ~tone:Muted
+            ("Working copy · " ^ Studio.Endpoint.name endpoint)
+        ])
 ;;
 
 let opener resources panes shown pane ~overlaid =
@@ -623,10 +657,18 @@ let opener resources panes shown pane ~overlaid =
   | _ -> button
 ;;
 
-let editor_config =
-  Text_input.Config.create ~mode:Source_code ~label:"Source editor" ~searchable:true ()
+let editor_config ~read_only =
+  Text_input.Config.create
+    ~mode:Source_code
+    ~label:"Source editor"
+    ~searchable:true
+    ~read_only
+    ()
   |> Or_error.ok_exn
 ;;
+
+let working_editor_config = editor_config ~read_only:false
+let capture_editor_config = editor_config ~read_only:true
 
 let editors studio window graph =
   let docs = Studio.documents studio in
@@ -643,7 +685,13 @@ let editors studio window graph =
     tabs
     ~f:(fun _ tab graph ->
       let document = Cont.map tab ~f:Tab.document in
-      Native.View.create window ~document ~config:(Cont.return editor_config) graph)
+      let config =
+        Cont.map tab ~f:(fun tab ->
+          match Tab.origin tab with
+          | Working_copy -> working_editor_config
+          | Captured _ -> capture_editor_config)
+      in
+      Native.View.create window ~document ~config graph)
     graph
 ;;
 
@@ -735,7 +783,7 @@ let source_tabs docs resources ~compact tabs active =
   |> Or_error.ok_exn
 ;;
 
-let editor_area docs view resources editors ~compact ~tools open_copy =
+let editor_area docs view resources editors ~compact ~tools ~diagnostic open_copy =
   let tabs = if Option.is_some view.Studio.endpoint then Docs.tabs docs else [] in
   let active = Option.bind view.endpoint ~f:(fun _ -> Docs.current docs) in
   let is_active tab =
@@ -817,7 +865,7 @@ let editor_area docs view resources editors ~compact ~tools open_copy =
               [ file_icon resources (Tab.label tab)
               ; Theme.text ~size:11. (Tab.label tab)
               ]))
-     @ [ editor; editor_status view docs active ])
+     @ [ editor; editor_status docs active ~diagnostic ])
 ;;
 
 let render studio panes shown editors ~origin (context : Workbench.context) resources =
@@ -826,25 +874,47 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
   let width = Workbench.Layout.content_width context.layout in
   let compact = Float.(width <= 510.) in
   let inspector_overlay = Float.(width <= 730.) in
+  let explorer_overlay =
+    compact && Option.equal equal_pane shown.overlay (Some Explorer)
+  in
+  let diagnostic =
+    Option.first_some
+      (Option.bind view.endpoint ~f:(fun _ -> Docs.error docs))
+      view.message
+  in
   let open_copy () = open_pane panes Explorer ~overlaid:compact in
-  let open_file action =
-    Effect.Many
-      [ action; (if compact then hide panes Explorer ~overlaid:true else Effect.Ignore) ]
+  let on_selected () =
+    Effect.of_thunk (fun () ->
+      let current = Var.get panes in
+      if compact
+         && Int.equal shown.generation current.generation
+         && Option.equal equal_pane current.overlay (Some Explorer)
+      then
+        Var.set
+          panes
+          { current with overlay = None; restored = None; generation = current.generation + 1 })
   in
   let pane which ~overlaid =
-    let controls =
+    let controls, footer =
       match which with
-      | Explorer -> explorer studio view resources open_file
-      | Inspector -> inspected studio view resources
+      | Explorer ->
+        ( explorer
+            studio
+            view
+            resources
+            ~notice:(if explorer_overlay then diagnostic else None)
+            ~on_selected
+        , working_copy_footer resources view )
+      | Inspector -> inspected studio view resources, None
     in
     let width =
       match which, overlaid with
-      | Explorer, true -> Float.min width 235.
-      | Inspector, true -> Float.min width 245.
+      | Explorer, true -> Float.min width 150.
+      | Inspector, true -> Float.min width 182.
       | Explorer, false -> if Float.(width <= 940.) then 150. else 178.
       | Inspector, false -> if Float.(width <= 940.) then 182. else 218.
     in
-    side resources which controls ~width ~overlaid ~close:(fun () ->
+    side resources which controls ~footer ~width ~overlaid ~close:(fun () ->
       hide panes which ~overlaid)
   in
   let tools =
@@ -859,7 +929,16 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
   in
   let inline =
     (if (not compact) && shown.explorer then [ pane Explorer ~overlaid:false ] else [])
-    @ [ editor_area docs view resources editors ~compact ~tools open_copy ]
+    @ [ editor_area
+          docs
+          view
+          resources
+          editors
+          ~compact
+          ~tools
+          ~diagnostic:(if explorer_overlay then None else diagnostic)
+          open_copy
+      ]
     @
     if (not inspector_overlay) && shown.inspector
     then [ pane Inspector ~overlaid:false ]
@@ -921,7 +1000,12 @@ let component studio ~window graph =
   in
   let docs = Studio.documents studio in
   let editors = editors studio window graph in
-  let focus = Cont.map (Docs.changes docs) ~f:(fun _ -> Docs.focus_request docs) in
+  let focus =
+    let%arr _documents = Docs.changes docs
+    and editors = editors in
+    Option.filter (Docs.focus_request docs) ~f:(fun (id, _) ->
+      Option.exists (Map.find editors id) ~f:Result.is_ok)
+  in
   let on_focus =
     let%arr editors = editors in
     function

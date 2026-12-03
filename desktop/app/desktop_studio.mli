@@ -61,9 +61,17 @@ val select_endpoint : t -> Endpoint.t -> unit Bonsai.Effect.t
 val retry : t -> unit Bonsai.Effect.t
 val open_root : t -> Read.Root.t -> unit Bonsai.Effect.t
 val browse : t -> string option -> unit Bonsai.Effect.t
-val open_member : t -> string -> unit Bonsai.Effect.t
+val open_member
+  :  t
+  -> string
+  -> on_selected:(unit -> unit Bonsai.Effect.t)
+  -> unit Bonsai.Effect.t
 val read_project : t -> string -> unit Bonsai.Effect.t
 val select_entry : t -> string option -> unit Bonsai.Effect.t
 val select_environment : t -> string option -> unit Bonsai.Effect.t
 val open_project : t -> unit Bonsai.Effect.t
-val open_captured : t -> Chatml_source.Id.t -> unit Bonsai.Effect.t
+val open_captured
+  :  t
+  -> Chatml_source.Id.t
+  -> on_selected:(unit -> unit Bonsai.Effect.t)
+  -> unit Bonsai.Effect.t

@@ -251,7 +251,7 @@ let matches_source (tab : Tab.t) ~copy ~origin source =
        (Agent_protocol.Authoring.Source.id source)
 ;;
 
-let open_source t ~copy ~origin ~label read ~still_current ~authorized =
+let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selected =
   let source = Sources.Source.metadata read in
   let bytes = Sources.Source.contents read in
   let open Effect.Let_syntax in
@@ -259,32 +259,32 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized =
   let%bind admission =
     Effect.of_thunk (fun () ->
       if t.busy || not (current ())
-      then None
-      else if
-        Option.exists
-          (Map.data t.entries
-           |> List.find ~f:(fun tab -> matches_source tab ~copy ~origin source))
-          ~f:(fun tab ->
-            show t tab ~focus_editor:true;
-            true)
-      then None
-      else if Map.length t.entries >= capacity
-      then (
-        fail t "Close an unused source tab before opening another file.";
-        None)
+      then `Ignored
       else (
-        match invalid_source bytes with
-        | Some issue ->
-          fail t issue;
-          None
+        match
+          List.find (Map.data t.entries) ~f:(fun tab ->
+            matches_source tab ~copy ~origin source)
+        with
+        | Some tab ->
+          show t tab ~focus_editor:true;
+          `Selected
+        | None when Map.length t.entries >= capacity ->
+          fail t "Close an unused source tab before opening another file.";
+          `Ignored
         | None ->
-          t.serial <- t.serial + 1;
-          set_busy t true;
-          Some t.serial))
+          (match invalid_source bytes with
+           | Some issue ->
+             fail t issue;
+             `Ignored
+           | None ->
+             t.serial <- t.serial + 1;
+             set_busy t true;
+             `Mount t.serial)))
   in
   match admission with
-  | None -> Effect.Ignore
-  | Some serial ->
+  | `Ignored -> Effect.Ignore
+  | `Selected -> on_selected ()
+  | `Mount serial ->
     let digest =
       Agent_protocol.Authoring.Source.digest source |> Chatml_source.Digest.to_hex
     in
@@ -294,14 +294,14 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized =
     let%bind result =
       Native.open_document t.app ~id ~contents ~backing:(Version backing)
     in
-    let%bind retire =
+    let%bind disposition =
       Effect.of_thunk (fun () ->
         set_busy t false;
         match result with
         | Error _ ->
           if current ()
           then fail t "The native editor cannot open another source document.";
-          None
+          `Ignored
         | Ok document when current () ->
           let tab =
             { Tab.id = serial
@@ -319,12 +319,13 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized =
           t.entries <- Map.set t.entries ~key:serial ~data:tab;
           tab.observation <- observe t tab;
           show t tab ~focus_editor:true;
-          None
-        | Ok document -> Some document)
+          `Selected
+        | Ok document -> `Retire document)
     in
-    (match retire with
-     | None -> Effect.Ignore
-     | Some document ->
+    (match disposition with
+     | `Ignored -> Effect.Ignore
+     | `Selected -> on_selected ()
+     | `Retire document ->
        let%bind found = Native.read document in
        (match found with
         | Ok snapshot ->

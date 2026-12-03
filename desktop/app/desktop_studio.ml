@@ -496,8 +496,9 @@ let browse t directory =
           publish t)))
 ;;
 
-let open_member t member =
+let open_member t member ~on_selected =
   with_copy t (fun host client copy ->
+    let directory = copy.directory in
     if List.mem copy.members member ~equal:String.equal
     then
       run
@@ -513,7 +514,9 @@ let open_member t member =
             ~label:member
             source
             ~authorized:(may_mount host copy)
-            ~still_current:(fun () -> is_copy t host copy))
+            ~on_selected
+            ~still_current:(fun () ->
+              is_copy t host copy && Option.equal String.equal directory copy.directory))
     else Effect.Ignore)
 ;;
 
@@ -598,7 +601,7 @@ let open_project t =
             publish t)))
 ;;
 
-let open_captured t source_id =
+let open_captured t source_id ~on_selected =
   with_copy t (fun host client copy ->
     match Option.bind copy.project ~f:selected_capture with
     | Some capture
@@ -618,6 +621,11 @@ let open_captured t source_id =
             ~label:(Chatml_source.Id.relative_path source_id)
             source
             ~authorized:(may_mount host copy)
-            ~still_current:(fun () -> is_copy t host copy))
+            ~on_selected
+            ~still_current:(fun () ->
+              is_copy t host copy
+              && Option.exists
+                   (Option.bind copy.project ~f:selected_capture)
+                   ~f:(phys_equal capture)))
     | Some _ | None -> Effect.Ignore)
 ;;
