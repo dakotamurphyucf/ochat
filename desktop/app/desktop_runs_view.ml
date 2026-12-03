@@ -169,7 +169,7 @@ let card mounted model access ~compact ~name (card : Model.card) =
   let target, origin =
     match card.link_origin with
     | Some Goal_episode -> "Existing session", "Goal episode · admitted "
-    | Some Fresh_session -> "Fresh session", "Authored run · admitted "
+    | Some Fresh_session -> "Fresh run", "Manual run · admitted "
     | None when card.manual -> "Existing session", "Manual run · admitted "
     | None -> "Target session", "Admitted "
   in
