@@ -26,6 +26,8 @@ val create
   -> clock:Eio_unix.Stdenv.base
   -> current:(unit -> bool)
   -> changed:(unit -> unit)
+  -> on_removed:
+       (authority:Library_service.Scope.t -> P.Session_lifecycle.Expected.t -> unit)
   -> t
 
 val activate : t -> authority:Library_service.Scope.t -> page -> Workbench.action

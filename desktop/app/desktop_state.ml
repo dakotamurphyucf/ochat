@@ -106,7 +106,12 @@ let create ~env ~app ~local_startup =
              ~scope:(App.scope app)
              ~clock:env
              ~current:(fun () -> Workbench.Route.equal t.route Library)
-             ~changed:(fun () -> publish t))
+             ~changed:(fun () -> publish t)
+             ~on_removed:(fun ~authority expected ->
+               Library_browser.session_removed
+                 (Desktop_sidebar.browser t.sidebar)
+                 ~authority
+                 expected))
     ; search_target = None
     ; notice = None
     ; form = None

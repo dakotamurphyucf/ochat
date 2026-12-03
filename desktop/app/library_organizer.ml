@@ -52,6 +52,7 @@ type t =
   ; clock : Eio_unix.Stdenv.base
   ; current : unit -> bool
   ; changed : unit -> unit
+  ; on_removed : authority:Authority.t -> P.Session_lifecycle.Expected.t -> unit
   ; mutable form : form option
   ; mutable panel_open : bool
   ; mutable fenced : bool
@@ -60,13 +61,14 @@ type t =
   ; mutable row_focus : (Authority.t * P.Id.Session.t) option
   }
 
-let create ~browser ~owners ~scope ~clock ~current ~changed =
+let create ~browser ~owners ~scope ~clock ~current ~changed ~on_removed =
   { browser
   ; owners
   ; scope
   ; clock
   ; current
   ; changed
+  ; on_removed
   ; form = None
   ; panel_open = false
   ; fenced = false
@@ -572,10 +574,9 @@ let deliver t form result =
         | Some (runtime, review) ->
           t.row_focus <- focus_surviving_row t form review;
           Runtime.retire_removed runtime review;
-          Library_browser.session_removed
-            t.browser
-            ~authority:form.authority
-            (Runtime.removal_expected review)
+          let expected = Runtime.removal_expected review in
+          Library_browser.session_removed t.browser ~authority:form.authority expected;
+          t.on_removed ~authority:form.authority expected
         | None ->
           let deleted =
             match form.page with
