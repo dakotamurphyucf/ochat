@@ -90,6 +90,7 @@ val render
   -> ?continue_history:(unit -> Workbench.action)
   -> ?input:Conversation_input_view.t
   -> ?history_page:Agent_client.Session_handle.history_page
+  -> ?checkpoint_history:Workbench.action Gpuio.View.t
   -> ?inspector:Conversation_inspector.t
   -> ?inspector_rows:Conversation_inspector.section_rows
   -> ?configuration:Conversation_configuration.t

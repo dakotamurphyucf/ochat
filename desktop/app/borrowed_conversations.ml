@@ -302,6 +302,10 @@ let features =
     ; P.Session.Upgrade_prompt_request.current_catalog_feature
     ; P.Recovery_query.Features.windows
     ; P.Recovery_rollover_control.feature
+  ; P.Recovery_rollover_control.checkpoint_feature
+  ; P.Recovery_context_facts.feature
+  ; P.Recovery_history_request.feature
+  ; P.Recovery_text_range.feature
     ]
 ;;
 

@@ -197,11 +197,15 @@ inspector through the same real Embedded fixture. The default 1440 × 900,
 768 × 760 and 390 × 760 windows cover inline, right overlay and full-track
 placements. The driver checks selected native tabs, physical keyboard
 navigation, focus return, exact attachment data, a retained draft and text
-selection, and window resizing and session switching. The Recovery tab also
-checks ordinary local opt-in under the owning writer, the resulting current
-window, and unavailable rollover on a host without a configured cut policy.
-Compare the native Details and Context captures with their matching approved
-Conversation references.
+selection, and window resizing and session switching.
+
+Use `--context-windows` with a fresh output directory for the selected Recovery
+workflow. The owning writer opts in and sends one ordinary turn to the local
+loopback fixture. The driver checks the confirmation's Cancel focus, Escape
+without changing the active window, a committed cut, the exact last included
+archived message, overlay dismissal and return to the live reading track with
+the draft intact. Compare the regular and compact Context captures against the
+approved Conversation references.
 
 ## Add named local catalog entries
 

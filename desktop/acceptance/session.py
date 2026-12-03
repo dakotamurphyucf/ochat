@@ -837,6 +837,8 @@ def main():
                         help="Run the two-session background ownership workflow")
     scenario.add_argument("--inspector", action="store_true",
                           help="Run the local three-placement Conversation inspector workflow")
+    scenario.add_argument("--context-windows", action="store_true",
+                          help="Run the selected checkpoint/rollover with a loopback turn")
     parser.add_argument("--size", action="append",
                         help="Capture one width x height for local review, e.g. 768x700")
     args = parser.parse_args()
@@ -866,15 +868,16 @@ def main():
         (1440, 900), (390, 760)
     )
     cases = []
-    if args.inspector:
+    if args.inspector or args.context_windows:
         from inspector import drive as exercise
-        if not args.size:
+        if args.inspector and not args.size:
             dimensions = ((1440, 900), (768, 760), (390, 760))
     else:
         exercise = drive_background if args.background else drive
     for size in dimensions:
         with serving() as (endpoint, arrivals):
-            cases.append(exercise(binary, output, endpoint, arrivals, size, sandbox, cli=cli))
+            options = {"context": True} if args.context_windows else {}
+            cases.append(exercise(binary, output, endpoint, arrivals, size, sandbox, cli=cli, **options))
     write_json(output / "session.json", {
         "outcome": "pass", "revision": manifest["revision"], "artifactSha256": manifest["artifactSha256"],
         "cases": cases,

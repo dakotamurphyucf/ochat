@@ -330,6 +330,22 @@ let conversation t hosts window reference (context : Workbench.context) resource
     let new_session =
       State.recovery_new_session t ~window mounted ~navigate:context.navigate
     in
+    let windows, recovery_access = Mounted.context_windows mounted in
+    let close_recovery_overlay =
+      let module Inspector = Ochat_desktop_conversation.Conversation_inspector in
+      not (Inspector.equal_placement (Inspector.placement ~width) Docked)
+    in
+    let checkpoint_history =
+      Option.map (Desktop_context_windows.historical windows recovery_access)
+        ~f:(fun historical ->
+          let selected =
+            match historical with
+            | Desktop_context_windows.Current selected -> Some selected
+            | Stale -> None
+          in
+          Desktop_checkpoint_history.render selected
+            ~return:(fun () -> Desktop_context_windows.return_to_history windows recovery_access))
+    in
     let inspector_rows = function
       | Ochat_desktop_conversation.Conversation_inspector_state.Section.Details ->
         Option.map (State.studio_origin t mounted) ~f:(fun origin ->
@@ -356,12 +372,12 @@ let conversation t hosts window reference (context : Workbench.context) resource
                 ] )
           ])
       | Recovery ->
-        let windows, access = Mounted.context_windows mounted in
         Some
           (Option.value
              (Mounted.send_receipt_rows mounted ~width ~new_session)
              ~default:[]
-           @ Desktop_context_windows_view.rows windows access)
+           @ Desktop_context_windows_view.rows windows recovery_access
+               ~close_inspector:close_recovery_overlay)
       | Skills -> Some (Desktop_instructions_view.rows mounted ~resources)
       | Runs | Goals | Schedules -> None
     in
@@ -384,6 +400,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~edit_history:(Mounted.history_edit_action mounted)
       ?continue_history:(Mounted.continue_history mounted)
       ?history_page:(Mounted.history_page mounted)
+      ?checkpoint_history
       ()
   | None -> context_button t ~window context
 ;;

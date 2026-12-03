@@ -901,6 +901,7 @@ let render
       ?continue_history
       ?(input = Conversation_input_view.empty)
       ?history_page
+      ?checkpoint_history
       ?inspector
       ?inspector_rows
       ?configuration
@@ -987,19 +988,22 @@ let render
                    ; Width (pc 100.)
                    ; Max_width (px 725.)
                    ])
-              [ timeline
-                  ~resources
-                  ~identity
-                  ~can_reconnect
-                  ~view
-                  ~reading
-                  ~compact
-                  ~actions
-                  ~edit_history
-                  ~continue_history
-                  ~page:history_page
-                  ~input
-                  ~projection
+              [ (match checkpoint_history with
+                 | Some history -> history
+                 | None ->
+                   timeline
+                     ~resources
+                     ~identity
+                     ~can_reconnect
+                     ~view
+                     ~reading
+                     ~compact
+                     ~actions
+                     ~edit_history
+                     ~continue_history
+                     ~page:history_page
+                     ~input
+                     ~projection)
               ]
           ]
       ; composer_shelf

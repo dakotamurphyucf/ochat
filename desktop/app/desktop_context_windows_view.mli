@@ -3,6 +3,7 @@
 val rows
   :  Desktop_context_windows.t
   -> Desktop_context_windows.access
+  -> close_inspector:bool
   -> (Gpuio.Key.t * Ochat_desktop_ui.Workbench.action Gpuio.View.t) list
 
 val sheet

@@ -5,6 +5,7 @@
 
 module P = Agent_protocol
 module W = P.Recovery_rollover_control
+module Facts = P.Recovery_context_facts.Reply
 
 type basis =
   { generation : int
@@ -19,6 +20,8 @@ type access =
   { visible : unit -> bool
   ; basis : unit -> basis option
   ; changed : unit -> unit
+  ; open_history : close_inspector:bool -> unit
+  ; restore_history : unit -> unit
   ; request :
       'a.
       still_selected:(unit -> bool)
@@ -37,13 +40,21 @@ val hide : t -> unit
 val observe : t -> access -> unit
 
 type window =
-  { summary : P.Recovery_query.Summary.t
+  { index : int
+  ; summary : P.Recovery_query.Summary.t
   ; expanded : bool
+  ; facts : Facts.previous option
+  ; commit : Facts.commit option
   }
 
 type available =
   { current : W.Basis.t
+  ; index : int option
+  ; message_count : int option
   ; previous : window list
+  ; commit : Facts.commit option
+  ; checkpoint : W.Status.checkpoint option
+  ; revealing : bool
   ; can_load_more : bool
   ; can_review : bool
   }
@@ -80,3 +91,11 @@ val reviewed_cut : review -> W.Basis.t
 val dismiss : t -> access -> review -> unit Bonsai.Effect.t
 val confirm : t -> access -> review -> unit Bonsai.Effect.t
 val retry : t -> access -> unit Bonsai.Effect.t
+
+type historical =
+  | Current of Desktop_checkpoint_history.t
+  | Stale
+
+val historical : t -> access -> historical option
+val return_to_history : t -> access -> unit Bonsai.Effect.t
+val show_checkpoint : t -> access -> close_inspector:bool -> unit Bonsai.Effect.t

@@ -1562,7 +1562,17 @@ let context_windows_access t : Context_windows.access =
         Effect.Ignore)
       ~on_refused:(fun () -> finish (Error (unavailable ())))
   in
-  { visible; basis; changed = (fun () -> publish t); request }
+  { visible
+  ; basis
+  ; changed = (fun () -> publish t)
+  ; open_history = (fun ~close_inspector ->
+      if close_inspector
+      then Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft))
+  ; restore_history = (fun () ->
+      Reading.restore (D.Entry.reading t.draft);
+      if can_show_draft t then t.focus_draft <- true)
+  ; request
+  }
 ;;
 
 let observe_context_windows t =
