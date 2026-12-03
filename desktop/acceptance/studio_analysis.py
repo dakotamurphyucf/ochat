@@ -59,7 +59,7 @@ def exercise(mac, child, path, width, working):
 
     if narrow:
         library.press(mac, child, "Toggle agent definition")
-    library.choose(mac, child, "Project environment", "review")
+    studio.choose_boundary(mac, child, "Project environment", studio.END, "review")
     if narrow:
         studio_files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
     wait(lambda: session.transcript_contains(mac, "1 diagnostic"),
