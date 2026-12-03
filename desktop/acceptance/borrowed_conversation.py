@@ -257,6 +257,12 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              and not contains(mac, "Borrowed host completed operation 1.")
              and not enabled(mac, "Reconnect"),
              "quiet old view fenced before republishing new data", child, timeout=5)
+        if size[0] <= 660:
+            press(mac, child, "Toggle sidebar")
+        assert not session.find(mac, f"Recent session: {REMOTE}", "AXButton")
+        assert not session.find(mac, f"Open runtime: {HOST}", "AXButton")
+        if size[0] <= 660:
+            press(mac, child, "Close")
         capture("revoked-conversation")
 
         write_credential(credential, TOKEN_READER)
@@ -311,7 +317,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         capture("retained-after-quit")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
-    except Exception as error:
+    except Exception:
         if child.poll() is None and not pairing:
             try:
                 capture("failed-drive")
@@ -319,7 +325,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
                     with redirect_stdout(report):
                         mac.dump(TITLE)
             except Exception as capture_error:
-                error.add_note(f"Could not capture failed drive: {capture_error}")
+                print(f"Could not capture failed drive: {capture_error}", file=sys.stderr)
         raise
     finally:
         session.stop_owned(child)
@@ -328,7 +334,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "requestedContentSize": list(size), "windowDimensions": dimensions,
         "guardedBorrowedCreateAndOpen": True, "localTurnAndDraft": True,
         "physicalLinkLossAndExplicitReconnect": True, "liveRevocationAndFreshReader": True,
-        "manageOriginalProfileAndReturn": True,
+        "manageOriginalProfileAndReturn": True, "revokedSidebarFenced": True,
         "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
         "borrowedOperationSurvivedQuit": True, "readOnlyTranscriptExport": True,
     }
