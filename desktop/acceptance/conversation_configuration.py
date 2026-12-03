@@ -15,10 +15,14 @@ from session_provider import serving
 from smoke import TITLE, deny_profile, window_dimensions
 
 
-MODEL_A = "gpt-4.5-preview"
+MODEL_A = "gpt-5.6-sol"
 MODEL_B = "gpt-6-luna"
-OPTION_B = MODEL_B + " · High reasoning"
-NAME = "Review the model change"
+INITIAL = MODEL_A + " · Low reasoning"
+NEXT = MODEL_A + " · High reasoning"
+PORTABLE = MODEL_B + " · High reasoning"
+NAME = "Review the settings change"
+PORTABLE_NAME = "Review the portable model change"
+PORTABLE_INPUT = "Keep this authored input in the next request."
 HELD = "Keep the first provider request open."
 DRAFT = "Review the next request from cafés 🧪."
 SAVED = "Saved for the next request."
@@ -40,10 +44,14 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
     root, env, workspace, definition, *_ = session.setup_run(
         output, endpoint, dimensions, "configuration"
     )
+    definition.write_text(f'<config model="{MODEL_A}" reasoning_effort="low"/>\n'
+                          + definition.read_text())
     catalog = root / "configuration.sexp"
     catalog.write_text(f"""(configuration_choices
       (((adapter openai.responses) (profile first-party-openai-responses)
-        (choices (((model {MODEL_A})) ((model {MODEL_B}) (reasoning_effort high)))))))
+        (choices (((model {MODEL_A}) (reasoning_effort low))
+                  ((model {MODEL_A}) (reasoning_effort high))
+                  ((model {MODEL_B}) (reasoning_effort high)))))))
     """)
     child = session.launch(binary, root, env, "configuration", dimensions, sandbox,
                            ("--local-catalog", str(catalog)))
@@ -60,9 +68,18 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
     def wait_for(text):
         return session.wait(lambda: session.find(mac, text), text, child)
 
-    def effective_is(model):
+    def effective_is(label):
         with session.retained(mac, mac.find(TITLE, "Effective", "AXGroup")) as node:
-            return node and contains_descendant(mac, node, model)
+            return node and contains_descendant(mac, node, label)
+
+    def body_is(stream, model, effort):
+        assert stream.body["model"] == model, "Unexpected wire model"
+        assert stream.body["reasoning"]["effort"] == effort, "Unexpected wire reasoning effort"
+
+    def complete_empty(stream):
+        stream.perform(lambda request: request.complete())
+        stream.perform(None)
+        wait_for("Turn completed")
 
     def open_details():
         if wide:
@@ -77,7 +94,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         if session.enabled_button(mac, "Start"):
             press(mac, child, "Start")
         first = session.send_message(mac, child, arrivals, HELD)
-        assert first.body["model"] == MODEL_A, "Unexpected first wire model"
+        body_is(first, MODEL_A, "low")
         session.set_field(mac, "Message", "AXTextArea", DRAFT)
         open_details()
         if wide:
@@ -85,12 +102,12 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
                          "the actual Details picker focus after the composer shortcut", child)
         else:
             assert not session.enabled_button(mac, "Open model configuration")
-        session.wait(lambda: effective_is(MODEL_A), "the actual effective held model", child)
+        session.wait(lambda: effective_is(INITIAL), "the actual effective held settings", child)
         capture("effective-before-save")
 
-        choose(mac, child, "Next request model", OPTION_B)
+        choose(mac, child, "Next request model", NEXT, excluded=(PORTABLE,))
         wait_for(SAVED)
-        assert effective_is(MODEL_A)
+        assert effective_is(INITIAL)
         assert arrivals.empty() and not first.finished.is_set(), "Saving started a provider request"
         capture("saved-for-next-request")
 
@@ -107,16 +124,36 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
                      "exact composer draft after leaving and reopening the session", child)
         second = session.send_message(mac, child, arrivals, DRAFT)
-        assert second.body["model"] == MODEL_B, "Updated model did not reach the next wire request"
-        assert second.body["reasoning"]["effort"] == "high", "Explicit reasoning override missing"
+        body_is(second, MODEL_A, "high")
         open_details()
-        session.wait(lambda: effective_is(MODEL_B), "the next effective model", child)
+        session.wait(lambda: effective_is(NEXT), "the next effective settings", child)
         capture("next-request-effective")
-        finish(second, "The next request used the saved model and effort.")
-        session.wait(lambda: session.transcript_contains(mac, "The next request used the saved model and effort."),
-                     "the next request result", child)
+        finish(second, "The next request used the saved reasoning effort.")
+        wait_for("The next request used the saved reasoning effort.")
         wait_for("Turn completed")
+        choose(mac, child, "Next request model", INITIAL, excluded=(PORTABLE,))
+        wait_for(SAVED)
         press(mac, child, "Close inspector")
+
+        in_sidebar(mac, child, "Sessions")
+        choose_session(mac, child, PORTABLE_NAME)
+        if session.enabled_button(mac, "Start"):
+            press(mac, child, "Start")
+        portable_source = session.send_message(mac, child, arrivals, PORTABLE_INPUT)
+        body_is(portable_source, MODEL_A, "low")
+        complete_empty(portable_source)
+        open_details()
+        choose(mac, child, "Next request model", PORTABLE)
+        wait_for(SAVED)
+        capture("portable-model-selected")
+        press(mac, child, "Close inspector")
+        portable_next = session.send_message(mac, child, arrivals, DRAFT)
+        body_is(portable_next, MODEL_B, "high")
+        assert list(portable_next.user_messages())[-2:] == [PORTABLE_INPUT, DRAFT]
+        finish(portable_next, "The new model received the retained authored input.")
+        wait_for("The new model received the retained authored input.")
+        wait_for("Turn completed")
+
         in_sidebar(mac, child, "Runtime hosts")
         press(mac, child, "Manage provider")
         press(mac, child, "Sign out…")
@@ -124,10 +161,10 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         wait_for("Signed out on this runtime.")
         press(mac, child, "Done")
         in_sidebar(mac, child, "Sessions")
-        press(mac, child, NAME)
+        press(mac, child, PORTABLE_NAME)
         open_details()
         wait_for("Host provider · Unavailable")
-        assert effective_is(MODEL_B)
+        assert effective_is(PORTABLE)
         capture("host-provider-unavailable")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
@@ -148,8 +185,11 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
 
     return {
         "requestedContentSize": list(dimensions), "windowDimensions": captures,
-        "heldModel": MODEL_A, "nextWireModel": MODEL_B, "nextWireReasoningEffort": "high",
-        "sameOriginDraftAndFocus": True, "observedProviderUnavailable": True,
+        "heldModel": MODEL_A, "heldReasoningEffort": "low",
+        "nextWireModel": MODEL_A, "nextWireReasoningEffort": "high",
+        "portableHistoryWireModel": MODEL_B, "portableHistoryRetainedAuthoredInput": True,
+        "incompatibleModelFiltered": True, "sameOriginDraftAndFocus": True,
+        "observedProviderUnavailable": True,
     }
 
 

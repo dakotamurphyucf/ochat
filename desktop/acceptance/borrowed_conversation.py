@@ -271,6 +271,12 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              "the new reader verifies the retained transcript independently", child)
         assert not contains(mac, REMOTE_DRAFT)
         capture("read-only-conversation")
+        press(mac, child, "Session inspector")
+        wait(lambda: contains(mac, "Model configuration") and contains(mac, "synthetic"),
+             "the named reader's authorized configuration read", child)
+        assert not session.find(mac, "Next request model", "AXPopUpButton")
+        capture("read-only-configuration")
+        press(mac, child, "Close inspector")
 
         session.dock_quit(Mac, binary, child)
         wait(lambda: contains(mac, "Quit with unsent drafts?")

@@ -26,9 +26,11 @@ type feedback =
   | Rejected
   | Unconfirmed
   | Read_unavailable
+  | No_supported_change
 
 type t =
-  { effective : (string * Agent_protocol.Session_configuration.phase) option
+  { model : string option
+  ; effective : (string * Agent_protocol.Session_configuration.phase) option
   ; selection : selection
   ; proposed : Options.Choice.t option
   ; readiness : Options.readiness
@@ -43,12 +45,7 @@ let percent = Length.percent_exn
 let style = Style.create_exn
 let blue = Color.rgb_exn 0x90c0ff
 let row_key = key "model-configuration"
-
-let model_label t =
-  match t.selection with
-  | Fixed label -> label
-  | Available { label; _ } -> Some label
-;;
+let model_label t = t.model
 
 let effort_label = function
   | Options.Choice.No_reasoning -> "No reasoning"
@@ -59,11 +56,13 @@ let effort_label = function
   | Extra_high -> "Extra-high reasoning"
 ;;
 
-let choice_label value =
-  let model = Options.Choice.model value in
-  match Options.Choice.effort value with
+let model_with_effort ~model = function
   | None -> model
   | Some effort -> model ^ " · " ^ effort_label effort
+;;
+
+let choice_label value =
+  model_with_effort ~model:(Options.Choice.model value) (Options.Choice.effort value)
 ;;
 
 let text ?(tone = Theme.Secondary) ~size value =
@@ -157,6 +156,8 @@ let feedback = function
   | Unconfirmed ->
     "Save unconfirmed. Check the original request receipt.", Theme.Attention
   | Read_unavailable -> "Model configuration is unavailable from this host.", Theme.Muted
+  | No_supported_change ->
+    "No other settings are available for this session.", Theme.Muted
 ;;
 
 let card ~resources t =

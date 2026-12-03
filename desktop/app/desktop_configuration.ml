@@ -79,6 +79,7 @@ type owner = { mutable outcome : outcome }
 type basis =
   { generation : int
   ; sequence : int64
+  ; active_operation : bool
   ; lineage : C.Projection.history_basis
   }
 
@@ -111,6 +112,8 @@ let basis projection =
   let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
   { generation = fields.session.generation
   ; sequence = fields.latest_event_sequence
+  ; active_operation =
+      Option.exists fields.session.active_operation ~f:P.Operation.is_active
   ; lineage = C.Projection.history_basis projection
   }
 ;;
@@ -126,7 +129,17 @@ let current_observation t access =
   let open Option.Let_syntax in
   let%bind projection = access.projection () in
   let%bind admitted, observation = t.observed in
-  Option.some_if (same_incarnation admitted projection) observation
+  if not (same_incarnation admitted projection)
+  then None
+  else if Bool.equal admitted.active_operation (basis projection).active_operation
+  then Some observation
+  else (
+    (* A published option may cease to be valid as soon as an operation can
+       produce more history. Keep the exact readback facts while it refreshes. *)
+    let options =
+      Option.map observation.options ~f:(fun options -> { options with choices = None })
+    in
+    Some { observation with options })
 ;;
 
 let hide t =
@@ -194,6 +207,10 @@ let effort state =
          | `High -> High
          | `Xhigh -> Extra_high)
     | _ -> None)
+;;
+
+let setting_label state =
+  View.model_with_effort ~model:(Setting.model state) (effort state)
 ;;
 
 let same_choice left right =
@@ -293,12 +310,13 @@ let save t access (reviewed : observation) choice =
           (match t.owner.outcome, result with
            | Submitting previous, Ok (Accepted configuration)
              when phys_equal previous intent -> accept configuration
-           | Submitting previous, Ok (Rejected { code = Conflict; _ })
+           | ( Submitting previous
+             , (Ok (Rejected { code = Conflict; _ }) | Error { code = Conflict; _ }) )
              when phys_equal previous intent -> t.owner.outcome <- Retry (intent, Conflict)
-           | Submitting previous, Ok (Rejected _) when phys_equal previous intent ->
-             t.owner.outcome <- Retry (intent, Rejected)
-           | Submitting previous, (Ok (Uncertain _) | Error _)
+           | Submitting previous, (Ok (Uncertain _) | Error { code = Interrupted; _ })
              when phys_equal previous intent -> t.owner.outcome <- Unconfirmed intent
+           | Submitting previous, (Ok (Rejected _) | Error _)
+             when phys_equal previous intent -> t.owner.outcome <- Retry (intent, Rejected)
            | _ -> ());
           refresh t access ~force:true;
           access.changed ())))
@@ -360,7 +378,8 @@ let feedback t (observed : observation) =
 let present t access : View.t =
   match current_observation t access with
   | None ->
-    { effective = None
+    { model = None
+    ; effective = None
     ; selection = Fixed None
     ; proposed = None
     ; readiness = Unknown
@@ -371,10 +390,10 @@ let present t access : View.t =
   | Some observed ->
     let effective =
       Option.map observed.configuration.capture ~f:(fun capture ->
-        Setting.model capture.configuration, capture.phase)
+        setting_label capture.configuration, capture.phase)
     in
     let selected = observed.configuration.selected in
-    let label = Option.map selected ~f:Setting.model in
+    let label = Option.map selected ~f:setting_label in
     let choices =
       Option.bind observed.options ~f:(fun options -> options.choices)
       |> Option.value ~default:[]
@@ -402,7 +421,14 @@ let present t access : View.t =
           }
       | _ -> Fixed label
     in
-    let feedback, proposed = feedback t observed in
+    let feedback, proposed =
+      if Option.exists observed.options ~f:(fun options -> Option.is_some options.choices)
+      then (
+        match feedback t observed, selection with
+        | (None, None), Fixed (Some _) -> Some View.No_supported_change, None
+        | outcome, _ -> outcome)
+      else None, None
+    in
     let retry =
       match t.owner.outcome, proposed with
       | Retry _, Some choice
@@ -417,7 +443,8 @@ let present t access : View.t =
         Option.map (access.pending ()) ~f:(fun token () -> receipt t access token)
       | _ -> None
     in
-    { effective
+    { model = Option.map selected ~f:Setting.model
+    ; effective
     ; selection
     ; proposed
     ; readiness =

@@ -117,10 +117,11 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 ```
 
 The focused Conversation configuration drive uses a disposable provider and the
-normal `--local-catalog` file. It holds an actual request open while saving a
-different model and reasoning effort through Details. It verifies the original
-wire model, the next admitted wire request, and draft and focus retention at
-regular and compact sizes.
+normal `--local-catalog` file. It holds a real request open while saving new
+reasoning settings through Details, checks that an incompatible model stays
+unavailable, then verifies a model change on another conversation with portable
+history. It checks the actual wire requests, draft and focus retention, and
+host provider sign-out at regular and compact sizes.
 
 ```sh
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \

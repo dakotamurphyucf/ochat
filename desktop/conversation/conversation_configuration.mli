@@ -23,9 +23,11 @@ type feedback =
   | Rejected
   | Unconfirmed
   | Read_unavailable
+  | No_supported_change
 
 type t =
-  { effective : (string * Agent_protocol.Session_configuration.phase) option
+  { model : string option
+  ; effective : (string * Agent_protocol.Session_configuration.phase) option
   ; selection : selection
   ; proposed : Options.Choice.t option
   ; readiness : Options.readiness
@@ -36,6 +38,7 @@ type t =
 
 val row_key : Gpuio.Key.t
 val model_label : t -> string option
+val model_with_effort : model:string -> Options.Choice.effort option -> string
 val card : resources:Resources.registered -> t -> Workbench.action Gpuio.View.t
 
 val shortcut
