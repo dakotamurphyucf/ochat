@@ -160,7 +160,7 @@ let show t (tab : Tab.t) ~focus_editor =
 
 let select t tab =
   Effect.of_thunk (fun () ->
-    if belongs t tab && tab.visible && not t.busy then show t tab ~focus_editor:false)
+    if belongs t tab && tab.visible then show t tab ~focus_editor:false)
 ;;
 
 let await_effect request =
@@ -279,12 +279,12 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selec
            | None ->
              t.serial <- t.serial + 1;
              set_busy t true;
-             `Mount t.serial)))
+             `Mount (t.serial, t.selection_revision))))
   in
   match admission with
   | `Ignored -> Effect.Ignore
   | `Selected -> on_selected ()
-  | `Mount serial ->
+  | `Mount (serial, selection_revision) ->
     let digest =
       Agent_protocol.Authoring.Source.digest source |> Chatml_source.Digest.to_hex
     in
@@ -318,8 +318,13 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selec
           in
           t.entries <- Map.set t.entries ~key:serial ~data:tab;
           tab.observation <- observe t tab;
-          show t tab ~focus_editor:true;
-          `Selected
+          if Int.equal selection_revision t.selection_revision
+          then (
+            show t tab ~focus_editor:true;
+            `Selected)
+          else (
+            publish t;
+            `Ignored)
         | Ok document -> `Retire document)
     in
     (match disposition with
@@ -373,11 +378,11 @@ let close t (tab : Tab.t) =
     Effect.of_thunk (fun () ->
       let restore message =
         set_busy t false;
+        tab.visible <- true;
         if belongs t tab
         then (
-          show t tab ~focus_editor:true;
+          if Option.is_none (current t) then show t tab ~focus_editor:true;
           fail t message)
-        else tab.visible <- true
       in
       match snapshot with
       | _ when not (belongs t tab) -> set_busy t false
