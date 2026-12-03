@@ -1,5 +1,4 @@
-(** Native editors for schedule drafts. The policy fields use bounded numeric
-    controls, and all fields feed exact draft text to the same form validator. *)
+(** Native text editors feed committed draft text to the schedule validator. *)
 
 type t
 
@@ -21,7 +20,6 @@ val view
   -> style:Gpuio.Style.t
   -> initial_text:string
   -> on_draft:(string -> unit Bonsai.Effect.t)
-  -> on_dismiss:(unit -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t Gpuio.View.t
 
 val read_draft : t -> (string, read_error) result Bonsai.Effect.t

@@ -4,6 +4,7 @@ open Gpuio.Style.Property
 open Ochat_desktop_ui
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
+module Date_picker = Gpuio_eio.Date_picker
 module Editor = Desktop_schedule_editor
 module Form = Desktop_schedule_form
 module Model = Desktop_schedules
@@ -49,7 +50,7 @@ let feedback issues ~for_scope =
     if for_scope issue.scope then Some (warning issue.message) else None)
 ;;
 
-let input model access review editors ~compact ~issues ~dismiss field =
+let input model access review editors ~compact ~issues field =
   let name = Editor.label field in
   Option.map (Map.find editors field) ~f:(fun editor ->
     let input_style = New_session.input_style ~compact in
@@ -67,7 +68,6 @@ let input model access review editors ~compact ~issues ~dismiss field =
           Effect.of_thunk (fun () ->
             Model.update model access review (fun draft ->
               Form.edit_text draft field text)))
-        ~on_dismiss:dismiss
     in
     View.column
       ~key:(key ("schedule-field-" ^ name))
@@ -115,6 +115,138 @@ let choice model access review ~compact name ~choices ~selected ~equal ~choose =
                 Model.update model access review (fun draft -> choose draft value))))
         ()
     ]
+;;
+
+let day_checks model access review ~compact name ~count choices ~selected ~toggle =
+  let min_height = if compact then 44. else 30. in
+  let check (caption, full_name, day) =
+    View.checkbox
+      ~key:(key ("schedule-day-" ^ full_name))
+      ~style:
+        (style
+           (Theme.text_style ~size:12. ~weight:500 ~tone:Secondary
+            @ [ Min_width (px (if compact then 48. else 44.))
+              ; Min_height (px min_height)
+              ; Radius 6.
+              ]))
+      ~accessible_name:full_name
+      ~disabled:(Review.busy review)
+      ~state:(if Set.mem selected day then Checked else Unchecked)
+      ~on_toggle:(fun () ->
+        Effect.of_thunk (fun () ->
+          Model.update model access review (fun draft -> toggle draft day)))
+      caption
+  in
+  View.column
+    ~key:(key ("schedule-days-" ^ name))
+    ~style:(gap 4.)
+    (label name
+     :: List.map (List.chunks_of choices ~length:count) ~f:(fun days ->
+       View.row ~style:(style [ Gap (px 8.); Wrap Wrap ]) (List.map days ~f:check)))
+;;
+
+let catch_up_choices =
+  List.init Form.catch_up_limit ~f:(fun index ->
+    let number = index + 1 in
+    let caption = Int.to_string number in
+    caption, caption, number)
+;;
+
+let last_date_view model access review picker ~compact =
+  let value = Form.end_date (Review.draft review) in
+  let overlay = Overlay.Config.create ~label:"Choose last date" ~width:328. () in
+  let trigger_label =
+    Option.value_map value ~default:"Choose last date" ~f:(fun date ->
+      "Last date " ^ Date.to_string date)
+  in
+  View.column
+    ~key:(key "schedule-last-date")
+    ~style:(gap 5.)
+    [ label "Last date (optional)"
+    ; View.row
+        ~style:(style [ Gap (px 8.); Wrap Wrap ])
+        (Date_picker.view
+           ~style:(style [ Background (Background.solid Theme.raised) ])
+           ~trigger_style:(Theme.button_style ~kind:Default ~compact)
+           ~overlay:(Or_error.ok_exn overlay)
+           ~label:trigger_label
+           ~apply_label:"Apply last date"
+           ~cancel_label:"Cancel date selection"
+           picker
+         :: Option.to_list
+              (Option.map value ~f:(fun _ ->
+                 Theme.button
+                   ~kind:Quiet
+                   ~compact
+                   ~enabled:(not (Review.busy review))
+                   ~label:"Clear last date"
+                   ~on_press:(fun () ->
+                     Effect.of_thunk (fun () ->
+                       Model.update model access review (fun draft ->
+                         Form.choose_end_date draft None)))
+                   ())))
+    ]
+;;
+
+let last_date_picker window item ~changes graph =
+  let open Cont.Let_syntax in
+  let today = Date.today ~zone:Time_float.Zone.utc in
+  let months =
+    let%arr _, _, _, review = item
+    and _revision = changes in
+    let draft = Review.draft review in
+    match Form.rule draft with
+    | Fixed_rate | Fixed_delay -> Date.Map.empty
+    | Daily | Weekdays | Month_days ->
+      let first_date =
+        Option.try_with (fun () -> Date.of_string (Form.text draft Start_date))
+      in
+      let date =
+        Option.first_some (Form.end_date draft) first_date
+        |> Option.filter ~f:Gpuio.Calendar.is_supported_date
+        |> Option.value ~default:today
+      in
+      let month = Gpuio.Calendar.Month.of_date date |> Or_error.ok_exn in
+      Date.Map.singleton (Gpuio.Calendar.Month.first_day month) ()
+  in
+  Cont.assoc
+    (module Date)
+    months
+    ~f:(fun first_day _ graph ->
+      let initial_month = Gpuio.Calendar.Month.of_date first_day |> Or_error.ok_exn in
+      let config =
+        let%arr _, _, _, review = item
+        and _revision = changes in
+        Gpuio.Calendar.Config.create
+          ~label:"Last date calendar"
+          ~disabled:(Review.busy review)
+          ~auto_focus:true
+          ()
+        |> Or_error.ok_exn
+      in
+      let value =
+        let%arr _, _, _, review = item
+        and _revision = changes in
+        Option.value_map
+          (Form.end_date (Review.draft review))
+          ~default:Gpuio.Calendar.Selection.empty
+          ~f:(fun date -> Gpuio.Calendar.Selection.single date |> Or_error.ok_exn)
+      in
+      let on_change =
+        let%arr _, model, access, review = item in
+        fun selection ->
+          Effect.of_thunk (fun () ->
+            match (selection : Gpuio.Calendar.Selection.t) with
+            | Empty ->
+              Model.update model access review (fun draft ->
+                Form.choose_end_date draft None)
+            | Single date ->
+              Model.update model access review (fun draft ->
+                Form.choose_end_date draft (Some date))
+            | Range_start _ | Range _ -> ())
+      in
+      Date_picker.create window ~config ~value ~initial_month ~on_change graph)
+    graph
 ;;
 
 let summary text =
@@ -180,13 +312,13 @@ let collect editors draft =
   read draft (Form.fields draft)
 ;;
 
-let render mounted model access review editors ~layout ~resources =
+let render mounted model access review editors last_date ~layout ~resources =
   let compact = Workbench.Layout.compact layout in
   let draft = Review.draft review in
   let availability = Model.save_availability model access review in
   let dismiss () = Effect.of_thunk (fun () -> Model.dismiss model access review) in
   let input field =
-    input model access review editors ~compact ~issues:availability.issues ~dismiss field
+    input model access review editors ~compact ~issues:availability.issues field
   in
   let choice name = choice model access review ~compact name in
   let rule = Form.rule draft in
@@ -235,13 +367,51 @@ let render mounted model access review editors ~layout ~resources =
     | Some date, Some time -> [ paired_fields "schedule-date-time" [ date; time ] ]
     | _ -> []
   in
+  let calendar_timing =
+    date_and_time
+    @ Option.to_list
+        (Option.map last_date ~f:(last_date_view model access review ~compact))
+    @ Option.to_list (input Zone)
+  in
   let timing =
-    let input field = Option.to_list (input field) in
     match rule with
-    | Fixed_rate | Fixed_delay -> input Period @ input First_due
-    | Daily -> date_and_time @ input End_date @ input Zone
-    | Weekdays -> input Weekday_names @ date_and_time @ input End_date @ input Zone
-    | Month_days -> input Month_dates @ date_and_time @ input End_date @ input Zone
+    | Fixed_rate | Fixed_delay ->
+      Option.to_list (input Period) @ Option.to_list (input First_due)
+    | Daily -> calendar_timing
+    | Weekdays ->
+      let choices =
+        List.map (Day_of_week.weekdays @ Day_of_week.weekends) ~f:(fun day ->
+          let name = Day_of_week.to_string_long day in
+          String.prefix name 3, name, day)
+      in
+      day_checks
+        model
+        access
+        review
+        ~compact
+        "Weekdays"
+        ~count:(if compact then 4 else 7)
+        choices
+        ~selected:(Form.weekdays draft)
+        ~toggle:Form.toggle_weekday
+      :: calendar_timing
+    | Month_days ->
+      let choices =
+        List.init 31 ~f:(fun index ->
+          let day = index + 1 in
+          Int.to_string day, sprintf "Day %d" day, day)
+      in
+      day_checks
+        model
+        access
+        review
+        ~compact
+        "Days of the month"
+        ~count:(if compact then 5 else 7)
+        choices
+        ~selected:(Form.month_days draft)
+        ~toggle:Form.toggle_month_day
+      :: calendar_timing
   in
   let daylight_saving =
     if show_calendar
@@ -333,9 +503,17 @@ let render mounted model access review editors ~layout ~resources =
           ~equal:Form.Late.equal
           ~choose:Form.choose_late
       ]
-    @ List.filter_map (Form.fields draft) ~f:(function
-      | (Message | Catch_up | Grace) as field -> input field
-      | _ -> None)
+    @ (if Form.Late.equal (Form.late draft) Catch_up
+       then
+         [ choice
+             "Maximum catch-up slots"
+             ~choices:catch_up_choices
+             ~selected:(Some (Form.catch_up draft))
+             ~equal:Int.equal
+             ~choose:Form.choose_catch_up
+         ]
+       else [])
+    @ List.filter_map [ Field.Message; Grace ] ~f:input
     @ feedback availability.issues ~for_scope:(function
       | Policy -> true
       | Target | Field _ | Calendar -> false)
@@ -423,10 +601,13 @@ let component state ~window ~changes graph =
               Editor.create window field ~read_only graph)
             graph
         in
+        let last_date = last_date_picker window item ~changes graph in
         let%arr mounted, model, access, review = item
         and editors = editors
+        and last_date = last_date
         and _revision = changes in
-        render mounted model access review editors)
+        let last_date = Map.min_elt last_date |> Option.map ~f:snd in
+        render mounted model access review editors last_date)
       graph
   in
   let%arr sheets = sheets in
