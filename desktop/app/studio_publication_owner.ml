@@ -217,7 +217,7 @@ let request_key () =
 let publish t saved ~independent ~current ~verify_saved =
   start
     ~eligible:(fun () -> can_review t ~independent)
-    ~admit:(fun () -> t.reviewing <- Some (Saved.fingerprint saved))
+    ~admit:(fun () -> t.reviewing <- Some (Publication.Saved.fingerprint saved))
     t
     ~current
     ~f:(fun authorize ->
