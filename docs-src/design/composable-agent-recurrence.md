@@ -1001,6 +1001,9 @@ older obligations. The existing complete frontier profile may saturate before
 its defensive inventory ceilings. Positive execution tables require the
 frontier's `recurrence.execution.v1` semantics; missing and null history retain
 their original wire distinction.
+A live frontier retains the validated envelope when an update first requires a
+marker. Later writes extend the admitted marker order, keeping live and
+reloaded frontiers compatible.
 
 Before accepting a record, storage-only projections reserve mandatory proof,
 compact cursor-basis, archival-wrapper and alarm growth. Their complete child
