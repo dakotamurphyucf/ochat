@@ -274,7 +274,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
            then
              Option.map editor ~f:(fun editor () -> ignore_result (Input.submit editor))
            else None)
-      ; cancel = action Mounted.can_cancel Mounted.cancel
+      ; cancel = Mounted.cancel_action mounted
       ; start = action Mounted.can_start Mounted.start
       ; reconnect =
           action
@@ -325,6 +325,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~composer
       ~input:(Mounted.input_presentation mounted)
       ~actions
+      ?stop_session:(Mounted.stop_action mounted)
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
       ~edit_history:(Mounted.history_edit_action mounted)
@@ -521,7 +522,15 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
-        (match Option.first_some (history_sheet ~compact) (pending_sheet ~compact) with
+        let stop =
+          Option.bind (State.mounted t) ~f:(fun mounted ->
+            Mounted.stop_review mounted ~compact)
+        in
+        (match
+           Option.first_some
+             stop
+             (Option.first_some (history_sheet ~compact) (pending_sheet ~compact))
+         with
          | Some _ as overlay -> overlay
          | None ->
            (match organize layout resources with

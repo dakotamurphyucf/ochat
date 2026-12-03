@@ -16108,6 +16108,8 @@ module Result : sig
 
   (** Validate the original reference/action, canonical position and lifecycle outcome. *)
   val matches_retained_delete : t -> Retained_delete.t -> bool
+
+  val matches_resume : t -> Request.t -> bool
 end
 
 module Observation : sig

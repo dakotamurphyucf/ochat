@@ -490,6 +490,9 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         wait(lambda: find(mac, "Turn failed"), "the actual provider failure in the status shelf", child)
         wait(lambda: field_equals(mac, "Message", "AXTextArea", FAIL_DRAFT),
              "the later draft to survive the failed stream", child)
+        wait(lambda: transcript_contains(mac, "The host could not complete the operation."),
+             "operator-facing explanation for an opaque worker failure", child)
+        assert not transcript_contains(mac, "Inference_failed") and not transcript_contains(mac, "foreground worker failed")
         screenshot(mac, run_dir / "conversation-failed.png", title=TITLE)
 
         second = send_message(mac, child, arrivals, TOOL_MESSAGE)
@@ -530,7 +533,26 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: not find(mac, "Keep OChat open"), "Escape to keep the app open", child)
         wait(lambda: enabled_button(mac, "Cancel operation"), "Escape preserved the original operation", child)
-        mac.press(TITLE, "Cancel operation")
+        if not find(mac, "Close inspector", "AXButton"):
+            mac.press(TITLE, "Session inspector")
+        wait(lambda: enabled_button(mac, "Stop session"), "graceful stop for the held operation", child)
+        mac.press(TITLE, "Stop session")
+        wait(lambda: focused(mac, "Cancel", "AXButton"), "safe default for the stop confirmation", child)
+        mac.press(TITLE, "Cancel")
+        wait(lambda: enabled_button(mac, "Stop session"), "dismissal leaves the session running", child)
+        mac.press(TITLE, "Stop session")
+        wait(lambda: enabled_button(mac, "Confirm stop"), "explicit stop confirmation", child)
+        mac.press(TITLE, "Confirm stop")
+        wait(lambda: not find(mac, "Confirm stop") and not find(mac, "Stop session")
+             and enabled_button(mac, "Cancel current operation"),
+             "stopping admission preserves the original running operation", child)
+        screenshot(mac, run_dir / "stopped-with-active-operation.png", title=TITLE)
+        mac.press(TITLE, "Cancel current operation")
+        wait(lambda: enabled_button(mac, "Start stopped session"), "stopped runtime after cancellation", child)
+        mac.press(TITLE, "Start stopped session")
+        wait(lambda: enabled_button(mac, "Stop session"), "explicit start restored admission", child)
+        assert arrivals.empty(), "Starting a stopped session unexpectedly invoked the provider"
+        mac.press(TITLE, "Close inspector")
         wait(lambda: find(mac, "Turn cancelled"), "the host's authoritative cancel terminal", child)
         wait(lambda: field_equals(mac, "Message", "AXTextArea", LATER_DRAFT),
              "later input to survive cancellation", child)

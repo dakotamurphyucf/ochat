@@ -1267,6 +1267,7 @@ module Selected_session = struct
   let write ?feature () = Policy.write ?feature ()
   let permission = Policy.permission
   let organize = Policy.organize
+  let stop = Policy.stop
 
   type connection = t
 
@@ -1515,6 +1516,24 @@ let reconcile t pending =
                ~message:"unexpected committed dependency receipt"
                ~retryable:false
                ())
+        | Session_resume request, Committed outcome ->
+          let expected = P.Session_lifecycle.Request.expected request in
+          (match outcome with
+           | Session_mutation { session_id; mutation }
+             when P.Id.Session.equal
+                    session_id
+                    (P.Session_ref.session_id
+                       (P.Session_lifecycle.Expected.reference expected))
+                  && Int64.equal
+                       mutation.revision
+                       (P.Session_lifecycle.Expected.session_revision expected) -> Ok ()
+           | _ ->
+             Error
+               (P.Error.create
+                  Interrupted
+                  ~message:"Resume receipt does not match the selected session revision."
+                  ~retryable:false
+                  ()))
         | Session_retained_delete request, Committed receipt ->
           if retained_receipt_matches_request request receipt
           then Ok ()

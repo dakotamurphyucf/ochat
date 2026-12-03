@@ -84,6 +84,7 @@ val render
   -> actions:actions
   -> reading:Reading.presentation
   -> notice:notice option
+  -> ?stop_session:(unit -> Workbench.action)
   -> ?edit_history:(History_edit_offer.t -> (unit -> Workbench.action) option)
   -> ?continue_history:(unit -> Workbench.action)
   -> ?input:Conversation_input_view.t

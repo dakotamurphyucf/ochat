@@ -1070,6 +1070,7 @@ module Selected = struct
   let mutation (type a) (command : a Client.write) =
     match command with
     | Start _ -> Mutation.Start
+    | Stop_gracefully _ -> Mutation.Stop
     | Cancel_operation _ -> Mutation.Cancel
     | Send _ -> Mutation.Send
     | Cancel_pending _ -> Cancel_pending
@@ -1092,6 +1093,7 @@ module Selected = struct
     match command with
     | Send _ -> note_message t value
     | Start _ -> note_session t value
+    | Stop_gracefully _ -> note_session t value
     | Cancel_operation _ -> note_session t value
     | Cancel_pending _
     | Replace_pending _
