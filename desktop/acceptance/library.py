@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import session
 
@@ -138,22 +139,134 @@ def choose_session(mac, child, name, workspace=None, definition=None, *, capture
                  f"mounted conversation {name}", child)
 
 
+def reveal_control(mac, child, label):
+    from test_gallery import element_rect
+
+    with session.retained(mac, mac.wait_find(session.TITLE, label, "AXButton")) as node:
+        mac.perform(node, "AXScrollToVisible")
+    session.wait(lambda: session.enabled_button(mac, label), label, child)
+    modal = None
+    for title in ("Manage session", "Archived session"):
+        modal = mac.find(session.TITLE, title, "AXWindow")
+        if modal:
+            break
+    if not modal:
+        return
+    with session.retained(mac, modal):
+        x, y, width, height = element_rect(mac, modal)
+    scroll_point = (x + width * .8, y + height * .65)
+    visible_top, visible_bottom = y + 112, y + height - 18
+    for _ in range(12):
+        with session.retained(mac, mac.wait_find(session.TITLE, label, "AXButton")) as node:
+            _, top, _, button_height = element_rect(mac, node)
+        if top >= visible_top and top + button_height <= visible_bottom:
+            return
+        session.scroll_owned(mac, scroll_point, -170 if top >= visible_top else 170)
+        time.sleep(.08)
+    raise RuntimeError(f"{label} did not scroll into the Manage viewport")
+
+
+def close_settings(mac, child, name):
+    pointer_press(mac, child, "Close session settings")
+    session.wait(lambda: not session.find(mac, "Manage session", "AXHeading")
+                 and session.focused(mac, f"Manage {name}", "AXButton"),
+                 "closing settings restores its invoking session row", child)
+
+
 def membership(mac, child, name, project, collection, *, capture=None):
     press(mac, child, f"Manage {name}")
-    press(mac, child, "Edit membership")
-    if capture:
-        pointer_press(mac, child, "Close membership")
-        session.wait(lambda: session.find(mac, "Manage session"),
-                     "header Close returns to the same session settings", child)
-        press(mac, child, "Edit membership")
+    session.wait(lambda: session.enabled_button(mac, "Save details")
+                 or session.enabled_button(mac, "Attach to edit"),
+                 "latest admitted editor state", child)
+    if session.enabled_button(mac, "Attach to edit"):
+        pointer_press(mac, child, "Attach to edit")
+    session.wait(lambda: session.focused(mac, "Session name", "AXTextField"),
+                 "the existing writer focuses the editable name", child)
     choose(mac, child, "Project", project)
     activate(mac, collection, "AXCheckBox")
     if capture:
         capture()
-        pointer_press(mac, child, "Save membership")
-    else:
-        press(mac, child, "Save membership")
-    session.wait(lambda: not session.find(mac, "Save membership"), "membership readback", child)
+    reveal_control(mac, child, "Save details")
+    pointer_press(mac, child, "Save details")
+    session.wait(lambda: session.transcript_contains(mac, "Details saved."),
+                 "authorized membership readback", child)
+    close_settings(mac, child, name)
+
+
+def attachment_events(run_dir):
+    private_store = run_dir / "home" / ".ochat" / "agent-store" / "sessions"
+    counts = [0, 0]
+    for journal in private_store.glob("*/journal/*.log"):
+        contents = journal.read_bytes()
+        for index, event in enumerate((b'"attachment_added"', b'"attachment_removed"')):
+            counts[index] += contents.count(event)
+    return tuple(counts)
+
+
+def qualify_managed_runtime(mac, child, run_dir, arrivals):
+    from test_canvas import screenshot
+
+    turn = session.send_message(mac, child, arrivals, "Hold this managed session open.")
+    try:
+        turn.perform(lambda stream: stream.message("Managed turn still running.", finalize=False))
+        session.wait(lambda: session.transcript_contains(mac, "Managed turn still running."),
+                     "controlled active turn", child)
+        enter_library(mac, child)
+        initial = attachment_events(run_dir)
+        assert initial[0] > 0
+        press(mac, child, f"Manage {FIRST}")
+        session.wait(lambda: session.transcript_contains(mac, "Turn running"),
+                     "authoritative background turn in Manage", child)
+        assert not session.enabled_button(mac, "Stop session")
+        assert not session.enabled_button(mac, "Start session")
+        assert attachment_events(run_dir) == initial
+        screenshot(mac, run_dir / "manage-active.png", title=session.TITLE)
+        turn.perform(lambda stream: stream.append_text(" Turn finished.", finalize=True))
+        turn.perform(lambda stream: stream.complete())
+        turn.perform(None)
+        session.wait(lambda: turn.finished.is_set() and session.enabled_button(mac, "Stop session"),
+                     "the same sheet observes the background turn finishing", child)
+        assert turn.error is None
+        reveal_control(mac, child, "Stop session")
+        pointer_press(mac, child, "Stop session")
+        session.wait(lambda: session.enabled_button(mac, "Start session"),
+                     "the authoritative stopped state offers Start", child)
+        screenshot(mac, run_dir / "manage-stopped.png", title=session.TITLE)
+        reveal_control(mac, child, "Start session")
+        pointer_press(mac, child, "Start session")
+        session.wait(lambda: session.enabled_button(mac, "Stop session"),
+                     "explicit Start succeeds on the retained writer", child)
+        reveal_control(mac, child, "Detach")
+        pointer_press(mac, child, "Detach")
+        session.wait(lambda: session.focused(mac, "Attach to edit", "AXButton"),
+                     "explicit Detach focuses Attach after matching readback", child)
+        detached = (initial[0], initial[1] + 1)
+        assert attachment_events(run_dir) == detached
+        screenshot(mac, run_dir / "manage-detached.png", title=session.TITLE)
+        close_settings(mac, child, FIRST)
+        press(mac, child, f"Manage {FIRST}")
+        session.wait(lambda: session.focused(mac, "Attach to edit", "AXButton"),
+                     "reopening actually detached settings leaves Attach focused", child)
+        assert attachment_events(run_dir) == detached
+        pointer_press(mac, child, "Attach to edit")
+        session.wait(lambda: session.focused(mac, "Session name", "AXTextField"),
+                     "explicit reattach focuses the name on the newly admitted writer", child)
+        attached = (detached[0] + 1, detached[1])
+        assert attachment_events(run_dir) == attached
+        screenshot(mac, run_dir / "manage-attached.png", title=session.TITLE)
+        reveal_control(mac, child, "Stop session")
+        pointer_press(mac, child, "Stop session")
+        session.wait(lambda: session.enabled_button(mac, "Start session"),
+                     "the newly admitted guarded writer can Stop", child)
+        reveal_control(mac, child, "Start session")
+        pointer_press(mac, child, "Start session")
+        session.wait(lambda: session.enabled_button(mac, "Stop session"),
+                     "the same guarded writer can Start", child)
+        assert attachment_events(run_dir) == attached
+        close_settings(mac, child, FIRST)
+    finally:
+        if not turn.finished.is_set():
+            turn.perform(None)
 
 
 def qualify_organizer(mac, child, run_dir, first, *others):
@@ -198,6 +311,13 @@ def qualify_lifecycle(mac, child, run_dir):
     membership(mac, child, SECOND, "Writing project", COLLECTION)
     in_sidebar(mac, child, COLLECTION)
     qualify_organizer(mac, child, run_dir, FIRST, SECOND)
+    press(mac, child, f"Manage {FIRST}")
+    if not session.enabled_button(mac, "Start session"):
+        reveal_control(mac, child, "Stop session")
+        press(mac, child, "Stop session")
+    session.wait(lambda: session.enabled_button(mac, "Start session"),
+                 "the loaded archive's real retained owner is stopped", child)
+    close_settings(mac, child, FIRST)
     qualify_archive(mac, child, run_dir, FIRST)
 
 
@@ -244,7 +364,7 @@ def export_transcript(mac, child, run_dir):
     for message in ("Hold the original session turn.", "Original partial response.", SEARCH):
         assert text.count(message) == 1, message
     assert FIRST_DRAFT not in text and SECOND_DRAFT not in text
-    press(mac, child, "Cancel")
+    close_settings(mac, child, FIRST)
 
 
 def qualify_archive(mac, child, run_dir, name):
@@ -252,12 +372,13 @@ def qualify_archive(mac, child, run_dir, name):
 
     def manage(action):
         press(mac, child, f"Manage {name}")
+        reveal_control(mac, child, action)
         press(mac, child, action)
 
     def confirm(title):
         session.wait(
             lambda: session.find(mac, title, "AXStaticText")
-            and not session.find(mac, "Manage session", "AXStaticText")
+            and not session.find(mac, "Manage session", "AXHeading")
             and session.enabled_button(mac, "Cancel"),
             f"{title} confirmation has replaced Manage session",
             child,
@@ -271,8 +392,9 @@ def qualify_archive(mac, child, run_dir, name):
                          "Cancel is the safe initial archive action", child)
             screenshot(mac, run_dir / "archive-confirmation.png", title=session.TITLE)
             pointer_press(mac, child, "Cancel")
-            session.wait(lambda: session.find(mac, "Manage session", "AXStaticText"),
+            session.wait(lambda: session.find(mac, "Manage session", "AXHeading"),
                          "cancelling Archive returns to these exact session settings", child)
+            reveal_control(mac, child, "Archive session")
             press(mac, child, "Archive session")
             confirm("Archive session")
         pointer_press(mac, child, "Archive session")
@@ -369,6 +491,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
             assert child.wait(timeout=20) == 0
             return {"size": list(dimensions), "measuredWindow": measured, "nativeTranscriptExport": True}
         if lifecycle_only:
+            qualify_managed_runtime(mac, child, run_dir, arrivals)
             qualify_lifecycle(mac, child, run_dir)
             assert arrivals.empty()
             session.dock_quit(Mac, app, child)
@@ -376,7 +499,8 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
             return {"size": list(dimensions), "measuredWindow": measured,
                     "loadedArchiveRestoreResume": True,
                     "retainedArchiveRestore": True,
-                    "sheetPointerActionsAndFocus": True, "providerCalls": 0}
+                    "sheetPointerActionsAndFocus": True, "providerCalls": 1,
+                    "passiveManageAndExplicitRetainedLease": True}
         active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
         active.perform(lambda stream: stream.message("Original partial response.", finalize=False))
         session.wait(lambda: session.transcript_contains(mac, "Original partial response."),
@@ -490,20 +614,23 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
                      "intentional clear of the validation draft", child)
         enter_library(mac, child)
         press(mac, child, f"Manage {SECOND}")
-        press(mac, child, "Rename and tag")
+        session.wait(lambda: session.focused(mac, "Session name", "AXTextField"),
+                     "existing editable settings", child)
         session.set_field(mac, "Session name", "AXTextField", RENAMED_SECOND)
         session.set_field(mac, "Tags", "AXTextField", TAG)
-        press(mac, child, "Save changes")
-        session.wait(lambda: session.enabled_button(mac, RENAMED_SECOND),
-                     "read back the revised session name", child)
+        reveal_control(mac, child, "Save details")
+        press(mac, child, "Save details")
+        session.wait(lambda: session.transcript_contains(mac, "Details saved."),
+                     "accepted session details", child)
+        close_settings(mac, child, RENAMED_SECOND)
         press(mac, child, f"Manage {RENAMED_SECOND}")
-        press(mac, child, "Rename and tag")
         session.wait(lambda: session.field_equals(mac, "Tags", "AXTextField", TAG),
                      "read back the revised tag", child)
-        press(mac, child, "Cancel")
-        session.wait(lambda: session.find(mac, "Manage session"),
-                     "Cancel from the child form returns to its original session settings", child)
-        press(mac, child, "Cancel")
+        reveal_control(mac, child, "Stop session")
+        press(mac, child, "Stop session")
+        session.wait(lambda: session.enabled_button(mac, "Start session"),
+                     "real retained stopped owner", child)
+        close_settings(mac, child, RENAMED_SECOND)
         qualify_archive(mac, child, run_dir, RENAMED_SECOND)
         assert arrivals.empty()
         session.dock_quit(Mac, app, child)

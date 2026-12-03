@@ -93,6 +93,7 @@ type resource =
   | Icon of Icon.t
   | Repl_glow
   | Collection_layers
+  | Manage_header_dots
 [@@deriving equal]
 
 type t = (resource * Asset.Source.t) list
@@ -102,11 +103,13 @@ let resource_file = function
   | Icon icon -> Icon.file icon
   | Repl_glow -> "repl-glow.svg"
   | Collection_layers -> "collection-layers.svg"
+  | Manage_header_dots -> "manage-header-dots.svg"
 ;;
 
 let load root =
   let resources =
-    [ Repl_glow; Collection_layers ] @ List.map Icon.all ~f:(fun icon -> Icon icon)
+    [ Repl_glow; Collection_layers; Manage_header_dots ]
+    @ List.map Icon.all ~f:(fun icon -> Icon icon)
   in
   List.filter_map resources ~f:(fun resource ->
     let name = resource_file resource in
@@ -221,4 +224,12 @@ let collection_layers t ~style =
       ~style
       (Gpuio.Icon.Config.create ~asset ~description:Image.Description.decorative ()
        |> Or_error.ok_exn))
+;;
+
+let manage_header_dots t ~style =
+  List.Assoc.find t Manage_header_dots ~equal:equal_resource
+  |> Option.map ~f:(fun asset ->
+    View.image
+      ~style
+      (Image.Config.create ~asset ~description:Image.Description.decorative ~fit:Fill ()))
 ;;

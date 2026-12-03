@@ -10,6 +10,7 @@ type t
 
 val initialize
   :  ?bounded_history:bool
+  -> ?observed_attachment:bool
   -> ?max_inbound_event_bytes:int
   -> Connection.t
   -> implementation_name:string
@@ -465,6 +466,13 @@ module Selected : sig
     -> still_selected:(unit -> bool)
     -> (t, Agent_protocol.Error.t) result
 
+  (** The verifier may suspend without using this connection. The physical lane
+      runs it before dispatch and rechecks the selected attachment afterward. *)
+  val with_dispatch_verification
+    :  t
+    -> verify:(unit -> (unit, Agent_protocol.Error.t) result)
+    -> t
+
   val reference : t -> Agent_protocol.Session_ref.t
   val generation : t -> int
 
@@ -473,6 +481,16 @@ module Selected : sig
   val attachment_id : t -> Agent_protocol.Id.Attachment.t
 
   val is_current : t -> bool
+
+  (** Detach exactly the selected writer through the guarded request lane. A
+      retired selection or retryable conflict leaves the handle available. *)
+  val detach : t -> (unit, Agent_protocol.Error.t) result
+
+  val archive
+    :  t
+    -> expected_revision:int64
+    -> (Agent_protocol.Method_result.Delete.t, Agent_protocol.Error.t) result
+
   val can_read : t -> (unit, Agent_protocol.Error.t) result
   val can_review_prompt_upgrade : t -> (unit, Agent_protocol.Error.t) result
 

@@ -78,3 +78,5 @@ val repl_glow : registered -> style:Gpuio.Style.t -> 'action Gpuio.View.t option
 
 (** Passive tone-colored layers for a collection cover. *)
 val collection_layers : registered -> style:Gpuio.Style.t -> 'action Gpuio.View.t option
+
+val manage_header_dots : registered -> style:Gpuio.Style.t -> 'action Gpuio.View.t option

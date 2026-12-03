@@ -5,6 +5,7 @@ lost send stays protected through access loss, unavailable receipt and verified 
 selected pending CAS reconnects with the original key and retires old children
 wrong host and wrong principal fence stale views while a held turn survives until verified reattachment
 retryable detach keeps the live handle and original key; borrowed quit closes only clients
+selected dispatch rechecks durable authority inside the lane and live view after it
 same-authority reinitialization invalidates earlier attachment and selection proofs
 quit cancels and joins an in-flight reconnect candidate
 owned quit releases durable storage and exact retained selection starts only on command

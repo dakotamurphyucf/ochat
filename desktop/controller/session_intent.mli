@@ -20,6 +20,7 @@ module Mutation : sig
     | Stop
     | Send
     | Cancel
+    | Archive
     | Detach
     | Cancel_pending
     | Replace_pending

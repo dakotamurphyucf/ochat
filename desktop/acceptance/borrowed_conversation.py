@@ -35,9 +35,11 @@ def write_credential(file, value):
 
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
           provider_endpoint, arrivals):
-    from library import activate, choose, choose_session, export_sandbox, in_sidebar, open_shortcut, press, save_transcript
+    from library import (activate, choose, choose_session, export_sandbox, in_sidebar,
+                         open_shortcut, press, reveal_control, save_transcript)
     from test_agent_chat import Mac
     from test_canvas import screenshot
+    from test_gallery import element_rect
     from test_gallery_desktop_macos import panel_key
 
     wait = session.wait
@@ -292,15 +294,36 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         # Library owns this read access and must stop displaying it when idle.
         host(HOST, in_library=True)
         press(mac, child, f"Manage {REMOTE}")
-        wait(lambda: enabled(mac, "Export text") and not enabled(mac, "Rename and tag"),
-             "transcript reader can export without mutation controls", child)
+        wait(lambda: contains(mac, "Browsing only on this host.")
+             and contains(mac, "This approval cannot view projects or collections.")
+             and session.focused(mac, "Close session settings", "AXButton"),
+             "the actual scoped reader is browse-only", child)
+        for control in ("Attach to edit", "Save details", "Start session", "Stop session", "Detach"):
+            assert not enabled(mac, control), control
+        capture("read-only-manage-session")
+        reveal_control(mac, child, "Export text")
         text = save_transcript(mac, child, run_dir)
         assert "Borrowed host completed operation 1." in text
         assert all(draft not in text for draft in (LOCAL_DRAFT, REMOTE_DRAFT, ALTERNATE_DRAFT))
-        press(mac, child, "Done")
-        wait(lambda: not session.find(mac, "Export text", "AXButton")
-             and enabled(mac, f"Manage {REMOTE}"),
-             "closing the reader form restores the Library", child)
+        replace_approval()
+        wait(lambda: contains(mac, "Session unavailable")
+             and contains(mac, "Verify the saved host and account to inspect this session.")
+             and not session.find(mac, "Session name", "AXTextField")
+             and not enabled(mac, "Export text")
+             and session.focused(mac, "Close session settings", "AXButton"),
+             "a quiet approval replacement fences the open read-only form", child, timeout=5)
+        with session.retained(mac, mac.wait_find(TITLE, "Close session settings", "AXButton")) as close:
+            _, close_y, _, close_height = element_rect(mac, close)
+        with session.retained(mac, mac.wait_find(
+            TITLE, "Verify the saved host and account to inspect this session."
+        )) as guidance:
+            _, text_y, _, text_height = element_rect(mac, guidance)
+        assert text_height > 0 and text_y >= close_y + close_height + 20, (
+            close_y, close_height, text_y, text_height
+        )
+        capture("revoked-manage-session")
+        press(mac, child, "Close session settings")
+        host(HOST, in_library=True)
         query = "Borrowed host completed operation 1"
         session.set_field(mac, "Search this runtime", "AXTextField", query)
         wait(lambda: session.focused(mac, "Search this runtime", "AXTextField")
@@ -343,6 +366,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "manageOriginalProfileAndReturn": True, "revokedSidebarFenced": True,
         "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
         "borrowedOperationSurvivedQuit": True, "readOnlyTranscriptExport": True,
+        "readOnlyManageAndQuietApprovalFence": True,
     }
 
 

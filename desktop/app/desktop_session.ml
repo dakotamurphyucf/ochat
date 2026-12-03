@@ -21,7 +21,11 @@ let open_ runtime ~clock ~selection ~mode ?can_dispatch () =
   let first_message_may_start =
     match selection with
     | Controller.Selection.Create _ | Create_verified _ -> true
-    | Attach _ | Attach_verified _ | Select_retained _ -> false
+    | Attach _
+    | Attach_verified _
+    | Attach_verified_writer _
+    | Select_retained _
+    | Select_retained_writer _ -> false
   in
   let%bind controller =
     Controller.open_session ~clock ~runtime ~selection ~mode ?can_dispatch ()
@@ -166,7 +170,7 @@ let needs_reopen t =
   Option.exists (state t) ~f:(fun state ->
     match Controller.State.view state with
     | Access_fenced _ -> (not t.guarded) || Controller.State.can_reconnect_verified state
-    | Failed _ | Recovering (_, Failed _) ->
+    | Detached | Failed _ | Recovering (_, Failed _) ->
       List.is_empty (Controller.State.pending state)
     | _ -> false)
 ;;

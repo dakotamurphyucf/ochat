@@ -29,6 +29,14 @@ module Scope : sig
   (** Browse the exact verified authority of a runtime already opened by this app. *)
   val embedded : Ochat_desktop_session.Session_runtime.t -> current:(unit -> bool) -> t
 
+  type identity = private
+    { approval : approval
+    ; server_id : P.Id.Server.t
+    ; principal_id : P.Id.Principal.t
+    ; authentication_kind : string
+    }
+
+  val identity : t -> identity
   val server_id : t -> P.Id.Server.t
   val is_current : t -> bool
   val has_scope : t -> P.Scope.t -> bool
@@ -63,6 +71,13 @@ module Scope : sig
 
   val reconcile : t -> pending -> (P.Command_receipt.t, P.Error.t) Result.t
 end
+
+(** Verify the exact indexed/active lifecycle using a bounded non-activating
+    observation. Transcript data from the response is not retained. *)
+val session_status
+  :  Scope.t
+  -> P.Session_ref.t
+  -> (P.Session.t * P.Session_lifecycle.Observation.t, P.Error.t) Result.t
 
 module Offered : sig
   (** A catalog row received for a particular verified authority incarnation. *)

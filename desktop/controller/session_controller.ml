@@ -7,7 +7,9 @@ module Selection = struct
     | Create of P.Session.Spec.t
     | Attach of P.Session_ref.t
     | Select_retained of P.Session_lifecycle.Expected.t
+    | Select_retained_writer of P.Session_lifecycle.Expected.t
     | Attach_verified of P.Session_lifecycle.Expected.t
+    | Attach_verified_writer of P.Session_lifecycle.Expected.t
     | Create_verified of
         { spec : P.Session.Spec.t
         ; prompt_revision : P.Id.Prompt_revision.t
@@ -44,6 +46,7 @@ type t =
   { runtime : Session_runtime.t
   ; clock : clock
   ; mode : P.Session.attachment_mode
+  ; requires_writer : bool
   ; history_budget : P.History_budget.t
   ; max_inbound_event_bytes : int option
   ; reconnect_policy : C.Reconnect.policy option
@@ -223,9 +226,16 @@ let admit t ~binding ?still_current run =
     Ok (schedule t ~binding ?still_current ~work:Running ~response ~resolve run)
 ;;
 
+let uses_observed_attach t =
+  t.requires_writer || Session_runtime.guarded_attachment t.runtime
+;;
+
 let new_connection t =
   match
-    Session_runtime.connect t.runtime ~max_inbound_event_bytes:t.max_inbound_event_bytes
+    Session_runtime.connect
+      ~observed_attachment:t.requires_writer
+      t.runtime
+      ~max_inbound_event_bytes:t.max_inbound_event_bytes
   with
   | Ok _ as success -> success
   | Error (Unavailable failure) -> Error failure
@@ -255,7 +265,7 @@ let reference t session_id = P.Session_ref.create ~server_id:(server_id t) ~sess
 
 let refresh t manager projection =
   let session = (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session in
-  if Session_runtime.guarded_attachment t.runtime && is_fenced t
+  if uses_observed_attach t && is_fenced t
   then ()
   else if
     Option.exists t.observed ~f:(fun expected ->
@@ -313,9 +323,14 @@ let attach_observed
            "This account cannot view the selected transcript.")
     else (
       match t.mode with
+      | Read_only when t.requires_writer ->
+        Error (P.Error.invalid_request "An edit request requires a writer attachment.")
       | Read_only -> Ok A.Mode.Read_only
       | Read_write when P.Principal.has_scope principal Send_messages ->
         Ok A.Mode.Read_write
+      | Read_write when t.requires_writer ->
+        Error
+          (error Permission_denied ~retryable:false "This account cannot attach to edit.")
       | Read_write -> Ok A.Mode.Read_only
       | Owner_read_write ->
         Error
@@ -400,7 +415,7 @@ let attach t ?(can_dispatch = fun () -> Ok ()) ~client_scope reference =
         match can_dispatch () with
         | Error failure -> Outcome.Rejected failure
         | Ok () ->
-          let guarded = Session_runtime.guarded_attachment t.runtime in
+          let guarded = uses_observed_attach t in
           let connection_lost () =
             Option.iter t.manager ~f:(fun _ ->
               fence
@@ -569,10 +584,10 @@ let open_selection t ~client_scope ~can_dispatch selection =
   in
   match selection with
   | Selection.Attach target when not guarded -> attach_existing target
-  | Attach_verified expected when guarded ->
+  | (Attach_verified expected | Attach_verified_writer expected) when guarded ->
     t.observed <- Some expected;
     attach_existing (P.Session_lifecycle.Expected.reference expected)
-  | Select_retained expected when not guarded ->
+  | (Select_retained expected | Select_retained_writer expected) when not guarded ->
     let target = P.Session_lifecycle.Expected.reference expected in
     if not (P.Id.Server.equal (P.Session_ref.server_id target) (server_id t))
     then
@@ -584,15 +599,25 @@ let open_selection t ~client_scope ~can_dispatch selection =
            "retained session belongs to another host")
     else (
       t.reference <- Some target;
-      match Session_runtime.select_retained t.runtime expected with
-      | Ok () -> attach_existing target
+      match
+        Result.bind (can_dispatch ()) ~f:(fun () ->
+          Session_runtime.select_retained t.runtime expected)
+      with
+      | Ok () ->
+        if t.requires_writer then t.observed <- Some expected;
+        attach_existing target
       | Error failure ->
         if is_access_error failure then fence t failure else set_view t (Failed failure))
   | Create spec when not guarded -> create_selected spec
   | Create_verified { spec; prompt_revision } when guarded ->
     create_selected ~prompt_revision spec
-  | Attach _ | Attach_verified _ | Select_retained _ | Create _ | Create_verified _ ->
-    invalid_selection ()
+  | Attach _
+  | Attach_verified _
+  | Attach_verified_writer _
+  | Select_retained _
+  | Select_retained_writer _
+  | Create _
+  | Create_verified _ -> invalid_selection ()
 ;;
 
 let close_manager t =
@@ -603,7 +628,7 @@ let close_manager t =
 
 let cleanup t =
   Session_view.stop t.view;
-  if Session_runtime.guarded_attachment t.runtime
+  if uses_observed_attach t
   then
     t.retired_dispatches
     <- Option.value_map t.manager ~default:[] ~f:C.Reconnect.pending_commands;
@@ -632,8 +657,7 @@ let run t ~finish selection ~can_dispatch ~quitting =
       ignore (Eio.Stream.take_nonblocking t.jobs : (Eio.Switch.t -> unit) option);
       t.work <- Idle;
       t.reference <- None;
-      if not (Session_runtime.guarded_attachment t.runtime)
-      then Session_intent.clear t.intents;
+      if not (uses_observed_attach t) then Session_intent.clear t.intents;
       Eio.Promise.resolve finish ())
     ~f:(fun () ->
       try
@@ -687,6 +711,10 @@ let open_session
     { runtime
     ; clock = Clock clock
     ; mode
+    ; requires_writer =
+        (match selection with
+         | Selection.Attach_verified_writer _ | Select_retained_writer _ -> true
+         | _ -> false)
     ; history_budget
     ; max_inbound_event_bytes
     ; reconnect_policy
@@ -989,7 +1017,7 @@ let accept_receipt t token receipt =
      set_view t (current t)
    | Failed (mutation, failure) ->
      (match mutation, current t with
-      | (Create | Detach), _ -> set_view t (Failed failure)
+      | Create, _ -> set_view t (Failed failure)
       | (Attach | Guarded_attach), Created_unattached (target, _) ->
         set_view t (Created_unattached (target, Some failure))
       | (Attach | Guarded_attach), _ -> set_view t (Failed failure)
@@ -999,7 +1027,9 @@ let accept_receipt t token receipt =
      t.reference <- Some target;
      set_view t (Created_unattached (target, None))
    | Recovered_attach -> update_attachment None
-   | Recovered_detach -> set_view t Detached);
+   | Recovered_detach ->
+     close_manager t;
+     set_view t Detached);
   receipt
 ;;
 
@@ -1061,6 +1091,15 @@ module Selected = struct
 
   let acquire controller ~binding =
     acquire_if controller ~binding ~eligible:(fun () -> true)
+  ;;
+
+  let acquire_current controller ~binding ~still_selected =
+    let%map.Result selected = acquire_if controller ~binding ~eligible:still_selected in
+    let client =
+      Client.with_dispatch_verification selected.client ~verify:(fun () ->
+        verify_admission controller)
+    in
+    { selected with client }
   ;;
 
   let reference t = Client.reference t.client
@@ -1169,6 +1208,68 @@ module Selected = struct
               ~before
               ~pending:(fun () -> Client.pending_commands t.client)
               result)))
+  ;;
+
+  let detach t ~receipt_binding =
+    let open Result.Let_syntax in
+    let controller = t.controller in
+    let%bind () = check_binding controller receipt_binding in
+    let%bind _ = writable controller in
+    if has_pending controller Detach
+    then Error (unresolved ())
+    else
+      admit controller ~binding:receipt_binding (fun _ ->
+        match verify_admission controller with
+        | Error failure -> Outcome.Rejected failure
+        | Ok () ->
+          let before = Client.pending_commands t.client in
+          run_mutation controller (fun () ->
+            let result = Client.detach t.client in
+            let outcome =
+              settle_command
+                controller
+                Detach
+                ~before
+                ~pending:(fun () -> Client.pending_commands t.client)
+                result
+            in
+            (match outcome with
+             | Accepted () ->
+               close_manager controller;
+               set_view controller Detached
+             | Rejected _ | Uncertain _ -> ());
+            outcome))
+  ;;
+
+  let archive t ~receipt_binding ~expected_revision =
+    let open Result.Let_syntax in
+    let controller = t.controller in
+    let%bind () = check_binding controller receipt_binding in
+    let%bind _ = writable controller in
+    if has_pending controller Archive
+    then Error (unresolved ())
+    else
+      admit controller ~binding:receipt_binding (fun _ ->
+        match verify_admission controller with
+        | Error failure -> Outcome.Rejected failure
+        | Ok () ->
+          let before = Client.pending_commands t.client in
+          run_mutation controller (fun () ->
+            let result = Client.archive t.client ~expected_revision in
+            let outcome =
+              settle_command
+                controller
+                Archive
+                ~before
+                ~pending:(fun () -> Client.pending_commands t.client)
+                result
+            in
+            (match outcome with
+             | Accepted _ ->
+               close_manager controller;
+               set_view controller Detached
+             | Rejected _ | Uncertain _ -> ());
+            outcome))
   ;;
 
   let write t ?receipt_binding ?on_prepare ?on_accept command =

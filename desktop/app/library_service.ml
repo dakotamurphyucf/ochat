@@ -72,7 +72,22 @@ module Scope = struct
             error))
   ;;
 
-  let server_id t = t.server_id
+  type identity =
+    { approval : approval
+    ; server_id : P.Id.Server.t
+    ; principal_id : P.Id.Principal.t
+    ; authentication_kind : string
+    }
+
+  let identity (t : t) =
+    { approval = t.approval
+    ; server_id = t.server_id
+    ; principal_id = t.principal_id
+    ; authentication_kind = t.authentication_kind
+    }
+  ;;
+
+  let server_id (t : t) = t.server_id
   let is_current t = t.current ()
   let restrict t ~current = { t with current = (fun () -> t.current () && current ()) }
 
@@ -95,7 +110,7 @@ module Scope = struct
 
   let is_verified t = verified t (fun _ -> true)
 
-  let same_approval left right =
+  let same_approval (left : t) (right : t) =
     P.Id.Server.equal left.server_id right.server_id
     && P.Id.Principal.equal left.principal_id right.principal_id
     && String.equal left.authentication_kind right.authentication_kind
@@ -135,7 +150,7 @@ module Scope = struct
 
   let check t = publish t Fn.ignore
 
-  let matches t (initialized : P.Initialize.Response.t) =
+  let matches (t : t) (initialized : P.Initialize.Response.t) =
     P.Id.Server.equal t.server_id initialized.server_id
     && P.Id.Principal.equal t.principal_id initialized.principal.id
     && String.equal t.authentication_kind initialized.principal.authentication_kind
@@ -213,6 +228,38 @@ module Scope = struct
         C.Connection.reconcile connection pending.command)
   ;;
 end
+
+let session_status scope reference =
+  let module Lifecycle = P.Session_lifecycle in
+  let open Result.Let_syntax in
+  if not (P.Id.Server.equal (Scope.server_id scope) (P.Session_ref.server_id reference))
+  then Error (denied "This session belongs to another runtime.")
+  else
+    Scope.read scope (fun connection ->
+      let session_id = P.Session_ref.session_id reference in
+      let history =
+        P.History.Window_request.{ position = Tail 1; limit = 1; effective = false }
+      in
+      match
+        C.Connection.request
+          connection
+          (Session_get { session_id; history = Some history })
+      with
+      | Error _ as error -> error
+      | Ok (Session_get snapshot) ->
+        let fields = P.Public.Snapshot.fields snapshot in
+        (match fields.lifecycle with
+         | Some lifecycle
+           when Lifecycle.Observation.matches_session lifecycle fields.session
+                && P.Session_ref.equal
+                     reference
+                     (Lifecycle.Expected.reference
+                        (Lifecycle.Observation.expected lifecycle)) ->
+           Ok (fields.session, lifecycle)
+         | Some _ | None ->
+           Error (denied "The host did not verify this session lifecycle."))
+      | Ok _ -> Error (P.Error.invalid_request "Unexpected session observation."))
+;;
 
 module Offered = struct
   type 'a t =
@@ -351,43 +398,21 @@ module Selection = struct
   ;;
 
   let for_retained scope reference =
+    let module Lifecycle = P.Session_lifecycle in
     let open Result.Let_syntax in
-    if not (P.Id.Server.equal (Scope.server_id scope) (P.Session_ref.server_id reference))
-    then Error (denied "This session belongs to another runtime.")
-    else
-      Scope.read scope (fun connection ->
-        let session_id = P.Session_ref.session_id reference in
-        let history =
-          P.History.Window_request.{ position = Tail 1; limit = 1; effective = false }
-        in
-        match
-          C.Connection.request
-            connection
-            (Session_get { session_id; history = Some history })
-        with
-        | Error _ as error -> error
-        | Ok (Session_get snapshot) ->
-          let fields = P.Public.Snapshot.fields snapshot in
-          (match fields.lifecycle with
-           | Some lifecycle
-             when P.Session_lifecycle.Observation.matches_session lifecycle fields.session
-                  && P.Session_lifecycle.Result.Status.equal
-                       (P.Session_lifecycle.Observation.status lifecycle)
-                       Active
-                  && P.Session_lifecycle.Result.Admission.equal
-                       (P.Session_lifecycle.Observation.admission lifecycle)
-                       Automatic ->
-             let expected = P.Session_lifecycle.Observation.expected lifecycle in
-             if
-               P.Session_ref.equal
-                 reference
-                 (P.Session_lifecycle.Expected.reference expected)
-             then Ok { scope; subject = Retained { expected; session = fields.session } }
-             else Error (denied "The host returned a different session selection.")
-           | Some _ | None ->
-             Error
-               (P.Error.invalid_request "The session lifecycle could not be verified."))
-        | Ok _ -> Error (P.Error.invalid_request "Unexpected retained-session result."))
+    let%bind session, lifecycle = session_status scope reference in
+    if
+      Lifecycle.Result.Status.equal (Lifecycle.Observation.status lifecycle) Active
+      && Lifecycle.Result.Admission.equal
+           (Lifecycle.Observation.admission lifecycle)
+           Automatic
+    then
+      Ok
+        { scope
+        ; subject =
+            Retained { expected = Lifecycle.Observation.expected lifecycle; session }
+        }
+    else Error (P.Error.invalid_request "The session lifecycle could not be verified.")
   ;;
 
   let create_spec t ~(defaults : P.Session.Spec.t) ~name =

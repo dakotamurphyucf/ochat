@@ -7,7 +7,9 @@ module Selection : sig
     | Create of Agent_protocol.Session.Spec.t
     | Attach of Agent_protocol.Session_ref.t
     | Select_retained of Agent_protocol.Session_lifecycle.Expected.t
+    | Select_retained_writer of Agent_protocol.Session_lifecycle.Expected.t
     | Attach_verified of Agent_protocol.Session_lifecycle.Expected.t
+    | Attach_verified_writer of Agent_protocol.Session_lifecycle.Expected.t
     | Create_verified of
         { spec : Agent_protocol.Session.Spec.t
         ; prompt_revision : Agent_protocol.Id.Prompt_revision.t
@@ -210,6 +212,16 @@ module Selected : sig
   type t
 
   val acquire : controller -> binding:Binding.t -> (t, Agent_protocol.Error.t) result
+
+  (** Verify the runtime's current authority in the request lane, where its
+      physical client still matches. [still_selected] must never suspend and is
+      rechecked after that verification. *)
+  val acquire_current
+    :  controller
+    -> binding:Binding.t
+    -> still_selected:(unit -> bool)
+    -> (t, Agent_protocol.Error.t) result
+
   val reference : t -> Agent_protocol.Session_ref.t
   val generation : t -> int
 
@@ -244,6 +256,21 @@ module Selected : sig
     -> ?on_accept:('a -> unit)
     -> 'a Agent_client.Reconnect.Selected.write
     -> ('a Outcome.t Request.t, Agent_protocol.Error.t) result
+
+  (** Successful detach retires the manager. A retryable conflict keeps the
+      original lease and key. Settlement is delivered to the app owner. *)
+  val detach
+    :  t
+    -> receipt_binding:Binding.t
+    -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
+
+  val archive
+    :  t
+    -> receipt_binding:Binding.t
+    -> expected_revision:int64
+    -> ( Agent_protocol.Method_result.Delete.t Outcome.t Request.t
+         , Agent_protocol.Error.t )
+         result
 
   (** Intentionally send a new message while keeping each reviewed uncertain send
       available for reconciliation. The supplied tokens must cover exactly the

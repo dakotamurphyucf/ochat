@@ -554,6 +554,11 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
       with_controller runtime (Attach_verified stale) ~f:(fun _ _ -> function
         | Unattached (_, Some { code = Conflict; _ }) -> ()
         | _ -> failwith "changed incarnation was not rejected before publication");
+      with_controller runtime (Attach_verified_writer expected) ~f:(fun _ _ -> function
+        | Unattached (_, Some { code = Permission_denied; _ }) -> ()
+        | Access_fenced { code = Permission_denied; _ } -> ()
+        | _ ->
+          failwith "the explicit edit request admitted an unrequested read-only lease");
       with_controller runtime (Attach_verified expected) ~f:(fun owner binding -> function
         | Ready { mode = Read_only; _ } ->
           let labels = Controller.borrowed_labels owner |> Option.value_exn in

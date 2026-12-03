@@ -115,6 +115,7 @@ let for_command ~session ~attachment_id command =
       (same_session request.session_id && same_attachment request.attachment_id)
   | Session_runs request -> select (read ()) (same_reference request.session)
   | Session_run request -> select (read ()) (same_reference request.session)
+  | Session_detach { session_id; attachment_id; _ }
   | Session_start { session_id; attachment_id; _ }
   | Session_cancel_operation { session_id; attachment_id; _ }
   | Session_send_message { session_id; attachment_id; _ }
@@ -126,6 +127,10 @@ let for_command ~session ~attachment_id command =
   | Session_update_metadata { session_id; attachment_id; _ }
   | Session_run_start { session_id; attachment_id; _ } ->
     attachment_write ~session_id ~attachment_id
+  | Session_delete ({ policy = Archive; _ } as request) ->
+    select
+      { scopes = [ Delete_sessions ]; feature = None; attachment = Writer; writes = true }
+      (same_session request.session_id && same_attachment request.attachment_id)
   | Session_stop request ->
     select stop (same_session request.session_id && same_attachment request.attachment_id)
   | Session_update_organization request ->

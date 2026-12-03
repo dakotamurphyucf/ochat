@@ -1378,7 +1378,30 @@ let detach_and_borrowed_quit () =
            let binding = Controller.bind first |> ok in
            let state, _ = ready binding in
            let target = State.session state |> Option.value_exn in
-           let detach () = Controller.detach first ~binding |> ok |> await binding in
+           let view = Controller.bind first |> ok in
+           let selected =
+             Controller.Selected.acquire_current
+               first
+               ~binding:view
+               ~still_selected:(fun () -> true)
+             |> ok
+           in
+           Binding.close view;
+           let retired =
+             Controller.Selected.detach selected ~receipt_binding:binding
+             |> ok
+             |> await binding
+           in
+           (match retired with
+            | Rejected _ -> [%test_eq: int] (List.length !detaches) 0
+            | _ -> failwith "a retired management sheet sent a detach");
+           let view = Controller.bind first |> ok in
+           let detach () =
+             let selected = Controller.Selected.acquire first ~binding:view |> ok in
+             Controller.Selected.detach selected ~receipt_binding:binding
+             |> ok
+             |> await binding
+           in
            (match detach () with
             | Rejected { code = Conflict; retryable = true; _ } -> ()
             | _ -> failwith "expected retryable detach");
@@ -1426,6 +1449,109 @@ let detach_and_borrowed_quit () =
   print_endline
     "retryable detach keeps the live handle and original key; borrowed quit closes only \
      clients"
+;;
+
+let selected_dispatch_verification () =
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+    (fun env options peer ->
+       let lane_held, hold_lane = Eio.Promise.create () in
+       let lane_release, release_lane = Eio.Promise.create () in
+       let detaches = ref 0 in
+       peer.on_request
+       <- (fun command ~forward ->
+            match command with
+            | Server_info ->
+              Eio.Promise.resolve hold_lane ();
+              Eio.Promise.await lane_release;
+              forward ()
+            | Session_detach _ ->
+              Int.incr detaches;
+              forward ()
+            | _ -> forward ());
+       let connection = Harness.connect peer () |> ok in
+       Exn.protect
+         ~finally:(fun () -> C.Connection.close connection)
+         ~f:(fun () ->
+           ignore
+             (C.Session_handle.initialize
+                connection
+                ~implementation_name:"desktop-late-authority-test"
+                ~implementation_version:"dev"
+              |> ok
+              : P.Initialize.Response.t);
+           Eio.Switch.run (fun sw ->
+             let handle =
+               C.Session_handle.create
+                 ~sw
+                 ~clock:(Eio.Stdenv.clock env)
+                 ~connection
+                 ~spec:(Embedded.session_spec options |> ok)
+                 ~mode:Read_write
+                 ~subscribe:false
+                 ()
+               |> ok
+             in
+             let module Selected = C.Session_handle.Selected in
+             let approval_current = ref true in
+             let view_current = ref true in
+             let selected () =
+               Selected.create handle ~still_selected:(fun () -> !view_current) |> ok
+             in
+             let verified = ref false in
+             let guarded =
+               Selected.with_dispatch_verification (selected ()) ~verify:(fun () ->
+                 verified := true;
+                 if !approval_current
+                 then Ok ()
+                 else
+                   Error
+                     (P.Error.create
+                        Permission_denied
+                        ~message:"test durable approval was replaced"
+                        ~retryable:false
+                        ()))
+             in
+             let occupies_lane =
+               Eio.Fiber.fork_promise ~sw (fun () ->
+                 C.Connection.request connection Server_info)
+             in
+             Eio.Promise.await lane_held;
+             let queued, queue = Eio.Promise.create () in
+             let detach =
+               Eio.Fiber.fork_promise ~sw (fun () ->
+                 Eio.Promise.resolve queue ();
+                 Selected.detach guarded)
+             in
+             Eio.Promise.await queued;
+             assert (not !verified);
+             approval_current := false;
+             Eio.Promise.resolve release_lane ();
+             ignore (Eio.Promise.await_exn occupies_lane |> ok : P.Public.Result.t);
+             expect_code Permission_denied (Eio.Promise.await_exn detach);
+             assert !verified;
+             [%test_eq: int] !detaches 0;
+             let verifying, verify = Eio.Promise.create () in
+             let resume, finish = Eio.Promise.create () in
+             let guarded =
+               Selected.with_dispatch_verification (selected ()) ~verify:(fun () ->
+                 Eio.Promise.resolve verify ();
+                 Eio.Promise.await resume;
+                 Ok ())
+             in
+             let detach =
+               Eio.Fiber.fork_promise ~sw (fun () -> Selected.detach guarded)
+             in
+             Eio.Promise.await verifying;
+             view_current := false;
+             Eio.Promise.resolve finish ();
+             expect_code Interrupted (Eio.Promise.await_exn detach);
+             [%test_eq: int] !detaches 0;
+             view_current := true;
+             Selected.detach (selected ()) |> ok;
+             [%test_eq: int] !detaches 1)));
+  print_endline
+    "selected dispatch rechecks durable authority inside the lane and live view after it"
 ;;
 
 let obsolete_initialization () =
@@ -1683,10 +1809,18 @@ let reopen_owned_host () =
     in
     Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
       let controller =
-        start_controller env runtime (Select_retained expected) Read_write
+        start_controller env runtime (Select_retained_writer expected) Read_write
       in
       let binding = Controller.bind controller |> ok in
-      let state, (projection, _) = ready binding in
+      let state, (projection, mode) = ready binding in
+      assert (P.Session.equal_attachment_mode mode Read_write);
+      let admitted =
+        (fields projection).lifecycle
+        |> Option.value_exn
+        |> P.Session_lifecycle.Observation.expected
+      in
+      let module Expected = P.Session_lifecycle.Expected in
+      [%test_eq: int] (Expected.generation admitted) (Expected.generation expected);
       [%test_eq: P.Session_ref.t] (State.session state |> Option.value_exn) target;
       (match (fields projection).session.observed_state with
        | Stopped -> ()
@@ -1897,6 +2031,7 @@ let () =
   selected_pending_workflow ();
   authority_fence ();
   detach_and_borrowed_quit ();
+  selected_dispatch_verification ();
   obsolete_initialization ();
   quit_during_reconnect ();
   reopen_owned_host ();

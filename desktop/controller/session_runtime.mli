@@ -78,9 +78,12 @@ type connection_failure =
   | Authority_changed of Agent_protocol.Error.t
 
 (** A fresh bounded connection, verified against the expected identity and
-    transferred to the caller. On failure the candidate is closed here. *)
+    transferred to the caller. [observed_attachment] also requires that the
+    physical connection negotiate guarded attachment. On failure the candidate
+    is closed here. *)
 val connect
-  :  t
+  :  ?observed_attachment:bool
+  -> t
   -> max_inbound_event_bytes:int option
   -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
        , connection_failure )

@@ -82,8 +82,26 @@ let create ~env ~app ~local_startup =
     ; stop_library_observer = None
     ; organizer =
         lazy
-          (Library_organizer.create
+          (let owners =
+             Desktop_manage_owners.create
+               ~scope:(App.scope app)
+               ~clock:env
+               ~local:(fun () -> t.host)
+               ~borrowed:t.borrowed
+               ~pool:owned
+               ~before_renew:(fun owner ->
+                 if
+                   Option.exists t.active ~f:(fun view ->
+                     phys_equal (Conversation.owner view) owner)
+                 then (
+                   Option.iter t.active ~f:Conversation.retire;
+                   t.active <- None;
+                   Windows.retire_observer t.windows))
+               ~changed:(fun () -> publish t)
+           in
+           Library_organizer.create
              ~browser:library
+             ~owners
              ~scope:(App.scope app)
              ~clock:env
              ~current:(fun () -> Workbench.Route.equal t.route Library)
@@ -237,7 +255,7 @@ let stop_library_observation t =
 let fence_library t error =
   Desktop_sidebar.clear t.sidebar;
   retire_chooser t;
-  Library_organizer.hide (organizer t);
+  Library_organizer.fence (organizer t);
   Library_browser.deny t.library error;
   publish t
 ;;

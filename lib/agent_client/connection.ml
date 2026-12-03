@@ -1279,12 +1279,14 @@ module Selected_session = struct
     ; mode : P.Session.attachment_mode
     ; session : P.Session_ref.t
     ; attachment_id : P.Id.Attachment.t
+    ; verify_dispatch : (unit -> (unit, P.Error.t) result) option
     }
 
   let create connection ~guard ~mode ~session ~attachment_id =
-    { connection; guard; mode; session; attachment_id }
+    { connection; guard; mode; session; attachment_id; verify_dispatch = None }
   ;;
 
+  let with_dispatch_verification t ~verify = { t with verify_dispatch = Some verify }
   let is_current t = selection_is_current t.connection t.guard
   let admitted_as t = t.guard.initialized_as
 
@@ -1301,6 +1303,13 @@ module Selected_session = struct
     in
     with_request_lock t.connection (fun () ->
       let%bind () = require t access in
+      let%bind () =
+        match t.verify_dispatch with
+        | None -> Ok ()
+        | Some verify ->
+          let%bind () = verify () in
+          require t access
+      in
       let result = non_history_response (request_locked t.connection command) in
       (* Discard read results after selection retirement. Mutation results
          still belong to the original admitted request and its receipt. *)

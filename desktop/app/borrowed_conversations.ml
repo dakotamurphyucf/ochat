@@ -164,6 +164,11 @@ let find_owner t host reference =
     reference
 ;;
 
+let find_profile_owner t profile reference =
+  Option.bind (Borrowed_runtimes.current t.runtimes profile) ~f:(fun host ->
+    find_owner t host reference)
+;;
+
 let editable owned =
   match Desktop_session.current (Conversation.session owned) with
   | Some (_, Read_write) | None -> true
@@ -435,9 +440,19 @@ let ready_or_pending opened =
       Error failure))
 ;;
 
-let select t host target ~still_selected =
+let select ?(require_writer = false) t host target ~still_selected =
   let%bind.Result { Borrowed_target.selection; agent; workspace } =
     Borrowed_target.choice target
+  in
+  let%bind.Result selection =
+    if not require_writer
+    then Ok selection
+    else (
+      match selection with
+      | Attach_verified expected ->
+        Ok (Controller.Selection.Attach_verified_writer expected)
+      | _ ->
+        Error (P.Error.invalid_request "Choose a retained session to attach for editing."))
   in
   let%bind.Result opened =
     open_choice t host ~still_selected ~selection ~agent ~workspace

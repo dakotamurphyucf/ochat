@@ -65,6 +65,7 @@ let initialize_with_features
 
 let initialize
       ?(bounded_history = false)
+      ?(observed_attachment = false)
       ?max_inbound_event_bytes
       connection
       ~implementation_name
@@ -92,7 +93,11 @@ let initialize
          ; Agent_protocol.Recurrence_control.Features.control
          ]
        @ List.filter_opt
-           [ Option.some_if bounded_history Agent_protocol.History_budget.feature ])
+           [ Option.some_if bounded_history Agent_protocol.History_budget.feature
+           ; Option.some_if
+               observed_attachment
+               Agent_protocol.Session_lifecycle.Observed_attach.feature
+           ])
 ;;
 
 let history_unavailable () =
@@ -1237,9 +1242,10 @@ let download_blob t ~blob ~output =
     ~output
 ;;
 
-let delete t ~expected_revision ~policy ~confirmation =
+let delete_on t ~request_on ~expected_revision ~policy ~confirmation =
   mutation_command
     t
+    ~request_on
     (fun idempotency_key ->
        Session_delete
          { session_id = t.session_id
@@ -1254,22 +1260,25 @@ let delete t ~expected_revision ~policy ~confirmation =
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected delete result"))
 ;;
 
-let detach t =
+let delete t = delete_on t ~request_on:(request t)
+
+let detach_on t ~request_on =
   Result.bind
-    (Connection.request_without_history
-       t.connection
-       (Session_detach
+    (request_on
+       (Agent_protocol.Command.Session_detach
           { session_id = t.session_id
           ; attachment_id = t.attachment.id
           ; idempotency_key = t.detach_key
           }))
     ~f:(function
-      | Session_detach _ ->
+      | Agent_protocol.Method_result.Session_detach _ ->
         Eio.Mutex.use_rw ~protect:true t.mutex (fun () -> t.detached <- true);
         mark_closed t;
         Ok ()
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected detach result"))
 ;;
+
+let detach t = detach_on t ~request_on:(Connection.request_without_history t.connection)
 
 let close t =
   let attempt =
@@ -1468,11 +1477,28 @@ module Selected = struct
     | Some _, None | None, _ -> unavailable ()
   ;;
 
+  let with_dispatch_verification t ~verify =
+    { t with lane = Lane.with_dispatch_verification t.lane ~verify }
+  ;;
+
   let reference t = t.reference
   let generation t = t.generation
   let attachment_id t = t.attachment_id
   let is_current t = Lane.is_current t.lane
   let pending_commands t = Lane.pending_commands t.lane
+  let detach t = detach_on t.handle ~request_on:(Lane.request t.lane)
+
+  let archive t ~expected_revision =
+    delete_on
+      t.handle
+      ~request_on:(Lane.request t.lane)
+      ~expected_revision
+      ~policy:Archive
+      ~confirmation:
+        (Agent_protocol.Id.Session.to_string
+           (Agent_protocol.Session_ref.session_id t.reference))
+  ;;
+
   let can_read t = Lane.require t.lane (Lane.read ())
   let can_review_prompt_upgrade t = Lane.require t.lane Lane.prompt_catalog
 
