@@ -268,7 +268,11 @@ let cancellation_requested access ((_, _, basis) as scope) run =
     | Completed | Failed _ | Cancelled | Interrupted _ -> false)
 ;;
 
-let allowed_actions access ((_, fields, basis) as scope) (view : P.Run_query.View.t) =
+let allowed_actions
+      access
+      ((_, (fields : P.Public.Snapshot.Fields.t), basis) as scope)
+      (view : P.Run_query.View.t)
+  =
   let run = view.run in
   if
     (not (Int.equal run.source.generation basis.generation))
