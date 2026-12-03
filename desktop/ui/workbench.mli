@@ -49,12 +49,17 @@ type context =
   ; navigate : Route.t -> action
   }
 
+type sidebar_content =
+  { sections : action Gpuio.View.t list
+  ; runtime : action Gpuio.View.t option
+  }
+
 type slots =
   { library : context -> content
   ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
   ; studio : (origin:Agent_protocol.Session_ref.t option -> context -> content) option
   ; runtime_hosts : (context -> content) option
-  ; sidebar : (dismiss_drawer:(unit -> action) -> action Gpuio.View.t) option
+  ; sidebar : (context -> dismiss_drawer:(unit -> action) -> sidebar_content) option
   ; status : string
   }
 

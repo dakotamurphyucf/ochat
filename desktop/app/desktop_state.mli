@@ -22,10 +22,10 @@ val local_host : t -> Local_host.t option
 val provider_receipts : t -> Provider_receipts.t
 val notice : t -> notice option
 val library : t -> Library_browser.t
+val sidebar : t -> Desktop_sidebar.t
 val organizer : t -> Library_organizer.t
 val library_hosts : t -> Library_hosts.t
 val select_library_host : t -> Library_hosts.selection -> Workbench.action
-
 val named_profile : t -> Desktop_conversation.t -> Borrowed_host.Profile.t option
 
 val open_library_selection

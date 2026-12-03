@@ -84,6 +84,18 @@ def in_sidebar(mac, child, label):
     press(mac, child, label)
 
 
+def open_shortcut(mac, child, label, width, capture=None):
+    if width <= 660:
+        press(mac, child, "Toggle sidebar")
+    session.wait(lambda: session.enabled_button(mac, label), f"verified {label}", child)
+    if capture:
+        capture()
+    press(mac, child, label)
+    if width <= 660:
+        session.wait(lambda: not session.find(mac, "Close", "AXButton"),
+                     "the compact navigation drawer dismisses", child)
+
+
 def add_group(mac, child, kind, name):
     in_sidebar(mac, child, f"New {kind}")
     session.set_field(mac, "Name", "AXTextField", name)
@@ -373,8 +385,16 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
                    capture=lambda: screenshot(mac, run_dir / "membership.png",
                                               title=session.TITLE))
         membership(mac, child, SECOND, "Writing project", COLLECTION)
-        in_sidebar(mac, child, COLLECTION)
-        session.wait(lambda: session.enabled_button(mac, FIRST)
+        open_shortcut(mac, child, f"Recent session: {FIRST}", dimensions[0])
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
+                     "recent session restores the first draft", child)
+        open_shortcut(mac, child, f"Recent session: {SECOND}", dimensions[0],
+                      capture=lambda: screenshot(mac, run_dir / "recent-sessions.png", title=session.TITLE))
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
+                     "switching from Conversation restores the second draft", child)
+        open_shortcut(mac, child, f"Collection: {COLLECTION}", dimensions[0])
+        session.wait(lambda: session.find(mac, "Collection sessions")
+                     and session.enabled_button(mac, FIRST)
                      and session.enabled_button(mac, SECOND),
                      "both project sessions in one independent collection", child)
         qualify_organizer(mac, child, run_dir, FIRST, SECOND)

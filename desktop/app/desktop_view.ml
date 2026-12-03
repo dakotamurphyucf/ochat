@@ -461,16 +461,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 ~resources
                 ~browse_local:(fun () -> context.Workbench.navigate Library)
                 ~setup_local:(fun () -> State.configure t ~navigate:context.navigate))
-      ; sidebar =
-          (let browser = State.library t in
-           let manage =
-             Option.exists (Library_browser.authority browser) ~f:(fun authority ->
-               Library_service.Scope.has_scope authority Manage_organization)
-           in
-           Library_view.sidebar
-             browser
-             ~resources
-             ~organize:(Option.some_if manage organizer))
+      ; sidebar = Some (Desktop_sidebar_view.render t ~hosts ~window ~resources)
       ; status = State.status t
       }
   in

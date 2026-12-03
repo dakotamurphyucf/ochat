@@ -117,12 +117,17 @@ type context =
   ; navigate : Route.t -> action
   }
 
+type sidebar_content =
+  { sections : action View.t list
+  ; runtime : action View.t option
+  }
+
 type slots =
   { library : context -> content
   ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
   ; studio : (origin:Agent_protocol.Session_ref.t option -> context -> content) option
   ; runtime_hosts : (context -> content) option
-  ; sidebar : (dismiss_drawer:(unit -> action) -> action View.t) option
+  ; sidebar : (context -> dismiss_drawer:(unit -> action) -> sidebar_content) option
   ; status : string
   }
 
@@ -484,6 +489,13 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
       ]
     else []
   in
+  let extra =
+    let dismiss_drawer = if drawer then close else fun () -> Effect.Ignore in
+    match slots.sidebar, destination with
+    | Some show, (Route.Library | Conversation _ | Selected_conversation _) ->
+      show { layout; route = destination; navigate = nav } ~dismiss_drawer
+    | _ -> { sections = []; runtime = None }
+  in
   View.column
     ~key:(key "sidebar")
     ~style:
@@ -498,24 +510,24 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
          ; Gap (px 12.)
          ; Border_right_width (if drawer then 0. else 1.)
          ; Border_color (rgb 0x343645)
-         ; Overflow_y Scroll
+         ; Padding_bottom (px 10.)
          ; Background (Theme.gradient ~angle:160. 0x22232f 0x191b25)
          ])
-    ([ workspace ]
-     @ history
-     @ [ ax
-           (View.column
-              ~style:(style [ Gap (px 3.) ])
-              (Theme.text ~size:12. ~weight:650 ~tone:Secondary "Workbench" :: navigation))
-           ~label:"Workbench"
-           Navigation
-       ]
-     @
-     match destination with
-     | Route.Library ->
-       let dismiss_drawer = if drawer then close else fun () -> Effect.Ignore in
-       List.map (Option.to_list slots.sidebar) ~f:(fun view -> view ~dismiss_drawer)
-     | Conversation _ | Selected_conversation _ | Studio _ | Runtime_hosts -> [])
+    ([ View.column
+         ~style:(style [ Grow 1.; Min_height (px 0.); Gap (px 12.); Overflow_y Scroll ])
+         ([ workspace ]
+          @ history
+          @ [ ax
+                (View.column
+                   ~style:(style [ Gap (px 3.) ])
+                   (Theme.text ~size:12. ~weight:650 ~tone:Secondary "Workbench"
+                    :: navigation))
+                ~label:"Workbench"
+                Navigation
+            ]
+          @ extra.sections)
+     ]
+     @ Option.to_list extra.runtime)
 ;;
 
 let launcher layout destinations ~dismiss =

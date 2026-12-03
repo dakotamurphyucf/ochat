@@ -35,7 +35,7 @@ def write_credential(file, value):
 
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
           provider_endpoint, arrivals):
-    from library import activate, choose, choose_session, export_sandbox, in_sidebar, press, save_transcript
+    from library import activate, choose, choose_session, export_sandbox, in_sidebar, open_shortcut, press, save_transcript
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -191,6 +191,12 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              "a second approval reads the same session but has its own draft", child)
         session.set_field(mac, "Message", "AXTextArea", ALTERNATE_DRAFT)
         capture("alternate-approval-conversation")
+        open_shortcut(mac, child, f"Open runtime: {ALTERNATE}", size[0])
+        wait(lambda: contains(mac, ALTERNATE) and enabled(mac, "Forget profile"),
+             "sidebar footer opened the exact alternate approval", child)
+        in_sidebar(mac, child, "Go back")
+        wait(lambda: draft(ALTERNATE_DRAFT) and not contains(mac, REMOTE_DRAFT),
+             "return from runtime management restores only the alternate draft", child)
         history_way("Go back", REMOTE_DRAFT)
         history_way("Go forward", ALTERNATE_DRAFT)
         session.set_field(mac, "Message", "AXTextArea", "")
