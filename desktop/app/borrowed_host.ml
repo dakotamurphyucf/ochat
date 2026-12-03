@@ -58,7 +58,12 @@ let changed () =
     ()
 ;;
 
-let publish_current t ~still_selecting ~apply =
+type approval_check =
+  | Confirmed
+  | Approval_changed
+  | Unavailable of P.Error.t
+
+let reconcile_approval t ~still_selecting ~apply =
   let module Delivery = Ochat_desktop_hosts.Profile_delivery in
   let store = if t.watching () then Ok t.store else Error (watch_unavailable ()) in
   Delivery.reconcile store ~env:t.env ~allowed:still_selecting ~apply:(fun profiles ->
@@ -66,13 +71,22 @@ let publish_current t ~still_selecting ~apply =
       let%bind.Result () =
         if t.watching () then Ok () else Error (watch_unavailable ())
       in
-      let%bind.Result profiles = profiles in
-      match Delivery.resolve profiles ~still_current:(still_selecting ()) t.profile with
-      | Current _ -> Ok ()
-      | Replaced _ | Forgotten -> Error (changed ())
-      | Retired -> Error (closing ())
+      let%map.Result profiles = profiles in
+      Delivery.resolve profiles ~still_current:(still_selecting ()) t.profile
     in
-    apply result)
+    apply
+      (match result with
+       | Ok (Current _) -> Confirmed
+       | Ok (Replaced _ | Forgotten) -> Approval_changed
+       | Ok Retired -> Unavailable (closing ())
+       | Error error -> Unavailable error))
+;;
+
+let publish_current t ~still_selecting ~apply =
+  reconcile_approval t ~still_selecting ~apply:(function
+    | Confirmed -> apply (Ok ())
+    | Approval_changed -> apply (Error (changed ()))
+    | Unavailable error -> apply (Error error))
 ;;
 
 let run_scoped ~scope ~env ~store profile ~features ~watching ~still_selecting ~on_open =

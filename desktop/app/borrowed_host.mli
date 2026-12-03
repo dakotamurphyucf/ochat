@@ -19,6 +19,19 @@ val watch_unavailable : unit -> Agent_protocol.Error.t
 val changed : unit -> Agent_protocol.Error.t
 val check_approval : t -> (unit, Agent_protocol.Error.t) result
 
+type approval_check =
+  | Confirmed
+  | Approval_changed
+  | Unavailable of Agent_protocol.Error.t
+
+(** Keep durable replacement or removal distinct from a read or watch failure.
+    The callback runs within the same non-suspending publication boundary. *)
+val reconcile_approval
+  :  t
+  -> still_selecting:(unit -> bool)
+  -> apply:(approval_check -> unit)
+  -> unit
+
 (** Confirm exact approval and still-current selection while installing an
     admitted model update. Called in Eio after the mailbox delivery. The apply
     callback does not suspend and runs before the short lease is released. *)

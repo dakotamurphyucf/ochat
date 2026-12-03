@@ -249,8 +249,14 @@ def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
     expect_editor(mac, child, LOCAL_DRAFT)
     library.press(mac, child, "Return to session")
     wait(lambda: session.transcript_contains(mac, "saved approval changed")
-         and not find(mac, "Message", "AXTextArea"),
+         and not find(mac, "Message", "AXTextArea")
+         and not find(mac, "Try again", "AXButton"),
          "expired named origin requires explicit reselection", child)
+    screenshot(mac, output / "named-origin-reselect.png", title=TITLE)
+    library.press(mac, child, "Select in Library")
+    wait(lambda: find(mac, "Runtime host", "AXPopUpButton")
+         and not find(mac, "Message", "AXTextArea"),
+         "reselection navigates to Library without reopening the stale origin", child)
 
 
 def drive(binary, output, dimensions, endpoint, arrivals, named):

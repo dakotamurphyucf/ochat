@@ -132,24 +132,29 @@ let context_button state ~window (context : Workbench.context) =
   let layout = context.layout in
   let unavailable =
     if Workbench.Route.equal context.route (State.last_route state)
-    then State.notice state
+    then State.session_unavailable state
     else None
   in
   let title, explanation =
     Option.value_map
       unavailable
       ~default:("Opening session", "Checking the selected session.")
-      ~f:(fun message -> message.title, message.detail)
+      ~f:(fun (message, _) -> message.title, message.detail)
   in
   let children =
     [ Desktop_theme.text ~size:21. ~weight:680 title
     ; Desktop_theme.text ~tone:Secondary explanation
     ]
-    @ List.map (Option.to_list unavailable) ~f:(fun _ ->
+    @ List.map (Option.to_list unavailable) ~f:(fun (_, recovery) ->
+      let label, on_press =
+        match recovery with
+        | State.Retry_selection -> "Try again", (fun () -> State.select_current state ~window)
+        | State.Reselect_in_library -> "Select in Library", (fun () -> context.navigate Library)
+      in
       Desktop_theme.button
         ~compact:(Workbench.Layout.compact layout)
-        ~label:"Try again"
-        ~on_press:(fun () -> State.select_current state ~window)
+        ~label
+        ~on_press
         ())
   in
   { Workbench.title = "Conversation"

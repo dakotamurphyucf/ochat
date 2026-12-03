@@ -9,6 +9,10 @@ type notice = Desktop_conversation.notice =
   ; tone : Desktop_theme.tone
   }
 
+type session_recovery =
+  | Retry_selection
+  | Reselect_in_library
+
 val create
   :  env:Eio_unix.Stdenv.base
   -> app:Gpuio_eio.App.t
@@ -22,6 +26,7 @@ val status : t -> string
 val workspace : t -> string option
 val local_host : t -> Local_host.t option
 val notice : t -> notice option
+val session_unavailable : t -> (notice * session_recovery) option
 val library : t -> Library_browser.t
 val organizer : t -> Library_organizer.t
 val library_hosts : t -> Library_hosts.t

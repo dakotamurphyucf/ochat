@@ -23,6 +23,10 @@ type notice = Conversation.notice =
   ; tone : Desktop_theme.tone
   }
 
+type session_recovery =
+  | Retry_selection
+  | Reselect_in_library
+
 type t =
   { env : Eio_unix.Stdenv.base
   ; app : App.t
@@ -36,7 +40,7 @@ type t =
   ; mutable stop_library_observer : (unit -> unit) option
   ; organizer : Library_organizer.t Lazy.t
   ; mutable search_target : (Route.t * P.History.Window_request.anchor) option
-  ; mutable notice : notice option
+  ; mutable notice : (notice * session_recovery) option
   ; mutable form : Setup.t option
   ; mutable selecting : bool
   ; mutable pending_creation : Creation.t option
@@ -116,7 +120,8 @@ let organizer t = Lazy.force t.organizer
 let library_hosts t = t.library_hosts
 let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile
 let form t = t.form
-let notice t = t.notice
+let notice t = Option.map t.notice ~f:fst
+let session_unavailable t = t.notice
 let last_route t = t.route
 let same x = Option.exists ~f:(phys_equal x)
 let current_form t form = same form t.form
@@ -136,8 +141,8 @@ let format_error (error : P.Error.t) =
   | _ -> error.message
 ;;
 
-let set_notice t ~title ~tone detail =
-  t.notice <- Some { title; detail; tone };
+let set_notice t ?(recovery = Retry_selection) ~title ~tone detail =
+  t.notice <- Some ({ title; detail; tone }, recovery);
   publish t
 ;;
 
@@ -206,6 +211,15 @@ let pairing_changed () =
     ~message:"This saved approval changed. Select the current pairing in Library."
     ~retryable:false
     ()
+;;
+
+let require_current_pairing t =
+  set_notice
+    t
+    ~recovery:Reselect_in_library
+    ~title:"Named runtime access unavailable"
+    ~tone:Attention
+    (pairing_changed ()).message
 ;;
 
 let refresh_library_hosts t =
@@ -716,11 +730,7 @@ let borrowed_revoked t host =
   match named_destination t with
   | Some selected when phys_equal host selected.host ->
     retire_view t;
-    set_notice
-      t
-      ~title:"Named runtime access unavailable"
-      ~tone:Attention
-      "This saved approval changed. Select the current pairing in Library."
+    require_current_pairing t
   | Some _ | None -> ()
 ;;
 
@@ -760,9 +770,10 @@ let mount_named t ~window (destination : Borrowed.destination) =
       run
         t
         ~f:(fun () ->
-          Borrowed_host.publish_current host ~still_selecting ~apply:(function
-            | Error error -> failed t ~title:"Named runtime access unavailable" error
-            | Ok () ->
+          Borrowed_host.reconcile_approval host ~still_selecting ~apply:(function
+            | Approval_changed -> require_current_pairing t
+            | Unavailable error -> failed t ~title:"Named runtime access unavailable" error
+            | Confirmed ->
               (match Borrowed.find_owner t.borrowed host reference with
                | None ->
                  failed
@@ -1045,6 +1056,7 @@ and select_current t ~window =
       then
         set_notice
           t
+          ~recovery:Reselect_in_library
           ~title:"Named session unavailable"
           ~tone:Attention
           "Select this session again under a current pairing in Library.")
@@ -1479,10 +1491,11 @@ let connect_and_create t form ~name source =
              Setup.set_busy form false);
            t.notice
            <- Some
-                { title = "Local runtime unavailable"
-                ; detail = format_error error
-                ; tone = Danger
-                });
+                ( { title = "Local runtime unavailable"
+                  ; detail = format_error error
+                  ; tone = Danger
+                  }
+                , Retry_selection ));
         publish t;
         Effect.Ignore);
     Effect.Ignore)
