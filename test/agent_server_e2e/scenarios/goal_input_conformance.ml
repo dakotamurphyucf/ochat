@@ -229,8 +229,8 @@ let exercise ~sw ~env fixture ~provider (retained : Checkpoint.retained) =
              (Int64.( + ) initial_turns 2L)
              (admitted_turns controls retained.goal_id))
           "the Goal was not charged exactly two host Turns";
-        (* The next process tests a retained receipt read, without starting an
-           automatic recovery Turn on its behalf. *)
+        (* Verify the original admission also survives a normal Stop before
+           restarting the configured daemon without a current attachment. *)
         let stopped = H.stop handle ~mode:Graceful |> checked in
         check
           (P.Session.equal_desired_state stopped.desired_state Stopped)
