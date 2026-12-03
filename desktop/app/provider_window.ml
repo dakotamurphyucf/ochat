@@ -24,6 +24,7 @@ type view =
   ; busy : bool
   ; unresolved : bool
   ; other_pending : bool
+  ; restore_focus : int option
   }
 
 type action =
@@ -49,6 +50,7 @@ type panel =
   ; mutable notice : string option
   ; mutable busy : bool
   ; mutable poll : Scope.Task.t option
+  ; mutable restore_focus : int option
   ; mutable login : (Dto.Login_mode.t * Dto.Flow_ref.t) option
   }
 
@@ -146,6 +148,7 @@ let view t =
     ; busy = panel.busy
     ; unresolved = Receipts.occupied t.receipts panel.endpoint
     ; other_pending = other_pending panel
+    ; restore_focus = panel.restore_focus
     })
 ;;
 
@@ -412,7 +415,7 @@ let refresh t panel ?notice () =
           show_waiting t panel mode flow challenge)))
 ;;
 
-let mount t =
+let mount ?restore_focus t =
   retire t;
   if t.on_hosts
   then
@@ -430,6 +433,7 @@ let mount t =
           ; notice = None
           ; busy = false
           ; poll = None
+          ; restore_focus
           ; login = None
           }
         in
@@ -589,12 +593,19 @@ let is_configured (profile : Dto.Status_result.profile) =
   Dto.Status_result.equal_availability profile.availability Configured
 ;;
 
+let dismiss t panel =
+  stop_poll panel;
+  panel.phase <- Profiles;
+  panel.dialog <- false;
+  panel.restore_focus <- Some (t.serial + 1)
+;;
+
 let act t (shown : view) action =
   Effect.of_thunk (fun () ->
     match t.panel with
     | Some panel when current t panel && Int.equal shown.serial t.serial && panel.busy ->
       (match action with
-       | Back when panel.dialog -> mount t
+       | Back when panel.dialog -> mount ~restore_focus:(t.serial + 1) t
        | _ -> ())
     | Some panel when current t panel && Int.equal shown.serial t.serial ->
       let ready =
@@ -602,6 +613,7 @@ let act t (shown : view) action =
       in
       (match action, panel.phase with
        | Manage, Profiles ->
+         panel.restore_focus <- None;
          panel.dialog <- true;
          refresh t panel ()
        | Refresh, Waiting (_, flow, _) -> poll t panel flow
@@ -644,12 +656,9 @@ let act t (shown : view) action =
        | Back, Waiting (_, flow, _)
          when ready && allowed panel (fun access -> access.cancel) ->
          cancel_login t panel flow
-       | Back, Waiting _ ->
-         stop_poll panel;
-         panel.phase <- Profiles;
-         panel.dialog <- false
+       | Back, Waiting _ -> dismiss t panel
        | Back, (Method _ | Confirm_logout) -> panel.phase <- Profiles
-       | Back, Profiles -> panel.dialog <- false
+       | Back, Profiles -> dismiss t panel
        | _ -> ());
       publish t
     | _ -> ())

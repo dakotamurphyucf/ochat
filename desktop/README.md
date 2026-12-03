@@ -220,8 +220,8 @@ without opening a provider page. The driver creates fresh private per-size
 stores and saves matched native captures.
 
 ```sh
-OCHAT_DESKTOP=true OCAMLPATH="$work/gpuio/prefix/lib" \
-  node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/env OCHAT_DESKTOP=true OCAMLPATH="$work/gpuio/prefix/lib" \
   dune build --build-dir _build --no-config --cache=disabled \
   desktop/app/tests/provider_access_acceptance.exe
 PYTHONPATH="$source/scripts" /usr/bin/python3 -B desktop/acceptance/provider_access.py \

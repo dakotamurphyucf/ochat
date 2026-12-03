@@ -20,6 +20,7 @@ type view = private
   ; busy : bool
   ; unresolved : bool
   ; other_pending : bool
+  ; restore_focus : int option
   }
 
 type action =

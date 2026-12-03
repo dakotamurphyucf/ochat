@@ -78,16 +78,25 @@ let card provider ~compact ~fallback =
           ; quiet fallback
           ]
     in
-    details
-    @ [ quiet ("Provider credentials stay on " ^ view.host ^ ".")
-      ; Theme.button
-          ~key:(key "manage-provider")
-          ~compact
-          ~label:"Manage provider"
-          ~on_press:(fun () -> Provider.act provider view Manage)
-          ~enabled:(not view.busy)
-          ()
-      ]
+    let button =
+      Theme.button
+        ~key:(key "manage-provider")
+        ~compact
+        ~label:"Manage provider"
+        ~on_press:(fun () -> Provider.act provider view Manage)
+        ~enabled:(not view.busy)
+        ()
+    in
+    let button =
+      match view.restore_focus with
+      | Some generation when not view.busy ->
+        View.focus_scope
+          ~key:(key ("provider-restore-focus-" ^ Int.to_string generation))
+          ~config:(Focus_scope.create ~auto_focus:true ())
+          [ button ]
+      | Some _ | None -> button
+    in
+    details @ [ quiet ("Provider credentials stay on " ^ view.host ^ "."); button ]
 ;;
 
 let field title child =
