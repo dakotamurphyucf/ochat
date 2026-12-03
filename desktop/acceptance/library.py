@@ -169,6 +169,26 @@ def qualify_lifecycle(mac, child, run_dir):
     qualify_archive(mac, child, run_dir, FIRST)
 
 
+def export_sandbox(sandbox, run_dir):
+    # The system picker may remember a directory from another run.
+    home = json.dumps(str(run_dir / "home"))
+    exports = '(regex #"/(session[.]chatmd|[.]ochat-part-[^/]+)$")'
+    return [*sandbox[:-1], sandbox[-1] +
+            f'(deny file-write* (require-all {exports} (require-not (subpath {home}))))\n']
+
+
+def save_transcript(mac, child, run_dir):
+    destination = run_dir / "home" / "session.chatmd"
+    assert not destination.exists()
+    press(mac, child, "Export text")
+    mac.release(mac.wait_find(session.TITLE, "session.chatmd", "AXTextField"))
+    mac.press(session.TITLE, "Export")
+    session.wait(lambda: session.transcript_contains(mac, "Transcript exported."),
+                 "export published under the original authority", child)
+    assert destination.is_file() and not list(destination.parent.glob(".ochat-part-*"))
+    return destination.read_text(encoding="utf-8")
+
+
 def export_transcript(mac, child, run_dir):
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -188,13 +208,7 @@ def export_transcript(mac, child, run_dir):
     session.wait(lambda: session.enabled_button(mac, "Export text"),
                  "cancelled Save returns to the same management form", child)
     assert not destination.exists() and not list(destination.parent.glob(".ochat-part-*"))
-    press(mac, child, "Export text")
-    mac.release(mac.wait_find(session.TITLE, "session.chatmd", "AXTextField"))
-    mac.press(session.TITLE, "Export")
-    session.wait(lambda: session.transcript_contains(mac, "Transcript exported."),
-                 "export published under the original authority", child)
-    assert destination.is_file() and not list(destination.parent.glob(".ochat-part-*"))
-    text = destination.read_text(encoding="utf-8")
+    text = save_transcript(mac, child, run_dir)
     for message in ("Hold the original session turn.", "Original partial response.", SEARCH):
         assert text.count(message) == 1, message
     assert FIRST_DRAFT not in text and SECOND_DRAFT not in text
@@ -278,12 +292,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
            (permission_profile embedded.interactive))))
 ''', encoding="utf-8")
     if export_only:
-        # Allow publication of the fixture transcript only in this fresh home,
-        # even if the native panel restores a different remembered directory.
-        home = json.dumps(str(run_dir / "home"))
-        exports = '(regex #"/(session[.]chatmd|[.]ochat-part-[^/]+)$")'
-        sandbox = [*sandbox[:-1], sandbox[-1] +
-                   f'(deny file-write* (require-all {exports} (require-not (subpath {home}))))\n']
+        sandbox = export_sandbox(sandbox, run_dir)
     with (run_dir / "process.log").open("xb") as log:
         child = subprocess.Popen(
             [*sandbox, app, "--content-width", str(dimensions[0]), "--content-height",

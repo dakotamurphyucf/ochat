@@ -424,7 +424,10 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~open_session:(if can_open then open_session else None)
             ~open_at:(Option.some_if can_open activate)
             ~manage:
-              (if allow Send_messages || allow Delete_sessions
+              (if
+                 allow View_session_transcript
+                 || allow Send_messages
+                 || allow Delete_sessions
                then
                  Option.map (Library_browser.authority browser) ~f:(fun authority row ->
                    Library_organizer.activate organizer ~authority (Manage row))

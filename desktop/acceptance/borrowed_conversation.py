@@ -35,7 +35,7 @@ def write_credential(file, value):
 
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
           provider_endpoint, arrivals):
-    from library import activate, choose, choose_session, in_sidebar, press
+    from library import activate, choose, choose_session, export_sandbox, in_sidebar, press, save_transcript
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -46,6 +46,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
     run_dir, env, workspace, definition, _, _ = session.setup_run(
         output, provider_endpoint, size, "borrowed"
     )
+    sandbox = export_sandbox(sandbox, run_dir)
     credential = run_dir / "borrowed-daemon.token"
     write_credential(credential, TOKEN_WRITER)
     child = session.launch(binary, run_dir, env, "borrowed", size, sandbox)
@@ -272,6 +273,13 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         # This fresh process has no borrowed Conversation. Only the visible
         # Library owns this read access and must stop displaying it when idle.
         host(HOST, in_library=True)
+        press(mac, child, f"Manage {REMOTE}")
+        wait(lambda: enabled(mac, "Export text") and not enabled(mac, "Rename and tag"),
+             "transcript reader can export without mutation controls", child)
+        text = save_transcript(mac, child, run_dir)
+        assert "Borrowed host completed operation 1." in text
+        assert all(draft not in text for draft in (LOCAL_DRAFT, REMOTE_DRAFT, ALTERNATE_DRAFT))
+        press(mac, child, "Done")
         query = "Borrowed host completed operation 1"
         session.set_field(mac, "Search this runtime", "AXTextField", query)
         panel_key(mac, session.RETURN)
@@ -310,7 +318,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "physicalLinkLossAndExplicitReconnect": True, "liveRevocationAndFreshReader": True,
         "manageOriginalProfileAndReturn": True,
         "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
-        "borrowedOperationSurvivedQuit": True,
+        "borrowedOperationSurvivedQuit": True, "readOnlyTranscriptExport": True,
     }
 
 
