@@ -198,10 +198,15 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         choose(mac, child, "Mode", "Workflow")
         session.set_field(mac, EDITOR, "AXTextArea", WORKFLOW)
         click("Start run")
-        wait(lambda: len(faults.facts()["admissions"]) == 1 and enabled("Check receipt"),
-             "genuinely admitted Run with its original reply lost")
+        wait(lambda: len(faults.facts()["admissions"]) == 1 and enabled("Reconnect"),
+             "genuinely admitted Run with its connection lost after commitment")
         wait(lambda: provider_inputs(daemon, 2)[-1:] == [WORKFLOW],
              "the exact original multiline input at the controlled provider")
+        assert not seen(WORKFLOW) and not draft() and not enabled("Check receipt")
+        capture("run-receipt-disconnected")
+        click("Reconnect")
+        open_runs()
+        wait(lambda: enabled("Check receipt"), "original Run pending after verified reconnect")
         capture("run-receipt-unknown")
         click("Check receipt")
         first = faults.facts()["admissions"][0]["receipt"]["run_id"]
