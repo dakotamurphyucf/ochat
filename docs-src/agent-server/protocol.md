@@ -581,6 +581,10 @@ Nullable fields must be present: use `attachment_id: null` for
 `session.instructions_refresh` root discovery, and `scope: null` in a project
 selection for the configured root scope. Omitting these keys is invalid.
 
+Skill discovery reports an oversized individual file alongside valid candidates
+when the scan has enough budget to finish. Exhausting the aggregate scan budget
+or losing access to the root fails the entire discovery.
+
 Activation/removal use `expected_generation`, `expected_revision` (canonical
 nonnegative decimal **string**, the selection receipt frontier), and caller-retained
 `key`. The attachment must belong to the actual authenticated connection and pass

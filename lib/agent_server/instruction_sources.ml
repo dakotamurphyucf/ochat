@@ -96,7 +96,7 @@ let missing_leaf = function
   | _ -> false
 ;;
 
-let global_error = function
+let aborts_skill_discovery = function
   | Sources.Error.Local error ->
     Local.Error.equal_code (Local.Error.code error) Entry_limit
   | Unauthorized
@@ -105,8 +105,8 @@ let global_error = function
   | Closed
   | Busy
   | Foreign_domain
-  | Result_limit
   | Sources _ -> true
+  | Result_limit
   | Context_limit
   | Unsupported_source_selection
   | Root _
@@ -141,9 +141,10 @@ let observe root actor member kind ~limits ~remaining ~poll =
          attempted allowance; only exact absent leaves cost zero read bytes. *)
         remaining := !remaining - maximum;
         match error with
-        | Local value
-          when Local.Error.equal_code (Local.Error.code value) Too_large
-               && maximum < Content.Limits.file_bytes limits -> Error Error.Limit_exceeded
+        (* The source host reports a capped member read as Result_limit. Only a
+           read narrowed by the remaining scan budget makes this a scan failure. *)
+        | Result_limit when maximum < Content.Limits.file_bytes limits ->
+          Error Error.Limit_exceeded
         | _ -> Error (Error.Source error))
     | Ok captured ->
       let source = Sources.Document_capture.source captured in
@@ -217,7 +218,7 @@ let discover_skills root ~actor ~limits ~checkpoint =
           match observe root actor member Skill ~limits ~remaining ~poll with
           | Ok candidate -> Ok (candidate :: candidates, issues)
           | Error Missing -> Ok (candidates, issues)
-          | Error (Source error) when global_error error -> Error (Error.Source error)
+          | Error (Source error) when aborts_skill_discovery error -> Error (Error.Source error)
           | Error Limit_exceeded -> Error Error.Limit_exceeded
           | Error error -> Ok (candidates, { Issue.member; error } :: issues)))
     in
