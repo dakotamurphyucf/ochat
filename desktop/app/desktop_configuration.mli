@@ -24,6 +24,7 @@ type observation =
 val read_selected
   :  Controller.t
   -> binding:Controller.Binding.t
+  -> wait_for_lane:bool
   -> (Controller.Selected.t * observation, P.Error.t) result
 
 type access =

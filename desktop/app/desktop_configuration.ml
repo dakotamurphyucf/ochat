@@ -14,13 +14,17 @@ type observation =
   ; options : P.Session_configuration_options.t option
   }
 
-let read_selected controller ~binding =
+let read_selected controller ~binding ~wait_for_lane =
   let open Result.Let_syntax in
   let%bind selected = Controller.Selected.acquire controller ~binding in
   let generation = Controller.Selected.generation selected in
   let query : type a. a C.Reconnect.Selected.read -> (a, P.Error.t) result =
     fun command ->
-    let%bind request = Controller.Selected.read_when_available selected command in
+    let%bind request =
+      if wait_for_lane
+      then Controller.Selected.read_when_available selected command
+      else Controller.Selected.read selected command
+    in
     Result.of_option
       (Controller.Request.await request ~for_binding:binding)
       ~error:(P.Error.invalid_request "Configuration observation is no longer current.")

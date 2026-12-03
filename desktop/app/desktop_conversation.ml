@@ -1203,6 +1203,13 @@ let input_access t : Input_workflow.access =
 
 let observe_input t = Input_workflow.observe t.input_workflow (input_access t)
 
+let read_only_attachment t =
+  Option.exists (state t) ~f:(fun state ->
+    match Controller.State.view state with
+    | Ready { mode = Read_only; _ } -> true
+    | _ -> false)
+;;
+
 let input_presentation t =
   Input_workflow.present t.input_workflow (input_access t) ~timing:(queueing t)
 ;;
@@ -1267,6 +1274,7 @@ and configuration_access t : Desktop_configuration.access =
       Desktop_configuration.read_selected
         (Desktop_session.controller (local t))
         ~binding:t.binding
+        ~wait_for_lane:(read_only_attachment t)
     in
     let deliver = function
       | Ok (Ok (selected, observed)) ->
@@ -1310,6 +1318,10 @@ and configuration_access t : Desktop_configuration.access =
 
 let observe_configuration ?refresh_on_open t =
   Desktop_configuration.observe t.configuration ?refresh_on_open (configuration_access t)
+;;
+
+let observe_initial_read_only_configuration t =
+  if read_only_attachment t then observe_configuration t
 ;;
 
 let configuration t =
