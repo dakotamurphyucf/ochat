@@ -23,6 +23,7 @@ val current
   -> (Agent_protocol.Session.t * Agent_protocol.Session.attachment_mode) option
 
 val may_send : t -> bool
+val may_send_separately : t -> reviewed:Controller.Pending.t list -> bool
 val may_start : t -> bool
 val may_own_work : t -> bool
 val needs_reopen : t -> bool
@@ -51,6 +52,8 @@ val submit
   :  t
   -> view:Controller.Binding.t
   -> timing:Agent_protocol.Pending_input.Timing.t
+  -> ?separate:Controller.Pending.t list * (unit -> bool)
+  -> ?on_prepare:(Agent_protocol.Idempotency_key.t -> unit)
   -> on_sent:(unit -> unit)
   -> string
   -> submit_result

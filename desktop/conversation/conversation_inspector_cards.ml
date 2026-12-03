@@ -182,7 +182,12 @@ let pin_card ~resources (facts : Details.facts) =
     ~resources
     pinned
     ~label:"Pinned agent"
-    ~name:(identity_name facts.agent)
+    ~name:
+      (identity_name facts.agent
+       |> identified
+            ~style:(style [ Min_width (px 0.) ])
+            ~label:"Pinned agent source"
+            facts.agent)
     ~decoration
     ~icon:Bot
     [ workspace ]
@@ -207,7 +212,7 @@ let unavailable title detail =
     [ Theme.text ~size:13. ~weight:650 title; Theme.text ~size:12. ~tone:Muted detail ]
 ;;
 
-let detail_rows ~resources ~activity ~configuration = function
+let detail_rows ~resources ~activity ~controls ~configuration ~prompt_upgrade = function
   | Details.Current facts ->
     let status =
       match facts.access with
@@ -222,6 +227,7 @@ let detail_rows ~resources ~activity ~configuration = function
     [ key "host", host_card ~resources attached facts.host status
     ; key "pin", pin_card ~resources facts
     ]
+    @ Option.to_list prompt_upgrade
     @ Option.to_list configuration
     @ [ ( key "lifecycle"
         , View.column
@@ -233,14 +239,24 @@ let detail_rows ~resources ~activity ~configuration = function
                  ; Border_top_width 1.
                  ; Border_color Theme.line
                  ])
-            [ identified
-                ~label:"Session"
-                (P.Id.Session.to_string facts.session)
-                (Theme.text ~size:13.5 ~weight:660 "Session state")
-            ; row "Attachment" (Details.Access.label facts.access)
-            ; row "Lifecycle" lifecycle
-            ; row "Activity" activity
-            ] )
+            ([ identified
+                 ~label:"Session"
+                 (P.Id.Session.to_string facts.session)
+                 (View.row
+                    ~style:(style [ Align_items Center; Gap (px 6.) ])
+                    [ Resources.icon
+                        resources
+                        Power
+                        ~size:13.
+                        ~color:(Theme.color Muted)
+                        ()
+                    ; Theme.text ~size:13.5 ~weight:660 "Session controls"
+                    ])
+             ; row "Attachment" (Details.Access.label facts.access)
+             ; row "Lifecycle" lifecycle
+             ; row "Activity" activity
+             ]
+             @ controls) )
       ]
   | Reconnecting host ->
     [ key "connection", host_card ~resources disconnected host "Reconnecting" ]

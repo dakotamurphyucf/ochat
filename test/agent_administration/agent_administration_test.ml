@@ -70,7 +70,7 @@ let principal () =
   |> ok
 ;;
 
-let connection ?actor daemon principal =
+let connection ?actor ?(guarded_upgrade = true) daemon principal =
   let notifications = Eio.Stream.create 256 in
   let context =
     match actor with
@@ -98,11 +98,19 @@ let connection ?actor daemon principal =
            ~context)
       ~close:(fun () -> Agent_server.Daemon.close_connection daemon context)
   in
+  let initialize =
+    if guarded_upgrade
+    then
+      Agent_client.Session_handle.initialize
+        ?bounded_history:None
+        ?max_inbound_event_bytes:None
+    else
+      Agent_client.Session_handle.initialize_with_features
+        ~features:[]
+        ?max_inbound_event_bytes:None
+  in
   ignore
-    (Agent_client.Session_handle.initialize
-       connection
-       ~implementation_name:"admin-test"
-       ~implementation_version:"1"
+    (initialize connection ~implementation_name:"admin-test" ~implementation_version:"1"
      |> ok
      : Agent_protocol.Initialize.Response.t);
   connection
@@ -222,6 +230,7 @@ let command kind session_id attachment_id revision target =
       ; expected_revision = revision
       ; target_revision = target
       ; allow_migration = true
+      ; require_current_catalog = false
       ; idempotency_key = key "upgrade"
       }
 ;;
@@ -735,6 +744,224 @@ let with_blocked_archive env entry f =
     ~f:(fun () ->
       save archive "injected non-directory archive root";
       f ())
+;;
+
+let%expect_test
+    "guarded prompt upgrade fences current catalog admission and exact consent"
+  =
+  let module P = Agent_protocol in
+  let module Upgrade = P.Session.Upgrade_prompt_request in
+  let recapture = ref (fun () -> Ok ()) in
+  let options = inference_options () in
+  let policy = options.inference_policy in
+  let inference_policy =
+    { policy with
+      recapture_inference_target =
+        (fun ~current ~prompt_revision_id ~config ->
+          Result.bind (!recapture ()) ~f:(fun () ->
+            policy.recapture_inference_target ~current ~prompt_revision_id ~config))
+    }
+  in
+  with_daemon ~options:{ options with inference_policy } (fun sw env root daemon ->
+    let principal = principal () in
+    let actor = Operator_authorization.trusted_local principal in
+    let writer = connection ~actor daemon principal in
+    let session, attachment = create_session writer in
+    let legacy = connection ~guarded_upgrade:false daemon principal in
+    let observer = connection ~actor daemon principal in
+    let attach client mode =
+      let handle =
+        Agent_client.Session_handle.attach
+          ~sw
+          ~clock:(Eio.Stdenv.clock env)
+          ~connection:client
+          ~session_id:session.id
+          ~mode
+          ~subscribe:false
+          ()
+        |> ok
+      in
+      (Agent_client.Session_handle.attachment handle).id
+    in
+    let legacy_attachment = attach legacy Read_write in
+    let observer_attachment = attach observer Read_only in
+    let _, original = state daemon session.id in
+    assert (Option.is_some original.moderator);
+    let upgrade
+          ?(attachment_id = attachment.id)
+          ?(strict = true)
+          ?(approval = false)
+          ?(revision = original.counters.revision)
+          target_revision
+          idempotency_key
+      =
+      P.Command.Session_upgrade_prompt
+        { session_id = session.id
+        ; attachment_id
+        ; expected_revision = revision
+        ; target_revision
+        ; allow_migration = approval
+        ; require_current_catalog = strict
+        ; idempotency_key = key idempotency_key
+        }
+    in
+    let failure connection command code ~consent =
+      match Agent_client.Connection.request connection command with
+      | Error error ->
+        if not (P.Error.equal_code code error.code)
+        then raise_s [%sexp (code : P.Error.code), (error : P.Error.t)];
+        [%test_result: bool] (Upgrade.Moderator_consent.is_required error) ~expect:consent
+      | Ok _ -> failwith "guarded prompt upgrade accepted unexpectedly"
+    in
+    let unchanged () = assert (equal_state original (snd (state daemon session.id))) in
+    let first = reload root daemon "<developer>guarded first upgrade</developer>" in
+    failure
+      writer
+      (upgrade ~revision:(Int64.succ original.counters.revision) first "stale-session")
+      Conflict
+      ~consent:false;
+    unchanged ();
+    failure writer (upgrade first "review-required") Migration_required ~consent:true;
+    unchanged ();
+    failure
+      legacy
+      (upgrade ~attachment_id:legacy_attachment first "no-negotiation")
+      Incompatible_protocol
+      ~consent:false;
+    failure
+      observer
+      (upgrade ~attachment_id:observer_attachment first "read-only")
+      Permission_denied
+      ~consent:false;
+    unchanged ();
+    let entered, enter = Eio.Promise.create () in
+    let resume, release = Eio.Promise.create () in
+    (recapture
+     := fun () ->
+          Eio.Promise.resolve enter ();
+          Eio.Promise.await resume;
+          Ok ());
+    let (), latest =
+      Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 15. (fun () ->
+        Eio.Fiber.pair
+          (fun () ->
+             failure
+               writer
+               (upgrade ~approval:true first "catalog-race")
+               Conflict
+               ~consent:false)
+          (fun () ->
+             Eio.Promise.await entered;
+             Exn.protect
+               ~finally:(fun () -> Eio.Promise.resolve release ())
+               ~f:(fun () ->
+                 reload root daemon "<developer>guarded latest upgrade</developer>")))
+    in
+    unchanged ();
+    (recapture := fun () -> Error Target_unavailable);
+    failure
+      writer
+      (upgrade ~approval:true latest "prepare-rejection")
+      Invalid_state
+      ~consent:false;
+    unchanged ();
+    (recapture := fun () -> Ok ());
+    let session_mutation = function
+      | P.Public_result.Non_history value -> P.Public_result.Non_history.value value
+      | _ -> failwith "expected a session mutation"
+    in
+    let committed_key = "review-accepted" in
+    let committed_request = upgrade ~approval:true latest committed_key in
+    let committed = request writer committed_request |> session_mutation in
+    (match committed with
+     | Session_upgrade_prompt { session = result; _ } ->
+       assert (P.Id.Session.equal result.id session.id);
+       assert (Int.equal result.generation session.generation);
+       assert (
+         Option.equal P.Id.Prompt_revision.equal result.prompt_revision (Some latest));
+       (match result.desired_state, result.observed_state with
+        | Stopped, Stopped -> ()
+        | _ -> failwith "the upgraded session resumed unexpectedly")
+     | _ -> failwith "unexpected guarded upgrade response");
+    let _, upgraded = state daemon session.id in
+    let receipt =
+      P.Command.Command_receipt
+        { method_name = P.Command.method_name committed_request
+        ; original_params = P.Command.params committed_request
+        }
+    in
+    (match session_mutation (request observer receipt) with
+     | Command_receipt (Committed (Session_mutation { session_id; mutation })) ->
+       assert (P.Id.Session.equal session_id session.id);
+       assert (Int64.equal mutation.revision upgraded.counters.revision)
+     | _ -> failwith "new physical connection could not verify the original upgrade");
+    let replay = request writer committed_request |> session_mutation in
+    (match committed, replay with
+     | Session_upgrade_prompt committed, Session_upgrade_prompt replay ->
+       assert (Int64.equal committed.mutation.revision replay.mutation.revision);
+       assert (
+         Int64.equal
+           committed.mutation.latest_event_sequence
+           replay.mutation.latest_event_sequence)
+     | _ -> assert false);
+    assert (equal_state upgraded (snd (state daemon session.id)));
+    let history state =
+      List.map
+        state.Agent_session.Session_state.conversation.canonical_history
+        ~f:P.History.entry_to_json
+    in
+    assert (List.equal Jsonaf.exactly_equal (history original) (history upgraded));
+    ignore
+      (request
+         writer
+         (Session_start
+            { session_id = session.id
+            ; attachment_id = attachment.id
+            ; queue_if_limited = false
+            ; idempotency_key = key "start-before-upgrade"
+            })
+       : P.Public_result.t);
+    let _, running = state daemon session.id in
+    failure
+      writer
+      (upgrade ~approval:true ~revision:running.counters.revision first "running-upgrade")
+      Invalid_state
+      ~consent:false;
+    assert (equal_state running (snd (state daemon session.id)));
+    ignore
+      (request
+         writer
+         (Session_stop
+            { session_id = session.id
+            ; attachment_id = attachment.id
+            ; mode = Graceful
+            ; idempotency_key = key "stop-after-refusal"
+            })
+       : P.Public_result.t);
+    let _, stopped = state daemon session.id in
+    let historical =
+      request
+        legacy
+        (upgrade
+           ~attachment_id:legacy_attachment
+           ~strict:false
+           ~approval:true
+           ~revision:stopped.counters.revision
+           first
+           "legacy-historical")
+      |> session_mutation
+    in
+    (match historical with
+     | Session_upgrade_prompt { session; _ } ->
+       assert (
+         Option.equal P.Id.Prompt_revision.equal session.prompt_revision (Some first))
+     | _ -> failwith "legacy immutable revision upgrade no longer works");
+    List.iter [ writer; observer; legacy ] ~f:Agent_client.Connection.close);
+  print_endline
+    "typed consent, stale and preparation fences, history-preserving commit, legacy \
+     upgrade";
+  [%expect
+    {| typed consent, stale and preparation fences, history-preserving commit, legacy upgrade |}]
 ;;
 
 let%expect_test

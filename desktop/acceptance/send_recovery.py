@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Test an unknown original send and explicit recovery in the packaged app."""
+
+import argparse
+from contextlib import suppress
+import json
+from pathlib import Path
+import sys
+
+from borrowed_conversation import write_credential
+from inspector import press_tab, selected
+from library import choose, choose_session, in_sidebar, press
+from qualification import BINARY, REPO, check_host, extract, write_json
+import runtime_hosts
+from send_receipt_relay import fault_link
+import session
+from smoke import KEY_ESCAPE, TITLE, deny_profile, window_dimensions
+
+
+HOST = "Build host"
+NAME = "Audit the session contracts"
+ORIGINAL = "Check the current release notes from cafés."
+EQUIVALENT = "  " + ORIGINAL + "  "
+DIFFERENT = "Summarize the simulator results."
+UNSENT = "Keep this newer unsent review draft."
+ASIDE = "Set the original message aside?"
+SEPARATE = "Send a separate message?"
+
+
+def user_inputs(path):
+    result = []
+    for item in json.loads(path.read_text()):
+        if item.get("role") == "user":
+            content = item["content"]
+            result.append(content if isinstance(content, str) else "".join(
+                part.get("text", "") for part in content
+            ))
+    return result
+
+
+def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    directory.mkdir(mode=0o700)
+    home, tmp = directory / "home", directory / "tmp"
+    home.mkdir(mode=0o700)
+    tmp.mkdir(mode=0o700)
+    credential = directory / "runtime.token"
+    write_credential(credential, "fixture-daemon-conversation")
+    env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+    child = session.launch(binary, directory, env, "send-recovery", size, sandbox)
+    dimensions = {}
+    focus_checks = {}
+
+    def wait(condition, label):
+        return session.wait(condition, label, child)
+
+    def capture(name):
+        bounds = window_dimensions(mac)
+        if bounds is None or any(abs(got - expected) > 2 for got, expected in zip(bounds, size)):
+            raise RuntimeError(f"Window size {bounds} did not match {size}")
+        dimensions[name] = list(bounds)
+        screenshot(mac, directory / f"{name}.png", title=TITLE)
+
+    def seen(text):
+        return session.transcript_contains(mac, text)
+
+    def enabled(label):
+        return session.enabled_button(mac, label)
+
+    def click(label):
+        press(mac, child, label)
+
+    def focus(label, role="AXButton"):
+        return session.focused(mac, label, role)
+
+    def focused_element():
+        with session.retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as node:
+            if node:
+                return {field: mac.text(node, field) for field in ("AXRole", "AXTitle", "AXDescription")}
+        return None
+
+    def receipt_identity(original):
+        return all(session.find(mac, label, "AXStaticText")
+                   for label in ("Host", HOST, "Request", original["key"]))
+
+    def draft(text):
+        return session.field_equals(mac, "Message", "AXTextArea", text)
+
+    def set_draft(text):
+        session.set_field(mac, "Message", "AXTextArea", text)
+        wait(lambda: draft(text), "the exact native draft bytes")
+
+    def open_recovery():
+        if not enabled("Close inspector"):
+            click("Session inspector")
+        press_tab(mac, "Recovery")
+        wait(lambda: selected(mac, "Recovery"), "the native Recovery tab is selected")
+
+    def close_inspector():
+        if enabled("Close inspector"):
+            click("Close inspector")
+
+    def safe_sheet(title, invoker):
+        runtime_hosts.invoke_from_focus(mac, child, invoker)
+        wait(lambda: seen(title) and focus("Cancel"), f"safe initial native focus for {title}")
+
+    def close_sheet(title, invoker):
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not seen(title) and focus(invoker),
+             f"Escape returns to the initiating {invoker} control")
+
+    def finish_turn(index, inputs):
+        record = daemon_dir / f"provider-request-{index}"
+        wait(record.is_file, f"real daemon observed synthetic provider turn {index}")
+        if user_inputs(record) != inputs:
+            raise RuntimeError(f"Turn {index} received different canonical user input")
+        (daemon_dir / f"release-{index}").touch()
+        wait(lambda: seen(f"Borrowed host completed operation {index}."),
+             f"authoritative transcript result {index}")
+
+    paired = False
+    try:
+        mac = Mac(child.pid, child)
+        wait(lambda: enabled("New session"), "native workbench is ready")
+        mac.set(mac.app, "AXFrontmost", mac.true)
+        runtime_hosts.activate(mac, child)
+        runtime_hosts.pair_form(mac, child, credential, endpoint)
+        session.set_field(mac, "Profile name", "AXTextField", HOST)
+        click("Review pairing")
+        wait(lambda: focus("Cancel"), "verified named pairing review")
+        click("Confirm pairing")
+        wait(lambda: seen(f"{HOST} paired"), "named daemon is paired")
+        paired = True
+
+        in_sidebar(mac, child, "Sessions")
+        choose(mac, child, "Runtime host", HOST)
+        choose_session(mac, child, NAME, "restart.workspace", "restart.prompt")
+        close_inspector()
+
+        set_draft(ORIGINAL)
+        click("Send")
+        wait(lambda: len(faults.sends()) == 1, "the host accepted the original before the relay lost its reply")
+        original = faults.sends()[0]
+        assert original["replyLost"] and original["text"] == ORIGINAL
+        wait(lambda: seen("Message outcome unknown") or seen("Send outcome unknown")
+             or enabled("Reconnect"),
+             "uncertain original send after the transport lost its response")
+        if enabled("Reconnect"):
+            click("Reconnect")
+        finish_turn(1, [ORIGINAL])
+        open_recovery()
+        wait(lambda: seen("Send outcome unknown") and receipt_identity(original)
+             and enabled("Check receipt"),
+             "Recovery shows the retained original identity under the exact host")
+        capture("unknown")
+
+        for index, (wire, label) in enumerate(
+                (("missing", "No receipt found"), ("unavailable", "Receipt currently unavailable")), 1):
+            click("Check receipt")
+            wait(lambda: len(faults.receipts()) == index and seen(label),
+                 f"the original receipt remains uncertain after {wire}")
+            assert faults.receipts()[-1]["deliveredStatus"] == wire
+            assert not enabled("Set original aside…") and not enabled("Send")
+            capture(wire)
+
+        previous = len(faults.history())
+        click("Review latest history")
+
+        def original_in_review():
+            return any(page["anchor"] == "latest" and page["session"] == original["session"]
+                       and page["historyIds"].count(original["historyId"]) == 1
+                       for page in faults.history()[previous:])
+
+        wait(lambda: original_in_review() and enabled("Set original aside…"),
+             "a fresh real canonical page authorizes consideration of the exact original")
+        safe_sheet(ASIDE, "Set original aside…")
+        capture("aside")
+        close_sheet(ASIDE, "Set original aside…")
+        assert len(faults.sends()) == 1
+        click("Set original aside…")
+        click("Set original aside")
+        wait(lambda: seen("Original message set aside") and draft(ORIGINAL),
+             "set aside preserves the exact original draft")
+        wait(lambda: focus("Message", "AXTextArea"),
+             "set aside restores native focus to the composer")
+        focus_checks["setAsideReturn"] = focused_element()
+
+        safe_sheet(SEPARATE, "Send")
+        close_sheet(SEPARATE, "Send")
+        assert draft(ORIGINAL) and len(faults.sends()) == 1
+        set_draft(EQUIVALENT)
+        safe_sheet(SEPARATE, "Send")
+        capture("separate")
+        close_sheet(SEPARATE, "Send")
+        assert draft(EQUIVALENT) and len(faults.sends()) == 1
+        click("Send")
+        click("Send new message")
+        finish_turn(2, [ORIGINAL, EQUIVALENT])
+        wait(lambda: draft(""), "independently accepted equivalent draft clears only its own text")
+
+        set_draft(DIFFERENT)
+        click("Send")
+        finish_turn(3, [ORIGINAL, EQUIVALENT, DIFFERENT])
+        wait(lambda: draft(""), "materially different Send proceeds without a confirmation")
+        assert not seen(SEPARATE)
+
+        set_draft(UNSENT)
+        open_recovery()
+        wait(lambda: seen("Original message set aside") and receipt_identity(original)
+             and enabled("Check receipt"), "the original receipt still belongs to its own identity")
+        click("Check receipt")
+        wait(lambda: len(faults.receipts()) == 3 and seen("Message accepted") and enabled("Show message"),
+             "the real retained host receipt resolves the original only")
+        assert faults.receipts()[-1]["deliveredStatus"] == "committed"
+        previous = len(faults.history())
+        click("Show message")
+        wait(lambda: any(page["anchor"] == "at" and page["session"] == original["session"]
+                         and page["requestedHistoryId"] == original["historyId"]
+                         and page["historyIds"].count(original["historyId"]) == 1
+                         for page in faults.history()[previous:]),
+             "the original receipt reveals its exact single canonical occurrence")
+        close_inspector()
+        wait(lambda: draft(UNSENT), "late original receipt preserves the newer native draft")
+        capture("original-recovered")
+
+        sends = faults.sends()
+        assert [send["text"] for send in sends] == [ORIGINAL, EQUIVALENT, DIFFERENT]
+        assert len({send["key"] for send in sends}) == len({send["historyId"] for send in sends}) == 3
+        assert {send["session"] for send in sends} == {original["session"]}
+        assert [send["replyLost"] for send in sends] == [True, False, False]
+        assert len(list(daemon_dir.glob("provider-request-*"))) == 3
+
+        session.dock_quit(Mac, binary, child)
+        wait(lambda: focus("Keep OChat open"), "native Quit keeps the newer draft by default")
+        click("Quit OChat")
+        if child.wait(timeout=20) != 0:
+            raise RuntimeError("The packaged app did not quit cleanly")
+    except Exception:
+        if paired and child.poll() is None:
+            with suppress(Exception):
+                capture("failed-drive")
+                write_json(directory / "failed-focus.json", focused_element())
+        raise
+    finally:
+        session.stop_owned(child)
+        write_json(directory / "relay-observations.json", {
+            "sends": faults.sends(), "receipts": faults.receipts(), "history": faults.history()
+        })
+
+    return {"requestedContentSize": list(size), "windowDimensions": dimensions,
+            "distinctSendKeys": True, "cancelPreservesDraft": True, "exactOriginalHistory": True,
+            "lateReceiptPreservesNewerDraft": True, "syntheticProviderOnly": True,
+            "nativeFocus": focus_checks}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--runtime-fixture", type=Path, required=True)
+    parser.add_argument("--gpuio-scripts", type=Path, required=True)
+    parser.add_argument("--gpuio-prefix", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--size", action="append")
+    options = parser.parse_args()
+    check_host()
+    sys.path.insert(0, str(options.gpuio_scripts.resolve(strict=True)))
+    from test_agent_chat import Mac
+
+    Mac.require_accessibility()
+    output, package = options.output.resolve(), options.package.resolve(strict=True)
+    output.mkdir()
+    extracted = output / "extracted"
+    extracted.mkdir()
+    manifest = extract(package, extracted)
+    binary = extracted / BINARY
+    denied_roots = [REPO, package, options.gpuio_prefix.resolve(), options.gpuio_scripts.resolve().parent]
+    if any(binary.is_relative_to(root) for root in denied_roots):
+        raise ValueError("Extract the exact package outside development roots")
+    sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(denied_roots)]
+    fixture = options.runtime_fixture.resolve(strict=True)
+    sizes = [tuple(map(int, raw.split("x"))) for raw in (options.size or ["1280x800", "390x760"])]
+    cases = []
+    for width, height in sizes:
+        daemon_dir = output / f"daemon-{width}x{height}"
+        run_dir = output / f"recovery-{width}x{height}"
+        with runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-conversation") as (endpoint, _, _):
+            with fault_link(endpoint) as (relay, faults):
+                case = drive(binary, run_dir, (width, height), sandbox, relay, daemon_dir, faults)
+        cases.append(case)
+        write_json(output / f"send-recovery-{width}x{height}.json", case)
+    write_json(output / "send-recovery.json", {
+        "outcome": "pass", "revision": manifest["revision"],
+        "artifactSha256": manifest["artifactSha256"], "cases": cases,
+    })
+
+
+if __name__ == "__main__":
+    main()

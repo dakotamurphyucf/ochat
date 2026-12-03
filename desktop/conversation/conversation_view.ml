@@ -620,6 +620,7 @@ let composer_shelf
       ~projection
       ~composer
       ~actions
+      ~delivery_actions
       ~notice
       ~configuration_shortcut
       ~(input : Conversation_input_view.t)
@@ -780,13 +781,11 @@ let composer_shelf
   let operation_notice =
     match view, projection with
     | Some (Controller.State.Ready _), Some projection ->
-      Option.bind (Projection.terminal_operation projection) ~f:(fun operation ->
-        match operation.state with
-        | Failed error ->
-          Some { title = "Turn failure"; detail = error.message; tone = Danger }
-        | Interrupted { reason; _ } ->
-          Some { title = "Turn interruption"; detail = reason; tone = Attention }
-        | Starting | Running | Cancelling | Completed | Cancelled -> None)
+      Option.bind
+        (Projection.terminal_operation projection)
+        ~f:Operation_outcome.of_operation
+      |> Option.map ~f:(fun outcome ->
+        { title = outcome.title; detail = outcome.detail; tone = outcome.tone })
     | _ -> None
   in
   let notices =
@@ -840,6 +839,14 @@ let composer_shelf
       (Option.to_list status
        @ List.map notices ~f:(notice_view ~resources)
        @ recovery
+       @ (match delivery_actions with
+          | [] -> []
+          | actions ->
+            [ View.row
+                ~style:(style [ Wrap Wrap; Gap (px 5.) ])
+                (List.map actions ~f:(fun (label, on_press) ->
+                   Theme.button ~compact:true ~kind:Quiet ~label ~on_press ()))
+            ])
        @ Option.to_list
            (Option.map input.review ~f:(fun on_press ->
               Theme.button
@@ -888,6 +895,8 @@ let render
       ~actions
       ~reading
       ~notice
+      ?(delivery_actions = [])
+      ?stop_session
       ?edit_history
       ?continue_history
       ?(input = Conversation_input_view.empty)
@@ -895,6 +904,7 @@ let render
       ?inspector
       ?inspector_rows
       ?configuration
+      ?prompt_upgrade
       ()
   =
   let view = state_view state in
@@ -1002,6 +1012,7 @@ let render
           ~composer
           ~actions
           ~notice
+          ~delivery_actions
           ~configuration_shortcut
           ~input
       ]
@@ -1014,7 +1025,17 @@ let render
         ~resources
         ~activity:(fst status)
         ?section_rows:inspector_rows
+        ~controls:
+          (match view, projection with
+           | Some (Controller.State.Ready _), Some projection ->
+             Conversation_lifecycle_view.controls
+               projection
+               ~stop:stop_session
+               ~start:actions.start
+               ~cancel:actions.cancel
+           | _ -> [])
         ?configuration
+        ?prompt_upgrade
         ())
   in
   let body =

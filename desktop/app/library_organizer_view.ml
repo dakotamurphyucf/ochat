@@ -184,7 +184,8 @@ let render organizer library form ~window ~layout ~resources ~name ~tags =
       , false
       , [ note
             ~tone:Secondary
-            (session_name row ^ " can be selected again once you allow resume.")
+            (session_name row
+             ^ " will be available to open. Starting the session is a separate action.")
         ]
       , submit )
   in

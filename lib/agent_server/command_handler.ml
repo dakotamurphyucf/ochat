@@ -170,6 +170,7 @@ let create
       , Option.exists provider_operator ~f:Provider_operator_port.supports_observed )
     ; Agent_protocol.History_budget.feature, true
     ; Agent_protocol.Session_configuration_options.feature, Option.is_some seed_factory
+    ; Agent_protocol.Session.Upgrade_prompt_request.current_catalog_feature, true
     ; Agent_protocol.Session_lifecycle.Observed_attach.feature, true
     ; Agent_protocol.Session_lifecycle.Retained_delete.feature, true
     ; Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
@@ -2948,6 +2949,7 @@ let restore_target_revision t (state : Agent_session.Session_state.t) target_rev
 
 let commit_prepared
       t
+      ?check_before_commit
       entry
       command_audit
       ~attachment_id
@@ -2971,6 +2973,7 @@ let commit_prepared
         ~expected)
     ~commit:(fun () ->
       Agent_session.Session_actor.commit_reconciled_administration
+        ?check_before_commit
         entry.actor
         ~command_audit
         ~attachment_id
@@ -3018,7 +3021,29 @@ let handle_session_rebuild t ?prepared_writer context command_audit request =
        Agent_protocol.Method_result.Session_rebuild (session_mutation session))
 ;;
 
-let handle_session_upgrade_prompt t ?prepared_writer context command_audit request =
+let current_catalog_upgrade context =
+  let module Upgrade = Agent_protocol.Session.Upgrade_prompt_request in
+  if
+    not
+      (Agent_protocol.Principal.has_scope
+         (Connection_context.principal context)
+         List_prompts)
+  then
+    Error
+      (error Permission_denied "current catalog upgrade requires prompt catalog access")
+  else (
+    match Connection_context.authoring_negotiation context with
+    | Some lease
+      when Connection_context.Authoring_negotiation.selected
+             lease
+             Upgrade.current_catalog_feature -> Ok lease
+    | Some _ | None ->
+      Error
+        (error Incompatible_protocol "current catalog prompt upgrade was not negotiated"))
+;;
+
+let handle_session_upgrade_prompt t ?prepared_writer ~actor context command_audit request =
+  let module Upgrade = Agent_protocol.Session.Upgrade_prompt_request in
   with_writer
     t
     ?prepared_writer
@@ -3029,13 +3054,62 @@ let handle_session_upgrade_prompt t ?prepared_writer context command_audit reque
        let open Result.Let_syntax in
        let%bind state = Agent_session.Session_actor.state entry.actor in
        let%bind () = validate_stopped_revision state request.expected_revision in
-       let%bind (_ : Agent_session.Prompt_revision.t) =
-         restore_target_revision t state request.target_revision
+       let%bind check_before_commit =
+         if request.require_current_catalog
+         then (
+           let%bind lease = current_catalog_upgrade context in
+           let%bind () =
+             match state.lifecycle.desired with
+             | Stopped -> Ok ()
+             | Running -> Error (error Invalid_state "prompt upgrade requires stopped intent")
+           in
+           let%bind () =
+             if
+               Agent_protocol.Id.Prompt_revision.equal
+                 state.spec.prompt_revision_id
+                 request.target_revision
+             then Error (error Conflict "the session already pins this prompt revision")
+             else Ok ()
+           in
+           let check () =
+             let%bind () =
+               if
+                 Operator_authorization.is_current actor
+                 && Connection_context.current_authoring_negotiation context lease
+               then
+                 require_connection_attachment
+                   context
+                   ~session_id:request.session_id
+                   ~attachment_id:request.attachment_id
+               else
+                 Error
+                   (error
+                      Permission_denied
+                      "prompt upgrade authority is no longer current")
+             in
+             let%bind current = current_prompt_revision t state in
+             if
+               Agent_protocol.Id.Prompt_revision.equal
+                 (Agent_session.Prompt_revision.id current)
+                 request.target_revision
+             then Ok ()
+             else Error (error Conflict "the current catalog prompt revision changed")
+           in
+           let%map () = check () in
+           Some check)
+         else (
+           let%map (_ : Agent_session.Prompt_revision.t) =
+             restore_target_revision t state request.target_revision
+           in
+           None)
        in
        let%bind () =
          if Option.is_some state.moderator && not request.allow_migration
          then
-           Error (error Conflict "prompt upgrade requires moderator migration approval")
+           Error
+             (if request.require_current_catalog
+              then Upgrade.Moderator_consent.required
+              else error Conflict "prompt upgrade requires moderator migration approval")
          else Ok ()
        in
        let candidate =
@@ -3044,6 +3118,7 @@ let handle_session_upgrade_prompt t ?prepared_writer context command_audit reque
        let%map session =
          commit_prepared
            t
+           ?check_before_commit
            entry
            command_audit
            ~attachment_id:request.attachment_id
@@ -3846,7 +3921,7 @@ let dispatch_authorized
   | Session_rebuild request ->
     handle_session_rebuild t ?prepared_writer context command_audit request
   | Session_upgrade_prompt request ->
-    handle_session_upgrade_prompt t ?prepared_writer context command_audit request
+    handle_session_upgrade_prompt t ?prepared_writer ~actor context command_audit request
   | Session_delete _ | Session_retained_delete _ | Session_restore _ | Session_resume _ ->
     Error (error Invalid_state "lifecycle commands require their original receipt owner")
   | Permission_list request -> handle_permission_list t context request
@@ -4343,6 +4418,13 @@ let handle_command_receipt
       let%bind () = reconcile_pending_seed t context command in
       seed_authority t ~actor context original
     | Session_attach_observed original -> authorize_observed_attach t context original
+    | Session_upgrade_prompt original when original.require_current_catalog ->
+      let%bind lease = current_catalog_upgrade context in
+      if
+        Operator_authorization.is_current actor
+        && Connection_context.current_authoring_negotiation context lease
+      then Ok ()
+      else Error (error Permission_denied "prompt upgrade receipt authority changed")
     | _ -> Ok ()
   in
   let%bind reauthorize =
@@ -4821,6 +4903,9 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       | Session_continue_history _
       | Session_cancel_pending_input _
       | Session_replace_pending_input _ -> authorize_mutation t context command
+      | Session_upgrade_prompt request when request.require_current_catalog ->
+        let%bind () = authorize_mutation t context command in
+        current_catalog_upgrade context |> Result.map ~f:ignore
       | Prompt_dependencies_status | Prompt_dependencies_update _ ->
         dependency_authority actor
       | Session_run_start request ->

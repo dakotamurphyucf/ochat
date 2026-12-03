@@ -60,6 +60,10 @@ val retire : t -> unit
 val owner : t -> owned
 val session : owned -> Desktop_session.t
 val set_editor : t -> Gpuio_eio.Text_input.t -> unit
+
+(** Transfer requested focus once the receiving editor and any modal dismissal are displayed. *)
+val focus_draft_after_display : t -> Gpuio_eio.Text_input.t -> Workbench.action
+
 val local : t -> Desktop_session.t
 val generation : t -> int option
 val reference : t -> Agent_protocol.Session_ref.t
@@ -105,15 +109,30 @@ val observe_draft
 
 val submit : t -> Input.Submission.t -> window:Gpuio_eio.App.Window.t -> Workbench.action
 val start : t -> Workbench.action
-val cancel : t -> Workbench.action
+val cancel_action : t -> (unit -> Workbench.action) option
 val reattach : t -> Workbench.action
 val reconcile : t -> Workbench.action
+val send_review : t -> compact:bool -> Workbench.action Gpuio.View.t option
+val send_shelf_actions : t -> width:float -> (string * (unit -> Workbench.action)) list
+
+val send_receipt_rows
+  :  t
+  -> width:float
+  -> (Gpuio.Key.t * Workbench.action Gpuio.View.t) list option
+
 val read_older : t -> Workbench.action
 val read_at : t -> Agent_protocol.History.Window_request.anchor -> Workbench.action
 val latest : t -> Workbench.action
 val observe_input : t -> unit
 val observe_configuration : t -> unit
 val configuration : t -> Ochat_desktop_conversation.Conversation_configuration.t
+val observe_prompt_upgrade : t -> unit
+val prompt_upgrade : t -> Desktop_prompt_upgrade.row option
+val prompt_upgrade_form : t -> Desktop_prompt_upgrade.form option
+val review_prompt_upgrade : t -> unit Bonsai.Effect.t
+val dismiss_prompt_upgrade : t -> Desktop_prompt_upgrade.form -> unit Bonsai.Effect.t
+val consent_prompt_upgrade : t -> Desktop_prompt_upgrade.form -> unit Bonsai.Effect.t
+val confirm_prompt_upgrade : t -> Desktop_prompt_upgrade.form -> unit Bonsai.Effect.t
 val input_presentation : t -> Desktop_conversation_input.UI.t
 val pending_form : t -> Desktop_conversation_input.Form.t option
 val edit_pending : t -> Desktop_conversation_input.Form.t -> string -> Workbench.action
@@ -141,3 +160,5 @@ val dismiss_history : t -> Desktop_history_review.t -> Workbench.action
 val save_history : t -> Desktop_history_review.t -> text:string -> Workbench.action
 val check_history_receipt : t -> Desktop_history_review.t -> Workbench.action
 val continue_history : t -> (unit -> Workbench.action) option
+val stop_action : t -> (unit -> Workbench.action) option
+val stop_review : t -> compact:bool -> Workbench.action Gpuio.View.t option

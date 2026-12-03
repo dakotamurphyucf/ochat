@@ -174,7 +174,8 @@ let restore_session connection request =
 
 let resume_session connection request =
   match Connection.request_without_history connection (Session_resume request) with
-  | Ok (Session_resume value) -> Ok value
+  | Ok (Session_resume value)
+    when Agent_protocol.Session_lifecycle.Result.matches_resume value request -> Ok value
   | Ok _ -> Error (invalid "unexpected session.resume result")
   | Error _ as failure -> failure
 ;;

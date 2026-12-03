@@ -235,6 +235,13 @@ let exact_editors state window changes graph =
       let editor =
         Input.create window ~config:(Cont.return composer_config) ~on_submit graph
       in
+      let focus =
+        let%arr _revision = changes
+        and editor = editor
+        and mounted = mounted in
+        Mounted.focus_draft_after_display mounted editor
+      in
+      Cont.Edge.after_display focus graph;
       let%arr editor = editor
       and mounted = mounted in
       Mounted.set_editor mounted editor;
@@ -277,7 +284,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
            then
              Option.map editor ~f:(fun editor () -> ignore_result (Input.submit editor))
            else None)
-      ; cancel = action Mounted.can_cancel Mounted.cancel
+      ; cancel = Mounted.cancel_action mounted
       ; start = action Mounted.can_start Mounted.start
       ; reconnect =
           action
@@ -319,6 +326,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
           })
     in
     let state = Mounted.state mounted in
+    let width = Workbench.Layout.content_width context.layout in
     let inspector_rows = function
       | Ochat_desktop_conversation.Conversation_inspector_state.Section.Details ->
         Option.map (State.studio_origin t mounted) ~f:(fun origin ->
@@ -344,9 +352,12 @@ let conversation t hosts window reference (context : Workbench.context) resource
                     ()
                 ] )
           ])
-      | Runs | Goals | Schedules | Skills | Recovery -> None
+      | Recovery ->
+        Option.filter (Mounted.send_receipt_rows mounted ~width) ~f:(Fn.non List.is_empty)
+      | Runs | Goals | Schedules | Skills -> None
     in
     Conversation.render
+      ~delivery_actions:(Mounted.send_shelf_actions mounted ~width)
       ~layout:context.layout
       ~resources
       ~identity
@@ -354,9 +365,11 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~inspector:(Mounted.inspector mounted state)
       ~inspector_rows
       ~configuration:(Mounted.configuration mounted)
+      ?prompt_upgrade:(Desktop_prompt_upgrade_view.row mounted)
       ~composer
       ~input:(Mounted.input_presentation mounted)
       ~actions
+      ?stop_session:(Mounted.stop_action mounted)
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
       ~edit_history:(Mounted.history_edit_action mounted)
@@ -585,7 +598,22 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               (studio_files.sheet ~resources ~compact)
               (Studio_editor_view.close_sheet (State.studio t) ~resources ~compact)
           | Conversation _ | Selected_conversation _ ->
-            Option.first_some (history_sheet ~compact) (pending_sheet ~compact)
+            let stop =
+              Option.bind (State.mounted t) ~f:(fun mounted ->
+                Option.first_some
+                  (Mounted.send_review mounted ~compact)
+                  (Mounted.stop_review mounted ~compact))
+            in
+            let upgrade =
+              Option.bind
+                (State.mounted t)
+                ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
+            in
+            Option.first_some
+              stop
+              (Option.first_some
+                 (history_sheet ~compact)
+                 (Option.first_some (pending_sheet ~compact) upgrade))
           | Library | Runtime_hosts -> None
         in
         (match route_sheet with

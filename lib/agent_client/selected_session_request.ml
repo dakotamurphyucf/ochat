@@ -11,6 +11,7 @@ type _ read =
   | Pending_inputs : P.Page.Request.t -> P.Pending_query.View.t read
   | Pending_input : P.History.Id.t -> P.Pending_query.Outcome.t read
   | Configuration : P.Session_configuration.t read
+  | Prompt_upgrade_target : P.Id.Prompt_definition.t -> P.Prompt.t read
   | Configuration_options :
       { generation : int
       ; revision : int64
@@ -19,6 +20,7 @@ type _ read =
 
 type _ write =
   | Start : { queue_if_limited : bool } -> P.Session.t write
+  | Stop_gracefully : { generation : int } -> P.Session.t write
   | Cancel_operation :
       { generation : int
       ; operation_id : P.Id.Operation.t
@@ -46,6 +48,14 @@ type _ write =
       ; patch : P.Session_configuration.Patch.t
       }
       -> P.Session_configuration.t write
+  | Upgrade_prompt :
+      { generation : int
+      ; revision : int64
+      ; prompt_id : P.Id.Prompt_definition.t
+      ; target_revision : P.Id.Prompt_revision.t
+      ; allow_migration : bool
+      }
+      -> P.Session.t write
   | Update_metadata :
       { metadata_revision : int64
       ; patch : P.Session_metadata.Patch.t

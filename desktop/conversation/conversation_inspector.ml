@@ -291,7 +291,7 @@ let model_shortcut t ~resources ~model =
         State.open_model state ~row:Conversation_configuration.row_key))
 ;;
 
-let panel t ~resources ~activity ~section_rows ~configuration =
+let panel t ~resources ~activity ~section_rows ~controls ~configuration ~prompt_upgrade =
   let selected = State.selected t.state in
   let label = Section.label selected in
   let rows =
@@ -300,14 +300,18 @@ let panel t ~resources ~activity ~section_rows ~configuration =
       Conversation_inspector_cards.detail_rows
         ~resources
         ~activity
+        ~controls
         ~configuration
+        ~prompt_upgrade
         t.details
       @ Option.value (section_rows selected) ~default:[]
     | Details, details ->
       Conversation_inspector_cards.detail_rows
         ~resources
         ~activity
+        ~controls:[]
         ~configuration:None
+        ~prompt_upgrade:None
         details
     | _, Current _ ->
       Option.value_or_thunk (section_rows selected) ~default:(fun () ->
@@ -373,7 +377,17 @@ let panel t ~resources ~activity ~section_rows ~configuration =
     ]
 ;;
 
-let pane t ~width ~resources ~activity ?(section_rows = fun _ -> None) ?configuration () =
+let pane
+      t
+      ~width
+      ~resources
+      ~activity
+      ?(section_rows = fun _ -> None)
+      ?(controls = [])
+      ?configuration
+      ?prompt_upgrade
+      ()
+  =
   let configuration =
     Option.map configuration ~f:(fun value ->
       let row = Conversation_configuration.row_key in
@@ -462,7 +476,7 @@ let pane t ~width ~resources ~activity ?(section_rows = fun _ -> None) ?configur
         ~style:
           (style [ Direction Column; Grow 1.; Min_height (px 0.); Padding_top (px 46.) ])
         [ tabs t ~width ~resources
-        ; panel t ~resources ~activity ~section_rows ~configuration
+        ; panel t ~resources ~activity ~section_rows ~controls ~configuration ~prompt_upgrade
         ; header
         ]
     ]

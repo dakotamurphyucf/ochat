@@ -29,7 +29,9 @@ val is_open : t -> width:float -> bool
 val selected : t -> Section.t
 val details_visible : t -> bool
 val toggle : t -> width:float -> unit
-val close : t -> unit
+
+(** A workflow transferring focus to another control can suppress opener restoration. *)
+val close : ?restore_opener:bool -> t -> unit
 
 (** Open Details at its model row and use the composer shortcut as the opener. *)
 val open_model : t -> row:Gpuio.Key.t -> unit

@@ -386,6 +386,9 @@ module Selected : sig
         Agent_protocol.History.Id.t
         -> Agent_protocol.Pending_query.Outcome.t read
     | Configuration : Agent_protocol.Session_configuration.t read
+    | Prompt_upgrade_target :
+        Agent_protocol.Id.Prompt_definition.t
+        -> Agent_protocol.Prompt.t read
     | Configuration_options :
         { generation : int
         ; revision : int64
@@ -394,6 +397,7 @@ module Selected : sig
 
   type _ write =
     | Start : { queue_if_limited : bool } -> Agent_protocol.Session.t write
+    | Stop_gracefully : { generation : int } -> Agent_protocol.Session.t write
     | Cancel_operation :
         { generation : int
         ; operation_id : Agent_protocol.Id.Operation.t
@@ -423,6 +427,14 @@ module Selected : sig
         ; patch : Agent_protocol.Session_configuration.Patch.t
         }
         -> Agent_protocol.Session_configuration.t write
+    | Upgrade_prompt :
+        { generation : int
+        ; revision : int64
+        ; prompt_id : Agent_protocol.Id.Prompt_definition.t
+        ; target_revision : Agent_protocol.Id.Prompt_revision.t
+        ; allow_migration : bool
+        }
+        -> Agent_protocol.Session.t write
     | Update_metadata :
         { metadata_revision : int64
         ; patch : Agent_protocol.Session_metadata.Patch.t
@@ -462,6 +474,7 @@ module Selected : sig
 
   val is_current : t -> bool
   val can_read : t -> (unit, Agent_protocol.Error.t) result
+  val can_review_prompt_upgrade : t -> (unit, Agent_protocol.Error.t) result
 
   (** Current selected authority can see full canonical payloads. Individual
       window entries can still be redacted or omitted by the host. *)

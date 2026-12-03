@@ -50,5 +50,11 @@ type access =
     read is outstanding, with a single coalesced follow-up. *)
 val observe : t -> access -> unit
 
+val is_reading : t -> bool
+
+(** Recheck visible settings after a selected mutation has released the shared
+    command lane, including when an earlier observation reached it too soon. *)
+val refresh_visible : t -> access -> unit
+
 val hide : t -> unit
 val present : t -> access -> View.t

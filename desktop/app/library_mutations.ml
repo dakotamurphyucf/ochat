@@ -216,11 +216,14 @@ let execute scope ~clock request =
        scoped ~method_name:"session.delete" row (archive_attached scope row)
      | Some Retained -> archive_retained scope row
      | None -> Settled (Error (changed "Stop this session before archiving.")))
-  | (Restore row | Resume row) as action ->
+  | Restore row ->
     admin (fun idempotency_key ->
+      Result.map (lifecycle_request scope row idempotency_key) ~f:(fun request ->
+        P.Command.Session_restore request))
+  | Resume row ->
+    Authority.write scope ~method_name:"session.resume" (fun connection ->
       let open Result.Let_syntax in
-      let%map request = lifecycle_request scope row idempotency_key in
-      match action with
-      | Restore _ -> P.Command.Session_restore request
-      | _ -> Session_resume request)
+      let%bind idempotency_key = key () in
+      let%bind request = lifecycle_request scope row idempotency_key in
+      C.Admin.resume_session connection request |> Result.map ~f:ignore)
 ;;

@@ -197,6 +197,25 @@ let live_workflow () =
         Eio.Promise.await entered;
         Eio.Promise.await woke;
         let operation = admitted_operation service in
+        let selected = Controller.Selected.acquire controller ~binding:service |> ok in
+        expect_code
+          Conflict
+          (Controller.Selected.write
+             selected
+             (Stop_gracefully { generation = operation.generation + 1 }));
+        let stopped =
+          Controller.Selected.write
+            selected
+            (Stop_gracefully { generation = operation.generation })
+          |> ok
+          |> await service
+          |> accepted
+        in
+        [%test_eq: P.Session.desired_state] stopped.desired_state Stopped;
+        [%test_eq: P.Id.Operation.t]
+          (Option.value_exn stopped.active_operation).id
+          operation.id;
+        [%test_eq: int] !calls 1;
         expect_code
           Conflict
           (Controller.cancel
@@ -724,6 +743,70 @@ let lost_send_reconnects ~fence_before_retry =
              | _ -> None)
          in
          assert (Option.is_some (C.Projection.history_budget projection));
+         if fence_before_retry
+         then (
+           let latest = latest_page controller binding in
+           assert latest.window.reached_end;
+           let reviewed = [ token ] in
+           let send reviewed ~still_confirmed =
+             Selected.send_separately
+               (Selected.acquire controller ~binding |> ok)
+               ~reviewed
+               ~still_confirmed
+               ~receipt_binding:binding
+               ~on_accept:ignore
+               Safe_boundary
+               message
+           in
+           expect_code Conflict (send [] ~still_confirmed:(fun () -> true));
+           (* Consent can retire while an unrelated read holds the physical
+              request lock. No second request should reach the host. *)
+           let entered, enter = Eio.Promise.create () in
+           let released, release = Eio.Promise.create () in
+           let current = ref true in
+           let prior = peer.on_request in
+           peer.on_request
+           <- (fun command ~forward ->
+                match command with
+                | Session_configuration_get _ ->
+                  Eio.Promise.resolve enter ();
+                  Eio.Promise.await released;
+                  forward ()
+                | _ -> prior command ~forward);
+           Eio.Switch.run (fun sw ->
+             let client = Option.value_exn peer.last_client in
+             let occupied =
+               Eio.Fiber.fork_promise ~sw (fun () ->
+                 C.Connection.request client (Session_configuration_get { session_id }))
+             in
+             Eio.Promise.await entered;
+             let queued = send reviewed ~still_confirmed:(fun () -> !current) |> ok in
+             Eio.Fiber.yield ();
+             current := false;
+             Eio.Promise.resolve release ();
+             ignore (Eio.Promise.await_exn occupied |> ok : P.Public.Result.t);
+             match await binding queued with
+             | Rejected _ -> ()
+             | _ -> failwith "expired consent admitted a separate send");
+           peer.on_request <- prior;
+           [%test_eq: int] (List.length !sends) 1;
+           ignore
+             (send reviewed ~still_confirmed:(fun () -> true)
+              |> ok
+              |> await binding
+              |> accepted
+              : P.Method_result.Send_message.t);
+           assert (
+             not
+               (P.Idempotency_key.equal
+                  (List.hd_exn !sends)
+                  (Option.value_exn identity.idempotency_key)));
+           assert (
+             List.mem
+               (Binding.read binding |> Option.value_exn |> State.pending)
+               token
+               ~equal:phys_equal);
+           expect_code Conflict (Controller.submit controller ~binding message));
          let receipt =
            Eio.Switch.run (fun sw ->
              let reconciliation = Controller.reconcile controller ~binding token |> ok in
@@ -747,9 +830,10 @@ let lost_send_reconnects ~fence_before_retry =
           | Committed (Sent_message { operation_id = Some _; _ }) -> ()
           | _ -> raise_s [%sexp (receipt : P.Command_receipt.t)]);
          ignore (idle binding : C.Projection.t);
-         [%test_eq: int] !provider_calls 1;
+         let expected_sends = if fence_before_retry then 2 else 1 in
+         [%test_eq: int] !provider_calls expected_sends;
          [%test_eq: int] !receipt_reads (if fence_before_retry then 2 else 1);
-         [%test_eq: int] (List.length !sends) 1;
+         [%test_eq: int] (List.length !sends) expected_sends;
          [%test_eq: int]
            (Binding.read binding |> Option.value_exn |> State.pending |> List.length)
            0;
@@ -759,7 +843,7 @@ let lost_send_reconnects ~fence_before_retry =
          |> await binding
          |> accepted
          |> ignore;
-         [%test_eq: int] (List.length !sends) 2);
+         [%test_eq: int] (List.length !sends) (expected_sends + 1));
        [%test_eq: int] peer.open_clients 0);
   print_endline
     (if fence_before_retry
@@ -795,6 +879,7 @@ let selected_pending_workflow () =
        let goal_writes = ref 0 in
        let run_reads = ref 0 in
        let organization_writes = ref 0 in
+       let stop_writes = ref 0 in
        peer.on_forward
        <- (function
             | Protocol_initialize request when !narrow ->
@@ -818,7 +903,9 @@ let selected_pending_workflow () =
                       { initialized.principal with
                         scopes =
                           Set.remove
-                            (Set.remove initialized.principal.scopes Manage_organization)
+                            (Set.remove
+                               (Set.remove initialized.principal.scopes Stop_sessions)
+                               Manage_organization)
                             View_security_state
                       }
                     in
@@ -841,6 +928,9 @@ let selected_pending_workflow () =
             | Session_configuration_get _ when !hold_read ->
               Eio.Promise.resolve configuration_held ();
               Eio.Promise.await release_configuration;
+              forward ()
+            | Session_stop _ ->
+              Int.incr stop_writes;
               forward ()
             | Session_update_organization _ ->
               Int.incr organization_writes;
@@ -1044,6 +1134,12 @@ let selected_pending_workflow () =
          expect_code Permission_denied (Selected.can_write current update);
          expect_code Permission_denied (Selected.write current update);
          [%test_eq: int] !organization_writes 0;
+         let stop =
+           Commands.Stop_gracefully { generation = Selected.generation current }
+         in
+         expect_code Permission_denied (Selected.can_write current stop);
+         expect_code Permission_denied (Selected.write current stop);
+         [%test_eq: int] !stop_writes 0;
          let token =
            Binding.read binding |> Option.value_exn |> State.pending |> List.hd_exn
          in

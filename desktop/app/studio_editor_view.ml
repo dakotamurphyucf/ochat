@@ -333,14 +333,14 @@ let close_sheet studio ~resources ~compact =
         if discard
         then sprintf "Discard the unsaved edits in %s and close its tab?" (Tab.label tab)
         else
-          sprintf
-            "%s has unsaved changes. You can reopen the draft from Explorer."
-            (Tab.label tab)
+          "Keep this draft in the local working copy so you can reopen it from Explorer. \
+           Saving and publishing remain separate actions."
       in
       Confirmation_sheet.create_with_content
         ~key:(key (sprintf "studio-close-%d-%b" (Tab.id tab) discard))
         ~title:
           (if discard then "Discard source draft?" else "Close " ^ Tab.label tab ^ "?")
+        ~appearance:Compact_decision
         ~leading:(sheet_glyph resources File_text)
         ~subtitle:description
         ~width:416.
