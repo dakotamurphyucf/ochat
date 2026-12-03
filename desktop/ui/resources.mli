@@ -34,6 +34,7 @@ module Icon : sig
     | File_text
     | Download
     | Trash
+    | Cloud_upload
     | Power
     | Arrow_right
     | Shield_alert

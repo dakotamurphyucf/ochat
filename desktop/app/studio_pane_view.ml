@@ -332,7 +332,44 @@ let inspected studio (view : Studio.view) resources =
         ])
     |> Option.to_list
   in
-  tab_rows @ source_controls @ saved_evidence @ runtime_capture @ prepared
+  let verified_bundle =
+    Option.to_list
+      (Option.map
+         (Studio.verified_bundle studio)
+         ~f:(fun { Studio_publication_owner.summary; can_check; label } ->
+           let id =
+             match summary.source with
+             | Published id -> Agent_protocol.Id.Authoring_bundle.to_string id
+             | Saved -> summary.entrypoint
+           in
+           View.column
+             ~style:(css [ Padding (px 8.); Gap (px 6.) ])
+             [ View.row
+                 ~style:(css [ Align_items Center; Gap (px 8.) ])
+                 [ icon resources Cloud_upload ~size:17. Accent
+                 ; heading "Verified bundle"
+                 ]
+             ; Theme.text
+                 ~size:11.
+                 ~tone:Muted
+                 (summary.entrypoint ^ " · " ^ summary.environment)
+             ; View.text
+                 ~style:
+                   (css
+                      (Theme.mono_style ~size:10. ~weight:500 ~tone:Muted
+                       @ [ Min_width (px 0.); Text_overflow Ellipsis ]))
+                 id
+             ; Theme.text ~size:11. ~tone:Muted label
+             ; button ~enabled:can_check "Check published bundle" (fun () ->
+                 Studio.act studio view (fun () -> Studio.check_verified_bundle studio))
+             ]))
+  in
+  tab_rows
+  @ source_controls
+  @ saved_evidence
+  @ runtime_capture
+  @ prepared
+  @ verified_bundle
 ;;
 
 let close_command on_invoke =

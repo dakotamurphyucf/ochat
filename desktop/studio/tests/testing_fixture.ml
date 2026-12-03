@@ -36,13 +36,34 @@ let main input =
 
 let dirty = "let main input = Task.pure(unbound_draft_value)\n"
 
-let policy ~project_root ~live ~repl =
+let policy ~project_root ~live ~repl ~bundle =
   let module Capacity = S.Developer_startup_configuration.Capacity in
   let capacity = Capacity.sexp_of_t Capacity.standard_v1 |> Sexp.to_string_mach in
   let root = Sexp.to_string_mach (Sexp.Atom project_root) in
   let scopes =
     (if live || repl then " developer.live.run" else "")
     ^ if repl then " developer.repl" else ""
+  in
+  let upload_policy =
+    if not bundle
+    then ""
+    else (
+      let grants =
+        List.map [ "upload_write"; "publish"; "bundle_read" ] ~f:(fun operation ->
+          sprintf
+            "((principal_id Embedded_operator) (authentication_kind embedded.local) \
+             (operation %s))"
+            operation)
+        |> String.concat ~sep:" "
+      in
+      sprintf
+        {|(authoring_upload_access
+            ((mode augment_core) (grants (%s))
+             (selections (((principal_id Embedded_operator)
+                           (authentication_kind embedded.local)
+                           (request (entry ((name main))))
+                           (selected_environment default) (target one_off_v1))))))|}
+        grants)
   in
   sprintf
     {|(project_sources ((external_roots (%s))))
@@ -63,17 +84,20 @@ let policy ~project_root ~live ~repl =
              (((principal_id Embedded_operator) (authentication_kind embedded.local)))))))
         (capacity %s) (model Disabled) (approvals Disabled)
         (repl Standard_v1) (portable true) (traces Trace_full)))
-      (developer_scopes (developer.check developer.fixture.run%s))|}
+      (developer_scopes (developer.check developer.fixture.run%s))
+      %s|}
     root
     root
     root
     root
     capacity
     scopes
+    upload_policy
 ;;
 
 let with_host
       ?(repl = false)
+      ?(bundle = false)
       ?(source = source)
       ?(project_declaration = project)
       ?(additional_sources = [])
@@ -103,7 +127,7 @@ let with_host
     Eio.Path.mkdirs ~exists_ok:true ~perm:0o700 Eio.Path.(fs / Filename.dirname path);
     save path contents);
   save prompt_file "<developer>Use only the offline Testing fixture.</developer>";
-  save policy_path (policy ~project_root ~live ~repl);
+  save policy_path (policy ~project_root ~live ~repl ~bundle);
   let local_policy =
     S.Config_validator.Embedded_local.load ~env ~path:policy_path
     |> Result.map_error ~f:(fun diagnostics ->

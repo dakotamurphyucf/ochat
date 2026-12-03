@@ -42,6 +42,21 @@ val create
   -> entrypoint:string
   -> (t, Protocol.Error.t) result
 
+(** Open and keep an exact verified context. The caller owns the physical
+    connection. Failed verification, construction or cancellation closes the
+    tentative context before releasing custody. *)
+val open_checked
+  :  Agent_client.Authoring.t
+  -> request:Protocol.Authoring.Context.Open_request.t
+  -> selection:Selection.t
+  -> target:Developer.Target.t
+  -> entrypoint:string
+  -> verify:
+       (Agent_client.Authoring.t
+        -> Protocol.Authoring.Context.t
+        -> (unit, Protocol.Error.t) result)
+  -> (t, Protocol.Error.t) result
+
 val equal : t -> t -> bool
 val summary : t -> Summary.t
 

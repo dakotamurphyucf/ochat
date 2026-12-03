@@ -27,9 +27,9 @@ CREDENTIALS = {
 
 
 @contextmanager
-def daemon(fixture, directory, *, mode="--serve"):
-    directory.mkdir(mode=0o700)
-    with (directory / "daemon.log").open("wb") as log:
+def daemon(fixture, directory, *, mode="--serve", resume=False):
+    directory.mkdir(mode=0o700, exist_ok=resume)
+    with (directory / "daemon.log").open("ab" if resume else "wb") as log:
         child = subprocess.Popen(
             [fixture, mode, directory],
             cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

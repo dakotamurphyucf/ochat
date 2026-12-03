@@ -18,7 +18,9 @@ module Theme = Desktop_theme
 type action = Workbench.action
 
 type t =
-  { controls : unit -> action View.t * action Command.Registry.t
+  { open_copy : unit -> action
+  ; publication_banner : compact:bool -> action View.t option
+  ; controls : compact:bool -> action View.t list * action Command.Registry.t
   ; sheet : resources:Resources.registered -> compact:bool -> action View.t option
   }
 
@@ -297,7 +299,7 @@ let menu_style =
   |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
 ;;
 
-let controls studio forms serial ~open_copy =
+let controls studio forms serial ~open_copy ~publish_revision ~compact =
   let docs = Studio.documents studio in
   let edit = Studio.file_edits studio in
   let doc = Docs.current docs in
@@ -381,14 +383,29 @@ let controls studio forms serial ~open_copy =
   in
   let items, commands = List.unzip actions in
   let menu = Menu.create ~label:"File actions" items |> Or_error.ok_exn in
+  let publish =
+    Option.some_if (Studio.has_imported_project studio) ()
+    |> Option.map ~f:(fun () ->
+      Theme.button
+        ~key:(key "studio-publish")
+        ~compact
+        ~enabled:
+          (enabled && Option.is_some (Studio.review_publication studio ~independent:false))
+        ~label:"Publish…"
+        ~on_press:publish_revision
+        ())
+  in
   ( View.menu_button ~key:(key "studio-file-actions") ~style:menu_style ~menu ()
+    :: Option.to_list publish
   , Command.Registry.create commands |> Or_error.ok_exn )
 ;;
 
-let component studio ~window ~open_copy graph =
+let component studio ~window graph =
   let open Cont.Let_syntax in
   let forms = Var.create None in
   let serial = ref 0 in
+  let copy = Studio_copy_view.component studio ~window graph in
+  let publication = Studio_publication_view.component studio graph in
   let current =
     let%arr candidate = Var.value forms
     and _studio = Studio.changes studio
@@ -426,9 +443,21 @@ let component studio ~window ~open_copy graph =
   in
   let%arr current = current
   and inputs = inputs
+  and copy = copy
+  and publication = publication
   and _studio = Studio.changes studio
   and _documents = Docs.changes (Studio.documents studio) in
-  { controls = (fun () -> controls studio forms serial ~open_copy)
+  { open_copy = copy.open_
+  ; publication_banner = publication.banner
+  ; controls =
+      (fun ~compact ->
+        controls
+          studio
+          forms
+          serial
+          ~open_copy:copy.open_
+          ~publish_revision:publication.publish
+          ~compact)
   ; sheet =
       (fun ~resources ~compact ->
         match current with
@@ -437,7 +466,11 @@ let component studio ~window ~open_copy graph =
             render_form studio ~window ~resources forms form input ~compact)
         | None ->
           let edit = Studio.file_edits studio in
-          Option.map (Edits.review edit) ~f:(fun review ->
-            comparison edit review ~resources ~compact))
+          Option.first_some
+            (Option.first_some
+               (copy.sheet ~resources ~compact)
+               (publication.sheet ~resources ~compact))
+            (Option.map (Edits.review edit) ~f:(fun review ->
+               comparison edit review ~resources ~compact)))
   }
 ;;

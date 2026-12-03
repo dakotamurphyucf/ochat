@@ -473,13 +473,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
   let studio = State.studio t in
-  let studio_files =
-    Studio_file_view.component
-      studio
-      ~window
-      ~open_copy:(fun () -> Desktop_studio.pick_local studio window)
-      graph
-  in
+  let studio_changes = Desktop_studio.changes studio in
+  let studio_files = Studio_file_view.component studio ~window graph in
   let studio = Desktop_studio_view.component studio ~window ~files:studio_files graph in
   let organizer = State.organizer t in
   let organize =
@@ -492,6 +487,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   in
   let slots =
     let%arr _revision = changes
+    and _studio_revision = studio_changes
     and runtime_content = runtimes.content
     and editors = editors
     and find_editors = find_editors

@@ -32,6 +32,20 @@ val open_member
   -> on_selected:(unit -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
+val can_install : t -> bool
+
+val install_copy
+  :  t
+  -> Gpuio.File_path.t
+  -> Studio_remote_working_copy.Remote_working_copy.plan
+  -> name:Studio_local_copy.Files.Copy_name.t
+  -> initial:Source.Portable_path.t
+  -> still_reviewed:(unit -> bool)
+  -> on_admitted:(int -> unit)
+  -> on_selected:(unit -> unit Bonsai.Effect.t)
+  -> on_error:(string -> unit)
+  -> unit Bonsai.Effect.t
+
 val can_rename : t -> bool
 
 val create_chatmd
@@ -59,6 +73,7 @@ val select_entry : t -> string option -> unit Bonsai.Effect.t
 val select_environment : t -> string option -> unit Bonsai.Effect.t
 val can_capture : t -> bool
 val capture_saved : t -> unit Bonsai.Effect.t
+val verify_saved : t -> id:int -> expected:Saved.t -> (unit, string) result
 
 (** Reobserve the selected local Project from its directory capability before
     an independent local authoring context can receive overlays. *)
