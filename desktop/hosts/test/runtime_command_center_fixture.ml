@@ -110,12 +110,13 @@ let control t = function
   | "read-offer" -> read_offer t
   | "read-terminal" ->
     let rows = List.map (entries t) ~f:terminal_row in
+    let denied_tool_executed = Eio.Path.is_file Eio.Path.(t.root / marker) in
     write_report
       t
       ~name:"terminal.json"
       (`Object
           [ "sessions", `Array rows
-          ; "deniedToolExecuted", `Bool (Eio.Path.is_file Eio.Path.(t.root / marker))
+          ; ("deniedToolExecuted", if denied_tool_executed then `True else `False)
           ])
   | _ -> failwith "Invalid command-center witness request"
 ;;
