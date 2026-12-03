@@ -60,10 +60,27 @@ def choose(mac, child, label, value, *, excluded=()):
 
     activate(mac, label, "AXPopUpButton")
     session.wait(lambda: expanded(True), f"open {label} choices", child)
-    for unavailable in excluded:
-        if session.find(mac, unavailable, "AXStaticText"):
-            raise RuntimeError(f"Unsupported {label} option is visible: {unavailable}")
-    activate(mac, value, "AXStaticText")
+    def press_option():
+        # The conversation behind a sheet can expose the same prompt name.
+        with session.retained(mac, mac.find(session.TITLE, label, "AXList")) as menu:
+            if not menu:
+                return False
+            children = mac.children(menu)
+            try:
+                for option in children:
+                    name = mac.text(option, "AXTitle")
+                    if name in excluded:
+                        raise RuntimeError(f"Unsupported {label} option is visible: {name}")
+                for option in children:
+                    if mac.text(option, "AXTitle") == value:
+                        mac.perform(option, "AXPress")
+                        return True
+                return False
+            finally:
+                for option in children:
+                    mac.release(option)
+
+    session.wait(press_option, f"choose {value} in {label}", child)
     session.wait(lambda: expanded(False), f"close {label} choices", child)
 
 
