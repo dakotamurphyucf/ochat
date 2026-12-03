@@ -62,8 +62,10 @@ runtime. Studio reobserves the saved Project before beginning the upload. The
 publication retains the same manifest, parent and idempotency key until the
 outcome is known. Unsaved edits remain in their local tabs.
 
-If the response is missing, use **Check status**. This reads the original Begin
-receipt or the already-known upload token and sends no source bytes. **Resume
+If the response is interrupted or authorization changes before the receipt is
+released, use **Check status** after restoring access to the approved runtime.
+This reads the original Begin receipt or the already-known upload token and
+sends no source bytes. **Resume
 publication** can continue only the same reviewed bytes while the original
 parent is still authorized. A newly reviewed standalone publication requires an
 explicit decision and a fresh admission. It never replaces or disguises a

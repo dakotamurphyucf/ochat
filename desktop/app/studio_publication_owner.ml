@@ -123,7 +123,7 @@ let can_review t ~independent =
   else
     Option.for_all t.attempt ~f:(fun attempt ->
       match Publication.state attempt with
-      | Refused _ | Observed (Rejected _ | Expired) -> true
+      | Observed (Rejected _ | Expired) -> true
       | Observed (Published receipt) -> ready t receipt
       | Not_started -> true
       | Outcome_unknown _ | Observed (Staging _ | Validating) -> false)
@@ -133,7 +133,7 @@ let stage t (attempt : Publication.t) : View.stage =
   match Publication.state attempt with
   | Not_started -> if t.busy then View.Dispatching else View.Rejected
   | Outcome_unknown _ -> Outcome_unknown
-  | Refused _ | Observed (Rejected _) -> Rejected
+  | Observed (Rejected _) -> Rejected
   | Observed (Staging _) -> Staging
   | Observed Validating -> Validating
   | Observed Expired -> Expired

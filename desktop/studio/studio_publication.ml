@@ -19,7 +19,6 @@ module State = struct
     | Not_started
     | Outcome_unknown of P.Error.t option
     | Observed of B.Status.state
-    | Refused of P.Error.t
 end
 
 type t =
@@ -152,22 +151,6 @@ let find_begin t client ~check =
     begun
 ;;
 
-let ambiguous (failure : P.Error.t) =
-  match failure.code with
-  | Interrupted
-  | Internal_error
-  | Persistence_error
-  | Server_shutting_down
-  | Incompatible_protocol -> true
-  | _ -> false
-;;
-
-let dispatch_failure t failure =
-  t.state
-  <- (if ambiguous failure then State.Outcome_unknown (Some failure) else Refused failure);
-  Error failure
-;;
-
 let send_members t client begun progress ~check =
   let open Result.Let_syntax in
   let open B.Status.Progress in
@@ -228,9 +211,13 @@ let check t ~connection ~authorize =
     status t client begun ~check |> Result.map ~f:ignore)
 ;;
 
-let result_of_dispatch t = function
-  | Ok () as ok -> ok
-  | Error failure -> dispatch_failure t failure
+(* A final authority check can withhold an already committed receipt. A
+   failed response after dispatch leaves the original intent in custody. *)
+let retain_outcome t = function
+  | Ok _ as result -> result
+  | Error failure as result ->
+    t.state <- Outcome_unknown (Some failure);
+    result
 ;;
 
 let publish t ~connection ~authorize =
@@ -241,15 +228,11 @@ let publish t ~connection ~authorize =
       let%bind () = require_parent t connection in
       let%bind () = check () in
       t.state <- Outcome_unknown None;
-      let%bind begun =
-        match Client.begin_upload client t.request with
-        | Ok begun -> Ok begun
-        | Error error -> dispatch_failure t error
-      in
+      let%bind begun = Client.begin_upload client t.request |> retain_outcome t in
       t.begun <- Some begun;
       let%bind () = check () in
-      let%bind () = send_members t client begun [] ~check |> result_of_dispatch t in
-      commit t client begun ~check |> result_of_dispatch t
+      let%bind () = send_members t client begun [] ~check |> retain_outcome t in
+      commit t client begun ~check |> retain_outcome t
     | _ -> Error changed)
 ;;
 
@@ -261,11 +244,11 @@ let resume t ~connection ~authorize =
     match observed with
     | Staging progress ->
       let%bind () = require_parent t connection in
-      let%bind () = send_members t client begun progress ~check |> result_of_dispatch t in
-      commit t client begun ~check |> result_of_dispatch t
+      let%bind () = send_members t client begun progress ~check |> retain_outcome t in
+      commit t client begun ~check |> retain_outcome t
     | Validating ->
       let%bind () = require_parent t connection in
-      commit t client begun ~check |> result_of_dispatch t
+      commit t client begun ~check |> retain_outcome t
     | Published _ | Rejected _ | Expired -> Ok ())
 ;;
 

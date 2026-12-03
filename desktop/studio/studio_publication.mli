@@ -16,7 +16,6 @@ module State : sig
     | Not_started
     | Outcome_unknown of P.Error.t option
     | Observed of B.Status.state
-    | Refused of P.Error.t
 end
 
 type t
