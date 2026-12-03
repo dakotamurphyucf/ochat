@@ -96,6 +96,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
+    from inspector import SPACE
 
     directory.mkdir(mode=0o700)
     home, tmp = directory / "home", directory / "tmp"
@@ -141,7 +142,10 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
 
     def open_form():
         wait(lambda: enabled("New run"), "ready existing-session target")
-        click("New run")
+        with session.retained(mac, mac.wait_find(TITLE, "New run", "AXButton")) as opener:
+            mac.set(opener, "AXFocused", mac.true)
+        wait(lambda: current("New run", "AXButton"), "native New run trigger focused")
+        panel_key(mac, SPACE)
         wait(lambda: current(EDITOR, "AXTextArea") and seen(f"Existing session · {NAME}")
              and not enabled("Start run"), "new run focuses unsubmitted native input")
 
