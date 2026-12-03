@@ -47,9 +47,16 @@ let button ~resources ~icon ~enabled ~label action =
           label
       ]
   in
+  let button_style =
+    Style.merge
+      [ Theme.button_style ~kind:Default ~compact:false
+      ; style
+          [ Min_height (px 30.); Padding_left (px 8.); Padding_right (px 8.); Radius 6. ]
+      ]
+  in
   View.button_with_content
     ~key:(key label)
-    ~style:(Theme.button_style ~kind:Default ~compact:true)
+    ~style:button_style
     ~disabled:(not enabled)
     ~accessible_name:label
     ~on_click:action
@@ -79,19 +86,43 @@ let note ~key:note_key (preview : W.Preview.t) =
 ;;
 
 let disclosure ~key:disclosure_key ~enabled ~label ~preview action =
-  View.disclosure
+  let expanded = Option.is_some preview in
+  let trigger_style =
+    style
+      [ Padding (px 0.)
+      ; Padding_left (px 3.)
+      ; Border_width 1.
+      ; Border_color (Color.with_opacity Theme.line 0. |> Or_error.ok_exn)
+      ; fill Theme.canvas
+      ; Justify_content Start
+      ; Min_height (px 24.)
+      ; Min_width (px 0.)
+      ; Radius 4.
+      ]
+    |> fun base ->
+    Style.with_state_exn base Focused [ fill Theme.panel; Border_color Theme.focus ]
+  in
+  let trigger =
+    View.button_with_content
+      ~style:trigger_style
+      ~disabled:(not enabled)
+      ~accessible_name:label
+      ~on_click:action
+      (View.row
+         ~style:(style [ Gap (px 6.); Align_items Center; Min_width (px 0.) ])
+         [ muted (if expanded then "▾" else "▸"); muted label ])
+    |> Or_error.ok_exn
+  in
+  View.disclosure_with_header
     ~key:disclosure_key
     ~style:(gap 2.)
-    ~trigger_style:
-      (style
-         ([ Padding (px 0.); Border_width 0.; Justify_content Start; Min_height (px 24.) ]
-          @ Theme.text_style ~size:12. ~weight:500 ~tone:Secondary))
     ~label
-    ~expanded:(Option.is_some preview)
-    ~disabled:(not enabled)
+    ~expanded
     ~hidden:Unmount
-    ~on_toggle:action
+    ~header:[]
+    ~trigger
     (Option.to_list (Option.map preview ~f:(note ~key:(key "body"))))
+  |> Or_error.ok_exn
 ;;
 
 let disclosures ~enabled ~label ~package ~preview do_disclose =
@@ -137,21 +168,32 @@ let pin_line revision (pinned : Package.t) =
          (List.length members))
 ;;
 
+let labeled_source ~label ~identity =
+  let accessible =
+    Accessibility.create ~role:Group ~label:identity () |> Or_error.ok_exn
+  in
+  View.with_accessibility (muted label) accessible |> Or_error.ok_exn
+;;
+
 let source_line ~discovered package =
   match package with
   | Package.Skill member ->
-    muted
-      ((if discovered then "Discovered in " else "Pinned source · ") ^ qualified member)
+    let prefix = if discovered then "Discovered in " else "Pinned source · " in
+    labeled_source
+      ~label:(prefix ^ member_path member)
+      ~identity:(prefix ^ qualified member)
   | Project source ->
     (match W.Source_request.selection source with
      | Project { root; scope } ->
-       let label =
-         match scope with
-         | None -> W.Root_id.to_string root
-         | Some path ->
-           W.Root_id.to_string root ^ " · " ^ Source.Portable_path.to_string path
+       let location =
+         Option.value_map
+           scope
+           ~default:"configured root"
+           ~f:Source.Portable_path.to_string
        in
-       muted ("Authorized project source · " ^ label)
+       labeled_source
+         ~label:("Authorized project source · " ^ location)
+         ~identity:(W.Root_id.to_string root ^ " · " ^ location)
      | Skills _ -> muted "Authorized instruction source")
 ;;
 
@@ -295,7 +337,9 @@ let rows mounted ~resources =
           ( stable_key "project-source" name
           , View.column
               ~style:(gap 5.)
-              [ muted ("Project guidance · " ^ name)
+              [ labeled_source
+                  ~label:("Project guidance · " ^ String.prefix name 17)
+                  ~identity:("Project guidance · " ^ name)
               ; row
                   [ button
                       ~resources
