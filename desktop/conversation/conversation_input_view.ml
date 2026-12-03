@@ -40,14 +40,20 @@ type t =
   ; queue : queue option
   ; review : (unit -> action) option
   ; jump_to_approval : (unit -> action) option
+  ; refresh_queue : (unit -> action) option
   }
 
 let empty =
-  { timing = None; approvals = []; queue = None; review = None; jump_to_approval = None }
+  { timing = None
+  ; approvals = []
+  ; queue = None
+  ; review = None
+  ; jump_to_approval = None
+  ; refresh_queue = None
+  }
 ;;
 
 let px = Length.px_exn
-let pc = Length.percent_exn
 let rgb = Color.rgb_exn
 let key = Key.of_string_exn
 let style = Style.create_exn
@@ -93,6 +99,7 @@ let timing t =
          ; Radius 6.
          ; fill (rgb 0x1c1e2a)
          ; Font_size 11.5
+         ; Foreground (Theme.color Secondary)
          ])
     ~config:
       (Choice.Config.create ~label:"Pending input timing" ~options ~selected ()
@@ -177,7 +184,13 @@ let queue ~resources ~compact t =
   in
   View.column
     ~key:(key "conversation-pending-input")
-    ~style:(style [ Gap (px 5.); Max_height (pc 38.); Overflow_y Scroll; Shrink 0. ])
+    ~style:
+      (style
+         [ Gap (px 5.)
+         ; Max_height (px (if compact then 118. else 156.))
+         ; Overflow_y Scroll
+         ; Shrink 0.
+         ])
     (rows
      @
      if List.is_empty pages

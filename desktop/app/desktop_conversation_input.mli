@@ -39,6 +39,10 @@ val create : unit -> t
     for the current mount. A stale or unverified response grants no actions. *)
 val observe : t -> access -> unit
 
+(** A real deferred acknowledgement triggers inspection even when a bounded
+    projection has not yet delivered the queue event. *)
+val acknowledged_deferred : t -> access -> unit
+
 val present : t -> access -> timing:bool -> UI.t
 
 module Form = Desktop_pending_review

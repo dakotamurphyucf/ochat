@@ -549,7 +549,7 @@ let clear_submission owned (original : submission) =
     Effect.Ignore
 ;;
 
-let submit t submission ~window =
+let submit_with_observation t submission ~window ~deferred =
   Effect.of_thunk (fun () ->
     if
       current t
@@ -596,6 +596,7 @@ let submit t submission ~window =
               (match receipt.disposition with
                | Started -> ()
                | Deferred ->
+                 deferred ();
                  set_notice
                    owned
                    ~title:"Message queued"
@@ -1005,3 +1006,9 @@ let check_pending_receipt t =
 let reveal_pending t = Input_workflow.reveal t.input_workflow (input_access t)
 let review_pending_queue t = Input_workflow.review_queue t.input_workflow (input_access t)
 let check_pending_item t = Input_workflow.check_item t.input_workflow (input_access t)
+
+let submit t submission ~window =
+  submit_with_observation t submission ~window ~deferred:(fun () ->
+    if current t
+    then Input_workflow.acknowledged_deferred t.input_workflow (input_access t))
+;;

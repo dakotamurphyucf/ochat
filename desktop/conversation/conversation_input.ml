@@ -102,6 +102,11 @@ module Pending = struct
       | None ->
         (match item.history.body with
          | Oversized _ -> "Queued message exceeds the display limit."
+         | Visible (Message { form = Input; role = User; content; _ }) ->
+           List.map content ~f:(function
+             | Text value -> value
+             | Refusal _ | Image _ | Redacted_part _ -> "[…]")
+           |> String.concat
          | Full _ | Visible _ | Redacted _ ->
            "Queued content is unavailable in this view.")
     in

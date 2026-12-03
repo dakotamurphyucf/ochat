@@ -302,6 +302,7 @@ let authenticate_fixture _ token =
       ; View_session_transcript
       ; Send_messages
       ; Answer_approvals
+      ; View_security_state
       ]
   | Some "fixture-daemon-control" ->
     actor "pri_named_fixture" "synthetic.bearer" [ Stop_sessions ]

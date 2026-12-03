@@ -759,6 +759,9 @@ let composer_shelf
                 ~on_press
                 ()))
        @ Option.to_list
+           (Option.map input.refresh_queue ~f:(fun on_press ->
+              Theme.button ~kind:Quiet ~compact:true ~label:"Refresh queued messages" ~on_press ()))
+       @ Option.to_list
            (Option.map input.queue ~f:(Conversation_input_view.queue ~resources ~compact))
        @ [ box ]
        @ help)

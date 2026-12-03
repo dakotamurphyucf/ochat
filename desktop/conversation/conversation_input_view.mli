@@ -35,6 +35,7 @@ type t =
   ; queue : queue option
   ; review : (unit -> action) option
   ; jump_to_approval : (unit -> action) option
+  ; refresh_queue : (unit -> action) option
   }
 
 val empty : t

@@ -72,6 +72,8 @@ type t =
   ; mutable reading : bool
   ; mutable attempted : observed option
   ; mutable dirty : bool
+  ; mutable expected_queue : bool
+  ; mutable read_problem : bool
   ; approval : Approval.t
   ; mutable form : Form.t option
   }
@@ -81,6 +83,8 @@ let create () =
   ; reading = false
   ; attempted = None
   ; dirty = false
+  ; expected_queue = false
+  ; read_problem = false
   ; approval = Approval.create ()
   ; form = None
   }
@@ -107,9 +111,13 @@ let rec load t access basis ~offset cursor =
               && List.for_all view.page.items ~f:(fun item ->
                 Int.equal item.generation basis.fields.session.generation) ->
          t.page <- Some { basis; offset; view };
+         t.expected_queue <- not (List.is_empty view.page.items);
+         t.read_problem <- false;
          access.changed ()
        | (Ok _ | Error _) when still_current ->
          t.page <- None;
+         t.read_problem
+         <- t.expected_queue || not (List.is_empty basis.fields.deferred_entries);
          access.changed ()
        | Ok _ | Error _ -> ());
       if t.dirty || not still_current
@@ -118,17 +126,25 @@ let rec load t access basis ~offset cursor =
         Option.iter latest ~f:(fun current -> refresh t access current))))
 
 and refresh t access basis =
-  let has_queue =
-    (not (List.is_empty basis.fields.deferred_entries))
-    || Option.exists t.page ~f:(fun page -> not (List.is_empty page.view.page.items))
+  let needs_read =
+    match t.attempted with
+    | None -> true
+    | Some previous ->
+      (not (same_incarnation basis previous))
+      || ((not (same_observation basis previous))
+          && (t.expected_queue || not (List.is_empty basis.fields.deferred_entries)))
   in
-  if has_queue && not (Option.exists t.attempted ~f:(same_observation basis))
-  then load t access basis ~offset:0 None
+  if needs_read then load t access basis ~offset:0 None
 ;;
 
 let refresh_after_write t access =
   t.attempted <- None;
   Option.iter (observed access) ~f:(fun basis -> load t access basis ~offset:0 None)
+;;
+
+let acknowledged_deferred t access =
+  t.expected_queue <- true;
+  refresh_after_write t access
 ;;
 
 let approval_access access : Approval.access =
@@ -497,5 +513,11 @@ let present t access ~timing =
     let approval = approval_access access in
     let approvals = Approval.present t.approval approval basis.fields in
     let jump_to_approval = Approval.jump approval basis.fields in
-    { UI.timing; approvals; queue; review; jump_to_approval }
+    let refresh_queue =
+      Option.some_if (t.read_problem && not t.reading) (fun () ->
+        Effect.of_thunk (fun () ->
+          if Option.exists (observed access) ~f:(same_incarnation basis)
+          then refresh_after_write t access))
+    in
+    { UI.timing; approvals; queue; review; jump_to_approval; refresh_queue }
 ;;
