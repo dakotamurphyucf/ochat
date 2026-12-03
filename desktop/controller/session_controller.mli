@@ -243,6 +243,16 @@ module Selected : sig
     -> 'a Agent_client.Reconnect.Selected.read
     -> (('a, Agent_protocol.Error.t) result Request.t, Agent_protocol.Error.t) result
 
+  (** Admit a background observation after work already occupying the session
+      lane. At most one selected observation and one bounded history read may
+      wait behind existing work. A retired selection does not consume a slot
+      or dispatch a request. Immediate [read] and mutation admission are
+      unchanged. *)
+  val read_when_available
+    :  t
+    -> 'a Agent_client.Reconnect.Selected.read
+    -> (('a, Agent_protocol.Error.t) result Request.t, Agent_protocol.Error.t) result
+
   (** Dispatch still requires this exact mounted selection. An optional
       same-controller [receipt_binding] delivers settlement to its app owner
       after view retirement. It grants no authority to send a command.

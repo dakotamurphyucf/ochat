@@ -20,7 +20,7 @@ let read_selected controller ~binding =
   let generation = Controller.Selected.generation selected in
   let query : type a. a C.Reconnect.Selected.read -> (a, P.Error.t) result =
     fun command ->
-    let%bind request = Controller.Selected.read selected command in
+    let%bind request = Controller.Selected.read_when_available selected command in
     Result.of_option
       (Controller.Request.await request ~for_binding:binding)
       ~error:(P.Error.invalid_request "Configuration observation is no longer current.")

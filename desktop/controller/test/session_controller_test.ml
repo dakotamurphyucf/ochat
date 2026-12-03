@@ -1216,10 +1216,15 @@ let authority_fence () =
       (fun env options peer ->
          let foreign = ref false in
          let target_requests = ref 0 in
+         let configuration_requests = ref 0 in
          peer.on_request
          <- (fun command ~forward ->
               if not !foreign
-              then forward ()
+              then (
+                (match command with
+                 | Session_configuration_get _ -> Int.incr configuration_requests
+                 | _ -> ());
+                forward ())
               else (
                 match command with
                 | Protocol_initialize _ ->
@@ -1259,6 +1264,15 @@ let authority_fence () =
              Controller.history_page controller ~binding ~position:Latest |> ok
            in
            let retired = Controller.bind controller |> ok in
+           let retiring = Controller.Selected.acquire controller ~binding:retired |> ok in
+           let read_configuration = C.Reconnect.Selected.Configuration in
+           expect_code Conflict (Controller.Selected.read selected read_configuration);
+           let retired_configuration =
+             Controller.Selected.read_when_available retiring read_configuration |> ok
+           in
+           expect_code
+             Conflict
+             (Controller.Selected.read_when_available selected read_configuration);
            let first_waiter =
              Controller.history_page controller ~binding:retired ~position:Latest |> ok
            in
@@ -1269,10 +1283,18 @@ let authority_fence () =
            let replacement =
              Controller.history_page controller ~binding ~position:Latest |> ok
            in
+           let configuration =
+             Controller.Selected.read_when_available selected read_configuration |> ok
+           in
+           assert (
+             Option.is_none
+               (Controller.Request.await retired_configuration ~for_binding:retired));
            assert (
              Option.is_none (Controller.Request.await first_waiter ~for_binding:retired));
            ignore (await binding replacement |> ok : C.Session_handle.history_page);
            ignore (await binding queued_completion |> ok : C.Session_handle.history_page);
+           ignore (await binding configuration |> ok : P.Session_configuration.t);
+           [%test_eq: int] !configuration_requests 1;
            assert (Controller.Request.is_current queued_completion ~for_binding:binding);
            Controller.submit controller ~binding (content "held during authority change")
            |> ok

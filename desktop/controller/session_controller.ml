@@ -32,8 +32,14 @@ type work =
   | Running
   | Checking of Pending.t * receipt_result Eio.Promise.t
 
+type read_kind =
+  | History_read
+  | Selected_observation
+[@@deriving equal]
+
 type deferred_read =
-  { is_current : unit -> bool
+  { kind : read_kind
+  ; is_current : unit -> bool
   ; dispatch_or_retire : unit -> unit
   }
 
@@ -55,7 +61,7 @@ type t =
   ; joined : unit Eio.Promise.t
   ; intents : Session_intent.t
   ; mutable work : work
-  ; mutable deferred_history : deferred_read option
+  ; mutable deferred_reads : deferred_read list
   ; mutable command_in_flight : unit Eio.Promise.t option
   ; mutable unverified_command : bool
   ; mutable accepted_floor : (int64 * int64) option
@@ -197,9 +203,15 @@ let bind t =
 
 let finish_work t =
   t.work <- Idle;
-  let next = t.deferred_history in
-  t.deferred_history <- None;
-  Option.iter next ~f:(fun read -> read.dispatch_or_retire ())
+  let rec dispatch () =
+    match t.work, t.deferred_reads with
+    | Idle, read :: pending ->
+      t.deferred_reads <- pending;
+      read.dispatch_or_retire ();
+      dispatch ()
+    | _, _ -> ()
+  in
+  dispatch ()
 ;;
 
 let enqueue t ~work ~resolve run =
@@ -224,6 +236,37 @@ let admit t ~binding ?still_current run =
   | Idle ->
     let response, resolve = Eio.Promise.create () in
     Ok (schedule t ~binding ?still_current ~work:Running ~response ~resolve run)
+;;
+
+let admit_observation t ~binding ~still_current ~kind run =
+  let response, resolve = Eio.Promise.create () in
+  let ticket = Request.create ~still_current binding response in
+  let is_current () = Request.is_current ticket ~for_binding:binding in
+  let dispatch_or_retire () =
+    if is_current ()
+    then enqueue t ~work:Running ~resolve (run ~is_current)
+    else Eio.Promise.resolve resolve (Error (closed ()))
+  in
+  match t.work with
+  | Idle ->
+    dispatch_or_retire ();
+    Ok ticket
+  | Running | Checking _ ->
+    let same, other =
+      List.partition_tf t.deferred_reads ~f:(fun read -> equal_read_kind read.kind kind)
+    in
+    if List.exists same ~f:(fun read -> read.is_current ())
+    then (
+      let message =
+        match kind with
+        | History_read -> "another history read is already waiting"
+        | Selected_observation -> "another selected observation is already waiting"
+      in
+      Error (conflict message))
+    else (
+      List.iter same ~f:(fun read -> read.dispatch_or_retire ());
+      t.deferred_reads <- other @ [ { kind; is_current; dispatch_or_retire } ];
+      Ok ticket)
 ;;
 
 let uses_observed_attach t =
@@ -723,7 +766,7 @@ let open_session
     ; joined
     ; intents = Session_intent.create ()
     ; work = Running
-    ; deferred_history = None
+    ; deferred_reads = []
     ; command_in_flight = None
     ; unverified_command = false
     ; accepted_floor = None
@@ -899,18 +942,11 @@ let history_page t ~binding ~position =
     Binding.active binding && Option.exists t.manager ~f:(phys_equal manager)
   in
   let%bind selected = C.Reconnect.select manager ~still_selected in
-  let response, resolve = Eio.Promise.create () in
-  let ticket =
-    Request.create
-      ~still_current:(fun () -> C.Reconnect.Selected.is_current selected)
-      binding
-      response
-  in
-  let current () = Request.is_current ticket ~for_binding:binding in
-  let read _ =
+  let current () = C.Reconnect.Selected.is_current selected in
+  let read ~is_current _ =
     let%bind () = check_binding t binding in
     let%bind () = verify_admission t in
-    if not (current ())
+    if not (is_current ())
     then Error (closed ())
     else (
       let result = C.Reconnect.history_page manager ~position in
@@ -921,21 +957,7 @@ let history_page t ~binding ~position =
        | _ -> ());
       result)
   in
-  let dispatch () =
-    if current ()
-    then enqueue t ~work:Running ~resolve read
-    else Eio.Promise.resolve resolve (Error (closed ()))
-  in
-  match t.work, t.deferred_history with
-  | Idle, _ ->
-    dispatch ();
-    Ok ticket
-  | (Running | Checking _), Some previous when previous.is_current () ->
-    Error (conflict "another history read is already waiting")
-  | (Running | Checking _), previous ->
-    Option.iter previous ~f:(fun read -> read.dispatch_or_retire ());
-    t.deferred_history <- Some { is_current = current; dispatch_or_retire = dispatch };
-    Ok ticket
+  admit_observation t ~binding ~still_current:current ~kind:History_read read
 ;;
 
 let retry_attachment_on t ~binding ~can_dispatch =
@@ -1113,16 +1135,26 @@ module Selected = struct
     Result.is_ok (Client.can_review_prompt_upgrade t.client)
   ;;
 
-  let read t command =
+  let read_using t ~wait command =
     let%bind.Result () = Client.can_read t.client in
-    admit
-      t.controller
-      ~binding:t.binding
-      ~still_current:(fun () -> is_current t)
-      (fun _ ->
-         let%bind.Result () = verify_admission t.controller in
-         Client.read t.client command)
+    let still_current () = is_current t in
+    let run ~is_current _ =
+      let%bind.Result () = verify_admission t.controller in
+      if is_current () then Client.read t.client command else Error (closed ())
+    in
+    if wait
+    then
+      admit_observation
+        t.controller
+        ~binding:t.binding
+        ~still_current
+        ~kind:Selected_observation
+        run
+    else admit t.controller ~binding:t.binding ~still_current (run ~is_current:still_current)
   ;;
+
+  let read t command = read_using t ~wait:false command
+  let read_when_available t command = read_using t ~wait:true command
 
   let mutation (type a) (command : a Client.write) =
     match command with
