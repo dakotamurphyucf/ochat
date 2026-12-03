@@ -148,6 +148,11 @@ def drive(binary, fixture, output, dimensions, sandbox, endpoint, set_online, pr
         require_selected(card)
 
     try:
+        wait(lambda: window_dimensions(mac) == dimensions and contains("Session overview"),
+             "the settled initial workbench geometry", child)
+        if dimensions[0] > 660:
+            wait(lambda: session.enabled_button(mac, "Runtime hosts"),
+                 "the regular-width sidebar has settled", child)
         runtime_hosts.activate(mac, child)
         runtime_hosts.pair_form(mac, child, credential, endpoint)
         session.set_field(mac, "Profile name", "AXTextField", HOST)
