@@ -69,18 +69,18 @@ let is_access_error (failure : P.Error.t) =
 
 let is_fenced t = Session_view.is_fenced t.view
 
-let fence t failure =
+let fence t ?can_reconnect_verified failure =
   let unresolved =
     t.unverified_command
     || Option.is_some t.command_in_flight
     || Option.is_some t.accepted_floor
   in
-  Session_view.fence t.view ~command_in_flight:unresolved failure
+  Session_view.fence t.view ~command_in_flight:unresolved ?can_reconnect_verified failure
 ;;
 
 let verify_admission t =
   let verified = Session_runtime.verify t.runtime in
-  Result.iter_error verified ~f:(fence t);
+  Result.iter_error verified ~f:(fun failure -> fence t failure);
   verified
 ;;
 
@@ -370,13 +370,20 @@ let attach t ?(can_dispatch = fun () -> Ok ()) ~client_scope reference =
         | Error failure -> Outcome.Rejected failure
         | Ok () ->
           let guarded = Session_runtime.guarded_attachment t.runtime in
-          let on_status = function
-            | C.Reconnect.Connected -> ()
-            | Failed failure when guarded || is_access_error failure -> fence t failure
-            | Disconnected when guarded ->
+          let connection_lost () =
+            Option.iter t.manager ~f:(fun _ ->
               fence
                 t
-                (error Interrupted ~retryable:true "Reconnect to the selected runtime.")
+                ~can_reconnect_verified:true
+                (error Interrupted ~retryable:true "Reconnect to the selected runtime."))
+          in
+          let on_status = function
+            | C.Reconnect.Connected -> ()
+            | Disconnected when guarded ->
+              connection_lost ()
+            | Failed { code = Interrupted; retryable = true; _ } when guarded ->
+              connection_lost ()
+            | Failed failure when guarded || is_access_error failure -> fence t failure
             | status ->
               Option.iter t.manager ~f:(fun _ ->
                 set_view t (Recovering (projection (current t), status)))

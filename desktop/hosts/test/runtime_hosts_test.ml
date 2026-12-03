@@ -343,13 +343,17 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
         C.Connection.close opened.connection;
         opened.initialized)
     in
+    let last_connection = ref None in
     Runtime.with_borrowed_scoped
       ~authority:(Runtime.Authority.of_initialized initialized)
       ~verify:(fun () -> Runtime_profiles.check_current store ~env profile)
       ~connect:(fun ~sw ~max_inbound_event_bytes ->
         Result.map (open_physical profile ~sw ~max_inbound_event_bytes) ~f:(fun opened ->
+          last_connection := Some opened.connection;
           opened.connection))
-      ~f
+      ~f:(fun runtime ->
+        f runtime ~disconnect:(fun () ->
+          C.Connection.close (Option.value_exn !last_connection)))
   in
   let choose_catalog () =
     Eio.Switch.run (fun sw ->
@@ -423,12 +427,12 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
     |> ok
   in
   let expected =
-    with_runtime profile ~f:(fun runtime ->
+    with_runtime profile ~f:(fun runtime ~disconnect ->
       let prompt_revision = Option.value_exn prompt.current_revision in
       with_controller
         runtime
         (Create_verified { spec; prompt_revision })
-        ~f:(fun owner _ -> function
+        ~f:(fun owner binding -> function
           | Ready { mode = Read_write; projection } ->
             let row =
               (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
@@ -445,7 +449,33 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
                 P.Id.Prompt_revision.equal
                 row.prompt_revision
                 (Some prompt_revision));
-            Controller.observed_incarnation owner |> Option.value_exn
+            let observed = Controller.observed_incarnation owner |> Option.value_exn in
+            let selected = Controller.Selected.acquire owner ~binding |> ok in
+            let ready = Controller.Binding.read binding |> Option.value_exn in
+            disconnect ();
+            let disconnected =
+              Controller.Binding.await_after binding (Controller.State.revision ready)
+              |> Option.value_exn
+            in
+            (match Controller.State.view disconnected with
+             | Access_fenced { code = Interrupted; _ } -> ()
+             | _ -> failwith "a disconnected named client retained its projection");
+            assert (Controller.State.can_reconnect_verified disconnected);
+            assert (Option.is_none (Controller.State.session disconnected));
+            assert (not (Controller.Selected.is_current selected));
+            with_controller runtime (Attach_verified observed) ~f:(fun fresh _ -> function
+              | Ready { projection; mode = Read_write } ->
+                let row =
+                  (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
+                in
+                assert (
+                  P.Id.Session.equal
+                    row.id
+                    (P.Session_ref.session_id (Expected.reference observed)));
+                assert (Int.equal row.generation (Expected.generation observed));
+                Controller.take_receipts fresh ~from:owner |> ok
+              | _ -> failwith "explicit reconnect did not verify the original session");
+            observed
           | Unattached (_, Some error)
           | Created_unattached (_, Some error)
           | Failed error
@@ -454,7 +484,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
   in
   save credential "fixture-daemon-reader";
   let replacement =
-    with_runtime profile ~f:(fun runtime ->
+    with_runtime profile ~f:(fun runtime ~disconnect:_ ->
       let stale =
         Expected.create
           ~reference:(Expected.reference expected)
@@ -479,13 +509,15 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
           (match wait binding with
            | Access_fenced { code = Conflict; _ } -> ()
            | _ -> failwith "the live old projection survived durable revocation");
+          let fenced = Controller.Binding.read binding |> Option.value_exn in
+          assert (not (Controller.State.can_reconnect_verified fenced));
           replacement
         | Unattached (_, Some error) | Failed error | Access_fenced error ->
           raise_s [%sexp (error : P.Error.t)]
         | _ ->
           failwith "the actual fresh account did not reduce the attachment to read only"))
   in
-  with_runtime replacement ~f:(fun runtime ->
+  with_runtime replacement ~f:(fun runtime ~disconnect:_ ->
     with_controller runtime (Attach_verified expected) ~f:(fun _ _ -> function
       | Ready { projection; mode = Read_only } ->
         let row = (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session in
@@ -495,8 +527,8 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
             (P.Session_ref.session_id (Expected.reference expected)))
       | _ -> failwith "closing the retired clients changed the host-owned session"));
   print_endline
-    "borrowed guarded Create, stale selection, fresh read-only mode, live revocation and \
-     re-pair passed"
+    "borrowed guarded Create, explicit verified reconnect, stale selection, fresh \
+     read-only mode, live revocation and re-pair passed"
 ;;
 
 let check_library_observation ~previous ~replacement =

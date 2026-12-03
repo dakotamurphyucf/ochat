@@ -58,6 +58,11 @@ module State : sig
   (** An authority fence prevented verification of an in-flight mutation or
       original receipt. No receipt data is retained in the observation. *)
   val fenced_command : t -> bool
+
+  (** The previous connection retired. A fresh connection must prove the
+      original borrowed approval, authority and session incarnation before a
+      new view can be published. An authority rejection clears this affordance. *)
+  val can_reconnect_verified : t -> bool
 end
 
 type t

@@ -91,7 +91,7 @@ let status_line ~resources label ~tone =
   View.with_accessibility node accessibility |> Or_error.ok_exn
 ;;
 
-let session_status view composer : string * Theme.tone =
+let session_status ~can_reconnect view composer : string * Theme.tone =
   let ready (snapshot : Public.Snapshot.Fields.t) =
     match snapshot.session.observed_state with
     | Stopped -> "Stopped", Theme.Muted
@@ -119,6 +119,7 @@ let session_status view composer : string * Theme.tone =
       ( Recovering (_, (Connected | Disconnected | Failed _))
       | Unattached _ | Created_unattached _ | Detached ) -> "Disconnected", Attention
   | Some (Failed _) -> "Unavailable", Danger
+  | Some (Access_fenced _) when can_reconnect -> "Disconnected", Attention
   | Some (Access_fenced _) -> "Access unavailable", Attention
   | Some Opening | None -> "Opening", Attention
 ;;
@@ -332,13 +333,17 @@ let header ~resources ~identity ~title ~revision ~status ~fenced ~overview ~insp
     (layout :: Option.to_list inspector)
 ;;
 
-let empty_timeline ~resources ~identity view =
+let empty_timeline ~resources ~identity ~can_reconnect view =
   let title, detail, tone =
     match view with
     | Some (Controller.State.Ready _) ->
       ( "Start the conversation"
       , sprintf "Your message will go to %s in %s." identity.agent identity.workspace
       , Theme.Secondary )
+    | Some (Access_fenced _) when can_reconnect ->
+      ( "Connection interrupted"
+      , "Reconnect to the same runtime to view this conversation."
+      , Attention )
     | Some (Access_fenced _) ->
       ( "Session access unavailable"
       , "Return to the original host or session to verify access."
@@ -390,9 +395,19 @@ let history_divider ~loading ~actions =
   divider :: navigation
 ;;
 
-let timeline ~resources ~identity ~view ~reading ~compact ~actions ~page ~projection =
+let timeline
+      ~resources
+      ~identity
+      ~can_reconnect
+      ~view
+      ~reading
+      ~compact
+      ~actions
+      ~page
+      ~projection
+  =
   match projection with
-  | None -> empty_timeline ~resources ~identity view
+  | None -> empty_timeline ~resources ~identity ~can_reconnect view
   | Some projection ->
     let fields = Public.Snapshot.fields (Projection.snapshot projection) in
     let page =
@@ -414,7 +429,7 @@ let timeline ~resources ~identity ~view ~reading ~compact ~actions ~page ~projec
     in
     let entries = Transcript_view.rows window ~live in
     if List.is_empty entries
-    then empty_timeline ~resources ~identity view
+    then empty_timeline ~resources ~identity ~can_reconnect view
     else (
       let loading = Option.is_some page in
       let config =
@@ -463,11 +478,12 @@ let timeline ~resources ~identity ~view ~reading ~compact ~actions ~page ~projec
       |> Or_error.ok_exn)
 ;;
 
-let connection_notice view =
+let connection_notice ~can_reconnect view =
   let error title (error : Protocol.Error.t) =
     { title; detail = error.message; tone = Danger }
   in
   match view with
+  | Some (Controller.State.Access_fenced _) when can_reconnect -> None
   | Some (Controller.State.Access_fenced _) ->
     Some
       { title = "Access unavailable"
@@ -546,6 +562,7 @@ let composer_shelf
       ~inset:reading_inset
       ~compact
       ~view
+      ~can_reconnect
       ~projection
       ~composer
       ~actions
@@ -655,9 +672,17 @@ let composer_shelf
     | _ -> None
   in
   let notices =
+    let connection = connection_notice ~can_reconnect view in
     if fenced
-    then Option.to_list (connection_notice view)
-    else List.filter_opt [ connection_notice view; notice; operation_notice ]
+    then Option.to_list connection
+    else List.filter_opt [ connection; notice; operation_notice ]
+  in
+  let reconnect =
+    if fenced && can_reconnect
+    then
+      Option.map (available "Reconnect" actions.reconnect) ~f:(fun button ->
+        View.row ~style:(style [ Justify_content End ]) [ button ])
+    else None
   in
   let help =
     if compact || (not writable) || Option.is_none actions.submit
@@ -684,7 +709,11 @@ let composer_shelf
     View.column
       ~style:
         (style [ Width (pc 100.); Max_width (px 725.); Gap (px 7.); Min_width (px 0.) ])
-      (Option.to_list status @ List.map notices ~f:notice_view @ [ box ] @ help)
+      (Option.to_list status
+       @ List.map notices ~f:notice_view
+       @ Option.to_list reconnect
+       @ [ box ]
+       @ help)
   in
   View.column
     ~key:(key "conversation-composer-shelf")
@@ -719,6 +748,7 @@ let render
       ()
   =
   let view = state_view state in
+  let can_reconnect = Option.exists state ~f:Controller.State.can_reconnect_verified in
   let projection = projection view in
   let fields =
     Option.map projection ~f:(fun p -> Public.Snapshot.fields (Projection.snapshot p))
@@ -733,7 +763,7 @@ let render
     then 18.
     else 26.
   in
-  let status = session_status view composer in
+  let status = session_status ~can_reconnect view composer in
   let fenced = access_fenced view in
   let trigger =
     Option.map inspector ~f:(fun inspector ->
@@ -774,6 +804,7 @@ let render
               [ timeline
                   ~resources
                   ~identity
+                  ~can_reconnect
                   ~view
                   ~reading
                   ~compact
@@ -787,6 +818,7 @@ let render
           ~inset
           ~compact
           ~view
+          ~can_reconnect
           ~projection
           ~composer
           ~actions

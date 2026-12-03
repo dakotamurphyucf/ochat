@@ -26,6 +26,7 @@ module State = struct
     ; pending : Pending.t list
     ; observed_work : bool
     ; fenced_command : bool
+    ; can_reconnect_verified : bool
     }
 
   let revision t = t.revision
@@ -35,6 +36,7 @@ module State = struct
   let pending t = t.pending
   let observed_work t = t.observed_work
   let fenced_command t = t.fenced_command
+  let can_reconnect_verified t = t.can_reconnect_verified
 end
 
 module Signal = struct
@@ -75,6 +77,7 @@ let create () =
       ; pending = []
       ; observed_work = false
       ; fenced_command = false
+      ; can_reconnect_verified = false
       }
   }
 ;;
@@ -104,7 +107,7 @@ let reports_work (session : P.Session.t) =
   | Stopped | Idle | Failed _ -> false
 ;;
 
-let replace t ~session ~pending ~fenced_command view =
+let replace t ~session ~pending ~fenced_command ?(can_reconnect_verified = false) view =
   let current = State.revision t.latest in
   if Int64.equal current Int64.max_value
   then failwith "session observation revision exhausted";
@@ -121,6 +124,7 @@ let replace t ~session ~pending ~fenced_command view =
      ; view
      ; observed_work
      ; fenced_command
+     ; can_reconnect_verified
      };
   let changed = t.changed in
   t.changed <- Signal.create ();
@@ -132,7 +136,7 @@ let publish t ~session ~pending ~fenced_command view =
   then replace t ~session ~pending ~fenced_command view
 ;;
 
-let fence t ~command_in_flight failure =
+let fence t ~command_in_flight ?(can_reconnect_verified = false) failure =
   if not (is_stopping t || is_fenced t)
   then (
     t.fenced <- true;
@@ -140,12 +144,36 @@ let fence t ~command_in_flight failure =
     let fenced_command =
       command_in_flight || not (List.is_empty (State.pending t.latest))
     in
-    replace t ~session:None ~pending:[] ~fenced_command (Access_fenced failure))
+    replace
+      t
+      ~session:None
+      ~pending:[]
+      ~fenced_command
+      ~can_reconnect_verified
+      (Access_fenced failure))
+  else if
+    (not (is_stopping t))
+    && State.can_reconnect_verified t.latest
+    && not can_reconnect_verified
+  then
+    replace
+      t
+      ~session:None
+      ~pending:[]
+      ~fenced_command:(command_in_flight || State.fenced_command t.latest)
+      (Access_fenced failure)
 ;;
 
 let clear_fenced_command t =
   if State.fenced_command t.latest
-  then replace t ~session:None ~pending:[] ~fenced_command:false (current t)
+  then
+    replace
+      t
+      ~session:None
+      ~pending:[]
+      ~fenced_command:false
+      ~can_reconnect_verified:(State.can_reconnect_verified t.latest)
+      (current t)
 ;;
 
 let stop t =

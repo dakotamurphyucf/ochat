@@ -6,6 +6,7 @@ module Controller = Ochat_desktop_session.Session_controller
 type t =
   { controller : Controller.t
   ; binding : Controller.Binding.t
+  ; guarded : bool
   ; mutable first_message_may_start : bool
   ; mutable accepted_revision : int64
   ; mutable accepted_sequence : int64
@@ -30,6 +31,7 @@ let open_ runtime ~clock ~selection ~mode ?can_dispatch () =
     Ok
       { controller
       ; binding
+      ; guarded = Ochat_desktop_session.Session_runtime.guarded_attachment runtime
       ; first_message_may_start
       ; accepted_revision = 0L
       ; accepted_sequence = 0L
@@ -154,7 +156,7 @@ let carry_work t ~from =
 let needs_reopen t =
   Option.exists (state t) ~f:(fun state ->
     match Controller.State.view state with
-    | Access_fenced _ -> true
+    | Access_fenced _ -> (not t.guarded) || Controller.State.can_reconnect_verified state
     | Failed _ | Recovering (_, Failed _) ->
       List.is_empty (Controller.State.pending state)
     | _ -> false)

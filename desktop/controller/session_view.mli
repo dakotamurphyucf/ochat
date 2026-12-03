@@ -32,6 +32,7 @@ module State : sig
   (** An authority fence prevented verification of an in-flight mutation or
       original receipt. No receipt data is retained in the observation. *)
   val fenced_command : t -> bool
+  val can_reconnect_verified : t -> bool
 end
 
 type t
@@ -48,7 +49,12 @@ val publish
   -> State.view
   -> unit
 
-val fence : t -> command_in_flight:bool -> Agent_protocol.Error.t -> unit
+val fence
+  :  t
+  -> command_in_flight:bool
+  -> ?can_reconnect_verified:bool
+  -> Agent_protocol.Error.t
+  -> unit
 val is_fenced : t -> bool
 val has_fenced_command : t -> bool
 val clear_fenced_command : t -> unit
