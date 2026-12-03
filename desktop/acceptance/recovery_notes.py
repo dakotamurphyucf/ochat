@@ -252,7 +252,9 @@ def drive_named(binary, output, dimensions, sandbox, endpoint, set_online, *, cl
         session.wait(lambda: contains(f"{host} paired")
                      and not session.find(mac, "Profile name", "AXTextField"),
                      "the saved runtime approval", child)
-        library.enter_library(mac, child)
+        library.in_sidebar(mac, child, "Sessions")
+        session.wait(lambda: session.find(mac, "Runtime host", "AXPopUpButton"),
+                     "the unconnected Library host chooser", child)
         library.choose(mac, child, "Runtime host", host)
         library.press(mac, child, recipient)
         session.wait(lambda: contains(recipient) and contains(host)
