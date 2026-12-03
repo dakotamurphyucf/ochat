@@ -120,6 +120,35 @@ let prepare_cold_selection ~env ~root ~configuration =
         |> protocol_ok
       in
       let before_reset = inspect client session.id in
+      let review =
+        C.Admin.list_sessions_page
+          client
+          { organization = P.Session_organization.Query.default
+          ; page = P.Page.Request.create ~limit:2 () |> protocol_ok
+          ; desired_state = None
+          ; prompt_id = None
+          ; workspace_id = None
+          ; owner_principal_id = None
+          ; creator_principal_id = None
+          ; active_owner_principal_id = None
+          ; labels = []
+          ; sort = P.Session_catalog_query.Sort.default
+          ; archive = Active
+          }
+        |> protocol_ok
+      in
+      let reviewed_row =
+        List.find_exn review.items ~f:(fun row ->
+          P.Id.Session.equal row.P.Session_catalog.session.id session.id)
+      in
+      let reviewed =
+        P.Session_catalog.lifecycle_expected
+          reviewed_row
+          ~server_id:
+            (P.Session_ref.server_id (L.Expected.reference (expected before_reset)))
+        |> protocol_ok
+      in
+      [%test_eq: L.Expected.t] (expected before_reset) reviewed;
       let data_root =
         Agent_store.Data_root.open_existing ~env ~path:(Filename.concat root "data")
         |> Result.map_error ~f:Agent_store.Store_error.to_protocol_error
@@ -154,7 +183,7 @@ let prepare_cold_selection ~env ~root ~configuration =
         (inspect client session.id).session.generation > before_reset.session.generation);
       C.Connection.close client;
       Agent_server.Daemon.shutdown daemon |> protocol_ok;
-      session.id, expected original, expected before_reset, older_projection)
+      session.id, expected original, reviewed, older_projection)
   in
   (* Model a crash after durability of Reset, before its canonical projection
      update. The old projection bytes were emitted by this same real daemon. *)

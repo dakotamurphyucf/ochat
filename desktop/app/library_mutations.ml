@@ -43,15 +43,8 @@ let key () =
 let changed message = P.Error.create Conflict ~message ~retryable:true ()
 let history_budget = lazy (P.History_budget.create ~max_entries:1 ~max_bytes:8192)
 
-let expected scope (row : P.Session_catalog.t) =
-  let reference =
-    P.Session_ref.create ~server_id:(Authority.server_id scope) ~session_id:row.session.id
-  in
-  P.Session_lifecycle.Expected.create
-    ~reference
-    ~generation:row.session.generation
-    ~session_revision:row.session.revision
-    ~lifecycle_revision:row.lifecycle_revision
+let expected scope row =
+  P.Session_catalog.lifecycle_expected row ~server_id:(Authority.server_id scope)
 ;;
 
 let with_attachment scope ~clock connection (row : P.Session_catalog.t) f =
