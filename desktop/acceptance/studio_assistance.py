@@ -210,6 +210,28 @@ def exercise(mac, child, output, width, workspace):
     finally:
         samples.close()
 
+    helper = workspace / analysis.HELPERS
+    saved_helper = helper.with_suffix(".fixture")
+    outside = output / "Unshared" / "secret.chatml"
+    helper.rename(saved_helper)
+    try:
+        helper.symlink_to(outside)
+        caret(start + 3)
+        panel_key(mac, F12)
+        wait(lambda: any(belongs(message) for message in (
+            "This source has no current checked evidence.",
+            "The selected runtime denied assistance.",
+            "Assistance is unavailable for this source.",
+            "The destination changed. Look up the binding again.",
+            "The checked destination is unavailable in this working copy.",
+        )), "the revoked source destination", child)
+        expect_editor(ENTRY)
+        selected("", start + 3, 0)
+        assert not belongs("This ungranted source stays private.", contains=True)
+    finally:
+        helper.unlink(missing_ok=True)
+        saved_helper.rename(helper)
+
     studio.reopen_explorer(mac, child, compact=compact)
     library.press(mac, child, "Up to parent folder")
     library.press(mac, child, f"Open {analysis.DOCUMENT}")
@@ -236,6 +258,7 @@ def exercise(mac, child, output, width, workspace):
     return {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
             "symbol": "checked details and both focused actions", "references": "focused admitted rows",
             "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",
+            "destination_refused": "captured module replaced with an outside-root symlink",
             "ime": "marked text retains native ownership", "source_unchanged": True}
 
 
