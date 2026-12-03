@@ -68,6 +68,14 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
     def wait_for(text):
         return session.wait(lambda: session.find(mac, text), text, child)
 
+    def save_choice(label, *, excluded=()):
+        choose(mac, child, "Next request model", label, excluded=excluded)
+        session.wait(
+            lambda: session.find(mac, SAVED)
+            and session.field_equals(mac, "Next request model", "AXPopUpButton", label),
+            f"the host acknowledged and reread {label}", child,
+        )
+
     def effective_is(label):
         with session.retained(mac, mac.find(TITLE, "Effective", "AXGroup")) as node:
             return node and contains_descendant(mac, node, label)
@@ -105,8 +113,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         session.wait(lambda: effective_is(INITIAL), "the actual effective held settings", child)
         capture("effective-before-save")
 
-        choose(mac, child, "Next request model", NEXT, excluded=(PORTABLE,))
-        wait_for(SAVED)
+        save_choice(NEXT, excluded=(PORTABLE,))
         assert effective_is(INITIAL)
         assert arrivals.empty() and not first.finished.is_set(), "Saving started a provider request"
         capture("saved-for-next-request")
@@ -131,8 +138,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         finish(second, "The next request used the saved reasoning effort.")
         wait_for("The next request used the saved reasoning effort.")
         wait_for("Turn completed")
-        choose(mac, child, "Next request model", INITIAL, excluded=(PORTABLE,))
-        wait_for(SAVED)
+        save_choice(INITIAL, excluded=(PORTABLE,))
         press(mac, child, "Close inspector")
 
         in_sidebar(mac, child, "Sessions")
@@ -143,8 +149,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         body_is(portable_source, MODEL_A, "low")
         complete_empty(portable_source)
         open_details()
-        choose(mac, child, "Next request model", PORTABLE)
-        wait_for(SAVED)
+        save_choice(PORTABLE)
         capture("portable-model-selected")
         press(mac, child, "Close inspector")
         portable_next = session.send_message(mac, child, arrivals, DRAFT)
