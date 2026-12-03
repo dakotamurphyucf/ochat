@@ -207,13 +207,14 @@ selection, and window resizing and session switching.
 Use `--find-conversation` with a fresh output directory and
 `--size 1280x800 --size 390x760` to exercise the selected Conversation Find bar.
 The driver enters through the conversation header, Recovery and the command
-launcher, resolves an older exact match outside the live window, and checks
-that an independent session's matching text stays private. The original
-draft, text selection and reading position survive dismissal.
+launcher, resolves exact older and Developer message matches outside the
+live window, and checks that an independent session's matching text stays
+private. The original draft, text selection and reading position survive
+dismissal.
 
 Conversation Find searches one first literal, case-folded occurrence per
-user or assistant message in the selected attachment's authorized canonical
-history. It scans bounded pages from newest to oldest. The count names
+displayed message in the selected attachment's authorized canonical history.
+It scans bounded pages from newest to oldest. The count names
 earlier pages while inspection is incomplete and identifies unavailable text
 when a body cannot be searched. Next advances or continues inspection, with
 wrap once the first page of history has been inspected. History changes clear
