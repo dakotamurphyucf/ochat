@@ -218,6 +218,19 @@ let connect_studio t =
     ~validate:(fun _ -> Ok ())
 ;;
 
+let connect_provider t =
+  connect_initialized
+    t
+    ~reuse_initialized:false
+    ~initialize:(fun connection ->
+      C.Session_handle.initialize_with_features
+        connection
+        ~implementation_name:"ochat-desktop-provider"
+        ~implementation_version:"dev"
+        ~features:[ P.Provider_operator.observed_feature ])
+    ~validate:(fun _ -> Ok ())
+;;
+
 let select_retained t expected =
   check_domain t;
   match t.select_retained with

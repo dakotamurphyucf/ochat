@@ -217,14 +217,25 @@ let conversation t window reference context resources editors =
 let component t ~env ~app ~resources ~window ~width ~height graph =
   let open Cont.Let_syntax in
   let changes = State.changes t in
-  let hosts = Desktop_hosts.create ~env ~app ~window in
-  let host_changes = Desktop_hosts.changes hosts in
-  let host_overlay = Runtime_host_sheet.overlay hosts ~window graph in
+  let selected_local =
+    let%arr _revision = changes in
+    State.local_host t
+  in
+  let runtimes =
+    Desktop_runtime_hosts.create
+      ~env
+      ~app
+      ~window
+      ~receipts:(State.provider_receipts t)
+      ~selected_local
+      ~local:(fun () -> State.local_host t)
+      graph
+  in
   let editors = exact_editors t window changes graph in
   let name = name_field t window graph in
   let slots =
     let%arr _revision = changes
-    and _hosts_revision = host_changes
+    and runtime_content = runtimes.content
     and editors = editors in
     fun ~layout ~resources ->
       let library context =
@@ -249,9 +260,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       ; runtime_hosts =
           Some
             (fun context ->
-              Runtime_hosts_view.render
-                hosts
-                ~local:(State.local_host t)
+              runtime_content
                 ~layout:context.Workbench.layout
                 ~resources
                 ~browse_local:(fun () -> context.Workbench.navigate Library)
@@ -263,7 +272,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let overlay =
     let%arr _revision = changes
     and name = name
-    and host_overlay = host_overlay in
+    and runtime_overlay = runtimes.overlay in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
       match State.quit_confirmation t, State.form t with
@@ -307,7 +316,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                   Some (Input.view name ~style:(New_session.input_style ~compact))
                 | Connect -> None)
              ~actions)
-      | None, None -> host_overlay ~layout ~resources
+      | None, None -> runtime_overlay ~layout ~resources
   in
   Workbench.component
     ~app
@@ -316,7 +325,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     ~initial_route:(State.last_route t)
     ~on_route:(fun route ->
       let open Effect.Let_syntax in
-      let%bind () = Desktop_hosts.visit hosts route in
+      let%bind () = runtimes.visit route in
       State.visit t ~window route)
     ~initial_width:width
     ~initial_height:height

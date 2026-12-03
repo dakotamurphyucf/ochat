@@ -12,6 +12,21 @@ Open **Runtime hosts** to inspect **This Mac** or pair a named daemon. **Pair ru
 
 A named profile saves the credential file reference and the verified server, principal and authentication kind. **Reconnect** checks that authority again and shows the scope granted by the daemon. If the identity or account changes, review the expected and received facts before pairing the new authority. **Forget profile** removes the local profile and leaves work on the daemon running. Selecting a host for inspection leaves local sessions running. **Browse sessions** on **This Mac** opens the local Sessions library.
 
+### Provider access
+
+Choose **Manage provider** on a verified runtime to see its provider profiles,
+sign in or out, and select its default when your account has permission. The
+runtime stores and exchanges the credentials. **This Mac** can open Browser
+authorization when the local runtime supports it. A paired host can offer
+Device code when enabled for that profile. If the runtime requires initial
+setup, its operator can run `ochat provider setup` on that machine.
+
+The provider profile popup changes the profile you are inspecting. **Set as
+default** applies to future host requests. When a reply is lost, use **Check
+status** to reconcile the original request. A privately displayed device code
+or browser prompt belongs to the current authorization and is cleared when its
+view closes, expires or loses access.
+
 ## Build and open
 
 Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO preview alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256, builds the OCaml libraries and Rust bridge, and records the installed SDK digest in `stage.json`. Packaging reads this receipt alongside `prefix/`. The package records the verified GPUIO revision. A local prefix without a complete staging receipt can still produce a development build with an unverified SDK. Integrated qualification requires the pinned SDK receipt.
@@ -193,4 +208,23 @@ env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH=/usr/bin:/bin \
     "$2" "$3"
   ' fixture "$PWD/_build/default/bin/main.exe" \
   "$PWD/_build/default/desktop/app/tests/local_policy_acceptance.exe" "$fixture"
+```
+
+
+### Isolated Provider access check
+
+Use the same staged GPUIO prefix and isolated Darwin bootstrap as the desktop
+package. This optional native check uses an Embedded runtime and a real
+loopback daemon. It scripts the OAuth transport and checks the Browser handoff
+without opening a provider page. The driver creates fresh private per-size
+stores and saves matched native captures.
+
+```sh
+OCHAT_DESKTOP=true OCAMLPATH="$work/gpuio/prefix/lib" \
+  node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  dune build --build-dir _build --no-config --cache=disabled \
+  desktop/app/tests/provider_access_acceptance.exe
+PYTHONPATH="$source/scripts" /usr/bin/python3 -B desktop/acceptance/provider_access.py \
+  _build/default/desktop/app/tests/provider_access_acceptance.exe \
+  desktop/resources "$work/provider-access"
 ```

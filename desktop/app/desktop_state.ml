@@ -35,6 +35,7 @@ type t =
   ; mutable pending_creation : Creation.t option
   ; owned : Conversation.owned Pool.t
   ; mutable active : Conversation.t option
+  ; provider_receipts : Provider_receipts.t
   ; drafts : Drafts.t
   ; windows : Windows.t
   ; mutable route : Workbench.Route.t
@@ -56,6 +57,7 @@ let create ~env ~app ~local_startup =
   ; pending_creation = None
   ; owned = Pool.create ~capacity:Drafts.capacity
   ; active = None
+  ; provider_receipts = Provider_receipts.create ()
   ; drafts = Drafts.create ()
   ; windows = Windows.create ()
   ; route = Library
@@ -78,6 +80,7 @@ let active t reference =
 
 let mounted t = Option.filter t.active ~f:Conversation.current
 let local_host t = t.host
+let provider_receipts t = t.provider_receipts
 let form t = t.form
 let notice t = t.notice
 let last_route t = t.route

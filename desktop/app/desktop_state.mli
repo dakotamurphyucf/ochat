@@ -19,6 +19,7 @@ val changes : t -> int Bonsai.Cont.t
 val status : t -> string
 val workspace : t -> string option
 val local_host : t -> Local_host.t option
+val provider_receipts : t -> Provider_receipts.t
 val notice : t -> notice option
 
 val catalog

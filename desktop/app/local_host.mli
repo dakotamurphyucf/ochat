@@ -31,7 +31,8 @@ val runtime : t -> Ochat_desktop_session.Session_runtime.t
 (** Open the app's ordinary local runtime and join its clients when the
     callback returns. Invalid launch configuration fails before publishing a host. *)
 val with_open
-  :  env:Eio_unix.Stdenv.base
+  :  ?daemon_options:Agent_server.Daemon.options
+  -> env:Eio_unix.Stdenv.base
   -> startup
   -> Source.t
   -> f:(t -> ('a, Agent_protocol.Error.t) Result.t)
