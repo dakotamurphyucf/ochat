@@ -864,6 +864,7 @@ let architecture_methods =
   ; "authoring.document.replace"
   ; "authoring.document.close"
   ; "authoring.bundle.begin"
+  ; "authoring.bundle.read_begin"
   ; "authoring.bundle.chunk"
   ; "authoring.bundle.commit"
   ; "authoring.bundle.status"

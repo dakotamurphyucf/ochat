@@ -289,7 +289,7 @@ let installed_method_groups (t : t) =
       else [] )
   ; ( P.Authoring.Features.bundle
     , if Option.is_some t.upload
-      then [ Bundle_begin; Bundle_chunk; Bundle_commit; Bundle_status ]
+      then [ Bundle_begin; Bundle_read_begin; Bundle_chunk; Bundle_commit; Bundle_status ]
       else [] )
   ; ( P.Authoring.Features.semantic
     , if Option.is_some t.semantic then [ Analyze; Prefix; Query ] else [] )
@@ -362,7 +362,11 @@ let handle (t : t) ~actor ~connection request =
           Service.handle_core t.service ~actor ~connection request
           |> Result.map_error ~f:Service.Error.to_protocol
         else Error (uninstalled ())
-      | Bundle_begin _ | Bundle_chunk _ | Bundle_commit _ | Bundle_status _ ->
+      | Bundle_begin _
+      | Bundle_read_begin _
+      | Bundle_chunk _
+      | Bundle_commit _
+      | Bundle_status _ ->
         if Option.is_some t.upload
         then
           Service.handle_bundle

@@ -63,6 +63,7 @@ module Method : sig
     | Document_replace
     | Document_close
     | Bundle_begin
+    | Bundle_read_begin
     | Bundle_chunk
     | Bundle_commit
     | Bundle_status
