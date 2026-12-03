@@ -817,7 +817,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             reveal_schedule(lambda: occurrence_visible(child_occurrence, child_id, field), field)
         capture("authored-child-receipt")
 
-        with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
+        with independent_client(endpoint, token=TOKEN, features=("inference.observations.v1",)) as observe:
             next_inference_read = 0.0
 
             def completed_inference():
