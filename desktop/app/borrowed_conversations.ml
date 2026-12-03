@@ -290,7 +290,10 @@ let admission still_selected () =
 
 let features =
   P.Inference_query.Features.all
-  @ [ P.History_budget.feature; P.Session_lifecycle.Observed_attach.feature ]
+  @ [ P.History_budget.feature
+    ; P.Session_lifecycle.Observed_attach.feature
+    ; P.Session_configuration_options.feature
+    ]
 ;;
 
 let with_profile t profile ~still_selected ~f =

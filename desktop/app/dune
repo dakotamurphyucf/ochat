@@ -73,6 +73,7 @@
   ochat.history_chatmd
   agent_client
   agent_protocol
+  ochat.inference
   ochat_desktop_session
   ochat_desktop_hosts
   ochat_desktop_conversation

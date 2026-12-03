@@ -685,6 +685,14 @@ validated declaration to `Embedded.Local_catalog.create` or use the normal
 configured host entry point. Without declarations, configuration inspection
 and existing configuration updates remain available.
 
+When an operation can still append history, the host only offers and accepts
+configuration changes that can retain its future output. The built-in Responses
+adapter preserves the captured model and provider binding for that interval, so
+compatible reasoning settings can change without affecting the active request.
+Once the operation settles, a different model may be selected when the retained
+history passes that model's replay policy. Captured provider output can restrict
+model changes even after completion.
+
 ## Compatible provider configuration choices
 
 The trusted local runtime host can load immutable session profile choices from

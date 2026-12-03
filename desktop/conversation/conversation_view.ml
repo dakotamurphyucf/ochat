@@ -621,6 +621,7 @@ let composer_shelf
       ~composer
       ~actions
       ~notice
+      ~configuration_shortcut
       ~(input : Conversation_input_view.t)
   =
   let fenced = access_fenced view in
@@ -738,11 +739,23 @@ let composer_shelf
           ]
     in
     View.row
-      ~style:(style [ Wrap Wrap; Gap (px 5.); Justify_content End; Align_items Center ])
-      (Option.to_list (Option.map input.timing ~f:Conversation_input_view.timing)
-       @ assists
-       @ Option.to_list cancel_action
-       @ [ send ])
+      ~style:(style [ Gap (px 5.); Justify_content Space_between; Align_items Center ])
+      [ View.row (Option.to_list configuration_shortcut)
+      ; View.row
+          ~style:
+            (style
+               [ Grow 1.
+               ; Min_width (px 0.)
+               ; Wrap Wrap
+               ; Gap (px 5.)
+               ; Justify_content End
+               ; Align_items Center
+               ])
+          (Option.to_list (Option.map input.timing ~f:Conversation_input_view.timing)
+           @ assists
+           @ Option.to_list cancel_action
+           @ [ send ])
+      ]
   in
   let inset = if compact then 7. else 9. in
   let box =
@@ -881,6 +894,7 @@ let render
       ?history_page
       ?inspector
       ?inspector_rows
+      ?configuration
       ()
   =
   let view = state_view state in
@@ -901,13 +915,39 @@ let render
   in
   let status = session_status ~can_reconnect view composer in
   let fenced = access_fenced view in
-  let trigger =
-    Option.map inspector ~f:(fun inspector ->
-      Conversation_inspector.trigger inspector ~width:content_width ~resources)
-  in
   let pane =
     Option.filter inspector ~f:(fun inspector ->
       Conversation_inspector.is_open inspector ~width:content_width)
+  in
+  let track_width =
+    if
+      Option.is_some pane
+      && Conversation_inspector.equal_placement
+           (Conversation_inspector.placement ~width:content_width)
+           Docked
+    then content_width -. Conversation_inspector.dock_width
+    else content_width
+  in
+  let configuration_shortcut =
+    match view, configuration, inspector with
+    | ( Some (Controller.State.Ready { mode = Owner_read_write | Read_write; _ })
+      , Some model
+      , Some inspector )
+      when Float.(track_width > 440.) ->
+      Some
+        (Conversation_inspector.model_shortcut
+           inspector
+           ~resources
+           ~model:(Conversation_configuration.model_label model))
+    | _ -> None
+  in
+  let trigger =
+    Option.map inspector ~f:(fun inspector ->
+      Conversation_inspector.trigger
+        inspector
+        ~model_available:(Option.is_some configuration_shortcut)
+        ~width:content_width
+        ~resources)
   in
   let covered =
     Option.is_some pane
@@ -962,6 +1002,7 @@ let render
           ~composer
           ~actions
           ~notice
+          ~configuration_shortcut
           ~input
       ]
   in
@@ -973,6 +1014,7 @@ let render
         ~resources
         ~activity:(fst status)
         ?section_rows:inspector_rows
+        ?configuration
         ())
   in
   let body =

@@ -44,7 +44,7 @@ def pointer_press(mac, child, label):
     mouse.send(2, button_point)
 
 
-def choose(mac, child, label, value):
+def choose(mac, child, label, value, *, excluded=()):
     def expanded(expected):
         node = mac.find(session.TITLE, label, "AXPopUpButton")
         if not node:
@@ -60,6 +60,9 @@ def choose(mac, child, label, value):
 
     activate(mac, label, "AXPopUpButton")
     session.wait(lambda: expanded(True), f"open {label} choices", child)
+    for unavailable in excluded:
+        if session.find(mac, unavailable, "AXStaticText"):
+            raise RuntimeError(f"Unsupported {label} option is visible: {unavailable}")
     activate(mac, value, "AXStaticText")
     session.wait(lambda: expanded(False), f"close {label} choices", child)
 

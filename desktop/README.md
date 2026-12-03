@@ -33,7 +33,7 @@ view closes, expires or loses access.
 
 ## Build and open
 
-Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO preview alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256, builds the OCaml libraries and Rust bridge, and records the installed SDK digest in `stage.json`. Packaging reads this receipt alongside `prefix/`. The package records the verified GPUIO revision. A local prefix without a complete staging receipt can still produce a development build with an unverified SDK. Integrated qualification requires the pinned SDK receipt.
+Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO revision from `desktop/pins.json` alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256, builds the OCaml libraries and Rust bridge, and records the installed SDK digest in `stage.json`. Packaging reads this receipt alongside `prefix/`. The package records the verified GPUIO revision. A local prefix without a complete staging receipt can still produce a development build with an unverified SDK. Integrated qualification requires the pinned SDK receipt.
 
 ```sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/ochat-desktop.XXXXXXXX")
@@ -116,6 +116,20 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --output "$work/borrowed-conversation"
 ```
 
+The focused Conversation configuration drive uses a disposable provider and the
+normal `--local-catalog` file. It holds a real request open while saving new
+reasoning settings through Details, checks that an incompatible model stays
+unavailable, then verifies a model change on another conversation with portable
+history. It checks the actual wire requests, draft and focus retention, and
+host provider sign-out at regular and compact sizes.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/acceptance/conversation_configuration.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" --gpuio-prefix "$work/gpuio/prefix" \
+  --output "$work/conversation-configuration"
+```
+
 The Conversation input drive qualifies the real host approval and pending
 input paths on this same extracted package. An isolated loopback daemon
 offers an actual tool permission. Native controls deny one request and
@@ -175,8 +189,9 @@ quit OChat and launch the app with the absolute path to that file:
 ```
 
 Use the same Workspace and Prompt records as the [agent server configuration example](../docs-src/examples/learning/agent-teams/server.sexp).
-The file only accepts the `workspaces` and `prompts` sections. Paths in records
-can be relative to the file. This example adds one pairing while preserving
+The file accepts the `workspaces` and `prompts` sections and optional
+[host-approved configuration choices](../docs-src/agent-server/configuration.md#session-model-and-reasoning-choices).
+Paths in records can be relative to the file. This example adds one pairing while preserving
 `embedded.workspace` and `embedded.prompt` for the original pair.
 
 ```sexp

@@ -19,7 +19,7 @@ module Mutation = struct
         ; mode : P.History_edit.Mode.t
         }
     | Continue_history
-    | Update_configuration
+    | Update_configuration of { expected_revision : int64 }
     | Update_metadata
     | Update_organization
     | Respond_permission of P.Id.Permission.t
@@ -38,7 +38,7 @@ module Mutation = struct
     | Replace_pending -> "session.replace_pending_input"
     | Edit_history _ -> "session.edit_history"
     | Continue_history -> "session.continue_history"
-    | Update_configuration -> "session.configuration_update"
+    | Update_configuration _ -> "session.configuration_update"
     | Update_metadata -> "session.update_metadata"
     | Update_organization -> "session.update_organization"
     | Respond_permission _ -> "permission.respond"
@@ -55,6 +55,13 @@ module Pending = struct
   let identity t = C.Connection.pending_identity t.command
   let original t = t.command
   let is_send t = Mutation.equal t.mutation Send
+
+  let is_configuration_update t =
+    match t.mutation with
+    | Update_configuration _ -> true
+    | _ -> false
+  ;;
+
   let is_permission_response t ~id = Mutation.equal t.mutation (Respond_permission id)
 end
 
@@ -151,9 +158,12 @@ let accept t (token : Pending.t) ~reference (receipt : P.Command_receipt.t) =
       | Update_organization )
     , Committed (Session_mutation { session_id; _ }) )
   | Send, Committed (Sent_message { session_id; _ })
-  | Continue_history, Committed (Continued_history { session_id; _ })
-  | Update_configuration, Committed (Configuration_updated { session_id; _ }) ->
+  | Continue_history, Committed (Continued_history { session_id; _ }) ->
     for_session session_id Settled
+  | ( Update_configuration { expected_revision }
+    , Committed (Configuration_updated { session_id; revision }) )
+    when Int64.(expected_revision < max_value && equal (succ expected_revision) revision)
+    -> for_session session_id Settled
   | ( Edit_history { id; expected_content_revision; mode }
     , Committed
         (Edited_history { session_id; history_id; content_revision; continuation; _ }) )

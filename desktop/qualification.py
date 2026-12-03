@@ -84,7 +84,7 @@ def stage(output, archive, rustup):
         run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
             "--proto", "=https", "--retry", "3", "--output", archive, pin["source"], timeout=240)
     if digest(archive) != pin["sha256"]:
-        raise ValueError("GPUIO source archive digest does not match the reviewed preview")
+        raise ValueError("GPUIO source archive digest does not match the reviewed pin")
     run("/usr/bin/tar", "-xzf", archive, "-C", output, timeout=120)
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Missing GPUIO source directory")

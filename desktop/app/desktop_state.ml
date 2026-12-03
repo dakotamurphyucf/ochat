@@ -531,6 +531,7 @@ let observe ?borrowed t window mounted =
       Conversation.refresh_observation mounted;
       Conversation.retire_stale_history mounted;
       Conversation.observe_input mounted;
+      Conversation.observe_configuration mounted;
       conversation_sidebar t window mounted borrowed;
       reveal_search_target t mounted;
       publish t)

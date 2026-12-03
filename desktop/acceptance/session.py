@@ -344,12 +344,13 @@ def exercise_alternate_create_rejection(mac, child, run_dir):
          "the original session after the alternate source rejection", child)
 
 
-def launch(binary, launch_dir, environment, suffix, dimensions, sandbox):
+def launch(binary, launch_dir, environment, suffix, dimensions, sandbox, extra_args=()):
     width, height = dimensions
     log = (launch_dir / f"process-{suffix}.log").open("xb")
     try:
         return subprocess.Popen(
-            [*sandbox, binary, "--content-width", str(width), "--content-height", str(height)],
+            [*sandbox, binary, "--content-width", str(width), "--content-height", str(height),
+             *extra_args],
             cwd=launch_dir, env=environment, start_new_session=True,
             stdout=log, stderr=subprocess.STDOUT,
         )

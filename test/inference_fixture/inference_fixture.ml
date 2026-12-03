@@ -311,6 +311,7 @@ let run_stream
 ;;
 
 let create_internal
+      ?(portable_open_history = true)
       ~request_guidance
       ~on_prepare
       ~capacity_source
@@ -318,6 +319,7 @@ let create_internal
       ~namespace
       ~default_model
       ~post_stream
+      ()
   =
   let source = Transcript.Source_id.of_string namespace |> ok in
   let sequence = Atomic.make 0 in
@@ -390,6 +392,7 @@ let create_internal
   let adapter =
     Runtime.Adapter.create
       ~supports_request_guidance:request_guidance
+      ~model_independent_history:portable_open_history
       ~preflight_history:(fun ~target:_ _ -> Ok ())
       ~id:"fixture.responses"
       ~limits:Runtime.Limits.default
@@ -411,6 +414,7 @@ let create_with_observer ~on_prepare ~namespace ~default_model ~post_stream =
     ~namespace
     ~default_model
     ~post_stream
+    ()
 ;;
 
 let create_with_request_guidance ~on_prepare ~namespace ~default_model ~post_stream =
@@ -422,10 +426,24 @@ let create_with_request_guidance ~on_prepare ~namespace ~default_model ~post_str
     ~namespace
     ~default_model
     ~post_stream
+    ()
 ;;
 
 let create ~namespace ~default_model ~post_stream =
   create_with_observer ~on_prepare:ignore ~namespace ~default_model ~post_stream
+;;
+
+let create_origin_bound ~namespace ~default_model ~post_stream =
+  create_internal
+    ~portable_open_history:false
+    ~request_guidance:false
+    ~on_prepare:ignore
+    ~capacity_source:(fun _ -> None)
+    ~binding_is_current:(fun () -> true)
+    ~namespace
+    ~default_model
+    ~post_stream
+    ()
 ;;
 
 let create_with_capacity_and_guidance
@@ -444,6 +462,7 @@ let create_with_capacity_and_guidance
     ~namespace
     ~default_model
     ~post_stream
+    ()
 ;;
 
 let create_with_capacity = create_with_capacity_and_guidance ~request_guidance:false

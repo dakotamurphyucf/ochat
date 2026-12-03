@@ -1081,7 +1081,8 @@ module Selected = struct
         ; mode = P.History_edit.mode edit
         }
     | Continue_history _ -> Continue_history
-    | Update_configuration _ -> Update_configuration
+    | Update_configuration { revision; _ } ->
+      Update_configuration { expected_revision = revision }
     | Update_metadata _ -> Update_metadata
     | Update_organization _ -> Update_organization
     | Respond_permission { id; _ } -> Respond_permission id
