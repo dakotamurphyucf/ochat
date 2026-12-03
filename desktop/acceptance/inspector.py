@@ -79,8 +79,25 @@ def verify_grid(mac, child):
     assert abs(cells[3][0] - cells[0][0]) < 1, cells
 
 
-def verify_header(mac, child, run_dir, arrivals, dimensions, pin):
+def painted_label_width(mac, path, frame):
+    from test_gallery import element_rect
+    from window_pixels import read_png
+
+    with retained(mac, mac.window(TITLE)) as window:
+        window_x, window_y, width, height = element_rect(mac, window)
+    image = read_png(mac, path)
+    scale_x, scale_y = image.width / width, image.height / height
+    x, y, w, h = frame
+    left, right = round((x - window_x) * scale_x), round((x + w - window_x) * scale_x)
+    top, bottom = round((y - window_y) * scale_y), round((y + h - window_y) * scale_y)
+    ink = [column for column in range(left, right)
+           if any(min(image.rgb(column, row)) >= 100 for row in range(top, bottom))]
+    return (ink[-1] - ink[0] + 1) / scale_x if ink else 0
+
+
+def verify_header(mac, child, run_dir, arrivals, dimensions, agent, pin):
     from test_canvas import screenshot
+    from test_gallery import element_rect
 
     pin_label = f"Pinned revision {pin}"
     measured = window_dimensions(mac)
@@ -89,19 +106,34 @@ def verify_header(mac, child, run_dir, arrivals, dimensions, pin):
 
     def capture(activity):
         wait(lambda: find(mac, activity, "AXStaticText"), f"the actual {activity} header", child)
-        pin_frame = rect(mac, pin_label, "AXStaticText")
+        with retained(mac, mac.wait_find(TITLE, agent, "AXStaticText")) as node:
+            agent_frame = element_rect(mac, node)
+            agent_description = mac.text(node, "AXHelp")
+        with retained(mac, mac.find(TITLE, pin_label, "AXStaticText")) as node:
+            pin_frame = element_rect(mac, node) if node else None
+        if dimensions[0] >= 390:
+            assert pin_frame, f"The visible pin was omitted at {dimensions} during {activity}"
+        if pin_frame:
+            assert agent_frame[0] + agent_frame[2] <= pin_frame[0], (agent_frame, pin_frame)
+        else:
+            assert agent_description == pin_label, agent_description
         badge_label = rect(mac, activity, "AXStaticText")
         search = rect(mac, "Find in conversation", "AXButton")
         inspector = rect(mac, TRIGGER, "AXButton")
-        assert pin_frame[2] > 0 and pin_frame[0] + pin_frame[2] + 8 <= badge_label[0], (
-            pin_frame, badge_label)
+        metadata = pin_frame or agent_frame
+        assert metadata[2] > 0 and metadata[0] + metadata[2] + 8 <= badge_label[0], (
+            metadata, badge_label)
         assert badge_label[0] + badge_label[2] <= search[0] and search[0] + search[2] <= inspector[0], (
             badge_label, search, inspector)
         assert enabled_button(mac, "Find in conversation") and enabled_button(mac, TRIGGER)
+        path = run_dir / f"header-{activity.lower().replace(' ', '-')}.png"
+        screenshot(mac, path, title=TITLE)
+        painted_width = painted_label_width(mac, path, agent_frame)
+        assert painted_width >= 24, (activity, dimensions, agent_frame, painted_width)
         activities[activity] = {
+            "agent": agent_frame, "agentPaintedWidth": painted_width,
             "pin": pin_frame, "status": badge_label, "find": search, "inspector": inspector,
         }
-        screenshot(mac, run_dir / f"header-{activity.lower().replace(' ', '-')}.png", title=TITLE)
 
     wait(lambda: find(mac, "Stopped", "AXStaticText"), "the new session before its first send", child)
     stream = send_message(mac, child, arrivals, "Review the workspace with the permitted file tool.")
@@ -356,7 +388,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None, 
             raise RuntimeError("Inspector navigation implicitly sent a provider request")
         header = {}
         if not context:
-            header["header"] = verify_header(mac, child, run_dir, arrivals, dimensions, pin)
+            header["header"] = verify_header(mac, child, run_dir, arrivals, dimensions, definition.name, pin)
             if not arrivals.empty():
                 raise RuntimeError("Header review unexpectedly started another provider request")
         dock_quit(Mac, binary, child)

@@ -234,6 +234,7 @@ let header
   in
   let meta ~compact =
     let open Style.Property in
+    let gap = 8. in
     let ellipsis = [ Min_width (px 0.); White_space No_wrap; Text_overflow Ellipsis ] in
     let label text =
       let size = if compact then 11. else 12. in
@@ -241,14 +242,14 @@ let header
         ~style:(style (Theme.text_style ~size ~weight:500 ~tone:Muted @ ellipsis))
         text
     in
-    let pin_label pin =
-      let full = Protocol.Id.Prompt_revision.to_string pin in
+    let pinned_revision full = "Pinned revision " ^ full in
+    let pin_label full =
       let prefix, limit = if compact then 8, 9 else 14, 18 in
       let text =
         if String.length full <= limit then full else String.prefix full prefix ^ "…"
       in
       let accessibility =
-        Accessibility.create ~role:Label ~label:("Pinned revision " ^ full) ()
+        Accessibility.create ~role:Label ~label:(pinned_revision full) ()
         |> Or_error.ok_exn
       in
       let view =
@@ -262,24 +263,61 @@ let header
       in
       View.with_accessibility view accessibility |> Or_error.ok_exn
     in
-    let labels =
-      if fenced
-      then []
-      else (
-        let segments =
-          if compact
-          then [ label identity.agent ]
-          else [ label identity.agent; label "·"; label identity.workspace ]
-        in
-        segments @ Option.to_list (Option.map revision ~f:pin_label))
+    let row ?(grow = false) labels =
+      View.row
+        ~style:
+          (style
+             ([ Gap (px gap); Align_items Center; Min_width (px 0.); Overflow_x Hidden ]
+              @ if grow then [ Grow 1. ] else []))
+        labels
     in
-    let compact_width = if compact then [ Grow 1. ] else [] in
-    View.row
-      ~style:
-        (style
-           ([ Gap (px 8.); Align_items Center; Min_width (px 0.); Overflow_x Hidden ]
-            @ compact_width))
-      labels
+    if fenced
+    then row ~grow:compact []
+    else (
+      let agent = label identity.agent in
+      let pin = Option.map revision ~f:Protocol.Id.Prompt_revision.to_string in
+      if not compact
+      then
+        row
+          ([ agent; label "·"; label identity.workspace ]
+           @ Option.to_list (Option.map pin ~f:pin_label))
+      else (
+        match pin with
+        | None -> row ~grow:true [ agent ]
+        | Some full ->
+          let agent_only =
+            Container_query.Branch_id.of_string "agent" |> Or_error.ok_exn
+          in
+          let agent_and_pin =
+            Container_query.Branch_id.of_string "with-pin" |> Or_error.ok_exn
+          in
+          (* The 60pt abbreviated pin can share the row when at least 48pt remains for
+             the leading name. Measure the actual slot left by the status and actions. *)
+          let config =
+            Container_query.Config.create
+              ~default:agent_and_pin
+              [ at_most (48. +. gap +. 60.) agent_only ]
+            |> Or_error.ok_exn
+          in
+          let accessibility =
+            Accessibility.create
+              ~role:Label
+              ~label:identity.agent
+              ~description:(pinned_revision full)
+              ()
+            |> Or_error.ok_exn
+          in
+          let named_agent =
+            View.with_accessibility agent accessibility |> Or_error.ok_exn
+          in
+          View.container_query
+            ~key:(key "compact-conversation-provenance")
+            ~style:(style [ Grow 1.; Min_width (px 0.); Height (px 16.) ])
+            config
+            [ agent_only, row [ named_agent ]
+            ; agent_and_pin, row [ agent; pin_label full ]
+            ]
+          |> Or_error.ok_exn))
   in
   let regular ~padding ~gap ~show_host =
     let emblem =
