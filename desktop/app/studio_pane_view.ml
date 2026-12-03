@@ -533,12 +533,20 @@ let toggle resources pane ~restored ~on_open =
   | None -> button
 ;;
 
+let width pane ~available ~overlaid =
+  match pane, overlaid with
+  | Explorer, true -> Float.min available 150.
+  | Inspector, true -> Float.min available 182.
+  | Explorer, false -> if Float.(available <= 940.) then 150. else 178.
+  | Inspector, false -> if Float.(available <= 940.) then 182. else 218.
+;;
+
 let render
       pane
       studio
       view
       resources
-      ~width
+      ~width:available
       ~overlaid
       ~notice
       ~origin_note
@@ -564,12 +572,6 @@ let render
       in
       provenance @ inspected studio view resources, None
   in
-  let width =
-    match pane, overlaid with
-    | Explorer, true -> Float.min width 150.
-    | Inspector, true -> Float.min width 182.
-    | Explorer, false -> if Float.(width <= 940.) then 150. else 178.
-    | Inspector, false -> if Float.(width <= 940.) then 182. else 218.
-  in
+  let width = width pane ~available ~overlaid in
   side resources pane controls ~footer ~width ~overlaid ~close
 ;;

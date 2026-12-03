@@ -22,6 +22,7 @@ val render
   -> compact:bool
   -> leading_tool:Ochat_desktop_ui.Workbench.action Gpuio.View.t option
   -> trailing_tools:Ochat_desktop_ui.Workbench.action Gpuio.View.t list
+  -> developer_dock:Ochat_desktop_ui.Workbench.action Gpuio.View.t option
   -> diagnostic:string option
   -> open_copy:(unit -> Ochat_desktop_ui.Workbench.action)
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t

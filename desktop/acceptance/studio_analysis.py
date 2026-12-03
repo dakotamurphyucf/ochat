@@ -38,8 +38,15 @@ def dense_document(count):
     return '<script language="chatml" kind="tool">\n' + body + "\n</script>"
 
 
-DENSE_AT_LIMIT = dense_document(1900)
-DENSE = dense_document(7000)
+# Each authored ChatMD span carries its full view owner. The embedded host's
+# 1 MiB reply cap is reached before the advertised logical scanner span cap.
+DENSE_AUTHORED = dense_document(750)
+DENSE_ABOVE_HOST_REPLY = dense_document(1900)
+# The short Project member has a smaller span owner, allowing roughly 3,500
+# colored ranges through the same host cap in one unwrapped source line.
+DENSE_PROJECT_TERMS = 1750
+DENSE_PROJECT = ("let dense = " + "+".join("1" for _ in range(DENSE_PROJECT_TERMS))
+                 + "\nlet unfinished =")
 
 
 def fixture(path):
@@ -168,6 +175,14 @@ def exercise(mac, child, path, width, working):
     wait(lambda: session.transcript_contains(mac, "normaliz")
          and session.transcript_contains(mac, "src/review.chatml · 2:"),
          "the real checker message and CRLF editor location", child)
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        editor_x, editor_y, editor_width, editor_height = element_rect(mac, editor)
+    with session.retained(mac, reveal_node()) as diagnostic:
+        row_x, row_y, row_width, _ = element_rect(mac, diagnostic)
+    assert row_y >= editor_y + editor_height - 2, (row_y, editor_y, editor_height)
+    # The native text accessibility frame may exclude its own line gutter.
+    assert row_x >= editor_x - 50, (row_x, editor_x)
+    assert row_x + row_width <= editor_x + editor_width + 2, (row_x, row_width, editor_width)
     screenshot(mac, path / "diagnostic.png", title=TITLE)
 
     click(reveal_node())
@@ -208,6 +223,20 @@ def exercise(mac, child, path, width, working):
     undone = selection(TYPO, "normaliz")
     wait(lambda: accessible_button("Reveal Error ·") and evidence("normaliz"),
          "one Undo restored the offending draft and diagnostic", child)
+    with session.retained(mac, mac.wait_find(TITLE, "Quick fix ·", "AXButton",
+                                             contains=True)) as fix_button:
+        assert element_rect(mac, fix_button)[3] >= 44
+        mac.set(fix_button, "AXFocused", mac.true)
+        wait(lambda: verify_focus(mac, fix_button), "keyboard focus on Quick fix", child)
+        screenshot(mac, path / "quick-fix-focused.png", title=TITLE)
+        panel_key(mac, studio.RETURN)
+    studio.expect_editor(mac, child, ORIGINAL)
+    repaired_with_keyboard = selection(ORIGINAL, "normalize")
+    wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE),
+         "the keyboard repair returned focus to the editor", child)
+    panel_key(mac, studio.UNDO, COMMAND)
+    studio.expect_editor(mac, child, TYPO)
+    assert selection(TYPO, "normaliz") == undone
 
     if narrow:
         library.press(mac, child, "Toggle agent definition")
@@ -260,21 +289,37 @@ def exercise(mac, child, path, width, working):
          "the discontinuous script diagnostic has no exact reveal", child)
     screenshot(mac, path / "approximate.png", title=TITLE)
 
-    studio_files.editor_text(mac, DENSE_AT_LIMIT)
-    wait(lambda: evidence("Lexical scan only"), "the eligible dense lexical result", child)
-    show_dense_start(DENSE_AT_LIMIT)
-    dense_paint = wait(
-        lambda: colored_pixels(path / "dense-painted.png", DENSE_AT_LIMIT, "1", (239, 187, 141)),
-        "native lexical foreground near the span cap", child)
+    studio_files.editor_text(mac, DENSE_AUTHORED)
+    show_dense_start(DENSE_AUTHORED)
+    wait(lambda: evidence("Lexical scan only"), "the eligible authored lexical result", child)
+    paint_authored = wait(
+        lambda: colored_pixels(path / "dense-authored.png", DENSE_AUTHORED, "1", (239, 187, 141)),
+        "native lexical foreground in the dense ChatMD line", child)
+    studio_files.editor_text(mac, EXACT_DOCUMENT)
+    wait(lambda: accessible_button("Reveal Error") and evidence(f"{DOCUMENT} · 3:"),
+         "the projected diagnostic to replace lexical evidence", child)
+    click(reveal_node("missing"))
+    selection(EXACT_DOCUMENT, "missing")
     started = monotonic()
-    studio_files.editor_text(mac, DENSE)
-    wait(lambda: evidence("Lexical span limit") and evidence("Plain text at highlight limit")
-         and not evidence("Approximate declaration"),
-         "the dense lexical line to withdraw old paint and report its limit", child)
+    studio_files.editor_text(mac, DENSE_ABOVE_HOST_REPLY)
+    show_dense_start(DENSE_ABOVE_HOST_REPLY)
+    wait(lambda: evidence("Analysis limit reached")
+         and evidence("Plain text · No current highlighting or diagnostics")
+         and not accessible_button("Reveal Error") and not accessible_button("Quick fix ·"),
+         "the explicit host-limit status and withdrawal of Problems actions", child)
     dense_seconds = monotonic() - started
-    show_dense_start(DENSE)
-    overflow_pixels = colored_pixels(path / "dense.png", DENSE, "1", (239, 187, 141))
-    assert overflow_pixels == 0, overflow_pixels
+    plain_pixels = colored_pixels(path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
+                                  "1", (239, 187, 141))
+    assert plain_pixels == 0, plain_pixels
+    assert colored_pixels(path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
+                          "1", (255, 149, 156), extra_height=4) == 0
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        Selection(mac).set(editor, utf16_offset(DENSE_ABOVE_HOST_REPLY, "1"), 1)
+    panel_key(mac, studio.BACKSPACE)
+    studio.expect_editor(mac, child, DENSE_ABOVE_HOST_REPLY.replace("1", "", 1))
+    panel_key(mac, studio.UNDO, COMMAND)
+    studio.expect_editor(mac, child, DENSE_ABOVE_HOST_REPLY)
     assert (working / DOCUMENT).read_bytes() == EXACT_DOCUMENT.encode("utf-8")
     assert (working / HELPERS).read_text() == IMPORTED
     studio_files.editor_text(mac, EXACT_DOCUMENT)
@@ -282,6 +327,11 @@ def exercise(mac, child, path, width, working):
 
     library.activate(mac, ENTRY, studio.TAB_ROLE)
     assert (working / ENTRY).read_bytes() == ORIGINAL.encode("utf-8")
+    studio_files.editor_text(mac, DENSE_PROJECT)
+    show_dense_start(DENSE_PROJECT)
+    paint_project = wait(
+        lambda: colored_pixels(path / "dense-project.png", DENSE_PROJECT, "1", (239, 187, 141)),
+        "native foreground in the dense Project line near the layer cap", child)
     studio_files.editor_text(mac, TYPO)
     library.press(mac, child, "Close src/review.chatml")
     wait(lambda: session.enabled_button(mac, "Keep draft and close"), "the pending tab close", child)
@@ -290,13 +340,16 @@ def exercise(mac, child, path, width, working):
          and not find(mac, "Hide developer panel", "AXButton"),
          "closed source withdraws its analysis", child)
     return {"pointer": pointer, "keyboard": keyboard, "repaired": repaired, "single_undo": undone,
+            "repaired_with_keyboard": repaired_with_keyboard,
             "project_environment": ALTERNATE_ENVIRONMENT, "imported": imported,
             "projected": projected, "provisional_prefix": True,
             "approximate_navigation": False,
-            "dense_authored_bytes": len(DENSE.encode("utf-8")),
+            "dense_authored_bytes": len(DENSE_ABOVE_HOST_REPLY.encode("utf-8")),
+            "dense_project_arithmetic_tokens": 2 * DENSE_PROJECT_TERMS - 1,
             "native_matching_pixels": {"diagnostic": diagnostic_paint, "cleared": clear_pixels,
                                        "certified_module": certified_paint,
-                                       "dense_eligible": dense_paint, "dense_plain": overflow_pixels},
+                                       "dense_authored": paint_authored,
+                                       "dense_project": paint_project, "dense_plain": plain_pixels},
             "seconds": {"type_to_problem": diagnostic_seconds, "fix_to_clear": fix_seconds,
                         "dense_line_to_fallback": dense_seconds}}
 

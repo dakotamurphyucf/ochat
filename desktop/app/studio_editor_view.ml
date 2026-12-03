@@ -205,6 +205,7 @@ let render
       ~compact
       ~leading_tool
       ~trailing_tools
+      ~developer_dock
       ~diagnostic
       ~open_copy
   =
@@ -296,7 +297,8 @@ let render
               [ file_icon resources (Tab.label tab)
               ; Theme.text ~size:11. (Tab.label tab)
               ]))
-     @ [ editor; editor_status docs active ~diagnostic ])
+     @ [ editor; editor_status docs active ~diagnostic ]
+     @ Option.to_list developer_dock)
 ;;
 
 let component studio ~window graph =
