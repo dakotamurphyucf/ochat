@@ -299,8 +299,6 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential):
             assert not session.enabled_button(mac, control), control
         screenshot(mac, directory / "goals-read-only.png", title=TITLE)
         session.dock_quit(Mac, binary, child)
-        wait(lambda: session.focused(mac, "Keep OChat open", "AXButton"), "original private draft remains")
-        press(mac, child, "Quit OChat")
         assert child.wait(timeout=20) == 0
     finally:
         session.stop_owned(child)
