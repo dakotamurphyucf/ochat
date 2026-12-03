@@ -10,9 +10,9 @@ module Navigation = Gpuio.Editor_navigation
 module Intent = Native.Navigation_intent
 module Locations = Studio_analysis_backend.Analysis_locations
 
-let await effect =
+let await update =
   let value, resolve = Eio.Promise.create () in
-  Effect.Expert.handle (Effect.map effect ~f:(Eio.Promise.resolve resolve));
+  Effect.Expert.handle (Effect.map update ~f:(Eio.Promise.resolve resolve));
   Eio.Promise.await value
 ;;
 
