@@ -434,7 +434,8 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
           opened.connection))
       ~f:(fun runtime ->
         f runtime ~disconnect:(fun () ->
-          C.Connection.close (Option.value_exn !last_connection)))
+          let connection = Option.value_exn !last_connection in
+          fun () -> C.Connection.close connection))
   in
   let choose_catalog () =
     Eio.Switch.run (fun sw ->
@@ -542,7 +543,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
             in
             assert (P.Id.Prompt_definition.equal lookup.id prompt.id);
             let ready = Controller.Binding.read binding |> Option.value_exn in
-            disconnect ();
+            disconnect () ();
             let disconnected =
               Controller.Binding.await_after binding (Controller.State.revision ready)
               |> Option.value_exn
@@ -558,6 +559,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
               (Attach_verified observed)
               ~f:(fun fresh binding -> function
               | Ready { projection; mode = Read_write } ->
+                let disconnect = disconnect () in
                 let row =
                   (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
                 in
@@ -567,6 +569,48 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
                     (P.Session_ref.session_id (Expected.reference observed)));
                 assert (Int.equal row.generation (Expected.generation observed));
                 Controller.take_receipts fresh ~from:owner |> ok;
+                let verify_reselection () =
+                  Controller.verify_writer_reselection
+                    fresh
+                    ~binding
+                    ~expected:observed
+                    ~require_writer:false
+                    ~still_selected:live
+                  |> ok
+                  |> Controller.Request.await ~for_binding:binding
+                  |> Option.value_exn
+                  |> ok
+                in
+                let original =
+                  Controller.command_observation fresh ~binding |> Option.value_exn
+                in
+                let preserved () =
+                  let current =
+                    Controller.command_observation fresh ~binding |> Option.value_exn
+                  in
+                  assert (
+                    P.Id.Attachment.equal original.attachment.id current.attachment.id);
+                  match wait binding with
+                  | Ready { projection = current; mode = Read_write } ->
+                    assert (phys_equal projection current)
+                  | _ -> failwith "the retained writer's live projection changed"
+                in
+                (match verify_reselection () with
+                 | Reuse_writer -> preserved ()
+                 | Reattach_writer ->
+                   failwith "an unchanged writer required a new attachment");
+                save credential "fixture-daemon-reader";
+                (match verify_reselection () with
+                 | Reattach_writer -> preserved ()
+                 | Reuse_writer -> failwith "a reduced grant reused the live writer");
+                save credential "fixture-daemon-conversation";
+                with_controller runtime (Attach_verified observed) ~f:(fun _ _ -> function
+                  | Ready { mode = Read_write; _ } -> ()
+                  | _ -> failwith "independent attachment failed");
+                (match verify_reselection () with
+                 | Reattach_writer -> preserved ()
+                 | Reuse_writer ->
+                   failwith "a revision-only host advance reused a stale writer");
                 let ready = Controller.Binding.read binding |> Option.value_exn in
                 disconnect ();
                 let disconnected =

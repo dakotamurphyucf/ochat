@@ -19,11 +19,16 @@ type approval_update = Ochat_desktop_hosts.Profile_observation.update =
   | Unavailable of P.Error.t
   | Monitoring_failed of P.Error.t
 
+type custody =
+  | Fresh
+  | Retained of Conversation.owned
+
 type opened =
   { session : Desktop_session.t
   ; reference : P.Session_ref.t
   ; agent : string
   ; workspace : string
+  ; custody : custody
   }
 
 module Create_selection = struct
@@ -220,21 +225,31 @@ let close t session =
   |> ignore
 ;;
 
+let close_uninstalled opened =
+  match opened.custody with
+  | Retained _ -> ()
+  | Fresh -> Desktop_session.close opened.session
+;;
+
+let same_lifecycle left right =
+  let module Expected = P.Session_lifecycle.Expected in
+  P.Session_ref.equal (Expected.reference left) (Expected.reference right)
+  && Int.equal (Expected.generation left) (Expected.generation right)
+  && P.Session_lifecycle.Revision.equal
+       (Expected.lifecycle_revision left)
+       (Expected.lifecycle_revision right)
+;;
+
 let same_incarnation old fresh =
   let observed session =
     Controller.observed_incarnation (Desktop_session.controller session)
   in
   match observed old, observed fresh with
-  | Some left, Some right ->
-    let module Expected = P.Session_lifecycle.Expected in
-    Int.equal (Expected.generation left) (Expected.generation right)
-    && P.Session_lifecycle.Revision.equal
-         (Expected.lifecycle_revision left)
-         (Expected.lifecycle_revision right)
+  | Some left, Some right -> same_lifecycle left right
   | _ -> false
 ;;
 
-let install t host (opened : opened) ~changed ~describe_error ~before_renew =
+let install_fresh t host (opened : opened) ~changed ~describe_error ~before_renew =
   let origin = Borrowed_host.origin host in
   let principal = principal host in
   let fresh = opened.session in
@@ -293,6 +308,17 @@ let install t host (opened : opened) ~changed ~describe_error ~before_renew =
         add owned;
         close t previous;
         Ok owned)
+;;
+
+let install t host opened ~changed ~describe_error ~before_renew =
+  match opened.custody with
+  | Fresh -> install_fresh t host opened ~changed ~describe_error ~before_renew
+  | Retained owned ->
+    if
+      phys_equal opened.session (Conversation.session owned)
+      && Option.exists (find_owner t host opened.reference) ~f:(phys_equal owned)
+    then Ok owned
+    else Error (P.Error.invalid_request "Select this session again in Library.")
 ;;
 
 let interrupted () =
@@ -366,7 +392,7 @@ let check_creation t origin original =
   match receipt with
   | Creation.Created { session; reference; agent; workspace } when still_current () ->
     clear ();
-    Ok { session; reference; agent; workspace }
+    Ok { session; reference; agent; workspace; custody = Fresh }
   | Failed failure ->
     clear ();
     Error failure
@@ -427,7 +453,7 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
            ( Option.value labels.agent ~default:agent
            , Option.value labels.workspace ~default:workspace )
        in
-       Ok { session; reference; agent; workspace }
+       Ok { session; reference; agent; workspace; custody = Fresh }
      | Ok (Pending (session, pending)) ->
        (match create_selection with
         | None ->
@@ -472,6 +498,81 @@ let ready_or_pending opened =
       Error failure))
 ;;
 
+let retire_stale_writer owned ~still_selected =
+  let open Result.Let_syntax in
+  if owner_busy owned
+  then
+    Error
+      (P.Error.create
+         Conflict
+         ~message:"Check work and original receipts before reopening this conversation."
+         ~retryable:true
+         ())
+  else (
+    let session = Conversation.session owned in
+    let binding = Desktop_session.binding session in
+    let%bind selected =
+      Controller.Selected.acquire_current
+        (Desktop_session.controller session)
+        ~binding
+        ~still_selected
+    in
+    let%bind request = Controller.Selected.detach selected ~receipt_binding:binding in
+    match Controller.Request.await request ~for_binding:binding with
+    | Some (Accepted ()) -> admission still_selected ()
+    | Some (Rejected error) -> Error error
+    | Some (Uncertain _) | None ->
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:
+             "Check the original detach receipt before reopening this conversation."
+           ~retryable:true
+           ()))
+;;
+
+let try_retain_writer t host expected ~require_writer ~still_selected ~agent ~workspace =
+  let reference = P.Session_lifecycle.Expected.reference expected in
+  let open Result.Let_syntax in
+  match find_owner t host reference with
+  | None -> Ok None
+  | Some owned ->
+    let session = Conversation.session owned in
+    let controller = Desktop_session.controller session in
+    (match
+       Desktop_session.current session, Controller.observed_incarnation controller
+     with
+     | Some (_, Read_write), Some observed when same_lifecycle observed expected ->
+       let still_selected () =
+         still_selected ()
+         && phys_equal session (Conversation.session owned)
+         && Option.exists (find_owner t host reference) ~f:(phys_equal owned)
+       in
+       let binding = Desktop_session.binding session in
+       let%bind request =
+         Controller.verify_writer_reselection
+           controller
+           ~binding
+           ~expected
+           ~require_writer
+           ~still_selected
+       in
+       let%bind decision =
+         Result.of_option
+           (Controller.Request.await request ~for_binding:binding)
+           ~error:(interrupted ())
+         |> Result.join
+       in
+       let%bind () = admission still_selected () in
+       (match decision with
+        | Reuse_writer ->
+          Ok (Some { session; reference; agent; workspace; custody = Retained owned })
+        | Reattach_writer ->
+          let%map () = retire_stale_writer owned ~still_selected in
+          None)
+     | _ -> Ok None)
+;;
+
 let select ?(require_writer = false) t host target ~still_selected =
   let%bind.Result { Borrowed_target.selection; agent; workspace } =
     Borrowed_target.choice target
@@ -486,12 +587,19 @@ let select ?(require_writer = false) t host target ~still_selected =
       | _ ->
         Error (P.Error.invalid_request "Choose a retained session to attach for editing."))
   in
-  let%bind.Result opened =
-    open_choice t host ~still_selected ~selection ~agent ~workspace
-  in
-  if Option.is_none (Borrowed_target.reference target)
-  then Ok opened
-  else ready_or_pending opened
+  match selection with
+  | Attach_verified expected | Attach_verified_writer expected ->
+    let%bind.Result retained =
+      try_retain_writer t host expected ~require_writer ~still_selected ~agent ~workspace
+    in
+    (match retained with
+     | Some opened -> Ok opened
+     | None ->
+       let%bind.Result opened =
+         open_choice t host ~still_selected ~selection ~agent ~workspace
+       in
+       ready_or_pending opened)
+  | _ -> open_choice t host ~still_selected ~selection ~agent ~workspace
 ;;
 
 let reopen

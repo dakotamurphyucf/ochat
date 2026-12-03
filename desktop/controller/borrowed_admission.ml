@@ -5,6 +5,47 @@ module L = P.Session_lifecycle
 
 let conflict message = P.Error.create Conflict ~message ~retryable:false ()
 
+let attachment_mode
+      (principal : P.Principal.t)
+      ~(requested : P.Session.attachment_mode)
+      ~require_writer
+  =
+  let denied = P.Error.create Permission_denied ~retryable:false in
+  if not (P.Principal.has_scope principal View_session_transcript)
+  then Error (denied ~message:"This account cannot view the selected transcript." ())
+  else (
+    match requested with
+    | Read_only when require_writer ->
+      Error (P.Error.invalid_request "An edit request requires a writer attachment.")
+    | Read_only -> Ok L.Observed_attach.Mode.Read_only
+    | Read_write when P.Principal.has_scope principal Send_messages -> Ok Read_write
+    | Read_write when require_writer ->
+      Error (denied ~message:"This account cannot attach to edit." ())
+    | Read_write -> Ok Read_only
+    | Owner_read_write ->
+      Error (P.Error.invalid_request "A borrowed runtime requires a nonowner attachment."))
+;;
+
+let same_grant (before : P.Initialize.Response.t) (now : P.Initialize.Response.t) =
+  let before_account = before.principal in
+  let now_account = now.principal in
+  let ordered_attributes principal =
+    List.sort principal.P.Principal.attributes ~compare:[%compare: string * string]
+  in
+  P.Id.Server.equal before.server_id now.server_id
+  && P.Version.equal before.selected_version now.selected_version
+  && P.Id.Principal.equal before_account.id now_account.id
+  && String.equal before_account.authentication_kind now_account.authentication_kind
+  && Set.equal before_account.scopes now_account.scopes
+  && List.equal
+       [%equal: string * string]
+       (ordered_attributes before_account)
+       (ordered_attributes now_account)
+  && Set.equal
+       (String.Set.of_list before.enabled_features)
+       (String.Set.of_list now.enabled_features)
+;;
+
 let inspect connection ~(initialized_as : P.Initialize.Response.t) reference =
   let open Result.Let_syntax in
   let current_link () =

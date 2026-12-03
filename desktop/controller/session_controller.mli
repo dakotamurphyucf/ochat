@@ -209,6 +209,25 @@ val history_page
        , Agent_protocol.Error.t )
        result
 
+type writer_reselection =
+  | Reuse_writer
+  | Reattach_writer
+
+(** Verify the current grant and active lifecycle using a fresh read-only
+    connection, then prove the original writer is still current on its own
+    connection. Reuse leaves the watched projection untouched. Reattachment
+    is required when the grant changes or the host is ahead with no event to
+    deliver. *)
+val verify_writer_reselection
+  :  t
+  -> binding:Binding.t
+  -> expected:Agent_protocol.Session_lifecycle.Expected.t
+  -> require_writer:bool
+  -> still_selected:(unit -> bool)
+  -> ( (writer_reselection, Agent_protocol.Error.t) result Request.t
+       , Agent_protocol.Error.t )
+       result
+
 (** Retire all bindings, settle client cleanup, and wait for the controller
     fibers to join. The app runtime also calls this lifecycle on quit. *)
 val close : t -> unit
