@@ -49,6 +49,18 @@ val request_rollover
   -> Agent_protocol.Recovery_rollover_control.Request.t
   -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
+(** Explicit private delivery negotiated as [recovery.note_share_delivery].
+    Share retries use the original recipient observation, selection, revisions,
+    expiry and application key. Obtain a current own attachment on reconnect. *)
+module Note_delivery : sig
+  module Wire = Agent_protocol.Recovery_note_delivery_control
+
+  val request
+    :  Connection.t
+    -> Wire.Request.t
+    -> (Wire.Response.t, Agent_protocol.Error.t) result
+end
+
 (** Owner-writer operations over [recovery.note_share_control]. A reconnect
     must obtain its own current attachment. Retrying the exact application key
     and intent re-enters source authorization and the canonical receipt. *)
@@ -144,6 +156,33 @@ module Selected : sig
     -> Agent_protocol.Recovery_rollover_control.Request.t
     -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
+  (** List returns bounded path and revision metadata in lexical order. Read
+      explicitly retrieves only the selected current revision. The host checks
+      original attachment authority and note identity through transport release. *)
+  module Owned_notes : sig
+    val list
+      :  t
+      -> Agent_protocol.Recovery_note_share_control.Source.t
+      -> ( int64 * Agent_protocol.Recovery_note_read.Metadata.t list
+           , Agent_protocol.Error.t )
+           result
+
+    val read
+      :  t
+      -> Agent_protocol.Recovery_note_share_control.Source.t
+      -> Agent_protocol.Recovery_note_share_control.Selection.t
+      -> (string, Agent_protocol.Error.t) result
+  end
+
+  module Note_delivery : sig
+    module Wire = Agent_protocol.Recovery_note_delivery_control
+
+    val request
+      :  t
+      -> Wire.Request.t
+      -> (Wire.Response.t, Agent_protocol.Error.t) result
+  end
+
   (** Owner-writer operations over [recovery.note_share_control]. A reconnect
       must obtain its own current attachment. Retrying the exact application key
       and intent re-enters source authorization and the canonical receipt. *)
@@ -175,6 +214,13 @@ module Selected : sig
       -> key:Agent_protocol.Idempotency_key.t
       -> (Wire.Receipt.t, Agent_protocol.Error.t) result
   end
+
+  (** Explicitly read one exact recipient-private grant. Retiring this selection
+      retires an in-flight reply. No reconnect cache or transferable read proof. *)
+  val read_shared_note
+    :  t
+    -> Agent_protocol.Recovery_note_shared_read.Request.t
+    -> (Agent_protocol.Recovery_note_shared_read.Reply.t, Agent_protocol.Error.t) result
 
   (** Inspect or resolve the retained follow-up using this connection's owner writer.
       If delivery is uncertain, inspect its current phase before choosing another action. *)

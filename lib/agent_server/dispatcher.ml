@@ -101,7 +101,17 @@ let recurrence_query_limits =
     Agent_protocol.Recurrence_query.max_envelope_bytes
 ;;
 
+let owned_note_method name =
+  List.mem Agent_protocol.Recovery_note_read.Request.methods name ~equal:String.equal
+;;
+
+let owned_note_limits =
+  query_envelope_limits ~max_depth:16 ~max_fields:1024 ~max_nodes:1536
+    Agent_protocol.Recovery_note_read.max_envelope_bytes
+;;
+
 let recovery_method name =
+  owned_note_method name ||
   String.equal name Agent_protocol.Recovery_query.Enable.method_name
   || String.equal name Agent_protocol.Recovery_query.List_windows.method_name
   || String.equal name Agent_protocol.Recovery_history_request.method_name
@@ -117,6 +127,19 @@ let recovery_control_method name =
 
 let recovery_note_share_method method_ =
   List.mem Agent_protocol.Recovery_note_share_control.Request.methods method_ ~equal:String.equal
+;;
+
+let recovery_note_delivery_method method_ =
+  List.mem Agent_protocol.Recovery_note_delivery_control.Request.methods method_ ~equal:String.equal
+;;
+
+let recovery_note_delivery_limits =
+  query_envelope_limits ~max_depth:16 ~max_fields:4096 ~max_nodes:8192
+    Agent_protocol.Recovery_note_delivery_control.max_envelope_bytes
+;;
+
+let recovery_note_shared_read_method method_ =
+  String.equal method_ Agent_protocol.Recovery_note_shared_read.method_name
 ;;
 
 let recovery_note_share_limits =
@@ -163,6 +186,18 @@ let operator_query_limits method_ =
   then Some ("Recovery", asset_read_limits)
   else if recovery_control_method method_
   then Some ("Recovery", recovery_control_limits)
+  else if owned_note_method method_ then Some ("Recovery note", owned_note_limits)
+  else if recovery_note_shared_read_method method_
+  then
+    Some
+      ( "Shared recovery note"
+      , query_envelope_limits
+          ~max_depth:12
+          ~max_fields:48
+          ~max_nodes:96
+          (Agent_protocol.Recovery_note_shared_read.max_reply_bytes + 512) )
+  else if recovery_note_delivery_method method_
+  then Some ("Recovery note delivery", recovery_note_delivery_limits)
   else if recovery_note_share_method method_
   then Some ("Recovery note share", recovery_note_share_limits)
   else if recovery_method method_
@@ -542,6 +577,7 @@ module Output = struct
         { id : Agent_protocol.Envelope.Request_id.t
         ; envelope : Agent_protocol.Envelope.t
         ; check : unit -> (unit, Agent_protocol.Error.t) result
+        ; unavailable : unit -> Agent_protocol.Error.t
         }
 
   let immediate envelope = Immediate envelope
@@ -551,26 +587,28 @@ module Output = struct
     | Checked _ -> true
   ;;
 
+  let unavailable () =
+    Agent_protocol.Error.create Permission_denied
+      ~message:"response authority is no longer available" ~retryable:false ()
+  ;;
+
   let materialize = function
     | Immediate envelope -> envelope
-    | Checked { id; envelope; check } ->
+    | Checked { id; envelope; check; unavailable } ->
       (match check () with
        | Ok () -> envelope
-       | Error _ ->
-         Agent_protocol.Envelope.failure
-           ~id
-           (Agent_protocol.Error.create
-              Permission_denied
-              ~message:"response authority is no longer available"
-              ~retryable:false
-              ()))
+       | Error _ -> Agent_protocol.Envelope.failure ~id (unavailable ()))
   ;;
 end
 
 let dispatch_output t ?actor ~context = function
   | Agent_protocol.Envelope.Request value ->
     let%bind.Result () =
-      if recovery_method value.method_ || recovery_note_share_method value.method_
+      if
+        recovery_method value.method_
+        || recovery_note_share_method value.method_
+        || recovery_note_delivery_method value.method_
+        || recovery_note_shared_read_method value.method_
       then bounded_request_id ~family:"recovery" value.id
       else Ok ()
     in
@@ -580,7 +618,12 @@ let dispatch_output t ?actor ~context = function
     Option.map response ~f:(fun envelope ->
       match !release, envelope with
       | Some check, Agent_protocol.Envelope.Response { outcome = Ok _; id } ->
-        Output.Checked { id; envelope; check }
+        let unavailable =
+          if recovery_note_shared_read_method value.method_
+          then Agent_protocol.Recovery_note_shared_read.unavailable
+          else Output.unavailable
+        in
+        Output.Checked { id; envelope; check; unavailable }
       | _ -> Output.immediate envelope)
   | Notification value ->
     notification t ?actor context value |> Result.map ~f:(Option.map ~f:Output.immediate)

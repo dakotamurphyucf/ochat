@@ -134,6 +134,27 @@ let request_rollover_on endpoint request =
   | _ -> Error (P.Error.invalid_request "unexpected recovery rollover result")
 ;;
 
+module Note_delivery_on = struct
+  module Wire = P.Recovery_note_delivery_control
+
+  let request endpoint command =
+    let open Result.Let_syntax in
+    let source = (Wire.Request.selected command).session in
+    let%bind result = send endpoint ~feature:Wire.feature source (Note_delivery command) in
+    match result with
+    | Recovery_note_delivery response ->
+      let%map () = Wire.Response.validate response ~request:command in
+      response
+    | _ -> Error (P.Error.invalid_request "unexpected recovery note delivery result")
+  ;;
+end
+
+module Note_delivery = struct
+  module Wire = Note_delivery_on.Wire
+
+  let request connection = Note_delivery_on.request (Host connection)
+end
+
 module Note_shares_on = struct
   module Wire = P.Recovery_note_share_control
   module W = Wire
@@ -207,23 +228,69 @@ module Note_shares = struct
 end
 
 module Selected = struct
-  type t = endpoint
+  type t = Connection.Selected_session.t
 
-  let create selected = Selected selected
-  let enable = enable_on
-  let list = list_on
-  let query = query_on
-  let read_text = read_text_on
-  let read_asset = read_asset_on
-  let inspect_rollover = inspect_rollover_on
-  let request_rollover = request_rollover_on
-  let followup = followup_on
+  let create = Fn.id
+  let enable t = enable_on (Selected t)
+  let list t = list_on (Selected t)
+  let query t = query_on (Selected t)
+  let read_text t = read_text_on (Selected t)
+  let read_asset t = read_asset_on (Selected t)
+  let inspect_rollover t = inspect_rollover_on (Selected t)
+  let request_rollover t = request_rollover_on (Selected t)
+  let followup t = followup_on (Selected t)
+
+  let read_shared_note t request =
+    let open Result.Let_syntax in
+    let%bind result =
+      Connection.Selected_session.request t (Recovery_note_shared_read request)
+    in
+    match result with
+    | Recovery_note_shared_read reply ->
+      let%map () = P.Recovery_note_shared_read.Reply.validate reply ~request in
+      reply
+    | _ -> Error (P.Error.invalid_request "unexpected shared recovery note reply")
+  ;;
+
+  module Owned_notes = struct
+    module Wire = P.Recovery_note_read
+
+    let execute selected request =
+      let open Result.Let_syntax in
+      let%bind result =
+        Connection.Selected_session.request selected (Recovery_owned_notes request)
+      in
+      match result with
+      | Recovery_owned_notes result ->
+        let%map () = Wire.Response.validate result ~request in
+        result
+      | _ -> Error (P.Error.invalid_request "unexpected owned recovery note reply")
+    ;;
+
+    let list endpoint source =
+      match%bind.Result execute endpoint (List source) with
+      | Listed { catalog_revision; notes } -> Ok (catalog_revision, notes)
+      | Contents _ -> Error (P.Error.invalid_request "expected owned note list")
+    ;;
+
+    let read endpoint source selection =
+      match%bind.Result execute endpoint (Read (source, selection)) with
+      | Contents { text; _ } -> Ok text
+      | Listed _ -> Error (P.Error.invalid_request "expected owned note contents")
+    ;;
+  end
+
+  module Note_delivery = struct
+    module Wire = Note_delivery_on.Wire
+
+    let request t = Note_delivery_on.request (Selected t)
+  end
 
   module Note_shares = struct
     module Wire = Note_shares_on.Wire
 
-    let inspect = Note_shares_on.inspect
-    let create = Note_shares_on.create
-    let revoke = Note_shares_on.revoke
+    let inspect t = Note_shares_on.inspect (Selected t)
+    let create t = Note_shares_on.create (Selected t)
+    let revoke t = Note_shares_on.revoke (Selected t)
   end
 end

@@ -20,6 +20,15 @@ val create
   -> Recovery_note_share.create
   -> t
 
+val deliver
+  :  source:Recovery_note_share.Incarnation.t
+  -> recipient:Recovery_note_share.Incarnation.t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> key:Agent_protocol.Idempotency_key.t
+  -> now:Agent_protocol.Timestamp.t
+  -> Recovery_note_share.create
+  -> t
+
 val revoke
   :  source:Recovery_note_share.Incarnation.t
   -> principal:Agent_protocol.Id.Principal.t

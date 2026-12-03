@@ -179,7 +179,10 @@ let create
     ; Agent_protocol.Recovery_asset_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_rollover_control.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_followup.feature, Option.is_some seed_factory
+    ; Agent_protocol.Recovery_note_read.feature, Option.is_some seed_factory
+    ; Agent_protocol.Recovery_note_shared_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_note_share_control.feature, Option.is_some seed_factory
+    ; Agent_protocol.Recovery_note_delivery_control.feature, Option.is_some seed_factory
     ; Agent_protocol.Goal_query.Features.inspect, Option.is_some goal_read
     ; Agent_protocol.Goal_control.Features.control, Option.is_some goal_operator
     ; Agent_protocol.Recurrence_query.Features.inspect, Option.is_some recurrence_read
@@ -561,6 +564,9 @@ let idempotency = function
   | Recovery_status _
   | Recovery_rollover _
   | Recovery_followup _
+  | Recovery_owned_notes _
+  | Recovery_note_shared_read _
+  | Recovery_note_delivery _
   | Recovery_note_shares _
   | Goal_query _
   | Goal_control _
@@ -3588,6 +3594,9 @@ let prepared_writer_attachment command =
   | Recovery_status _
   | Recovery_rollover _
   | Recovery_followup _
+  | Recovery_owned_notes _
+  | Recovery_note_shared_read _
+  | Recovery_note_delivery _
   | Recovery_note_shares _
   | Goal_query _
   | Goal_control _
@@ -3814,6 +3823,26 @@ let dispatch_authorized
       ~attachment_id:request.attachment_id (fun entry ->
         let%map status = Recovery_window_operator.followup service entry ~on_release request in
         P.Method_result.Recovery_followup status)
+  | Recovery_owned_notes request ->
+    let%map.Result result =
+      Recovery_note_read_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
+        ~registry:t.registry
+        ~server_id:(Agent_store.Session_store.server_id t.session_store)
+        ~on_release
+        request
+    in
+    Agent_protocol.Method_result.Recovery_owned_notes result
+  | Recovery_note_shared_read request ->
+    let%map.Result result =
+      Recovery_note_shared_operator.dispatch t.seed_factory ~context ~actor
+        ~registry:t.registry
+        ~server_id:(Agent_store.Session_store.server_id t.session_store)
+        ~on_release request
+    in
+    Agent_protocol.Method_result.Recovery_note_shared_read result
   | Recovery_note_shares request ->
     let%map.Result result =
       Recovery_note_share_operator.dispatch t.seed_factory ~context ~actor
@@ -3822,6 +3851,14 @@ let dispatch_authorized
         ~on_release request
     in
     Agent_protocol.Method_result.Recovery_note_shares result
+  | Recovery_note_delivery request ->
+    let%map.Result result =
+      Recovery_note_delivery_operator.dispatch t.seed_factory ~context ~actor
+        ~registry:t.registry
+        ~server_id:(Agent_store.Session_store.server_id t.session_store)
+        ~on_release request
+    in
+    Agent_protocol.Method_result.Recovery_note_delivery result
   | Recovery_windows request ->
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
@@ -4050,8 +4087,15 @@ let command_session_id = function
   | Recurrence_control request ->
     Some (Agent_protocol.Session_ref.session_id request.session)
   | Recovery_enable request -> Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_owned_notes request ->
+    let source = Agent_protocol.Recovery_note_read.Request.source request in
+    Some (Agent_protocol.Session_ref.session_id source.session)
+  | Recovery_note_shared_read _ -> None
   | Recovery_note_shares request ->
     let source = Agent_protocol.Recovery_note_share_control.Request.source request in
+    Some (Agent_protocol.Session_ref.session_id source.session)
+  | Recovery_note_delivery request ->
+    let source = Agent_protocol.Recovery_note_delivery_control.Request.selected request in
     Some (Agent_protocol.Session_ref.session_id source.session)
   | Recovery_windows request -> Some (Agent_protocol.Session_ref.session_id request.session)
   | Recovery_status request -> Some (Agent_protocol.Session_ref.session_id request.session)
@@ -4293,6 +4337,9 @@ let receipt_summary ~session_id result =
   | Recovery_status _
   | Recovery_rollover _
   | Recovery_followup _
+  | Recovery_owned_notes _
+  | Recovery_note_shared_read _
+  | Recovery_note_delivery _
   | Recovery_note_shares _
   | Goal_query _
   | Goal_control _
@@ -4964,12 +5011,19 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       | Recovery_status _
       | Recovery_rollover _
       | Recovery_followup _
+      | Recovery_owned_notes _
+      | Recovery_note_delivery _
       | Recovery_note_shares _ -> Some "context recovery"
       | Goal_query _ | Goal_control _ -> Some "Goal"
       | Recurrence_query _ | Recurrence_control _ -> Some "Recurrence"
       | _ -> None
     in
-    match audit_outcome t context command outcome, outcome, operator with
+    let audited =
+      match command with
+      | Recovery_note_shared_read _ -> Ok ()
+      | _ -> audit_outcome t context command outcome |> Result.map ~f:ignore
+    in
+    match audited, outcome, operator with
     | Ok _, Ok _, Some name when not (Operator_authorization.is_current actor) ->
       (* Audit publication can yield after the original snapshot/receipt check. *)
       Error (error Permission_denied (name ^ " authority expired or was revoked"))
@@ -4983,6 +5037,8 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
            | Recovery_status _
            | Recovery_rollover _
            | Recovery_followup _
+           | Recovery_owned_notes _
+           | Recovery_note_delivery _
            | Recovery_note_shares _ )
          , _ ) ->
          let%bind check =
@@ -4999,6 +5055,13 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
        | _ -> outcome)
     | Ok _, Ok _, None ->
       (match command, !release with
+       | Recovery_note_shared_read _, release ->
+         let%bind check =
+           Result.of_option release ~error:(Agent_protocol.Recovery_note_shared_read.unavailable ())
+         in
+         let%bind () = check () in
+         on_release check;
+         outcome
        | Session_configuration_options _, Some check ->
          let%bind () = check () in
          on_release check;

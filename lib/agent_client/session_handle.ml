@@ -86,7 +86,10 @@ let initialize
          ; Agent_protocol.Recovery_asset_read.feature
          ; Agent_protocol.Recovery_rollover_control.feature
          ; Agent_protocol.Recovery_followup.feature
+         ; Agent_protocol.Recovery_note_read.feature
+         ; Agent_protocol.Recovery_note_shared_read.feature
          ; Agent_protocol.Recovery_note_share_control.feature
+         ; Agent_protocol.Recovery_note_delivery_control.feature
          ; Agent_protocol.Goal_query.Features.inspect
          ; Agent_protocol.Goal_control.Features.control
          ; Agent_protocol.Recurrence_query.Features.inspect
@@ -1820,7 +1823,10 @@ module Selected = struct
         ; P.Recovery_asset_read.feature
         ; P.Recovery_rollover_control.feature
         ; P.Recovery_followup.feature
+        ; P.Recovery_note_read.feature
+        ; P.Recovery_note_shared_read.feature
         ; P.Recovery_note_share_control.feature
+        ; P.Recovery_note_delivery_control.feature
         ]
     in
     Recovery_windows.Selected.create t.lane

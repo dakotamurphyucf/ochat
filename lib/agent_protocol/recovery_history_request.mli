@@ -6,6 +6,22 @@ open! Core
 val method_name : string
 val feature : string
 
+(** Shared strict encoding budget for the history request, cursor and page. *)
+module Wire : sig
+  val limits
+    :  max_bytes:int
+    -> max_fields:int
+    -> max_nodes:int
+    -> Document_schema.Limits.t
+
+  val measure
+    :  limits:Document_schema.Limits.t
+    -> Jsonaf.t
+    -> (int, Protocol_error.t) result
+
+  val fields : Jsonaf.t -> string list -> (Json_codec.fields, Protocol_error.t) result
+end
+
 type family =
   | Canonical
   | Effective

@@ -255,6 +255,11 @@ type recovery_admission =
   -> read_state:(unit -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result)
   -> (unit, Agent_protocol.Error.t) result
 
+type recovery_loader =
+  ?before_recovery:recovery_admission
+  -> Agent_store.Session_index.Entry.t
+  -> (Recovered.t, Agent_protocol.Error.t) result
+
 type t =
   { domain : int
   ; mutex : Eio.Mutex.t
@@ -283,11 +288,7 @@ type t =
       (Agent_store.Session_index.Entry.t
        -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result)
         option
-  ; mutable loader :
-      (?before_recovery:recovery_admission
-       -> Agent_store.Session_index.Entry.t
-       -> (Recovered.t, Agent_protocol.Error.t) result)
-        option
+  ; mutable loader : recovery_loader option
   }
 
 type stats =
@@ -810,7 +811,7 @@ let with_recovery_handle t ~store handle f =
     Exn.raise_with_original_backtrace exn backtrace
 ;;
 
-let load_reserved t ?before_recovery reservation =
+let load_reserved t ?before_recovery ?recover reservation =
   let open Result.Let_syntax in
   let session_id = reservation.Lifecycle_reservation.session_id in
   match reservation.Lifecycle_reservation.target with
@@ -842,8 +843,11 @@ let load_reserved t ?before_recovery reservation =
       else Ok ()
     in
     let%bind loader =
-      Eio.Mutex.use_ro t.mutex (fun () ->
-        Result.of_option t.loader ~error:(shutting_down ()))
+      match recover with
+      | Some recover -> Ok recover
+      | None ->
+        Eio.Mutex.use_ro t.mutex (fun () ->
+          Result.of_option t.loader ~error:(shutting_down ()))
     in
     let%bind recovered = loader ?before_recovery indexed in
     let entry = Recovered.entry recovered in
@@ -922,13 +926,13 @@ let qualify_loaded_reservation t reservation entry ~purpose =
 
 let with_loaded_read t session_id f =
   let open Result.Let_syntax in
-  with_lifecycle_admission t session_id ~wait:true (fun reservation ->
+  with_lifecycle t session_id (fun reservation ->
     let%bind entry = load_reserved t reservation in
     let%bind () = qualify_loaded_reservation t reservation entry ~purpose:Read in
     f entry)
 ;;
 
-let with_observed_attach t session_id ~check_indexed ~before_recovery f =
+let with_observed_attach ?recover t session_id ~check_indexed ~before_recovery f =
   let open Result.Let_syntax in
   with_lifecycle t session_id (fun reservation ->
     let%bind () =
@@ -936,7 +940,7 @@ let with_observed_attach t session_id ~check_indexed ~before_recovery f =
       | Indexed indexed -> check_indexed indexed
       | Loaded _ | Absent -> Ok ()
     in
-    let%bind entry = load_reserved t ~before_recovery reservation in
+    let%bind entry = load_reserved t ~before_recovery ?recover reservation in
     let%bind () = qualify_loaded_reservation t reservation entry ~purpose:Read in
     f entry)
 ;;
@@ -1847,6 +1851,42 @@ let try_publication_lock t f =
   if Eio.Mutex.try_lock t.mutex
   then Exn.protect ~f ~finally:(fun () -> Eio.Mutex.unlock t.mutex)
   else Error (lifecycle_conflict "session publication is concurrently busy")
+;;
+
+let read_indexed_checked t session_id ~f =
+  let open Result.Let_syntax in
+  let unavailable () = Error (lifecycle_conflict "indexed observation is unavailable") in
+  let check_current binding =
+    if
+      Atomic.get t.closing
+      || cleanup_pending t session_id
+      || Map.mem t.reservations session_id
+      || not (read_binding_is_current t session_id binding)
+    then unavailable ()
+    else Ok ()
+  in
+  let capture () =
+    let%bind binding = capture_read_binding t ~capture_execution:false session_id in
+    match binding with
+    | Read_binding.Indexed { entry; _ } when not entry.archived ->
+      let%map () = check_current binding in
+      binding
+    | Indexed _ ->
+      Error
+        (Agent_protocol.Error.create Invalid_state
+           ~message:"indexed observation is ineligible" ~retryable:false ())
+    | Loaded _ -> unavailable ()
+  in
+  with_read_snapshot t ~capture ~check_current (function
+    | Read_binding.Loaded _ -> unavailable ()
+    | Indexed { entry; _ } as binding ->
+      let%map value = f entry in
+      let current () =
+        if Int.equal t.domain (Stdlib.Domain.self () :> int)
+        then try_publication_lock t (fun () -> check_current binding)
+        else unavailable ()
+      in
+      value, current)
 ;;
 
 let await_loaded_retention t entry ~check_current =

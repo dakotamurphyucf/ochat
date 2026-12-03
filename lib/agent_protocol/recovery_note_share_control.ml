@@ -47,6 +47,7 @@ module Selection = struct
     { id : int64
     ; revision : int64
     }
+  [@@deriving equal]
 
   let create ~id ~revision =
     if Int64.(id > 0L && revision > 0L)
@@ -73,7 +74,7 @@ module Reference = struct
     ; nonce : Id.Session_incarnation.t
     ; id : int64
     }
-  [@@deriving equal]
+  [@@deriving compare, equal]
 
   let create source ~nonce ~id =
     let open Result.Let_syntax in
@@ -144,6 +145,13 @@ module Source = struct
       J.required_as fields "expected_generation" (J.bounded_int ~min:0 ~max:Int.max_value)
     in
     create session ~attachment_id ~expected_generation
+  ;;
+
+  let to_json t = `Object (fields t)
+
+  let of_json json =
+    let%bind.Result fields = W.fields json names in
+    of_fields fields
   ;;
 end
 

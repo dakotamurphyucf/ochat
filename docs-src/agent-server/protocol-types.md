@@ -3485,7 +3485,10 @@ type t =
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Request.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Request.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Request.t[@sexp.opaque])
   | Goal_query of (Goal_query.Request.t[@sexp.opaque])
   | Goal_control of (Goal_control.Request.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Request.t[@sexp.opaque])
@@ -10628,7 +10631,10 @@ type t =
   | Recovery_status of (Recovery_rollover_control.Status.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.Reply.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Reply.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Response.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Response.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Response.t[@sexp.opaque])
   | Goal_query of (Goal_query.Result.t[@sexp.opaque])
   | Goal_control of (Goal_control.Result.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Result.t[@sexp.opaque])
@@ -13007,6 +13013,22 @@ open! Core
 val method_name : string
 val feature : string
 
+(** Shared strict encoding budget for the history request, cursor and page. *)
+module Wire : sig
+  val limits
+    :  max_bytes:int
+    -> max_fields:int
+    -> max_nodes:int
+    -> Document_schema.Limits.t
+
+  val measure
+    :  limits:Document_schema.Limits.t
+    -> Jsonaf.t
+    -> (int, Protocol_error.t) result
+
+  val fields : Jsonaf.t -> string list -> (Json_codec.fields, Protocol_error.t) result
+end
+
 type family =
   | Canonical
   | Effective
@@ -13107,6 +13129,176 @@ val to_json : t -> Jsonaf.t
 val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 ```
 
+## recovery_note_delivery_control
+
+[implementation](../../lib/agent_protocol/recovery_note_delivery_control.ml) · [interface](../../lib/agent_protocol/recovery_note_delivery_control.mli)
+
+```ocaml
+(** Explicit private delivery of an exact recovery-note grant. Observe the
+    selected recipient before confirmation. Neither a route nor a receipt
+    grants access to note bytes. *)
+open! Core
+
+val feature : string
+val max_envelope_bytes : int
+val max_received : int
+val max_issued : int
+
+module Share = Recovery_note_share_control
+
+module Recipient : sig
+  type t [@@deriving equal]
+
+  val create
+    :  session:Session_ref.t
+    -> nonce:Id.Session_incarnation.t
+    -> generation:int
+    -> (t, Protocol_error.t) result
+
+  val session : t -> Session_ref.t
+  val generation : t -> int
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Status : sig
+  type t =
+    | Shared
+    | Expired
+    | Revoked
+    | Unavailable
+  [@@deriving equal]
+end
+
+module Issued : sig
+  type t =
+    { reference : Share.Reference.t
+    ; recipient : Session_ref.t
+    ; selection : Share.Selection.t
+    ; expires_at : Timestamp.t
+    ; status : Status.t
+    }
+  [@@deriving equal]
+end
+
+module Received : sig
+  type t =
+    { reference : Share.Reference.t
+    ; expires_at : Timestamp.t
+    }
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Request : sig
+  type create =
+    { source : Share.Source.t
+    ; recipient : Recipient.t
+    ; expected : Share.Basis.t
+    ; selection : Share.Selection.t
+    ; expires_at : Timestamp.t
+    ; key : Idempotency_key.t
+    }
+
+  type t =
+    | Observe_recipient of
+        { source : Share.Source.t
+        ; recipient : Session_lifecycle.Expected.t
+        }
+    | Share_and_deliver of create
+    | List_issued of Share.Source.t
+    | List_received of Share.Source.t
+
+  (** The request's own selected session and current attachment, including for
+      the recipient-side list. This is separate from the target of a share. *)
+  val selected : t -> Share.Source.t
+
+  val methods : string list
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_params : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Response : sig
+  type t =
+    | Observed_recipient of Recipient.t
+    | Delivered of Share.Receipt.t
+    | Issued of Issued.t list
+    | Received of Received.t list
+
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_json : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+  val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+end
+```
+
+## recovery_note_read
+
+[implementation](../../lib/agent_protocol/recovery_note_read.ml) · [interface](../../lib/agent_protocol/recovery_note_read.mli)
+
+```ocaml
+(** Selected-session reads of the current owned note catalog. Only an explicit
+    read returns text. A reference to a different session is never followed. *)
+module Share = Recovery_note_share_control
+
+val feature : string
+val max_notes : int
+val max_note_bytes : int
+val max_envelope_bytes : int
+
+(** Shared with durable note admission. Preserves UTF-8 bytes and line endings. *)
+val validate_text : string -> (unit, Protocol_error.t) result
+
+module Request : sig
+  type t =
+    | List of Share.Source.t
+    | Read of Share.Source.t * Share.Selection.t
+
+  val source : t -> Share.Source.t
+  val methods : string list
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_params : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Metadata : sig
+  type t = private
+    { selection : Share.Selection.t
+    ; path : Share.Path.t
+    ; byte_length : int
+    }
+
+  val create
+    :  Share.Selection.t
+    -> path:Share.Path.t
+    -> byte_length:int
+    -> (t, Protocol_error.t) result
+end
+
+module Response : sig
+  type t = private
+    | Listed of
+        { catalog_revision : int64
+        ; notes : Metadata.t list
+        }
+    | Contents of
+        { selection : Share.Selection.t
+        ; text : string
+        }
+
+  (** Metadata is unique by ID and in strictly ascending path order. *)
+  val listed : catalog_revision:int64 -> Metadata.t list -> (t, Protocol_error.t) result
+
+  val contents : Share.Selection.t -> string -> (t, Protocol_error.t) result
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_json : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+  val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+end
+```
+
 ## recovery_note_share_control
 
 [implementation](../../lib/agent_protocol/recovery_note_share_control.ml) · [interface](../../lib/agent_protocol/recovery_note_share_control.mli)
@@ -13123,6 +13315,8 @@ module Path : sig
 
   val of_string : string -> (t, Protocol_error.t) result
   val to_string : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Selection : sig
@@ -13130,14 +13324,17 @@ module Selection : sig
     { id : int64
     ; revision : int64
     }
+  [@@deriving equal]
 
   val create : id:int64 -> revision:int64 -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 (** The opaque route accepted by the selected recipient tool. The route
     carries no grant authority. Disclose it only to the intended recipient. *)
 module Reference : sig
-  type t [@@deriving equal]
+  type t [@@deriving compare, equal]
 
   val create
     :  Session_ref.t
@@ -13164,6 +13361,12 @@ module Source : sig
     -> attachment_id:Id.Attachment.t
     -> expected_generation:int
     -> (t, Protocol_error.t) result
+
+  val names : string list
+  val fields : t -> (string * Jsonaf.t) list
+  val of_fields : Json_codec.fields -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Basis : sig
@@ -13176,6 +13379,9 @@ module Basis : sig
     :  share_revision:int64
     -> catalog_revision:int64
     -> (t, Protocol_error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Request : sig
@@ -13220,6 +13426,8 @@ module Receipt : sig
     }
 
   val create : Reference.t -> share_revision:int64 -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Response : sig
@@ -13234,6 +13442,50 @@ module Response : sig
 
   (** Bind the result to the original request. Retried receipts can describe
       a historical revision even after the current ledger has advanced. *)
+  val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+end
+```
+
+## recovery_note_shared_read
+
+[implementation](../../lib/agent_protocol/recovery_note_shared_read.ml) · [interface](../../lib/agent_protocol/recovery_note_shared_read.mli)
+
+```ocaml
+(** Read one intentionally chosen private share of the attached recipient. A
+    reference routes a lookup and does not convey authority or grant access. *)
+module Share = Recovery_note_share_control
+
+val feature : string
+val method_name : string
+val max_request_bytes : int
+val max_reply_bytes : int
+val unavailable : unit -> Protocol_error.t
+
+module Request : sig
+  type t =
+    { recipient : Share.Source.t
+    ; reference : Share.Reference.t
+    }
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Reply : sig
+  type t = private
+    { request : Request.t
+    ; text : string
+    }
+
+  (** Bounded, valid UTF-8 with no NUL. Every byte of the selected note is
+      returned, including line endings and any combining characters. *)
+  val create : Request.t -> string -> (t, Protocol_error.t) result
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+
+  (** Bind the result to exactly the recipient incarnation, attachment and
+      reference originally admitted by the selected client. *)
   val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
 end
 ```

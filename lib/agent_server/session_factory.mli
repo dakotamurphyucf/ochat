@@ -946,6 +946,43 @@ end
 (** Source-owned durable sharing on this Factory's actual same-host Store and
     Registry. Existing source visibility/management authority and scoped recipient
     read authority enter through their distinct original access proofs. *)
+module Recovery_note_delivery : sig
+  module W = Agent_protocol.Recovery_note_delivery_control
+  type 'a checked = ('a * (unit -> (unit, Agent_protocol.Error.t) result), Agent_protocol.Error.t) result
+
+  val observe
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> principal:Agent_protocol.Principal.t
+    -> current:(unit -> bool)
+    -> Agent_protocol.Session_lifecycle.Expected.t
+    -> W.Recipient.t checked
+
+  val deliver
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> principal:Agent_protocol.Principal.t
+    -> current:(unit -> bool)
+    -> recipient:W.Recipient.t
+    -> key:Agent_protocol.Idempotency_key.t
+    -> Agent_session.Recovery_note_share.create
+    -> Agent_session.Recovery_note_share.Receipt.t checked
+
+  val issued
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> W.Issued.t list checked
+
+  val received
+    :  t
+    -> recipient:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> W.Received.t list checked
+end
+
 module Recovery_note_shares : sig
   val management_revision
     :  t
@@ -998,6 +1035,20 @@ module Recovery_note_shares : sig
          (Agent_session.Session_actor.Recovery_note_shares.disclosure
           -> ('a, Agent_protocol.Error.t) result)
     -> ('a, Agent_protocol.Error.t) result
+
+  (** Prepare one explicit read for a real selected operator attachment. A
+      loaded source uses its live Actor; an indexed source is read under its
+      immutable checked Store Handle without recovering or activating it.
+      Release only by calling the nonyielding closure immediately before output;
+      it checks both original owners, attachment, grant and exact revision. *)
+  val prepare_selected_read
+    :  t
+    -> recipient:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> Agent_session.Recovery_note_share.Reference.t
+    -> ( (unit -> (Recovery_notes.Catalog.Content.t, Agent_protocol.Error.t) result)
+       , Agent_protocol.Error.t )
+       result
 
   (** Protected provider input uses the exact still-running recipient operation
       and its live original custody instead of a completed native tool borrow. *)

@@ -18,7 +18,8 @@ let required_scope = function
   | Command_receipt _
   | Protocol_ping _
   | Server_info
-  | Server_health _ -> None
+  | Server_health _
+  | Recovery_note_shared_read _ -> None
   | Instructions request ->
     Some
       (match request with
@@ -54,6 +55,7 @@ let required_scope = function
   | Session_list _
   | Session_get _
   | Session_attach _
+  | Recovery_owned_notes _
   | Session_attach_observed _
   | Session_detach _
   | Session_renew_owner _
@@ -90,6 +92,9 @@ let required_scope = function
     Some Delete_sessions
   | Permission_list _ -> Some View_security_state
   | Permission_respond _ -> Some Answer_approvals
+  | Recovery_note_delivery (List_received _) -> Some View_session_transcript
+  | Recovery_note_delivery (Observe_recipient _ | Share_and_deliver _ | List_issued _) ->
+    Some Manage_grants
   | Grant_list _ | Grant_revoke _ | Recovery_note_shares _ -> Some Manage_grants
   | Audit_read _ -> Some Read_audit
   | Ingress_submit _ -> Some Submit_ingress

@@ -306,6 +306,7 @@ type t =
       -> Agent_session.Recovery_history_native_service.t
   ; protected_source_authority : Inference_runtime.Protected_delivery.Lease.Authority.t
   ; recovery_asset_submissions : Recovery_asset_submission.t
+  ; mutable recovery_note_delivery : Recovery_note_delivery_service.t option
   ; generated_creation_mutex : Eio.Mutex.t
   ; idempotency_store : Agent_store.Idempotency_store.t
   ; blob_store : Agent_store.Blob_store.t
@@ -1921,25 +1922,18 @@ let check_extension_native actor_ref profile invocation =
   actor, state
 ;;
 
+module Protected_approval = Agent_session.Native_tool_dispatch.Protected_approval
+
 type extension_native_approval_input =
   | Ordinary of Jsonaf.t
-  | Protected of Jsonaf.t
+  | Protected of Protected_approval.t
 
 let extension_native_approval_input (invocation : Agent_protocol.Invocation.t) binding =
-  let module C = Chat_response.Tool_capability in
-  let module H = Agent_protocol.Host_invocation in
-  match C.result_contract binding with
+  match Chat_response.Tool_capability.result_contract binding with
   | Native_output | Invocation_v1 -> Ok (Ordinary invocation.context.input)
   | Protected_recovery_v1 ->
-    let open Result.Let_syntax in
-    let%bind call = H.of_conversation invocation in
-    let%map input =
-      Agent_session.Protected_native_call.input (H.context call) ~binding
-      |> Result.of_option
-           ~error:
-             (unavailable Permission_denied "protected approval input is unavailable")
-    in
-    Protected input
+    Protected_approval.prepare invocation ~binding
+    |> Result.map ~f:(fun stamp -> Protected stamp)
 ;;
 
 let extension_native_permission_identity
@@ -1949,12 +1943,12 @@ let extension_native_permission_identity
       binding
       input
   =
-  let context = invocation.context in
-  let resource_fingerprint =
-    Chat_response.Tool_capability.permission_fingerprint binding
-  in
   match input with
   | Ordinary input ->
+    let context = invocation.context in
+    let resource_fingerprint =
+      Chat_response.Tool_capability.permission_fingerprint binding
+    in
     String.concat
       ~sep:"\000"
       [ "ochat.native-permission.v2"
@@ -1966,18 +1960,11 @@ let extension_native_permission_identity
       ]
     |> Chatmd_shell_spec.Source_ref.digest
     |> Result.return
-  | Protected input ->
-    Agent_store.Session_store.protected_approval_identity
-      t.store
-      ~session_id:context.session_id
-      ~generation:context.generation
+  | Protected stamp ->
+    Protected_approval.identity
+      stamp
+      ~store:t.store
       ~profile_revision:profile.revision_digest
-      ~tool_name:context.tool_name
-      ~tool_revision:context.implementation_revision
-      ~resource_fingerprint
-      ~input
-    |> Result.map_error ~f:(fun _ ->
-      unavailable Permission_denied "protected approval identity is unavailable")
 ;;
 
 let authorize_extension_native t actor_ref profile native invocation binding =
@@ -14548,6 +14535,11 @@ let with_read_handle t index_entry f =
 
 let read_session t index_entry = with_read_handle t index_entry (read_owned_session t)
 
+let read_indexed_recovery_notes t indexed =
+  with_read_handle t indexed (fun handle ->
+    read_owned_session_with_archives ~check_source:false t handle Defer_archive_reads)
+;;
+
 let read_recurrence_snapshot t ~actor ~authorize ~request indexed =
   let open Result.Let_syntax in
   with_read_handle t indexed (fun handle ->
@@ -15563,6 +15555,53 @@ module Recovery_note_shares = struct
       ~f
   ;;
 
+  let prepare_selected_read t ~(recipient : Session_registry.entry) ~access reference =
+    let open Result.Let_syntax in
+    let source = Share.Reference.source reference in
+    let source_id = P.Session_ref.session_id source in
+    let%bind recipient_session = session t recipient |> hide_denial in
+    let%bind reader =
+      Actor.reader_for_selected_operator
+        recipient.actor
+        ~access
+        ~check_owner:(check_owner t recipient ~session:recipient_session)
+      |> hide_denial
+    in
+    if
+      (not (P.Id.Server.equal (S.server_id t.store) (P.Session_ref.server_id source)))
+      || P.Session_ref.equal source recipient_session
+    then unavailable ()
+    else (
+      let prepare () =
+        match Session_registry.find t.registry source_id with
+        | Some entry ->
+          let%map disclosure =
+            Actor.select entry.actor ~check_owner:(check_owner t entry ~session:source)
+              ~reader reference
+          in
+          fun () -> Actor.materialize disclosure
+        | None ->
+          let%map disclosure, current =
+            Session_registry.read_indexed_checked t.registry source_id ~f:(fun indexed ->
+              let%bind state = read_indexed_recovery_notes t indexed in
+              let observed = Agent_session.Session_state.summary state in
+              if
+                P.Id.Session.equal observed.id source_id
+                && Int.equal observed.generation indexed.session.generation
+                && Int64.equal observed.revision indexed.session.revision
+              then
+                Actor.select_indexed state ~owner:source ~reader ~now:(fun () -> now t) reference
+              else unavailable ())
+          in
+          fun () ->
+            let%bind () = current () in
+            Actor.materialize disclosure
+      in
+      let timeout = Eio.Time.Timeout.seconds (Eio.Stdenv.mono_clock t.env) 5. in
+      try Eio.Time.Timeout.run_exn timeout prepare |> hide_denial with
+      | Eio.Time.Timeout -> unavailable ())
+  ;;
+
   let with_operation_disclosure t ~recipient ~operation_id reference ~f =
     with_reader_disclosure
       t
@@ -15905,6 +15944,37 @@ let recover_index_entry_with_selection t ~selection ?before_recovery index_entry
     in
     recover_open_handle_with_selection ~selection ?before_recovery t handle
 ;;
+
+module Recovery_note_delivery = struct
+  module W = Agent_protocol.Recovery_note_delivery_control
+  type 'a checked = 'a Recovery_note_delivery_service.checked
+
+  let service t =
+    match t.recovery_note_delivery with
+    | Some service -> service
+    | None ->
+      let service =
+        Recovery_note_delivery_service.create
+          ~env:t.env
+          ~store:t.store
+          ~registry:t.registry
+          ~now:(fun () -> now t)
+          ~recover_target:
+            (recover_index_entry_with_selection
+               t
+               ~selection:(Explicit_recovery Metadata_target_recovery))
+          ~read_indexed:(read_indexed_recovery_notes t)
+          ~check_registered_owner:(check_recovery_source_owner t)
+      in
+      t.recovery_note_delivery <- Some service;
+      service
+  ;;
+
+  let observe t = Recovery_note_delivery_service.observe (service t)
+  let deliver t = Recovery_note_delivery_service.deliver (service t)
+  let issued t = Recovery_note_delivery_service.issued (service t)
+  let received t = Recovery_note_delivery_service.received (service t)
+end
 
 let recover_registered_session t ?before_recovery index_entry =
   recover_index_entry_with_selection
@@ -20371,6 +20441,7 @@ let create
     ; recovery_history_service =
         (fun actor_ref -> recovery_history_native_service t actor_ref)
     ; protected_source_authority = Inference_runtime.Protected_delivery.Lease.Authority.create ()
+    ; recovery_note_delivery = None
     ; recovery_asset_submissions = Recovery_asset_submission.create ()
     ; generated_creation_mutex = Eio.Mutex.create ()
     ; idempotency_store

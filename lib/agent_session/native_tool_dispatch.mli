@@ -1,5 +1,23 @@
 open Core
 
+(** A stamp for the exact current protected dispatch. It stores no private input.
+    After the dispatch retires it cannot compute an identity. Only the Store's
+    existing purpose-specific commitment leaves this boundary. *)
+module Protected_approval : sig
+  type t
+
+  val prepare
+    :  Agent_protocol.Invocation.t
+    -> binding:Chat_response.Tool_capability.binding
+    -> (t, Agent_protocol.Error.t) result
+
+  val identity
+    :  t
+    -> store:Agent_store.Session_store.t
+    -> profile_revision:string
+    -> (string, Agent_protocol.Error.t) result
+end
+
 exception Dispatch_error of Agent_protocol.Error.t
 
 (** Stream adapter for the native capabilities captured in [declared] when the

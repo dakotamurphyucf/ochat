@@ -505,3 +505,11 @@ authority when delivering each reply. If the window expires or visibility
 or authority changes, queued replies can fail and readers must not continue
 under the previous authorization. This method reads retained bytes through
 the session protocol without fetching an external URI.
+
+
+### Read an exact shared recovery note
+
+Use `recovery.note_shared_read` and `session.recovery.notes.read_shared` from the
+current recipient attachment. This returns one explicitly selected live grant.
+See [recipient reads](../development/recovery-note-shares.md#read-as-the-selected-recipient)
+for the exact request and disclosure checks.

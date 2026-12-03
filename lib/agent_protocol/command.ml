@@ -41,7 +41,10 @@ type t =
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Request.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Request.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Request.t[@sexp.opaque])
   | Goal_query of (Goal_query.Request.t[@sexp.opaque])
   | Goal_control of (Goal_control.Request.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Request.t[@sexp.opaque])
@@ -151,7 +154,10 @@ let method_name = function
   | Recovery_status _ -> Recovery_rollover_control.Inspect.method_name
   | Recovery_rollover _ -> Recovery_rollover_control.Request.method_name
   | Recovery_followup _ -> Recovery_followup.method_name
+  | Recovery_note_shared_read _ -> Recovery_note_shared_read.method_name
   | Recovery_note_shares v -> Recovery_note_share_control.Request.method_name v
+  | Recovery_owned_notes v -> Recovery_note_read.Request.method_name v
+  | Recovery_note_delivery v -> Recovery_note_delivery_control.Request.method_name v
   | Goal_query request -> Goal_query.Request.method_name request
   | Goal_control request -> Goal_control.Request.method_name request
   | Recurrence_query request -> Recurrence_query.Request.method_name request
@@ -259,7 +265,10 @@ let params = function
   | Recovery_status v -> Recovery_rollover_control.Inspect.to_json v
   | Recovery_rollover v -> Recovery_rollover_control.Request.to_json v
   | Recovery_followup v -> Recovery_followup.to_json v
+  | Recovery_note_shared_read v -> Recovery_note_shared_read.Request.to_json v
   | Recovery_note_shares v -> Recovery_note_share_control.Request.to_json v
+  | Recovery_owned_notes v -> Recovery_note_read.Request.to_json v
+  | Recovery_note_delivery v -> Recovery_note_delivery_control.Request.to_json v
   | Goal_query request -> Goal_query.Request.params request
   | Goal_control request -> Goal_control.Request.params request
   | Recurrence_query request -> Recurrence_query.Request.params request
@@ -538,11 +547,26 @@ let decoders =
     , fun params ->
         Recurrence_query.Request.of_method_and_params ~method_ ~params
         |> Result.map ~f:(fun request -> Recurrence_query request) ))
+  @ [ ( Recovery_note_shared_read.method_name
+      , fun request ->
+          Recovery_note_shared_read.Request.of_json request
+          |> Result.map ~f:(fun value -> Recovery_note_shared_read value) )
+    ]
   @ List.map Recovery_note_share_control.Request.methods ~f:(fun method_ ->
     ( method_
     , fun params ->
         Recovery_note_share_control.Request.of_method_and_params ~method_ params
         |> Result.map ~f:(fun request -> Recovery_note_shares request) ))
+  @ List.map Recovery_note_read.Request.methods ~f:(fun method_ ->
+    ( method_
+    , fun params ->
+        Recovery_note_read.Request.of_method_and_params ~method_ params
+        |> Result.map ~f:(fun request -> Recovery_owned_notes request) ))
+  @ List.map Recovery_note_delivery_control.Request.methods ~f:(fun method_ ->
+    ( method_
+    , fun params ->
+        Recovery_note_delivery_control.Request.of_method_and_params ~method_ params
+        |> Result.map ~f:(fun request -> Recovery_note_delivery request) ))
   @ List.map Recurrence_control.Request.methods ~f:(fun method_ ->
     ( method_
     , fun params ->

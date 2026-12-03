@@ -2107,6 +2107,7 @@ let compose
       | Recovery_windows _
       | Recovery_status _
       | Recovery_history _
+      | Recovery_owned_notes _
       | Recovery_range _
       | Recovery_asset_read _
       | Goal_query _
@@ -2145,6 +2146,8 @@ let compose
       | Session_run_start _
       | Recurrence_control _
       | Recovery_enable _
+      | Recovery_note_shared_read _
+      | Recovery_note_delivery _
       | Recovery_note_shares _
       | Recovery_rollover _
       | Recovery_followup _

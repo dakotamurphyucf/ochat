@@ -744,6 +744,13 @@ let architecture_methods =
   ; "session.recovery.enable"
   ; "session.recovery.followup"
   ; "session.recovery.notes.inspect"
+  ; "session.recovery.notes.list_owned"
+  ; "session.recovery.notes.read_owned"
+  ; "session.recovery.notes.read_shared"
+  ; "session.recovery.notes.observe_recipient"
+  ; "session.recovery.notes.share_and_deliver"
+  ; "session.recovery.notes.list_issued"
+  ; "session.recovery.notes.list_received"
   ; "session.recovery.notes.revoke_share"
   ; "session.recovery.notes.share"
   ; "session.recovery.query"
@@ -829,7 +836,7 @@ let%expect_test "every architecture method has request and result dispatch" =
           (List.equal String.equal expected (normalize Method_result.supported_methods)
            : bool)
       }];
-  [%expect {| ((method_count 133) (requests true) (results true)) |}]
+  [%expect {| ((method_count 140) (requests true) (results true)) |}]
 ;;
 
 let%expect_test "note share management binds a closed receipt to its exact request" =
@@ -892,6 +899,32 @@ let%expect_test "note share management binds a closed receipt to its exact reque
   assert (Result.is_ok (W.Response.validate decoded ~request));
   assert (Result.is_error (W.Response.validate (response 1L 4L) ~request));
   assert (Result.is_error (W.Response.validate (response 2L 5L) ~request));
+  [%expect {| |}]
+;;
+
+let%expect_test "shared note read preserves exact UTF-8 and rejects changed selection" =
+  let module W = Recovery_note_shared_read in
+  let generator = deterministic_generator () in
+  let session_id = Id.Session.create_with generator in
+  let server_id = Id.Server.create_with generator in
+  let session = Session_ref.create ~server_id ~session_id in
+  let attachment_id = Id.Attachment.create_with generator in
+  let recipient generation =
+    W.Share.Source.create session ~attachment_id ~expected_generation:generation
+    |> ok_or_fail
+  in
+  let source = Session_ref.create ~server_id ~session_id:(Id.Session.create_with generator) in
+  let nonce = Id.Session_incarnation.create_with generator in
+  let reference = W.Share.Reference.create source ~nonce ~id:2L |> ok_or_fail in
+  let request = W.Request.{ recipient = recipient 3; reference } in
+  let text = "Handoff β\r\nCombining x́ and 👨‍👩‍👧‍👦" in
+  let reply = W.Reply.create request text |> ok_or_fail in
+  let decoded = W.Reply.of_json (W.Reply.to_json reply) |> ok_or_fail in
+  [%test_eq: string] text decoded.text;
+  assert (Result.is_ok (W.Reply.validate decoded ~request));
+  assert (Result.is_error (W.Reply.validate decoded ~request:{ request with recipient = recipient 4 }));
+  assert (Result.is_error (W.Reply.create request "\xff"));
+  assert (Result.is_error (W.Reply.create request (String.make (Recovery_note_read.max_note_bytes + 1) 'a')));
   [%expect {| |}]
 ;;
 

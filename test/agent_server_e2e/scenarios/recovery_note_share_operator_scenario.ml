@@ -1,6 +1,7 @@
 open! Core
 module P = Agent_protocol
 module W = P.Recovery_note_share_control
+module Read = P.Recovery_note_shared_read
 module Operator = Agent_client.Recovery_windows.Note_shares
 module Handle = Agent_client.Session_handle
 module Connection = Agent_client.Connection
@@ -79,6 +80,48 @@ let exact_receipt (a : W.Receipt.t) (b : W.Receipt.t) =
   && Int64.equal a.share_revision b.share_revision
 ;;
 
+let check_owned_notes connection source_ref reader selection ~catalog_revision =
+  let module Selected = Agent_client.Recovery_windows.Selected in
+  let module Read = Selected.Owned_notes in
+  let current = ref true in
+  let initialized_as = Option.value_exn (Connection.initialization connection) in
+  let guard =
+    Connection.Selection_guard.create ~initialized_as ~still_selected:(fun () -> !current)
+  in
+  let selected =
+    Connection.Selected_session.create
+      connection
+      ~guard
+      ~session:source_ref
+      ~mode:P.Session.Read_only
+      ~attachment_id:reader.W.Source.attachment_id
+    |> Selected.create
+  in
+  let actual_revision, rows = Read.list selected reader |> F.protocol_ok in
+  (match rows with
+   | [ row ] ->
+     require
+       (Int64.equal actual_revision catalog_revision
+        && Int64.equal row.selection.id selection.W.Selection.id
+        && Int64.equal row.selection.revision selection.revision
+        && String.equal (W.Path.to_string row.path) note_path
+        && Int.equal row.byte_length (String.length note_body))
+       "owned note listing lost its exact private metadata"
+   | _ -> F.fail "owned note listing did not return the authorized note");
+  require
+    (String.equal (Read.read selected reader selection |> F.protocol_ok) note_body)
+    "selected read-only attachment lost exact note bytes";
+  let wrong =
+    W.Selection.create ~id:selection.id ~revision:(Int64.succ selection.revision)
+    |> F.protocol_ok
+  in
+  ignore (expect_error (Read.read selected reader wrong) ~code:Conflict : P.Error.t);
+  current := false;
+  match Read.read selected reader selection with
+  | Error _ -> ()
+  | Ok _ -> F.fail "retired recipient selection still read owned note contents"
+;;
+
 let verify_unix_owner
       ~sw
       env
@@ -152,7 +195,11 @@ let run env environment =
       ~port
       ~config_path
       (fun first first_connection server_id ->
-         ignore (capabilities first_connection [ W.feature ] : P.Initialize.Response.t);
+         ignore
+           (capabilities
+              first_connection
+              [ W.feature; P.Recovery_note_read.feature; Read.feature ]
+            : P.Initialize.Response.t);
          let source, attachment =
            create_session first ~mode:Owner_read_write "notes-source"
          in
@@ -207,6 +254,20 @@ let run env environment =
            Operator.inspect first_connection original_writer ~path () |> F.protocol_ok
          in
          let selection = Option.value_exn inspected.selection in
+         let reader_id =
+           Recovery_embedded_owner_scenario.attachment
+             first_connection
+             source.id
+             ~mode:Read_only
+             ~name:"owned-notes-read-only"
+         in
+         let reader = writer ~generation:source.generation reader_id in
+         check_owned_notes
+           first_connection
+           source_ref
+           reader
+           selection
+           ~catalog_revision:inspected.basis.catalog_revision;
          require
            (Int64.equal selection.id 1L
             && Int64.equal selection.revision 1L
@@ -248,7 +309,61 @@ let run env environment =
               ~code:Method_not_found
             : P.Error.t);
          ignore
-           (capabilities recipient_connection [ W.feature ] : P.Initialize.Response.t);
+           (capabilities
+              recipient_connection
+              [ W.feature; P.Recovery_note_read.feature; Read.feature ]
+            : P.Initialize.Response.t);
+         let initialized =
+           Connection.initialization recipient_connection |> Option.value_exn
+         in
+         let selected =
+           Connection.Selected_session.create
+             recipient_connection
+             ~guard:
+               (Connection.Selection_guard.create
+                  ~initialized_as:initialized
+                  ~still_selected:(fun () -> true))
+             ~mode:Read_write
+             ~session:recipient_ref
+             ~attachment_id:recipient_attachment.id
+           |> Agent_client.Recovery_windows.Selected.create
+         in
+         let selected_recipient =
+           W.Source.create
+             recipient_ref
+             ~attachment_id:recipient_attachment.id
+             ~expected_generation:recipient.generation
+           |> F.protocol_ok
+         in
+         let read_request reference =
+           Read.Request.{ recipient = selected_recipient; reference }
+         in
+         let disclose reference =
+           Agent_client.Recovery_windows.Selected.read_shared_note
+             selected
+             (read_request reference)
+         in
+         let authorized = disclose first_receipt.reference |> F.protocol_ok in
+         [%test_eq: string] authorized.text note_body;
+         let failure =
+           expect_error
+             (Http.request
+                first
+                (Recovery_note_shared_read (read_request first_receipt.reference)))
+             ~code:Permission_denied
+         in
+         require
+           (Document_schema.Json.equal
+              (P.Error.to_json failure)
+              (P.Error.to_json (Read.unavailable ())))
+           "foreign connection learned more than shared note unavailable";
+         ignore
+           (expect_error
+              (Connection.request_without_history
+                 recipient_connection
+                 (Recovery_owned_notes (Read (reader, selection))))
+              ~code:Permission_denied
+            : P.Error.t);
          let unauthorized =
            Operator.inspect recipient_connection original_writer ~path ()
          in
@@ -345,6 +460,10 @@ let run env environment =
              require
                (exact_receipt historical first_receipt)
                "original create replay changed after its grant was withdrawn";
+             let denied =
+               expect_error (disclose historical.reference) ~code:Permission_denied
+             in
+             assert_same failure denied;
              let revoked_outcome =
                read ~id:"operator-recipient-revoked" historical.reference
              in
@@ -371,6 +490,25 @@ let run env environment =
              require
                (String.is_substring logged ~substring:"session.recovery.notes.share")
                "source grant operation was missing from redacted audit";
+             let recipient_audit =
+               match
+                 F.request
+                   second
+                   (Audit_read
+                      { page
+                      ; session_id = Some recipient.id
+                      ; principal_id = None
+                      ; minimum_level = None
+                      ; name_prefix = None
+                      })
+               with
+               | Audit_read items ->
+                 Jsonaf.to_string (`Array (List.map items.items ~f:P.Audit.to_json))
+               | _ -> F.fail "unexpected recipient audit reply"
+             in
+             require
+               (not (String.is_substring recipient_audit ~substring:Read.method_name))
+               "private read was recorded in the recipient audit";
              let response = F.get second source.id in
              let projected =
                P.Public.Snapshot.Fields.sexp_of_t response |> Sexp.to_string
