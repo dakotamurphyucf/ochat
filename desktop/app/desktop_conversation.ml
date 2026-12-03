@@ -1558,6 +1558,27 @@ let runs_access t : Runs.access =
         in
         let deliver result = deliver (Result.map_error result ~f:(fun _ -> retired ())) in
         run t.owned ~f:read ~deliver ~on_refused:(fun () -> apply (Error (retired ()))))
+  ; write =
+      (fun ~still_selected command ~on_accept ~apply ->
+        let request session ~view =
+          let%bind.Result selected =
+            Controller.Selected.acquire_current
+              (controller ())
+              ~binding:view
+              ~still_selected
+          in
+          Controller.Selected.write
+            selected
+            ~receipt_binding:(Desktop_session.binding session)
+            ~on_accept
+            command
+        in
+        Effect.Expert.handle
+          (offer t ~retain:true ~request ~deliver:(fun result ->
+             publish_read t ~apply:(fun allowed ->
+               if current t then apply (Result.bind allowed ~f:(fun () -> result)));
+             Effect.Ignore)))
+  ; note_admission = Desktop_session.note_run_admission (local t)
   ; cancel = cancel_observed_operation t
   ; reveal_approval =
       (fun ~compact permission ->

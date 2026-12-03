@@ -33,6 +33,13 @@ type access =
       -> P.Run_query.Request.t
       -> apply:((P.Run_query.View.t P.Page.t, P.Error.t) result -> unit)
       -> unit
+  ; write :
+      still_selected:(unit -> bool)
+      -> P.Run_receipt.t C.Reconnect.Selected.write
+      -> on_accept:(P.Run_receipt.t -> unit)
+      -> apply:((P.Run_receipt.t Controller.Outcome.t, P.Error.t) result -> unit)
+      -> unit
+  ; note_admission : P.Run_receipt.t -> unit
   ; cancel : generation:int -> P.Id.Operation.t -> (unit -> unit Bonsai.Effect.t) option
   ; reveal_approval : compact:bool -> P.Id.Permission.t -> unit
   }

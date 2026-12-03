@@ -15,6 +15,13 @@ type access =
       -> P.Run_query.Request.t
       -> apply:((P.Run_query.View.t P.Page.t, P.Error.t) result -> unit)
       -> unit
+  ; write :
+      still_selected:(unit -> bool)
+      -> P.Run_receipt.t C.Reconnect.Selected.write
+      -> on_accept:(P.Run_receipt.t -> unit)
+      -> apply:((P.Run_receipt.t Controller.Outcome.t, P.Error.t) result -> unit)
+      -> unit
+  ; note_admission : P.Run_receipt.t -> unit
   ; cancel : generation:int -> P.Id.Operation.t -> (unit -> unit Effect.t) option
   ; reveal_approval : compact:bool -> P.Id.Permission.t -> unit
   }
@@ -499,10 +506,17 @@ let submit t access (form : Form.t) text =
           form.submitting <- true;
           form.issue <- None;
           access.input.changed ();
-          access.input.write
+          let still_selected () =
+            current t access form
+            && Option.exists (snapshot t access) ~f:(fun (_, _, now) ->
+              Int64.equal now.revision basis.revision)
+          in
+          access.write
+            ~still_selected
             command
-            ~on_accept:(remember t.owner)
-            ~record:ignore
+            ~on_accept:(fun receipt ->
+              access.note_admission receipt;
+              remember t.owner receipt)
             ~apply:(conclude t access form)
         | Ok () -> ()))
 ;;
@@ -520,7 +534,9 @@ let check_receipt t access =
         match result with
         | Ok (Committed (Accepted_run { session_id; receipt }))
           when P.Id.Session.equal session_id (P.Session_ref.session_id t.owner.reference)
-          -> remember t.owner receipt
+          ->
+          access.note_admission receipt;
+          remember t.owner receipt
         | _ -> ())
       ~apply:(fun result ->
         if Option.is_some (snapshot t access)

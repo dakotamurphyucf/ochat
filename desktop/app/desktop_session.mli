@@ -36,6 +36,7 @@ val carry_work : t -> from:t -> unit
     work in app custody until the verified observation reaches that result. *)
 val note_session : t -> Agent_protocol.Session.t -> unit
 
+val note_run_admission : t -> Agent_protocol.Run_receipt.t -> unit
 val note_mutation : t -> Agent_protocol.Mutation_result.t -> unit
 val close : t -> unit
 
