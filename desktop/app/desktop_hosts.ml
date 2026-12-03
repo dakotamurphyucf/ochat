@@ -291,6 +291,7 @@ let verified t =
 ;;
 
 let verified_profile verified = verified.profile
+let verified_current verified = verified.still_current ()
 
 let refresh t =
   start_operation

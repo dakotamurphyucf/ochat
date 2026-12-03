@@ -45,6 +45,7 @@ type t =
   ; mutable watching_approvals : bool
   ; owned : Conversation.owned Pool.t
   ; mutable active : Conversation.t option
+  ; provider_receipts : Provider_receipts.t
   ; drafts : Drafts.t
   ; windows : Windows.t
   ; mutable route : Workbench.Route.t
@@ -89,6 +90,7 @@ let create ~env ~app ~local_startup =
     ; watching_approvals = false
     ; owned
     ; active = None
+    ; provider_receipts = Provider_receipts.create ()
     ; drafts
     ; windows = Windows.create ()
     ; route = Library
@@ -108,6 +110,7 @@ let active t reference =
 
 let mounted t = Option.filter t.active ~f:Conversation.current
 let local_host t = t.host
+let provider_receipts t = t.provider_receipts
 let library t = t.library
 let organizer t = Lazy.force t.organizer
 let library_hosts t = t.library_hosts

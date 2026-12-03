@@ -295,7 +295,7 @@ let notice resources ~title ~detail ~icon =
   |> role (Some Status)
 ;;
 
-let supporting resources ~stack ~local ~provider =
+let supporting resources ~stack ~compact ~local ~provider ~permission =
   let card icon title body =
     View.column
       ~style:
@@ -309,13 +309,12 @@ let supporting resources ~stack ~local ~provider =
             ; Min_width (px 0.)
             ]
             @ if stack then [] else [ Basis (px 0.); Grow 1. ]))
-      [ View.row
-          ~style:(style [ Align_items Center; Gap (px 8.) ])
-          [ glyph resources icon 18. (Theme.color Accent)
-          ; Theme.text ~size:15. ~weight:650 title
-          ]
-      ; Theme.text ~size:13. ~tone:Secondary body
-      ]
+      (View.row
+         ~style:(style [ Align_items Center; Gap (px 8.) ])
+         [ glyph resources icon 18. (Theme.color Accent)
+         ; Theme.text ~size:15. ~weight:650 title
+         ]
+       :: body)
   in
   let container = if stack then View.column else View.row in
   container
@@ -323,23 +322,32 @@ let supporting resources ~stack ~local ~provider =
     [ card
         Key_round
         "Provider access"
-        (match provider with
-         | Some true -> "This account has provider view permission."
-         | Some false -> "This account cannot view provider status."
-         | None -> "Verify this runtime to see the account’s provider access.")
+        (Provider_access_view.card
+           provider
+           ~resources
+           ~compact
+           ~fallback:
+             (match permission with
+              | Some false -> "This account cannot view provider status."
+              | Some true -> "This account has provider view permission."
+              | None -> "Verify this runtime to see the account’s provider access."))
     ; (if local
        then
          card
            Power
            "Runtime lifetime"
-           "OChat owns this runtime. Quitting ends local work. Saved sessions reopen \
-            with the app."
+           [ Theme.text ~size:13. ~tone:Secondary
+               "OChat owns this runtime. Quitting ends local work. Saved sessions reopen \
+                with the app."
+           ]
        else
          card
            History
            "Session recovery"
-           "Reconnect to verify this runtime and its account. Named runtime work can \
-            continue independently.")
+           [ Theme.text ~size:13. ~tone:Secondary
+               "Reconnect to verify this runtime and its account. Named runtime work can \
+                continue independently."
+           ])
     ]
 ;;
 
@@ -601,7 +609,7 @@ let overview resources ~compact ~stack ~local details =
        ])
 ;;
 
-let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
+let render hosts ~provider ~local ~layout ~resources ~browse_local ~setup_local =
   let width = Workbench.Layout.width layout in
   let inset = Float.clamp_exn (0.039 *. width) ~min:24. ~max:54. in
   let available =
@@ -767,7 +775,9 @@ let render hosts ~local ~layout ~resources ~browse_local ~setup_local =
                          resources
                          ~stack:details_compact
                          ~local:detail_local
-                         ~provider:details.provider
+                         ~compact
+                         ~provider
+                         ~permission:details.provider
                      ]
                  ]
              ]
