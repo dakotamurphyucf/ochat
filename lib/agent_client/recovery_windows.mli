@@ -49,6 +49,18 @@ val request_rollover
   -> Agent_protocol.Recovery_rollover_control.Request.t
   -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
+(** Explicit private delivery negotiated as [recovery.note_share_delivery].
+    Share retries use the original recipient observation, selection, revisions,
+    expiry and application key. Obtain a current own attachment on reconnect. *)
+module Note_delivery : sig
+  module Wire = Agent_protocol.Recovery_note_delivery_control
+
+  val request
+    :  Connection.t
+    -> Wire.Request.t
+    -> (Wire.Response.t, Agent_protocol.Error.t) result
+end
+
 (** Owner-writer operations over [recovery.note_share_control]. A reconnect
     must obtain its own current attachment. Retrying the exact application key
     and intent re-enters source authorization and the canonical receipt. *)
@@ -160,6 +172,15 @@ module Selected : sig
       -> Agent_protocol.Recovery_note_share_control.Source.t
       -> Agent_protocol.Recovery_note_share_control.Selection.t
       -> (string, Agent_protocol.Error.t) result
+  end
+
+  module Note_delivery : sig
+    module Wire = Agent_protocol.Recovery_note_delivery_control
+
+    val request
+      :  t
+      -> Wire.Request.t
+      -> (Wire.Response.t, Agent_protocol.Error.t) result
   end
 
   (** Owner-writer operations over [recovery.note_share_control]. A reconnect

@@ -142,6 +142,9 @@ val revision : t -> Catalog_revision.t
 
 (** Checks current head identity and exact revision. Held historical receipts
     cannot retrieve superseded or deleted content. *)
+(** True when this exact revision is the current head, without returning contents. *)
+val has_head : t -> selection -> bool
+
 val read : t -> selection -> (Content.t, read_error) result
 
 (** Current metadata in case-sensitive lexical path order. *)

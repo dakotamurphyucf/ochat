@@ -51,6 +51,11 @@ type recovery_admission =
   -> read_state:(unit -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result)
   -> (unit, Agent_protocol.Error.t) result
 
+type recovery_loader =
+  ?before_recovery:recovery_admission
+  -> Agent_store.Session_index.Entry.t
+  -> (Recovered.t, Agent_protocol.Error.t) result
+
 type stats =
   { loaded : int
   ; indexed : int
@@ -76,9 +81,7 @@ val install_recovery_loader
     repair or replacement. An error retires that handle. *)
 val install_guarded_recovery_loader
   :  t
-  -> (?before_recovery:recovery_admission
-      -> Agent_store.Session_index.Entry.t
-      -> (Recovered.t, Agent_protocol.Error.t) result)
+  -> recovery_loader
   -> unit
 
 (** Compatibility adapter for genuinely ordinary recovered entries. Metadata-only
@@ -280,9 +283,11 @@ val with_loaded_read
 (** Keep this ID reserved from indexed admission through the actor attachment.
     The index is checked before invoking the loader. The installed loader repeats
     the check on its durable owner before commencing recovery. The loaded
-    operation must still qualify the binding and the actor's prepared state. *)
+    operation must still qualify the binding and the actor's prepared state. A
+    specialized recovery function must honor the same pre-recovery check. *)
 val with_observed_attach
-  :  t
+  :  ?recover:recovery_loader
+  -> t
   -> Agent_protocol.Id.Session.t
   -> check_indexed:
        (Agent_store.Session_index.Entry.t -> (unit, Agent_protocol.Error.t) result)

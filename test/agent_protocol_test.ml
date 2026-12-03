@@ -747,6 +747,10 @@ let architecture_methods =
   ; "session.recovery.notes.list_owned"
   ; "session.recovery.notes.read_owned"
   ; "session.recovery.notes.read_shared"
+  ; "session.recovery.notes.observe_recipient"
+  ; "session.recovery.notes.share_and_deliver"
+  ; "session.recovery.notes.list_issued"
+  ; "session.recovery.notes.list_received"
   ; "session.recovery.notes.revoke_share"
   ; "session.recovery.notes.share"
   ; "session.recovery.query"
@@ -832,7 +836,7 @@ let%expect_test "every architecture method has request and result dispatch" =
           (List.equal String.equal expected (normalize Method_result.supported_methods)
            : bool)
       }];
-  [%expect {| ((method_count 136) (requests true) (results true)) |}]
+  [%expect {| ((method_count 140) (requests true) (results true)) |}]
 ;;
 
 let%expect_test "note share management binds a closed receipt to its exact request" =

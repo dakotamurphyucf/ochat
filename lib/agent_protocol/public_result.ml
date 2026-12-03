@@ -52,6 +52,7 @@ module Non_history = struct
     | Recovery_status _
     | Recovery_owned_notes _
     | Recovery_note_shared_read _
+    | Recovery_note_delivery _
     | Recovery_note_shares _
     | Recovery_rollover _
     | Recovery_followup _

@@ -5573,6 +5573,10 @@ module Recovery_note_share_request = struct
     | Create :
         Recovery_note_access.t * check_owner * target * P.Idempotency_key.t * S.create
         -> S.Receipt.t t
+    | Deliver :
+        Recovery_note_access.t * check_owner * target * P.Idempotency_key.t * S.create
+        * (S.Receipt.t -> (unit, P.Error.t) result)
+        -> S.Receipt.t t
     | Revoke :
         Recovery_note_access.t * check_owner * P.Idempotency_key.t * S.revoke
         -> S.Receipt.t t
@@ -50478,7 +50482,7 @@ let lifecycle_request_allowed : type a. a request -> bool = function
   | Goal_request (Apply _)
   | Context_request
       (Instruction_command _ | Recovery_note (Mutate _) | Enable_recovery_windows _ | Expire_recovery_window _)
-  | Context_request (Recovery_note_share (Establish_target _ | Create _ | Revoke _))
+  | Context_request (Recovery_note_share (Establish_target _ | Create _ | Deliver _ | Revoke _))
   | Context_request
       (Rollover
          ( Native_new_window _
@@ -61241,7 +61245,7 @@ let recovery_share_new_ledger t ~owner =
   ledger, Session_delta.Recovery_note_share_changed change
 ;;
 
-let recovery_share_mutate t ~access ~check_owner ~check_target ~check_fresh make_change =
+let recovery_share_mutate ?(prepare = fun _ -> Ok ()) t ~access ~check_owner ~check_target ~check_fresh make_change =
   let module S = Recovery_note_share in
   let module Change = Recovery_note_share_change in
   let open Result.Let_syntax in
@@ -61272,6 +61276,7 @@ let recovery_share_mutate t ~access ~check_owner ~check_target ~check_fresh make
   | Established _ -> Error (error Invalid_state "invalid recovery note share transition")
   | Replayed receipt -> Ok receipt
   | Applied (_, receipt) ->
+    let%bind () = prepare receipt in
     let delta = Session_delta.Recovery_note_share_changed change in
     let delta =
       Option.value_map establishment ~default:delta ~f:(fun establish ->
@@ -61368,13 +61373,22 @@ let handle_recovery_note_share
       ~check_target:target.check_current
       ~check_fresh
       (fun ~source ~principal ~now ->
-         Recovery_note_share_change.create
-           ~source
-           ~recipient:target.incarnation
-           ~principal
-           ~key
-           ~now
-           request)
+         Recovery_note_share_change.create ~source ~recipient:target.incarnation ~principal ~key ~now request)
+  | Deliver (access, check_owner, Target target, key, request, prepare) ->
+    let check_fresh () =
+      if Agent_protocol.Timestamp.compare (t.services.now ()) request.expires_at < 0
+      then Ok ()
+      else Error (error Invalid_request "recovery note share expiry elapsed")
+    in
+    recovery_share_mutate
+      t
+      ~prepare
+      ~access
+      ~check_owner
+      ~check_target:target.check_current
+      ~check_fresh
+      (fun ~source ~principal ~now ->
+         Recovery_note_share_change.deliver ~source ~recipient:target.incarnation ~principal ~key ~now request)
   | Revoke (access, check_owner, key, request) ->
     recovery_share_mutate
       t
@@ -66974,6 +66988,59 @@ module Recovery_note_shares = struct
     request t (Create (access, check_owner, target, key, create))
   ;;
 
+  let deliver t ~access ~check_owner ~target ~key ~prepare create =
+    request t (Deliver (access, check_owner, target, key, create, prepare))
+  ;;
+
+  let current_target t ~check_owner =
+    let%map.Result witness =
+      recovery_share_witness (fun () -> recovery_share_incarnation t ~check_owner)
+    in
+    Target witness
+  ;;
+
+  let target_incarnation (Target witness) = witness.incarnation
+  let check_target (Target witness) = witness.check_current ()
+  let reader_incarnation (Reader witness) = witness.incarnation
+  let check_reader (Reader witness) = witness.check_current ()
+  let incarnation = recovery_share_incarnation
+
+  let issued t ~access ~check_owner =
+    let%bind.Result _ = recovery_share_management ~publication:true t ~access ~check_owner in
+    match t.state.recovery_note_shares with
+    | None -> Ok []
+    | Some ledger ->
+      Recovery_note_share.issued
+        ledger
+        ~source_generation:t.state.identity.generation
+        ~catalog:t.state.recovery_notes
+        ~now:(t.services.now ())
+  ;;
+
+  let retains_delivery t ~check_owner ~recipient row =
+    let%map.Result _ = recovery_share_owner t ~check_owner ~publication:true in
+    Option.exists t.state.recovery_note_shares ~f:(fun ledger ->
+      Recovery_note_share.retains_delivery
+        ledger
+        ~source_generation:t.state.identity.generation
+        ~catalog:t.state.recovery_notes
+        ~recipient
+        row)
+  ;;
+
+  let delivered_now t ~check_owner ~reader:(Reader reader) row =
+    let%bind.Result _ = recovery_share_owner t ~check_owner ~publication:true in
+    let%map.Result () = reader.check_current () in
+    Option.exists t.state.recovery_note_shares ~f:(fun ledger ->
+      Recovery_note_share.delivered
+        ledger
+        ~source_generation:t.state.identity.generation
+        ~catalog:t.state.recovery_notes
+        ~recipient:reader.incarnation
+        ~now:(t.services.now ())
+        row)
+  ;;
+
   let revoke t ~access ~check_owner ~key revoke =
     request t (Revoke (access, check_owner, key, revoke))
   ;;
@@ -66987,6 +67054,18 @@ module Recovery_note_shares = struct
     in
     let%map witness = recovery_share_witness observe |> recovery_share_unavailable in
     Reader witness
+  ;;
+
+  let check_recipient t ~access ~check_owner =
+    let%bind.Result _ = recovery_share_owner t ~check_owner ~publication:true in
+    recovery_note_access t ~access ~effect_kind:Read |> Result.map ~f:ignore
+  ;;
+
+  let recipient_reader t ~access ~check_owner =
+    let%bind.Result () = check_recipient t ~access ~check_owner in
+    match t.state.recovery_note_shares with
+    | None -> Ok None
+    | Some _ -> reader t ~access ~check_owner |> Result.map ~f:Option.some
   ;;
 
   let reader_for_selected_operator t ~access ~check_owner =

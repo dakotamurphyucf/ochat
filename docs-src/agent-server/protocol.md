@@ -107,6 +107,7 @@ Use `recovery.windows` for capture and lineage, `recovery.history_query` for
 list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 `recovery.rollover_control` for status and requests, and
 `recovery.note_share_control` for source-owner note grants. Select
+`recovery.note_share_delivery` for explicit reference delivery and listing. Select
 `recovery.note_shared_read` to explicitly read a share for the attached recipient.
 [Window and history operations](operations.md#local-recovery-windows) ·
 [Rollover requests](../development/operator-recovery-rollover.md) ·
@@ -164,6 +165,10 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.recovery.notes.read_owned` | `Recovery_note_read.Request.Read` | Current attachment and `session.transcript.read` | Explicitly open one current note by ID and revision. |
 | `session.recovery.notes.inspect` | `Recovery_note_share_control.Request` | `grant.manage` and `session.transcript.read`, source owner writer | Read revision metadata for grant management or an exact note path. |
 | `session.recovery.notes.share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Grant one recipient access to a specific note revision until the supplied expiry. |
+| `session.recovery.notes.observe_recipient` | `Recovery_note_delivery_control.Request` | Source owner with transcript and grant-management scopes | Observe the intended recipient incarnation for explicit delivery. |
+| `session.recovery.notes.share_and_deliver` | `Recovery_note_delivery_control.Request` | Same source owner and scopes as recipient observation | Share one exact note revision and deliver an opaque reference. |
+| `session.recovery.notes.list_issued` | `Recovery_note_delivery_control.Request` | Same source owner and scopes as recipient observation | List the source’s issued references and their status. |
+| `session.recovery.notes.list_received` | `Recovery_note_delivery_control.Request` | Current recipient attachment and `session.transcript.read` | List the recipient’s current delivered references without note text. |
 | `session.recovery.notes.read_shared` | `Recovery_note_shared_read.Request` | `session.transcript.read` and the exact current recipient attachment | Reveal the bounded plain text of one authorized exact share. |
 | `session.recovery.notes.revoke_share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Revoke the specified grant and return its receipt. |
 | `session.configuration_get` | `Session_configuration.Get_request` | `session.transcript.read` | Safe selected/captured configuration and independent configuration revision; profile identity requires `diagnostics.read`. |

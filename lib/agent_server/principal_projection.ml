@@ -505,6 +505,14 @@ let project_result principal = function
     if has principal View_session_transcript
     then operator_result value ~has_required_scope:true
     else Error (P.Recovery_note_shared_read.unavailable ())
+  | Recovery_note_delivery response as value ->
+    let has_required_scope =
+      has principal View_session_transcript
+      && (match response with
+          | Received _ -> true
+          | Observed_recipient _ | Delivered _ | Issued _ -> has principal Manage_grants)
+    in
+    operator_result value ~has_required_scope
   | Recovery_note_shares _ as value ->
     operator_result
       value

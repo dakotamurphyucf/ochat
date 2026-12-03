@@ -44,6 +44,7 @@ type t =
   | Recovery_note_shared_read of (Recovery_note_shared_read.Request.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])
   | Recovery_owned_notes of (Recovery_note_read.Request.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Request.t[@sexp.opaque])
   | Goal_query of (Goal_query.Request.t[@sexp.opaque])
   | Goal_control of (Goal_control.Request.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Request.t[@sexp.opaque])

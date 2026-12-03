@@ -255,6 +255,8 @@
   recovery_note_read_operator
   recovery_note_share_operator
   recovery_note_shared_operator
+  recovery_note_delivery_operator
+  recovery_note_delivery_service
   command_handler
   observed_session_attach
   dispatcher)

@@ -306,6 +306,7 @@ type t =
       -> Agent_session.Recovery_history_native_service.t
   ; protected_source_authority : Inference_runtime.Protected_delivery.Lease.Authority.t
   ; recovery_asset_submissions : Recovery_asset_submission.t
+  ; mutable recovery_note_delivery : Recovery_note_delivery_service.t option
   ; generated_creation_mutex : Eio.Mutex.t
   ; idempotency_store : Agent_store.Idempotency_store.t
   ; blob_store : Agent_store.Blob_store.t
@@ -14534,6 +14535,11 @@ let with_read_handle t index_entry f =
 
 let read_session t index_entry = with_read_handle t index_entry (read_owned_session t)
 
+let read_indexed_recovery_notes t indexed =
+  with_read_handle t indexed (fun handle ->
+    read_owned_session_with_archives ~check_source:false t handle Defer_archive_reads)
+;;
+
 let read_recurrence_snapshot t ~actor ~authorize ~request indexed =
   let open Result.Let_syntax in
   with_read_handle t indexed (fun handle ->
@@ -15577,17 +15583,15 @@ module Recovery_note_shares = struct
         | None ->
           let%map disclosure, current =
             Session_registry.read_indexed_checked t.registry source_id ~f:(fun indexed ->
-              with_read_handle t indexed (fun handle ->
-                let%bind state =
-                  read_owned_session_with_archives
-                    ~check_source:false t handle Defer_archive_reads
-                in
-                let observed = Agent_session.Session_state.summary state in
-                if P.Id.Session.equal observed.id source_id
-                   && Int.equal observed.generation indexed.session.generation
-                   && Int64.equal observed.revision indexed.session.revision
-                then Actor.select_indexed state ~owner:source ~reader ~now:(fun () -> now t) reference
-                else unavailable ()))
+              let%bind state = read_indexed_recovery_notes t indexed in
+              let observed = Agent_session.Session_state.summary state in
+              if
+                P.Id.Session.equal observed.id source_id
+                && Int.equal observed.generation indexed.session.generation
+                && Int64.equal observed.revision indexed.session.revision
+              then
+                Actor.select_indexed state ~owner:source ~reader ~now:(fun () -> now t) reference
+              else unavailable ())
           in
           fun () ->
             let%bind () = current () in
@@ -15940,6 +15944,37 @@ let recover_index_entry_with_selection t ~selection ?before_recovery index_entry
     in
     recover_open_handle_with_selection ~selection ?before_recovery t handle
 ;;
+
+module Recovery_note_delivery = struct
+  module W = Agent_protocol.Recovery_note_delivery_control
+  type 'a checked = 'a Recovery_note_delivery_service.checked
+
+  let service t =
+    match t.recovery_note_delivery with
+    | Some service -> service
+    | None ->
+      let service =
+        Recovery_note_delivery_service.create
+          ~env:t.env
+          ~store:t.store
+          ~registry:t.registry
+          ~now:(fun () -> now t)
+          ~recover_target:
+            (recover_index_entry_with_selection
+               t
+               ~selection:(Explicit_recovery Metadata_target_recovery))
+          ~read_indexed:(read_indexed_recovery_notes t)
+          ~check_registered_owner:(check_recovery_source_owner t)
+      in
+      t.recovery_note_delivery <- Some service;
+      service
+  ;;
+
+  let observe t = Recovery_note_delivery_service.observe (service t)
+  let deliver t = Recovery_note_delivery_service.deliver (service t)
+  let issued t = Recovery_note_delivery_service.issued (service t)
+  let received t = Recovery_note_delivery_service.received (service t)
+end
 
 let recover_registered_session t ?before_recovery index_entry =
   recover_index_entry_with_selection
@@ -20406,6 +20441,7 @@ let create
     ; recovery_history_service =
         (fun actor_ref -> recovery_history_native_service t actor_ref)
     ; protected_source_authority = Inference_runtime.Protected_delivery.Lease.Authority.create ()
+    ; recovery_note_delivery = None
     ; recovery_asset_submissions = Recovery_asset_submission.create ()
     ; generated_creation_mutex = Eio.Mutex.create ()
     ; idempotency_store

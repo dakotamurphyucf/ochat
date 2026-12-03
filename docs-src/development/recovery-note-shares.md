@@ -74,6 +74,54 @@ Note paths, plaintext, recipient and reference coordinates, and idempotency
 keys stay out of that audit and ordinary public session projections. The
 authorized command response is the handoff. Keep it private.
 
+## Explicit delivery to another session
+
+The desktop **Share exact revision** action delivers the same opaque reference
+to one intended session. A client selects `recovery.note_share_delivery`
+alongside `recovery.note_share_control`. The existing
+`session.recovery.notes.share` continues to return a reference for manual
+handoff. It has no inbox side effect.
+
+1. Choose an eligible same-host session from the authorized host catalog.
+   Call `session.recovery.notes.observe_recipient` with the current source
+   writer and target lifecycle observation. Keep the resulting private
+   recipient incarnation with the selected note, expiry and confirmation.
+2. Call `session.recovery.notes.share_and_deliver` with the original note
+   selection, source revisions, observed recipient and application key.
+   Keep these arguments if the acknowledgment is lost. Reconnect with the
+   current source writer and replay the exact original intent. The source
+   receipt confirms the durable decision even if the share has since expired
+   or been revoked. A replacement recipient cannot recover that receipt.
+3. The writer can call `session.recovery.notes.list_issued` on the selected
+   source to see recent explicit deliveries and current status. The intended
+   recipient can call `session.recovery.notes.list_received` from an
+   authorized, current attachment to that exact session, including a read-only
+   attachment. These results return only private routing metadata. Each
+   explicit read still requires fresh authorization and the current source
+   note revision.
+
+Use the typed `Agent_client.Recovery_windows.Note_delivery` API, or
+`Agent_client.Recovery_windows.Selected.Note_delivery` for a selected
+session client. A listing authorizes neither body disclosure nor a session
+capability. Existing manual references and delivered references have the same
+recipient read semantics.
+
+The host stages only an exact reference and expiry in the recipient's private
+session directory. The source actor flushes the authoritative grant and
+idempotency receipt after the staged routing record is durable. An
+interruption before the source commits leaves no discoverable reference.
+A retry uses the existing source receipt or stages the original intent on its
+next valid admission. Discovery reads one bounded recipient inbox and checks
+each referenced source without scanning the general session catalog. Cold
+source checks use retained read-only state and leave its runtime dormant. Both
+views recheck authority and source binding before publication. A single
+two-second budget covers each listing scan. Temporary storage failure or
+ownership contention returns a private retryable error for the received list.
+Expired or proven obsolete routes can be reclaimed under the existing session
+owner. When all remaining
+routes are live or their source authority cannot be confirmed, the host
+returns a bounded capacity error and preserves the existing routes.
+
 ## Read as the selected recipient
 
 Select `recovery.note_shared_read` during `protocol.initialize`. Attach to the

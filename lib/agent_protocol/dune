@@ -38,6 +38,7 @@
   recovery_note_share_control
   recovery_note_read
   recovery_note_shared_read
+  recovery_note_delivery_control
   recovery_history_request
   recovery_text_range
   recovery_asset_read

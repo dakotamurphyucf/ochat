@@ -6,6 +6,7 @@ let cases =
   ; "http.blob-bounds-digest-foreign-ownership", Support.Data_integrity_http.test_blobs
   ; "daemon-recovery.note-share-operator", Recovery_note_share_operator_scenario.run
   ; "embedded-recovery.selected-shared-note", Recovery_note_shared_read_scenario.run
+  ; "daemon-recovery.note-delivery", Recovery_note_delivery_scenario.run
   ; "daemon-recovery.asset-publication", Support.Data_integrity_http.test_recovery_assets
   ; "daemon-recovery.converter-adoption", Support.Recovery_asset_converter.run
   ; "embedded-recovery.owner-enrollment", Recovery_embedded_owner_scenario.run
