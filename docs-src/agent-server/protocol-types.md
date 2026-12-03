@@ -10399,6 +10399,9 @@ type fields
 (** [fields json] returns object fields and rejects duplicate names. *)
 val fields : Jsonaf.t -> (fields, Error.t) result
 
+(** Rejects any decoded field outside [allowed]. Use [required] for mandatory fields. *)
+val check_allowed_fields : fields -> allowed:string list -> (unit, Error.t) result
+
 (** [required fields name] returns required field [name]. *)
 val required : fields -> string -> (Jsonaf.t, Error.t) result
 
