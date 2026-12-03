@@ -21,6 +21,11 @@ selected source and verifies its digest. **Read captured snapshot**
 opens that member for review. If the source changes before it can be
 read or applied, refresh and capture again.
 
+When a selected skill changes on disk, **Source changed** shows the digest
+found by the latest discovery. **Effective selection** shows the revision
+the session is still using. To adopt the edit, capture the changed source,
+read it, and choose **Replace with capture**.
+
 A writer can activate or remove a selection while the session is idle.
 Adding a skill preserves the other selected skills. Project guidance is
 selected separately. The runtime supplies the active revision and digest.
