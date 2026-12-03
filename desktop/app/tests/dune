@@ -75,3 +75,11 @@
  (alias desktop-recovery-notes)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (action (run %{exe:recovery_note_disclosure_acceptance.exe})))
+
+(test
+ (name schedule_review_acceptance)
+ (modules schedule_review_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core agent_protocol mirage-crypto-rng.unix ochat_desktop_app)
+ (preprocess
+  (pps ppx_jane)))
