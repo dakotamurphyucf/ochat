@@ -280,12 +280,22 @@ let check_receipt_authorities
                initialized.principal.id
                retained.admission.principal_id))
          "foreign fixture reused the original principal";
-       let request =
-         receipt_request retained original ~attachment_id:(P.Id.Attachment.create ())
-       in
-       match C.Connection.request_without_history connection (Goal_control request) with
-       | Error { code = Permission_denied; _ } -> ()
-       | _ -> fail "foreign reader acquired private Goal input receipt");
+       let handle = attach_writer ~sw ~env connection retained in
+       Exn.protect
+         ~finally:(fun () -> H.close handle)
+         ~f:(fun () ->
+           check
+             (Option.is_none (offer (controls handle) retained.goal_id))
+             "another principal's real writer exposed a Goal input offer";
+           let request =
+             receipt_request retained original ~attachment_id:(H.attachment handle).id
+           in
+           match
+             C.Connection.request_without_history connection (Goal_control request)
+           with
+           | Error { code = Permission_denied; _ } -> ()
+           | _ ->
+             fail "another principal's real writer acquired private Goal input receipt"));
   with_http_client
     ~sw
     ~env
