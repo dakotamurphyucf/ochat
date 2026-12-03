@@ -144,6 +144,24 @@ module Selected : sig
     -> Agent_protocol.Recovery_rollover_control.Request.t
     -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
+  (** List returns bounded path and revision metadata in lexical order. Read
+      explicitly retrieves only the selected current revision. The host checks
+      original attachment authority and note identity through transport release. *)
+  module Owned_notes : sig
+    val list
+      :  t
+      -> Agent_protocol.Recovery_note_share_control.Source.t
+      -> ( int64 * Agent_protocol.Recovery_note_read.Metadata.t list
+           , Agent_protocol.Error.t )
+           result
+
+    val read
+      :  t
+      -> Agent_protocol.Recovery_note_share_control.Source.t
+      -> Agent_protocol.Recovery_note_share_control.Selection.t
+      -> (string, Agent_protocol.Error.t) result
+  end
+
   (** Owner-writer operations over [recovery.note_share_control]. A reconnect
       must obtain its own current attachment. Retrying the exact application key
       and intent re-enters source authorization and the canonical receipt. *)

@@ -4335,6 +4335,8 @@ let method_coverage =
   ; "session.run.start", "conformance.run-admission"
   ; "session.recovery.enable", "daemon-recovery.converter-adoption"
   ; "session.recovery.notes.inspect", "daemon-recovery.note-share-operator"
+  ; "session.recovery.notes.list_owned", "daemon-recovery.note-share-operator"
+  ; "session.recovery.notes.read_owned", "daemon-recovery.note-share-operator"
   ; "session.recovery.notes.read_shared", "daemon-recovery.note-share-operator"
   ; "session.recovery.notes.revoke_share", "daemon-recovery.note-share-operator"
   ; "session.recovery.notes.share", "daemon-recovery.note-share-operator"

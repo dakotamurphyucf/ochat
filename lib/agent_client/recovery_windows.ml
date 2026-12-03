@@ -231,6 +231,34 @@ module Selected = struct
     | _ -> Error (P.Error.invalid_request "unexpected shared recovery note reply")
   ;;
 
+  module Owned_notes = struct
+    module Wire = P.Recovery_note_read
+
+    let execute selected request =
+      let open Result.Let_syntax in
+      let%bind result =
+        Connection.Selected_session.request selected (Recovery_owned_notes request)
+      in
+      match result with
+      | Recovery_owned_notes result ->
+        let%map () = Wire.Response.validate result ~request in
+        result
+      | _ -> Error (P.Error.invalid_request "unexpected owned recovery note reply")
+    ;;
+
+    let list endpoint source =
+      match%bind.Result execute endpoint (List source) with
+      | Listed { catalog_revision; notes } -> Ok (catalog_revision, notes)
+      | Contents _ -> Error (P.Error.invalid_request "expected owned note list")
+    ;;
+
+    let read endpoint source selection =
+      match%bind.Result execute endpoint (Read (source, selection)) with
+      | Contents { text; _ } -> Ok text
+      | Listed _ -> Error (P.Error.invalid_request "expected owned note contents")
+    ;;
+  end
+
   module Note_shares = struct
     module Wire = Note_shares_on.Wire
 

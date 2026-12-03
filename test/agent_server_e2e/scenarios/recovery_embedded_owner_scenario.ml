@@ -17,6 +17,7 @@ let key = Fixture.key
 let features =
   [ P.Recovery_query.Features.windows
   ; Wire.feature
+  ; P.Recovery_note_read.feature
   ; P.Recovery_note_share_control.feature
   ]
 ;;
@@ -121,8 +122,7 @@ let with_context host actor f =
     ~finally:(fun () -> Agent_client.Connection.close connection)
 ;;
 
-let prepare_enable dispatcher context request =
-  let command = P.Command.Recovery_enable request in
+let prepare dispatcher context command =
   let envelope =
     P.Envelope.request
       ~id:(P.Envelope.Request_id.of_json (`String "queued-local-enrollment") |> ok)
@@ -200,11 +200,20 @@ let durable env daemon_options recovery_capacity options =
              (Recovery_enable selected))
           Method_not_found;
         expect_error (Client.enable connection selected) Permission_denied;
-        let output = prepare_enable dispatcher context selected in
+        let output = prepare dispatcher context (P.Command.Recovery_enable selected) in
+        let source =
+          P.Recovery_note_share_control.Source.create reference
+            ~attachment_id:selected.attachment_id ~expected_generation:session.generation |> ok
+        in
+        let notes = prepare dispatcher context (Recovery_owned_notes (List source)) in
+        require (Dispatcher.Output.requires_check notes) "owned metadata lost its release proof";
         require
           (Dispatcher.Output.requires_check output)
           "local enrollment lost its release proof";
         Context.close_authoring context;
+        (match Dispatcher.Output.materialize notes with
+         | Response { outcome = Error _; _ } -> ()
+         | _ -> Fixture.fail "revoked original authority disclosed private note metadata");
         match Dispatcher.Output.materialize output with
         | Response { outcome = Error failure; _ } ->
           require
