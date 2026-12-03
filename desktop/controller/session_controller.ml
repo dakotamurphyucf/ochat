@@ -583,7 +583,10 @@ let open_selection t ~client_scope ~can_dispatch selection =
            "retained session belongs to another host")
     else (
       t.reference <- Some target;
-      match Session_runtime.select_retained t.runtime expected with
+      match
+        Result.bind (can_dispatch ()) ~f:(fun () ->
+          Session_runtime.select_retained t.runtime expected)
+      with
       | Ok () -> attach_existing target
       | Error failure ->
         if is_access_error failure then fence t failure else set_view t (Failed failure))
@@ -980,7 +983,7 @@ let accept_receipt t token receipt =
    | Settled -> set_view t (current t)
    | Failed (mutation, failure) ->
      (match mutation, current t with
-      | (Create | Detach), _ -> set_view t (Failed failure)
+      | Create, _ -> set_view t (Failed failure)
       | (Attach | Guarded_attach), Created_unattached (target, _) ->
         set_view t (Created_unattached (target, Some failure))
       | (Attach | Guarded_attach), _ -> set_view t (Failed failure)
@@ -990,7 +993,9 @@ let accept_receipt t token receipt =
      t.reference <- Some target;
      set_view t (Created_unattached (target, None))
    | Recovered_attach -> update_attachment None
-   | Recovered_detach -> set_view t Detached);
+   | Recovered_detach ->
+     close_manager t;
+     set_view t Detached);
   receipt
 ;;
 
@@ -1033,12 +1038,13 @@ module Selected = struct
     ; client : Client.t
     }
 
-  let acquire controller ~binding =
+  let acquire_with controller ~binding ~still_selected =
     let open Result.Let_syntax in
     let%bind () = check_binding controller binding in
     let%bind manager, _, _ = ready controller in
     let still_selected () =
       Binding.active binding
+      && still_selected ()
       && Option.exists controller.manager ~f:(phys_equal manager)
       &&
       match current controller with
@@ -1047,6 +1053,14 @@ module Selected = struct
     in
     let%map client = C.Reconnect.select manager ~still_selected in
     { controller; binding; client }
+  ;;
+
+  let acquire controller ~binding =
+    acquire_with controller ~binding ~still_selected:(fun () -> true)
+  ;;
+
+  let acquire_current controller ~binding ~still_selected =
+    acquire_with controller ~binding ~still_selected
   ;;
 
   let reference t = Client.reference t.client
@@ -1138,6 +1152,68 @@ module Selected = struct
               ~before
               ~pending:(fun () -> Client.pending_commands t.client)
               result)))
+  ;;
+
+  let detach t ~receipt_binding =
+    let open Result.Let_syntax in
+    let controller = t.controller in
+    let%bind () = check_binding controller receipt_binding in
+    let%bind _ = writable controller in
+    if has_pending controller Detach
+    then Error (unresolved ())
+    else
+      admit controller ~binding:receipt_binding (fun _ ->
+        match verify_admission controller with
+        | Error failure -> Outcome.Rejected failure
+        | Ok () ->
+          let before = Client.pending_commands t.client in
+          run_mutation controller (fun () ->
+            let result = Client.detach t.client in
+            let outcome =
+              settle_command
+                controller
+                Detach
+                ~before
+                ~pending:(fun () -> Client.pending_commands t.client)
+                result
+            in
+            (match outcome with
+             | Accepted () ->
+               close_manager controller;
+               set_view controller Detached
+             | Rejected _ | Uncertain _ -> ());
+            outcome))
+  ;;
+
+  let archive t ~receipt_binding ~expected_revision =
+    let open Result.Let_syntax in
+    let controller = t.controller in
+    let%bind () = check_binding controller receipt_binding in
+    let%bind _ = writable controller in
+    if has_pending controller Archive
+    then Error (unresolved ())
+    else
+      admit controller ~binding:receipt_binding (fun _ ->
+        match verify_admission controller with
+        | Error failure -> Outcome.Rejected failure
+        | Ok () ->
+          let before = Client.pending_commands t.client in
+          run_mutation controller (fun () ->
+            let result = Client.archive t.client ~expected_revision in
+            let outcome =
+              settle_command
+                controller
+                Archive
+                ~before
+                ~pending:(fun () -> Client.pending_commands t.client)
+                result
+            in
+            (match outcome with
+             | Accepted _ ->
+               close_manager controller;
+               set_view controller Detached
+             | Rejected _ | Uncertain _ -> ());
+            outcome))
   ;;
 
   let goals t = Client.goals t.client

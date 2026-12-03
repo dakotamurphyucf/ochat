@@ -199,6 +199,14 @@ module Selected : sig
   type t
 
   val acquire : controller -> binding:Binding.t -> (t, Agent_protocol.Error.t) result
+
+  (** [still_selected] is rechecked without yielding at actual request admission. *)
+  val acquire_current
+    :  controller
+    -> binding:Binding.t
+    -> still_selected:(unit -> bool)
+    -> (t, Agent_protocol.Error.t) result
+
   val reference : t -> Agent_protocol.Session_ref.t
   val generation : t -> int
 
@@ -230,6 +238,21 @@ module Selected : sig
     -> ?on_accept:('a -> unit)
     -> 'a Agent_client.Reconnect.Selected.write
     -> ('a Outcome.t Request.t, Agent_protocol.Error.t) result
+
+  (** Successful detach retires the manager. A retryable conflict keeps the
+      original lease and key. Settlement is delivered to the app owner. *)
+  val detach
+    :  t
+    -> receipt_binding:Binding.t
+    -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
+
+  val archive
+    :  t
+    -> receipt_binding:Binding.t
+    -> expected_revision:int64
+    -> ( Agent_protocol.Method_result.Delete.t Outcome.t Request.t
+         , Agent_protocol.Error.t )
+         result
 
   val goals : t -> (Agent_client.Goal_controls.t, Agent_protocol.Error.t) result
 

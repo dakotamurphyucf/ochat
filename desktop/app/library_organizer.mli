@@ -8,8 +8,6 @@ type form
 
 type page =
   | Manage of P.Session_catalog.t
-  | Rename_and_tag of P.Session_catalog.t
-  | Membership of P.Session_catalog.t
   | Organize of M.group_kind * M.group option
   | Create_group of M.group_kind
   | Rename_group of M.group
@@ -22,6 +20,7 @@ type t
 
 val create
   :  browser:Library_browser.t
+  -> owners:Desktop_manage_owners.t
   -> scope:Gpuio_eio.Scope.t
   -> clock:Eio_unix.Stdenv.base
   -> current:(unit -> bool)
@@ -32,6 +31,7 @@ val activate : t -> authority:Library_service.Scope.t -> page -> Workbench.actio
 val advance : t -> form -> page -> Workbench.action
 val dismiss : t -> Workbench.action
 val hide : t -> unit
+val fence : t -> unit
 val presentation : t -> form option
 val hidden_request : t -> bool
 val can_show_request : t -> bool
@@ -39,11 +39,13 @@ val show_request : t -> Workbench.action
 val id : form -> Form_id.t
 val page : form -> page
 val error : form -> P.Error.t option
+val runtime : form -> Library_manage_runtime.t option
 val pending : form -> bool
 val working : form -> bool
 val allows : form -> P.Scope.t -> bool
 val supports : form -> string -> bool
 val in_flight : t -> bool
+val edit_epoch : form -> int
 val initial_name : form -> string
 val initial_tags : form -> string
 val project : form -> P.Id.Project.t option
@@ -62,6 +64,8 @@ val toggle_collection
   -> Workbench.action
 
 val submit : t -> form -> name:string -> tags:string -> Workbench.action
+val edit_text : t -> form -> [ `Name | `Tags ] -> string -> Workbench.action
+val save_details : t -> form -> name:string -> tags:string -> Workbench.action
 
 (** Open a native Save dialog for the visible management form. A cancelled
     picker or retired view cannot publish the selected transcript. *)

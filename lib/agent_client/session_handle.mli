@@ -462,6 +462,16 @@ module Selected : sig
   val attachment_id : t -> Agent_protocol.Id.Attachment.t
 
   val is_current : t -> bool
+
+  (** Detach exactly the selected writer through the guarded request lane. A
+      retired selection or retryable conflict leaves the handle available. *)
+  val detach : t -> (unit, Agent_protocol.Error.t) result
+
+  val archive
+    :  t
+    -> expected_revision:int64
+    -> (Agent_protocol.Method_result.Delete.t, Agent_protocol.Error.t) result
+
   val can_read : t -> (unit, Agent_protocol.Error.t) result
 
   (** Current selected authority can see full canonical payloads. Individual

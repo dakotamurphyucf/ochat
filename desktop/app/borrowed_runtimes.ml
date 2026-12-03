@@ -146,6 +146,10 @@ let find t profile =
     | Error failure -> Some (Error failure))
 ;;
 
+let current t profile =
+  if watching t () then Option.bind (find t profile) ~f:Result.ok else None
+;;
+
 let open_ t profile ~features ~still_selecting =
   if not (watching t ())
   then Error (Borrowed_host.watch_unavailable ())

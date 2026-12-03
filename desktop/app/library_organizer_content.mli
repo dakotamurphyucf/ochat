@@ -10,7 +10,8 @@ val group : Library_mutations.group -> string * string
 val session_name : Agent_protocol.Session_catalog.t -> string
 
 val membership
-  :  Library_organizer.t
+  :  ?editable:bool
+  -> Library_organizer.t
   -> Library_browser.t
   -> Library_organizer.form
   -> Workbench.action Gpuio.View.t list

@@ -65,6 +65,12 @@ val find_owner
   -> P.Session_ref.t
   -> Desktop_conversation.owned option
 
+val find_profile_owner
+  :  t
+  -> Borrowed_host.Profile.t
+  -> P.Session_ref.t
+  -> Desktop_conversation.owned option
+
 val editable : Desktop_conversation.owned -> bool
 
 (** Check pressure without evicting the previous exact owner. *)

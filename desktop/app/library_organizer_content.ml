@@ -85,7 +85,7 @@ let pager ~kind ~restart ~previous ~next move =
   else []
 ;;
 
-let membership organizer library form =
+let membership ?(editable = true) organizer library form =
   let (project_page, collection_page), projects, collections =
     match Browser.view library with
     | Some s ->
@@ -129,7 +129,7 @@ let membership organizer library form =
            ~label:"Project"
            ~options:project_options
            ~selected:(Some selected)
-           ~disabled:(Form.working form || Form.pending form)
+           ~disabled:((not editable) || Form.working form || Form.pending form)
            ()
          |> Or_error.ok_exn)
       ~on_select:(fun selection ->
@@ -145,7 +145,7 @@ let membership organizer library form =
       View.checkbox
         ~key:(key ("member-" ^ P.Id.Collection.to_string id))
         ~style:(style (Theme.text_style ~size:13. ~weight:560 ~tone:Primary))
-        ~disabled:(Form.working form || Form.pending form)
+        ~disabled:((not editable) || Form.working form || Form.pending form)
         ~state:(if checked then Checked else Unchecked)
         ~on_toggle:(fun () ->
           Form.toggle_collection organizer form id ~selected:(not checked))

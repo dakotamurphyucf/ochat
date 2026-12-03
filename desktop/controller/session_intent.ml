@@ -11,6 +11,7 @@ module Mutation = struct
     | Stop
     | Send
     | Cancel
+    | Archive
     | Detach
     | Cancel_pending
     | Replace_pending
@@ -35,6 +36,7 @@ module Mutation = struct
     | Stop -> "session.stop"
     | Send -> "session.send_message"
     | Cancel -> "session.cancel_operation"
+    | Archive -> "session.delete"
     | Detach -> "session.detach"
     | Cancel_pending -> "session.cancel_pending_input"
     | Replace_pending -> "session.replace_pending_input"
@@ -150,6 +152,7 @@ let accept t (token : Pending.t) ~reference (receipt : P.Command_receipt.t) =
   | Create, Committed (Created_session session_id) -> retire (Recovered_create session_id)
   | (Attach | Guarded_attach), Committed (Attached_session session_id) ->
     for_session session_id Recovered_attach
+  | Archive, Committed (Deleted_session session_id)
   | Detach, Committed (Session_mutation { session_id; _ }) ->
     for_session session_id Recovered_detach
   | ( ( Start

@@ -6,11 +6,10 @@ module Authority = Library_service.Scope
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 module Form_id = Unique_id.Int ()
+module Runtime = Library_manage_runtime
 
 type page =
   | Manage of P.Session_catalog.t
-  | Rename_and_tag of P.Session_catalog.t
-  | Membership of P.Session_catalog.t
   | Organize of M.group_kind * M.group option
   | Create_group of M.group_kind
   | Rename_group of M.group
@@ -22,37 +21,45 @@ type page =
 type form =
   { id : Form_id.t
   ; page : page
-  ; return_to : page option
+  ; return_to : form option
   ; authority : Authority.t
+  ; runtime : Runtime.t option
   ; mutable error : P.Error.t option
   ; mutable exported : bool
   ; mutable working : bool
   ; mutable pending : Authority.pending option
   ; members : P.Session_catalog.t Library_pages.t
+  ; mutable name_draft : string option
+  ; mutable tags_draft : string option
+  ; mutable draft_epoch : int
   ; mutable project : P.Id.Project.t option
   ; mutable collections : P.Id.Collection.t list
   }
 
 type t =
   { browser : Library_browser.t
+  ; owners : Desktop_manage_owners.t
   ; scope : Scope.t
   ; clock : Eio_unix.Stdenv.base
   ; current : unit -> bool
   ; changed : unit -> unit
   ; mutable form : form option
   ; mutable panel_open : bool
+  ; mutable fenced : bool
   ; mutable view_token : unit ref
   ; mutable form_request : unit ref
   }
 
-let create ~browser ~scope ~clock ~current ~changed =
+let create ~browser ~owners ~scope ~clock ~current ~changed =
   { browser
+  ; owners
   ; scope
   ; clock
   ; current
   ; changed
   ; form = None
   ; panel_open = false
+  ; fenced = false
   ; view_token = ref ()
   ; form_request = ref ()
   }
@@ -61,10 +68,52 @@ let create ~browser ~scope ~clock ~current ~changed =
 let id f = f.id
 let page f = f.page
 let error f = f.error
-let pending f = Option.is_some f.pending
-let working f = f.working
-let project f = f.project
-let collections f = f.collections
+let runtime f = f.runtime
+
+let attached_archive f =
+  match f.page, f.return_to with
+  | Confirm_archive row, Some parent ->
+    (match M.archive_path row with
+     | Some Attached -> Option.map parent.runtime ~f:(fun runtime -> runtime, row)
+     | _ -> None)
+  | _ -> None
+;;
+
+let pending f =
+  Option.is_some f.pending
+  || Option.exists (attached_archive f) ~f:(fun (runtime, _) ->
+    Runtime.archive_pending runtime)
+;;
+
+let working f =
+  f.working || Option.exists f.runtime ~f:(fun r -> (Runtime.presentation r).busy)
+;;
+
+let edit_epoch f = Option.value_map f.runtime ~default:0 ~f:Runtime.review_epoch
+
+let synchronize f =
+  let epoch = edit_epoch f in
+  if not (Int.equal epoch f.draft_epoch)
+  then (
+    f.draft_epoch <- epoch;
+    f.name_draft <- None;
+    f.tags_draft <- None;
+    Option.iter f.runtime ~f:(fun runtime ->
+      let values = (Runtime.reviewed runtime).effective_organization in
+      f.project <- values.project_id;
+      f.collections <- values.collection_ids))
+;;
+
+let project f =
+  synchronize f;
+  f.project
+;;
+
+let collections f =
+  synchronize f;
+  f.collections
+;;
+
 let in_flight t = Option.exists t.form ~f:(fun f -> f.working || pending f)
 let same_form t form = Option.exists t.form ~f:(phys_equal form)
 
@@ -79,7 +128,13 @@ let visible_authority t form =
 let shown t form = t.panel_open && Option.is_some (visible_authority t form)
 let allows f scope = Authority.has_scope f.authority scope
 let supports f feature = Authority.has_feature f.authority feature
-let presentation t = Option.filter t.form ~f:(shown t)
+
+let presentation t =
+  Option.filter t.form ~f:(fun form ->
+    shown t form
+    || (t.panel_open && t.fenced && t.current () && Option.is_some form.runtime))
+;;
+
 let hidden_request t = in_flight t && Option.is_none (presentation t)
 
 let can_show_request t =
@@ -101,15 +156,22 @@ let group_name = function
 ;;
 
 let initial_name f =
+  synchronize f;
   match f.page with
-  | Rename_and_tag row -> Option.value row.session.spec.display_name ~default:""
+  | Manage row ->
+    let row = Option.value_map f.runtime ~default:row ~f:Runtime.reviewed in
+    Option.first_some f.name_draft row.session.spec.display_name
+    |> Option.value ~default:""
   | Rename_group group -> group_name group
   | _ -> ""
 ;;
 
 let initial_tags f =
+  synchronize f;
   match f.page with
-  | Rename_and_tag row -> Library_session_edits.tags row.session
+  | Manage row ->
+    let row = Option.value_map f.runtime ~default:row ~f:Runtime.reviewed in
+    Option.value f.tags_draft ~default:(Library_session_edits.tags row.session)
   | _ -> ""
 ;;
 
@@ -216,13 +278,36 @@ let activate_on t ~authority ~still_selected ~return_to page =
               then (
                 let project, collections =
                   match page with
-                  | Membership row ->
+                  | Manage row ->
                     ( row.effective_organization.project_id
                     , row.effective_organization.collection_ids )
                   | _ -> None, []
                 in
+                let id = Form_id.create () in
+                let runtime =
+                  match page with
+                  | Manage row ->
+                    let current () =
+                      Option.exists t.form ~f:(fun selected ->
+                        shown t selected
+                        && (Form_id.equal id selected.id
+                            || Option.exists selected.return_to ~f:(fun parent ->
+                              Form_id.equal id parent.id)))
+                    in
+                    Some
+                      (Runtime.create
+                         ~owners:t.owners
+                         ~scope:t.scope
+                         ~authority
+                         ~row
+                         ~current
+                         ~changed:t.changed
+                         ~refresh:(fun () -> Library_browser.refresh t.browser))
+                  | _ -> None
+                in
                 let form =
-                  { id = Form_id.create ()
+                  { id
+                  ; runtime
                   ; page
                   ; return_to
                   ; authority
@@ -231,12 +316,21 @@ let activate_on t ~authority ~still_selected ~return_to page =
                   ; working = false
                   ; pending = None
                   ; members = Library_pages.create ()
+                  ; name_draft = None
+                  ; tags_draft = None
+                  ; draft_epoch = 0
                   ; project
                   ; collections
                   }
                 in
+                Option.iter t.form ~f:(fun prior ->
+                  Option.iter prior.runtime ~f:(fun runtime ->
+                    if Option.exists return_to ~f:(phys_equal prior)
+                    then Runtime.suspend runtime
+                    else Runtime.retire runtime));
                 t.form <- Some form;
                 t.panel_open <- true;
+                t.fenced <- false;
                 t.changed ()))
           with
           | Ok () -> ()
@@ -246,7 +340,10 @@ let activate_on t ~authority ~still_selected ~return_to page =
       let on_result _ =
         Effect.of_thunk (fun () ->
           if phys_equal request t.form_request
-          then Option.iter t.form ~f:(fun form -> page_members t form First))
+          then
+            Option.iter t.form ~f:(fun form ->
+              page_members t form First;
+              Option.iter form.runtime ~f:Runtime.observe))
       in
       match Scope.start t.scope ~f ~on_result with
       | Ok _ -> ()
@@ -268,12 +365,7 @@ let advance t form page =
   let return_to =
     match form.page, page with
     | Organize _, (Create_group _ | Rename_group _ | Verify_delete _)
-    | ( Manage _
-      , ( Rename_and_tag _
-        | Membership _
-        | Confirm_archive _
-        | Confirm_restore _
-        | Confirm_resume _ ) ) -> Some form.page
+    | Manage _, (Confirm_archive _ | Confirm_restore _ | Confirm_resume _) -> Some form
     | _ -> None
   in
   activate_on
@@ -288,7 +380,22 @@ let hide t =
   t.view_token <- ref ();
   t.form_request <- ref ();
   t.panel_open <- false;
+  t.fenced <- false;
+  Option.iter t.form ~f:(fun form ->
+    Option.iter form.runtime ~f:Runtime.retire;
+    Option.iter form.return_to ~f:(fun parent ->
+      Option.iter parent.runtime ~f:Runtime.suspend));
   if not (in_flight t) then t.form <- None
+;;
+
+let fence t =
+  match t.form with
+  | Some { runtime = Some runtime; _ } when t.panel_open && t.current () ->
+    t.form_request <- ref ();
+    t.view_token <- ref ();
+    t.fenced <- true;
+    Runtime.retire runtime
+  | _ -> hide t
 ;;
 
 let dismiss t =
@@ -298,12 +405,12 @@ let dismiss t =
        | Some form when shown t form && not (in_flight t) ->
          (match form.return_to with
           | Some parent ->
-            activate_on
-              t
-              ~authority:form.authority
-              ~still_selected:(fun () -> same_form t form && shown t form)
-              ~return_to:None
-              parent
+            t.form <- Some parent;
+            (match parent.runtime with
+             | Some runtime -> Runtime.resume runtime ~review:false
+             | None -> ());
+            t.changed ();
+            Effect.Ignore
           | None ->
             hide t;
             t.changed ();
@@ -353,17 +460,6 @@ let request f ~name ~tags =
     let%map name = group_name () in
     Some (M.Rename_group (group, name))
   | Verify_delete group -> Ok (Some (M.Delete_group group))
-  | Rename_and_tag row ->
-    let%map patch = Library_session_edits.metadata row.session ~name ~tags in
-    Option.map patch ~f:(fun patch -> M.Rename_and_tag (row, patch))
-  | Membership row ->
-    let%map patch =
-      Library_session_edits.organization
-        row.effective_organization
-        ~project:f.project
-        ~collections:f.collections
-    in
-    Option.map patch ~f:(fun patch -> M.Membership (row, patch))
   | Confirm_archive row -> Ok (Some (M.Archive row))
   | Confirm_restore row -> Ok (Some (M.Restore row))
   | Confirm_resume row -> Ok (Some (M.Resume row))
@@ -393,7 +489,11 @@ let deliver t form result =
        form.pending <- Some pending;
        form.error <- Some (failure "The result is unknown. Check the original receipt.")
      | Error _ -> form.error <- Some (failure "The runtime request did not finish."));
-    if (not t.panel_open) && not (in_flight t) then t.form <- None;
+    if (not t.panel_open) && not (in_flight t)
+    then (
+      Option.iter form.return_to ~f:(fun parent ->
+        Option.iter parent.runtime ~f:Runtime.retire);
+      t.form <- None);
     t.changed ())
 ;;
 
@@ -417,8 +517,13 @@ let submit t form ~name ~tags =
   Effect.of_thunk (fun () ->
     if same_form t form && shown t form && not form.working
     then (
-      match form.pending with
-      | Some pending ->
+      match attached_archive form, form.pending with
+      | Some (runtime, row), _ ->
+        run t form (fun () ->
+          Authority.Settled
+            (Runtime.archive runtime row ~current:(fun () ->
+               same_form t form && shown t form)))
+      | None, Some pending ->
         run t form (fun () ->
           match visible_authority t form with
           | None -> Authority.Uncertain pending
@@ -427,7 +532,7 @@ let submit t form ~name ~tags =
              | Ok (Committed _) -> Settled (Ok ())
              | Ok (Failed error) -> Settled (Error error)
              | Ok (Missing | Unavailable | Pending _) | Error _ -> Uncertain pending))
-      | None ->
+      | None, None ->
         (match request form ~name ~tags with
          | Error error ->
            form.error <- Some error;
@@ -441,8 +546,29 @@ let submit t form ~name ~tags =
              phys_equal token t.view_token && same_form t form && shown t form
            in
            let authority = Authority.restrict form.authority ~current in
-           run t form (fun () ->
-             M.execute authority ~clock:(Eio.Stdenv.clock t.clock) request))))
+           run t form (fun () -> M.execute authority request))))
+;;
+
+let edit_text t form field text =
+  Effect.of_thunk (fun () ->
+    if
+      same_form t form
+      && shown t form
+      && Option.exists form.runtime ~f:(fun runtime ->
+        (Runtime.presentation runtime).editable)
+    then (
+      synchronize form;
+      match field with
+      | `Name -> form.name_draft <- Some text
+      | `Tags -> form.tags_draft <- Some text))
+;;
+
+let save_details t form ~name ~tags =
+  if same_form t form && shown t form
+  then
+    Option.value_map form.runtime ~default:Effect.Ignore ~f:(fun runtime ->
+      Runtime.save runtime ~name ~tags ~project:form.project ~collections:form.collections)
+  else Effect.Ignore
 ;;
 
 let exported form = form.exported

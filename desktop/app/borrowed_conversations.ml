@@ -164,6 +164,11 @@ let find_owner t host reference =
     reference
 ;;
 
+let find_profile_owner t profile reference =
+  Option.bind (Borrowed_runtimes.current t.runtimes profile) ~f:(fun host ->
+    find_owner t host reference)
+;;
+
 let editable owned =
   match Desktop_session.current (Conversation.session owned) with
   | Some (_, Read_write) | None -> true

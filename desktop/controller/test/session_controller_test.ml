@@ -1313,7 +1313,30 @@ let detach_and_borrowed_quit () =
            let binding = Controller.bind first |> ok in
            let state, _ = ready binding in
            let target = State.session state |> Option.value_exn in
-           let detach () = Controller.detach first ~binding |> ok |> await binding in
+           let view = Controller.bind first |> ok in
+           let selected =
+             Controller.Selected.acquire_current
+               first
+               ~binding:view
+               ~still_selected:(fun () -> true)
+             |> ok
+           in
+           Binding.close view;
+           let retired =
+             Controller.Selected.detach selected ~receipt_binding:binding
+             |> ok
+             |> await binding
+           in
+           (match retired with
+            | Rejected _ -> [%test_eq: int] (List.length !detaches) 0
+            | _ -> failwith "a retired management sheet sent a detach");
+           let view = Controller.bind first |> ok in
+           let detach () =
+             let selected = Controller.Selected.acquire first ~binding:view |> ok in
+             Controller.Selected.detach selected ~receipt_binding:binding
+             |> ok
+             |> await binding
+           in
            (match detach () with
             | Rejected { code = Conflict; retryable = true; _ } -> ()
             | _ -> failwith "expected retryable detach");

@@ -31,6 +31,10 @@ val observe_approval
   -> unit
   -> unit
 
+(** In-memory lookup of an existing owner for this exact approval. Callers
+    must separately verify authority before publishing or dispatching. *)
+val current : t -> Borrowed_host.Profile.t -> Borrowed_host.t option
+
 (** Reuse only the exact stored approval. Retirement of the originating
     Library selection cannot publish a newly opened runtime into that view. *)
 val open_

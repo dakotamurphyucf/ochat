@@ -15,7 +15,7 @@ let style = Style.create_exn
 
 open Library_organizer_content
 
-let render organizer library form ~window ~layout ~resources ~name ~tags =
+let render_form organizer library form ~layout ~resources ~name ~tags:_ =
   let busy = Form.working form in
   let pending = Form.pending form in
   let compact = Workbench.Layout.compact layout in
@@ -23,11 +23,7 @@ let render organizer library form ~window ~layout ~resources ~name ~tags =
     Option.value_map (Input.snapshot input) ~default ~f:Text_input.Snapshot.text
   in
   let submit () =
-    Form.submit
-      organizer
-      form
-      ~name:(from name (Form.initial_name form))
-      ~tags:(from tags (Form.initial_tags form))
+    Form.submit organizer form ~name:(from name (Form.initial_name form)) ~tags:""
   in
   let field title input text =
     label title (Input.view input ~style:input_style ~initial_text:text)
@@ -35,85 +31,7 @@ let render organizer library form ~window ~layout ~resources ~name ~tags =
   let name_field title = field title name (Form.initial_name form) in
   let title, confirm_label, destructive, content, confirm =
     match Form.page form with
-    | Manage row ->
-      let action title page = button title (fun () -> Form.advance organizer form page) in
-      let granted scopes = List.for_all scopes ~f:(Form.allows form) in
-      let writable = granted [ P.Scope.View_session_transcript; Send_messages ] in
-      let membership =
-        (not row.archived) && writable && granted [ Manage_organization ]
-      in
-      let lifecycle =
-        if row.archived
-        then
-          if granted [ Delete_sessions ]
-          then [ action "Restore session" (Confirm_restore row) ]
-          else []
-        else (
-          let can_archive =
-            granted [ Delete_sessions ]
-            &&
-            match M.archive_path row with
-            | Some Attached ->
-              writable
-              && Form.supports form P.Session_lifecycle.Observed_attach.feature
-              && Form.supports form P.History_budget.feature
-            | Some Retained ->
-              Form.supports form P.Session_lifecycle.Retained_delete.feature
-            | None -> false
-          in
-          let can_resume =
-            granted [ Send_messages ]
-            && P.Session_lifecycle.Result.Admission.equal
-                 row.admission
-                 Explicit_resume_required
-          in
-          List.filter_map
-            [ can_archive, ("Archive session", Form.Confirm_archive row)
-            ; can_resume, ("Resume eligibility", Form.Confirm_resume row)
-            ]
-            ~f:(fun (available, (name, request)) ->
-              Option.some_if available (action name request)))
-      in
-      let edit =
-        if row.archived || not writable
-        then []
-        else [ action "Rename and tag" (Rename_and_tag row) ]
-      in
-      let transcript =
-        Library_transcript_card.view
-          ~resources
-          ~compact
-          ~enabled:((not busy) && granted [ View_session_transcript ])
-          ~permitted:(granted [ View_session_transcript ])
-          ~exported:(Form.exported form)
-          ~on_export:(fun () -> Form.export organizer form ~window)
-      in
-      ( "Manage session"
-      , (if membership then "Edit membership" else "Done")
-      , false
-      , [ Theme.text ~size:16. ~weight:660 (session_name row) ]
-        @ edit
-        @ [ transcript ]
-        @ lifecycle
-      , fun () ->
-          if membership
-          then Form.advance organizer form (Membership row)
-          else Form.dismiss organizer )
-    | Rename_and_tag _ ->
-      ( "Rename and tag"
-      , "Save changes"
-      , false
-      , [ name_field "Session name"
-        ; field "Tags" tags (Form.initial_tags form)
-        ; note ~tone:Secondary "Separate tags with commas."
-        ]
-      , submit )
-    | Membership _ ->
-      ( "Edit membership"
-      , "Save membership"
-      , false
-      , membership organizer library form
-      , submit )
+    | Manage _ -> assert false
     | Organize (kind, selected) ->
       let destination =
         match selected with
@@ -208,36 +126,24 @@ let render organizer library form ~window ~layout ~resources ~name ~tags =
         | Collection -> Inspector_layers
       in
       Some (Library_style.emblem resources icon ~size:42. ~glyph_size:22. ~tone)
-    | Membership _ ->
-      Some
-        (Library_style.emblem
-           resources
-           Inspector_layers
-           ~size:42.
-           ~glyph_size:22.
-           ~tone:0xc5b0f5)
     | _ -> None
   in
   let subtitle =
     match Form.page form with
     | Organize (Project, _) -> Some "Keep related sessions together."
     | Organize (Collection, _) -> Some "Bring sessions together across projects."
-    | Membership row ->
-      let host = Option.map (Browser.host library) ~f:(fun (name, _, _) -> name) in
-      Some (String.concat ~sep:" · " (session_name row :: Option.to_list host))
     | _ -> None
   in
   let close =
     match Form.page form with
     | Organize _ -> Some (resources, "Close Organizer")
-    | Membership _ -> Some (resources, "Close membership")
     | _ -> None
   in
   let body_max_height =
     let narrow = Float.(Workbench.Layout.width layout <= 360.) in
     let fixed_actions =
       match Form.page form with
-      | Organize _ | Membership _ | Manage _ -> true
+      | Organize _ | Manage _ -> true
       | Confirm_archive _ | Confirm_restore _ | Confirm_resume _ | Verify_delete _ ->
         narrow
       | _ -> false
@@ -272,41 +178,91 @@ let render organizer library form ~window ~layout ~resources ~name ~tags =
     ()
 ;;
 
-let field window label graph =
+let field window label ~editable ~focus graph =
   let config =
-    Cont.map label ~f:(fun label ->
-      Text_input.Config.create ~mode:Single_line ~label () |> Or_error.ok_exn)
+    let open Cont.Let_syntax in
+    let%arr label = label
+    and editable = editable
+    and focus = focus in
+    Text_input.Config.create
+      ~mode:Single_line
+      ~label
+      ~read_only:(not editable)
+      ~auto_focus:focus
+      ()
+    |> Or_error.ok_exn
   in
   Input.create window ~config graph
 ;;
 
 let component organizer ~library ~window ~changes graph =
   let open Cont.Let_syntax in
+  let module Key = struct
+    module T = struct
+      type t = Form.Form_id.t * int [@@deriving compare, sexp_of]
+    end
+
+    include T
+    include Comparator.Make (T)
+  end
+  in
   let forms =
     let%arr _revision = changes in
     match Form.presentation organizer with
-    | None -> Map.empty (module Form.Form_id)
-    | Some form -> Map.singleton (module Form.Form_id) (Form.id form) form
+    | None -> Map.empty (module Key)
+    | Some form -> Map.singleton (module Key) (Form.id form, Form.edit_epoch form) form
   in
   let exact =
     Cont.assoc
-      (module Form.Form_id)
+      (module Key)
       forms
       ~f:(fun _ form graph ->
         let name_label =
           Cont.map form ~f:(fun form ->
             match Form.page form with
-            | Rename_and_tag _ -> "Session name"
+            | Manage _ -> "Session name"
             | _ -> "Name")
         in
-        let name = field window name_label graph in
-        let tags = field window (Cont.return "Tags") graph in
+        let editable =
+          let%arr form = form
+          and _revision = changes in
+          Option.value_map (Form.runtime form) ~default:true ~f:(fun runtime ->
+            (Library_manage_runtime.presentation runtime).editable)
+        in
+        let focuses_name =
+          let%arr form = form
+          and editable = editable in
+          Option.is_some (Form.runtime form) && editable
+        in
+        let name = field window name_label ~editable ~focus:focuses_name graph in
+        let tags =
+          field window (Cont.return "Tags") ~editable ~focus:(Cont.return false) graph
+        in
+        let on_focus =
+          let%arr name = name in
+          function
+          | true -> Bonsai.Effect.map (Input.focus name) ~f:ignore
+          | false -> Bonsai.Effect.Ignore
+        in
+        Cont.Edge.on_change focuses_name ~equal:Bool.equal ~callback:on_focus graph;
         let%arr name = name
         and tags = tags
         and form = form
         and _revision = changes in
         fun layout resources ->
-          render organizer library form ~window ~layout ~resources ~name ~tags)
+          match Form.runtime form with
+          | Some runtime ->
+            Library_manage_view.view
+              organizer
+              form
+              runtime
+              ~library
+              ~window
+              ~layout
+              ~resources
+              ~name
+              ~tags
+          | None -> render_form organizer library form ~layout ~resources ~name ~tags)
       graph
   in
   let%arr views = exact in

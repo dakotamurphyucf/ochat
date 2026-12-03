@@ -1236,9 +1236,10 @@ let download_blob t ~blob ~output =
     ~output
 ;;
 
-let delete t ~expected_revision ~policy ~confirmation =
+let delete_on t ~request_on ~expected_revision ~policy ~confirmation =
   mutation_command
     t
+    ~request_on
     (fun idempotency_key ->
        Session_delete
          { session_id = t.session_id
@@ -1253,22 +1254,25 @@ let delete t ~expected_revision ~policy ~confirmation =
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected delete result"))
 ;;
 
-let detach t =
+let delete t = delete_on t ~request_on:(request t)
+
+let detach_on t ~request_on =
   Result.bind
-    (Connection.request_without_history
-       t.connection
-       (Session_detach
+    (request_on
+       (Agent_protocol.Command.Session_detach
           { session_id = t.session_id
           ; attachment_id = t.attachment.id
           ; idempotency_key = t.detach_key
           }))
     ~f:(function
-      | Session_detach _ ->
+      | Agent_protocol.Method_result.Session_detach _ ->
         Eio.Mutex.use_rw ~protect:true t.mutex (fun () -> t.detached <- true);
         mark_closed t;
         Ok ()
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected detach result"))
 ;;
+
+let detach t = detach_on t ~request_on:(Connection.request_without_history t.connection)
 
 let close t =
   let attempt =
@@ -1472,6 +1476,19 @@ module Selected = struct
   let attachment_id t = t.attachment_id
   let is_current t = Lane.is_current t.lane
   let pending_commands t = Lane.pending_commands t.lane
+  let detach t = detach_on t.handle ~request_on:(Lane.request t.lane)
+
+  let archive t ~expected_revision =
+    delete_on
+      t.handle
+      ~request_on:(Lane.request t.lane)
+      ~expected_revision
+      ~policy:Archive
+      ~confirmation:
+        (Agent_protocol.Id.Session.to_string
+           (Agent_protocol.Session_ref.session_id t.reference))
+  ;;
+
   let can_read t = Lane.require t.lane (Lane.read ())
 
   let can_inspect_full_history t =
