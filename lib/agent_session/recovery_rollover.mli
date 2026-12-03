@@ -71,6 +71,19 @@ module Checkpoint : sig
   val recipe : t -> recipe
   val notes : t -> Recovery_notes.Catalog.selection list
 
+  type authored_note = private
+    { opportunity : P.Id.Operation.t
+    ; selection : Recovery_notes.Catalog.selection
+    ; owner : P.Id.Operation.t
+    ; principal : P.Id.Principal.t
+    ; invocation : P.Id.Invocation.t
+    ; attempt_ordinal : int64
+    }
+
+  (** Inspect the persisted, body-free provenance of a note created by the
+      authored checkpoint. This evidence confers no note or runtime access. *)
+  val authored_note : t -> authored_note option
+
   (** Verify the canonical component of a committed proof against its exact
       archive. Authored checkpoints attest to their recorded prefix. *)
   val verify_archived_history
