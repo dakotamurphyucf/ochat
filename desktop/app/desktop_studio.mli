@@ -21,6 +21,7 @@ type t
 
 val create : Gpuio_eio.App.t -> env:Eio_unix.Stdenv.base -> t
 val changes : t -> int Bonsai.Cont.t
+val runtime_status : t -> string
 val documents : t -> Documents.t
 val visit_generation : t -> int
 val analysis : t -> Studio_analysis.t

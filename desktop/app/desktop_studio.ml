@@ -935,6 +935,31 @@ let source_available t source =
   && List.exists t.available ~f:(Endpoint.equal host.endpoint)
 ;;
 
+let runtime_status t =
+  let host_status host =
+    if host.suspended || not (host.endpoint.current ())
+    then "Runtime unavailable"
+    else (
+      match host.connection with
+      | Connecting -> "Checking runtime"
+      | Ready (connection, _, _, _)
+        when Option.is_some (Agent_client.Connection.initialization connection) ->
+        Endpoint.name host.endpoint
+      | Ready _ | Unavailable _ -> "Runtime unavailable")
+  in
+  match current_import t with
+  | Some source ->
+    if not (source_available t source)
+    then "Runtime unavailable"
+    else if Publication.rebound_connected source.publication
+    then Endpoint.name source.host.endpoint
+    else host_status source.host
+  | None ->
+    if Local.active t.local
+    then "No runtime connected"
+    else Option.value_map t.active ~default:"No runtime connected" ~f:host_status
+;;
+
 let same_import t ~id ~source ~visit =
   Int.equal visit t.visit_generation
   && Option.exists (current_import t) ~f:(fun (current_id, current) ->

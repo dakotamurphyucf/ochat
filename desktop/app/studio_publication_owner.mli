@@ -44,6 +44,7 @@ val create
   -> t
 
 val view : t -> View.t option
+val rebound_connected : t -> bool
 val can_review : t -> independent:bool -> bool
 
 val publish

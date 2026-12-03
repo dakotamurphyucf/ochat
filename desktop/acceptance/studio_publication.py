@@ -150,6 +150,8 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
     library.press(mac, child, "Publish revision")
     wait(lambda: session.transcript_contains(mac, "Publish outcome unknown"),
          "the real lost publication response", child)
+    wait(lambda: find(mac, "Runtime unavailable", "AXGroup"),
+         "the disconnected Studio host footer", child)
     screenshot(mac, path / "publication-unknown.png", title=TITLE)
 
     before = faults.counts()
@@ -190,6 +192,7 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
         allow_rebind()
         library.press(mac, child, "Open published bundle")
     wait(lambda: session.transcript_contains(mac, "Bundle ready"), "the checked runtime rebind", child)
+    wait(lambda: find(mac, HOST, "AXGroup"), "the rebound Studio host footer", child)
     studio.expect_editor(mac, child, NEWER)
     screenshot(mac, path / "bundle-ready.png", title=TITLE)
 
@@ -220,14 +223,18 @@ def drive(binary, path, size, endpoint, daemon_root, fixture_binary, faults, all
         if compact:
             pair(mac, child, credential, endpoint, host=REVIEW_HOST, name="Review an approved Project")
             open_capture(mac, child, compact)
+            wait(lambda: find(mac, REVIEW_HOST, "AXGroup"),
+                 "the verified copy-review host footer", child)
             copy_review(mac, child)
             replaced = run(fixture_binary, "--repair-approval", env["HOME"], REVIEW_HOST,
                            cwd=path, env=env, timeout=10, capture=True)
             assert "approved replacement verified de novo" in replaced
             wait(lambda: session.transcript_contains(mac, "original runtime approval or Project capture changed")
                  and not session.enabled_button(mac, "Create local copy and open")
-                 and not find(mac, "Open member", "AXPopUpButton"),
-                 "the open remote inventory retired after external approval replacement", child)
+                 and not find(mac, "Open member", "AXPopUpButton")
+                 and not find(mac, REVIEW_HOST, "AXGroup"),
+                 "the remote inventory and named footer retire after approval replacement",
+                 child)
             assert not list((path / "parent").iterdir())
             screenshot(mac, path / "copy-approval-replaced.png", title=TITLE)
             library.press(mac, child, "Cancel")
@@ -235,6 +242,7 @@ def drive(binary, path, size, endpoint, daemon_root, fixture_binary, faults, all
         with session.retained(mac, mac.window(TITLE)) as window:
             assert all(abs(a - b) <= 2 for a, b in zip(element_rect(mac, window)[2:], size))
         open_capture(mac, child, compact)
+        wait(lambda: find(mac, HOST, "AXGroup"), "the verified Studio host footer", child)
         copy_review(mac, child)
         screenshot(mac, path / "copy-review.png", title=TITLE)
         install_copy(mac, child, path / "collision")

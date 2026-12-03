@@ -421,6 +421,11 @@ let check_label snapshot =
   | Idle -> "Ready for Check"
 ;;
 
+let rebound_connected t =
+  Option.exists t.ready ~f:(fun binding ->
+    Option.is_some (C.initialization binding.connection))
+;;
+
 let verified t =
   Option.map t.ready ~f:(fun binding ->
     let label, can_check =

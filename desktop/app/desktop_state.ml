@@ -856,6 +856,7 @@ let status t =
         | Some (Opening | Recovering _) -> "Checking runtime"
         | _ -> "Runtime unavailable")
      | None -> "Runtime unavailable")
+  | Studio _ -> Desktop_studio.runtime_status t.studio
   | _ -> local_status t
 ;;
 
