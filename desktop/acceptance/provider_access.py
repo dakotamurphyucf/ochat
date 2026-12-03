@@ -207,8 +207,10 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
                 # profile draft, configure it, and explicitly move the host default.
                 choose_second_profile()
                 text("Available to select for this host")
+                (root / "complete-device").unlink()
                 begin()
                 text("TEST-ONLY")
+                (root / "complete-device").touch()
                 text("Signed in on this runtime.")
                 press("Set as default")
                 text("The host default changed for future requests.")
