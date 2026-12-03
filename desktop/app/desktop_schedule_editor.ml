@@ -68,18 +68,27 @@ let number_config field ~read_only =
 ;;
 
 let number_commands ~dismiss =
-  let command name label chord on_invoke =
+  let override key modifiers =
+    Shortcut.create
+      ~key
+      ~modifiers
+      ~priority:Override
+      ~text_input:Always
+      ~during_composition:false
+      ()
+    |> Or_error.ok_exn
+  in
+  let command name label shortcuts on_invoke =
     let id = Command.Id.of_string ("ochat.schedule." ^ name) |> Or_error.ok_exn in
-    let shortcut =
-      Shortcut.create ~key:chord ~priority:Override ~text_input:Always ()
-      |> Or_error.ok_exn
-    in
-    Command.create ~id ~label ~shortcuts:[ shortcut ] ~on_invoke () |> Or_error.ok_exn
+    Command.create ~id ~label ~shortcuts ~on_invoke () |> Or_error.ok_exn
   in
   (* Policy fields are validated from exact integer drafts. The native numeric
-     step grid is for presentation and must not normalize Return or a step. *)
-  [ command "keep-policy-draft" "Keep schedule value" "enter" (fun () -> Effect.Ignore)
-  ; command "dismiss-policy-field" "Dismiss schedule" "escape" dismiss
+     step grid must not normalize any Return binding. Marked text stays with
+     the focused editor so the input method can finish composing. *)
+  let commit_keys = List.map [ []; [ Shift ]; [ Primary ] ] ~f:(override "enter") in
+  [ command "keep-policy-draft" "Keep schedule value" commit_keys (fun () ->
+      Effect.Ignore)
+  ; command "dismiss-policy-field" "Dismiss schedule" [ override "escape" [] ] dismiss
   ]
   |> Command.Registry.create
   |> Or_error.ok_exn

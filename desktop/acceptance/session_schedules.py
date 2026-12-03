@@ -42,6 +42,7 @@ POLICY_GUIDANCE = "Enter a nonnegative grace period and a catch-up limit from 1 
 GRACE_FIELD = "Grace period (ms)"
 CATCH_UP_FIELD = "Maximum catch-up slots"
 REMOVAL = ("session.delete", "session.retained_delete")
+KEY_SHIFT = 1 << 17
 
 
 class ScheduleFacts:
@@ -252,6 +253,22 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             with suppress(RuntimeError):
                 mac.perform(node, "AXScrollToVisible")
         choose(mac, child, label, value)
+
+    def verify_policy_return_bindings(label, draft, *, can_save):
+        wait(lambda: session.focused(mac, label, "AXTextField"), f"{label} focused")
+        for name, modifiers in (("Return", 0), ("Shift+Return", KEY_SHIFT),
+                                ("Command+Return", KEY_COMMAND)):
+            panel_key(mac, session.RETURN, modifiers)
+            # The posted key is asynchronous. Sample over several UI polls
+            # before accepting that the raw native value stayed unchanged.
+            settle_at = monotonic() + 0.25
+
+            def retained():
+                assert session.field_equals(mac, label, "AXTextField", draft), (label, name, draft)
+                assert enabled("Save paused") == can_save, (label, name)
+                return monotonic() >= settle_at
+
+            wait(retained, f"{label} remains {draft} after {name}")
 
     def interval(*, validate=False):
         with session.retained(mac, mac.wait_find(TITLE, "Create schedule", "AXButton")) as opener:
@@ -475,18 +492,16 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         # Use the raw policy draft even when the native number control could clamp on Return.
         fill(CATCH_UP_FIELD, "33")
         wait(lambda: seen(POLICY_GUIDANCE) and not enabled("Save paused"), "out-of-range Catch up")
-        panel_key(mac, session.RETURN)
-        assert session.field_equals(mac, CATCH_UP_FIELD, "AXTextField", "33") and not enabled("Save paused")
+        verify_policy_return_bindings(CATCH_UP_FIELD, "33", can_save=False)
         fill(CATCH_UP_FIELD, "2")
         fill(GRACE_FIELD, "9223372036855")
         wait(lambda: seen(POLICY_GUIDANCE) and not enabled("Save paused"), "grace above exact bound")
         fill(GRACE_FIELD, "9223372036854")
         wait(lambda: enabled("Save paused"), "exact maximum grace is eligible")
         fill(GRACE_FIELD, "9223372036853")
-        wait(lambda: session.focused(mac, GRACE_FIELD, "AXTextField"), "precise grace draft focused")
-        panel_key(mac, session.RETURN)
-        assert session.field_equals(mac, GRACE_FIELD, "AXTextField", "9223372036853")
-        fill(GRACE_FIELD, "60000")
+        verify_policy_return_bindings(GRACE_FIELD, "9223372036853", can_save=True)
+        fill(GRACE_FIELD, "60001")
+        verify_policy_return_bindings(GRACE_FIELD, "60001", can_save=True)
         wait(lambda: enabled("Save paused") and not seen(POLICY_GUIDANCE), "complete authored calendar replacement")
         verify_sheet_footer("Edit paused schedule")
         capture("calendar-form")
@@ -499,7 +514,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                         and schedule_text("America/Chicago")
                         and schedule_text("Fresh run · authored worker"), "paused authored calendar readback")
         policy = edit["params"]["intent"]["action"]["capture"]["policy"]
-        assert policy["misfire"] == {"kind": "catch_up", "limit": 2} and policy["grace_ms"] == "60000"
+        assert policy["misfire"] == {"kind": "catch_up", "limit": 2} and policy["grace_ms"] == "60001"
         assert not provider_inputs(daemon, 3)
         capture("calendar-paused")
         click("Resume")
