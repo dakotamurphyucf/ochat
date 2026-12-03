@@ -180,10 +180,10 @@ let run_soft env environment =
         "strict readback lost the successor presented by its actual write";
       (match Soft.committed_checkpoint state ~predecessor:original with
        | Checkpointed witness ->
-         (match R.Checkpoint.recipe witness, R.Checkpoint.notes witness with
-          | Authored { soft_note = Some note; _ }, [ selected ] ->
+         (match R.Checkpoint.authored_note witness, R.Checkpoint.notes witness with
+          | Some note, [ selected ] ->
             Fixture.require
-              (Catalog.equal_selection selected note.created)
+              (Catalog.equal_selection selected note.selection)
               "stock soft cut did not use the exact immutable note creation"
           | _ -> Fixture.fail "stock rollover lost the authored checkpoint proof")
        | Archive_only _ -> Fixture.fail "stock soft gate did not commit a checkpoint");
