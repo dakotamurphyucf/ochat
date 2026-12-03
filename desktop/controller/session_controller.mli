@@ -200,7 +200,9 @@ module Selected : sig
 
   val acquire : controller -> binding:Binding.t -> (t, Agent_protocol.Error.t) result
 
-  (** [still_selected] is rechecked without yielding at actual request admission. *)
+  (** Verify the runtime's current authority in the request lane, where its
+      physical client still matches. [still_selected] must never suspend and is
+      rechecked after that verification. *)
   val acquire_current
     :  controller
     -> binding:Binding.t

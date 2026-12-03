@@ -62,6 +62,15 @@ module Selected_session : sig
     -> attachment_id:Agent_protocol.Id.Attachment.t
     -> t
 
+  (** Verify the external authority inside the physical request lane immediately
+      before dispatch. [verify] may suspend, must not use this connection, and
+      never substitutes for the non-suspending selection check. The lane checks
+      the selection again before writing. *)
+  val with_dispatch_verification
+    :  t
+    -> verify:(unit -> (unit, Agent_protocol.Error.t) result)
+    -> t
+
   val is_current : t -> bool
 
   (** The immutable proof at attachment admission. It supplies reply affinity

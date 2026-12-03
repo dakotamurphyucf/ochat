@@ -454,6 +454,13 @@ module Selected : sig
     -> still_selected:(unit -> bool)
     -> (t, Agent_protocol.Error.t) result
 
+  (** The verifier may suspend without using this connection. The physical lane
+      runs it before dispatch and rechecks the selected attachment afterward. *)
+  val with_dispatch_verification
+    :  t
+    -> verify:(unit -> (unit, Agent_protocol.Error.t) result)
+    -> t
+
   val reference : t -> Agent_protocol.Session_ref.t
   val generation : t -> int
 

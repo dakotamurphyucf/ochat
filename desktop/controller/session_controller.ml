@@ -1060,7 +1060,12 @@ module Selected = struct
   ;;
 
   let acquire_current controller ~binding ~still_selected =
-    acquire_with controller ~binding ~still_selected
+    let%map.Result selected = acquire_with controller ~binding ~still_selected in
+    let client =
+      Client.with_dispatch_verification selected.client ~verify:(fun () ->
+        verify_admission controller)
+    in
+    { selected with client }
   ;;
 
   let reference t = Client.reference t.client

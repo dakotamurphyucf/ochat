@@ -1471,6 +1471,10 @@ module Selected = struct
     | Some _, None | None, _ -> unavailable ()
   ;;
 
+  let with_dispatch_verification t ~verify =
+    { t with lane = Lane.with_dispatch_verification t.lane ~verify }
+  ;;
+
   let reference t = t.reference
   let generation t = t.generation
   let attachment_id t = t.attachment_id
