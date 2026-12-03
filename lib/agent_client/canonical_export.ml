@@ -45,7 +45,11 @@ let admit_metadata metadata ~revision ~limits =
   else Ok ()
 ;;
 
-let decode_snapshot json ~checkpoint =
+type disclosure =
+  | Require_full
+  | Preserve_projection
+
+let decode_snapshot json ~checkpoint ~disclosure =
   let open Result.Let_syntax in
   let%bind fields = P.Json_codec.fields json in
   let%bind snapshot =
@@ -66,9 +70,9 @@ let decode_snapshot json ~checkpoint =
     let%bind () =
       List.fold_result window.entries ~init:() ~f:(fun () entry ->
         poll ~checkpoint;
-        match entry.Public.History.body with
-        | Full _ -> Ok ()
-        | Visible _ | Redacted _ | Oversized _ ->
+        match disclosure, entry.Public.History.body with
+        | Preserve_projection, _ | Require_full, Full _ -> Ok ()
+        | Require_full, (Visible _ | Redacted _ | Oversized _) ->
           Error
             (P.Error.create
                Permission_denied
@@ -90,10 +94,10 @@ let admit_snapshot snapshot metadata ~session_id =
     (not (Int64.equal fields.revision metadata.P.Method_result.Export.session_revision))
     || not (Int64.equal fields.latest_event_sequence metadata.latest_event_sequence)
   then invalid "canonical export positions disagree with its metadata"
-  else Ok { snapshot; metadata }
+  else Ok (snapshot, metadata)
 ;;
 
-let read_exact ~session_id ~export ~download ~revision ~limits ~checkpoint =
+let read_exact ~session_id ~export ~download ~revision ~limits ~checkpoint ~disclosure =
   let open Result.Let_syntax in
   let%bind () =
     if Int64.(revision < zero)
@@ -117,19 +121,27 @@ let read_exact ~session_id ~export ~download ~revision ~limits ~checkpoint =
         ("invalid canonical export document: "
          ^ Sexp.to_string_hum (Document_schema.Error.sexp_of_t error)))
   in
-  let%bind snapshot = decode_snapshot json ~checkpoint in
+  let%bind snapshot = decode_snapshot json ~checkpoint ~disclosure in
   stage ~checkpoint (fun () -> admit_snapshot snapshot metadata ~session_id)
 ;;
 
-let read handle =
-  read_exact
-    ~session_id:(Session_handle.session_id handle)
-    ~export:(fun ~revision ->
-      Session_handle.export handle ~format:Json ~revision:(Some revision))
-    ~download:(Session_handle.download_blob handle)
+let read handle ~revision ~limits ~checkpoint =
+  let open Result.Let_syntax in
+  let%map snapshot, metadata =
+    read_exact
+      ~disclosure:Require_full
+      ~revision
+      ~limits
+      ~checkpoint
+      ~session_id:(Session_handle.session_id handle)
+      ~export:(fun ~revision ->
+        Session_handle.export handle ~format:Json ~revision:(Some revision))
+      ~download:(Session_handle.download_blob handle)
+  in
+  { snapshot; metadata }
 ;;
 
-let read_retained connection ~expected ~limits ~checkpoint =
+let read_retained_view connection ~expected ~limits ~checkpoint =
   let module Expected = P.Session_lifecycle.Expected in
   let reference = Expected.reference expected in
   let session_id = P.Session_ref.session_id reference in
@@ -165,8 +177,9 @@ let read_retained connection ~expected ~limits ~checkpoint =
       else stale ()
     in
     let open Result.Let_syntax in
-    let%bind result =
+    let%bind snapshot, _ =
       read_exact
+        ~disclosure:Preserve_projection
         ~session_id
         ~export
         ~download
@@ -177,9 +190,9 @@ let read_retained connection ~expected ~limits ~checkpoint =
     if
       current ()
       && Int.equal
-           (Public.Snapshot.fields result.snapshot).session.generation
+           (Public.Snapshot.fields snapshot).session.generation
            (Expected.generation expected)
-    then Ok result
+    then Ok snapshot
     else stale ()
   | None | Some _ -> stale ()
 ;;

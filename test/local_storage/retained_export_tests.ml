@@ -121,17 +121,14 @@ let%expect_test "archived retained export survives missing workspace without act
                     ~lifecycle_revision:P.Session_lifecycle.Revision.one
                   |> protocol_ok
                 in
-                C.Canonical_export.read_retained
+                C.Canonical_export.read_retained_view
                   client
                   ~expected
                   ~limits:Document_schema.Limits.default
                   ~checkpoint:Eio.Fiber.check
               in
               let snapshot =
-                checked original.generation
-                |> protocol_ok
-                |> C.Canonical_export.snapshot
-                |> P.Public.Snapshot.fields
+                checked original.generation |> protocol_ok |> P.Public.Snapshot.fields
               in
               let stale =
                 C.Connection.request_without_history
