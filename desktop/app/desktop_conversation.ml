@@ -1811,10 +1811,12 @@ let runs_access t : Runs.access =
 let observe_runs t = Runs.observe t.runs (runs_access t)
 let runs t = t.runs, runs_access t
 
-let reveal_fresh_run t id =
+let reveal_run t ~origin id =
   Inspector_state.open_section (D.Entry.inspector t.draft) Runs ~from_draft:false;
-  Runs.reveal t.runs (runs_access t) ~origin:Fresh_session id
+  Runs.reveal t.runs (runs_access t) ~origin id
 ;;
+
+let reveal_fresh_run t id = reveal_run t ~origin:Fresh_session id
 
 let verify_fresh_run t original ~still_selected =
   let open Result.Let_syntax in
