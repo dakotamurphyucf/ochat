@@ -383,10 +383,14 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential, *
         in_sidebar(mac, child, "Sessions")
         choose(mac, child, "Runtime host", name)
         press(mac, child, NAME)
-        wait(lambda: session.transcript_contains(mac, NAME)
-             and not session.find(mac, "Message", "AXTextArea"), "exact candidate under reduced grants")
+        wait(lambda: session.transcript_contains(mac, "Read-only session")
+             and session.transcript_contains(mac, "Borrowed host completed operation 3.")
+             and session.enabled_button(mac, "Session inspector"),
+             "the mounted read-only Conversation and its inspector opener")
+        assert not session.find(mac, "Message", "AXTextArea")
         if not session.enabled_button(mac, "Close inspector"):
-            press(mac, child, "Session inspector")
+            runtime_hosts.invoke_from_focus(mac, child, "Session inspector")
+        wait(lambda: session.enabled_button(mac, "Close inspector"), "the reader's open inspector")
         press_tab(mac, "Goals")
         wait(lambda: selected(mac, "Goals")
              and session.transcript_contains(mac, OBJECTIVE)
@@ -417,6 +421,7 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential, *
                  and focus_is(mac, "Goals", "AXRadioButton")
                  and session.transcript_contains(mac, OBJECTIVE),
                  "the keyboard returns to the authorized Goal")
+            screenshot(mac, directory / "goals-return-from-limited-run.png", title=TITLE)
         else:
             runtime_hosts.invoke_from_focus(mac, child, "View goal run")
             wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton"),
@@ -425,6 +430,11 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential, *
                  "authorized reader can inspect the linked terminal receipt")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
+    except Exception:
+        if child.poll() is None:
+            with suppress(Exception):
+                screenshot(mac, directory / f"goals-{case}-failed.png", title=TITLE)
+        raise
     finally:
         session.stop_owned(child)
 
