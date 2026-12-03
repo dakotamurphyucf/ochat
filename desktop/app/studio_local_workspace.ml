@@ -4,6 +4,7 @@ module App = Gpuio_eio.App
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 module Files = Studio_local_copy.Files
+module Name_error = Studio_file_edit.Name_error
 module Member = Source.Portable_path
 module Saved = Studio_workspace_files.Workspace_saved_capture
 
@@ -335,9 +336,11 @@ let create_chatmd t ~copy:id name ~on_result =
             ~authorized:(fun () -> List.exists t.local_copies ~f:(phys_equal copy))
             ~still_current:(fun () -> local_current t copy)
             ~on_selected:(fun () -> Effect.Ignore)
-        | Ok (Error error) -> on_result (Error (Studio_file_edit.describe error))
-        | Error error -> on_result (Error (Error.to_string_hum error)))
-  | Some _ | None -> on_result (Error "Select the original local working copy again.")
+        | Ok (Error error) ->
+          on_result (Error (Name_error.of_files error))
+        | Error error -> on_result (Error (Name_error.Failed (Error.to_string_hum error))))
+  | Some _ | None ->
+    on_result (Error (Name_error.Failed "Select the original local working copy again."))
 ;;
 
 let rename_chatmd t ~tab name ~on_result =
@@ -364,7 +367,9 @@ let rename_chatmd t ~tab name ~on_result =
               publish t))
         in
         on_result result)
-  | _ -> on_result (Error "Select a standalone ChatMD file in the working-copy root.")
+  | _ ->
+    on_result
+      (Error (Name_error.Failed "Select a standalone ChatMD file in the working-copy root."))
 ;;
 
 let local_project_request t (copy : local_copy) ~f ~on_ok =

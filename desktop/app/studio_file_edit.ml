@@ -90,11 +90,13 @@ let dismiss t request =
       t.changed ()))
 ;;
 
+let name_collision_message = "This name already exists in the working copy."
+
 let describe error =
   let message =
     match Files.Error.code error with
     | Missing -> "This file or folder is no longer available."
-    | Exists -> "This name already exists in the working copy."
+    | Exists -> name_collision_message
     | Changed -> "This file or folder changed on disk."
     | Denied -> "Access to this working-copy item was denied."
     | Unsupported_kind -> "Choose a regular file without symbolic or hard links."
@@ -118,6 +120,23 @@ let describe error =
       message
       (Path.to_string displaced)
 ;;
+
+module Name_error = struct
+  type t =
+    | Collision
+    | Failed of string
+
+  let message = function
+    | Collision -> name_collision_message
+    | Failed message -> message
+  ;;
+
+  let of_files error =
+    match Files.Error.code error, Files.Error.progress error with
+    | Exists, Unchanged -> Collision
+    | _ -> Failed (describe error)
+  ;;
+end
 
 let disk target = Files.observe target.files (member target)
 
@@ -429,7 +448,7 @@ let restore t target =
 
 let rename t target name ~check ~on_result =
   let on_rejected () =
-    on_result (Error "Select the original file again before renaming.")
+    on_result (Error (Name_error.Failed "Select the original file again before renaming."))
   in
   use ~on_rejected t target (fun () ->
     let open Effect.Let_syntax in
@@ -437,7 +456,7 @@ let rename t target name ~check ~on_result =
       target
       ~f:(fun () ->
         match check target.files (member target) with
-        | Error message -> Ok (Error message)
+        | Error message -> Ok (Error (Name_error.Failed message))
         | Ok () ->
           Files.rename_chatmd target.files ~expected:target.expected name
           |> Result.map ~f:Result.return)
@@ -462,7 +481,10 @@ let rename t target name ~check ~on_result =
             Documents.finish_local t.documents)
         in
         on_result
-          (Result.map_error result ~f:failure_message
+          (Result.map_error result ~f:(function
+             | Filesystem error -> Name_error.of_files error
+             | (Interrupted | Scope_closed) as error ->
+               Name_error.Failed (failure_message error))
            |> Result.join
            |> Result.map ~f:ignore)))
 ;;

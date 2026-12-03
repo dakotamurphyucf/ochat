@@ -24,12 +24,23 @@ val restore : t -> target -> unit Bonsai.Effect.t
 val has_backup : t -> target -> bool
 val has_backups : t -> bool
 
+(** A definite name collision leaves disk unchanged and calls for a different
+    spelling. Other failures carry their operation or recovery diagnostic. *)
+module Name_error : sig
+  type t =
+    | Collision
+    | Failed of string
+
+  val message : t -> string
+  val of_files : Files.Error.t -> t
+end
+
 val rename
   :  t
   -> target
   -> Files.Name.t
   -> check:(Files.t -> Source.Portable_path.t -> (unit, string) result)
-  -> on_result:((unit, string) result -> unit Bonsai.Effect.t)
+  -> on_result:((unit, Name_error.t) result -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
 module Review : sig

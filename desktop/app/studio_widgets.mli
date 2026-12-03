@@ -32,7 +32,8 @@ val icon
   -> 'action Gpuio.View.t
 
 val sheet_glyph
-  :  Ochat_desktop_ui.Resources.registered
+  :  ?form:bool
+  -> Ochat_desktop_ui.Resources.registered
   -> Ochat_desktop_ui.Resources.Icon.t
   -> 'action Gpuio.View.t
 

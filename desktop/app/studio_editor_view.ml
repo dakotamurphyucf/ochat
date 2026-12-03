@@ -333,8 +333,8 @@ let close_sheet studio ~resources ~compact =
         if discard
         then sprintf "Discard the unsaved edits in %s and close its tab?" (Tab.label tab)
         else
-          "Keep this draft in the local working copy so you can reopen it from Explorer. \
-           Saving and publishing remain separate actions."
+          "Keep this draft available from Explorer until you quit OChat. Use Save to \
+           write it to disk."
       in
       Confirmation_sheet.create_with_content
         ~key:(key (sprintf "studio-close-%d-%b" (Tab.id tab) discard))

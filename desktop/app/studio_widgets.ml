@@ -66,14 +66,15 @@ let icon resources glyph ~size tone =
   Resources.icon resources glyph ~size ~color:(Theme.color tone) ()
 ;;
 
-let sheet_glyph resources glyph =
+let sheet_glyph ?(form = false) resources glyph =
+  let size, radius = if form then 42., 13. else 34., 8. in
   View.row
     ~style:
       (css
-         [ Width (px 34.)
-         ; Height (px 34.)
+         [ Width (px size)
+         ; Height (px size)
          ; Shrink 0.
-         ; Radius 8.
+         ; Radius radius
          ; Align_items Center
          ; Justify_content Center
          ; fill (rgb 0x343147)

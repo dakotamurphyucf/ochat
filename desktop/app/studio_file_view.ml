@@ -6,6 +6,7 @@ module Studio = Desktop_studio
 module Docs = Studio.Documents
 module Tab = Docs.Tab
 module Edits = Studio_file_edit
+module Name_error = Edits.Name_error
 module Review = Edits.Review
 module Files = Docs.Files
 module Input = Gpuio_eio.Text_input
@@ -32,7 +33,7 @@ type form =
   ; mutable text : string
   ; mutable busy : bool
   ; mutable awaiting_initial_focus : bool
-  ; mutable issue : string option
+  ; mutable issue : Name_error.t option
   }
 
 let px = Length.px_exn
@@ -40,10 +41,18 @@ let css = Style.create_exn
 let key = Key.of_string_exn
 
 let name form =
-  match form.operation with
-  | Rename _ when String.equal form.initial form.text ->
+  match form.issue, form.operation with
+  | Some Collision, _ -> Or_error.error_string (Name_error.message Collision)
+  | _, Rename _ when String.equal form.initial form.text ->
     Or_error.error_string "Enter a different file name."
-  | Create _ | Rename _ -> Files.Name.create form.text
+  | _, (Create _ | Rename _) -> Files.Name.create form.text
+;;
+
+let set_name form text =
+  if not (String.equal form.text text)
+  then (
+    form.text <- text;
+    form.issue <- None)
 ;;
 
 let mounted studio (form : form) =
@@ -65,10 +74,11 @@ let submit studio forms form text =
       if form.busy || not (active forms form && mounted studio form)
       then None
       else (
-        form.text <- text;
+        set_name form text;
         match name form with
         | Error error ->
-          form.issue <- Some (Error.to_string_hum error);
+          if Option.is_none form.issue
+          then form.issue <- Some (Name_error.Failed (Error.to_string_hum error));
           Var.set forms (Some form);
           None
         | Ok name ->
@@ -86,8 +96,8 @@ let submit studio forms form text =
         then (
           match result with
           | Ok () -> Var.set forms None
-          | Error message ->
-            form.issue <- Some message;
+          | Error issue ->
+            form.issue <- Some issue;
             form.busy <- false;
             Var.set forms (Some form)))
     in
@@ -107,8 +117,7 @@ let observe_name window forms form snapshot =
         let composing = Option.is_some (Text_input.Snapshot.composition snapshot) in
         if (not composing) && not (String.equal form.text text)
         then (
-          form.text <- text;
-          form.issue <- None;
+          set_name form text;
           Var.set forms (Some form));
         if form.awaiting_initial_focus && Text_input.Snapshot.focused snapshot
         then (
@@ -143,19 +152,17 @@ let observe_name window forms form snapshot =
       ~f:ignore
 ;;
 
-let render_form studio ~window forms form editor ~compact =
-  let title, confirm_label =
+let render_form studio ~window ~resources forms form editor ~compact =
+  let title, confirm_label, glyph =
     match form.operation with
-    | Create _ -> "New ChatMD file", "Create and open"
-    | Rename _ -> "Rename ChatMD file", "Rename"
+    | Create _ -> "New ChatMD file", "Create and open", Resources.Icon.File_text
+    | Rename _ -> "Rename ChatMD file", "Rename", Resources.Icon.Pencil
   in
   let issue =
-    if String.equal form.initial form.text
-    then form.issue
-    else
-      Option.first_some
-        form.issue
-        (Result.error (name form) |> Option.map ~f:Error.to_string_hum)
+    match form.issue with
+    | Some error -> Some (Name_error.message error)
+    | None when String.equal form.initial form.text -> None
+    | None -> Result.error (name form) |> Option.map ~f:Error.to_string_hum
   in
   let content =
     View.column
@@ -175,6 +182,7 @@ let render_form studio ~window forms form editor ~compact =
     ~key:(Key.of_int form.id)
     ~title
     ~standard:true
+    ~leading:(Studio_widgets.sheet_glyph ~form:true resources glyph)
     ~width:468.
     ?subtitle:
       (Option.map (Studio.view studio).local ~f:(fun (name, _) ->
@@ -426,7 +434,7 @@ let component studio ~window ~open_copy graph =
         match current with
         | Some form ->
           Option.map (Map.find inputs form.id) ~f:(fun input ->
-            render_form studio ~window forms form input ~compact)
+            render_form studio ~window ~resources forms form input ~compact)
         | None ->
           let edit = Studio.file_edits studio in
           Option.map (Edits.review edit) ~f:(fun review ->

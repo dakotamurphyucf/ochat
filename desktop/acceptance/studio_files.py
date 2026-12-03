@@ -80,8 +80,9 @@ def exercise_files(mac, child, folder, output, width):
          "typing replaces the selected basename and keeps the suffix", child)
     form_name(mac, "existing.chatmd")
     library.press(mac, child, "Create and open")
-    wait(lambda: session.transcript_contains(mac, "This name already exists"),
-         "no-clobber conflict in the retained form", child)
+    wait(lambda: session.transcript_contains(mac, "This name already exists")
+         and not session.enabled_button(mac, "Create and open"),
+         "disabled confirmation for the known no-clobber conflict", child)
     screenshot(mac, output / "create-collision.png", title=TITLE)
     assert (folder / "existing.chatmd").read_text() == "Existing member\n"
 
@@ -147,6 +148,8 @@ def exercise_files(mac, child, folder, output, width):
     screenshot(mac, output / "dirty-close.png", title=TITLE)
     panel_key(mac, KEY_ESCAPE)
     check_editor(DRAFT)
+    wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE),
+         "dirty-close Cancel restored the source editor", child)
     panel_key(mac, CLOSE, COMMAND)
     library.press(mac, child, "Keep draft and close")
     wait(lambda: not find(mac, studio.EDITOR, studio.ROLE), "the retained draft to detach", child)

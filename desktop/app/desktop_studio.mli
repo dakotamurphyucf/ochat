@@ -30,14 +30,14 @@ val create_chatmd
   :  t
   -> copy:int
   -> Documents.Files.Name.t
-  -> on_result:((unit, string) result -> unit Bonsai.Effect.t)
+  -> on_result:((unit, Studio_file_edit.Name_error.t) result -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
 val rename_chatmd
   :  t
   -> tab:Documents.Tab.t
   -> Documents.Files.Name.t
-  -> on_result:((unit, string) result -> unit Bonsai.Effect.t)
+  -> on_result:((unit, Studio_file_edit.Name_error.t) result -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
 val refresh_authority : t -> unit
