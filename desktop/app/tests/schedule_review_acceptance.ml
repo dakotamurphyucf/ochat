@@ -5,7 +5,7 @@ module Review = Desktop_schedule_review
 
 let ok = function
   | Ok value -> value
-  | Error _ -> failwith "expected Ok"
+  | Error error -> raise_s [%sexp (error : P.Error.t)]
 ;;
 
 let reference =
@@ -26,7 +26,7 @@ let basis : P.Recurrence_query.Basis.t =
   ; lifecycle_revision = P.Session_lifecycle.Revision.one
   ; automatic = true
   ; source =
-      Some (P.Run_source.create ~observer ~generation:0 ~installation_epoch:0L |> ok)
+      Some (P.Run_source.create ~observer ~generation:0 ~installation_epoch:1L |> ok)
   ; availability = Active
   }
 ;;
