@@ -415,7 +415,7 @@ let issue t access ?form ~still_selected intent ~replaying =
      | Uncertain _ -> ());
     result
   in
-  let apply result =
+  let apply (result : Intent.outcome) =
     if
       Int.equal visible_at_issue t.epoch
       && Option.is_some (snapshot t access)
