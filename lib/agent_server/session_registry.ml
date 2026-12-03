@@ -1849,6 +1849,37 @@ let try_publication_lock t f =
   else Error (lifecycle_conflict "session publication is concurrently busy")
 ;;
 
+let read_indexed_checked t session_id ~f =
+  let module Entry = Agent_store.Session_index.Entry in
+  let open Result.Let_syntax in
+  let unavailable () = Error (lifecycle_conflict "indexed session changed during read") in
+  let capture () =
+    if
+      Atomic.get t.closing
+      || Option.is_some (find t session_id)
+      || Map.mem t.reservations session_id
+      || cleanup_pending t session_id
+    then unavailable ()
+    else (
+      match Map.find t.indexed session_id with
+      | Some entry when not entry.archived -> Ok entry
+      | Some _ | None -> unavailable ())
+  in
+  let current expected =
+    match capture () with
+    | Ok entry when Entry.equal expected entry -> Ok ()
+    | Ok _ | Error _ -> unavailable ()
+  in
+  with_read_snapshot t ~capture ~check_current:current (fun entry ->
+    let%map value = f entry in
+    let check () =
+      if Int.equal t.domain (Stdlib.Domain.self () :> int)
+      then try_publication_lock t (fun () -> current entry)
+      else unavailable ()
+    in
+    value, check)
+;;
+
 let await_loaded_retention t entry ~check_current =
   let open Result.Let_syntax in
   let unavailable () =

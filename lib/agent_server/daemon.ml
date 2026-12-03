@@ -2145,6 +2145,7 @@ let compose
       | Session_run_start _
       | Recurrence_control _
       | Recovery_enable _
+      | Recovery_note_shared_read _
       | Recovery_note_shares _
       | Recovery_rollover _
       | Recovery_followup _

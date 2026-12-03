@@ -252,6 +252,7 @@
   recovery_window_operator
   recovery_followup_operator
   recovery_note_share_operator
+  recovery_note_shared_operator
   command_handler
   observed_session_attach
   dispatcher)

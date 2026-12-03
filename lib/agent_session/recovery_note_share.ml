@@ -22,15 +22,24 @@ let find_grant state (reference : Reference.t) =
   else None
 ;;
 
-let resolve t ~source_generation ~recipient ~reference ~now =
+let resolve_until t ~source_generation ~recipient ~reference ~now =
   let state = D.Extension_carrier.value t in
   match find_grant state reference with
-  | Some grant
-    when Int.equal source_generation grant.source_generation
-         && Incarnation.equal recipient grant.recipient
-         && P.Timestamp.compare now grant.issued_at >= 0
-         && P.Timestamp.compare now grant.expires_at < 0 -> Ok grant.selection
+  | Some grant when Int.equal source_generation grant.source_generation
+                    && Incarnation.equal recipient grant.recipient ->
+    let check_time ~now =
+      if P.Timestamp.compare now grant.issued_at >= 0
+         && P.Timestamp.compare now grant.expires_at < 0
+      then Ok ()
+      else unavailable_result ()
+    in
+    let%map.Result () = check_time ~now in
+    grant.selection, check_time
   | Some _ | None -> unavailable_result ()
+;;
+
+let resolve t ~source_generation ~recipient ~reference ~now =
+  resolve_until t ~source_generation ~recipient ~reference ~now |> Result.map ~f:fst
 ;;
 
 let check_unchanged previous ~incoming =

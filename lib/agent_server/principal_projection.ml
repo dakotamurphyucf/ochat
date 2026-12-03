@@ -500,6 +500,10 @@ let project_result principal = function
     | Goal_query _
     | Recurrence_query _ ) as value ->
     operator_result value ~has_required_scope:(has principal View_session_transcript)
+  | Recovery_note_shared_read _ as value ->
+    if has principal View_session_transcript
+    then operator_result value ~has_required_scope:true
+    else Error (P.Recovery_note_shared_read.unavailable ())
   | Recovery_note_shares _ as value ->
     operator_result
       value

@@ -1,6 +1,7 @@
 open! Core
 module P = Agent_protocol
 module W = P.Recovery_note_share_control
+module Read = P.Recovery_note_shared_read
 module Operator = Agent_client.Recovery_windows.Note_shares
 module Handle = Agent_client.Session_handle
 module Connection = Agent_client.Connection
@@ -345,6 +346,8 @@ let run env environment =
              require
                (exact_receipt historical first_receipt)
                "original create replay changed after its grant was withdrawn";
+             let denied = expect_error (disclose historical.reference) ~code:Permission_denied in
+             assert_same failure denied;
              let revoked_outcome =
                read ~id:"operator-recipient-revoked" historical.reference
              in
@@ -371,6 +374,15 @@ let run env environment =
              require
                (String.is_substring logged ~substring:"session.recovery.notes.share")
                "source grant operation was missing from redacted audit";
+             let recipient_audit =
+               match F.request second (Audit_read { page; session_id = Some recipient.id;
+                   principal_id = None; minimum_level = None; name_prefix = None }) with
+               | Audit_read items -> Jsonaf.to_string (`Array (List.map items.items ~f:P.Audit.to_json))
+               | _ -> F.fail "unexpected recipient audit reply"
+             in
+             require
+               (not (String.is_substring recipient_audit ~substring:Read.method_name))
+               "private read was recorded in the recipient audit";
              let response = F.get second source.id in
              let projected =
                P.Public.Snapshot.Fields.sexp_of_t response |> Sexp.to_string

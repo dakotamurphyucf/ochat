@@ -15563,6 +15563,55 @@ module Recovery_note_shares = struct
       ~f
   ;;
 
+  let prepare_selected_read t ~(recipient : Session_registry.entry) ~access reference =
+    let open Result.Let_syntax in
+    let source = Share.Reference.source reference in
+    let source_id = P.Session_ref.session_id source in
+    let%bind recipient_session = session t recipient |> hide_denial in
+    let%bind reader =
+      Actor.reader_for_selected_operator
+        recipient.actor
+        ~access
+        ~check_owner:(check_owner t recipient ~session:recipient_session)
+      |> hide_denial
+    in
+    if
+      (not (P.Id.Server.equal (S.server_id t.store) (P.Session_ref.server_id source)))
+      || P.Session_ref.equal source recipient_session
+    then unavailable ()
+    else (
+      let prepare () =
+        match Session_registry.find t.registry source_id with
+        | Some entry ->
+          let%map disclosure =
+            Actor.select entry.actor ~check_owner:(check_owner t entry ~session:source)
+              ~reader reference
+          in
+          fun () -> Actor.materialize disclosure
+        | None ->
+          let%map disclosure, current =
+            Session_registry.read_indexed_checked t.registry source_id ~f:(fun indexed ->
+              with_read_handle t indexed (fun handle ->
+                let%bind state =
+                  read_owned_session_with_archives
+                    ~check_source:false t handle Defer_archive_reads
+                in
+                let observed = Agent_session.Session_state.summary state in
+                if P.Id.Session.equal observed.id source_id
+                   && Int.equal observed.generation indexed.session.generation
+                   && Int64.equal observed.revision indexed.session.revision
+                then Actor.select_indexed state ~owner:source ~reader ~now:(fun () -> now t) reference
+                else unavailable ()))
+          in
+          fun () ->
+            let%bind () = current () in
+            Actor.materialize disclosure
+      in
+      let timeout = Eio.Time.Timeout.seconds (Eio.Stdenv.mono_clock t.env) 5. in
+      try Eio.Time.Timeout.run_exn timeout prepare |> hide_denial with
+      | Eio.Time.Timeout -> unavailable ())
+  ;;
+
   let with_operation_disclosure t ~recipient ~operation_id reference ~f =
     with_reader_disclosure
       t

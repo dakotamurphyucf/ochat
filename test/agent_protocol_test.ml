@@ -744,6 +744,7 @@ let architecture_methods =
   ; "session.recovery.enable"
   ; "session.recovery.followup"
   ; "session.recovery.notes.inspect"
+  ; "session.recovery.notes.read_shared"
   ; "session.recovery.notes.revoke_share"
   ; "session.recovery.notes.share"
   ; "session.recovery.query"

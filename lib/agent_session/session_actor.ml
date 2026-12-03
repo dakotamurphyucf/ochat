@@ -66989,6 +66989,50 @@ module Recovery_note_shares = struct
     Reader witness
   ;;
 
+  let reader_for_selected_operator t ~access ~check_owner =
+    let module P = Agent_protocol in
+    let open Result.Let_syntax in
+    let unavailable () = Error (Recovery_note_share.unavailable ()) in
+    let observe () =
+      let%bind incarnation = recovery_share_incarnation t ~check_owner in
+      let%bind _, checked = recovery_note_access t ~access ~effect_kind:Read in
+      match checked with
+      | Operator { attachment_id = Some id; _ }
+        when List.exists t.state.attachments ~f:(fun attachment ->
+          P.Id.Attachment.equal id attachment.id) -> Ok incarnation
+      | Operator _ | Native _ -> unavailable ()
+    in
+    let%map witness = recovery_share_witness observe |> recovery_share_unavailable in
+    Reader witness
+  ;;
+
+  let select_indexed (state : Session_state.t) ~owner ~reader:(Reader reader) ~now reference =
+    let module S = Recovery_note_share in
+    let module C = Recovery_notes.Catalog in
+    let open Result.Let_syntax in
+    let unavailable = S.unavailable in
+    let%bind () = reader.check_current () in
+    let%bind ledger = Result.of_option state.recovery_note_shares ~error:(unavailable ()) in
+    let%bind catalog = Result.of_option state.recovery_notes ~error:(unavailable ()) in
+    if not (Agent_protocol.Session_ref.equal (S.owner ledger) owner)
+    then Error (unavailable ())
+    else (
+      let%bind () = Recovery_note_session.check_owner state.recovery_notes ~owner in
+      let%bind selection, check_time =
+        S.resolve_until
+          ledger
+          ~source_generation:state.identity.generation
+          ~recipient:reader.incarnation
+          ~reference
+          ~now:(now ())
+      in
+      let%map content = C.read catalog selection |> recovery_share_unavailable in
+      Disclosure (fun () ->
+        let%bind () = reader.check_current () in
+        let%map () = check_time ~now:(now ()) in
+        content))
+  ;;
+
   let reader_for_delivery t ~operation_id ~check_owner =
     let module P = Agent_protocol in
     let open Result.Let_syntax in

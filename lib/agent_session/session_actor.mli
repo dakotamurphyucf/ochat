@@ -4191,6 +4191,25 @@ module Recovery_note_shares : sig
     -> check_owner:check_owner
     -> (reader, Agent_protocol.Error.t) result
 
+  (** Exact operator read requires an actual attachment of the current
+      recipient, including when it is read-only. Recheck on every disclosure. *)
+  val reader_for_selected_operator
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> (reader, Agent_protocol.Error.t) result
+
+  (** Retain only one bounded note from an immutable indexed selection. The
+      caller must independently recheck the exact indexed ownership before
+      materializing, without a yield. The recipient and clock are checked here. *)
+  val select_indexed
+    :  Session_state.t
+    -> owner:Agent_protocol.Session_ref.t
+    -> reader:reader
+    -> now:(unit -> Agent_protocol.Timestamp.t)
+    -> Recovery_note_share.Reference.t
+    -> (disclosure, Agent_protocol.Error.t) result
+
   (** Fresh protected provider-input admission for this actual running foreground
       operation. Checks its physical current operation custody and original
       authenticated transcript scope on each use, even after a native callback

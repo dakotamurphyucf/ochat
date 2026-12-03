@@ -184,6 +184,17 @@ val with_indexed_retention_read
   -> f:(Agent_store.Session_index.Entry.t -> ('a, Agent_protocol.Error.t) Result.t)
   -> ('a, Agent_protocol.Error.t) Result.t
 
+(** Read one current, unarchived indexed entry without loading an Actor. The
+    callback runs outside the registry mutex under a read lease. The final
+    nonyielding guard rejects changed or replaced index bindings, concurrent
+    lifecycle work, pending cleanup and shutdown. It must guard delivery of
+    private data derived from this exact retained observation. *)
+val read_indexed_checked
+  :  t
+  -> Agent_protocol.Id.Session.t
+  -> f:(Agent_store.Session_index.Entry.t -> ('a, Agent_protocol.Error.t) result)
+  -> ('a * (unit -> (unit, Agent_protocol.Error.t) result), Agent_protocol.Error.t) result
+
 (** Same immutable authorization/IO boundary as [read_state]. Loaded state and
     transient calls are captured atomically in one mailbox turn; stored reads
     advertise Unavailable rather than inventing empty live-call state. *)

@@ -1332,6 +1332,7 @@ type recovery_command =
   | Inspect_rollover of P.Recovery_rollover_control.Inspect.t
   | Request_rollover of P.Recovery_rollover_control.Request.t
   | Control_followup of P.Recovery_followup.t
+  | Read_shared_note of P.Recovery_note_shared_read.Request.t
   | Note_shares of P.Recovery_note_share_control.Request.t
 
 let recovery_command = function
@@ -1343,6 +1344,7 @@ let recovery_command = function
   | Inspect_rollover request -> P.Command.Recovery_status request
   | Request_rollover request -> P.Command.Recovery_rollover request
   | Control_followup request -> P.Command.Recovery_followup request
+  | Read_shared_note request -> P.Command.Recovery_note_shared_read request
   | Note_shares request -> P.Command.Recovery_note_shares request
 ;;
 

@@ -176,6 +176,13 @@ module Selected : sig
       -> (Wire.Receipt.t, Agent_protocol.Error.t) result
   end
 
+  (** Explicitly read one exact recipient-private grant. Retiring this selection
+      retires an in-flight reply. No reconnect cache or transferable read proof. *)
+  val read_shared_note
+    :  t
+    -> Agent_protocol.Recovery_note_shared_read.Request.t
+    -> (Agent_protocol.Recovery_note_shared_read.Reply.t, Agent_protocol.Error.t) result
+
   (** Inspect or resolve the retained follow-up using this connection's owner writer.
       If delivery is uncertain, inspect its current phase before choosing another action. *)
   val followup

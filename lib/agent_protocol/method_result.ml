@@ -427,6 +427,7 @@ type t =
   | Recovery_status of (Recovery_rollover_control.Status.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.Reply.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Reply.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Response.t[@sexp.opaque])
   | Goal_query of (Goal_query.Result.t[@sexp.opaque])
   | Goal_control of (Goal_control.Result.t[@sexp.opaque])
@@ -529,6 +530,7 @@ let method_name = function
   | Recovery_status _ -> Recovery_rollover_control.Inspect.method_name
   | Recovery_rollover _ -> Recovery_rollover_control.Request.method_name
   | Recovery_followup _ -> Recovery_followup.method_name
+  | Recovery_note_shared_read _ -> Recovery_note_shared_read.method_name
   | Recovery_note_shares v -> Recovery_note_share_control.Response.method_name v
   | Goal_query result -> Goal_query.Result.method_name result
   | Goal_control result -> Goal_control.Result.method_name result
@@ -633,6 +635,7 @@ let to_json = function
   | Recovery_status v -> Recovery_rollover_control.Status.to_json v
   | Recovery_rollover v -> Recovery_rollover_control.Receipt.to_json v
   | Recovery_followup v -> Recovery_followup.Reply.to_json v
+  | Recovery_note_shared_read v -> Recovery_note_shared_read.Reply.to_json v
   | Recovery_note_shares v -> Recovery_note_share_control.Response.to_json v
   | Goal_query result -> Goal_query.Result.payload result
   | Goal_control result -> Goal_control.Result.payload result
@@ -886,6 +889,11 @@ let decoders =
     , fun result ->
         Recurrence_query.Result.of_method_and_result ~method_ ~result
         |> Result.map ~f:(fun result -> Recurrence_query result) ))
+  @ [ ( Recovery_note_shared_read.method_name
+      , fun result ->
+          Recovery_note_shared_read.Reply.of_json result
+          |> Result.map ~f:(fun value -> Recovery_note_shared_read value) )
+    ]
   @ List.map Recovery_note_share_control.Request.methods ~f:(fun method_ ->
     ( method_
     , fun result ->

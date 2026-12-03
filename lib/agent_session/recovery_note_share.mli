@@ -73,6 +73,20 @@ val resolve
   -> now:Agent_protocol.Timestamp.t
   -> (Recovery_notes.Catalog.selection, Agent_protocol.Error.t) result
 
+(** Same selection plus the issued-at/expiry check. This time check is
+    sufficient only while the exact immutable source snapshot is still current.
+    Loaded sources must resolve against their live ledger again. *)
+val resolve_until
+  :  t
+  -> source_generation:int
+  -> recipient:Incarnation.t
+  -> reference:Reference.t
+  -> now:Agent_protocol.Timestamp.t
+  -> ( Recovery_notes.Catalog.selection
+       * (now:Agent_protocol.Timestamp.t -> (unit, Agent_protocol.Error.t) result)
+     , Agent_protocol.Error.t )
+     result
+
 (** Validates and preserves the private carrier, including bounded unknown data. *)
 val to_json : t -> (Jsonaf.t, Agent_protocol.Error.t) result
 

@@ -999,6 +999,20 @@ module Recovery_note_shares : sig
           -> ('a, Agent_protocol.Error.t) result)
     -> ('a, Agent_protocol.Error.t) result
 
+  (** Prepare one explicit read for a real selected operator attachment. A
+      loaded source uses its live Actor; an indexed source is read under its
+      immutable checked Store Handle without recovering or activating it.
+      Release only by calling the nonyielding closure immediately before output;
+      it checks both original owners, attachment, grant and exact revision. *)
+  val prepare_selected_read
+    :  t
+    -> recipient:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> Agent_session.Recovery_note_share.Reference.t
+    -> ( (unit -> (Recovery_notes.Catalog.Content.t, Agent_protocol.Error.t) result)
+       , Agent_protocol.Error.t )
+       result
+
   (** Protected provider input uses the exact still-running recipient operation
       and its live original custody instead of a completed native tool borrow. *)
   val with_operation_disclosure

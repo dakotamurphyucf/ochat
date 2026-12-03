@@ -219,6 +219,18 @@ module Selected = struct
   let request_rollover = request_rollover_on
   let followup = followup_on
 
+  let read_shared_note t request =
+    let module W = P.Recovery_note_shared_read in
+    let open Result.Let_syntax in
+    let%bind result = send t ~feature:W.feature request.W.Request.recipient.session
+      (Read_shared_note request) in
+    match result with
+    | Recovery_note_shared_read reply ->
+      let%map () = W.Reply.validate reply ~request in
+      reply
+    | _ -> Error (P.Error.invalid_request "unexpected shared recovery note reply")
+  ;;
+
   module Note_shares = struct
     module Wire = Note_shares_on.Wire
 

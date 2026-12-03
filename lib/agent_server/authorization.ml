@@ -18,7 +18,8 @@ let required_scope = function
   | Command_receipt _
   | Protocol_ping _
   | Server_info
-  | Server_health _ -> None
+  | Server_health _
+  | Recovery_note_shared_read _ -> None
   | Instructions request ->
     Some
       (match request with

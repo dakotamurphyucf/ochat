@@ -225,6 +225,10 @@ let for_command ~session ~attachment_id command =
       }
       (same_reference (P.Recovery_followup.session request)
        && same_attachment request.attachment_id)
+  | Recovery_note_shared_read { recipient; _ } ->
+    select
+      (read ~feature:P.Recovery_note_shared_read.feature ())
+      (same_reference recipient.session && same_attachment recipient.attachment_id)
   | Recovery_note_shares request ->
     let source = P.Recovery_note_share_control.Request.source request in
     let writes =
