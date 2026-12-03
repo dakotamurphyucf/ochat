@@ -239,3 +239,78 @@ let%expect_test
     true true
     |}]
 ;;
+
+let%expect_test "publish one complete working-copy directory and retain normal saves" =
+  Eio_main.run (fun env ->
+    let folder =
+      Eio_unix.run_in_systhread (fun () ->
+        Core_unix.mkdtemp "/tmp/ochat-studio-copy-XXXXXX")
+    in
+    let fixture = Eio.Path.(env#fs / folder) in
+    Fun.protect
+      ~finally:(fun () -> Eio.Path.rmtree fixture)
+      (fun () ->
+         Eio.Switch.run (fun sw ->
+           let root = Eio.Path.open_dir ~sw fixture in
+           let files = Files.create root ~max_bytes:1024 |> ok in
+           let materialize ?(still_current = Fn.const true) name members =
+             let name = Files.Copy_name.create name |> Or_error.ok_exn in
+             let members =
+               List.map members ~f:(fun (path, contents) ->
+                 { Files.path = member path; contents })
+             in
+             Files.materialize
+               files
+               ~sw
+               ~name
+               ~members
+               ~still_current
+               ~authorize_publish:(Fn.const true)
+           in
+           let members =
+             [ "review.project.json", "{}"; "src/entry.chatml", "original" ]
+           in
+           Eio.Path.symlink Eio.Path.(root / "Linked") ~link_to:"absent";
+           show_error (materialize "Linked" members);
+           print_endline (Eio.Path.read_link Eio.Path.(root / "Linked"));
+           show_error (materialize "Collision" [ "A/x", "1"; "a/y", "2" ]);
+           show_error (materialize "Collision" [ "src", "1"; "src/nested", "2" ]);
+           let checks = ref 0 in
+           show_error
+             (materialize "Retired" members ~still_current:(fun () ->
+                incr checks;
+                Int.equal !checks 1));
+           let ready, signal = Eio.Promise.create () in
+           Eio.Fiber.first
+             (fun () ->
+                ignore
+                  (materialize "Cancelled" members ~still_current:(fun () ->
+                     Eio.Promise.resolve signal ();
+                     true)
+                   : (Files.t, Files.Error.t) result))
+             (fun () -> Eio.Promise.await ready);
+           print_s
+             [%sexp
+               (List.sort (Eio.Path.read_dir root) ~compare:String.compare : string list)];
+           let workspace = materialize "Review" members |> ok in
+           let entry = member "src/entry.chatml" in
+           let before = Files.observe workspace entry |> ok in
+           printf "%S\n" (Observed.contents before);
+           ignore
+             (Files.replace workspace ~expected:before ~contents:"edited π\r\n" |> ok
+              : Observed.t);
+           show_error (materialize "Review" members);
+           printf "%S\n" (Eio.Path.load Eio.Path.(root / "Review/src/entry.chatml")))));
+  [%expect
+    {|
+    (Exists Unchanged)
+    absent
+    (Invalid_member Unchanged)
+    (Invalid_member Unchanged)
+    (Denied Unchanged)
+    (Linked)
+    "original"
+    (Exists Unchanged)
+    "edited \207\128\r\n"
+    |}]
+;;

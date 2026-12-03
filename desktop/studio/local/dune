@@ -1,5 +1,6 @@
 (library
  (name studio_workspace_files)
+ (private_modules workspace_copy_plan)
  (enabled_if
   (= %{env:OCHAT_DESKTOP=false} true))
  (libraries

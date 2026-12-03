@@ -105,3 +105,14 @@
  (inline_tests)
  (preprocess
   (pps ppx_jane ppx_expect)))
+
+(library
+ (name studio_remote_working_copy_tests)
+ (modules remote_working_copy_test)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core core_unix eio eio.unix eio_main ochat.agent_client ochat.agent_protocol
+  ochat.source studio_remote_working_copy studio_test_fixture studio_workspace_files
+  studio_workspace_sources)
+ (inline_tests (modes native))
+ (preprocess (pps ppx_jane ppx_expect)))

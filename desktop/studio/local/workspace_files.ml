@@ -152,6 +152,12 @@ external rename_exclusive
   -> unit
   = "ochat_workspace_file_rename_exclusive"
 
+external has_entry_count
+  :  Native_unix.file_descr
+  -> int
+  -> bool
+  = "ochat_workspace_directory_has_entry_count"
+
 external can_exchange
   :  Native_unix.file_descr
   -> bool
@@ -652,6 +658,175 @@ let replace t ~expected ~contents =
     ~parent_sync_allowed:true
     ~before_rename:ignore
     ~after_rename:ignore
+;;
+
+module Copy_plan = Workspace_copy_plan
+
+type copy_member = Copy_plan.member =
+  { path : Path.t
+  ; contents : string
+  }
+
+module Copy_name = struct
+  type t = Path.t
+
+  let create name =
+    if (not (Copy_plan.component name)) || String.is_prefix name ~prefix:".ochat-save-"
+    then Or_error.error_string "Choose a new working-copy folder name."
+    else Path.create name
+  ;;
+
+  let to_string = Path.to_string
+end
+
+type copied =
+  | Copied_file of string * Metadata.t * copy_member
+  | Copied_directory of string * Metadata.t * copied list ref
+
+let require_identity parent name metadata =
+  let current = stat_entry parent.fd name in
+  if not (Metadata.same_identity metadata (Metadata.of_stat current))
+  then raise (Refused Changed)
+;;
+
+let exact_copy_directory ~sw parent name metadata =
+  let directory = child_directory ~sw parent name in
+  if not (Metadata.same_identity metadata (Metadata.of_stat (stat_fd directory.fd)))
+  then raise (Refused Changed);
+  directory
+;;
+
+let rec discard_copy_entries parent entries =
+  List.iter entries ~f:(fun entry ->
+    try
+      parent.verify ();
+      match entry with
+      | Copied_file (name, metadata, _) ->
+        require_identity parent name metadata;
+        io (fun () -> Low.unlink ~dir:false (Fd parent.fd) name)
+      | Copied_directory (name, metadata, children) ->
+        Eio.Switch.run (fun sw ->
+          let directory = exact_copy_directory ~sw parent name metadata in
+          discard_copy_entries directory !children;
+          remove_empty_directory parent directory name)
+    with
+    | Refused _ -> ())
+;;
+
+let rec write_copy_entries parent entries copied =
+  List.iter entries ~f:(function
+    | Copy_plan.File (name, member) ->
+      Eio.Switch.run (fun sw ->
+        let fd =
+          Eio.Cancel.protect (fun () ->
+            parent.verify ();
+            let fd =
+              io (fun () ->
+                Low.openat
+                  ~sw
+                  ~mode:0o600
+                  (Fd parent.fd)
+                  name
+                  Low.Open_flags.(wronly + creat + excl + nofollow))
+            in
+            let metadata = Metadata.of_stat (stat_fd fd) in
+            copied := Copied_file (name, metadata, member) :: !copied;
+            fd)
+        in
+        write_bytes fd member.contents;
+        io (fun () -> Low.fsync fd))
+    | Directory (name, entries) ->
+      Eio.Switch.run (fun sw ->
+        let children = ref [] in
+        let child =
+          Eio.Cancel.protect (fun () ->
+            parent.verify ();
+            io (fun () -> Low.mkdir ~mode:0o700 (Fd parent.fd) name);
+            let child = child_directory ~sw parent name in
+            let metadata = Metadata.of_stat (stat_fd child.fd) in
+            copied := Copied_directory (name, metadata, children) :: !copied;
+            child)
+        in
+        write_copy_entries child entries children));
+  sync_directory parent
+;;
+
+let rec verify_copy_entries t parent entries =
+  parent.verify ();
+  let exact_count =
+    in_native_thread parent.fd "count working-copy directory entries" (fun fd ->
+      has_entry_count fd (List.length entries))
+  in
+  if not exact_count then raise (Refused Changed);
+  List.iter entries ~f:(fun entry ->
+    Eio.Switch.run (fun sw ->
+      match entry with
+      | Copied_file (name, metadata, member) ->
+        ignore
+          (reobserve
+             t
+             ~sw
+             parent
+             member.path
+             name
+             ~binding:metadata
+             ~contents:member.contents
+           : Observation.t)
+      | Copied_directory (name, metadata, children) ->
+        let child = exact_copy_directory ~sw parent name metadata in
+        verify_copy_entries t child !children))
+;;
+
+let materialize t ~sw:owner_sw ~name ~members ~still_current ~authorize_publish =
+  let invalid problem =
+    Error Error.{ code = problem; progress = Unchanged; recovery = None }
+  in
+  match Copy_plan.create ~max_member_bytes:t.max_bytes members with
+  | Error Invalid_member -> invalid Invalid_member
+  | Error Invalid_contents -> invalid Invalid_contents
+  | Error Limit_exceeded -> invalid Limit_exceeded
+  | Ok plan ->
+    run t (fun ~sw ~root ~mutation ->
+      if not (still_current ()) then raise (Refused Denied);
+      let parent = { fd = root; verify = ignore } in
+      let destination = Copy_name.to_string name in
+      let staging = temporary_name () in
+      private_staging ~sw parent ~mutation ~name:staging (fun directory ->
+        let copied = ref [] in
+        Exn.protect
+          ~finally:(fun () ->
+            if not mutation.committed
+            then Eio.Cancel.protect (fun () -> discard_copy_entries directory !copied))
+          ~f:(fun () ->
+            write_copy_entries directory plan copied;
+            verify_copy_entries t directory !copied;
+            let staged = Metadata.of_stat (stat_fd directory.fd) in
+            if not (authorize_publish ()) then raise (Refused Denied);
+            Eio.Fiber.check ();
+            Eio.Cancel.protect (fun () ->
+              directory.verify ();
+              if not (still_current ()) then raise (Refused Denied);
+              publish_exclusive parent staging destination;
+              mutation.committed <- true;
+              mutation.recovery <- Some name;
+              sync_directory parent;
+              let installed = exact_copy_directory ~sw parent destination staged in
+              verify_copy_entries t installed !copied;
+              let opened =
+                io (fun () ->
+                  Eio.Path.open_dir ~sw:owner_sw Eio.Path.(t.root / destination))
+              in
+              let returned = ref false in
+              Exn.protect
+                ~finally:(fun () -> if not !returned then Eio.Resource.close (fst opened))
+                ~f:(fun () ->
+                  match create opened ~max_bytes:t.max_bytes with
+                  | Ok files when Metadata.same_identity staged files.directory ->
+                    installed.verify ();
+                    if not (still_current ()) then raise (Refused Denied);
+                    returned := true;
+                    files
+                  | Ok _ | Error _ -> raise (Refused Changed))))))
 ;;
 
 module For_testing = struct

@@ -93,3 +93,20 @@
   ochat.chatml_source
   studio_workspace_sources)
  (preprocess (pps ppx_jane)))
+
+(library
+ (name studio_remote_working_copy)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modules remote_working_copy)
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_project
+  ochat.chatml_source
+  ochat.document_schema
+  ochat.source
+  studio_workspace_files
+  studio_workspace_sources)
+ (preprocess (pps ppx_jane)))
