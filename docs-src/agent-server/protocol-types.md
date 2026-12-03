@@ -10994,6 +10994,8 @@ type t =
   }
 [@@deriving sexp]
 
+val is_active : t -> bool
+
 (** [to_json t] encodes an operation summary. *)
 val to_json : t -> Jsonaf.t
 

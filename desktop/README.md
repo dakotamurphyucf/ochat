@@ -190,7 +190,7 @@ quit OChat and launch the app with the absolute path to that file:
 
 Use the same Workspace and Prompt records as the [agent server configuration example](../docs-src/examples/learning/agent-teams/server.sexp).
 The file accepts the `workspaces` and `prompts` sections and optional
-[host-approved configuration choices](../docs-src/agent-server/configuration.md#declare-session-configuration-options).
+[host-approved configuration choices](../docs-src/agent-server/configuration.md#session-model-and-reasoning-choices).
 Paths in records can be relative to the file. This example adds one pairing while preserving
 `embedded.workspace` and `embedded.prompt` for the original pair.
 
