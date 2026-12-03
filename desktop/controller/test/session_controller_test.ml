@@ -469,6 +469,83 @@ let create_receipt_and_exact_retry () =
     "lost create reply, one coalesced receipt, and exact create-then-attach retry"
 ;;
 
+(* Reuse the idle Embedded session and its canonical user input. Deliver one
+   mismatched result for the lost Save-only response, then the real receipt. *)
+let qualify_history_receipt peer controller binding =
+  let module Selected = Controller.Selected in
+  let projection = idle binding in
+  let basis = fields projection in
+  let entry =
+    List.find_exn basis.canonical_history.entries ~f:(fun entry ->
+      Option.exists (P.Public.History.full_payload entry) ~f:(fun payload ->
+        Option.is_some
+          (P.History_edit.plain_user_parts payload ~provenance:entry.provenance)))
+  in
+  let edit =
+    P.History_edit.create
+      ~history_id:entry.id
+      ~expected_content_revision:entry.content_revision
+      ~text:"edited after reconnect"
+      ~mode:Save_only
+    |> ok
+  in
+  let command =
+    C.Reconnect.Selected.Edit_history
+      { revision = basis.revision; generation = basis.session.generation; edit }
+  in
+  let selected () = Selected.acquire controller ~binding |> ok in
+  let forwarded = ref [] in
+  let corrupt = ref true in
+  let original_peer = peer.Harness.on_request in
+  peer.Harness.on_request
+  <- (fun request ~forward ->
+       match request with
+       | Session_edit_history r ->
+         forwarded := r.idempotency_key :: !forwarded;
+         if List.length !forwarded = 1
+         then (
+           ignore (forward () |> ok : P.Public.Result.t);
+           Error (Harness.lost_reply ()))
+         else forward ()
+       | Command_receipt _ when !corrupt ->
+         corrupt := false;
+         (match forward () |> ok with
+          | Non_history receipt ->
+            (match P.Public.Result.Non_history.value receipt with
+             | Command_receipt (Committed (Edited_history saved)) ->
+               request_result
+                 (Command_receipt
+                    (Committed
+                       (Edited_history { saved with continuation = Not_started Stopped })))
+             | _ -> failwith "expected committed history edit")
+          | _ -> failwith "expected receipt envelope")
+       | _ -> forward ());
+  let token =
+    Selected.write (selected ()) ~receipt_binding:binding command
+    |> ok
+    |> await binding
+    |> uncertain
+  in
+  [%test_eq: P.Idempotency_key.t option]
+    (Controller.Pending.identity token).idempotency_key
+    (List.hd !forwarded);
+  expect_code Conflict (Selected.write (selected ()) command);
+  let reconcile () =
+    Controller.reconcile controller ~binding token |> ok |> await binding
+  in
+  expect_code Invalid_request (reconcile ());
+  expect_code Conflict (Selected.write (selected ()) command);
+  (match reconcile () |> ok with
+   | Committed (Edited_history { continuation = Not_requested; history_id; _ }) ->
+     [%test_eq: P.History.Id.t] history_id entry.id
+   | _ -> failwith "expected original Save-only receipt");
+  [%test_eq: int] (List.length !forwarded) 1;
+  (match Selected.write (selected ()) command |> ok |> await binding with
+   | Rejected error -> [%test_eq: P.Error.code] error.code Conflict
+   | _ -> failwith "stale review overwrote newer history");
+  peer.on_request <- original_peer
+;;
+
 let lost_send_reconnects ~fence_before_retry =
   let provider_calls = ref 0 in
   Harness.with_host
@@ -676,6 +753,7 @@ let lost_send_reconnects ~fence_before_retry =
          [%test_eq: int]
            (Binding.read binding |> Option.value_exn |> State.pending |> List.length)
            0;
+         if not fence_before_retry then qualify_history_receipt peer controller binding;
          Controller.submit controller ~binding message
          |> ok
          |> await binding

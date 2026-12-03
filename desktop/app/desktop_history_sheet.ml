@@ -26,12 +26,16 @@ let render ~compact mounted (form : Form.t) editor =
     Input.view
       editor
       ~initial_text:form.text
-      ~style:(New_session.input_style ~compact)
+      ~style:
+        (Style.merge
+           [ New_session.input_style ~compact
+           ; Style.create_exn [ Min_height (Length.px_exn 96.) ]
+           ])
       ~on_event:(function
-      | Text_input.Event.Changed snapshot
-        when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-        Mounted.edit_history_text mounted form (Text_input.Snapshot.text snapshot)
-      | _ -> Effect.Ignore)
+        | Text_input.Event.Changed snapshot
+          when Option.is_none (Text_input.Snapshot.composition snapshot) ->
+          Mounted.edit_history_text mounted form (Text_input.Snapshot.text snapshot)
+        | _ -> Effect.Ignore)
   in
   let issue, confirm_label, confirm, enabled =
     match form.status with
@@ -56,17 +60,15 @@ let render ~compact mounted (form : Form.t) editor =
     ~key:(Key.of_string_exn ("history-edit-" ^ Form.Id.to_string form.id))
     ~standard:true
     ~title:"Edit saved message"
-    ~width:486.
+    ~width:510.
+    ~consequence:(Form.consequence form)
     ~subtitle:"Continue saved history starts a separate turn."
     ~body_max_height:(if compact then 290. else 390.)
     ~content:
       (View.column
          ~style:
            (Style.create_exn [ Gap (Length.px_exn 10.); Min_width (Length.px_exn 0.) ])
-         ([ text ~size:13. ~tone:Attention (Form.consequence form)
-          ; text ~size:13. ~weight:600 "Message"
-          ; field
-          ]
+         ([ text ~size:13. ~weight:600 "Message"; field ]
           @ Option.to_list (Option.map issue ~f:(text ~size:13. ~tone:Attention))))
     ~cancel:(fun () -> Mounted.dismiss_history mounted form)
     ~confirm_label
