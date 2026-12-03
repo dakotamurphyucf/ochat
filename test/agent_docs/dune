@@ -39,6 +39,9 @@
   ../../desktop/controller/session_runtime.mli
   ../../desktop/studio/trace_service.mli
   ../../desktop/studio/native/trace_panel.mli
+  ../../desktop/app/studio_analysis.mli
+  ../../desktop/app/studio_analysis_scope.mli
+  ../../desktop/studio/analysis_queue.mli
   ../../desktop/studio/repl_service.mli
   ../../desktop/studio/native/repl_workspace.mli
   ../../desktop/studio/tests/repl_acceptance.ml
