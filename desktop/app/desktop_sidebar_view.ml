@@ -31,7 +31,10 @@ let section state ~compact id heading ?caption rows =
           (Style.merge
              [ Theme.button_style ~kind:Quiet ~compact
              ; style
-                 [ Min_height (px (if compact then 44. else 30.)); Padding_left (px 8.) ]
+                 [ Width (Length.percent_exn 100.)
+                 ; Min_height (px (if compact then 44. else 30.))
+                 ; Padding_left (px 8.)
+                 ]
              ])
         ~on_click:(fun () -> Desktop_state.toggle_sidebar_section state id)
         (View.row
@@ -48,6 +51,7 @@ let section state ~compact id heading ?caption rows =
         ~label:heading
         ~expanded
         ~hidden:Unmount
+        ~header_style:(style [ Gap (px 0.) ])
         ~header:[]
         ~trigger
         ~panel_style:(style [ Gap (px 3.) ])
@@ -250,6 +254,8 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
              ; style
                  [ Min_height (px 44.)
                  ; Shrink 0.
+                 ; Border_width 0.
+                 ; Radius 0.
                  ; Border_top_width 1.
                  ; Border_color Theme.line
                  ]

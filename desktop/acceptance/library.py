@@ -389,8 +389,16 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
         open_shortcut(mac, child, f"Recent session: {FIRST}", dimensions[0])
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
                      "recent session restores the first draft", child)
-        open_shortcut(mac, child, f"Recent session: {SECOND}", dimensions[0],
-                      capture=lambda: screenshot(mac, run_dir / "recent-sessions.png", title=session.TITLE))
+        def check_recents():
+            press(mac, child, "Recent sessions")
+            session.wait(lambda: not session.enabled_button(mac, f"Recent session: {SECOND}"),
+                         "collapsed recent sessions retire their actions", child)
+            press(mac, child, "Recent sessions")
+            session.wait(lambda: session.enabled_button(mac, f"Recent session: {SECOND}"),
+                         "expanded recent sessions restore their actions", child)
+            screenshot(mac, run_dir / "recent-sessions.png", title=session.TITLE)
+
+        open_shortcut(mac, child, f"Recent session: {SECOND}", dimensions[0], capture=check_recents)
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
                      "switching from Conversation restores the second draft", child)
         open_shortcut(mac, child, f"Collection: {COLLECTION}", dimensions[0])
@@ -474,7 +482,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
         session.dock_quit(Mac, app, child)
         assert child.wait(timeout=20) == 0
         return {"size": list(dimensions), "measuredWindow": measured, "crossWorkspaceCollection": True,
-                "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
+                "recentSessionDisclosure": True, "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
                 "revisionedNameAndTag": True, "backgroundQuitGuard": True,
                 "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,
                 "sheetPointerActionsAndFocus": True}

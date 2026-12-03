@@ -431,7 +431,10 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
   in
   let navigation =
     List.map destinations ~f:(fun entry ->
-      let selected = String.equal (Route.id destination) (Route.id entry) in
+      let selected =
+        Option.is_none (Route.reference destination)
+        && String.equal (Route.id destination) (Route.id entry)
+      in
       let name = Route.section entry in
       let icon =
         match entry with
