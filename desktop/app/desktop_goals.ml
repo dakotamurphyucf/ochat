@@ -3,13 +3,8 @@ module P = Agent_protocol
 module C = Agent_client
 module Q = P.Goal_query
 module Intent = Desktop_goal_intent
-
-type basis =
-  { attachment : P.Id.Attachment.t
-  ; lineage : C.Projection.history_basis
-  ; generation : int
-  ; revision : int64
-  }
+module Observation = Desktop_goal_observation
+open Observation
 
 module Form = struct
   module Id = Unique_id.Int ()
@@ -131,15 +126,9 @@ type owner =
   ; mutable original : original option
   }
 
-type observation =
-  { view : Q.View.t
-  ; offer : P.Goal_operator_input.Offer.t option
-  ; controls : bool
-  }
-
 type t =
   { owner : owner
-  ; mutable observed : (basis * (observation, P.Error.t) result) option
+  ; mutable observed : (basis * (Observation.t, P.Error.t) result) option
   ; mutable reading : bool
   ; mutable epoch : int
   ; mutable form : Form.t option
@@ -171,79 +160,11 @@ let snapshot t access =
   let%bind () = Option.some_if (access.visible ()) () in
   let%bind projection = access.projection () in
   let%bind attachment = access.attachment () in
-  match C.Projection.synchronization projection with
-  | Snapshot_required _ -> None
-  | Current ->
-    let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
-    Option.some_if
-      (P.Id.Session.equal fields.session.id (P.Session_ref.session_id t.owner.reference))
-      ( projection
-      , { attachment
-        ; lineage = C.Projection.history_basis projection
-        ; generation = fields.session.generation
-        ; revision = fields.revision
-        } )
-;;
-
-let same_placement (projection, (now : basis)) (old : basis) =
-  P.Id.Attachment.equal old.attachment now.attachment
-  && Int.equal old.generation now.generation
-  && C.Projection.same_history_basis projection old.lineage
+  Observation.snapshot ~reference:t.owner.reference ~projection ~attachment
 ;;
 
 let observed t scope =
   Option.filter t.observed ~f:(fun (basis, _) -> same_placement scope basis)
-;;
-
-let conflict message = P.Error.create Conflict ~message ~retryable:false ()
-
-let matches_offer
-      (view : Q.View.t)
-      (row : Q.View.row)
-      (offer : P.Goal_operator_input.Offer.t)
-  =
-  let selection = offer.selection in
-  P.Session_ref.equal selection.session view.session
-  && P.Id.Goal.equal selection.goal_id row.goal.id
-  && P.Run_source.equal selection.source row.goal.source
-  && Int64.equal selection.catalog_revision view.catalog_revision
-  && Int64.equal selection.goal_revision row.goal.revision
-  &&
-  match row.run with
-  | Observed { run_id; revision; status = Waiting | Retained } ->
-    P.Id.Run.equal selection.run_id run_id && Int64.equal selection.run_revision revision
-  | No_episode | Unavailable | Observed _ -> false
-;;
-
-let waiting_enabled (row : Q.View.row) =
-  match row.goal.state, row.run with
-  | Open Enabled, Observed { status = Waiting | Retained; _ } -> true
-  | _ -> false
-;;
-
-let read_observation (basis : basis) controls =
-  let open Result.Let_syntax in
-  let%bind outcome = C.Goal_controls.list controls in
-  match outcome with
-  | Unavailable _ -> Error (conflict "Goals are unavailable for this session.")
-  | Available view ->
-    if
-      (not (Int.equal view.generation basis.generation))
-      || Int64.(view.session_revision < basis.revision)
-    then Error (conflict "The Goal observation predates the selected session.")
-    else (
-      let%map offer =
-        match List.find view.goals ~f:waiting_enabled with
-        | Some row when C.Goal_controls.supports_operator_input controls ->
-          (match C.Goal_controls.operator_input_offer controls row.goal.id with
-           | Ok offer -> Ok (Option.filter offer ~f:(matches_offer view row))
-           | Error
-               { code = Permission_denied | Method_not_found | Incompatible_protocol; _ }
-             -> Ok None
-           | Error _ as error -> error)
-        | Some _ | None -> Ok None
-      in
-      { view; offer; controls = C.Goal_controls.supports_control controls })
 ;;
 
 let rec observe t access =
@@ -273,7 +194,7 @@ let rec observe t access =
             access.changed ());
           observe t access)
       in
-      access.read ~still_selected (read_observation basis) ~apply)
+      access.read ~still_selected (Observation.read basis) ~apply)
 ;;
 
 let refresh t access =
@@ -323,10 +244,6 @@ let error_text (failure : P.Error.t) =
   | _ -> "Could not read Goals. Refresh from the original runtime."
 ;;
 
-let choose_offer observation (row : Q.View.row) =
-  Option.filter observation.offer ~f:(matches_offer observation.view row)
-;;
-
 let present t access =
   let pending =
     match t.owner.original with
@@ -374,7 +291,7 @@ let present t access =
         Goals
           { cards =
               List.map observation.view.goals ~f:(fun row ->
-                let offer = choose_offer observation row in
+                let offer = Observation.offer_for observation row in
                 { row
                 ; view = observation.view
                 ; actions =
@@ -528,7 +445,7 @@ let act t access (card : card) action =
     let open Option.Let_syntax in
     let%bind (_, basis), observed, fresh = current_observation t access in
     let%bind row = find_row observed card.row.goal.id in
-    let offer = choose_offer observed row in
+    let offer = Observation.offer_for observed row in
     let%map () =
       Option.some_if
         (fresh
@@ -624,7 +541,7 @@ let form_basis_current t access (item : Form.t) =
     | Resume_goal row -> observed.controls && current_row row Resume
     | Supply_input (row, offer) ->
       Option.exists
-        (choose_offer observed row)
+        (Observation.offer_for observed row)
         ~f:(P.Goal_operator_input.Offer.equal offer))
 ;;
 
