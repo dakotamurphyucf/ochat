@@ -6,7 +6,9 @@ from contextlib import redirect_stdout
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import sys
+import traceback
 
 import runtime_hosts
 from borrowed_conversation import write_credential
@@ -24,6 +26,18 @@ QUEUED = "Review the previews."
 EDITED = "Review the previews from cafés 🧪.\nThen verify the exact receipt."
 REMOVED = "Remove this queued instruction before admission."
 DRAFT = "Keep this unsent composer text."
+
+
+def parse_host_timestamp(value):
+    timestamp = re.fullmatch(
+        r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})",
+        value,
+    )
+    if timestamp is None:
+        raise ValueError(f"Expected a host RFC 3339 timestamp, got {value!r}")
+    second, fraction, zone = timestamp.groups()
+    zone = "+00:00" if zone == "Z" else zone
+    return datetime.fromisoformat(second + zone), int((fraction or "").ljust(9, "0"))
 
 
 def model_users(daemon_dir):
@@ -96,7 +110,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
             if node:
                 text = mac.text(node, "AXValue") or mac.text(node, "AXTitle")
                 if text and text.startswith(prefix):
-                    return datetime.fromisoformat(text.partition(" ")[2])
+                    return parse_host_timestamp(text.partition(" ")[2])
 
     def arm():
         wait(lambda: contains("Tool permission requested") and contains("append_to_file")
@@ -207,7 +221,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
         assert not (daemon_dir / "expired-marker.txt").exists()
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
-    except Exception as error:
+    except Exception:
         if child.poll() is None and not pairing:
             try:
                 capture("failed-drive")
@@ -215,7 +229,11 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
                     with redirect_stdout(report):
                         mac.dump(TITLE)
             except Exception as diagnostic_error:
-                error.add_note(f"Could not capture native diagnostic: {diagnostic_error}")
+                print("Could not capture native diagnostic:", file=sys.stderr)
+                traceback.print_exception(
+                    type(diagnostic_error), diagnostic_error, diagnostic_error.__traceback__,
+                    file=sys.stderr, chain=False,
+                )
         raise
     finally:
         session.stop_owned(child)
