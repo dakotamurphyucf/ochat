@@ -888,7 +888,7 @@ let%expect_test "every architecture method has request and result dispatch" =
           (List.equal String.equal expected (normalize Method_result.supported_methods)
            : bool)
       }];
-  [%expect {| ((method_count 142) (requests true) (results true)) |}]
+  [%expect {| ((method_count 143) (requests true) (results true)) |}]
 ;;
 
 let%test_unit "checkpoint rollover accepts only the exact ordinary cut" =
