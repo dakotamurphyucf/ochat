@@ -75,6 +75,8 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 /usr/bin/open -a "$work/package/OChat.app"
 ```
 
+Both build commands accept `--jobs 1` for memory-constrained hosts. The default is two concurrent build jobs.
+
 Pass `--build-dir` to reuse an isolated Dune build for the same checkout.
 
 `package` enables `OCHAT_DESKTOP` for its own build and finds the GPUIO libraries through the supplied prefix. Regular OChat builds use the existing toolchain without GPUIO. The resulting archive is `OChat.app.zip`. Its `package.json` records the executable and bundle resource digests, the GPUIO source and bridge, the macOS minimum, and the Mach-O loader dependencies. The package is intended for development and qualification on the recorded host. Installed-workflow qualification, signing and distribution are separate milestones.

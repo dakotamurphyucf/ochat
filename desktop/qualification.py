@@ -74,7 +74,7 @@ def check_host():
         raise ValueError("The desktop package requires macOS arm64")
 
 
-def stage(output, archive, rustup):
+def stage(output, archive, rustup, jobs=2):
     check_host()
     output.mkdir()
     pin = PINS["gpuio"]
@@ -96,7 +96,7 @@ def stage(output, archive, rustup):
         env.pop(key, None)
     env.update(CARGO_HOME=str(output / "cargo-home"), RUSTUP_HOME=str(output / "rustup-home"),
                RUSTUP_TOOLCHAIN=pin["rust"],
-               CARGO_TARGET_DIR=str(output / "cargo-target"), CARGO_INCREMENTAL="0", GPUIO_JOBS="2")
+               CARGO_TARGET_DIR=str(output / "cargo-target"), CARGO_INCREMENTAL="0", GPUIO_JOBS=str(jobs))
     bin_dir = output / "rust-bin"
     bin_dir.mkdir()
     for name in ("cargo", "rustc"):
@@ -111,7 +111,7 @@ def stage(output, archive, rustup):
     dune_options = ["--build-dir", "_build", "--no-config", "--cache=disabled"]
     packages = pin["vendor"]
     manifests = [f"vendor/{name}/{name}.install" for name in packages]
-    run("dune", "build", *dune_options, "-j", "2", "@install", *manifests, cwd=source, env=env, timeout=3600)
+    run("dune", "build", *dune_options, "-j", str(jobs), "@install", *manifests, cwd=source, env=env, timeout=3600)
     prefix = output / "prefix"
     run("dune", "install", *dune_options, "--prefix", prefix, "gpuio", *packages, cwd=source, env=env, timeout=180)
     installed = digest(prefix / BRIDGE)
@@ -122,7 +122,7 @@ def stage(output, archive, rustup):
                                       "ocaml": run("ocamlc", "-version", capture=True).strip()})
 
 
-def package(output, prefix, expected_bridge, build_dir):
+def package(output, prefix, expected_bridge, build_dir, jobs=2):
     check_host()
     output.mkdir()
     bridge = digest(prefix / BRIDGE)
@@ -139,7 +139,7 @@ def package(output, prefix, expected_bridge, build_dir):
         resolved = Path(run("ocamlfind", "query", library, env=env, capture=True).strip())
         if not resolved.resolve().is_relative_to(prefix):
             raise ValueError(f"{library} must resolve inside the exact GPUIO prefix")
-    run("dune", "build", "--build-dir", build_dir, "--no-config", "--cache=disabled", "-j", "2",
+    run("dune", "build", "--build-dir", build_dir, "--no-config", "--cache=disabled", "-j", str(jobs),
         TARGET, cwd=REPO, env=env, timeout=3600)
     executable = build_dir / "default" / TARGET
     machine = run("/usr/bin/file", "-b", executable, capture=True)
@@ -261,6 +261,9 @@ def main():
     package_command.add_argument("--bridge-sha256", required=True)
     package_command.add_argument("--build-dir", type=Path, default=REPO / "_build",
                                  help="Reuse the Dune build directory for this checkout")
+    for producer in (stage_command, package_command):
+        producer.add_argument("--jobs", type=int, default=2,
+                              help="Maximum concurrent build jobs (default: 2)")
     qualify_command = commands.add_parser("qualify")
     qualify_command.add_argument("--profile", choices=("smoke", "integrated"), required=True)
     qualify_command.add_argument("--package", type=Path, required=True)
@@ -268,11 +271,13 @@ def main():
     qualify_command.add_argument("--prefix", type=Path, required=True)
     qualify_command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.command in ("stage-gpuio", "package") and args.jobs < 1:
+        parser.error("--jobs must be positive")
     output = args.output.resolve()
     if args.command == "stage-gpuio":
-        stage(output, args.source_archive and args.source_archive.resolve(strict=True), args.rustup.resolve())
+        stage(output, args.source_archive and args.source_archive.resolve(strict=True), args.rustup.resolve(), args.jobs)
     elif args.command == "package":
-        package(output, args.prefix.resolve(strict=True), args.bridge_sha256, args.build_dir.resolve())
+        package(output, args.prefix.resolve(strict=True), args.bridge_sha256, args.build_dir.resolve(), args.jobs)
     else:
         run_scenarios(args.profile, args.package.resolve(strict=True),
                       args.gpuio_source.resolve(strict=True), args.prefix.resolve(strict=True), output)
