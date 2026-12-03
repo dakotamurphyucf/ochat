@@ -52,6 +52,7 @@ val suspend : t -> unit
 val retire : t -> unit
 val presentation : t -> presentation
 val review_epoch : t -> int
+val focus_reviewed_name : t -> bool
 val reviewed : t -> P.Session_catalog.t
 val act : t -> action -> Workbench.action
 

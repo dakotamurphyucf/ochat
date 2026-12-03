@@ -490,6 +490,8 @@ let deliver t form result =
     form.error <- None;
     (match result with
      | Ok (Authority.Settled (Ok ())) ->
+       Option.iter form.return_to ~f:(fun parent ->
+         Option.iter parent.runtime ~f:Runtime.retire);
        t.form <- None;
        let deleted =
          match form.page with

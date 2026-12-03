@@ -244,23 +244,31 @@ let details
           | `Name -> []
           | `Tags -> [ Theme.text ~size:11. ~tone:Secondary "Comma-separated" ]))
     in
+    let editor =
+      Input.view
+        field
+        ~style:
+          (Style.merge
+             [ Library_organizer_content.input_style
+             ; style [ Font_size 13.; Height (px (if compact then 40. else 36.)) ]
+             ])
+        ~initial_text:text
+        ~on_event:(function
+          | Text_input.Event.Changed snapshot
+            when Option.is_none (Text_input.Snapshot.composition snapshot) ->
+            Form.edit_text organizer form kind (Text_input.Snapshot.text snapshot)
+          | _ -> Bonsai.Effect.Ignore)
+    in
+    let editor =
+      match kind with
+      | `Name
+        when Runtime.focus_reviewed_name runtime && not (Form.return_to_retention form) ->
+        focus_on_mount editor
+      | `Name | `Tags -> editor
+    in
     View.column
       ~style:(style [ width; Basis (px 0.); Min_width (px 0.); Gap (px 5.) ])
-      [ caption
-      ; Input.view
-          field
-          ~style:
-            (Style.merge
-               [ Library_organizer_content.input_style
-               ; style [ Font_size 13.; Height (px (if compact then 40. else 36.)) ]
-               ])
-          ~initial_text:text
-          ~on_event:(function
-            | Text_input.Event.Changed snapshot
-              when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-              Form.edit_text organizer form kind (Text_input.Snapshot.text snapshot)
-            | _ -> Bonsai.Effect.Ignore)
-      ]
+      [ caption; editor ]
   in
   let workspace =
     Option.bind (Library_browser.view library) ~f:(fun view ->

@@ -56,6 +56,7 @@ type t =
   ; mutable observed : P.Session_catalog.t
   ; mutable reviewed : P.Session_catalog.t
   ; mutable review_epoch : int
+  ; mutable focus_reviewed_name : bool
   ; mutable saved : bool
   ; mutable binding : (Desktop_session.t * Controller.Binding.t) option
   ; mutable checking : bool
@@ -89,6 +90,7 @@ let create
   ; observed = row
   ; reviewed = row
   ; review_epoch = 0
+  ; focus_reviewed_name = false
   ; saved = false
   ; binding = None
   ; checking = true
@@ -122,6 +124,7 @@ let unknown () =
 
 let reviewed t = t.reviewed
 let review_epoch t = t.review_epoch
+let focus_reviewed_name t = t.focus_reviewed_name
 let enabled t scope = Authority.has_scope t.authority scope
 let is_visible t = (not t.retired) && t.current () && Authority.is_current t.authority
 let authority t = Authority.restrict t.authority ~current:(fun () -> is_visible t)
@@ -363,6 +366,7 @@ let observe_current t readback =
            | Status -> ()
            | Review_fields ->
              t.reviewed <- row;
+             t.focus_reviewed_name <- (presentation t).editable;
              t.review_epoch <- t.review_epoch + 1
            | Reconciled_details -> t.reviewed <- row)
         | Error error ->

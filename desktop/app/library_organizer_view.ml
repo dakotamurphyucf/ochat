@@ -178,18 +178,12 @@ let render_form organizer library form ~layout ~resources ~name ~tags:_ =
     ()
 ;;
 
-let field window label ~editable ~focus graph =
+let field window label ~editable graph =
   let config =
     let open Cont.Let_syntax in
     let%arr label = label
-    and editable = editable
-    and focus = focus in
-    Text_input.Config.create
-      ~mode:Single_line
-      ~label
-      ~read_only:(not editable)
-      ~auto_focus:focus
-      ()
+    and editable = editable in
+    Text_input.Config.create ~mode:Single_line ~label ~read_only:(not editable) ()
     |> Or_error.ok_exn
   in
   Input.create window ~config graph
@@ -229,22 +223,8 @@ let component organizer ~library ~window ~changes graph =
           Option.value_map (Form.runtime form) ~default:true ~f:(fun runtime ->
             (Library_manage_runtime.presentation runtime).editable)
         in
-        let focuses_name =
-          let%arr form = form
-          and editable = editable in
-          Option.is_some (Form.runtime form) && editable
-        in
-        let name = field window name_label ~editable ~focus:focuses_name graph in
-        let tags =
-          field window (Cont.return "Tags") ~editable ~focus:(Cont.return false) graph
-        in
-        let on_focus =
-          let%arr name = name in
-          function
-          | true -> Bonsai.Effect.map (Input.focus name) ~f:ignore
-          | false -> Bonsai.Effect.Ignore
-        in
-        Cont.Edge.on_change focuses_name ~equal:Bool.equal ~callback:on_focus graph;
+        let name = field window name_label ~editable graph in
+        let tags = field window (Cont.return "Tags") ~editable graph in
         let%arr name = name
         and tags = tags
         and form = form
