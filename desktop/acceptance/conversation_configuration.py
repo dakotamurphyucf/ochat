@@ -43,7 +43,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
     catalog = root / "configuration.sexp"
     catalog.write_text(f"""(configuration_choices
       (((adapter openai.responses) (profile first-party-openai-responses)
-        (choices (((model {MODEL_A})) ((model {MODEL_B}) (effort high)))))))
+        (choices (((model {MODEL_A})) ((model {MODEL_B}) (reasoning_effort high)))))))
     """)
     child = session.launch(binary, root, env, "configuration", dimensions, sandbox,
                            ("--local-catalog", str(catalog)))
@@ -115,6 +115,20 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         finish(second, "The next request used the saved model and effort.")
         session.wait(lambda: session.transcript_contains(mac, "The next request used the saved model and effort."),
                      "the next request result", child)
+        wait_for("Turn completed")
+        press(mac, child, "Close inspector")
+        in_sidebar(mac, child, "Runtime hosts")
+        press(mac, child, "Manage provider")
+        press(mac, child, "Sign out…")
+        press(mac, child, "Sign out on host")
+        wait_for("Signed out on this runtime.")
+        press(mac, child, "Done")
+        in_sidebar(mac, child, "Sessions")
+        press(mac, child, NAME)
+        open_details()
+        wait_for("Host provider · Unavailable")
+        assert effective_is(MODEL_B)
+        capture("host-provider-unavailable")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
     except Exception:
@@ -135,7 +149,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
     return {
         "requestedContentSize": list(dimensions), "windowDimensions": captures,
         "heldModel": MODEL_A, "nextWireModel": MODEL_B, "nextWireReasoningEffort": "high",
-        "sameOriginDraftAndFocus": True,
+        "sameOriginDraftAndFocus": True, "observedProviderUnavailable": True,
     }
 
 

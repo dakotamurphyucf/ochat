@@ -17,7 +17,7 @@ module Mutation : sig
         ; expected_content_revision : Agent_protocol.History.Content_revision.t
         }
     | Continue_history
-    | Update_configuration
+    | Update_configuration of { expected_revision : int64 }
     | Update_metadata
     | Update_organization
     | Respond_permission of Agent_protocol.Id.Permission.t

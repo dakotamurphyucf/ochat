@@ -28,7 +28,7 @@ type feedback =
   | Read_unavailable
 
 type t =
-  { effective : string option
+  { effective : (string * Agent_protocol.Session_configuration.phase) option
   ; selection : selection
   ; proposed : Options.Choice.t option
   ; readiness : Options.readiness
@@ -160,7 +160,12 @@ let feedback = function
 ;;
 
 let card ~resources t =
-  let effective = detail "Effective" (Option.value t.effective ~default:"Unavailable") in
+  let effective =
+    match t.effective with
+    | None -> detail "Effective" "Unavailable"
+    | Some (model, Preparing) -> detail "Preparing" model
+    | Some (model, (Effective | Retained)) -> detail "Effective" model
+  in
   let readiness =
     match t.readiness with
     | Options.Action_required ->

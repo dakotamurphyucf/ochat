@@ -25,7 +25,7 @@ type feedback =
   | Read_unavailable
 
 type t =
-  { effective : string option
+  { effective : (string * Agent_protocol.Session_configuration.phase) option
   ; selection : selection
   ; proposed : Options.Choice.t option
   ; readiness : Options.readiness

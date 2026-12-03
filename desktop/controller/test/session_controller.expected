@@ -8,4 +8,5 @@ retryable detach keeps the live handle and original key; borrowed quit closes on
 same-authority reinitialization invalidates earlier attachment and selection proofs
 quit cancels and joins an in-flight reconnect candidate
 owned quit releases durable storage and exact retained selection starts only on command
+configuration CAS conflict and original receipt survive a retired view and lost reply
 reconnect releases the old bounded projection while the new session is live

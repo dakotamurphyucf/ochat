@@ -344,7 +344,7 @@ let present t access : View.t =
   | Some observed ->
     let effective =
       Option.map observed.configuration.capture ~f:(fun capture ->
-        Setting.model capture.configuration)
+        Setting.model capture.configuration, capture.phase)
     in
     let selected = observed.configuration.selected in
     let label = Option.map selected ~f:Setting.model in

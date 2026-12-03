@@ -1535,6 +1535,119 @@ let watch_projection manager =
   weak
 ;;
 
+let configuration_receipt () =
+  let module Selected = Controller.Selected in
+  Harness.with_host
+    ~post_stream:(fun ~sw:_ ~inputs:_ -> failwith "Configuration activated inference")
+    (fun env options peer ->
+       let forwarded, report_forwarded = Eio.Promise.create () in
+       let release, release_reply = Eio.Promise.create () in
+       let writes = ref [] in
+       let receipts = ref [] in
+       peer.on_request
+       <- (fun command ~forward ->
+            match command with
+            | Session_configuration_update update ->
+              writes := update.idempotency_key :: !writes;
+              if List.length !writes = 1
+              then (
+                ignore (forward () |> ok : P.Public.Result.t);
+                Eio.Promise.resolve report_forwarded update;
+                Eio.Promise.await release;
+                Error (Harness.lost_reply ()))
+              else forward ()
+            | Command_receipt readback ->
+              [%test_eq: string] readback.method_name "session.configuration_update";
+              let original =
+                P.Session_configuration.Update_request.of_json readback.original_params
+                |> ok
+              in
+              receipts := original.idempotency_key :: !receipts;
+              if List.length !receipts = 1
+              then (
+                let original = Eio.Promise.await forwarded in
+                request_result
+                  (Command_receipt
+                     (Committed
+                        (Configuration_updated
+                           { session_id = original.session_id
+                           ; revision = original.expected_revision
+                           }))))
+              else forward ()
+            | _ -> forward ());
+       Harness.with_runtime peer ~f:(fun runtime ->
+         let controller =
+           start_controller
+             env
+             runtime
+             (Create (Embedded.session_spec options |> ok))
+             Read_write
+         in
+         let view = Controller.bind controller |> ok in
+         let owner = Controller.bind controller |> ok in
+         ignore (idle view : C.Projection.t);
+         let selected = Selected.acquire controller ~binding:view |> ok in
+         let initial = Selected.read selected Configuration |> ok |> await view |> ok in
+         let patch =
+           P.Session_configuration.Patch.create
+             ~model:"fixture-next-model"
+             ~settings:[]
+             ()
+           |> ok
+         in
+         let change =
+           C.Reconnect.Selected.Update_configuration
+             { generation = Selected.generation selected
+             ; revision = initial.revision
+             ; patch
+             }
+         in
+         let request = Selected.write selected ~receipt_binding:owner change |> ok in
+         let original = Eio.Promise.await forwarded in
+         Binding.close view;
+         Eio.Promise.resolve release_reply ();
+         assert (Option.is_none (Controller.Request.await request ~for_binding:view));
+         let pending = await owner request |> uncertain in
+         assert (Controller.Pending.is_configuration_update pending);
+         [%test_eq: P.Idempotency_key.t option]
+           (Controller.Pending.identity pending).idempotency_key
+           (Some original.idempotency_key);
+         let reconcile () =
+           Controller.reconcile controller ~binding:owner pending |> ok |> await owner
+         in
+         expect_code Invalid_request (reconcile ());
+         assert (
+           List.exists
+             (State.pending (Binding.read owner |> Option.value_exn))
+             ~f:(phys_equal pending));
+         (match reconcile () |> ok with
+          | Committed (Configuration_updated { session_id; revision }) ->
+            [%test_eq: P.Id.Session.t] session_id original.session_id;
+            [%test_eq: int64] revision (Int64.succ initial.revision)
+          | receipt -> raise_s [%sexp (receipt : P.Command_receipt.t)]);
+         assert (List.is_empty (State.pending (Binding.read owner |> Option.value_exn)));
+         [%test_eq: P.Idempotency_key.t list]
+           !receipts
+           [ original.idempotency_key; original.idempotency_key ];
+         [%test_eq: P.Idempotency_key.t list] !writes [ original.idempotency_key ];
+         let remounted = Controller.bind controller |> ok in
+         let selected = Selected.acquire controller ~binding:remounted |> ok in
+         (match Selected.write selected change |> ok |> await remounted with
+          | Rejected { code = Conflict; _ } -> ()
+          | _ -> failwith "a stale configuration projection changed the host");
+         let current =
+           Selected.read selected Configuration |> ok |> await remounted |> ok
+         in
+         [%test_eq: int64] current.revision (Int64.succ initial.revision);
+         Controller.close controller;
+         Ok ())
+       |> ok;
+       [%test_eq: int] peer.open_clients 0);
+  print_endline
+    "configuration CAS conflict and original receipt survive a retired view and lost \
+     reply"
+;;
+
 let retired_projections_collect () =
   Harness.with_host
     ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
@@ -1608,5 +1721,6 @@ let () =
   obsolete_initialization ();
   quit_during_reconnect ();
   reopen_owned_host ();
+  configuration_receipt ();
   retired_projections_collect ()
 ;;
