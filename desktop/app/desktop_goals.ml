@@ -344,7 +344,7 @@ let create_goal t access =
   | _ -> ()
 ;;
 
-let find_row observation id =
+let find_row (observation : Observation.t) id =
   List.find observation.view.goals ~f:(fun row -> P.Id.Goal.equal row.goal.id id)
 ;;
 
