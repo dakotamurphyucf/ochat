@@ -50,6 +50,26 @@ module Error : sig
   val locator_prefix : t -> string option
 end
 
+module Portable_directory : sig
+  (** Pure relative layout within one portable root, using the same lexical
+      normalization as native locators. No locator here grants file access. *)
+  type t
+
+  val root : t
+  val components : t -> string list
+  val equal : t -> t -> bool
+
+  (** Resolve a relative directory from the given directory. Absolute locations
+      and any parent step above the portable root are rejected, including a
+      path that later spells a return to the portable root. *)
+  val resolve
+    :  t
+    -> locator:string
+    -> limits:Limits.t
+    -> checkpoint:(unit -> unit)
+    -> (t, Error.t) Result.t
+end
+
 module Anchor : sig
   (** Explicit host mapping from an absolute lexical native-path prefix to an
       already-open admitted empty-path directory capability. This is host policy,

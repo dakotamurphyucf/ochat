@@ -83,6 +83,15 @@ val capture_package
   -> limits:Chatml_local_capture.Limits.t
   -> (Chatml_local_capture.t, Chatml_local_capture.Error.t) Result.t
 
+(** Borrow this working copy as one Project preparation anchor. The prefix is
+    lexical only and the anchor keeps the existing retained directory bound. *)
+val project_anchor
+  :  t
+  -> max_path_components:int
+  -> limits:Chatml_local_roots.Limits.t
+  -> checkpoint:(unit -> unit)
+  -> (string * Chatml_local_roots.Anchor.t, Chatml_local_roots.Error.t) Result.t
+
 (** Bounded one-level inventory. Returns validated root-relative members.
     The member open always checks the actual current kind and backing. *)
 val list_members

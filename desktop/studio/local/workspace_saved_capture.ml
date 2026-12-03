@@ -5,6 +5,7 @@ module Captured = Chatml_source
 module Project = Chatml_project
 module Local = Chatml_local_capture
 module Observed = Files.Observation
+module Portable = Workspace_portable_capture
 
 type project =
   { observed : Observed.t
@@ -25,16 +26,24 @@ type t =
   { selection : selection
   ; members : Captured.t list
   ; fingerprint : Captured.Digest.t
+  ; portable_lock : Project.Lock.t option
   }
 
 let checkpoint = Eio.Fiber.check
 let members t = t.members
 let selection t = t.selection
 let fingerprint t = t.fingerprint
+let portable_lock t = t.portable_lock
 let project_name t = Project.namespace t.declaration
 let environments t = t.environments
 let declaration t = Observed.member t.observed
 let entries t = List.map (Project.entries t.declaration) ~f:Project.Entry.name
+
+let entry_target t entry =
+  List.find (Project.entries t.declaration) ~f:(fun candidate ->
+    String.equal (Project.Entry.name candidate) entry)
+  |> Option.map ~f:Project.Entry.target_name
+;;
 
 let file_error error =
   match Files.Error.code error with
@@ -106,7 +115,7 @@ let check_rename files member =
       else Ok ()))
 ;;
 
-let make members ~selection =
+let make ?portable members ~selection =
   let report = Buffer.create 256 in
   let append text =
     Buffer.add_string report (sprintf "%d:%s" (String.length text) text)
@@ -134,8 +143,14 @@ let make members ~selection =
     append (Captured.Id.package_namespace id);
     append (Captured.Id.relative_path id);
     append (Captured.Digest.to_hex (Captured.digest source)));
+  Option.iter portable ~f:(fun (portable : Portable.t) ->
+    append (Captured.Digest.to_hex (Captured.digest portable.lock_source)));
   let fingerprint = Captured.Digest.of_contents (Buffer.contents report) ~checkpoint in
-  { selection; members; fingerprint }
+  { selection
+  ; members
+  ; fingerprint
+  ; portable_lock = Option.map portable ~f:(fun portable -> portable.lock)
+  }
 ;;
 
 let standalone files expected =
@@ -170,6 +185,15 @@ let same_source a b =
   && String.equal (Captured.contents a) (Captured.contents b)
 ;;
 
+let observe_manifest files project =
+  Files.observe files (declaration project)
+  |> Result.map_error ~f:file_error
+  |> Result.bind ~f:(fun observed ->
+    if same observed project.observed
+    then Ok ()
+    else Error "The project declaration changed. Select it again before capturing.")
+;;
+
 let capture files project ~entry ~environment =
   let open Result.Let_syntax in
   let request =
@@ -177,16 +201,8 @@ let capture files project ~entry ~environment =
     | Some name -> Project.Selection.Entry { name; environment }
     | None -> Project.Selection.Library { environment }
   in
-  let observe_manifest () =
-    Files.observe files (declaration project)
-    |> Result.map_error ~f:file_error
-    |> Result.bind ~f:(fun observed ->
-      if same observed project.observed
-      then Ok ()
-      else Error "The project declaration changed. Select it again before capturing.")
-  in
   let acquire () =
-    let%bind () = observe_manifest () in
+    let%bind () = observe_manifest files project in
     Files.capture_package files project.declaration ~request ~limits:capture_limits
     |> Result.map_error ~f:(fun _ ->
       "Studio could not capture every selected project source.")
@@ -199,7 +215,7 @@ let capture files project ~entry ~environment =
     let first = Local.sources first in
     let selection = Local.selection second in
     let second = Local.sources second in
-    let%bind () = observe_manifest () in
+    let%bind () = observe_manifest files project in
     if List.equal same_source first second
     then (
       let rec verify = function
@@ -229,4 +245,33 @@ let capture files project ~entry ~environment =
                  Project.Selection.environment selection |> Project.Scope_spec.name
              }))
     else Error "Project members changed during capture. Review the files and retry.")
+;;
+
+let capture_portable files project ~entry ~environment ~contract ~policy ~limits ~clock =
+  let open Result.Let_syntax in
+  let manifest = declaration project in
+  let take () =
+    let%bind () = observe_manifest files project in
+    Portable.capture files ~manifest ~entry ~environment ~contract ~policy ~limits ~clock
+  in
+  let%bind first = take () in
+  let%bind second = take () in
+  if
+    List.equal same_source first.sources second.sources
+    && same_source first.lock_source second.lock_source
+  then (
+    let%bind () = Portable.verify second files in
+    let%map () = observe_manifest files project in
+    let lock = second.lock in
+    make
+      ~portable:second
+      second.sources
+      ~selection:
+        (Project
+           { manifest
+           ; entry = Some (entry, Project.Lock.target_name lock)
+           ; requested_environment = environment
+           ; effective_environment = Project.Lock.environment lock
+           }))
+  else Error "Project members changed during capture. Review the files and retry."
 ;;
