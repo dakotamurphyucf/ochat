@@ -103,12 +103,12 @@ let parts (entry : H.t) =
   match entry.provenance, entry.body with
   | Canonical, Full payload ->
     (match Payload.Semantic.view (Payload.semantic payload) with
-     | Message { role = User | Assistant; content; _ } ->
+     | Message { content; _ } ->
        List.map content ~f:(function
          | Text { text; _ } | Refusal text -> Some text
          | Image _ | Unknown _ -> None)
      | _ -> [])
-  | Canonical, Visible (Message { role = User | Assistant; content; _ }) ->
+  | Canonical, Visible (Message { content; _ }) ->
     List.map content ~f:(function
       | Text text | Refusal text -> Some text
       | Image _ | Redacted_part _ -> None)
