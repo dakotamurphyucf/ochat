@@ -77,10 +77,10 @@ def select_paired_host(mac, child, host):
     from test_gallery_desktop_macos import panel_key
 
     def select():
-        menu = find(mac, "Runtime host", "AXList")
+        menu = mac.find(TITLE, "Runtime host", "AXList")
         if not menu:
             library.activate(mac, "Runtime host", "AXPopUpButton")
-            menu = wait(lambda: find(mac, "Runtime host", "AXList"),
+            menu = wait(lambda: mac.find(TITLE, "Runtime host", "AXList"),
                         "the Library host picker", child)
         with session.retained(mac, menu):
             options = mac.children(menu)
