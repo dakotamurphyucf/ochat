@@ -48,6 +48,15 @@ Expose the current `revision`, GitHub `run`, `attempt`, and requested `profile` 
 
 Before the first protected merge, exercise routing in the existing policy tests and compare representative selections to the previous workflow. Check the same default job inventory on unrelated paths. Use existing run metadata or synthetic plans for routing cases. For the combined run, record elapsed gate time, macOS runner-minutes and artifact bytes, and identify the coverage that needs the native runner. Consolidate duplicate deterministic scenarios with the existing service suites, and retain the native cases that exercise the app's actual platform boundary.
 
+## Live agent workloads before release
+
+After the deterministic session and authoring checks pass, run two short workloads locally through the installed candidate. Use an isolated workspace, the runtime host’s OpenAI provider profile and a small ChatMD agent with a ChatML script. Give the agent a local tool that reads a newly generated value from the workspace. Keep the value out of the prompt so the result can be checked independently.
+
+1. Start a conversation in the desktop app and ask the agent to use the tool. Observe the streamed turn and local tool result. Reopen the conversation and verify its saved history and terminal state against the host.
+2. Edit the disposable project in Agent Studio and explicitly start a new run from the changed source. Have the agent use the changed tool behavior. Verify its actual output and captured source revision, then confirm the original conversation still refers to its original revision.
+
+Use the embedded runtime and a named loopback daemon across the two workloads. Keep the runs small and record the app archive digest, runtime, model, provider request count, reported token usage and observed results. Keep provider credentials on the runtime host and omit raw requests from the report. Run this check outside hosted CI on the final candidate. If a subsequent change affects a tested path or changes the release artifact, verify the affected result against the new candidate.
+
 ## Installed distribution
 
 The macOS installation work owns bundle paths, native dependencies, builtin resources, CLI coexistence and signing or notarization decisions. From a separate test account or clean machine, launch the exact packaged artifact outside the source checkout, check its loader paths and resources, then close and reopen. Verify upgrades preserve user-owned data and credentials. Keep provider credentials on the runtime host. Record artifact hashes before and after any signing operation that changes bytes, and requalify helpers against the installed bytes. Distribution channel and the minimum supported desktop OS remain release decisions. Linux x86-64 and ARM64 desktop verification follows macOS completion. [Installed-artifact responsibilities](../development/macos-core-build-and-distribution.md)
