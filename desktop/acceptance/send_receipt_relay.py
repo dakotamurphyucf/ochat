@@ -108,7 +108,7 @@ class ReceiptFaults:
 
 
 @contextmanager
-def fault_link(endpoint, *, faults=None, disconnect_subscription=None):
+def fault_link(endpoint, *, faults=None, disconnect_subscription=None, reject=None):
     def target_port():
         target = urlsplit(endpoint() if callable(endpoint) else endpoint)
         if (target.scheme, target.hostname, target.path) != ("http", "127.0.0.1", ""):
@@ -142,6 +142,23 @@ def fault_link(endpoint, *, faults=None, disconnect_subscription=None):
                 self.send_error(400)
                 return
             body = self.rfile.read(length) if length else None
+            rpc = self.command == "POST" and address.path == "/v1/rpc"
+            request = json.loads(body) if rpc and reject is not None else None
+            if request is not None:
+                error = reject(request)
+                if error is not None:
+                    content = json.dumps({
+                        "jsonrpc": request["jsonrpc"],
+                        "id": request["id"],
+                        "error": error,
+                    }).encode("utf-8")
+                    self.send_response_only(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Connection", "close")
+                    self.send_header("Content-Length", str(len(content)))
+                    self.end_headers()
+                    self.wfile.write(content)
+                    return
             headers = {name: value for name, value in self.headers.items()
                        if name.lower() not in hop_headers}
             headers["Connection"] = "close"
@@ -155,8 +172,9 @@ def fault_link(endpoint, *, faults=None, disconnect_subscription=None):
                     upstreams.add(connection)
                 upstream.request(self.command, self.path, body=body, headers=headers)
                 with upstream.getresponse() as response:
-                    if self.command == "POST" and address.path == "/v1/rpc":
-                        request = json.loads(body)
+                    if rpc:
+                        if request is None:
+                            request = json.loads(body)
                         returned = faults.response(request, response.read())
                         if returned is None:
                             if disconnect_subscription is not None:
