@@ -1,7 +1,7 @@
 """Lose one real send reply and mask its next two receipt reads on loopback."""
 
 from contextlib import contextmanager
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
@@ -134,8 +134,12 @@ def fault_link(endpoint):
                         self.wfile.write(returned)
                     elif address.path == "/v1/events" and response.status == 200:
                         self.reply(response)
-                        while chunk := response.read1(65536):
-                            self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                        try:
+                            while chunk := response.read1(65536):
+                                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                        except IncompleteRead:
+                            # Abrupt host stream shutdown must also look interrupted to the app.
+                            return
                         self.wfile.write(b"0\r\n\r\n")
                     else:
                         content = response.read()

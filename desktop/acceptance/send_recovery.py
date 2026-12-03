@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from borrowed_conversation import write_credential
+from inspector import press_tab, selected
 from library import choose, choose_session, in_sidebar, press
 from qualification import BINARY, REPO, check_host, extract, write_json
 import runtime_hosts
@@ -51,6 +52,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
     env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     child = session.launch(binary, directory, env, "send-recovery", size, sandbox)
     dimensions = {}
+    focus_checks = {}
 
     def wait(condition, label):
         return session.wait(condition, label, child)
@@ -74,6 +76,16 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
     def focus(label, role="AXButton"):
         return session.focused(mac, label, role)
 
+    def focused_element():
+        with session.retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as node:
+            if node:
+                return {field: mac.text(node, field) for field in ("AXRole", "AXTitle", "AXDescription")}
+        return None
+
+    def receipt_identity(original):
+        return (session.find(mac, "Request · " + original["key"], "AXStaticText")
+                and session.find(mac, "Host · " + HOST, "AXStaticText"))
+
     def draft(text):
         return session.field_equals(mac, "Message", "AXTextArea", text)
 
@@ -84,7 +96,8 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
     def open_recovery():
         if not enabled("Close inspector"):
             click("Session inspector")
-        click("Recovery")
+        press_tab(mac, "Recovery")
+        wait(lambda: selected(mac, "Recovery"), "the native Recovery tab is selected")
 
     def close_inspector():
         if enabled("Close inspector"):
@@ -139,8 +152,8 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
             click("Reconnect")
         finish_turn(1, [ORIGINAL])
         open_recovery()
-        wait(lambda: seen("Send outcome unknown") and seen(original["key"])
-             and seen(HOST) and enabled("Check receipt"),
+        wait(lambda: seen("Send outcome unknown") and receipt_identity(original)
+             and enabled("Check receipt"),
              "Recovery shows the retained original identity under the exact host")
         capture("unknown")
 
@@ -169,8 +182,11 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
         assert len(faults.sends()) == 1
         click("Set original aside…")
         click("Set original aside")
-        wait(lambda: seen("Original message set aside") and draft(ORIGINAL)
-             and focus("Message", "AXTextArea"), "set aside restores focus and preserves the original draft")
+        wait(lambda: seen("Original message set aside") and draft(ORIGINAL),
+             "set aside preserves the exact original draft")
+        wait(lambda: focus("Message", "AXTextArea"),
+             "set aside restores native focus to the composer")
+        focus_checks["setAsideReturn"] = focused_element()
 
         safe_sheet(SEPARATE, "Send")
         close_sheet(SEPARATE, "Send")
@@ -193,7 +209,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
 
         set_draft(UNSENT)
         open_recovery()
-        wait(lambda: seen("Original message set aside") and seen(original["key"])
+        wait(lambda: seen("Original message set aside") and receipt_identity(original)
              and enabled("Check receipt"), "the original receipt still belongs to its own identity")
         click("Check receipt")
         wait(lambda: len(faults.receipts()) == 3 and seen("Message accepted") and enabled("Show message"),
@@ -226,6 +242,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
         if paired and child.poll() is None:
             with suppress(Exception):
                 capture("failed-drive")
+                write_json(directory / "failed-focus.json", focused_element())
         raise
     finally:
         session.stop_owned(child)
@@ -235,7 +252,8 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
 
     return {"requestedContentSize": list(size), "windowDimensions": dimensions,
             "distinctSendKeys": True, "cancelPreservesDraft": True, "exactOriginalHistory": True,
-            "lateReceiptPreservesNewerDraft": True, "syntheticProviderOnly": True}
+            "lateReceiptPreservesNewerDraft": True, "syntheticProviderOnly": True,
+            "nativeFocus": focus_checks}
 
 
 def main():
