@@ -129,7 +129,7 @@ def reveal_control(mac, child, label):
 
 def close_settings(mac, child, name):
     pointer_press(mac, child, "Close session settings")
-    session.wait(lambda: not session.find(mac, "Manage session", "AXStaticText")
+    session.wait(lambda: not session.find(mac, "Manage session", "AXHeading")
                  and session.focused(mac, f"Manage {name}", "AXButton"),
                  "closing settings restores its invoking session row", child)
 
@@ -329,7 +329,7 @@ def qualify_archive(mac, child, run_dir, name):
     def confirm(title):
         session.wait(
             lambda: session.find(mac, title, "AXStaticText")
-            and not session.find(mac, "Manage session", "AXStaticText")
+            and not session.find(mac, "Manage session", "AXHeading")
             and session.enabled_button(mac, "Cancel"),
             f"{title} confirmation has replaced Manage session",
             child,
@@ -343,7 +343,7 @@ def qualify_archive(mac, child, run_dir, name):
                          "Cancel is the safe initial archive action", child)
             screenshot(mac, run_dir / "archive-confirmation.png", title=session.TITLE)
             pointer_press(mac, child, "Cancel")
-            session.wait(lambda: session.find(mac, "Manage session", "AXStaticText"),
+            session.wait(lambda: session.find(mac, "Manage session", "AXHeading"),
                          "cancelling Archive returns to these exact session settings", child)
             reveal_control(mac, child, "Archive session")
             press(mac, child, "Archive session")
