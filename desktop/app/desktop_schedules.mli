@@ -117,6 +117,21 @@ type save_availability =
   }
 
 val save_availability : t -> access -> Review.t -> save_availability
-val save : t -> access -> Review.t -> Desktop_schedule_form.t -> unit
+
+val begin_save
+  :  t
+  -> access
+  -> Review.t
+  -> expected:Desktop_schedule_form.t
+  -> Review.Collection.t option
+
+val save
+  :  t
+  -> access
+  -> Review.t
+  -> Review.Collection.t
+  -> (Desktop_schedule_form.t, string) result
+  -> unit
+
+val mark_composing : t -> access -> Review.t -> unit
 val refresh_review : t -> access -> Review.t -> unit
-val form_error : t -> access -> Review.t -> string -> unit

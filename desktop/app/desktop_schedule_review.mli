@@ -7,8 +7,14 @@ module Id : Core.Unique_id.Id
 
 type t
 
+(** An opaque lease on the exact review draft and basis when Save was pressed. *)
+module Collection : sig
+  type t
+end
+
 type capture_error =
   | Invalid_draft
+  | Stale_collection
   | Review_unavailable of string
 
 val create : basis:Q.Basis.t -> Q.Definition.t option -> t
@@ -22,11 +28,20 @@ val needs_refresh : t -> bool
 val error : t -> string option
 val can_edit : Q.Definition.t -> bool
 val can_submit : t -> bool
+val can_refresh : t -> bool
+
+(** Only one collection is live at a time. [expected] is the draft presented
+    by the native form that received the Save action. *)
+val begin_collection : t -> expected:Desktop_schedule_form.t -> Collection.t option
+
+(** Native marked text may change before there is an application draft string. *)
+val mark_composing : t -> unit
 
 val capture
   :  t
+  -> Collection.t
   -> reference:P.Session_ref.t
-  -> Desktop_schedule_form.t
+  -> (Desktop_schedule_form.t, string) result
   -> (Q.Basis.t * P.Recurrence_control.Action.t, capture_error) result
 
 val update : t -> (Desktop_schedule_form.t -> Desktop_schedule_form.t) -> unit

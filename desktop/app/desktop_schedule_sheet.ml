@@ -4,7 +4,7 @@ open Gpuio.Style.Property
 open Ochat_desktop_ui
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
-module Date_picker = Gpuio_eio.Date_picker
+module Calendar_controls = Desktop_schedule_calendar_controls
 module Editor = Desktop_schedule_editor
 module Form = Desktop_schedule_form
 module Model = Desktop_schedules
@@ -66,8 +66,11 @@ let input model access review editors ~compact ~issues field =
         ~initial_text:(Form.text (Review.draft review) field)
         ~on_draft:(fun text ->
           Effect.of_thunk (fun () ->
-            Model.update model access review (fun draft ->
-              Form.edit_text draft field text)))
+            match text with
+            | None -> Model.mark_composing model access review
+            | Some text ->
+              Model.update model access review (fun draft ->
+                Form.edit_text draft field text)))
     in
     View.column
       ~key:(key ("schedule-field-" ^ name))
@@ -117,147 +120,11 @@ let choice model access review ~compact name ~choices ~selected ~equal ~choose =
     ]
 ;;
 
-let day_checks model access review ~compact name ~count choices ~selected ~toggle =
-  let min_height = if compact then 44. else 30. in
-  let check (caption, full_name, day) =
-    View.checkbox
-      ~key:(key ("schedule-day-" ^ full_name))
-      ~style:
-        (style
-           (Theme.text_style ~size:12. ~weight:500 ~tone:Secondary
-            @ [ Min_width (px (if compact then 48. else 44.))
-              ; Min_height (px min_height)
-              ; Radius 6.
-              ]))
-      ~accessible_name:full_name
-      ~disabled:(Review.busy review)
-      ~state:(if Set.mem selected day then Checked else Unchecked)
-      ~on_toggle:(fun () ->
-        Effect.of_thunk (fun () ->
-          Model.update model access review (fun draft -> toggle draft day)))
-      caption
-  in
-  View.column
-    ~key:(key ("schedule-days-" ^ name))
-    ~style:(gap 4.)
-    (label name
-     :: List.map (List.chunks_of choices ~length:count) ~f:(fun days ->
-       View.row ~style:(style [ Gap (px 8.); Wrap Wrap ]) (List.map days ~f:check)))
-  |> fun view ->
-  let accessibility =
-    Accessibility.create ~role:Group ~label:name () |> Or_error.ok_exn
-  in
-  View.with_accessibility view accessibility |> Or_error.ok_exn
-;;
-
 let catch_up_choices =
   List.init Form.catch_up_limit ~f:(fun index ->
     let number = index + 1 in
     let caption = Int.to_string number in
     caption, caption, number)
-;;
-
-let last_date_view model access review picker ~compact =
-  let value = Form.end_date (Review.draft review) in
-  let overlay = Overlay.Config.create ~label:"Choose last date" ~width:328. () in
-  let trigger_label =
-    Option.value_map value ~default:"Choose last date" ~f:(fun date ->
-      "Last date " ^ Date.to_string date)
-  in
-  let trigger =
-    Date_picker.view
-      ~style:(style [ Background (Background.solid Theme.raised) ])
-      ~trigger_style:(Theme.button_style ~kind:Default ~compact)
-      ~overlay:(Or_error.ok_exn overlay)
-      ~label:trigger_label
-      ~apply_label:"Apply last date"
-      ~cancel_label:"Cancel date selection"
-      picker
-  in
-  let clear =
-    Option.map value ~f:(fun _ ->
-      Theme.button
-        ~kind:Quiet
-        ~compact
-        ~enabled:(not (Review.busy review))
-        ~label:"Clear last date"
-        ~on_press:(fun () ->
-          Effect.of_thunk (fun () ->
-            Model.update model access review (fun draft ->
-              Form.choose_end_date draft None)))
-        ())
-  in
-  View.column
-    ~key:(key "schedule-last-date")
-    ~style:(gap 5.)
-    [ label "Last date (optional)"
-    ; View.row ~style:(style [ Gap (px 8.); Wrap Wrap ]) (trigger :: Option.to_list clear)
-    ]
-;;
-
-let last_date_picker window item ~changes graph =
-  let open Cont.Let_syntax in
-  let today = Date.today ~zone:Time_float.Zone.utc in
-  let initial_month = Gpuio.Calendar.Month.of_date today |> Or_error.ok_exn in
-  let config =
-    let%arr _, _, _, review = item
-    and _revision = changes in
-    Gpuio.Calendar.Config.create
-      ~label:"Last date calendar"
-      ~disabled:(Review.busy review)
-      ~auto_focus:true
-      ()
-    |> Or_error.ok_exn
-  in
-  let value =
-    let%arr _, _, _, review = item
-    and _revision = changes in
-    Option.value_map
-      (Form.end_date (Review.draft review))
-      ~default:Gpuio.Calendar.Selection.empty
-      ~f:(fun date -> Gpuio.Calendar.Selection.single date |> Or_error.ok_exn)
-  in
-  let on_change =
-    let%arr _, model, access, review = item in
-    fun (selection : Gpuio.Calendar.Selection.t) ->
-      Effect.of_thunk (fun () ->
-        match selection with
-        | Empty ->
-          Model.update model access review (fun draft -> Form.choose_end_date draft None)
-        | Single date ->
-          Model.update model access review (fun draft ->
-            Form.choose_end_date draft (Some date))
-        | Range_start _ | Range _ -> ())
-  in
-  let picker = Date_picker.create window ~config ~value ~initial_month ~on_change graph in
-  let ready =
-    let%arr picker = picker in
-    Option.is_some (Date_picker.draft picker)
-  in
-  let show_initial_month =
-    let%arr picker = picker
-    and _, _, _, review = item in
-    function
-    | false -> Effect.Ignore
-    | true ->
-      let draft = Review.draft review in
-      let date =
-        Option.first_some
-          (Form.end_date draft)
-          (Option.try_with (fun () ->
-             Date.of_string (String.strip (Form.text draft Start_date))))
-      in
-      (match
-         Option.bind date ~f:(fun date -> Gpuio.Calendar.Month.of_date date |> Result.ok)
-       with
-       | Some month ->
-         Date_picker.command picker (Show_month month) |> Effect.map ~f:ignore
-       | None -> Effect.Ignore)
-  in
-  (* The first observation of each opening carries the native lease and
-     revision. Navigation after that opening does not reset the cursor. *)
-  Cont.Edge.on_change ready ~equal:Bool.equal ~callback:show_initial_month graph;
-  picker
 ;;
 
 let summary text =
@@ -378,50 +245,23 @@ let render mounted model access review editors last_date ~layout ~resources =
     | Some date, Some time -> [ paired_fields "schedule-date-time" [ date; time ] ]
     | _ -> []
   in
-  let calendar_timing =
-    date_and_time
-    @ [ last_date_view model access review last_date ~compact ]
-    @ Option.to_list (input Zone)
-  in
   let timing =
     match rule with
     | Fixed_rate | Fixed_delay ->
       Option.to_list (input Period) @ Option.to_list (input First_due)
-    | Daily -> calendar_timing
-    | Weekdays ->
-      let choices =
-        List.map (Day_of_week.weekdays @ Day_of_week.weekends) ~f:(fun day ->
-          let name = Day_of_week.to_string_long day in
-          String.prefix name 3, name, day)
+    | Daily | Weekdays | Month_days ->
+      let days =
+        Calendar_controls.days
+          draft
+          ~disabled:(Review.busy review)
+          ~compact
+          ~update:(fun f ->
+            Effect.of_thunk (fun () -> Model.update model access review f))
       in
-      day_checks
-        model
-        access
-        review
-        ~compact
-        "Weekdays"
-        ~count:(if compact then 4 else 7)
-        choices
-        ~selected:(Form.weekdays draft)
-        ~toggle:Form.toggle_weekday
-      :: calendar_timing
-    | Month_days ->
-      let choices =
-        List.init 31 ~f:(fun index ->
-          let day = index + 1 in
-          Int.to_string day, sprintf "Day %d" day, day)
-      in
-      day_checks
-        model
-        access
-        review
-        ~compact
-        "Days of the month"
-        ~count:(if compact then 5 else 7)
-        choices
-        ~selected:(Form.month_days draft)
-        ~toggle:Form.toggle_month_day
-      :: calendar_timing
+      Option.to_list days
+      @ date_and_time
+      @ [ last_date ~compact ]
+      @ Option.to_list (input Zone)
   in
   let daylight_saving =
     if show_calendar
@@ -536,7 +376,7 @@ let render mounted model access review editors last_date ~layout ~resources =
                     ~kind:Quiet
                     ~compact
                     ~label:"Refresh schedule basis"
-                    ~enabled:(not (Review.busy review))
+                    ~enabled:(Review.can_refresh review)
                     ~on_press:(fun () ->
                       Effect.of_thunk (fun () -> Model.refresh_review model access review))
                     ()
@@ -545,11 +385,14 @@ let render mounted model access review editors last_date ~layout ~resources =
   in
   let confirm () =
     let open Effect.Let_syntax in
-    let%bind latest = collect editors draft in
-    Effect.of_thunk (fun () ->
-      match latest with
-      | Ok latest -> Model.save model access review latest
-      | Error error -> Model.form_error model access review error)
+    let%bind collection =
+      Effect.of_thunk (fun () -> Model.begin_save model access review ~expected:draft)
+    in
+    match collection with
+    | None -> Effect.Ignore
+    | Some collection ->
+      let%bind latest = collect editors draft in
+      Effect.of_thunk (fun () -> Model.save model access review collection latest)
   in
   Confirmation_sheet.create_with_content
     ~key:(key ("schedule-review-" ^ Review.Id.to_string (Review.id review)))
@@ -608,7 +451,23 @@ let component state ~window ~changes graph =
               Editor.create window field ~read_only graph)
             graph
         in
-        let last_date = last_date_picker window item ~changes graph in
+        let draft =
+          let%arr _, _, _, review = item
+          and _revision = changes in
+          Review.draft review
+        in
+        let disabled =
+          let%arr _, _, _, review = item
+          and _revision = changes in
+          Review.busy review
+        in
+        let update =
+          let%arr _, model, access, review = item in
+          fun f -> Effect.of_thunk (fun () -> Model.update model access review f)
+        in
+        let last_date =
+          Calendar_controls.last_date window ~draft ~disabled ~update graph
+        in
         let%arr mounted, model, access, review = item
         and editors = editors
         and last_date = last_date

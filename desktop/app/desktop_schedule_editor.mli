@@ -15,11 +15,12 @@ val create
   -> Bonsai.Cont.graph
   -> t Bonsai.Cont.t
 
+(** [on_draft] receives [None] while the native editor holds marked text. *)
 val view
   :  t
   -> style:Gpuio.Style.t
   -> initial_text:string
-  -> on_draft:(string -> unit Bonsai.Effect.t)
+  -> on_draft:(string option -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t Gpuio.View.t
 
 val read_draft : t -> (string, read_error) result Bonsai.Effect.t

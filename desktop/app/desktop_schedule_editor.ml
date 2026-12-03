@@ -51,10 +51,12 @@ let create window field ~read_only graph =
 
 let view editor ~style ~initial_text ~on_draft =
   Input.view editor ~initial_text ~style ~on_event:(function
-    | Text_input.Event.Changed snapshot
-      when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-      on_draft (Text_input.Snapshot.text snapshot)
-    | Changed _ | Submitted _ | Search_changed _ -> Effect.Ignore)
+    | Text_input.Event.Changed snapshot ->
+      on_draft
+        (Option.some_if
+           (Option.is_none (Text_input.Snapshot.composition snapshot))
+           (Text_input.Snapshot.text snapshot))
+    | Submitted _ | Search_changed _ -> Effect.Ignore)
 ;;
 
 let read_draft editor =
