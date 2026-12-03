@@ -3,7 +3,6 @@
 
 import argparse
 from contextlib import suppress
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -18,10 +17,12 @@ import runtime_hosts
 from send_receipt_relay import fault_link
 import session
 from managed_runs import provider_inputs
+from session_removal import independent_client
 from smoke import COMMAND as KEY_COMMAND, KEY_ESCAPE, KEY_K, KEY_Q, TITLE, deny_profile, window_dimensions
 
 
 HOST = "Build host"
+TOKEN = "fixture-daemon-schedules"
 NAME = "Review scheduled work"
 EDITOR = "Message for the existing session"
 ORIGINAL = "Review the exact scheduled change.\nThe cafés report is attached to the conversation."
@@ -64,7 +65,9 @@ class ScheduleFacts:
 
     def sever(self, request, sever):
         if request.get("method") == COMMAND:
-            self.disconnected += sever()
+            disconnected = sever()
+            with self.lock:
+                self.disconnected += disconnected
 
     def snapshot(self):
         with self.lock:
@@ -73,7 +76,7 @@ class ScheduleFacts:
                     "disconnectedSubscriptions": self.disconnected}
 
 
-def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
+def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, facts):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -83,9 +86,10 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
     home.mkdir(mode=0o700)
     tmp.mkdir(mode=0o700)
     credential = directory / "runtime.token"
-    write_credential(credential, "fixture-daemon-schedules")
+    write_credential(credential, TOKEN)
     env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     child = session.launch(binary, directory, env, "schedules", size, sandbox)
+    mac = None
     dimensions = {}
 
     def wait(predicate, detail):
@@ -157,8 +161,9 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         history = facts.snapshot()["observations"].get(HISTORY, {})
         for occurrence in history.get("value", {}).get("occurrences", []):
             nominal = occurrence["nominal"]
-            if (datetime.fromisoformat(nominal["at"].replace("Z", "+00:00"))
-                    != datetime(2030, 1, 2, 15, tzinfo=timezone.utc)
+            timestamp = nominal["at"]
+            second, _, subsecond = timestamp.removesuffix("Z").partition(".")
+            if (not timestamp.endswith("Z") or second != "2030-01-02T15:00:00" or subsecond.strip("0")
                     or nominal["occurrence"]["definition"]["revision"] != revision):
                 continue
             for attempt in occurrence["attempts"]:
@@ -312,15 +317,26 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         click("Confirm stop")
         wait(lambda: enabled("Start stopped session"), "graceful Stop of the exact controller")
         schedules()
-        refresh_when(lambda: seen("The controller is stopped.") and not enabled("Pause"),
-                     "enabled schedule automatically paused by the host")
+        stopped_control = {"kind": "paused", "reason": "controller_stop"}
+
+        def stopped_history():
+            history = facts.snapshot()["observations"].get(HISTORY, {}).get("value", {})
+            return history.get("entry", {}).get("control") == stopped_control
+
+        refresh_when(lambda: seen("The controller is stopped.") and not enabled("Pause")
+                     and stopped_history(), "enabled schedule automatically paused by the host")
         history = facts.snapshot()["observations"][HISTORY]["value"]
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
                    for occurrence in history["occurrences"] for attempt in occurrence["attempts"])
         assert authored_completion(initial["params"]["session"], calendar["definition_revision"])
+        capture("controller-stopped")
         advance("advance 2030-01-03T15:00:01Z")
-        click("Refresh schedules")
-        wait(lambda: seen("The controller is stopped."), "stopped definition across the next due slot")
+        controller = initial["params"]["session"]
+        schedule = {"session": controller, "attachment_id": None,
+                    "recurrence_id": initial["receipt"]["recurrence_id"]}
+        with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
+            stopped = observe("session.recurrence.status", schedule)["value"]
+        assert stopped["entry"]["control"] == stopped_control and stopped["alarm_due_at"] is None
         assert not provider_inputs(daemon, 4)
         in_sidebar(mac, child, "Sessions")
         choose(mac, child, "Runtime host", HOST)
@@ -331,6 +347,11 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         pointer_press(mac, child, "Delete session")
         wait(lambda: bool(facts.snapshot()["removals"]) and not enabled(f"Manage {NAME}"),
              "host-confirmed removal of the stopped controller that owned the schedule")
+        advance("advance 2030-01-04T15:00:01Z")
+        with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
+            removed = observe(HISTORY, schedule)
+        assert removed == {"kind": "unavailable", "session": controller}
+        write_json(directory / "removed-recurrence.json", removed)
 
         proof = facts.snapshot()
         removal, = proof["removals"]
@@ -342,7 +363,9 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         assert proof["disconnectedSubscriptions"] == 1
         assert len(list(daemon.glob("provider-request-*"))) == 3
     except Exception:
-        if child.poll() is None:
+        if child.poll() is None and mac is not None:
+            with suppress(Exception):
+                mac.dump(TITLE)
             with suppress(Exception):
                 capture("failed-drive")
         raise
@@ -392,7 +415,7 @@ def main():
         facts = ScheduleFacts()
         with runtime_hosts.daemon(fixture, daemon, mode="--serve-schedules") as (endpoint, _, advance):
             with fault_link(endpoint, faults=facts, disconnect_subscription=facts.sever) as (relay, _):
-                cases.append(drive(binary, output / name, size, sandbox, relay, daemon, advance, facts))
+                cases.append(drive(binary, output / name, size, sandbox, relay, endpoint, daemon, advance, facts))
     write_json(output / "session-schedules.json", {"outcome": "pass", "revision": manifest["revision"],
                                                   "artifactSha256": manifest["artifactSha256"], "cases": cases})
 
