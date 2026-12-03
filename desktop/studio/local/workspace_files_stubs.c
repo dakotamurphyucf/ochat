@@ -30,9 +30,15 @@ CAMLprim value ochat_workspace_file_plain_metadata(value descriptor) {
   acl_t acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
   if (acl != NULL) {
     acl_entry_t first;
-    int has_entry = acl_get_entry(acl, ACL_FIRST_ENTRY, &first) == 0;
+    int result = acl_get_entry(acl, ACL_FIRST_ENTRY, &first);
+    int error = errno;
     acl_free(acl);
-    if (has_entry) CAMLreturn(Val_false);
+    if (result == 0) CAMLreturn(Val_false);
+    /* FIRST_ENTRY on this kernel-returned, empty ACL reports EINVAL. */
+    if (error != EINVAL) {
+      errno = error;
+      caml_uerror("acl_get_entry", Nothing);
+    }
   } else if (errno != ENOENT) {
     caml_uerror("acl_get_fd_np", Nothing);
   }
@@ -51,6 +57,18 @@ CAMLprim value ochat_workspace_file_plain_metadata(value descriptor) {
 #endif
   if (attrs < 0) caml_uerror("flistxattr", Nothing);
   CAMLreturn(Val_bool(attrs == 0));
+}
+
+/* The caller supplies a single validated child. Eio's confined resolver may
+   follow a symlink as part of its resolution and sends different flags on
+   different backends. Use the same literal leaf flags on both platforms. */
+CAMLprim value ochat_workspace_file_open_child(value parent, value name, value directory) {
+  CAMLparam3(parent, name, directory);
+  int flags = O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC;
+  if (Bool_val(directory)) flags |= O_DIRECTORY;
+  int fd = openat(Int_val(parent), String_val(name), flags);
+  if (fd < 0) caml_uerror("openat workbench member", Nothing);
+  CAMLreturn(Val_int(fd));
 }
 
 CAMLprim value ochat_workspace_file_permissions(value descriptor, value mode, value uid, value gid) {

@@ -119,7 +119,15 @@ module For_testing : sig
     -> expected:Observation.t
     -> contents:string
     -> exchange_allowed:bool
+    -> parent_sync_allowed:bool
     -> before_rename:(unit -> unit)
     -> after_rename:(unit -> unit)
+    -> (Observation.t, Error.t) Result.t
+
+  (** Invoke after lstat accepts an ordinary file and before opening its leaf. *)
+  val observe_at_open
+    :  t
+    -> Source.Portable_path.t
+    -> before_open:(unit -> unit)
     -> (Observation.t, Error.t) Result.t
 end

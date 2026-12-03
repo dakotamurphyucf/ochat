@@ -130,6 +130,13 @@ external plain_metadata
   -> bool
   = "ochat_workspace_file_plain_metadata"
 
+external open_child_fd
+  :  Native_unix.file_descr
+  -> string
+  -> bool
+  -> Native_unix.file_descr
+  = "ochat_workspace_file_open_child"
+
 external set_permissions
   :  Native_unix.file_descr
   -> int
@@ -319,18 +326,19 @@ let split_member member =
   | _ -> raise (Refused Invalid_member)
 ;;
 
+let open_child ~sw parent name ~directory =
+  Eio.Cancel.protect (fun () ->
+    let fd =
+      in_native_thread parent.fd "open exact workbench child" (fun descriptor ->
+        open_child_fd descriptor name directory)
+    in
+    Fd.of_unix ~sw ~blocking:false ~close_unix:true fd)
+;;
+
 let child_directory ~sw parent name =
   let before = stat_entry parent.fd name in
   require_directory before;
-  let descriptor =
-    io (fun () ->
-      Low.openat
-        ~sw
-        ~mode:0
-        (Fd parent.fd)
-        name
-        Low.Open_flags.(rdonly + directory + nofollow))
-  in
+  let descriptor = open_child ~sw parent name ~directory:true in
   let verify () =
     parent.verify ();
     let opened = stat_fd descriptor in
@@ -370,13 +378,11 @@ let validate_contents t contents =
   then raise (Refused Invalid_contents)
 ;;
 
-let read_file t ~sw parent member name =
+let read_file ?(before_open = ignore) t ~sw parent member name =
   let before = stat_entry parent.fd name in
   require_regular before;
-  let fd =
-    io (fun () ->
-      Low.openat ~sw ~mode:0 (Fd parent.fd) name Low.Open_flags.(rdonly + nofollow))
-  in
+  before_open ();
+  let fd = open_child ~sw parent name ~directory:false in
   let opened = stat_fd fd in
   require_regular opened;
   if not (same_read before opened) then raise (Refused Changed);
@@ -424,11 +430,13 @@ let run t f =
             })
 ;;
 
-let observe t member =
+let observe_at_open t member ~before_open =
   run t (fun ~sw ~root ~mutation:_ ->
     let directories, name = split_member member in
-    read_file t ~sw (parent_for ~sw root directories) member name)
+    read_file ~before_open t ~sw (parent_for ~sw root directories) member name)
 ;;
+
+let observe t member = observe_at_open t member ~before_open:ignore
 
 let compare_expected t ~sw parent ~expected name =
   if not (phys_equal t.owner expected.Observation.owner) then raise (Refused Changed);
@@ -518,7 +526,6 @@ let with_staging ?temporary ~sw parent ~contents ~permissions ~mutation publish 
 ;;
 
 let reobserve t ~sw parent member name ~binding ~contents =
-  sync_directory parent;
   let result = read_file t ~sw parent member name in
   if not (Metadata.equal result.metadata binding && String.equal result.contents contents)
   then raise (Refused Changed);
@@ -573,6 +580,7 @@ let replace_at_boundary
       ~expected
       ~contents
       ~exchange_allowed
+      ~parent_sync_allowed
       ~before_rename
       ~after_rename
   =
@@ -610,6 +618,8 @@ let replace_at_boundary
              mutation.recovery <- Some recovery;
              after_rename ();
              sync_directory staging;
+             if not parent_sync_allowed then raise (Refused Unavailable);
+             sync_directory parent;
              let result = reobserve t ~sw parent member name ~binding ~contents in
              let displaced = read_file t ~sw staging recovery temporary in
              if not (Observation.same_backing displaced expected)
@@ -630,12 +640,14 @@ let replace t ~expected ~contents =
     ~expected
     ~contents
     ~exchange_allowed:true
+    ~parent_sync_allowed:true
     ~before_rename:ignore
     ~after_rename:ignore
 ;;
 
 module For_testing = struct
   let replace_at_boundary = replace_at_boundary
+  let observe_at_open = observe_at_open
 end
 
 let new_name name =
@@ -667,6 +679,7 @@ let create_chatmd t name =
            then raise (Refused Changed);
            publish_exclusive parent temporary name;
            mutation.committed <- true;
+           sync_directory parent;
            reobserve t ~sw parent member name ~binding ~contents)))
 ;;
 
@@ -682,6 +695,7 @@ let rename_chatmd t ~expected target =
     Eio.Cancel.protect (fun () ->
       publish_exclusive parent original name;
       mutation.committed <- true;
+      sync_directory parent;
       reobserve
         t
         ~sw

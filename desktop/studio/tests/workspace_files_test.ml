@@ -55,12 +55,14 @@ let%expect_test
            save path "external\r\n";
            show_error (Files.replace files ~expected:saved ~contents:"overwrite");
            print_endline (String.strip (Eio.Path.load path));
-           let replace ~expected ?(allowed = true) ?(after = ignore) before =
+           let replace ~expected ?(allowed = true) ?(sync = true) ?(after = ignore) before
+             =
              Files.For_testing.replace_at_boundary
                files
                ~expected
                ~contents:"candidate"
                ~exchange_allowed:allowed
+               ~parent_sync_allowed:sync
                ~before_rename:before
                ~after_rename:after
            in
@@ -118,6 +120,8 @@ let%expect_test
                 ~expected:observed
                 ~after:(fun () -> save path "later canonical write")
                 ignore);
+           let observed = observe () in
+           show_recovery observed (replace ~expected:observed ~sync:false ignore);
            save path "external\r\n";
            let fresh = Files.observe files (member "draft.chatmd") |> ok in
            let created = Files.create_chatmd files (name "New.chatmd") |> ok in
@@ -148,6 +152,23 @@ let%expect_test
              env#process_mgr
              [ "/usr/bin/mkfifo"; Eio.Path.native_exn Eio.Path.(root / "pipe.chatmd") ];
            show_error (Files.observe files (member "pipe.chatmd"));
+           let raced = Eio.Path.(root / "raced.chatmd") in
+           let observe_after replacing =
+             save raced "ordinary before open";
+             Files.For_testing.observe_at_open
+               files
+               (member "raced.chatmd")
+               ~before_open:(fun () ->
+                 Eio.Path.unlink raced;
+                 replacing ())
+             |> show_error;
+             Eio.Path.unlink raced
+           in
+           observe_after (fun () ->
+             Eio.Process.run
+               env#process_mgr
+               [ "/usr/bin/mkfifo"; Eio.Path.native_exn raced ]);
+           observe_after (fun () -> Eio.Path.symlink raced ~link_to:"New.chatmd");
            printf
              "%B %B\n"
              (Result.is_error (Files.Name.create "../../outside.chatmd"))
@@ -166,10 +187,14 @@ let%expect_test
     true "candidate" "candidate" false
     (Changed Commit_unverified)
     true "candidate" "later canonical write" true
+    (Unavailable Commit_unverified)
+    true "later canonical write" "candidate" true
     true
     (Exists Unchanged)
     (Exists Unchanged)
     true true
+    (Unsupported_kind Unchanged)
+    (Unsupported_kind Unchanged)
     (Unsupported_kind Unchanged)
     (Unsupported_kind Unchanged)
     (Unsupported_kind Unchanged)
