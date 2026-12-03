@@ -63,7 +63,7 @@ let with_directory ~env directory ~f =
     let path = Eio.Path.(Eio.Stdenv.fs env / directory) in
     match Eio.Path.open_dir ~sw path with
     | owned -> f owned
-    | exception exn ->
+    | exception ((Eio.Io _ | Core_unix.Unix_error _) as exn) ->
       Error
         (Store_error.of_exn
            ~operation:"open recovery note inbox owner"
