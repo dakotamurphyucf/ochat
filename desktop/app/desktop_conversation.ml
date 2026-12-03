@@ -2074,6 +2074,7 @@ let command_context t =
     let%map command = Controller.command_observation controller ~binding:t.binding in
     let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
     let sections = Commands.Section.Set.of_list [ Details; Runs; Skills; Recovery ] in
+    let sections = if can_inspect_goals t then Set.add sections Goals else sections in
     let has_saved_user_history = has_saved_user_history fields in
     let provider_ready =
       P.Session_configuration_options.equal_readiness
@@ -2179,6 +2180,7 @@ let open_command_section t section ~from_draft =
       observe_prompt_upgrade t;
       observe_instructions t;
       observe_runs t;
+      observe_goals t;
       observe_recovery_notes t;
       observe_context_windows t;
       publish t))

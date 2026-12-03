@@ -263,6 +263,49 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, faults=No
     return captures
 
 
+def verify_reader(binary, directory, size, sandbox, env, endpoint, credential):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+
+    write_credential(credential, "fixture-daemon-reader")
+    child = session.launch(binary, directory, env, "read-only-goals", size, sandbox)
+    mac = Mac(child.pid, child)
+
+    def wait(predicate, detail):
+        return session.wait(predicate, detail, child)
+
+    try:
+        wait(lambda: session.enabled_button(mac, "New session"), "reader workbench")
+        mac.set(mac.app, "AXFrontmost", mac.true)
+        runtime_hosts.activate(mac, child)
+        runtime_hosts.pair_form(mac, child, credential, endpoint, name=READER)
+        press(mac, child, "Review pairing")
+        wait(lambda: session.focused(mac, "Cancel", "AXButton"), "verified read-only approval")
+        press(mac, child, "Confirm pairing")
+        wait(lambda: session.transcript_contains(mac, f"{READER} paired"), "saved read-only pairing")
+        in_sidebar(mac, child, "Sessions")
+        choose(mac, child, "Runtime host", READER)
+        press(mac, child, NAME)
+        wait(lambda: session.transcript_contains(mac, NAME)
+             and not session.find(mac, "Message", "AXTextArea"), "exact candidate under reduced grants")
+        if not session.enabled_button(mac, "Close inspector"):
+            press(mac, child, "Session inspector")
+        press_tab(mac, "Goals")
+        wait(lambda: selected(mac, "Goals")
+             and session.transcript_contains(mac, OBJECTIVE)
+             and session.enabled_button(mac, "View goal run"), "reader sees authorized Goal and Run")
+        for control in ("Create goal", "Hold goal", "Start goal work", "Resume goal",
+                        "Resume goal work", "Check original Goal input receipt"):
+            assert not session.enabled_button(mac, control), control
+        screenshot(mac, directory / "goals-read-only.png", title=TITLE)
+        session.dock_quit(Mac, binary, child)
+        wait(lambda: session.focused(mac, "Keep OChat open", "AXButton"), "original private draft remains")
+        press(mac, child, "Quit OChat")
+        assert child.wait(timeout=20) == 0
+    finally:
+        session.stop_owned(child)
+
+
 def named(binary, output, size, sandbox, fixture, definition):
     name = f"{size[0]}x{size[1]}"
     directory = output / f"named-{name}"
@@ -296,7 +339,9 @@ def named(binary, output, size, sandbox, fixture, definition):
             captures = drive(binary, directory, size, sandbox, env=env,
                              connect=connect, provider=provider, faults=faults)
             assert len(list(daemon.glob("provider-request-*"))) == 3
-            return captures
+        verify_reader(binary, directory, size, sandbox, env, endpoint, credential)
+        assert len(list(daemon.glob("provider-request-*"))) == 3
+        return captures
 
 
 def embedded(binary, output, size, sandbox, cli, definition):

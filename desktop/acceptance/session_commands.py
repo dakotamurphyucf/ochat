@@ -62,7 +62,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
             selection.set(field, *SELECTION)
 
         press("Session commands")
-        wait(lambda: transcript_contains(mac, "Goals. This session section is unavailable.")
+        wait(lambda: transcript_contains(mac, "Schedules. This session section is unavailable.")
              and find(mac, "Session details and model", "AXButton"),
              "available and unavailable scoped commands", child)
         capture("composer-commands")
@@ -102,11 +102,11 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         press("Close find")
         wait(lambda: focused(mac, MESSAGE, "AXTextArea"), "Find returns to composer", child)
 
-        draft("/goals")
-        wait(lambda: enabled_button(mac, "Run command"), "typed Goals command", child)
+        draft("/schedules")
+        wait(lambda: enabled_button(mac, "Run command"), "typed Schedules command", child)
         panel_key(mac, RETURN)
         wait(lambda: transcript_contains(mac, "This session section is unavailable.")
-             and field_equals(mac, MESSAGE, "AXTextArea", "/goals"),
+             and field_equals(mac, MESSAGE, "AXTextArea", "/schedules"),
              "the unavailable command kept its draft", child)
         panel_key(mac, KEY_ESCAPE)
         assert arrivals.empty(), "A slash command reached the provider"
