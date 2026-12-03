@@ -254,6 +254,14 @@ let unknown_outcome = function
   | Command_queue_full -> false
 ;;
 
+let unmatched_run_receipt () =
+  P.Error.create
+    Interrupted
+    ~message:"run admission receipt does not match its original request"
+    ~retryable:false
+    ()
+;;
+
 let pending_capacity pending byte_count =
   List.length pending < maximum_pending_commands
   && List.sum (module Int) pending ~f:(fun item -> item.byte_count)
@@ -385,6 +393,15 @@ let request_locked t command =
               value
           | _ -> true
         in
+        let run_affinity =
+          match command with
+          | P.Command.Session_run_start request ->
+            Run_receipt_guard.response_matches
+              ~initialized:(Atomic.get t.initialization)
+              request
+              value
+          | _ -> true
+        in
         if not dependency_affinity
         then
           Error
@@ -409,6 +426,8 @@ let request_locked t command =
                ~message:"provider response does not match its original observation"
                ~retryable:false
                ())
+        else if not run_affinity
+        then Error (unmatched_run_receipt ())
         else if
           not
             (String.equal
@@ -1565,6 +1584,10 @@ let reconcile t pending =
                  ~message:"provider receipt does not match its original observation"
                  ~retryable:false
                  ())
+        | Session_run_start request, Committed outcome ->
+          if Run_receipt_guard.receipt_matches ~initialized:current request outcome
+          then Ok ()
+          else Error (unmatched_run_receipt ())
         | _, _ -> Ok ()
       in
       (match receipt with

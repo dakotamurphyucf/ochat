@@ -5,7 +5,12 @@ module C = Agent_client
 module S = Agent_server
 module A = Agent_session
 
-let authenticated_connection ?(observe_command = ignore) daemon ~actor =
+let authenticated_connection
+      ?(observe_command = ignore)
+      ?(map_reply = fun _ -> Fn.id)
+      daemon
+      ~actor
+  =
   let notifications = Eio.Stream.create 256 in
   let context =
     S.Connection_context.create_authenticated
@@ -18,9 +23,52 @@ let authenticated_connection ?(observe_command = ignore) daemon ~actor =
   C.In_memory.create
     ~request:(fun command ->
       observe_command command;
-      S.Dispatcher.dispatch_command (S.Daemon.dispatcher daemon) ~context command)
+      S.Dispatcher.dispatch_command (S.Daemon.dispatcher daemon) ~context command
+      |> Result.map ~f:(map_reply command))
     ~notifications
     ~close:(fun () -> S.Daemon.close_connection daemon context)
+;;
+
+let method_reply value =
+  P.Public.Result.Non_history
+    (P.Public.Result.Non_history.of_internal value |> protocol_ok)
+;;
+
+let interrupt_with_wrong_key admitted _command reply =
+  match reply with
+  | P.Public.Result.Non_history value ->
+    (match P.Public.Result.Non_history.value value with
+     | P.Method_result.Session_run_start receipt ->
+       admitted := Some receipt;
+       let altered =
+         P.Run_receipt.create
+           ~run_id:receipt.run_id
+           ~principal_id:receipt.principal_id
+           ~source:receipt.source
+           ~key:(P.Idempotency_key.of_string "different-run-key" |> protocol_ok)
+           ~request_sha256:receipt.request_sha256
+           ~kind:receipt.kind
+           ~run_revision:receipt.run_revision
+           ~session_revision:receipt.session_revision
+           ~committed_at:receipt.committed_at
+         |> protocol_ok
+       in
+       method_reply (Session_run_start altered)
+     | _ -> reply)
+  | _ -> reply
+;;
+
+let substitute_run_receipt_session_once substituted _command reply =
+  match reply with
+  | P.Public.Result.Non_history value when not !substituted ->
+    (match P.Public.Result.Non_history.value value with
+     | P.Method_result.Command_receipt (Committed (Accepted_run { receipt; _ })) ->
+       substituted := true;
+       method_reply
+         (Command_receipt
+            (Committed (Accepted_run { session_id = P.Id.Session.create (); receipt })))
+     | _ -> reply)
+  | _ -> reply
 ;;
 
 let%expect_test "host RPC workflow authority survives disconnect and receipt reconnect" =
@@ -67,7 +115,13 @@ let on_event = fun ctx state event -> match event with
                   ~principal:(principal ())
                   ~is_current:(fun () -> !authorized)
               in
-              let client = authenticated_connection daemon ~actor in
+              let admitted = ref None in
+              let client =
+                authenticated_connection
+                  daemon
+                  ~actor
+                  ~map_reply:(interrupt_with_wrong_key admitted)
+              in
               clients := client :: !clients;
               initialize client;
               let session, attachment = create_session client in
@@ -88,13 +142,13 @@ let on_event = fun ctx state event -> match event with
                 |> protocol_ok
               in
               let command = P.Command.Session_run_start request in
-              let admitted =
-                match
-                  C.Connection.request_without_history client command |> protocol_ok
-                with
-                | Session_run_start receipt -> receipt
-                | _ -> failwith "run admission result"
-              in
+              (match C.Connection.request_without_history client command with
+               | Error { code = Interrupted; _ } -> ()
+               | _ -> failwith "an unrelated direct reply resolved the original run");
+              let admitted = Option.value_exn !admitted in
+              let pending = C.Connection.pending_commands client in
+              let original = List.hd_exn pending in
+              assert (Int.equal (List.length pending) 1);
               C.Connection.close client;
               (* Invoke the actual pending lifecycle capability after transport closure.
              Its existing gate also safely joins any supervisor activation. *)
@@ -107,21 +161,25 @@ let on_event = fun ctx state event -> match event with
               let state = A.Session_actor.state entry.actor |> protocol_ok in
               let index = Option.value_exn state.run_state in
               let run = A.Run_state.find index admitted.run_id |> Option.value_exn in
-              let reconnected = authenticated_connection daemon ~actor in
+              let reconnected =
+                authenticated_connection
+                  daemon
+                  ~actor
+                  ~map_reply:(substitute_run_receipt_session_once (ref false))
+              in
               clients := reconnected :: !clients;
               initialize reconnected;
-              let receipt =
-                C.Connection.request_without_history
-                  reconnected
-                  (Command_receipt
-                     { method_name = P.Command.method_name command
-                     ; original_params = P.Command.params command
-                     })
-                |> protocol_ok
-              in
+              C.Connection.adopt_pending reconnected pending |> protocol_ok;
+              (match C.Connection.reconcile reconnected original with
+               | Error { code = Interrupted; _ } -> ()
+               | _ -> failwith "an unrelated reconciled reply retired the original run");
+              assert (
+                Int.equal (List.length (C.Connection.pending_commands reconnected)) 1);
+              let receipt = C.Connection.reconcile reconnected original |> protocol_ok in
+              assert (List.is_empty (C.Connection.pending_commands reconnected));
               let exact_receipt =
                 match receipt with
-                | Command_receipt (Committed (Accepted_run { session_id; receipt })) ->
+                | Committed (Accepted_run { session_id; receipt }) ->
                   P.Id.Session.equal session_id session.id
                   && P.Run_receipt.equal receipt admitted
                 | _ -> false
