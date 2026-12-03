@@ -3,6 +3,11 @@
     requests. Pane toggles and viewport changes render the same placements. *)
 type t
 
+val editor
+  :  t
+  -> Desktop_studio.Documents.Tab.t
+  -> Gpuio_eio.Editor_document.View.t option
+
 val component
   :  Desktop_studio.t
   -> window:Gpuio_eio.App.Window.t

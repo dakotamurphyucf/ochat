@@ -34,3 +34,17 @@ val render
   -> on_select:(Panel.t -> 'action)
   -> on_toggle:(unit -> 'action)
   -> 'action Gpuio.View.t
+
+(** Supply the current authorized Problems count, if there is one. *)
+val render_with_count
+  :  problems_count:string option
+  -> selected:Panel.t
+  -> expanded:bool
+  -> width:float
+  -> window_height:float
+  -> available:(Panel.t -> bool)
+  -> content:'action Gpuio.View.t
+  -> resources:Ochat_desktop_ui.Resources.registered
+  -> on_select:(Panel.t -> 'action)
+  -> on_toggle:(unit -> 'action)
+  -> 'action Gpuio.View.t

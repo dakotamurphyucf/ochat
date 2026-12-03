@@ -4,6 +4,7 @@
 
 module Documents = Studio_workspace_native.Workspace_documents
 module Service = Studio_analysis_backend.Analysis_service
+module Highlights = Studio_source_highlighting.Source_highlights
 
 type t
 type request
@@ -21,9 +22,16 @@ val result : receipt -> Service.t
     recheck the guard and attachment before selecting, highlighting or editing. *)
 val editor : receipt -> Agent_protocol.Authoring.Source.t -> editor option
 
+(** The source authority must survive an intentional in-workspace tab switch. *)
+val authority_current : receipt -> bool
+
+val highlights : receipt -> Highlights.t
+val classified_highlights : receipt -> Highlights.t option
+
 type state =
   | Idle
   | Updating
+  | Refreshing
   | Unavailable of Agent_protocol.Error.t
   | Ready of receipt
 
@@ -42,6 +50,7 @@ val request
 val equal_request : request -> request -> bool
 val submit : t -> request option -> unit Bonsai.Effect.t
 val state : t -> request option -> state
+val is_current : t -> receipt -> bool
 
 module For_testing : sig
   (** Delay a real typed reply before the native readback and delivery fence. *)

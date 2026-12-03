@@ -97,7 +97,9 @@ let render
         ; runtime_name = Studio.Endpoint.name endpoint
         })
   in
-  let origin_note = Option.map origin ~f:(fun _ -> Studio_header.origin_note working_copy) in
+  let origin_note =
+    Option.map origin ~f:(fun _ -> Studio_header.origin_note working_copy)
+  in
   let open_copy = files.Studio_file_view.open_copy in
   let on_selected () =
     Effect.of_thunk (fun () ->
@@ -211,11 +213,14 @@ let render
                (inline @ overlays)
            ])
   ; inspector = None
-  ; developer_dock = problems ~width resources
+  ; developer_dock =
+      Option.some_if (source_visible && Option.is_some (Docs.current docs)) ()
+      |> Option.map ~f:(fun () ->
+        problems ~width ~window_height:(Workbench.Layout.height context.layout) resources)
   }
 ;;
 
-let component studio ~window ~files graph =
+let component studio ~window ~clock ~files graph =
   let open Cont.Let_syntax in
   let panes =
     Var.create
@@ -229,6 +234,7 @@ let component studio ~window ~files graph =
   let docs = Studio.documents studio in
   let editors = Studio_editor_view.component studio ~window graph in
   let analysis = Studio.analysis studio in
+  let paint = Studio_problem_paint.create ~window analysis in
   let expanded = Var.create false in
   let input =
     let%arr _sources = Studio.changes studio
@@ -240,12 +246,26 @@ let component studio ~window ~files graph =
     ~equal:(Option.equal Studio_analysis.equal_request)
     ~callback:(Cont.return (Studio_analysis.submit analysis))
     graph;
+  let state =
+    let%arr input = input
+    and _analysis = Studio_analysis.changes analysis in
+    Studio_analysis.state analysis input
+  in
+  let receipt =
+    Cont.map state ~f:(function
+      | Studio_analysis.Ready receipt -> Some receipt
+      | _ -> None)
+  in
+  Cont.Edge.on_change
+    receipt
+    ~equal:(Option.equal phys_equal)
+    ~callback:(Cont.return (Studio_problem_paint.update paint))
+    graph;
   let%arr shown = Var.value panes
   and editors = editors
   and files = files
-  and input = input
+  and state = state
   and shown_problems = Var.value expanded
-  and _analysis = Studio_analysis.changes analysis
   and _sources = Studio.changes studio
   and _documents = Docs.changes docs in
   fun ~origin context resources ->
@@ -257,13 +277,18 @@ let component studio ~window ~files graph =
       ~files
       ~choose_folder:(fun () -> Studio.pick_local studio window)
       ~origin
-      ~problems:(fun ~width resources ->
+      ~problems:(fun ~width ~window_height resources ->
+        let actions =
+          Studio_problem_actions.create analysis ~documents:docs ~window ~clock ~editors
+        in
         Studio_problems_status.render
-          (Studio_analysis.state analysis input)
+          state
+          ~actions
           ~expanded:shown_problems
           ~toggle:(fun () ->
             Effect.of_thunk (fun () -> Var.set expanded (not (Var.get expanded))))
           ~width
+          ~window_height
           resources)
       context
       resources

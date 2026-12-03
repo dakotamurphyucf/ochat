@@ -11,10 +11,12 @@ module P = Agent_protocol
 module Service = Studio_analysis_backend.Analysis_service
 module Queue = Studio_analysis_backend.Analysis_queue
 module Authority = Studio_analysis_scope
+module Highlights = Studio_source_highlighting.Source_highlights
 
 type observation =
   { tab : Tab.t
   ; guard : Value.Guard.t
+  ; attachment : Value.Attachment.t option
   ; baseline : P.Authoring.Source.t
   ; path : string
   }
@@ -38,6 +40,9 @@ type editor =
 type receipt =
   { result : Service.t
   ; editors : (P.Authoring.Source.t * editor) list
+  ; authority_current : unit -> bool
+  ; highlights : Highlights.t
+  ; classified_highlights : Highlights.t option
   }
 
 let result (receipt : receipt) = receipt.result
@@ -46,9 +51,14 @@ let editor receipt source =
   List.Assoc.find receipt.editors source ~equal:P.Authoring.Source.equal
 ;;
 
+let authority_current receipt = receipt.authority_current ()
+let highlights receipt = receipt.highlights
+let classified_highlights receipt = receipt.classified_highlights
+
 type state =
   | Idle
   | Updating
+  | Refreshing
   | Unavailable of P.Error.t
   | Ready of receipt
 
@@ -57,8 +67,11 @@ type t =
   ; changes : int Var.t
   ; mutable latest : request option
   ; mutable result : (receipt, P.Error.t) result option
+  ; mutable refreshing : bool
   ; mutable worker_error : P.Error.t option
   }
+
+let is_chatmd tab = String.is_suffix (Tab.label tab) ~suffix:".chatmd"
 
 let eligible tab =
   let path = Tab.label tab in
@@ -67,14 +80,19 @@ let eligible tab =
    | Captured _ -> false)
   && (String.is_suffix path ~suffix:".chatml"
       || String.is_suffix path ~suffix:".chatmli"
-      || String.is_suffix path ~suffix:".chatmd")
+      || is_chatmd tab)
 ;;
 
 let observe tab =
   if eligible tab && not (Value.Status.equal (Tab.status tab) Composing)
   then
     Option.map (Tab.source_guard tab) ~f:(fun guard ->
-      { tab; guard; baseline = Tab.source tab; path = Tab.label tab })
+      { tab
+      ; guard
+      ; attachment = Tab.attachment tab
+      ; baseline = Tab.source tab
+      ; path = Tab.label tab
+      })
   else None
 ;;
 
@@ -85,10 +103,12 @@ let request documents ~scope ~authority_epoch ~authority_current =
   let%bind active = observe tab in
   let candidates =
     match scope with
-    | Authority.Local_document _ | Host { project = None; _ } -> []
-    | Local_project _ | Host { project = Some _; _ } ->
+    | (Authority.Local_project _ | Host { project = Some _; _ }) when not (is_chatmd tab)
+      ->
       Documents.tabs documents
-      |> List.filter ~f:(fun tab -> (not (phys_equal active.tab tab)) && eligible tab)
+      |> List.filter ~f:(fun tab ->
+        (not (phys_equal active.tab tab)) && eligible tab && not (is_chatmd tab))
+    | Local_document _ | Local_project _ | Host _ -> []
   in
   let%map related = List.map candidates ~f:observe |> Option.all in
   { documents
@@ -101,14 +121,10 @@ let request documents ~scope ~authority_epoch ~authority_current =
   }
 ;;
 
-let same_editor_revision a b =
-  Value.Handle.equal (Value.Guard.document a) (Value.Guard.document b)
-  && Gpuio.Text_input.Revision.equal (Value.Guard.revision a) (Value.Guard.revision b)
-;;
-
 let equal_observation (a : observation) (b : observation) =
   phys_equal a.tab b.tab
-  && same_editor_revision a.guard b.guard
+  && Value.Guard.equal a.guard b.guard
+  && Option.equal Value.Attachment.equal a.attachment b.attachment
   && P.Authoring.Source.equal a.baseline b.baseline
   && String.equal a.path b.path
 ;;
@@ -142,17 +158,28 @@ let stale =
   P.Error.create Interrupted ~message:"The editor selection changed." ~retryable:false ()
 ;;
 
-let snapshot (observation : observation) =
-  let value =
-    await_effect (Native.read (Tab.document observation.tab))
-    |> Result.ok
-    |> Option.map ~f:Native.Snapshot.value
+let snapshot ~clock ~current documents (observation : observation) ~mount_attempts =
+  let rec read remaining =
+    match await_effect (Native.read (Tab.document observation.tab)) with
+    | Ok snapshot when current () ->
+      let value = Native.Snapshot.value snapshot in
+      let attachment = Value.Snapshot.attachment value in
+      if Option.is_none attachment && remaining > 0
+      then (
+        Eio.Time.Mono.sleep clock 0.025;
+        read (remaining - 1))
+      else (
+        Documents.observe_snapshot documents observation.tab snapshot;
+        if
+          Value.Guard.equal observation.guard (Value.Snapshot.guard value)
+          && Option.is_some attachment
+          && Option.equal Value.Attachment.equal observation.attachment attachment
+          && Option.is_none (Value.Snapshot.composition value)
+        then Ok value
+        else Error stale)
+    | Ok _ | Error _ -> Error stale
   in
-  Option.filter value ~f:(fun value ->
-    same_editor_revision observation.guard (Value.Snapshot.guard value)
-    && Option.is_some (Value.Snapshot.attachment value)
-    && Option.is_none (Value.Snapshot.composition value))
-  |> Result.of_option ~error:stale
+  read mount_attempts
 ;;
 
 let member (observation : observation) value =
@@ -178,25 +205,15 @@ let member (observation : observation) value =
          ())
 ;;
 
-let still_mounted (observation, admitted) =
-  match snapshot observation with
-  | Error _ -> false
-  | Ok value ->
-    Value.Guard.equal (Value.Snapshot.guard value) (Value.Snapshot.guard admitted)
-    && Option.equal
-         Value.Attachment.equal
-         (Value.Snapshot.attachment admitted)
-         (Value.Snapshot.attachment value)
-;;
-
-let perform ~after_response input ~current:latest =
+let perform ~clock ~after_response input ~current:latest =
   let open Result.Let_syntax in
   let current () = latest () && current input in
-  let%bind active = snapshot input.active in
+  let snapshot = snapshot ~clock ~current input.documents in
+  let%bind active = snapshot input.active ~mount_attempts:20 in
   let%bind active_member = member input.active active in
   let%bind related =
     List.fold_result input.related ~init:[] ~f:(fun found observation ->
-      let%map value = snapshot observation in
+      let%map value = snapshot observation ~mount_attempts:0 in
       (observation, value) :: found)
   in
   let%bind related_members =
@@ -216,7 +233,11 @@ let perform ~after_response input ~current:latest =
   in
   Result.iter answer ~f:after_response;
   let observed = (input.active, active) :: related in
-  if current () && List.for_all observed ~f:still_mounted && current ()
+  if
+    current ()
+    && List.for_all observed ~f:(fun (observation, _) ->
+      Result.is_ok (snapshot observation ~mount_attempts:0))
+    && current ()
   then (
     let%map result = answer in
     let editors =
@@ -230,7 +251,16 @@ let perform ~after_response input ~current:latest =
         ( source
         , { tab = observation.tab; guard = Value.Snapshot.guard snapshot; attachment } ))
     in
-    { result; editors })
+    let highlights =
+      Option.value_map result.lexical ~default:Highlights.Unavailable ~f:(fun lexical ->
+        Highlights.lexical lexical ~source:result.source)
+    in
+    { result
+    ; editors
+    ; authority_current = input.authority_current
+    ; highlights
+    ; classified_highlights = Option.map result.classification ~f:Highlights.classified
+    })
   else Error stale
 ;;
 
@@ -240,6 +270,7 @@ let create_using app ~clock ~after_response =
     ; changes = Var.create 0
     ; latest = None
     ; result = None
+    ; refreshing = false
     ; worker_error = None
     }
   in
@@ -260,7 +291,7 @@ let create_using app ~clock ~after_response =
           Queue.run
             t.queue
             ~sw
-            ~perform:(perform ~after_response)
+            ~perform:(perform ~clock ~after_response)
             ~deliver:(fun input result ->
               Scope.Expert.enqueue scope (fun () ->
                 if current input && Option.exists t.latest ~f:(phys_equal input)
@@ -282,10 +313,16 @@ end
 
 let changes t = Var.value t.changes
 
+let refreshing t input =
+  Option.exists t.latest ~f:(fun latest -> phys_equal latest.active.tab input.active.tab)
+  && (t.refreshing || Option.exists t.result ~f:Result.is_ok)
+;;
+
 let submit t input =
   Effect.of_thunk (fun () ->
     if not (Option.equal equal_request t.latest input)
     then (
+      t.refreshing <- Option.exists input ~f:(refreshing t);
       t.latest <- input;
       t.result <- None;
       Queue.offer t.queue input ~equal:equal_request;
@@ -297,10 +334,18 @@ let state t input =
   | None, _ -> Idle
   | Some _, Some error -> Unavailable error
   | Some input, None when not (Option.exists t.latest ~f:(equal_request input)) ->
-    Updating
+    if refreshing t input then Refreshing else Updating
   | Some _, None ->
     (match t.result with
-     | None -> Updating
+     | None -> if t.refreshing then Refreshing else Updating
      | Some (Ok result) -> Ready result
      | Some (Error error) -> Unavailable error)
+;;
+
+let is_current t receipt =
+  Option.exists t.latest ~f:current
+  &&
+  match t.result with
+  | Some (Ok admitted) -> phys_equal admitted receipt
+  | None | Some (Error _) -> false
 ;;

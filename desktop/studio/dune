@@ -91,6 +91,7 @@
   ochat.agent_client
   ochat.agent_protocol
   ochat.chatml_source
+  uuseg.string
   studio_workspace_sources)
  (preprocess (pps ppx_jane)))
 

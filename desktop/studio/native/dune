@@ -1,4 +1,12 @@
 (library
+ (name studio_source_highlighting)
+ (modules source_highlights)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core gpuio ochat.agent_protocol studio_analysis_backend)
+ (inline_tests)
+ (preprocess (pps ppx_jane)))
+
+(library
  (name studio_testing_native)
  (modules developer_dock dock_style testing_view)
  (enabled_if
