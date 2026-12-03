@@ -320,29 +320,44 @@ let component studio ~window graph =
   editors
 ;;
 
-let close_sheet studio ~compact =
+let close_sheet studio ~resources ~compact =
   let docs = Studio.documents studio in
-  Option.bind (Studio.view studio).endpoint ~f:(fun _ ->
+  let projection = Studio.view studio in
+  if Option.is_none projection.endpoint && Option.is_none projection.local
+  then None
+  else
     Option.map (Docs.pending_close docs) ~f:(fun request ->
       let tab = Docs.closing_tab request in
+      let discard = Docs.is_discard request in
+      let description =
+        if discard
+        then sprintf "Discard the unsaved edits in %s and close its tab?" (Tab.label tab)
+        else
+          "Keep this draft available from Explorer until you quit OChat. Use Save to \
+           write it to disk."
+      in
       Confirmation_sheet.create_with_content
-        ~key:(Key.of_int (Tab.id tab))
-        ~title:"Close source tab?"
-        ~width:410.
+        ~key:(key (sprintf "studio-close-%d-%b" (Tab.id tab) discard))
+        ~title:
+          (if discard then "Discard source draft?" else "Close " ^ Tab.label tab ^ "?")
+        ~appearance:Compact_decision
+        ~leading:(sheet_glyph resources File_text)
+        ~subtitle:description
+        ~width:416.
         ~content:
-          (Theme.text
-             ~tone:Secondary
-             (sprintf
-                "%s has unsaved changes. You can reopen the draft from its source in \
-                 Explorer."
-                (Tab.label tab)))
-        ~cancel_label:"Cancel"
-        ~promote_cancel:true
+          (View.column
+             (if discard
+              then []
+              else
+                [ button "Discard draft…" (fun () -> Docs.review_discard docs request) ]))
+        ~cancel_label:"Keep editing"
+        ~focus_cancel:true
         ~cancel:(fun () -> Docs.cancel_close docs request)
-        ~confirm_label:"Keep draft and close"
-        ~confirm:(fun () -> Docs.keep_draft docs request)
+        ~confirm_label:(if discard then "Discard draft" else "Keep draft and close")
+        ~confirm:(fun () ->
+          if discard then Docs.discard docs request else Docs.keep_draft docs request)
         ~confirm_enabled:true
-        ~destructive:false
+        ~destructive:discard
         ~compact
-        ()))
+        ())
 ;;

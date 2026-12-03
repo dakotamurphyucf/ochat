@@ -260,8 +260,9 @@ pins and workspaces remain with their original host.
 
 From the repository root, use the bootstrap and SDK from **Build and open**.
 This opt-in check uses a private home and a loopback-only provider
-configuration. It compiles a real two-file ChatML project through Studio’s
-Check service without sending a provider request. It also reopens the original
+configuration. It rejects a captured Project after an independent change to a helper, then
+checks the original exact saved Project through the real Studio service without
+sending a provider request. It also reopens the original
 session with a Check-only policy and with a catalog that explicitly keeps its
 pinned profile available. A standalone replacement is refused for that session.
 
@@ -280,6 +281,25 @@ env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH=/usr/bin:/bin \
     "$2" "$3"
   ' fixture "$PWD/_build/default/bin/main.exe" \
   "$PWD/_build/default/desktop/app/tests/local_policy_acceptance.exe" "$fixture"
+```
+
+### Verify Studio local file custody
+
+The Studio acceptance uses a fresh private working copy. Build the regular app
+package and CLI, then pass the package directory and a fresh output path to
+`desktop/acceptance/studio_files.py`. It exercises native create, rename and
+conflict recovery at both content widths with a loopback-only provider fixture.
+Run the retained-editor save check on the macOS desktop with an empty private
+directory. It pauses a real disk write after native save preparation, applies a
+later edit to the same native document, then verifies both versions.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/env OCHAT_DESKTOP=true OCAMLPATH="$work/gpuio/prefix/lib" \
+  dune build --build-dir _build --no-config --cache=disabled \
+  desktop/app/tests/studio_save_acceptance.exe
+studio_fixture=$(mktemp -d "$work/studio-late-save.XXXXXXXX")
+_build/default/desktop/app/tests/studio_save_acceptance.exe "$studio_fixture"
 ```
 
 ## Organize and search the Sessions library

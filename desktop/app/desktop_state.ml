@@ -119,7 +119,7 @@ let create ~env ~app ~local_startup =
     ; active = None
     ; provider_receipts = Provider_receipts.create ()
     ; drafts
-    ; studio = Desktop_studio.create app ~clock:(Eio.Stdenv.mono_clock env)
+    ; studio = Desktop_studio.create app ~env
     ; windows = Windows.create ()
     ; route = Library
     ; route_epoch = Pool.Selection.create ()
@@ -1811,7 +1811,8 @@ let quit_confirmation t =
       match
         ( has_owned_work t
         , Drafts.has_unsent t.drafts
-          || Desktop_studio.Documents.has_dirty (Desktop_studio.documents t.studio) )
+          || Desktop_studio.Documents.has_dirty (Desktop_studio.documents t.studio)
+          || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio) )
       with
       | true, true ->
         ( "Quit with local work and unsent drafts?"
@@ -1851,6 +1852,7 @@ let request_quit t ~reveal =
     has_owned_work t
     || Drafts.has_unsent t.drafts
     || source_drafts
+    || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)
     || Library_organizer.in_flight (organizer t)
   in
   Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->

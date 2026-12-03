@@ -4,6 +4,7 @@
 
 module Sources = Studio_workspace_sources.Workspace_sources
 module Native = Gpuio_eio.Editor_document
+module Files = Studio_workspace_files.Workspace_files
 
 type t
 
@@ -18,6 +19,7 @@ module Tab : sig
   val label : t -> string
   val source : t -> Agent_protocol.Authoring.Source.t
   val origin : t -> origin
+  val local : t -> Files.Observation.t option
   val document : t -> Native.t
   val status : t -> Gpuio.Editor_document.Status.t
 end
@@ -51,6 +53,27 @@ val open_source
   -> on_selected:(unit -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
+(** Admit an explicitly observed local file with its opaque persisted backing.
+    The native document remains the sole owner of the draft. *)
+val open_local
+  :  t
+  -> copy:int
+  -> Files.Observation.t
+  -> still_current:(unit -> bool)
+  -> authorized:(unit -> bool)
+  -> on_selected:(unit -> unit Bonsai.Effect.t)
+  -> unit Bonsai.Effect.t
+
+val backing : Files.Observation.t -> Gpuio.Editor_document.Backing.Version.t
+
+(** Serialize local editor direction changes and closing on the UI domain.
+    Custody remains with the exact tab even when selection later changes. *)
+val admit_local : t -> Tab.t -> bool
+
+val finish_local : t -> unit
+val update_local : t -> Tab.t -> from:Files.Observation.t -> Files.Observation.t -> bool
+val update_status : t -> Tab.t -> Native.Snapshot.t -> unit
+
 (** Show only the given authorized copy, retaining other drafts. *)
 val select_copy : t -> int option -> unit
 
@@ -80,6 +103,9 @@ val pending_close : t -> close_request option
 val closing_tab : close_request -> Tab.t
 val cancel_close : t -> close_request -> unit Bonsai.Effect.t
 val keep_draft : t -> close_request -> unit Bonsai.Effect.t
+val is_discard : close_request -> bool
+val review_discard : t -> close_request -> unit Bonsai.Effect.t
+val discard : t -> close_request -> unit Bonsai.Effect.t
 
 (** Reveal only in the active tab of the selected copy at the captured digest
     and exact native attachment/revision. Also accepts a location from an

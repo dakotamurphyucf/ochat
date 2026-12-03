@@ -57,6 +57,8 @@
   gpuio.eio
   ochat.agent_protocol
   ochat.chatml_source
+  ochat.source
+  studio_workspace_files
   studio_workspace_sources)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))

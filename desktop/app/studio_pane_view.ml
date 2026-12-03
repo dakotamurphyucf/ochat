@@ -77,7 +77,7 @@ let file_button
   |> Or_error.ok_exn
 ;;
 
-let explorer studio (view : Studio.view) resources ~notice ~on_selected =
+let explorer studio (view : Studio.view) resources ~notice ~on_selected ~choose_folder =
   let root_id (root : Sources.Read.Root.t) = root.id in
   let root_items =
     List.map view.roots ~f:(fun root -> root.Sources.Read.Root.display_name, root)
@@ -101,6 +101,23 @@ let explorer studio (view : Studio.view) resources ~notice ~on_selected =
             Studio.act studio view (fun () -> Studio.open_root studio root))
       ]
   in
+  let local =
+    match view.local_copies with
+    | [] -> []
+    | copies ->
+      [ choice
+          ~label:"Local working copy"
+          ~values:copies
+          ~selected:
+            (selected_index
+               (List.map copies ~f:snd)
+               (Option.map view.local ~f:snd)
+               Int.equal)
+          ~changed:(fun id ->
+            Studio.act studio view (fun () -> Studio.select_local studio id))
+      ]
+  in
+  let root = if Option.is_some view.local then [] else root in
   let parent =
     Option.to_list
       (Option.map view.directory ~f:(fun member ->
@@ -167,7 +184,13 @@ let explorer studio (view : Studio.view) resources ~notice ~on_selected =
   let notice =
     Option.map notice ~f:(Theme.text ~size:11. ~tone:Attention) |> Option.to_list
   in
-  root @ notice @ parent @ members @ captured
+  [ button "Choose local folder…" choose_folder ]
+  @ local
+  @ root
+  @ notice
+  @ parent
+  @ members
+  @ captured
 ;;
 
 let inspected studio (view : Studio.view) resources =
@@ -175,7 +198,9 @@ let inspected studio (view : Studio.view) resources =
     (default, None) :: List.map names ~f:(fun name -> name, Some name)
   in
   let tab =
-    Option.bind view.endpoint ~f:(fun _ ->
+    if Option.is_none view.endpoint && Option.is_none view.local
+    then None
+    else (
       let documents = Studio.documents studio in
       let definition tab = String.is_suffix (Tab.label tab) ~suffix:".chatmd" in
       Option.first_some
@@ -218,37 +243,96 @@ let inspected studio (view : Studio.view) resources =
           ]
       ]
   in
-  Option.value_map view.project ~default:tab_rows ~f:(fun project ->
-    let entries = optional (Sources.Project.entries project.declaration) "Library" in
-    let environments =
-      optional (Sources.Project.environments project.declaration) "Project default"
+  let choices label names selected ~default ~on_change =
+    let values = optional names default in
+    let index =
+      List.find_mapi values ~f:(fun index (_, other) ->
+        Option.some_if (Option.equal String.equal selected other) index)
     in
-    let index choices value =
-      List.find_mapi choices ~f:(fun index (_, other) ->
-        Option.some_if (Option.equal String.equal value other) index)
-    in
-    tab_rows
-    @ [ heading "Target"
-      ; choice
-          ~label:"Project entry"
-          ~values:entries
-          ~selected:(index entries project.entry)
-          ~changed:(fun entry ->
-            Studio.act studio view (fun () -> Studio.select_entry studio entry))
-      ; choice
-          ~label:"Project environment"
-          ~values:environments
-          ~selected:(index environments project.environment)
-          ~changed:(fun environment ->
-            Studio.act studio view (fun () ->
-              Studio.select_environment studio environment))
-      ; button ~kind:Primary_button ~enabled:(not view.busy) "Open Project" (fun () ->
-          Studio.act studio view (fun () -> Studio.open_project studio))
-      ]
-    @ Option.to_list
-        (Option.bind project.entry ~f:(fun entry ->
-           Sources.Project.entry_source project.declaration ~entry)
-         |> Option.map ~f:(Theme.mono ~tone:Muted ~size:10.)))
+    choice ~label ~values ~selected:index ~changed:(fun value ->
+      Studio.act studio view (fun () -> on_change value))
+  in
+  let target entries environments ~entry ~environment =
+    [ heading "Target"
+    ; choices
+        "Project entry"
+        entries
+        entry
+        ~default:"Library"
+        ~on_change:(Studio.select_entry studio)
+    ; choices
+        "Project environment"
+        environments
+        environment
+        ~default:"Project default"
+        ~on_change:(Studio.select_environment studio)
+    ]
+  in
+  let source_controls =
+    match view.local_project, view.project with
+    | Some project, _ ->
+      target
+        (Studio.Saved.entries project.declaration)
+        (Studio.Saved.environments project.declaration)
+        ~entry:project.entry
+        ~environment:project.environment
+      @ [ button
+            ~kind:Primary_button
+            ~enabled:((not view.busy) && not (Docs.busy (Studio.documents studio)))
+            "Capture saved sources"
+            (fun () -> Studio.act studio view (fun () -> Studio.capture_saved studio))
+        ]
+    | None, Some project ->
+      target
+        (Sources.Project.entries project.declaration)
+        (Sources.Project.environments project.declaration)
+        ~entry:project.entry
+        ~environment:project.environment
+      @ [ button ~kind:Primary_button ~enabled:(not view.busy) "Open Project" (fun () ->
+            Studio.act studio view (fun () -> Studio.open_project studio))
+        ]
+      @ Option.to_list
+          (Option.bind project.entry ~f:(fun entry ->
+             Sources.Project.entry_source project.declaration ~entry)
+           |> Option.map ~f:(Theme.mono ~tone:Muted ~size:10.))
+    | None, None -> []
+  in
+  let saved_evidence =
+    Option.map view.saved ~f:(fun saved ->
+      let digest = Studio.Saved.fingerprint saved |> Chatml_source.Digest.to_hex in
+      View.column
+        ~style:(css [ Padding (px 8.); Gap (px 6.) ])
+        [ heading "Saved capture"
+        ; Theme.mono ~size:10. ~tone:Muted (String.prefix digest 12)
+        ; Theme.text
+            ~size:11.
+            ~tone:Muted
+            (sprintf "%d saved sources" (List.length (Studio.Saved.members saved)))
+        ])
+    |> Option.to_list
+  in
+  let runtime_capture =
+    List.map view.saved_projects ~f:(fun (name, id) ->
+      button ~enabled:(not view.busy) ("Verify saved Project · " ^ name) (fun () ->
+        Studio.act studio view (fun () -> Studio.prepare_saved studio id)))
+  in
+  let prepared =
+    Option.map view.prepared ~f:(fun summary ->
+      View.column
+        ~style:(css [ Padding (px 8.); Gap (px 6.) ])
+        [ heading "Verified for Developer"
+        ; Theme.text
+            ~size:11.
+            ~tone:Muted
+            (summary.entrypoint ^ " · " ^ summary.environment)
+        ; Theme.mono
+            ~size:10.
+            ~tone:Muted
+            (String.prefix (Chatml_source.Digest.to_hex summary.basis) 12)
+        ])
+    |> Option.to_list
+  in
+  tab_rows @ source_controls @ saved_evidence @ runtime_capture @ prepared
 ;;
 
 let close_command on_invoke =
@@ -362,35 +446,33 @@ let side resources pane controls ~footer ~width ~overlaid ~close =
 ;;
 
 let working_copy_footer resources (view : Studio.view) =
-  Option.map
-    (Option.both view.root view.endpoint)
-    ~f:(fun (_, endpoint) ->
-      let label =
-        if Studio.Endpoint.is_borrowed endpoint
-        then "Copy · " ^ Studio.Endpoint.name endpoint
-        else "Local working copy"
-      in
-      View.row
-        ~style:
-          (css
-             [ Min_height (px 39.)
-             ; Padding_left (px 12.)
-             ; Padding_right (px 12.)
-             ; Align_items Center
-             ; Gap (px 7.)
-             ; Border_top_width 1.
-             ; Border_color rule
-             ])
-        [ icon resources Workspace ~size:14. Muted
-        ; View.text
-            ~style:
-              (css
-                 (Min_width (px 0.)
-                  :: Shrink 1.
-                  :: Text_overflow Ellipsis
-                  :: Theme.text_style ~size:10.5 ~weight:500 ~tone:Muted))
-            label
-        ])
+  Option.map (Option.both view.root view.endpoint) ~f:(fun (_, endpoint) ->
+    let label =
+      if Studio.Endpoint.is_borrowed endpoint
+      then "Copy · " ^ Studio.Endpoint.name endpoint
+      else "Local working copy"
+    in
+    View.row
+      ~style:
+        (css
+           [ Min_height (px 39.)
+           ; Padding_left (px 12.)
+           ; Padding_right (px 12.)
+           ; Align_items Center
+           ; Gap (px 7.)
+           ; Border_top_width 1.
+           ; Border_color rule
+           ])
+      [ icon resources Workspace ~size:14. Muted
+      ; View.text
+          ~style:
+            (css
+               (Min_width (px 0.)
+                :: Shrink 1.
+                :: Text_overflow Ellipsis
+                :: Theme.text_style ~size:10.5 ~weight:500 ~tone:Muted))
+          label
+      ])
 ;;
 
 let toggle resources pane ~restored ~on_open =
@@ -414,11 +496,22 @@ let toggle resources pane ~restored ~on_open =
   | None -> button
 ;;
 
-let render pane studio view resources ~width ~overlaid ~notice ~on_selected ~close =
+let render
+      pane
+      studio
+      view
+      resources
+      ~width
+      ~overlaid
+      ~notice
+      ~on_selected
+      ~choose_folder
+      ~close
+  =
   let controls, footer =
     match pane with
     | Explorer ->
-      ( explorer studio view resources ~notice ~on_selected
+      ( explorer studio view resources ~notice ~on_selected ~choose_folder
       , working_copy_footer resources view )
     | Inspector -> inspected studio view resources, None
   in

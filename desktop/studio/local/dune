@@ -1,0 +1,21 @@
+(library
+ (name studio_workspace_files)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  cstruct
+  eio
+  eio.unix
+  eio_posix
+  ochat.chatml_local_capture
+  ochat.chatml_local_source
+  ochat.chatml_project
+  ochat.chatml_source
+  ochat.document_schema
+  ochat.source)
+ (foreign_stubs
+  (language c)
+  (names workspace_files_stubs))
+ (preprocess
+  (pps ppx_jane)))

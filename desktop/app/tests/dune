@@ -13,6 +13,8 @@
   ochat_desktop_local_host
   ochat_desktop_session
   studio_testing
+  studio_saved_project
+  ochat.source
   studio_test_fixture)
  (preprocess
   (pps ppx_jane)))
@@ -34,3 +36,11 @@
   ochat.inference_host ochat.inference_runtime ochat.openai)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))
+
+(executable
+ (name studio_save_acceptance)
+ (modules studio_save_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries core eio gpuio gpuio.eio bonsai ochat.source ochat_desktop_app studio_workspace_native)
+ (preprocess (pps ppx_jane bonsai.ppx_bonsai)))

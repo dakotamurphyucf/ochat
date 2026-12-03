@@ -162,6 +162,43 @@ Local save belongs to the editor's filesystem owner:
 2. Refresh the Authoring context against its current generation.
 3. Analyze the returned revision and use that new identity for later requests.
 
+In desktop Studio, choose **Local working copy → Choose local folder** to admit
+one folder for file operations. **File actions** creates a ChatMD file without
+replacing an existing member and supports renaming eligible standalone ChatMD
+files. Host source and captured revision tabs are read-only. An exported copy
+must be selected as a local folder before Studio can edit it.
+
+**Save** (⌘S) captures the current native editor revision, checks the original
+regular file's identity, bytes and metadata, and exchanges it for the new
+contents using the filesystem's atomic exchange. Studio preserves supported
+ownership and permissions. It refuses symbolic links, multiply linked files,
+unsupported metadata and filesystems without the required exchange support. If
+you keep typing during Save, the acknowledged revision becomes the disk
+checkpoint and the later edits remain dirty.
+
+Review a disk conflict before replacing your editor contents. **Back up and
+reload** retains the exact draft for **Restore backed-up draft**. **Keep draft
+and close** retains the draft in the current app lifetime. These draft backups
+are bounded in memory. Discard requires an explicit confirmation for the current
+editor revision.
+
+If the exchange displaced an unexpected file or Studio cannot verify the
+commit, keep the recovery copy shown in the diagnostic. The exchanged-out
+object stays in `.ochat-save-…/previous` alongside the destination, under the
+member's directory. Inspect both versions before doing further file operations.
+A separate process that already has the displaced file open can continue
+writing that inode. Studio cannot recover later writes to it once the verified
+displaced object is removed.
+
+**Capture saved sources** reobserves the complete bounded saved member set,
+including the selected Project declaration, target and environment. To prepare
+one saved Project entry for Developer work, choose an authorized **Studio
+runtime** and **Source root**, then select **Verify saved Project** in Agent
+definition. Studio checks that the runtime has captured the same manifest and
+every saved source, along with the selected entry and environment. A mismatch
+requires fresh review. Editor drafts are separate from the saved capture.
+Developer commands still require the runtime's authorization for that operation.
+
 For a remote source closure, use the bundle methods:
 
 1. Begin an upload with its bounded manifest and, when required, exact parent.

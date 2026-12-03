@@ -22,8 +22,10 @@ let required_scope = function
   | Instructions request ->
     Some
       (match request with
-       | Agent_protocol.Instruction_control.Request.Inspect _ | Refresh _ | Capture _ ->
-         Agent_protocol.Scope.View_session_transcript
+       | Agent_protocol.Instruction_control.Request.Inspect _
+       | Refresh _
+       | Capture _
+       | Preview _ -> Agent_protocol.Scope.View_session_transcript
        | Activate _ | Remove _ -> Send_messages)
   | Session_configuration_get _ | Session_configuration_options _ ->
     Some Agent_protocol.Scope.View_session_transcript
@@ -179,11 +181,11 @@ let authorize ?(installed_authoring = false) principal command =
          ~message:"pending controls require transcript visibility"
          ~retryable:false
          ())
-  | ( Agent_protocol.Command.Recovery_enable _
-    | Agent_protocol.Command.Recovery_rollover _
-    | Agent_protocol.Command.Recovery_followup _
-    | Agent_protocol.Command.Recurrence_control _
-    | Agent_protocol.Command.Goal_control _ )
+  | Agent_protocol.Command.Recovery_enable _
+  | Agent_protocol.Command.Recovery_rollover _
+  | Agent_protocol.Command.Recovery_followup _
+  | Agent_protocol.Command.Recurrence_control _
+  | Agent_protocol.Command.Goal_control _
     when not (Agent_protocol.Principal.has_scope principal View_session_transcript) ->
     Error
       (Agent_protocol.Error.create

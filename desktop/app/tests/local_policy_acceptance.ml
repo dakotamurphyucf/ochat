@@ -5,6 +5,8 @@ module A = P.Authoring
 module Runtime = Ochat_desktop_session.Session_runtime
 module Testing = Studio_testing.Testing_service
 module Capture = Studio_testing.Run_capture
+module Saved = Studio_saved_project.Saved
+module Files = Saved.Files
 
 let get = function
   | Ok value -> value
@@ -57,27 +59,16 @@ let project =
 
 let unexpected_host () = failwith "invalid Developer policy opened a desktop host"
 
-let run_check ~clock connection =
+let run_check ~clock ~workspace connection =
   let authoring = C.Authoring.create connection |> get in
   let roots = (C.Authoring.roots authoring |> get).roots in
   let root =
     match roots with
-    | [ root ] -> root.id
+    | [ root ] -> root
     | _ -> failwith "expected just the policy-granted authoring root"
   in
-  let selection =
-    A.Context.Selection.create ~target:(Entry "main") ~environment:None |> get
-  in
-  let request =
-    A.Context.Open_request.create_host_project
-      ~root
-      ~dependency_roots:[]
-      ~project_member:"chatml.project.json"
-      ~selection
-    |> get
-  in
   let escaped =
-    A.Source_read.Host_read_request.create ~root ~member:"outside.chatml" |> get
+    A.Source_read.Host_read_request.create ~root:root.id ~member:"outside.chatml" |> get
   in
   (match C.Authoring.read_host_member authoring escaped with
    | Error failure ->
@@ -92,15 +83,36 @@ let run_check ~clock connection =
   require
     (not (Testing.can_submit service Fixture_run || Testing.can_submit service Live_run))
     "a Check-only policy exposed additional Studio execution";
-  let capture =
-    Testing.open_capture
-      service
-      ~request
-      ~selection:Project
-      ~target:One_off_v1
-      ~entrypoint:"main"
-    |> get
+  let saved =
+    Eio.Path.with_open_dir workspace (fun directory ->
+      let files =
+        Files.create directory ~max_bytes:262_144
+        |> Result.map_error ~f:(fun error ->
+          Error.create_s [%sexp (error : Files.Error.t)])
+        |> Or_error.ok_exn
+      in
+      let manifest =
+        Source.Portable_path.create "chatml.project.json" |> Or_error.ok_exn
+      in
+      let project = Saved.read_project files manifest |> Result.ok_or_failwith in
+      Saved.capture files project ~entry:(Some "main") ~environment:None
+      |> Result.ok_or_failwith)
   in
+  require (List.length (Saved.members saved) = 3) "the saved Project omitted a source";
+  let helper = Eio.Path.(workspace / "src/helpers.chatml") in
+  let original = Eio.Path.load helper in
+  let write contents = Eio.Path.save ~create:(`Or_truncate 0o600) helper contents in
+  write (original ^ "let changed = 1\n");
+  Exn.protect
+    ~finally:(fun () -> write original)
+    ~f:(fun () ->
+      match Studio_saved_project.prepare service ~root saved with
+      | Error { code = Conflict; _ } -> ()
+      | Error error -> raise_s [%sexp (error : P.Error.t)]
+      | Ok capture ->
+        Capture.close capture |> get;
+        failwith "the changed helper was accepted into the saved Project");
+  let capture = Studio_saved_project.prepare service ~root saved |> get in
   Exn.protect
     ~finally:(fun () -> Capture.close capture |> get)
     ~f:(fun () ->
@@ -308,7 +320,7 @@ let verify env root =
             ~prompt_name:"operations.report"
             ~name:"Quarterly operations review"
         in
-        run_check ~clock:(Eio.Stdenv.clock env) connection;
+        run_check ~clock:(Eio.Stdenv.clock env) ~workspace:(file "operations") connection;
         Ok session))
     |> get
   in
@@ -375,11 +387,11 @@ let verify env root =
       Ok ()))
   |> get;
   Eio.Flow.copy_string
-    "Default denied Check. Explicit policy checked the two-file project. Outside-root \
-     read and additional methods denied. Durable catalog session and operator survived \
-     policy failure and reopen. Check-only and explicitly retained catalog profile \
-     opened the original session. Standalone profile replacement refused the unavailable \
-     pin.\n"
+    "Default denied Check. Changed helper refused, exact saved Project checked. \
+     Outside-root read and additional methods denied. Durable catalog session and \
+     operator survived policy failure and reopen. Check-only and explicitly retained \
+     catalog profile opened the original session. Standalone profile replacement refused \
+     the unavailable pin.\n"
     (Eio.Stdenv.stdout env)
 ;;
 
