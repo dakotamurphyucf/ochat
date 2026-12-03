@@ -26,6 +26,17 @@ let ok = function
 
 let principal_id = P.Id.Principal.of_string "pri_named_fixture" |> ok
 
+let seed_scopes =
+  P.Scope.Set.of_list
+    [ List_prompts
+    ; List_workspaces
+    ; Create_sessions
+    ; View_session_transcript
+    ; Send_messages
+    ; Own_sessions
+    ]
+;;
+
 let prompt =
   {|<developer>Review the scheduled offline fixture and report completion.</developer>
 <tool name="review_worker" agent="worker.chatmd" local persistence="persistent"/>
@@ -47,7 +58,7 @@ let prepare env ~sw daemon =
     P.Principal.create
       ~id:principal_id
       ~authentication_kind:"synthetic.bearer"
-      ~scopes:(P.Scope.Set.of_list scopes)
+      ~scopes:seed_scopes
       ~attributes:[]
     |> ok
   in
