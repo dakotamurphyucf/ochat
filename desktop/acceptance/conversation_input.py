@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import time
 import traceback
 
 import runtime_hosts
@@ -91,6 +92,19 @@ def qualify_adopted_history(mac, child, daemon_dir, capture):
     def contains(text):
         return session.transcript_contains(mac, text)
 
+    def reveal(predicate, description, direction):
+        if predicate():
+            return
+        with session.retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
+            x, y, width, height = element_rect(mac, timeline)
+        point = (x + width / 2, y + height / 2)
+        for _ in range(12):
+            session.scroll_owned(mac, point, direction * round(height / 2))
+            time.sleep(0.08)
+            if predicate():
+                return
+        wait(predicate, description, child)
+
     wait(lambda: contains(suffix_reply) and session.enabled_button(mac, "Send"),
          "adopted operation finishes and its exact assistant reply is saved", child)
     if session.enabled_button(mac, "Hide scope and request details"):
@@ -113,17 +127,18 @@ def qualify_adopted_history(mac, child, daemon_dir, capture):
 
     def corrected_history():
         return (all(contains(line) for line in CORRECTED.splitlines())
-                and contains(prefix_reply)
                 and session.find(mac, "Edited", "AXStaticText")
                 and not contains(EDITED.splitlines()[0])
                 and not contains(suffix_reply)
                 and session.field_equals(mac, "Message", "AXTextArea", DRAFT))
 
     wait(corrected_history, "saved correction and retired suffix before inference", child)
+    reveal(lambda: contains(prefix_reply), "retained earlier reply after Save", 1)
     assert provider_requests(daemon_dir) == before, "Save edit admitted inference"
     reselect(mac, child)
-    wait(corrected_history, "fresh selection reads the saved correction and private draft", child)
+    reveal(corrected_history, "fresh selection reads the saved correction and private draft", -1)
     capture("adopted-history-saved")
+    reveal(lambda: contains(prefix_reply), "retained earlier reply after reselection", 1)
     session.scroll_to_history_controls(mac, child, continuation)
     assert provider_requests(daemon_dir) == before, "Reselect admitted inference"
     capture("adopted-history-continue-action")
@@ -132,19 +147,14 @@ def qualify_adopted_history(mac, child, daemon_dir, capture):
     wait(lambda: session.enabled_button(mac, "Send")
          and (daemon_dir / "provider-request-4").is_file(),
          "explicit continuation settles and the composer returns to Send", child)
-    if not contains(continue_reply):
-        with session.retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
-            x, y, width, height = element_rect(mac, timeline)
-        session.scroll_owned(mac, (x + width / 2, y + height / 2), -round(height))
-
-    wait(lambda: corrected_history() and contains(continue_reply),
-         "one explicit continuation settles with the corrected history and private draft", child)
+    reveal(lambda: contains(continue_reply), "the separate continuation's saved reply", -1)
+    capture("adopted-history-continued")
+    reveal(corrected_history, "continued transcript keeps the correction and private draft", 1)
     after = provider_requests(daemon_dir)
     continued = after.pop("provider-request-4")
     assert after == before, "Continue did not admit exactly one additional provider request"
     assert continued[:-1] == adopted[:-1], "The provider prefix changed after the saved edit"
     assert list(request_users(continued[-1:])) == [CORRECTED], continued
-    capture("adopted-history-continued")
     return {"adoptedProviderRequest": 3, "providerCallsDuringSaveAndReselect": 0,
             "continuationProviderRequest": 4, "exactCanonicalPrefixAndCorrection": True,
             "retiredSuffixAbsent": True, "privateDraftAcrossReselectAndContinue": True}
