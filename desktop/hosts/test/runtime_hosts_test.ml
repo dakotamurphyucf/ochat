@@ -304,6 +304,22 @@ let authenticate_fixture _ token =
       ; View_session_transcript
       ; Send_messages
       ]
+  | Some "fixture-daemon-goals-writer" ->
+    actor
+      "pri_named_fixture"
+      "synthetic.bearer"
+      [ List_prompts
+      ; List_workspaces
+      ; Create_sessions
+      ; View_session_transcript
+      ; View_security_state
+      ; Send_messages
+      ]
+  | Some "fixture-daemon-goals-reader" ->
+    actor
+      "pri_named_fixture"
+      "synthetic.bearer"
+      [ List_prompts; List_workspaces; View_session_transcript; View_security_state ]
   | Some "fixture-daemon-removal" ->
     actor
       "pri_named_fixture"
