@@ -216,6 +216,15 @@ let popup ~resources ~max_height menu ~activate =
         | Some message -> row.metadata.title ^ ". " ^ message
         | None -> row.metadata.title
       in
+      let accessible_name =
+        if selected
+        then (
+          let separator =
+            if String.is_suffix accessible_name ~suffix:"." then " " else ". "
+          in
+          accessible_name ^ separator ^ "Highlighted command")
+        else accessible_name
+      in
       let button =
         View.button_with_content
           ~style:ink
@@ -229,7 +238,7 @@ let popup ~resources ~max_height menu ~activate =
         if selected
         then (
           let highlighted =
-            Accessibility.create ~current:True ~description:"Highlighted command" ()
+            Accessibility.create ~current:True ~description:"Keyboard selection" ()
             |> Or_error.ok_exn
           in
           View.with_accessibility button highlighted |> Or_error.ok_exn)

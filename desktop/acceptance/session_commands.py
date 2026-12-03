@@ -44,9 +44,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         focus_draft()
 
     def highlighted(label):
-        with retained(mac, mac.find(TITLE, label, "AXButton")) as node:
-            return node and any("Highlighted command" in (mac.text(node, attribute) or "")
-                                for attribute in ("AXDescription", "AXHelp"))
+        punctuation = "" if label.endswith(".") else "."
+        return find(mac, f"{label}{punctuation} Highlighted command", "AXButton")
 
     def capture(name):
         screenshot(mac, directory / f"{name}.png", title=TITLE)
@@ -73,7 +72,12 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         press("Session commands")
         wait(lambda: highlighted("Find in conversation")
              and focused(mac, MESSAGE, "AXTextArea"), "accepted menu and native focus", child)
-        panel_key(mac, 125)  # Down to Details from Find.
+        panel_key(mac, 126)  # Up wraps to the last row and reveals it.
+        wait(lambda: highlighted("Open pinned source. Pinned source is unavailable in Agent Studio."),
+             "the last command scrolled into view", child)
+        panel_key(mac, 125)  # Down wraps back to Find.
+        wait(lambda: highlighted("Find in conversation"), "the first command scrolled into view", child)
+        panel_key(mac, 125)  # Down to Details.
         wait(lambda: highlighted("Session details and model"), "highlighted Details row", child)
         panel_key(mac, RETURN)
         wait(lambda: selected(mac, "Details"), "keyboard command opens exact Details", child)
