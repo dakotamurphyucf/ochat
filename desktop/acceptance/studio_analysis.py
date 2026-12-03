@@ -81,7 +81,7 @@ def exercise(mac, child, path, width, working):
          "closed source withdraws its analysis", child)
 
 
-def drive(binary, output, dimensions, endpoint, arrivals):
+def drive(binary, output, dimensions, endpoint, arrivals, *, cli):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
@@ -93,7 +93,7 @@ def drive(binary, output, dimensions, endpoint, arrivals):
                    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
                    "API_URL": endpoint, "OPENAI_API_KEY": "studio-analysis-loopback-only"}
     for operation in ("setup", "configure-environment"):
-        run(REPO / "_build/default/bin/main.exe", "provider", operation,
+        run(cli, "provider", operation,
             "-key", f"studio-analysis-{operation}", cwd=output, env=environment, timeout=30)
     with (output / "process.log").open("xb") as log:
         child = subprocess.Popen([
@@ -127,17 +127,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--embedded-cli", type=session.embedded_cli_path,
+                        help="Use this already-built local OChat CLI to initialize the fixture")
     parser.add_argument("--size", action="append")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(mode=0o700)
     manifest = extract(args.package.resolve(), output / "extracted")
     app = output / "extracted" / BINARY
+    cli = args.embedded_cli or REPO / "_build/default/bin/main.exe"
     results = []
     for size in args.size or ["1440x900", "390x780"]:
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
-            results.append(drive(app, output / size, dimensions, endpoint, arrivals))
+            results.append(drive(app, output / size, dimensions, endpoint, arrivals, cli=cli))
     write_json(output / "receipt.json",
                {"package": manifest, "binary_sha256": digest(app), "results": results})
 

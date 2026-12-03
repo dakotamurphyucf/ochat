@@ -109,11 +109,12 @@ def select_host(mac, child):
                  "the verified Skills host catalog", child)
 
 
-def drive(binary, fixture, output, dimensions, sandbox, endpoint, set_online, provider_endpoint, daemon_dir):
+def drive(binary, fixture, output, dimensions, sandbox, endpoint, set_online, provider_endpoint,
+          daemon_dir, *, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
 
-    run_dir, env, *_ = session.setup_run(output, provider_endpoint, dimensions, "skills")
+    run_dir, env, *_ = session.setup_run(output, provider_endpoint, dimensions, "skills", cli=cli)
     credential = run_dir / "skills-daemon.token"
     credential.write_text("fixture-daemon-conversation")
     credential.chmod(0o600)
@@ -325,6 +326,8 @@ def main():
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--embedded-cli", type=session.embedded_cli_path,
+                        help="Use this already-built local OChat CLI to initialize the fixture")
     parser.add_argument("--size", action="append", default=None)
     args = parser.parse_args()
     check_host()
@@ -352,7 +355,8 @@ def main():
               interruptible_link(daemon_endpoint) as (endpoint, set_online),
               serving() as (provider_endpoint, arrivals)):
             cases.append(drive(binary, fixture, output, (width, height), sandbox,
-                               endpoint, set_online, provider_endpoint, daemon_dir))
+                               endpoint, set_online, provider_endpoint, daemon_dir,
+                               cli=args.embedded_cli))
             assert arrivals.empty()
     write_json(output / "skills.json", {
         "outcome": "pass", "revision": manifest["revision"],
