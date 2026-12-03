@@ -962,7 +962,7 @@ let implementation_sources =
   ; ( "lib/agent_session/failed_startup_data.mli"
     , "30a8caafe8f5ffb683f9a00a934110545ef2457ad6829383473738f5b379683f" )
   ; ( "lib/agent_session/session_actor.mli"
-    , "52c9e856aedb1cdf5e9f0e23d8740a90594de7236392cfda859b31549e6c35eb" )
+    , "551510f42bc6f01b9d34ad9f237611f008ecd1fe8e11d3928423df3d0cf74a91" )
   ; ( "lib/agent_session/session_persistence.mli"
     , "fd13e81f17215a612657f31190b8e046ab8d10629c60a17458bd3d8d65abbef6" )
   ; ( "lib/agent_session/policy_restore_basis.ml"
@@ -1190,7 +1190,7 @@ let implementation_sources =
   ; ( "lib/agent_client/developer_trace_connection.ml"
     , "a737c2bc921e42546ae3ae8165eae078a409861563acbb61782db870dcf4adf6" )
   ; ( "lib/agent_client/connection.ml"
-    , "d73e94606fa23f761fe4177619f27588e787252a8b9aab30898eaec794287b1d" )
+    , "ba6158257ed26b76f33d4f1e158e19687b9bed97a28b13d2b2c50fc92d3f9908" )
   ; ( "lib/agent_client/transport.ml"
     , "d39a1097e48c06192980ded2c44f4d268d7f93d333a3fe2227f30fb8ac0c6ab6" )
   ; ( "lib/agent_client/in_memory.ml"
@@ -1212,7 +1212,7 @@ let implementation_sources =
   ; ( "lib/agent_server/embedded_local_template.ml"
     , "93691f37b0b11d3b5ef3303d2d6f35d7bdffe2ea2eb360db9d007ab841210e3e" )
   ; ( "lib/agent_server/embedded.ml"
-    , "874a9e35205df9284d4fa2d5a215a5358272f1d9872b3d1363d85b3d73c57f21" )
+    , "294b19aceea18c9e4af369b2c1b160acb4b98ea7a5c8c1ac6fff6861cc37507e" )
   ; ( "bin/ochat_agent_stdio.ml"
     , "8073971f80cc5cacc975ea12c13fba9630dc70a5e20f5ea1fce8f7579561943f" )
   ; ( "lib/agent_server/native_resource_authority.ml"
@@ -1344,7 +1344,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "71bf0f17317eaa93b39427a16f6890364faa8b3089e7f9c85d2a18471543ffb9" )
+    , "6b3b0b227777c0258152a3823deeb3e260c53f0b33d4bc86a282efb545a21cb4" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"
@@ -1540,7 +1540,7 @@ let implementation_sources =
   ; ( "lib/agent_session/goal_continuation_phase.ml"
     , "e24a210492bfcc9e94c7bf472603531eb053eb7654de7c6100083464da9b1b51" )
   ; ( "lib/agent_session/session_actor.ml"
-    , "02221d2f868a5dfec04b63f46763286acb0a18a54a5bc673278124e4a0987ce2" )
+    , "9b25b8a84ed8c9a4e57222c5341830df9c90ff3557f066772dab260dce9db94d" )
   ; ( "lib/agent_session/idle_completion_write.ml"
     , "d427fa80c4346b64f3f9bf4d5025ad2218403278816ade76ff17ba1adaa426d9" )
   ; ( "lib/agent_session/goal_descendant_admission_custody.ml"

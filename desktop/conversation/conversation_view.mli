@@ -91,5 +91,6 @@ val render
   -> ?inspector:Conversation_inspector.t
   -> ?inspector_rows:Conversation_inspector.section_rows
   -> ?configuration:Conversation_configuration.t
+  -> ?prompt_upgrade:Gpuio.Key.t * Workbench.action Gpuio.View.t
   -> unit
   -> Workbench.content

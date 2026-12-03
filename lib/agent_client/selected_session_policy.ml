@@ -35,6 +35,22 @@ let permission =
   { scopes = [ Answer_approvals ]; feature = None; attachment = Writer; writes = true }
 ;;
 
+let prompt_catalog =
+  { scopes = [ List_prompts ]
+  ; feature = Some P.Session.Upgrade_prompt_request.current_catalog_feature
+  ; attachment = Attached
+  ; writes = false
+  }
+;;
+
+let prompt_upgrade =
+  { prompt_catalog with
+    scopes = [ List_prompts; Own_sessions ]
+  ; attachment = Writer
+  ; writes = true
+  }
+;;
+
 let check access (initialized : P.Initialize.Response.t) mode =
   let has_attachment =
     match access.attachment, (mode : P.Session.attachment_mode) with
@@ -81,7 +97,12 @@ let for_command ~session ~attachment_id command =
     select (write ()) (same_session session_id && same_attachment attachment_id)
   in
   match command with
-  | P.Command.Session_pending_input request -> session_read request.session_id
+  | P.Command.Prompt_get _ -> Ok prompt_catalog
+  | Session_upgrade_prompt request when request.require_current_catalog ->
+    select
+      prompt_upgrade
+      (same_session request.session_id && same_attachment request.attachment_id)
+  | Session_pending_input request -> session_read request.session_id
   | Session_pending_inputs request -> session_read request.session_id
   | Session_configuration_get request -> session_read request.session_id
   | Session_configuration_options request ->

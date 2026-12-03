@@ -207,7 +207,7 @@ let unavailable title detail =
     [ Theme.text ~size:13. ~weight:650 title; Theme.text ~size:12. ~tone:Muted detail ]
 ;;
 
-let detail_rows ~resources ~activity ~configuration = function
+let detail_rows ~resources ~activity ~configuration ~prompt_upgrade = function
   | Details.Current facts ->
     let status =
       match facts.access with
@@ -222,6 +222,7 @@ let detail_rows ~resources ~activity ~configuration = function
     [ key "host", host_card ~resources attached facts.host status
     ; key "pin", pin_card ~resources facts
     ]
+    @ Option.to_list prompt_upgrade
     @ Option.to_list configuration
     @ [ ( key "lifecycle"
         , View.column

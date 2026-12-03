@@ -1267,6 +1267,8 @@ module Selected_session = struct
   let write ?feature () = Policy.write ?feature ()
   let permission = Policy.permission
   let organize = Policy.organize
+  let prompt_catalog = Policy.prompt_catalog
+  let prompt_upgrade = Policy.prompt_upgrade
 
   type connection = t
 

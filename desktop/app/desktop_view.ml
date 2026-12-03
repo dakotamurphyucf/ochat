@@ -323,6 +323,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~state
       ~inspector:(Mounted.inspector mounted state)
       ~configuration:(Mounted.configuration mounted)
+      ?prompt_upgrade:(Desktop_prompt_upgrade_view.row mounted)
       ~composer
       ~input:(Mounted.input_presentation mounted)
       ~actions
@@ -522,10 +523,13 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
+        let prompt_upgrade =
+          Option.bind (State.mounted t) ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
+        in
         (match Option.first_some (history_sheet ~compact) (pending_sheet ~compact) with
          | Some _ as overlay -> overlay
          | None ->
-           (match organize layout resources with
+           (match Option.first_some prompt_upgrade (organize layout resources) with
             | Some _ as overlay -> overlay
             | None -> runtime_overlay ~layout ~resources))
   in

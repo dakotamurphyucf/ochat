@@ -4,6 +4,7 @@ val detail_rows
   :  resources:Ochat_desktop_ui.Resources.registered
   -> activity:string
   -> configuration:(Gpuio.Key.t * 'action Gpuio.View.t) option
+  -> prompt_upgrade:(Gpuio.Key.t * 'action Gpuio.View.t) option
   -> Conversation_details.t
   -> (Gpuio.Key.t * 'action Gpuio.View.t) list
 

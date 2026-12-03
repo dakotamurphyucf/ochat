@@ -910,6 +910,7 @@ let on_event ctx state event = Task.pure(state)
                               (state retired_entry.actor).counters.revision
                           ; target_revision = revision
                           ; allow_migration = true
+                          ; require_current_catalog = false
                           ; idempotency_key = key "674-retire-installed-source"
                           })
                      |> protocol_ok

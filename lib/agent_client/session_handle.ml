@@ -78,6 +78,7 @@ let initialize
     ~features:
       (Agent_protocol.Inference_query.Features.all
        @ [ Agent_protocol.Session_configuration_options.feature
+         ; Agent_protocol.Session.Upgrade_prompt_request.current_catalog_feature
          ; Agent_protocol.Recovery_query.Features.windows
          ; Agent_protocol.Recovery_history_request.feature
          ; Agent_protocol.Recovery_text_range.feature
@@ -1469,6 +1470,15 @@ module Selected = struct
   let is_current t = Lane.is_current t.lane
   let pending_commands t = Lane.pending_commands t.lane
   let can_read t = Lane.require t.lane (Lane.read ())
+  let can_review_prompt_upgrade t = Lane.require t.lane Lane.prompt_catalog
+
+  let prompt_upgrade_target t prompt_id =
+    let open Result.Let_syntax in
+    let%bind response = Lane.request t.lane (Prompt_get { prompt_id }) in
+    match response with
+    | Prompt_get prompt when P.Id.Prompt_definition.equal prompt.id prompt_id -> Ok prompt
+    | _ -> Error (P.Error.invalid_request "unexpected prompt upgrade catalog result")
+  ;;
 
   let can_inspect_full_history t =
     Result.is_ok (can_read t)
@@ -1486,12 +1496,16 @@ module Selected = struct
              ~message:"the selected operation belongs to a different generation"
              ~retryable:true
              ())
+      | Upgrade_prompt { generation; _ } when not (Int.equal generation t.generation) ->
+        Error
+          (P.Error.invalid_request "the prompt upgrade belongs to a different generation")
       | _ -> Ok ()
     in
     let access =
       match command with
       | Respond_permission _ -> Lane.permission
       | Update_organization _ -> Lane.organize
+      | Upgrade_prompt _ -> Lane.prompt_upgrade
       | Start _
       | Cancel_operation _
       | Send _
@@ -1512,6 +1526,7 @@ module Selected = struct
     | Pending_inputs page -> pending_inputs_on t.handle ~request_on page
     | Pending_input id -> pending_input_on t.handle ~request_on id
     | Configuration -> configuration_on t.handle ~request_on
+    | Prompt_upgrade_target prompt_id -> prompt_upgrade_target t prompt_id
     | Configuration_options { generation; revision } ->
       let open Result.Let_syntax in
       let conflict =
@@ -1626,6 +1641,51 @@ module Selected = struct
         ~expected_generation:generation
         ~expected_revision:revision
         patch
+    | Upgrade_prompt { generation; revision; prompt_id; target_revision; allow_migration }
+      ->
+      let open Result.Let_syntax in
+      let session_id = P.Session_ref.session_id t.reference in
+      let%bind response =
+        request_on
+          (Session_upgrade_prompt
+             { session_id
+             ; attachment_id = t.attachment_id
+             ; expected_revision = revision
+             ; target_revision
+             ; allow_migration
+             ; require_current_catalog = true
+             ; idempotency_key
+             })
+      in
+      (match response with
+       | Session_upgrade_prompt { session; mutation } ->
+         let same_definition =
+           match session.spec.prompt with
+           | Catalog id -> P.Id.Prompt_definition.equal prompt_id id
+           | Local_path _ | Generated _ -> false
+         in
+         let stopped =
+           match session.desired_state, session.observed_state with
+           | Stopped, Stopped -> true
+           | _ -> false
+         in
+         if
+           P.Id.Session.equal session_id session.id
+           && Int.equal generation session.generation
+           && same_definition
+           && Option.exists
+                session.prompt_revision
+                ~f:(P.Id.Prompt_revision.equal target_revision)
+           && stopped
+           && Option.is_none session.active_operation
+           && Int64.(session.revision > revision)
+           && Int64.equal mutation.revision session.revision
+           && Int64.equal mutation.latest_event_sequence session.latest_event_sequence
+         then Ok session
+         else
+           Error
+             (P.Error.invalid_request "prompt upgrade returned a different session basis")
+       | _ -> Error (P.Error.invalid_request "unexpected prompt upgrade result"))
     | Update_metadata { metadata_revision; patch } ->
       update_metadata_on
         ~idempotency_key

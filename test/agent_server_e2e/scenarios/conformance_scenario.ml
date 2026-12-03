@@ -1349,6 +1349,7 @@ let error_observations connection ~key_prefix =
           ; expected_revision = created.session.revision
           ; target_revision = Agent_protocol.Id.Prompt_revision.create ()
           ; allow_migration = false
+          ; require_current_catalog = false
           ; idempotency_key = idempotency_key (key_prefix ^ ":upgrade")
           } )
     ; ( "read-only-delete"
