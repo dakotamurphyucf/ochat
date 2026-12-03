@@ -62,26 +62,146 @@ let selected_run child intent attempt =
   current, admission, run
 ;;
 
-let%test_unit "scheduled Single_turn keeps its startup Continue until the actual Turn" =
-  Eio_main.run (fun env ->
-    Mirage_crypto_rng_unix.use_default ();
-    let root = T.temporary_root env in
-    protect_cleanup
-      ~finally:(fun () ->
-        Eio.Path.rmtree ~missing_ok:true Eio.Path.(Eio.Stdenv.fs env / root))
-      (fun () ->
-         let parent_file = Filename.concat root "parent.chatmd" in
-         let worker_file = Filename.concat root "scheduled-worker.chatmd" in
-         List.iter
-           [ ( parent_file
-             , {|<developer>Actual recurrence controller.</developer>
+let expect_turn_active (run : P.Run.t) =
+  [%test_eq: Sexp.t]
+    (P.Run.Lifecycle.sexp_of_t Active)
+    (P.Run.Lifecycle.sexp_of_t run.lifecycle)
+;;
+
+let consumed_turn_intent index ~run_id ~action (operation : P.Operation.t) =
+  let intent =
+    List.find_exn (A.Run_state.intents index) ~f:(fun intent ->
+      P.Id.Run.equal intent.receipt.run_id run_id
+      && P.Run_action.equal intent.action action)
+  in
+  assert (A.Run_intent.Disposition.equal intent.disposition (Consumed (Some operation.id)));
+  intent
+;;
+
+let operation_work (operation : P.Operation.t) (work : P.Run_work.t) =
+  P.Run_work.Key.equal work.key (Operation operation.id)
+  && Int.equal work.generation operation.generation
+;;
+
+let inspect_held_turn child intent attempt entered =
+  let inputs = Eio.Promise.await entered in
+  let encoded = `Array (List.map inputs ~f:Res.Item.jsonaf_of_t) |> Jsonaf.to_string in
+  assert (String.is_substring encoded ~substring:"Scheduled Single_turn fixture worker.");
+  let current, index, _, run = admitted_run child intent attempt in
+  expect_turn_active run;
+  let operation = Option.value_exn current.active_operation in
+  assert (List.exists run.owned_work ~f:(operation_work operation));
+  ignore
+    (consumed_turn_intent index ~run_id:run.id ~action:Continue operation
+     : A.Run_intent.t);
+  assert (List.is_empty run.terminal_work);
+  operation
+;;
+
+let inspect_settled_turn child intent attempt (operation : P.Operation.t) =
+  let rec await_terminal () =
+    let current, index, _, run = admitted_run child intent attempt in
+    match run.lifecycle with
+    | Terminal (Completed None) -> current, index, run
+    | Admitted | Active | Waiting _ ->
+      Eio.Fiber.yield ();
+      await_terminal ()
+    | Terminal _ -> raise_s [%sexp (run : P.Run.t)]
+  in
+  let current, index, run = await_terminal () in
+  assert (
+    List.exists run.terminal_work ~f:(fun terminal ->
+      operation_work operation terminal.work
+      && P.Run_work.Terminal.equal_outcome terminal.outcome Succeeded));
+  let finish =
+    consumed_turn_intent
+      index
+      ~run_id:run.id
+      ~action:(Finish { terminal = Completed None; relinquish = [] })
+      operation
+  in
+  let callback =
+    List.find_exn current.moderator_executions ~f:(fun callback ->
+      P.Id.Moderator_execution.equal callback.context.id finish.execution_id)
+  in
+  assert (P.Moderator_execution.equal_phase callback.context.phase Turn_end);
+  assert (
+    Option.equal P.Id.Operation.equal callback.context.operation_id (Some operation.id));
+  let module Ledger = A.Inference_ledger in
+  let row =
+    match Ledger.rows current.inference_ledger with
+    | [ row ] -> row
+    | _ -> failwith "expected one synthetic model attempt"
+  in
+  assert (
+    Option.equal
+      P.Id.Operation.equal
+      (Ledger.Handle.operation_id (Ledger.Row.handle row))
+      (Some operation.id));
+  (match Inference.Observation.Attempt_record.state (Ledger.Row.record row) with
+   | Terminal terminal ->
+     (match Inference.Event.Terminal.outcome terminal with
+      | Completed -> ()
+      | Refused | Incomplete _ | Failed _ -> failwith "synthetic model attempt failed")
+   | Prepared | Running | Interrupted _ ->
+     failwith "synthetic model attempt did not settle");
+  [%test_eq: int]
+    (List.count (A.Run_state.receipts index) ~f:(fun receipt ->
+       P.Id.Run.equal receipt.run_id run.id
+       && P.Run_receipt.Kind.equal receipt.kind Terminal))
+    1
+;;
+
+let exercise_scheduled_turn
+      service
+      ~parent
+      ~child
+      ~intent
+      ~attempt
+      ~(counters : Cold.counters)
+      ~entered
+      ~release_provider
+  =
+  let activate () =
+    Service.activate
+      service
+      ~controller:parent
+      ~controller_actor:proof
+      ~target:child
+      ~target_actor:proof
+      ~intent
+      ~attempt
+  in
+  protect_cleanup ~finally:release_provider (fun () ->
+    let original = activate () |> activated child in
+    let _, _, admission, run = admitted_run child intent attempt in
+    assert (P.Run_receipt.equal original admission);
+    assert (P.Run.Mode.equal run.mode Single_turn);
+    expect_turn_active run;
+    let operation = inspect_held_turn child intent attempt entered in
+    release_provider ();
+    inspect_settled_turn child intent attempt operation;
+    [%test_eq: int] !(counters.providers) 1;
+    let counts = !(counters.constructions), !(counters.providers) in
+    match activate () |> protocol_ok with
+    | Retained retained ->
+      assert (P.Run_receipt.equal retained.admission original);
+      retained.reconciliation |> protocol_ok |> ignore;
+      [%test_eq: int * int] counts (!(counters.constructions), !(counters.providers))
+    | Attempted _ -> failwith "duplicate scheduled Run reentered startup")
+;;
+
+let write_scheduled_turn_prompts env ~parent_file ~worker_file =
+  List.iter
+    [ ( parent_file
+      , {|<developer>Actual recurrence controller.</developer>
 <script id="controller" language="chatml" kind="moderator" api="extensibility-v1">
 let initial_state = 0
 let on_event ctx state event = Task.pure(state)
 </script>|}
-             )
-           ; ( worker_file
-             , {|<developer>Scheduled Single_turn fixture worker.</developer>
+      )
+    ; ( worker_file
+      , {|<developer>Scheduled Single_turn fixture worker.</developer>
 <script id="scheduled_worker" language="chatml" kind="moderator" api="extensibility-v1">
 type state = [ `Ready | `Reviewing | `Finish_staged ]
 let initial_state : state = `Ready
@@ -94,10 +214,23 @@ let on_event ctx state event = match (|state, event|) with
   | (|`Reviewing, `Turn_end|) -> Task.map(Run.finish(complete), fun ignored -> `Finish_staged)
   | _ -> Task.pure(state)
 </script>|}
-             )
-           ]
-           ~f:(fun (path, text) ->
-             Eio.Path.save ~create:(`Exclusive 0o600) Eio.Path.(env#fs / path) text);
+      )
+    ]
+    ~f:(fun (path, text) ->
+      Eio.Path.save ~create:(`Exclusive 0o600) Eio.Path.(env#fs / path) text)
+;;
+
+let%test_unit "scheduled Single_turn keeps its startup Continue until the actual Turn" =
+  Eio_main.run (fun env ->
+    Mirage_crypto_rng_unix.use_default ();
+    let root = T.temporary_root env in
+    protect_cleanup
+      ~finally:(fun () ->
+        Eio.Path.rmtree ~missing_ok:true Eio.Path.(Eio.Stdenv.fs env / root))
+      (fun () ->
+         let parent_file = Filename.concat root "parent.chatmd" in
+         let worker_file = Filename.concat root "scheduled-worker.chatmd" in
+         write_scheduled_turn_prompts env ~parent_file ~worker_file;
          let counters : Cold.counters = { constructions = ref 0; providers = ref 0 } in
          let entered, entered_u = Eio.Promise.create () in
          let release, release_u = Eio.Promise.create () in
@@ -124,6 +257,12 @@ let on_event ctx state event = match (|state, event|) with
            (T.config root root parent_file)
            ~provider_calls:counters.providers
            (fun sw daemon ->
+              let service =
+                Service.create
+                  ~factory:(Daemon.factory daemon)
+                  ~authorize:(fun _ current -> authorize current)
+                  ~automatic_policy:(fun _ _ -> Ok true)
+              in
               let connection = T.connection daemon principal in
               protect_cleanup
                 ~finally:(fun () -> Agent_client.Connection.close connection)
@@ -142,144 +281,15 @@ let on_event ctx state event = match (|state, event|) with
                        ~original:proof
                        (fun ~child ~intent ~attempt ~assert_dormant_effects ->
                           assert_dormant_effects ();
-                          let service =
-                            Service.create
-                              ~factory:(Daemon.factory daemon)
-                              ~authorize:(fun _ current -> authorize current)
-                              ~automatic_policy:(fun _ _ -> Ok true)
-                          in
-                          let activate () =
-                            Service.activate
-                              service
-                              ~controller:parent
-                              ~controller_actor:proof
-                              ~target:child
-                              ~target_actor:proof
-                              ~intent
-                              ~attempt
-                          in
-                          protect_cleanup ~finally:release_provider (fun () ->
-                            let original = activate () |> activated child in
-                            let _, _, admission, run =
-                              admitted_run child intent attempt
-                            in
-                            assert (P.Run_receipt.equal original admission);
-                            assert (P.Run.Mode.equal run.mode Single_turn);
-                            [%test_eq: P.Run.Lifecycle.t] Active run.lifecycle;
-                            let inputs = Eio.Promise.await entered in
-                            let encoded =
-                              `Array (List.map inputs ~f:Res.Item.jsonaf_of_t)
-                              |> Jsonaf.to_string
-                            in
-                            assert (
-                              String.is_substring
-                                encoded
-                                ~substring:"Scheduled Single_turn fixture worker.");
-                            let current, index, _, run =
-                              admitted_run child intent attempt
-                            in
-                            [%test_eq: P.Run.Lifecycle.t] Active run.lifecycle;
-                            let operation = Option.value_exn current.active_operation in
-                            let operation_work (work : P.Run_work.t) =
-                              P.Run_work.Key.equal work.key (Operation operation.id)
-                              && Int.equal work.generation operation.generation
-                            in
-                            assert (List.exists run.owned_work ~f:operation_work);
-                            let intent_of action index =
-                              List.find_exn (A.Run_state.intents index) ~f:(fun intent ->
-                                P.Id.Run.equal intent.receipt.run_id admission.run_id
-                                && P.Run_action.equal intent.action action)
-                            in
-                            let consumed_by_operation (intent : A.Run_intent.t) =
-                              A.Run_intent.Disposition.equal
-                                intent.disposition
-                                (Consumed (Some operation.id))
-                            in
-                            assert (consumed_by_operation (intent_of Continue index));
-                            assert (List.is_empty run.terminal_work);
-                            release_provider ();
-                            let rec await_terminal () =
-                              let current, index, _, run =
-                                admitted_run child intent attempt
-                              in
-                              match run.lifecycle with
-                              | Terminal (Completed None) -> current, index, run
-                              | Admitted | Active | Waiting _ ->
-                                Eio.Fiber.yield ();
-                                await_terminal ()
-                              | Terminal _ -> raise_s [%sexp (run : P.Run.t)]
-                            in
-                            let current, index, run = await_terminal () in
-                            assert (
-                              List.exists run.terminal_work ~f:(fun terminal ->
-                                operation_work terminal.work
-                                && P.Run_work.Terminal.equal_outcome
-                                     terminal.outcome
-                                     Succeeded));
-                            let finish =
-                              intent_of
-                                (Finish { terminal = Completed None; relinquish = [] })
-                                index
-                            in
-                            assert (consumed_by_operation finish);
-                            let callback =
-                              List.find_exn
-                                current.moderator_executions
-                                ~f:(fun callback ->
-                                  P.Id.Moderator_execution.equal
-                                    callback.context.id
-                                    finish.execution_id)
-                            in
-                            assert (
-                              P.Moderator_execution.equal_phase
-                                callback.context.phase
-                                Turn_end);
-                            assert (
-                              Option.equal
-                                P.Id.Operation.equal
-                                callback.context.operation_id
-                                (Some operation.id));
-                            let module Ledger = A.Inference_ledger in
-                            let row =
-                              match Ledger.rows current.inference_ledger with
-                              | [ row ] -> row
-                              | _ -> failwith "expected one synthetic model attempt"
-                            in
-                            assert (
-                              Option.equal
-                                P.Id.Operation.equal
-                                (Ledger.Handle.operation_id (Ledger.Row.handle row))
-                                (Some operation.id));
-                            (match
-                               Inference.Observation.Attempt_record.state
-                                 (Ledger.Row.record row)
-                             with
-                             | Terminal terminal ->
-                               (match Inference.Event.Terminal.outcome terminal with
-                                | Completed -> ()
-                                | Refused | Incomplete _ | Failed _ ->
-                                  failwith "synthetic model attempt failed")
-                             | Prepared | Running | Interrupted _ ->
-                               failwith "synthetic model attempt did not settle");
-                            let terminal_receipts =
-                              List.filter (A.Run_state.receipts index) ~f:(fun receipt ->
-                                P.Id.Run.equal receipt.run_id run.id
-                                && P.Run_receipt.Kind.equal receipt.kind Terminal)
-                            in
-                            [%test_eq: int] (List.length terminal_receipts) 1;
-                            [%test_eq: int] !(counters.providers) 1;
-                            let counts =
-                              !(counters.constructions), !(counters.providers)
-                            in
-                            match activate () |> protocol_ok with
-                            | Retained retained ->
-                              assert (P.Run_receipt.equal retained.admission original);
-                              retained.reconciliation |> protocol_ok |> ignore;
-                              [%test_eq: int * int]
-                                counts
-                                (!(counters.constructions), !(counters.providers))
-                            | Attempted _ ->
-                              failwith "duplicate scheduled Run reentered startup")))))))
+                          exercise_scheduled_turn
+                            service
+                            ~parent
+                            ~child
+                            ~intent
+                            ~attempt
+                            ~counters
+                            ~entered
+                            ~release_provider))))))
 ;;
 
 let%expect_test "public service activates a distinct captured rich authored Workflow" =
