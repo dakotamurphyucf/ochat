@@ -389,6 +389,19 @@ let feedback t (observed : observation) =
   | _ -> None, None
 ;;
 
+let observed_readiness options =
+  Option.value_map
+    options
+    ~default:P.Session_configuration_options.Unknown
+    ~f:(fun options -> options.P.Session_configuration_options.readiness)
+;;
+
+let readiness t access =
+  current_observation t access
+  |> Option.bind ~f:(fun observed -> observed.options)
+  |> observed_readiness
+;;
+
 let present t access : View.t =
   match current_observation t access with
   | None ->
@@ -463,11 +476,7 @@ let present t access : View.t =
     ; effective
     ; selection
     ; proposed
-    ; readiness =
-        Option.value_map
-          observed.options
-          ~default:P.Session_configuration_options.Unknown
-          ~f:(fun options -> options.readiness)
+    ; readiness = observed_readiness observed.options
     ; feedback
     ; retry
     ; check_receipt

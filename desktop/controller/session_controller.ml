@@ -809,6 +809,15 @@ let ready t =
     Error (error Interrupted ~retryable:true "a current session attachment is required")
 ;;
 
+let command_observation t ~binding =
+  if Result.is_error (check_binding t binding)
+  then None
+  else
+    Option.bind
+      (Result.ok (ready t))
+      ~f:(fun (manager, _, _) -> C.Reconnect.command_observation manager)
+;;
+
 let take_receipts t ~from =
   Session_view.check_domain t.view;
   let open Result.Let_syntax in
@@ -1085,6 +1094,39 @@ let reconcile t ~binding token =
                 accept_receipt t token receipt))))
 ;;
 
+let verify_command_navigation t ~binding =
+  let open Result.Let_syntax in
+  let%bind () = check_binding t binding in
+  let%bind _ = ready t in
+  let%bind () = verify_admission t in
+  check_binding t binding
+;;
+
+let dispatch_desktop_control t ~view ~receipt_binding control =
+  let open Result.Let_syntax in
+  let%bind mutation =
+    match C.Session_commands.Control.id control with
+    | Continue -> Ok Mutation.Continue_history
+    | Cancel -> Ok Cancel
+    | _ -> Error (P.Error.invalid_request "This control is unavailable on the desktop.")
+  in
+  let prepare t =
+    let%bind () = check_binding t view in
+    let%map manager, _ = writable t in
+    manager
+  in
+  let on_accept = function
+    | C.Session_commands.Control.Outcome.Continued receipt ->
+      note_accepted
+        t
+        ~revision:receipt.mutation.revision
+        ~sequence:receipt.mutation.latest_event_sequence
+    | Cancellation_requested session | Compacted session -> note_session t session
+  in
+  command t ~binding:receipt_binding mutation ~prepare ~on_accept (fun manager ->
+    C.Session_commands.Control.execute_reconnecting control manager)
+;;
+
 module Selected = struct
   module Client = C.Reconnect.Selected
 
@@ -1152,7 +1194,8 @@ module Selected = struct
         ~still_current
         ~kind:Selected_observation
         run
-    else admit t.controller ~binding:t.binding ~still_current (run ~is_current:still_current)
+    else
+      admit t.controller ~binding:t.binding ~still_current (run ~is_current:still_current)
   ;;
 
   let read t command = read_using t ~wait:false command

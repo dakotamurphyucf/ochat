@@ -841,6 +841,8 @@ def main():
                           help="Run the selected checkpoint/rollover with a loopback turn")
     scenario.add_argument("--find-conversation", action="store_true",
                           help="Find exact matches in the selected bounded conversation")
+    scenario.add_argument("--session-commands", action="store_true",
+                          help="Check the shared launcher and composer on a real selection")
     parser.add_argument("--size", action="append",
                         help="Capture one width x height for local review, e.g. 768x700")
     args = parser.parse_args()
@@ -876,6 +878,8 @@ def main():
             dimensions = ((1440, 900), (768, 760), (390, 760))
     elif args.find_conversation:
         from conversation_find import drive as exercise
+    elif args.session_commands:
+        from session_commands import drive as exercise
     else:
         exercise = drive_background if args.background else drive
     for size in dimensions:

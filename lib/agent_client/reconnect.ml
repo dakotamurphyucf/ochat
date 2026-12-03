@@ -584,6 +584,18 @@ let history_page t ~position =
   Session_handle.history_page handle ~position
 ;;
 
+let command_observation t =
+  if Eio.Mutex.try_lock t.mutex
+  then
+    Exn.protect
+      ~finally:(fun () -> Eio.Mutex.unlock t.mutex)
+      ~f:(fun () ->
+        match t.closed, t.status with
+        | false, Connected -> Option.bind t.handle ~f:Session_handle.command_observation
+        | true, _ | false, (Reconnecting _ | Disconnected | Failed _) -> None)
+  else None
+;;
+
 let attachment t = Result.ok (current_handle t) |> Option.map ~f:Session_handle.attachment
 let reclaim_token t = Eio.Mutex.use_ro t.mutex (fun () -> t.reclaim_token)
 let projection t = Eio.Mutex.use_ro t.mutex (fun () -> t.projection)

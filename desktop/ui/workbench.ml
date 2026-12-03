@@ -120,6 +120,9 @@ type context =
 type launcher_action =
   { id : Command.Id.t
   ; label : string
+  ; keywords : string list
+  ; content : action Gpuio.View.t
+  ; enabled : bool
   ; invoke : unit -> action
   }
 
@@ -550,7 +553,7 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
      @ Option.to_list extra.runtime)
 ;;
 
-let launcher layout commands ~dismiss =
+let launcher layout commands ~actions ~dismiss =
   let compact = Layout.compact layout in
   let config =
     Command_palette.Config.create
@@ -558,6 +561,8 @@ let launcher layout commands ~dismiss =
       ~placeholder:"Search commands…"
       ~dismiss_on_outside_pointer:true
       ~commands
+      ~search:Substring
+      ~keywords:(List.map actions ~f:(fun action -> action.id, action.keywords))
       ()
     |> Or_error.ok_exn
   in
@@ -580,12 +585,19 @@ let launcher layout commands ~dismiss =
       ()
     |> Or_error.ok_exn
   in
-  View.command_palette
-    ~key:(key "command-palette")
-    ~config
-    ~appearance
-    ~on_dismiss:(fun _ -> dismiss ())
+  let view =
+    View.command_palette
+      ~key:(key "command-palette")
+      ~config
+      ~appearance
+      ~on_dismiss:(fun _ -> dismiss ())
+      ()
+  in
+  View.with_palette_content
+    view
+    ~items:(List.map actions ~f:(fun action -> action.id, action.content))
     ()
+  |> Or_error.ok_exn
 ;;
 
 let render
@@ -632,7 +644,7 @@ let render
     }
   in
   let content = render_route context in
-  let launcher_actions = launcher_actions context in
+  let launcher_actions = launcher_actions ~resources context in
   let toggle () = dispatch (Model.Toggle_sidebar { compact }) in
   let close_overlay () = dispatch Model.Close_overlay in
   let open_launcher () = dispatch Model.Open_launcher in
@@ -658,9 +670,11 @@ let render
     Command.Registry.create
       (List.map route_commands ~f:(fun (id, label, shortcuts, run) ->
          command ~shortcuts id ~label run)
-       @ List.map launcher_actions ~f:(fun { id; label; invoke } ->
-         command id ~label (fun () ->
-           Effect.bind (close_overlay ()) ~f:(fun () -> invoke ())))
+       @ List.map
+           launcher_actions
+           ~f:(fun { id; label; enabled; invoke; keywords = _; content = _ } ->
+             command id ~label ~enabled (fun () ->
+               Effect.bind (close_overlay ()) ~f:(fun () -> invoke ())))
        @ [ command
              ~checked:
                (if compact
@@ -782,7 +796,7 @@ let render
         List.map destinations ~f:(fun route -> current (Route.id route))
         @ List.map launcher_actions ~f:(fun action -> action.id)
       in
-      [ launcher layout ids ~dismiss:close_overlay ]
+      [ launcher layout ids ~actions:launcher_actions ~dismiss:close_overlay ]
     | Drawer when compact && sidebar_available ->
       let extent = Float.min 260. (Layout.width layout *. 0.84) in
       let insets = Sheet.Insets.create ~top:54. ~bottom:26. () |> Or_error.ok_exn in
@@ -840,7 +854,7 @@ let component
       ?(on_route = fun _ -> Effect.Ignore)
       ?(overlay = Cont.return (fun ~layout:_ ~resources:_ -> None))
       ?(studio_expanded = Cont.return false)
-      ?(launcher_actions = Cont.return (fun _ -> []))
+      ?(launcher_actions = Cont.return (fun ~resources:_ _ -> []))
       ~app
       ~resources
       ~window

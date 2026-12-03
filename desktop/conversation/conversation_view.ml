@@ -18,6 +18,9 @@ type identity =
 type composer =
   { editor : style:Style.t -> Workbench.action View.t
   ; has_text : bool
+  ; command_line : bool
+  ; command_button : Workbench.action Gpuio.View.t option
+  ; command_menu : Workbench.action Gpuio.View.t option
   ; submitting : bool
   ; cancelling : bool
   }
@@ -685,11 +688,14 @@ let composer_shelf
   in
   let queueing = Option.is_some input.timing in
   let send_label =
-    match composer.submitting, queueing with
-    | true, true -> "Queueing…"
-    | true, false -> "Sending…"
-    | false, true -> "Queue"
-    | false, false -> "Send"
+    if composer.command_line
+    then "Run command"
+    else (
+      match composer.submitting, queueing with
+      | true, true -> "Queueing…"
+      | true, false -> "Sending…"
+      | false, true -> "Queue"
+      | false, false -> "Send")
   in
   let send =
     let action =
@@ -724,10 +730,10 @@ let composer_shelf
          ~style:(style [ Gap (px 5.); Align_items Center; Justify_content Center ])
          ([ View.text
               ~style:(style [ Font_size 13.; Font_weight 650; Foreground ink ])
-              (send_label ^ if queueing then "" else "  ↑")
+              (send_label ^ if queueing || composer.command_line then "" else "  ↑")
           ]
           @
-          if queueing
+          if queueing && not composer.command_line
           then [ Resources.icon resources List_end ~size:14. ~color:ink () ]
           else []))
     |> Or_error.ok_exn
@@ -782,7 +788,9 @@ let composer_shelf
     in
     View.row
       ~style:(style [ Gap (px 5.); Justify_content Space_between; Align_items Center ])
-      [ View.row (Option.to_list configuration_shortcut)
+      [ View.row
+          ~style:(style [ Align_items Center; Gap (px 5.) ])
+          (Option.to_list composer.command_button @ Option.to_list configuration_shortcut)
       ; View.row
           ~style:
             (style
@@ -806,6 +814,7 @@ let composer_shelf
       ~style:
         (style
            ([ Style.Property.Gap (px 5.)
+            ; Position Relative
             ; Padding (px inset)
             ; Border_width 1.
             ; Border_color (rgb 0x4b4b66)
@@ -813,7 +822,8 @@ let composer_shelf
             ; fill Theme.panel
             ]
             @ if fenced then [ Style.Property.Display Hidden ] else []))
-      [ composer.editor ~style:field_style; actions_row ]
+      ([ composer.editor ~style:field_style; actions_row ]
+       @ Option.to_list composer.command_menu)
   in
   let status =
     Option.map (operation_status view projection composer) ~f:(fun (label, tone) ->

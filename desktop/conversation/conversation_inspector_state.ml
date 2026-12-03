@@ -34,6 +34,7 @@ end
 type opener =
   | Header
   | Model
+  | Composer
 
 type t =
   { mutable visibility : bool option
@@ -95,15 +96,23 @@ let details_visible t = section_visible t Details
 let opener_focus ?(model_available = false) t =
   Option.bind t.opener_focus ~f:(function
     | Header, generation -> Some generation
-    | Model, generation -> Option.some_if (not model_available) generation)
+    | Model, generation -> Option.some_if (not model_available) generation
+    | Composer, _ -> None)
 ;;
 
 let model_opener_focus t =
   Option.bind t.opener_focus ~f:(function
     | Model, g -> Some g
-    | Header, _ -> None)
+    | (Header | Composer), _ -> None)
 ;;
 
+let composer_focus t =
+  Option.exists t.opener_focus ~f:(function
+    | Composer, _ -> true
+    | _ -> false)
+;;
+
+let clear_composer_focus t = if composer_focus t then t.opener_focus <- None
 let model_target t = t.model_target
 let tab_focus t = t.tab_focus
 let pane_version t = t.pane_version
@@ -135,6 +144,18 @@ let select t section =
     t.model_target <- None;
     t.pane_version <- t.pane_version + 1;
     restore t)
+;;
+
+let open_section t section ~from_draft =
+  let same_tab = Section.equal t.selected section in
+  t.visibility <- Some true;
+  t.focus_pane <- true;
+  t.opener <- (if from_draft then Composer else Header);
+  t.opener_focus <- None;
+  t.model_target <- None;
+  select t section;
+  if same_tab then t.pane_version <- t.pane_version + 1;
+  t.tab_focus <- t.tab_focus + 1
 ;;
 
 let open_model t ~row =

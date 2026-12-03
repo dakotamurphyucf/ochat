@@ -16,6 +16,9 @@ type identity =
 type composer =
   { editor : style:Gpuio.Style.t -> Workbench.action Gpuio.View.t
   ; has_text : bool
+  ; command_line : bool
+  ; command_button : Workbench.action Gpuio.View.t option
+  ; command_menu : Workbench.action Gpuio.View.t option
   ; submitting : bool
   ; cancelling : bool
   }

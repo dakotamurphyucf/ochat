@@ -394,9 +394,9 @@ let implementation_sources =
   ; ( "lib/agent_client/selected_session_policy.ml"
     , "6cf044e5c373283ec0916db8ae1502112932bb4e6094a8f5d7c144b60d6efb0e" )
   ; ( "lib/agent_client/session_handle.ml"
-    , "e7d97141d81c06598bf91c7b8c6a8a00878c21b51ea8f190605445fd531612e1" )
+    , "54a2b8074f09fad5332492b67d48d19fc3182369d56432d2b05fe37712913f04" )
   ; ( "lib/agent_client/session_handle.mli"
-    , "9133072af0801c8737a5212eeaa573349cdbbd290503f0fb4d3c1e6bb1caa28b" )
+    , "355075c1f7c85ed85e1d2c6c8a537205664d01aa14de45d6391c6c21a1699f44" )
   ; ( "lib/agent_protocol/command.ml"
     , "6e9c45dbecd96f506f7fae7e76d0da2ff36889e362f42c5e4e2fcb118a98dd42" )
   ; ( "lib/agent_protocol/command.mli"

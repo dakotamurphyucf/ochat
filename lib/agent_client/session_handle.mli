@@ -84,6 +84,18 @@ val seed
   -> (Agent_protocol.Session_seed.Result.t, Agent_protocol.Error.t) result
 
 val session_id : t -> Agent_protocol.Id.Session.t
+
+module Command_observation : sig
+  type t =
+    { initialized_as : Agent_protocol.Initialize.Response.t
+    ; attachment : Agent_protocol.Session.Attachment.t
+    }
+end
+
+(** A non-suspending observation of the attached physical initialization.
+    Reinitializing or closing its connection withdraws the observation. *)
+val command_observation : t -> Command_observation.t option
+
 val attachment : t -> Agent_protocol.Session.Attachment.t
 
 (** [reclaim_token t] returns the one-time owner credential issued for the

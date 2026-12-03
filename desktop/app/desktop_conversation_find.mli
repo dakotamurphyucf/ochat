@@ -21,6 +21,7 @@ type access =
   ; begin_reading_find : unit -> unit
   ; restore_reading : unit -> unit
   ; end_reading_find : unit -> unit
+  ; focus_composer : unit -> unit
   ; changed : unit -> unit
   }
 
@@ -33,7 +34,8 @@ val available : access -> bool
 val is_open : t -> bool
 val focus_return : t -> int
 val opening : t -> int option
-val open_ : t -> access -> unit Bonsai.Effect.t
+val open_ : t -> access -> ?return_to_composer:bool -> unit -> unit Bonsai.Effect.t
+val input : t -> string
 val close : t -> access -> unit Bonsai.Effect.t
 val change : t -> access -> string -> unit Bonsai.Effect.t
 val submit : t -> access -> string -> unit Bonsai.Effect.t

@@ -6,6 +6,12 @@ The first message can start a new session. Use **Start** explicitly when opening
 
 The app keeps up to eight draft and reading positions for verified local sessions in memory. If all eight contain unsent text, open an existing conversation and send or clear its draft before opening another session.
 
+### Run a command in the selected conversation
+
+Use **⌘K** for the launcher or open **Session commands** next to the message field. You can also type a one-line slash command. For example, `/find Review` opens Find in the selected conversation with `Review` as its query. Command names ignore case, and arguments keep the text you entered. Use the arrow keys and Return to choose a suggested command. Escape closes the list and leaves your draft and selection intact.
+
+The list describes why a command is unavailable. Writer commands depend on the selected attachment and the host's current authorization. **Cancel** targets the current foreground operation. **Continue** uses saved user history on an idle session with a configured provider. Multiline drafts and paths with another slash in the first word remain messages.
+
 ### Recover a message after a lost reply
 
 If the reply to **Send** is interrupted, open **Recovery** in the session inspector. Expand **Original message** to see exactly what you sent and check the host and request ID. **Check receipt** queries that request. A missing or unavailable receipt means its outcome is still unknown.

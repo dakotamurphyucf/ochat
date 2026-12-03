@@ -22,6 +22,34 @@ let editor window graph =
   Input.create window ~config:(Cont.return config) graph
 ;;
 
+let open_command mounted ~editor ~close_inspector ~from_draft query =
+  let find, access = Mounted.find mounted in
+  let open Effect.Let_syntax in
+  let%bind already_open = Effect.of_thunk (fun () -> Find.is_open find) in
+  let%bind () =
+    Mounted.open_find mounted ~close_inspector ~return_to_composer:from_draft
+  in
+  match already_open, query, editor with
+  | false, Some query, _ -> Find.change find access query
+  | false, None, _ | true, _, None -> Effect.Ignore
+  | true, None, Some input -> Effect.map (Input.focus input) ~f:ignore
+  | true, Some query, Some input ->
+    let%bind current = Input.read_snapshot input in
+    (match current with
+     | Error _ -> Effect.Ignore
+     | Ok snapshot when Option.is_some (Text.Snapshot.composition snapshot) ->
+       Effect.Ignore
+     | Ok snapshot ->
+       let%bind replaced =
+         Input.replace_if_unchanged input snapshot ~selection:End ~undo:Record query
+       in
+       (match replaced with
+        | Error _ -> Effect.Ignore
+        | Ok snapshot ->
+          let%bind () = Find.change find access (Text.Snapshot.text snapshot) in
+          Effect.map (Input.focus input) ~f:ignore))
+;;
+
 let open_ mounted ~editor ~close_inspector =
   let find, _ = Mounted.find mounted in
   let open Effect.Let_syntax in
@@ -76,7 +104,7 @@ let render mounted ~editor ~close_inspector =
         if current then action () else Effect.Ignore
       in
       let input ~style =
-        Input.view editor ~style ~on_event:(function
+        Input.view editor ~style ~initial_text:(Find.input find) ~on_event:(function
           | Changed snapshot when Option.is_none (Text.Snapshot.composition snapshot) ->
             if_current (fun () -> Find.change find access (Text.Snapshot.text snapshot))
           | Submitted submission ->

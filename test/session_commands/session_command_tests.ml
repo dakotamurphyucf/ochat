@@ -181,8 +181,7 @@ let%expect_test "approved discovery, exact values, and explicit input modes" =
   completions Terminal ":CM";
   completions Terminal "/Fi";
   let raw = "  Account=AcmeNorth Model=GPT-Mixed/Canary Path=Agents/MixedCase.chatml  " in
-  let find surface prefix =
-    let find = invocation context ~surface (prefix ^ raw) in
+  let find_target find =
     Commands.dispatch
       find
       ~current:(fun () -> context)
@@ -194,9 +193,15 @@ let%expect_test "approved discovery, exact values, and explicit input modes" =
     |> command_ok
     |> current_value
   in
+  let find surface prefix = find_target (invocation context ~surface (prefix ^ raw)) in
   print_s [%sexp (find Composer "/FiNd " : string)];
   List.iter [ "/FiNd "; ":FiNd "; "FiNd " ] ~f:(fun prefix ->
     [%test_eq: string] (find Terminal prefix) raw);
+  let completion =
+    Commands.select_completion context ~surface:Composer ~query:("/Fi " ^ raw) Find
+    |> command_ok
+  in
+  [%test_eq: string] (find_target completion) raw;
   let work = invocation context ~surface:Terminal ":JoBs" in
   Commands.dispatch
     work
