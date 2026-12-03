@@ -12,6 +12,20 @@ Use **⌘K** for the launcher or open **Session commands** next to the message f
 
 The list describes why a command is unavailable. Writer commands depend on the selected attachment and the host's current authorization. **Cancel** targets the current foreground operation. **Continue** uses saved user history on an idle session with a configured provider. Multiline drafts and paths with another slash in the first word remain messages.
 
+### Give a session a goal
+
+Open **Goals** in the session inspector and choose **Create goal**. Enter an objective, its success criteria and a budget in admitted turns. **Save goal** creates it in the **Held** state. When you are ready, choose **Start goal work**, enter the first input and confirm **Start workflow**.
+
+Use **View goal run** to inspect the associated Run and its receipt. If the workflow asks for input, **Resume goal work** sends your response to that same Run. **Hold goal** pauses future Goal work. Use the Run's cancellation action when you also need to interrupt active work.
+
+### Schedule recurring work
+
+Open **Schedules** in the session inspector and choose **Create schedule**. Select the existing session to send it a message, or choose an authored worker to start a fresh Run. An interval takes a first due time in UTC. A calendar rule takes a local time, a time zone and a policy for daylight-saving gaps and repeated times.
+
+**Save paused** lets you review the definition before any work starts. Choose **Resume** to enable it. The runtime host owns execution, so you can close the inspector and return later to see what happened. Expand **Occurrence details** to inspect an attempt, and use **View run receipt** when the host has an admitted Run to show.
+
+To change an enabled schedule, choose **Pause**, then **Edit**. Supply the replacement target and its input, review the timing and save it paused again. If a reply is interrupted, **Check original request** asks the host about the original change. [Recurring automation](../docs-src/agent-server/recurring-automation.md)
+
 ### Recover a message after a lost reply
 
 If the reply to **Send** is interrupted, open **Recovery** in the session inspector. Expand **Original message** to see exactly what you sent and check the host and request ID. **Check receipt** queries that request. A missing or unavailable receipt means its outcome is still unknown.
