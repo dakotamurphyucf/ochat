@@ -136,18 +136,27 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals, *, cli, named
         if named is None:
             choose_session(mac, child, NAME)
         else:
-            daemon_endpoint, credential = named
             choose_session(mac, child, LOCAL_NAME)
             session.set_field(mac, "Message", "AXTextArea", LOCAL_DRAFT)
             runtime_hosts.activate(mac, child)
-            runtime_hosts.pair_form(mac, child, credential, daemon_endpoint, name=named_fixture.HOST)
+            runtime_hosts.pair_form(mac, child, named.credential, named.endpoint,
+                                    name=named_fixture.HOST)
             press(mac, child, "Review pairing")
             session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
                          "safe Cancel in the verified Pair review", child)
-            wait_for(daemon_endpoint)
+            wait_for(named.endpoint)
             capture("named-pair-review")
             press(mac, child, "Confirm pairing")
-            wait_for(f"{named_fixture.HOST} paired")
+            session.wait(
+                lambda: session.focused(mac, named_fixture.HOST, "AXButton")
+                and session.find(mac, "Verified", "AXStaticText")
+                and session.find(mac, named.server, "AXGroup")
+                and session.find(mac, f"{named_fixture.PRINCIPAL} · {named_fixture.AUTHENTICATION}",
+                                 "AXGroup")
+                and session.find(mac, "Read and write", "AXGroup")
+                and named.paired_in(env["HOME"]),
+                "verified writable host authority saved to the paired profile", child,
+            )
             wait_for(f"Provider credentials stay on {named_fixture.HOST}.")
             press(mac, child, "Manage provider")
             wait_for("Current host default")
@@ -233,6 +242,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals, *, cli, named
             return {
                 "requestedContentSize": list(dimensions), "windowDimensions": captures,
                 "namedHost": named_fixture.HOST, "namedProfile": named_fixture.PROFILE,
+                "persistedWritableHostAuthority": True,
                 "providerStatusBeforeAndAfterHostLogout": True,
                 "heldWireModel": MODEL_A, "heldWireReasoningEffort": "low",
                 "nextWireModel": MODEL_A, "nextWireReasoningEffort": "high",

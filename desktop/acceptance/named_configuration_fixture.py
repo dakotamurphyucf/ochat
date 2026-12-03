@@ -1,6 +1,7 @@
 """Stock HTTP daemon for the opt-in native configuration acceptance."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
@@ -19,6 +20,8 @@ HOST = "Build host"
 WORKSPACE = "named-settings-workspace"
 DEFINITION = "named-settings-agent"
 PROFILE = "first-party-openai-responses"
+PRINCIPAL = "pri_named_settings"
+AUTHENTICATION = "http.static_bearer"
 
 # This actor can inspect and sign out its host provider, and create and write
 # its own Conversation. It has no configuration administration or Stop grant.
@@ -26,6 +29,27 @@ SCOPES = (
     "prompt.list", "workspace.list", "session.create", "session.transcript.read",
     "session.message.send", "session.own", "provider.view", "provider.manage",
 )
+
+
+@dataclass(frozen=True)
+class NamedHost:
+    endpoint: str
+    credential: Path
+    server: str
+
+    def paired_in(self, home):
+        saved = Path(home) / ".ochat" / "desktop" / "runtime-hosts.json"
+        if not saved.is_file():
+            return False
+        profiles = json.loads(saved.read_text())["payload"]["profiles"]
+        return len(profiles) == 1 and any(
+            profile["descriptor"]["payload"]["name"] == HOST
+            and profile["descriptor"]["payload"]["endpoint"] == self.endpoint
+            and profile["server"] == self.server
+            and profile["principal"] == PRINCIPAL
+            and profile["authentication_kind"] == AUTHENTICATION
+            for profile in profiles
+        )
 
 
 def wait_ready(child, unix_socket, port, token):
@@ -76,7 +100,7 @@ def serving_daemon(binary, cli, root, provider_endpoint, provider_key, *, model)
     static_tokens.touch(mode=0o600, exist_ok=False)
     token_digest = hashlib.sha256(token.encode("ascii")).hexdigest()
     static_tokens.write_text(
-        f"(((token_sha256 {token_digest}) (principal_id pri_named_settings)"
+        f"(((token_sha256 {token_digest}) (principal_id {PRINCIPAL})"
         f" (scopes ({' '.join(SCOPES)})) (attributes ()) (expires_at none)))\n"
     )
     env = {
@@ -139,7 +163,8 @@ def serving_daemon(binary, cli, root, provider_endpoint, provider_key, *, model)
             )
             try:
                 wait_ready(child, socket_path, port, token)
-                yield f"http://127.0.0.1:{port}", credential
+                server = (root / "data" / "server-id").read_text().strip()
+                yield NamedHost(f"http://127.0.0.1:{port}", credential, server)
                 child.terminate()
                 if child.wait(timeout=15) != 0:
                     raise RuntimeError("The stock named daemon did not close cleanly")
