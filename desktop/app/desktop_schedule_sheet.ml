@@ -159,95 +159,99 @@ let last_date_view model access review picker ~compact =
     Option.value_map value ~default:"Choose last date" ~f:(fun date ->
       "Last date " ^ Date.to_string date)
   in
+  let trigger =
+    Date_picker.view
+      ~style:(style [ Background (Background.solid Theme.raised) ])
+      ~trigger_style:(Theme.button_style ~kind:Default ~compact)
+      ~overlay:(Or_error.ok_exn overlay)
+      ~label:trigger_label
+      ~apply_label:"Apply last date"
+      ~cancel_label:"Cancel date selection"
+      picker
+  in
+  let clear =
+    Option.map value ~f:(fun _ ->
+      Theme.button
+        ~kind:Quiet
+        ~compact
+        ~enabled:(not (Review.busy review))
+        ~label:"Clear last date"
+        ~on_press:(fun () ->
+          Effect.of_thunk (fun () ->
+            Model.update model access review (fun draft ->
+              Form.choose_end_date draft None)))
+        ())
+  in
   View.column
     ~key:(key "schedule-last-date")
     ~style:(gap 5.)
     [ label "Last date (optional)"
-    ; View.row
-        ~style:(style [ Gap (px 8.); Wrap Wrap ])
-        ((Date_picker.view
-            ~style:(style [ Background (Background.solid Theme.raised) ])
-            ~trigger_style:(Theme.button_style ~kind:Default ~compact)
-            ~overlay:(Or_error.ok_exn overlay)
-            ~label:trigger_label
-            ~apply_label:"Apply last date"
-            ~cancel_label:"Cancel date selection"
-            picker
-          |> fun view -> View.with_key view (key "schedule-last-date-picker"))
-         :: Option.to_list
-              (Option.map value ~f:(fun _ ->
-                 Theme.button
-                   ~kind:Quiet
-                   ~compact
-                   ~enabled:(not (Review.busy review))
-                   ~label:"Clear last date"
-                   ~on_press:(fun () ->
-                     Effect.of_thunk (fun () ->
-                       Model.update model access review (fun draft ->
-                         Form.choose_end_date draft None)))
-                   ())))
+    ; View.row ~style:(style [ Gap (px 8.); Wrap Wrap ]) (trigger :: Option.to_list clear)
     ]
 ;;
 
 let last_date_picker window item ~changes graph =
   let open Cont.Let_syntax in
   let today = Date.today ~zone:Time_float.Zone.utc in
-  let months =
+  let initial_month = Gpuio.Calendar.Month.of_date today |> Or_error.ok_exn in
+  let config =
     let%arr _, _, _, review = item
     and _revision = changes in
-    let draft = Review.draft review in
-    match Form.rule draft with
-    | Fixed_rate | Fixed_delay -> Date.Map.empty
-    | Daily | Weekdays | Month_days ->
-      let first_date =
-        Option.try_with (fun () -> Date.of_string (Form.text draft Start_date))
-      in
-      let date =
-        Option.first_some (Form.end_date draft) first_date
-        |> Option.filter ~f:Gpuio.Calendar.is_supported_date
-        |> Option.value ~default:today
-      in
-      let month = Gpuio.Calendar.Month.of_date date |> Or_error.ok_exn in
-      Date.Map.singleton (Gpuio.Calendar.Month.first_day month) ()
+    Gpuio.Calendar.Config.create
+      ~label:"Last date calendar"
+      ~disabled:(Review.busy review)
+      ~auto_focus:true
+      ()
+    |> Or_error.ok_exn
   in
-  Cont.assoc
-    (module Date)
-    months
-    ~f:(fun first_day _ graph ->
-      let initial_month = Gpuio.Calendar.Month.of_date first_day |> Or_error.ok_exn in
-      let config =
-        let%arr _, _, _, review = item
-        and _revision = changes in
-        Gpuio.Calendar.Config.create
-          ~label:"Last date calendar"
-          ~disabled:(Review.busy review)
-          ~auto_focus:true
-          ()
-        |> Or_error.ok_exn
+  let value =
+    let%arr _, _, _, review = item
+    and _revision = changes in
+    Option.value_map
+      (Form.end_date (Review.draft review))
+      ~default:Gpuio.Calendar.Selection.empty
+      ~f:(fun date -> Gpuio.Calendar.Selection.single date |> Or_error.ok_exn)
+  in
+  let on_change =
+    let%arr _, model, access, review = item in
+    fun (selection : Gpuio.Calendar.Selection.t) ->
+      Effect.of_thunk (fun () ->
+        match selection with
+        | Empty ->
+          Model.update model access review (fun draft -> Form.choose_end_date draft None)
+        | Single date ->
+          Model.update model access review (fun draft ->
+            Form.choose_end_date draft (Some date))
+        | Range_start _ | Range _ -> ())
+  in
+  let picker = Date_picker.create window ~config ~value ~initial_month ~on_change graph in
+  let ready =
+    let%arr picker = picker in
+    Option.is_some (Date_picker.draft picker)
+  in
+  let show_initial_month =
+    let%arr picker = picker
+    and _, _, _, review = item in
+    function
+    | false -> Effect.Ignore
+    | true ->
+      let draft = Review.draft review in
+      let date =
+        Option.first_some
+          (Form.end_date draft)
+          (Option.try_with (fun () -> Date.of_string (Form.text draft Start_date)))
       in
-      let value =
-        let%arr _, _, _, review = item
-        and _revision = changes in
-        Option.value_map
-          (Form.end_date (Review.draft review))
-          ~default:Gpuio.Calendar.Selection.empty
-          ~f:(fun date -> Gpuio.Calendar.Selection.single date |> Or_error.ok_exn)
-      in
-      let on_change =
-        let%arr _, model, access, review = item in
-        fun selection ->
-          Effect.of_thunk (fun () ->
-            match (selection : Gpuio.Calendar.Selection.t) with
-            | Empty ->
-              Model.update model access review (fun draft ->
-                Form.choose_end_date draft None)
-            | Single date ->
-              Model.update model access review (fun draft ->
-                Form.choose_end_date draft (Some date))
-            | Range_start _ | Range _ -> ())
-      in
-      Date_picker.create window ~config ~value ~initial_month ~on_change graph)
-    graph
+      (match
+         Option.bind date ~f:(fun date -> Gpuio.Calendar.Month.of_date date |> Result.ok)
+       with
+       | Some month ->
+         Date_picker.command picker (Show_month month) |> Effect.map ~f:ignore
+       | None -> Effect.Ignore)
+  in
+  (* The first observation of each opening carries the native lease and
+     revision. Navigation after that opening does not reset the cursor. *)
+  Cont.Edge.on_change ready ~equal:Bool.equal ~callback:show_initial_month graph;
+  picker
 ;;
 
 let summary text =
@@ -370,8 +374,7 @@ let render mounted model access review editors last_date ~layout ~resources =
   in
   let calendar_timing =
     date_and_time
-    @ Option.to_list
-        (Option.map last_date ~f:(last_date_view model access review ~compact))
+    @ [ last_date_view model access review last_date ~compact ]
     @ Option.to_list (input Zone)
   in
   let timing =
@@ -607,7 +610,6 @@ let component state ~window ~changes graph =
         and editors = editors
         and last_date = last_date
         and _revision = changes in
-        let last_date = Map.min_elt last_date |> Option.map ~f:snd in
         render mounted model access review editors last_date)
       graph
   in
