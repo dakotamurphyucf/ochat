@@ -195,11 +195,11 @@ let rec refresh t access ~force =
           then refresh t access ~force:true))
 ;;
 
-let observe t access =
+let observe t ?(refresh_on_open = false) access =
   let visible = access.visible () in
   let just_opened = visible && not t.details_visible in
   t.details_visible <- visible;
-  refresh t access ~force:just_opened
+  refresh t access ~force:(refresh_on_open && just_opened)
 ;;
 
 let refresh_visible t access = if access.visible () then refresh t access ~force:true

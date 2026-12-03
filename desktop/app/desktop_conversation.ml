@@ -1308,8 +1308,8 @@ and configuration_access t : Desktop_configuration.access =
   }
 ;;
 
-let observe_configuration t =
-  Desktop_configuration.observe t.configuration (configuration_access t)
+let observe_configuration ?refresh_on_open t =
+  Desktop_configuration.observe t.configuration ?refresh_on_open (configuration_access t)
 ;;
 
 let configuration t =
@@ -1360,7 +1360,7 @@ let inspector t observation =
     ~details
     ~current:(fun () -> current t)
     ~changed:(fun () ->
-      observe_configuration t;
+      observe_configuration ~refresh_on_open:true t;
       observe_prompt_upgrade t;
       publish t)
 ;;

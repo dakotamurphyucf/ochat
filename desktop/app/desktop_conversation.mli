@@ -134,7 +134,7 @@ val read_older : t -> Workbench.action
 val read_at : t -> Agent_protocol.History.Window_request.anchor -> Workbench.action
 val latest : t -> Workbench.action
 val observe_input : t -> unit
-val observe_configuration : t -> unit
+val observe_configuration : ?refresh_on_open:bool -> t -> unit
 val configuration : t -> Ochat_desktop_conversation.Conversation_configuration.t
 val observe_prompt_upgrade : t -> unit
 val prompt_upgrade : t -> Desktop_prompt_upgrade.row option

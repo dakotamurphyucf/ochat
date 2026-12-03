@@ -46,9 +46,11 @@ type access =
   ; reference : P.Session_ref.t
   }
 
-(** Observe once per new durable basis while Details is visible. At most one
-    read is outstanding, with a single coalesced follow-up. *)
-val observe : t -> access -> unit
+(** Request the initial observation, then refresh on new durable events while
+    Details is visible. [refresh_on_open] also permits an explicit user opening to
+    refresh without a new event. At most one read is outstanding, with a single
+    coalesced follow-up. *)
+val observe : t -> ?refresh_on_open:bool -> access -> unit
 
 val is_reading : t -> bool
 
