@@ -335,6 +335,7 @@ let attach connection session ~mode ~subscribe key =
       ; requested_mode = mode
       ; subscribe
       ; after_sequence = Some session.sequence
+      ; history_budget = None
       ; reclaim_token = None
       ; idempotency_key = idempotency_key key
       }

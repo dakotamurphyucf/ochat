@@ -18,6 +18,7 @@ let observe
            ; requested_mode = mode
            ; subscribe = false
            ; after_sequence = None
+           ; history_budget = None
            ; reclaim_token = None
            ; idempotency_key = key suffix
            })

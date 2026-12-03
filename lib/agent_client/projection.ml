@@ -6,11 +6,15 @@ type synchronization =
   | Current
   | Snapshot_required of P.Error.t
 
+type history_basis = unit ref
+
 type t =
-  { snapshot : Public.Snapshot.t
+  { history_basis : history_basis
+  ; snapshot : Public.Snapshot.t
   ; live : Live_projection.t
   ; terminal_operation : P.Operation.t option
   ; synchronization : synchronization
+  ; history_budget : P.History_budget.t option
   }
 
 let install_snapshot ?live_limits snapshot =
@@ -30,9 +34,23 @@ let install_snapshot ?live_limits snapshot =
     | Ok live -> live, Current
     | Error failure -> live, Snapshot_required failure
   in
-  { snapshot; live; terminal_operation = None; synchronization }
+  { history_basis = ref ()
+  ; snapshot
+  ; live
+  ; terminal_operation = None
+  ; synchronization
+  ; history_budget = None
+  }
 ;;
 
+let install_bounded_snapshot ?live_limits budget snapshot =
+  let%map.Result () = P.Bounded_history.validate_snapshot budget snapshot in
+  { (install_snapshot ?live_limits snapshot) with history_budget = Some budget }
+;;
+
+let history_basis t = t.history_basis
+let same_history_basis t basis = phys_equal t.history_basis basis
+let history_budget t = t.history_budget
 let snapshot t = t.snapshot
 let live t = t.live
 let terminal_operation t = t.terminal_operation
@@ -41,7 +59,8 @@ let error code message = P.Error.create code ~message ~retryable:true ()
 
 let mark_stale t failure =
   { t with
-    live = Live_projection.clear t.live
+    history_basis = ref ()
+  ; live = Live_projection.clear t.live
   ; synchronization = Snapshot_required failure
   }
 ;;
@@ -143,9 +162,25 @@ let shared_payload (fields : Public.Snapshot.Fields.t) = function
     Error (error Invalid_state "history payload crossed the shared event boundary")
 ;;
 
-let payload (fields : Public.Snapshot.Fields.t) = function
+let payload budget (fields : Public.Snapshot.Fields.t) = function
   | Public.Durable.History_message_deferred entry ->
-    Ok { fields with deferred_entries = fields.deferred_entries @ [ entry ] }
+    (match budget with
+     | None -> Ok { fields with deferred_entries = fields.deferred_entries @ [ entry ] }
+     | Some _ -> Ok fields)
+  | Bounded_append { entries; discard_previous; deferred_entries = _ } ->
+    (match budget with
+     | None -> Error (error Invalid_state "bounded append requires a bounded attachment")
+     | Some budget ->
+       let%map.Result canonical_history =
+         P.Bounded_history.append
+           budget
+           fields.canonical_history
+           entries
+           ~discard_previous
+       in
+       { fields with canonical_history })
+  | History_appended _ when Option.is_some budget ->
+    Error (error Snapshot_required "bounded attachment received a legacy history append")
   | History_appended entries ->
     Ok
       { fields with
@@ -201,6 +236,7 @@ let observed_terminal previous = function
   | Some
       ( History_message_deferred _
       | History_appended _
+      | Bounded_append _
       | History_replaced _
       | Moderator_overlay_changed _ )
   | None -> previous
@@ -243,6 +279,61 @@ let activity_fields (fields : Public.Snapshot.Fields.t) live =
   { fields with active_tool_calls = running; active_agent_calls = agents }
 ;;
 
+let same_session_authority (previous : P.Session.t) (current : P.Session.t) =
+  Option.equal P.Id.Principal.equal previous.creator current.creator
+  && Option.equal
+       P.Id.Prompt_revision.equal
+       previous.prompt_revision
+       current.prompt_revision
+  && Option.equal
+       P.Id.Workspace_instance.equal
+       previous.workspace_instance
+       current.workspace_instance
+  && Option.equal
+       String.equal
+       previous.spec.permission_profile
+       current.spec.permission_profile
+;;
+
+(* The host publishes canonical edits, deletions, compaction and rollover
+   as History_replaced. Administrative generation changes also publish a
+   Session_updated. A visible moderator overlay updates effective inference
+   history, while subscribed pages read only canonical history. *)
+let preserves_canonical_history previous fields (event : Public.Durable.t) =
+  let open P.Public.Snapshot.Fields in
+  match event.body, event.replacement_snapshot with
+  | Hidden, _ | _, Some _ -> false
+  | (Full _ | Filtered _), None ->
+    Int.equal previous.session.generation fields.session.generation
+    &&
+      (match event.kind with
+      | Session_updated -> same_session_authority previous.session fields.session
+      | Session_state_changed
+      | History_message_deferred
+      | History_appended
+      | Permission_requested
+      | Permission_resolved
+      | Operation_started
+      | Operation_completed
+      | Operation_failed
+      | Operation_cancelled
+      | Operation_interrupted
+      | Job_state_changed
+      | Schedule_created
+      | Schedule_state_changed
+      | Schedule_cancelled
+      | Moderator_overlay_changed
+      | Moderator_notification
+      | Session_error -> true
+      | Session_created
+      | Attachment_owner_changed
+      | History_replaced
+      | Grant_created
+      | Grant_revoked
+      | Prompt_upgraded
+      | Workspace_state_changed -> false)
+;;
+
 let apply_event t event =
   let open Result.Let_syntax in
   let%bind () = validate_event t event in
@@ -253,6 +344,13 @@ let apply_event t event =
       ~default:previous
       ~f:Public.Snapshot.fields
   in
+  let%bind deferred_entries =
+    match t.history_budget with
+    | None -> Ok fields.deferred_entries
+    | Some budget ->
+      P.Bounded_history.advance_deferred budget fields.deferred_entries event
+  in
+  let fields = { fields with deferred_entries } in
   let%bind fields, observed_payload =
     match event.body with
     | Hidden ->
@@ -291,7 +389,8 @@ let apply_event t event =
       in
       Ok (fields, None)
     | Full value | Filtered value ->
-      Result.map (payload fields value) ~f:(fun fields -> fields, Some value)
+      Result.map (payload t.history_budget fields value) ~f:(fun fields ->
+        fields, Some value)
   in
   let fields =
     Option.value_map event.extension_status ~default:fields ~f:(fun extension_status ->
@@ -322,8 +421,18 @@ let apply_event t event =
       ~active_operation:fields.session.active_operation
       ~canonical_history:fields.canonical_history.entries
   in
-  let%map snapshot = Public.Snapshot.create (activity_fields fields live) in
-  { snapshot
+  let%bind snapshot = Public.Snapshot.create (activity_fields fields live) in
+  let%map () =
+    match t.history_budget with
+    | None -> Ok ()
+    | Some budget -> P.Bounded_history.validate_snapshot budget snapshot
+  in
+  let history_basis =
+    if preserves_canonical_history previous fields event then t.history_basis else ref ()
+  in
+  { t with
+    history_basis
+  ; snapshot
   ; live
   ; terminal_operation = observed_terminal t.terminal_operation observed_payload
   ; synchronization = Current

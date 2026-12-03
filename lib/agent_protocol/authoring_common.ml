@@ -46,6 +46,7 @@ module Method = struct
     | Document_replace
     | Document_close
     | Bundle_begin
+    | Bundle_read_begin
     | Bundle_chunk
     | Bundle_commit
     | Bundle_status
@@ -70,6 +71,7 @@ module Method = struct
     | Document_replace -> "authoring.document.replace"
     | Document_close -> "authoring.document.close"
     | Bundle_begin -> "authoring.bundle.begin"
+    | Bundle_read_begin -> "authoring.bundle.read_begin"
     | Bundle_chunk -> "authoring.bundle.chunk"
     | Bundle_commit -> "authoring.bundle.commit"
     | Bundle_status -> "authoring.bundle.status"
@@ -94,6 +96,7 @@ module Method = struct
     ; Document_replace
     ; Document_close
     ; Bundle_begin
+    ; Bundle_read_begin
     ; Bundle_chunk
     ; Bundle_commit
     ; Bundle_status
@@ -165,6 +168,7 @@ module Failure = struct
     | Invalid_position _ -> Protocol_error.equal_code code Protocol_error.Invalid_request
     | Source_unavailable | Environment_unavailable ->
       Protocol_error.equal_code code Protocol_error.Workspace_unavailable
+      || Protocol_error.equal_code code Protocol_error.Invalid_request
     | Work_limit -> Protocol_error.equal_code code Protocol_error.Resource_limit
     | Cancelled -> Protocol_error.equal_code code Protocol_error.Interrupted
     | Other -> false
@@ -321,6 +325,7 @@ module Capabilities = struct
         | Ok
             ( Method.Capabilities
             | Method.Bundle_begin
+            | Method.Bundle_read_begin
             | Method.Bundle_chunk
             | Method.Bundle_commit
             | Method.Bundle_status ) -> false

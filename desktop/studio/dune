@@ -1,0 +1,142 @@
+(library
+ (name studio_testing)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (modules run_capture testing_state testing_service testing_model)
+ (private_modules testing_state)
+ (libraries
+  core
+  eio
+  jsonaf
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
+ (name studio_repl)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (modules repl_call repl_endpoint repl_service repl_transcript)
+ (private_modules repl_call repl_endpoint)
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source
+  studio_testing)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
+ (name studio_trace)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (modules trace_receipt trace_source trace_service)
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source
+  studio_repl
+  studio_testing)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
+ (name studio_workspace_sources)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (modules workspace_sources)
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_project
+  ochat.chatml_source
+  ochat.document_schema
+  ochat.source)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
+ (name studio_saved_project)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source
+  ochat.chatml_project
+  ochat.document_schema
+  ochat.source
+  studio_testing
+  studio_workspace_files)
+ (modules studio_saved_project)
+ (preprocess (pps ppx_jane)))
+
+(library
+ (name studio_analysis_backend)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modules analysis_queue analysis_locations analysis_service)
+ (libraries
+  core
+  eio
+  mtime
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source
+  studio_workspace_sources)
+ (preprocess (pps ppx_jane)))
+
+(library
+ (name studio_remote_working_copy)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modules remote_working_copy)
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_project
+  ochat.chatml_source
+  ochat.document_schema
+  ochat.source
+  studio_workspace_files
+  studio_workspace_sources)
+ (preprocess (pps ppx_jane)))
+
+(library
+ (name studio_portable_project)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modules studio_portable_project)
+ (libraries
+  core
+  eio
+  ochat.agent_protocol
+  ochat.agent_server
+  ochat.chatml
+  ochat.chatml_project
+  ochat.chatml_source
+  studio_workspace_files)
+ (preprocess (pps ppx_jane)))
+
+(library
+ (name studio_publication)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modules studio_publication)
+ (libraries
+  core
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_project
+  ochat.chatml_source
+  studio_workspace_files
+  studio_portable_project
+  studio_testing)
+ (preprocess (pps ppx_jane)))

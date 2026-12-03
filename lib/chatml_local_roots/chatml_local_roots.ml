@@ -159,6 +159,30 @@ module Anchor = struct
   ;;
 end
 
+module Portable_directory = struct
+  type t = Locator.t
+
+  let root = Locator.root
+  let equal a b = String.equal (Locator.key a) (Locator.key b)
+
+  let resolve t ~locator ~limits ~checkpoint =
+    if String.is_prefix locator ~prefix:"/"
+    then Error (Error.create Invalid_locator)
+    else
+      Locator.normalize
+        locator
+        ~base:(Some t)
+        ~max_bytes:limits.Limits.locator_bytes
+        ~max_components:limits.Limits.locator_components
+        ~checkpoint
+      |> Result.map_error ~f:(function
+        | Locator.Invalid -> Error.create Invalid_locator
+        | Limit_exceeded -> Error.create Limit_exceeded)
+  ;;
+
+  let components = Locator.components
+end
+
 type lifecycle =
   { mutable live : bool
   ; mutable busy : bool

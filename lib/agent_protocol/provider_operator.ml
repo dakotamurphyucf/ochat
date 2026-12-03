@@ -140,6 +140,7 @@ module Error = struct
     | Flow_expired
     | Flow_interrupted
     | Challenge_unavailable
+    | Observation_changed
     | Submission_uncertain
     | Network
     | Account_denied
@@ -157,6 +158,7 @@ module Error = struct
     ; "flow_expired", Flow_expired
     ; "flow_interrupted", Flow_interrupted
     ; "challenge_unavailable", Challenge_unavailable
+    ; "observation_changed", Observation_changed
     ; "submission_uncertain", Submission_uncertain
     ; "network", Network
     ; "account_denied", Account_denied
@@ -186,6 +188,174 @@ module Login_mode = struct
 
   let of_json =
     Json_codec.enum ~name:"provider login mode" [ "browser", Browser; "device", Device ]
+  ;;
+end
+
+let observed_feature = "provider.operator.observed.v1"
+
+module Binding_revision = struct
+  type t = string [@@deriving equal, sexp_of]
+
+  let of_string value =
+    Result.map
+      (check
+         (String.length value = 64
+          && String.for_all value ~f:(function
+            | '0' .. '9' | 'a' .. 'f' -> true
+            | _ -> false)))
+      ~f:(fun () -> value)
+  ;;
+
+  let t_of_sexp = function
+    | Sexp.Atom value as input ->
+      (match of_string value with
+       | Ok revision -> revision
+       | Error error -> Sexplib.Conv.of_sexp_error error.message input)
+    | input -> Sexplib.Conv.of_sexp_error "invalid provider binding revision" input
+  ;;
+
+  let to_json t = `String t
+  let of_json json = Result.bind (Json_codec.string json) ~f:of_string
+end
+
+module Observation = struct
+  type t =
+    { server_id : Id.Server.t
+    ; profile : Profile_id.t
+    ; binding_revision : Binding_revision.t
+    ; auth_epoch : int64 option
+    ; credential_revision : Revision.t option
+    }
+  [@@deriving sexp]
+
+  let decoded_of_sexp = t_of_sexp
+
+  let create ~server_id ~profile ~binding_revision ~auth_epoch ~credential_revision =
+    let open Result.Let_syntax in
+    let%bind server_id = Id.Server.of_string (Id.Server.to_string server_id) in
+    let%map () =
+      check
+        (match auth_epoch with
+         | Some epoch -> Int64.(epoch >= 0L)
+         | None -> Option.is_none credential_revision)
+    in
+    { server_id; profile; binding_revision; auth_epoch; credential_revision }
+  ;;
+
+  let t_of_sexp input =
+    let { server_id; profile; binding_revision; auth_epoch; credential_revision } =
+      decoded_of_sexp input
+    in
+    match
+      create ~server_id ~profile ~binding_revision ~auth_epoch ~credential_revision
+    with
+    | Ok observed -> observed
+    | Error error -> Sexplib.Conv.of_sexp_error error.message input
+  ;;
+
+  let to_json t =
+    `Object
+      [ "server_id", Id.Server.to_json t.server_id
+      ; "profile", Profile_id.to_json t.profile
+      ; "binding_revision", Binding_revision.to_json t.binding_revision
+      ; "auth_epoch", optional number t.auth_epoch
+      ; "credential_revision", optional Revision.to_json t.credential_revision
+      ]
+  ;;
+
+  let of_json json =
+    let open Result.Let_syntax in
+    let%bind f =
+      fields
+        json
+        [ "server_id"
+        ; "profile"
+        ; "binding_revision"
+        ; "auth_epoch"
+        ; "credential_revision"
+        ]
+    in
+    let%bind server_id = req f "server_id" Id.Server.of_json in
+    let%bind profile = req f "profile" Profile_id.of_json in
+    let%bind binding_revision = req f "binding_revision" Binding_revision.of_json in
+    let%bind auth_epoch =
+      req f "auth_epoch" (function
+        | `Null -> Ok None
+        | value -> Result.map (epoch value) ~f:Option.some)
+    in
+    let%bind credential_revision =
+      req f "credential_revision" (function
+        | `Null -> Ok None
+        | value -> Result.map (Revision.of_json value) ~f:Option.some)
+    in
+    create ~server_id ~profile ~binding_revision ~auth_epoch ~credential_revision
+  ;;
+
+  let changed_error =
+    Protocol_error.create
+      Conflict
+      ~message:"The provider credentials changed. Refresh and review the profile."
+      ~retryable:false
+      ~data:(`Object [ "provider_error", Error.to_json Observation_changed ])
+      ()
+  ;;
+
+  let is_changed_error (failure : protocol_error) =
+    Protocol_error.equal_code failure.code Conflict
+    && (not failure.retryable)
+    &&
+    match failure.data with
+    | `Object [ ("provider_error", reason) ] ->
+      (match Error.of_json reason with
+       | Ok Observation_changed -> true
+       | Ok _ | Error _ -> false)
+    | _ -> false
+  ;;
+end
+
+module Access = struct
+  type t =
+    { binding_revision : Binding_revision.t
+    ; login_modes : Login_mode.t list
+    ; challenge : bool
+    ; cancel : bool
+    ; logout : bool
+    ; select : bool
+    }
+  [@@deriving sexp]
+
+  let bool value = if value then `True else `False
+
+  let to_json t =
+    `Object
+      [ "binding_revision", Binding_revision.to_json t.binding_revision
+      ; "login_modes", `Array (List.map t.login_modes ~f:Login_mode.to_json)
+      ; "challenge", bool t.challenge
+      ; "cancel", bool t.cancel
+      ; "logout", bool t.logout
+      ; "select", bool t.select
+      ]
+  ;;
+
+  let of_json json =
+    let open Result.Let_syntax in
+    let%bind f =
+      fields
+        json
+        [ "binding_revision"; "login_modes"; "challenge"; "cancel"; "logout"; "select" ]
+    in
+    let%bind binding_revision = req f "binding_revision" Binding_revision.of_json in
+    let%bind login_modes = req f "login_modes" (Json_codec.list Login_mode.of_json) in
+    let%bind () =
+      check
+        (List.for_all [ Login_mode.Browser; Device ] ~f:(fun mode ->
+           List.count login_modes ~f:(Login_mode.equal mode) <= 1))
+    in
+    let%bind challenge = req f "challenge" Json_codec.bool in
+    let%bind cancel = req f "cancel" Json_codec.bool in
+    let%bind logout = req f "logout" Json_codec.bool in
+    let%map select = req f "select" Json_codec.bool in
+    { binding_revision; login_modes; challenge; cancel; logout; select }
   ;;
 end
 
@@ -642,6 +812,7 @@ module Status_result = struct
     ; last_failure : failure option
     ; auth_epoch : int64 option
     ; credential_revision : Revision.t option
+    ; access : Access.t option
     }
   [@@deriving sexp]
 
@@ -653,6 +824,21 @@ module Status_result = struct
     ; selection : Selection_result.t option
     }
   [@@deriving sexp]
+
+  let observation t ~profile =
+    let open Option.Let_syntax in
+    let%bind row =
+      List.find t.profiles ~f:(fun row -> Profile_id.equal profile row.profile)
+    in
+    let%bind access = row.access in
+    Observation.create
+      ~server_id:t.server_id
+      ~profile
+      ~binding_revision:access.binding_revision
+      ~auth_epoch:row.auth_epoch
+      ~credential_revision:row.credential_revision
+    |> Result.ok
+  ;;
 
   let availability_values =
     [ "missing", Missing
@@ -684,13 +870,15 @@ module Status_result = struct
 
   let profile_json (t : profile) =
     `Object
-      [ "profile", Profile_id.to_json t.profile
-      ; "account", optional (fun s -> `String s) t.account
-      ; "availability", availability_json t.availability
-      ; "last_failure", optional failure_json t.last_failure
-      ; "auth_epoch", optional number t.auth_epoch
-      ; "credential_revision", optional Revision.to_json t.credential_revision
-      ]
+      ([ "profile", Profile_id.to_json t.profile
+       ; "account", optional (fun s -> `String s) t.account
+       ; "availability", availability_json t.availability
+       ; "last_failure", optional failure_json t.last_failure
+       ; "auth_epoch", optional number t.auth_epoch
+       ; "credential_revision", optional Revision.to_json t.credential_revision
+       ]
+       @ Option.value_map t.access ~default:[] ~f:(fun access ->
+         [ "access", Access.to_json access ]))
   ;;
 
   let profile_of_json json =
@@ -704,6 +892,7 @@ module Status_result = struct
         ; "last_failure"
         ; "auth_epoch"
         ; "credential_revision"
+        ; "access"
         ]
     in
     let%bind profile = req f "profile" Profile_id.of_json in
@@ -721,8 +910,16 @@ module Status_result = struct
         (Json_codec.enum ~name:"provider last failure" failure_values)
     in
     let%bind auth_epoch = nullable f "auth_epoch" epoch in
-    let%map credential_revision = nullable f "credential_revision" Revision.of_json in
-    { profile; account; availability; last_failure; auth_epoch; credential_revision }
+    let%bind credential_revision = nullable f "credential_revision" Revision.of_json in
+    let%map access = Json_codec.optional_as f "access" Access.of_json in
+    { profile
+    ; account
+    ; availability
+    ; last_failure
+    ; auth_epoch
+    ; credential_revision
+    ; access
+    }
   ;;
 
   let to_json t =
@@ -766,6 +963,93 @@ module Status_result = struct
          || (List.is_empty profiles && List.is_empty flows && Option.is_none selection))
     in
     { server_id; setup_required; profiles; flows; selection }
+  ;;
+end
+
+module Observed_request = struct
+  type t =
+    | Status of Status_request.t
+    | Login of
+        { observation : Observation.t
+        ; mode : Login_mode.t
+        ; idempotency_key : Idempotency_key.t
+        }
+    | Logout of
+        { observation : Observation.t
+        ; idempotency_key : Idempotency_key.t
+        }
+  [@@deriving sexp]
+
+  let decoded_of_sexp = t_of_sexp
+  let status request = Status request
+
+  let validate_key idempotency_key =
+    Idempotency_key.of_string (Idempotency_key.to_string idempotency_key)
+  ;;
+
+  let login observation ~mode ~idempotency_key =
+    Result.map (validate_key idempotency_key) ~f:(fun idempotency_key ->
+      Login { observation; mode; idempotency_key })
+  ;;
+
+  let logout observation ~idempotency_key =
+    Result.map (validate_key idempotency_key) ~f:(fun idempotency_key ->
+      Logout { observation; idempotency_key })
+  ;;
+
+  let t_of_sexp input =
+    let result =
+      match decoded_of_sexp input with
+      | Status request -> Ok (status request)
+      | Login { observation; mode; idempotency_key } ->
+        login observation ~mode ~idempotency_key
+      | Logout { observation; idempotency_key } -> logout observation ~idempotency_key
+    in
+    match result with
+    | Ok request -> request
+    | Error error -> Sexplib.Conv.of_sexp_error error.message input
+  ;;
+
+  let method_name = function
+    | Status _ -> "provider.status"
+    | Login _ -> "provider.login.begin"
+    | Logout _ -> "provider.logout"
+  ;;
+
+  let to_json = function
+    | Status request -> `Object [ "observed", Status_request.to_json request ]
+    | Login { observation; mode; idempotency_key } ->
+      `Object
+        [ "observed", Observation.to_json observation
+        ; "mode", Login_mode.to_json mode
+        ; "idempotency_key", Idempotency_key.to_json idempotency_key
+        ]
+    | Logout { observation; idempotency_key } ->
+      `Object
+        [ "observed", Observation.to_json observation
+        ; "idempotency_key", Idempotency_key.to_json idempotency_key
+        ]
+  ;;
+
+  let of_json ~method_ json =
+    let open Result.Let_syntax in
+    match method_ with
+    | "provider.status" ->
+      let%bind f = fields json [ "observed" ] in
+      let%map request = req f "observed" Status_request.of_json in
+      status request
+    | "provider.login.begin" ->
+      let%bind f = fields json [ "observed"; "mode"; "idempotency_key" ] in
+      let%bind observation = req f "observed" Observation.of_json in
+      let%bind mode = req f "mode" Login_mode.of_json in
+      let%bind idempotency_key = req f "idempotency_key" Idempotency_key.of_json in
+      login observation ~mode ~idempotency_key
+    | "provider.logout" ->
+      let%bind f = fields json [ "observed"; "idempotency_key" ] in
+      let%bind observation = req f "observed" Observation.of_json in
+      let%bind idempotency_key = req f "idempotency_key" Idempotency_key.of_json in
+      logout observation ~idempotency_key
+    | _ -> Error (invalid ())
   ;;
 end
 

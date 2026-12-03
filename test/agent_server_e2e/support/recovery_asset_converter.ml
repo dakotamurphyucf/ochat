@@ -741,6 +741,7 @@ let run env environment =
               ; requested_mode = Owner_read_write
               ; subscribe = false
               ; after_sequence = None
+              ; history_budget = None
               ; reclaim_token = None
               ; idempotency_key = key "converter-reattach"
               })
@@ -917,6 +918,12 @@ let run env environment =
     in
     List.iter held ~f:(fun output ->
       require (D.Output.requires_check output) "queued recovery output lost its release guard");
+    let facts_request =
+      P.Recovery_context_facts.create owner ~generation:(P.Recovery_window.Scope.generation scope)
+      |> protocol_ok
+    in
+    let facts = hold (P.Command.Recovery_context_facts facts_request) in
+    require (D.Output.requires_check facts) "context facts lost deferred release custody";
     Actor.expire_recovery_window entry.actor ~actor:proof ~attachment_id ~authorize scope
     |> protocol_ok;
     List.iter held ~f:(fun output ->
@@ -925,6 +932,18 @@ let run env environment =
         when P.Envelope.Request_id.compare id actual = 0
              && P.Error.equal_code failure.code Permission_denied -> ()
       | _ -> failwith "queued response disclosed an expired window");
+    (match D.Output.materialize facts with
+     | Response { outcome = Error { code = Permission_denied; _ }; _ } -> ()
+     | _ -> failwith "deferred context facts disclosed the newly expired predecessor");
+    (match Agent_client.Recovery_windows.context_facts typed facts_request |> protocol_ok with
+     | { view = Available
+              { previous = Some { expired = true; message_count = None; _ }
+              ; commit = Some { target = None; _ }
+              ; _
+              }
+       ; _
+       } -> ()
+     | _ -> failwith "expired predecessor still had a count or a checkpoint target");
     D.close_connection_and_wait dispatcher context |> protocol_ok;
     expect_expired (windows ~cursor (authenticate ()));
     expect_error Expired (read retained ~part:0);

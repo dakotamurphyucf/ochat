@@ -63,7 +63,7 @@ val discover_project
   -> (Discovery.t, Error.t) Result.t
 
 (** Bounded one-level directory listing, then exact slug/SKILL.md reads. Invalid
-    individual skills produce bounded issues; revocation and aggregate/count/work
+    or oversized individual skills produce bounded issues. Revocation and aggregate/count/work
     exhaustion abort without publishing a partial discovery. Directory entries
     excluded by Source_host's portable-path policy remain excluded here. *)
 val discover_skills

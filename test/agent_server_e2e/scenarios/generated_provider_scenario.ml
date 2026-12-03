@@ -238,6 +238,7 @@ let run_child env root =
              ; requested_mode = Read_only
              ; subscribe = false
              ; after_sequence = Some before_send.counters.event_sequence
+             ; history_budget = None
              ; reclaim_token = None
              ; idempotency_key =
                  F.key

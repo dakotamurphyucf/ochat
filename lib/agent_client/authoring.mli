@@ -22,6 +22,10 @@ val create : Connection.t -> (t, Agent_protocol.Error.t) result
     reject that client and require a new [create]. This is not authorization. *)
 val capabilities : t -> P.Capabilities.t
 
+(** True only for the physical connection and current initialization that
+    created this client. A cross-feature handoff still needs its own read. *)
+val is_on_connection : t -> Connection.t -> bool
+
 (** False for an unknown, closed, refreshed or superseded context. A UI checks
     this before applying a previously returned result after another edit. *)
 val is_current_context : t -> P.Context.Expected.t -> bool

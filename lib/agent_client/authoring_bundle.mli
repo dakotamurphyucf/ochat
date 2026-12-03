@@ -24,6 +24,11 @@ val begin_upload
   -> B.Begin.request
   -> (B.Begin.response, Agent_protocol.Error.t) result
 
+(** Recover only the previously admitted receipt for this exact request on
+    a freshly verified connection. This never admits a Begin or a live parent
+    scope. Use [status] for the returned upload ID. *)
+val read_begin : t -> B.Begin.request -> (B.Begin.response, Agent_protocol.Error.t) result
+
 val upload_chunk
   :  t
   -> expected_manifest:B.Manifest.t
@@ -38,8 +43,9 @@ val commit
 
 (** Read-only reconciliation for a known upload ID after a lost chunk/commit
     reply; it does not retry a mutation, extend retention or infer publication.
-    A lost begin reply has no upload ID: retry [begin_upload] with the exact
-    same idempotency key, manifest and optional parent context. *)
+    For a lost Begin reply without an upload ID, use [read_begin] with the
+    original idempotency key, manifest and parent context. A deliberate fresh
+    admission or legacy retry still uses [begin_upload]. *)
 val status
   :  t
   -> expected_manifest:B.Manifest.t

@@ -228,7 +228,7 @@ type t =
   }
 
 let auth_error = function
-  | C.Error.Authorization_denied -> D.Auth.Denied
+  | C.Error.Authorization_denied | Observation_changed -> D.Auth.Denied
   | C.Error.Model (Disabled | Stale_epoch | Stale_revision | Wrong_incarnation) ->
     D.Auth.Denied
   | Model Renewal_uncertain | Renewal_rejected -> Reauthorization_required
@@ -810,6 +810,44 @@ let preparation_error = function
 
 let resolver t ~principal target =
   resolve t ~principal target |> Result.map_error ~f:preparation_error
+;;
+
+type metadata_readiness =
+  | Configured
+  | Unavailable
+  | Action_required
+[@@deriving equal]
+
+let readiness_entry t ~principal ~authorize_owner target =
+  let profile = R.Target.profile target in
+  let open Result.Let_syntax in
+  let%bind entry = entry t ~principal ~profile ~operation:Status in
+  if authorize_owner (Mapping.profile entry.mapping) then Ok entry else Error Error.Denied
+;;
+
+let synchronize_readiness t ~principal ~authorize_owner target =
+  let open Result.Let_syntax in
+  let%bind _ = readiness_entry t ~principal ~authorize_owner target in
+  synchronize t
+;;
+
+let metadata_readiness t ~principal ~authorize_owner target =
+  let open Result.Let_syntax in
+  let%bind entry = readiness_entry t ~principal ~authorize_owner target in
+  let%bind () = check_choice_target t target in
+  if not (H.matches_target t.profiles target)
+  then Error (Error.Profile H.Error.Incompatible_identity)
+  else if
+    not
+      (match t.shared.projection_state with
+       | Current -> true
+       | _ -> false)
+  then Error Error.Stale_authorization
+  else (
+    match profile_availability t.shared entry with
+    | Available -> Ok Configured
+    | Missing | Disabled -> Ok Unavailable
+    | Reauthorization_required -> Ok Action_required)
 ;;
 
 let status t ~principal ~profile =

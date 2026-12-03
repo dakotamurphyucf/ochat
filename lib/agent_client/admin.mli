@@ -120,6 +120,15 @@ val enumerate_collections
   -> max_pages:int
   -> (Agent_protocol.Organization_group.Collection.t list, Agent_protocol.Error.t) result
 
+(** Archive or remove the exact guarded stopped retained incarnation. The
+    negotiated method preserves the original request in connection custody if
+    the effect cannot be confirmed. It requires a current initialize proof. *)
+val delete_retained_session
+  :  Connection.t
+  -> initialized_as:Agent_protocol.Initialize.Response.t
+  -> Agent_protocol.Session_lifecycle.Retained_delete.t
+  -> (Agent_protocol.Session_lifecycle.Result.t, Agent_protocol.Error.t) result
+
 (** Restore retained identity/content to Active while retaining the explicit
     resume gate. Does not construct a runtime or start retained work. *)
 val restore_session

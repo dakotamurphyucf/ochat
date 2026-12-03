@@ -17,6 +17,7 @@ let recovery_notes = "session.recovery-notes.v1"
 let recovery_note_shares = "session.recovery-note-shares.v1"
 let recovery_reminders = "session.recovery-reminders.v1"
 let recovery_rollover = "session.recovery-rollover.v1"
+let recovery_checkpoint_rollover = "session.recovery-checkpoint-rollover.v1"
 let recovery_rollover_commit = "session.recovery-rollover-commit.v1"
 let recovery_authored_checkpoint = "session.recovery-authored-checkpoint.v1"
 let recovery_rollover_batch = "session.recovery-rollover-batch.v1"
@@ -50,6 +51,7 @@ let supported_children =
   ; recovery_rollover
   ; recovery_reminders
   ; recovery_rollover_commit
+  ; recovery_checkpoint_rollover
   ; recovery_rollover_batch
   ; recovery_rollover_continuation
   ; recovery_rollover_hooks

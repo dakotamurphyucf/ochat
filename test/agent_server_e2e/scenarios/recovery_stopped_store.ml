@@ -130,6 +130,7 @@ let test_journal_tail env environment =
            ; requested_mode = Read_only
            ; subscribe = false
            ; after_sequence = None
+           ; history_budget = None
            ; reclaim_token = None
            ; idempotency_key = F.key "tail-recovery:owned-attach"
            })

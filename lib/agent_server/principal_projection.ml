@@ -5,7 +5,7 @@ module D = P.Public.Durable
 
 let has = P.Principal.has_scope
 
-let history_entry principal (entry : P.History.entry) =
+let history_entry ?budget principal (entry : P.History.entry) =
   let open Result.Let_syntax in
   let%bind payload =
     History_entry.Payload.of_json entry.payload
@@ -16,6 +16,7 @@ let history_entry principal (entry : P.History.entry) =
   else if has principal View_security_state
   then
     H.full
+      ?budget
       (History_entry.create_with_id ~id:entry.id payload)
       ~content_revision:entry.content_revision
       ~provenance:entry.provenance
@@ -23,12 +24,14 @@ let history_entry principal (entry : P.History.entry) =
     match H.Visible.of_semantic (History_entry.Payload.semantic payload) with
     | Some view ->
       H.visible
+        ?budget
         entry.id
         ~content_revision:entry.content_revision
         ~provenance:entry.provenance
         view
     | None ->
       H.redacted
+        ?budget
         entry.id
         ~content_revision:entry.content_revision
         ~provenance:entry.provenance
@@ -38,9 +41,9 @@ let history_entry principal (entry : P.History.entry) =
                 (Transcript.Header.of_semantic (History_entry.Payload.semantic payload)))))
 ;;
 
-let readable_history_entry principal entry =
+let read_history_entry ?budget principal entry =
   if has principal View_session_transcript
-  then history_entry principal entry
+  then history_entry ?budget principal entry
   else
     Error
       (P.Error.create
@@ -50,6 +53,8 @@ let readable_history_entry principal entry =
          ())
 ;;
 
+let readable_history_entry principal = read_history_entry principal
+let bounded_readable_history_entry principal budget = read_history_entry ~budget principal
 let pending_history_entry = readable_history_entry
 
 let history principal (window : P.History.Window.t) =
@@ -77,21 +82,19 @@ let history principal (window : P.History.Window.t) =
       })
 ;;
 
-let snapshot principal (snapshot : P.Snapshot.t) =
+let snapshot_with principal ~project_history ~project_deferred (snapshot : P.Snapshot.t) =
   let open Result.Let_syntax in
   let security = has principal View_security_state in
   let transcript = has principal View_session_transcript in
   let writer = has principal Send_messages in
-  let%bind canonical_history = history principal snapshot.canonical_history in
+  let%bind canonical_history = project_history snapshot.canonical_history in
   let%bind effective_history =
     match transcript, snapshot.effective_history with
-    | true, Some window -> Result.map (history principal window) ~f:Option.some
+    | true, Some window -> Result.map (project_history window) ~f:Option.some
     | false, _ | true, None -> Ok None
   in
   let%bind deferred_entries =
-    if transcript
-    then Result.all (List.map snapshot.deferred_entries ~f:(history_entry principal))
-    else Ok []
+    if transcript then project_deferred snapshot.deferred_entries else Ok []
   in
   let%bind active_tool_calls =
     if security && transcript
@@ -129,6 +132,76 @@ let snapshot principal (snapshot : P.Snapshot.t) =
     }
 ;;
 
+let snapshot principal snapshot =
+  snapshot_with
+    principal
+    ~project_history:(history principal)
+    ~project_deferred:(fun entries ->
+      Result.all (List.map entries ~f:(history_entry principal)))
+    snapshot
+;;
+
+let bounded_entries principal budget entries =
+  let excluded = Int.max 0 (List.length entries - budget.P.History_budget.max_entries) in
+  let candidates = List.drop entries excluded |> List.rev in
+  let%map.Result entries, clipped =
+    P.Bounded_history.take_tail
+      budget
+      candidates
+      ~project:(history_entry ~budget principal)
+  in
+  entries, clipped || excluded > 0
+;;
+
+let bounded_window principal budget (window : P.History.Window.t) =
+  if not (has principal View_session_transcript)
+  then history principal window
+  else (
+    let%map.Result entries, clipped = bounded_entries principal budget window.entries in
+    H.Window.
+      { entries
+      ; previous_cursor = None
+      ; next_cursor = None
+      ; reached_start = window.reached_start && not clipped
+      ; reached_end = window.reached_end
+      ; structurally_complete = window.structurally_complete && not clipped
+      })
+;;
+
+type bounded_deferred =
+  { entries : H.t list
+  ; clipped : bool
+  }
+
+let bounded_deferred principal budget entries =
+  if not (has principal View_session_transcript)
+  then Ok { entries = []; clipped = false }
+  else (
+    let%map.Result entries, clipped = bounded_entries principal budget entries in
+    { entries; clipped })
+;;
+
+let bounded_snapshot principal budget (snapshot : P.Snapshot.t) =
+  let open Result.Let_syntax in
+  let%bind deferred = bounded_deferred principal budget snapshot.deferred_entries in
+  let%map snapshot =
+    snapshot_with
+      principal
+      ~project_history:(bounded_window principal budget)
+      ~project_deferred:(fun _ -> Ok deferred.entries)
+      snapshot
+  in
+  snapshot, deferred
+;;
+
+let page_snapshot principal (snapshot : P.Snapshot.t) window =
+  snapshot_with
+    principal
+    ~project_history:(fun _ -> Ok window)
+    ~project_deferred:(fun _ -> Ok [])
+    { snapshot with effective_history = None }
+;;
+
 let visible principal = function
   | P.Event.Durable.Permission_requested | Permission_resolved ->
     has principal View_security_state
@@ -153,7 +226,7 @@ let visible principal = function
   | Session_error -> true
 ;;
 
-let overlay principal json =
+let overlay principal ~project_history json =
   let open Result.Let_syntax in
   let%bind fields = P.Json_codec.fields json in
   let%bind original =
@@ -161,7 +234,7 @@ let overlay principal json =
   in
   let%bind effective_history =
     match has principal View_session_transcript, original with
-    | true, Some window -> Result.map (history principal window) ~f:Option.some
+    | true, Some window -> Result.map (project_history window) ~f:Option.some
     | false, _ | true, None -> Ok None
   in
   let%bind halted = P.Json_codec.required_as fields "halted" P.Json_codec.bool in
@@ -171,7 +244,34 @@ let overlay principal json =
   D.{ effective_history; halted; halt_reason }
 ;;
 
-let durable principal (event : P.Event.Durable.t) =
+let remove_adopted deferred appended =
+  if List.is_empty deferred.entries
+  then deferred, false
+  else (
+    let adopted = Hash_set.create (module History_entry.Id) in
+    List.iter appended ~f:(fun (entry : P.History.entry) -> Hash_set.add adopted entry.id);
+    let entries =
+      List.filter deferred.entries ~f:(fun (entry : H.t) ->
+        not (Hash_set.mem adopted entry.id))
+    in
+    let needs_refill =
+      deferred.clipped && List.length entries < List.length deferred.entries
+    in
+    { deferred with entries }, needs_refill)
+;;
+
+let durable_with principal bounded (event : P.Event.Durable.t) =
+  let project_history =
+    match bounded with
+    | None -> history principal
+    | Some (budget, _) -> bounded_window principal budget
+  in
+  let project_snapshot =
+    match bounded with
+    | None -> snapshot principal
+    | Some (budget, _) ->
+      fun snapshot -> Result.map (bounded_snapshot principal budget snapshot) ~f:fst
+  in
   let open Result.Let_syntax in
   if
     (not (visible principal event.kind))
@@ -185,29 +285,51 @@ let durable principal (event : P.Event.Durable.t) =
       ~replacement_snapshot:None
   else (
     let%bind original = P.Event.Durable.Payload.of_json ~kind:event.kind event.payload in
+    let%bind replacement = P.Event.Durable.replacement_snapshot event in
     let%bind payload =
       match original with
       | History_message_deferred entry ->
-        let%map entry = history_entry principal entry in
+        let budget = Option.map bounded ~f:fst in
+        let%map entry = history_entry ?budget principal entry in
         D.History_message_deferred entry
-      | History_appended entries ->
-        let%map entries = Result.all (List.map entries ~f:(history_entry principal)) in
-        D.History_appended entries
+      | History_appended appended ->
+        (match bounded with
+         | None ->
+           let%map entries =
+             Result.all (List.map appended ~f:(history_entry principal))
+           in
+           D.History_appended entries
+         | Some (budget, deferred) ->
+           let%bind entries, discard_previous =
+             bounded_entries principal budget appended
+           in
+           let deferred, needs_refill = remove_adopted deferred appended in
+           if needs_refill && Option.is_none replacement
+           then
+             Error
+               (P.Error.create
+                  Snapshot_required
+                  ~message:"a bounded pending input window requires refresh"
+                  ~retryable:true
+                  ())
+           else
+             Ok
+               (D.Bounded_append
+                  { entries; discard_previous; deferred_entries = deferred.entries }))
       | History_replaced window ->
-        let%map window = history principal window in
+        let%map window = project_history window in
         D.History_replaced window
       | Moderator_overlay_changed json ->
-        let%map view = overlay principal json in
+        let%map view = overlay principal ~project_history json in
         D.Moderator_overlay_changed view
       | shared ->
         let%map shared = D.Shared_payload.of_internal shared in
         D.Shared shared
     in
-    let%bind replacement = P.Event.Durable.replacement_snapshot event in
     let%bind replacement_snapshot =
       match replacement with
       | None -> Ok None
-      | Some value -> Result.map (snapshot principal value) ~f:Option.some
+      | Some value -> Result.map (project_snapshot value) ~f:Option.some
     in
     let%bind extension_status =
       if has principal View_security_state
@@ -232,6 +354,33 @@ let durable principal (event : P.Event.Durable.t) =
       ~replacement_snapshot)
 ;;
 
+let durable principal = durable_with principal None
+
+let bounded_durable principal budget ~deferred (event : P.Event.Durable.t) =
+  let open Result.Let_syntax in
+  let%bind projected = durable_with principal (Some (budget, deferred)) event in
+  let%bind deferred =
+    match projected.body with
+    | Hidden -> Ok deferred
+    | Full payload | Filtered payload ->
+      let%bind replacement = P.Event.Durable.replacement_snapshot event in
+      (match replacement, payload with
+       | Some snapshot, _ -> bounded_deferred principal budget snapshot.deferred_entries
+       | None, History_message_deferred entry ->
+         let%map entries, clipped =
+           P.Bounded_history.take_tail
+             budget
+             (entry :: List.rev deferred.entries)
+             ~project:Result.return
+         in
+         { entries; clipped = deferred.clipped || clipped }
+       | None, Bounded_append { deferred_entries; _ } ->
+         Ok { deferred with entries = deferred_entries }
+       | None, _ -> Ok deferred)
+  in
+  Ok (projected, deferred)
+;;
+
 let recoverable principal event =
   if has principal View_security_state && has principal View_session_transcript
   then Some event
@@ -243,6 +392,13 @@ let attach principal (attached : P.Method_result.Attach.t) =
   let%map replay =
     match attached.replay with
     | Current -> Ok P.Public.Result.Attach.Current
+    | Bounded_snapshot value ->
+      (match P.Public.Result.Attach.replay_of_json value with
+       | Ok (Bounded_snapshot _ as replay) -> Ok replay
+       | Ok (Current | Events _ | Snapshot _) ->
+         Error
+           (P.Error.invalid_request "bounded attachment receipt has wrong disposition")
+       | Error _ as error -> error)
     | Snapshot value ->
       Result.map (snapshot principal value) ~f:(fun value ->
         P.Public.Result.Attach.Snapshot value)
@@ -290,6 +446,9 @@ let project_result principal = function
   | Session_attach value ->
     Result.map (attach principal value) ~f:(fun value ->
       P.Public.Result.Session_attach value)
+  | Session_attach_observed value ->
+    Result.map (attach principal value) ~f:(fun value ->
+      P.Public.Result.Session_attach_observed value)
   | Session_create value ->
     let open Result.Let_syntax in
     let%map attachment =
@@ -318,7 +477,7 @@ let project_result principal = function
   | Instructions result as value ->
     let scope =
       match result with
-      | P.Instruction_control.Result.Inspect _ | Refresh _ | Capture _ ->
+      | P.Instruction_control.Result.Inspect _ | Refresh _ | Capture _ | Preview _ ->
         P.Scope.View_session_transcript
       | Activate _ | Remove _ -> Send_messages
     in
@@ -334,18 +493,32 @@ let project_result principal = function
            ~retryable:false
            ())
   | ( Recovery_windows _
+    | Recovery_context_facts _
     | Recovery_status _
     | Recovery_history _
+    | Recovery_owned_notes _
     | Recovery_range _
     | Recovery_asset_read _
     | Goal_query _
     | Recurrence_query _ ) as value ->
     operator_result value ~has_required_scope:(has principal View_session_transcript)
+  | Recovery_note_shared_read _ as value ->
+    if has principal View_session_transcript
+    then operator_result value ~has_required_scope:true
+    else Error (P.Recovery_note_shared_read.unavailable ())
+  | Recovery_note_delivery response as value ->
+    let has_required_scope =
+      has principal View_session_transcript
+      && (match response with
+          | Received _ -> true
+          | Observed_recipient _ | Delivered _ | Issued _ -> has principal Manage_grants)
+    in
+    operator_result value ~has_required_scope
   | Recovery_note_shares _ as value ->
     operator_result
       value
       ~has_required_scope:(has principal View_session_transcript && has principal Manage_grants)
-  | (Recovery_enable _ | Recovery_rollover _ | Recovery_followup _ | Goal_control _ | Recurrence_control _) as value ->
+  | (Recovery_enable _ | Recovery_rollover _ | Recovery_checkpoint_rollover _ | Recovery_followup _ | Goal_control _ | Recurrence_control _) as value ->
     operator_result
       value
       ~has_required_scope:

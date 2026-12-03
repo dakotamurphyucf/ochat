@@ -1,0 +1,7 @@
+(executable
+ (name shell_fixture)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries core eio gpuio gpuio.eio bonsai ochat.agent_protocol ochat_desktop_ui)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))

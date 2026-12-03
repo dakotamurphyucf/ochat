@@ -327,6 +327,7 @@ let create
         ~oauth
         ~oauth_lease:
           (Some (B.OAuth.create ~lease:(OR.lease oauth) ~renewal:(OR.renewal oauth)))
+        ~login_modes:(fun _ -> [ DTO.Login_mode.Browser; Device ])
         ~start_login:(fun ~sw ~template:_ ~mode ->
           match mode with
           | DTO.Login_mode.Browser ->

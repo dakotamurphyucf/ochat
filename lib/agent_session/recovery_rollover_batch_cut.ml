@@ -63,7 +63,7 @@ let native_control state invocations (pair : B.pair) =
         |> Option.exists ~f:(fun checkpoint ->
           match Checkpoint.recipe checkpoint with
           | Authored binding -> Authored.matches_invocation binding invocation
-          | Owner_selection _ -> false)
+          | Owner_selection _ | Canonical_only _ -> false)
       in
       (usual || authored) && Evidence.published state pair invocation)
 ;;
@@ -150,6 +150,7 @@ let validate (state : Session_state.t) ~scope ~requester (batch : B.t) =
   let%map () =
     match requester with
     | Recovery_rollover.Requester.Operator _ -> Ok ()
+    | Operator_checkpoint _ -> conflict "a manual checkpoint requires a quiescent cut"
     | Automatic _ -> conflict "automatic rollover cannot use a tool batch"
     | Native { operation; invocation; _ } ->
       if

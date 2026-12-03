@@ -3,9 +3,9 @@ module P = Agent_protocol
 module D = Document_schema
 
 let invalid message = P.Error.invalid_request message
-let max_note_bytes = 64 * 1024
+let max_note_bytes = P.Recovery_note_read.max_note_bytes
 let max_catalog_bytes = 2 * 1024 * 1024
-let max_notes = 128
+let max_notes = P.Recovery_note_read.max_notes
 let max_receipts = 512
 
 module Note_path = P.Recovery_note_share_control.Path
@@ -48,11 +48,7 @@ module Content = struct
   type t = string [@@deriving equal]
 
   let of_string text =
-    if String.length text > max_note_bytes
-    then Error (invalid "recovery note exceeds 64 KiB")
-    else if (not (Stdlib.String.is_valid_utf_8 text)) || String.mem text '\000'
-    then Error (invalid "recovery note requires valid UTF-8 without NUL")
-    else Ok text
+    Result.map (P.Recovery_note_read.validate_text text) ~f:(fun () -> text)
   ;;
 
   let to_string t = t

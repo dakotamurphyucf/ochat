@@ -325,6 +325,7 @@ let%expect_test "client binds source, document transitions and initialization" =
           [ "authoring.capabilities"
           ; "authoring.context.open"
           ; "authoring.context.refresh"
+          ; "authoring.context.close"
           ; "authoring.source.read"
           ; "authoring.document.version"
           ; "authoring.document.replace"
@@ -364,6 +365,7 @@ let%expect_test "client binds source, document transitions and initialization" =
     in
     let open_view = ref foreign_view in
     let refresh_view = ref context in
+    let context_close_generation = ref 0 in
     let version_reply = ref None in
     let replace_reply = ref None in
     let close_reply = ref None in
@@ -394,6 +396,14 @@ let%expect_test "client binds source, document transitions and initialization" =
             return (W.Response.Context_open !open_view)
           | P.Command.Authoring (W.Request.Context_refresh _) ->
             return (W.Response.Context_refresh !refresh_view)
+          | P.Command.Authoring (W.Request.Context_close request) ->
+            return
+              (W.Response.Context_close
+                 (A.Context.Close_result.create
+                    ~id:request.expected.context_id
+                    ~host
+                    ~generation:!context_close_generation
+                  |> ok))
           | P.Command.Authoring (W.Request.Document_version _) ->
             return (W.Response.Document_version (Option.value_exn !version_reply))
           | P.Command.Authoring (W.Request.Document_replace _) ->
@@ -834,6 +844,11 @@ let%expect_test "client binds source, document transitions and initialization" =
       |> ok
     in
     print_s [%sexp (A.Document.Version.last_editor_revision closed.version : int option)];
+    let close = A.Context.Close_request.create ~expected in
+    context_close_generation := expected.generation + 1;
+    assert (Agent_client.Authoring.is_current_context client expected);
+    assert (Result.is_error (Agent_client.Authoring.close_context client close));
+    assert (not (Agent_client.Authoring.is_current_context client expected));
     let wrong = overlay_source "wrong" 2 in
     let wrong_view = host_view 4 wrong ~base:refreshed_source ~editable:[ wrong ] in
     let wrong_version =
@@ -930,6 +945,10 @@ let%expect_test "client binds source, document transitions and initialization" =
     in
     assert (Result.is_error (Agent_client.Authoring.lexical core_client core_lexical));
     assert (Result.is_error (Agent_client.Authoring.assist core_client core_assistance));
+    let close = A.Context.Close_request.create ~expected:core_expected in
+    context_close_generation := core_expected.generation;
+    ignore (Agent_client.Authoring.close_context core_client close |> ok);
+    assert (not (Agent_client.Authoring.is_current_context core_client core_expected));
     current_initialization := initialization;
     advertised_capabilities
     := A.Capabilities.create

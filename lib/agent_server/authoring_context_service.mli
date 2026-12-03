@@ -660,9 +660,26 @@ module Developer : sig
         -> (unit, P.Error.t) result
     end
 
-    (** The private REPL owner receives the exact checked transfer API; a
-        command Candidate continues using its connection-bound selection. *)
-    module Retained = Developer_capture_host.Source_selection.Retained
+    type selection = t
+
+    module Retained : sig
+      type t
+
+      (** Transfer the exact checked selection to an independent retained
+          owner. The same actor and current Source_selection are rechecked
+          before transfer. The receiver owns release after acquisition. *)
+      val acquire
+        :  selection
+        -> actor:Operator_authorization.t
+        -> checkpoint:(unit -> unit)
+        -> (t, P.Error.t) result
+
+      (** Retain the captured inventory under the retained owner's checks. *)
+      val selection : t -> selection
+
+      (** Join release after all work using this owner has ended. *)
+      val close_and_wait : t -> unit
+    end
   end
 
   module Candidate : sig

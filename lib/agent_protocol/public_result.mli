@@ -17,6 +17,10 @@ module Attach : sig
     | Current
     | Events of Public_durable_event.t list
     | Snapshot of Public_snapshot.t
+    | Bounded_snapshot of
+        { snapshot : Public_snapshot.t
+        ; budget : History_budget.t
+        }
   [@@deriving sexp_of]
 
   type t =
@@ -27,6 +31,8 @@ module Attach : sig
     }
   [@@deriving sexp_of]
 
+  val replay_to_json : replay -> Jsonaf.t
+  val replay_of_json : Jsonaf.t -> (replay, Error.t) result
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end
@@ -47,6 +53,7 @@ type t =
   | Private_provider_challenge of Provider_operator.Private_challenge.t
   | Session_get of Public_snapshot.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_create of Create.t
   | Non_history of Non_history.t
 [@@deriving sexp_of]

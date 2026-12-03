@@ -42,6 +42,19 @@ type t =
   }
 [@@deriving sexp]
 
+let plain_user_parts payload ~provenance =
+  let module Payload = History_entry.Payload in
+  match provenance, Payload.Semantic.view (Payload.semantic payload) with
+  | ( History.Canonical
+    , Message { form = Input; role = User; content = _ :: _ as parts; phase = Absent } )
+    ->
+    List.map parts ~f:(function
+      | Payload.Content.Text { text; annotations = []; logprobs = Absent; _ } -> Some text
+      | Text _ | Refusal _ | Image _ | Unknown _ -> None)
+    |> Option.all
+  | _ -> None
+;;
+
 let create ~history_id ~expected_content_revision ~text ~mode =
   if String.length text > 1_048_576 || not (Stdlib.String.is_valid_utf_8 text)
   then Error (Error.invalid_request "history replacement must be bounded UTF-8 text")

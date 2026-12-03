@@ -83,7 +83,9 @@ module Fingerprint = struct
 
   (* Each value is an owner-admitted coordinate or a small fixed record of
      coordinates. No history body, provider payload or checkpoint is rendered. *)
-  let limits = P.Recovery_wire.limits ~max_bytes:32_768 ~max_fields:64 ~max_nodes:128
+  let limits =
+    P.Recovery_history_request.Wire.limits ~max_bytes:32_768 ~max_fields:64 ~max_nodes:128
+  ;;
 
   let add t json =
     let encoded_bytes =
@@ -218,7 +220,9 @@ let attempt_evidence attempt =
         | Possibly_submitted -> Possibly_submitted
         | Response_started -> Response_started
       in
-      (match origin with Returned -> Returned delivery | Interrupted -> Interrupted delivery)
+      (match origin with
+       | Returned -> Returned delivery
+       | Interrupted -> Interrupted delivery)
   in
   E.to_json { ordinal = A.ordinal attempt; tracked = A.tracked attempt; phase }
 ;;

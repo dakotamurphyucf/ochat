@@ -2831,6 +2831,24 @@ module Repl = struct
       Repl_epoch.close_and_wait_with_request repl ~actor ~instance ~key ~request_current)
   ;;
 
+  let close_observed_epoch_and_wait_with_request
+        t
+        ~actor
+        ~instance
+        ~expected_epoch
+        ~key
+        ~request_current
+    =
+    with_owner t ~f:(fun repl ->
+      Repl_epoch.close_observed_epoch_and_wait_with_request
+        repl
+        ~actor
+        ~instance
+        ~expected_epoch
+        ~key
+        ~request_current)
+  ;;
+
   let close_and_wait t ~actor ~instance ~key =
     with_owner t ~f:(fun repl -> Repl_epoch.close_and_wait repl ~actor ~instance ~key)
   ;;

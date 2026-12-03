@@ -220,6 +220,10 @@ let check_parent_admission t ~actor ~operation ~connection ~parent ~admission =
 
 let check_upload_current_now t ~actor ~operation = check t actor operation None
 
+let check_begin_receipt_current t ~actor ~parent =
+  check t actor Upload_policy.Operation.Write parent
+;;
+
 let check_read t actor policy =
   let open Result.Let_syntax in
   let%bind () = check_host t in
@@ -408,6 +412,17 @@ let begin_upload
     ~checkpoint
     (fun ~principal ~now ~checkpoint ->
        Store.begin_upload t.store ~principal ~request ~now ~checkpoint)
+;;
+
+let read_begin t ~actor ~(request : Bundle.Begin.request) ~checkpoint =
+  with_operation
+    t
+    ~actor
+    ~check:(fun () -> check_begin_receipt_current t ~actor ~parent:request.parent_context)
+    ~map_error:Error.of_store
+    ~checkpoint
+    (fun ~principal ~now ~checkpoint ->
+       Store.read_begin t.store ~principal ~request ~now ~checkpoint)
 ;;
 
 let chunk t ~actor ~request ~checkpoint =

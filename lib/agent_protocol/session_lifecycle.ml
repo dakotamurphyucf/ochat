@@ -127,6 +127,144 @@ module Request = struct
   ;;
 end
 
+module Observed_attach = struct
+  let feature = "sessions.attach_observed_lifecycle.v1"
+
+  module Mode = struct
+    type t =
+      | Read_only
+      | Read_write
+    [@@deriving sexp]
+
+    let attachment_mode = function
+      | Read_only -> Session.Read_only
+      | Read_write -> Session.Read_write
+    ;;
+
+    let to_json = function
+      | Read_only -> `String "read_only"
+      | Read_write -> `String "read_write"
+    ;;
+
+    let of_json =
+      Json_codec.enum
+        ~name:"nonowner attachment mode"
+        [ "read_only", Read_only; "read_write", Read_write ]
+    ;;
+  end
+
+  type t =
+    { expected : Expected.t
+    ; mode : Mode.t
+    ; history_budget : History_budget.t
+    ; idempotency_key : Idempotency_key.t
+    }
+  [@@deriving sexp]
+
+  let create ~expected ~mode ~history_budget ~idempotency_key =
+    { expected; mode; history_budget; idempotency_key }
+  ;;
+
+  let reference t = Expected.reference t.expected
+
+  let to_json t =
+    `Object
+      [ "expected", Expected.to_json t.expected
+      ; "requested_mode", Mode.to_json t.mode
+      ; "history_budget", History_budget.to_json t.history_budget
+      ; "idempotency_key", Idempotency_key.to_json t.idempotency_key
+      ]
+  ;;
+
+  let of_json json =
+    let open Result.Let_syntax in
+    let%bind fields = Json_codec.fields json in
+    let%bind expected = Json_codec.required_as fields "expected" Expected.of_json in
+    let%bind mode = Json_codec.required_as fields "requested_mode" Mode.of_json in
+    let%bind history_budget =
+      Json_codec.required_as fields "history_budget" History_budget.of_json
+    in
+    let%map idempotency_key =
+      Json_codec.required_as fields "idempotency_key" Idempotency_key.of_json
+    in
+    create ~expected ~mode ~history_budget ~idempotency_key
+  ;;
+end
+
+module Retained_delete = struct
+  let feature = "sessions.retained_lifecycle.v1"
+  let method_name = "session.retained_delete"
+
+  type t =
+    { expected : Expected.t
+    ; policy : Session.Delete_request.policy
+    ; confirmation : string
+    ; idempotency_key : Idempotency_key.t
+    }
+  [@@deriving sexp]
+
+  let decoded_of_sexp = t_of_sexp
+
+  let create ~expected ~policy ~confirmation ~idempotency_key =
+    let open Result.Let_syntax in
+    let reference = Expected.reference expected in
+    let%bind _ =
+      Id.Server.of_string (Id.Server.to_string (Session_ref.server_id reference))
+    in
+    let session_id = Id.Session.to_string (Session_ref.session_id reference) in
+    let%bind _ = Id.Session.of_string session_id in
+    if String.equal confirmation session_id
+    then (
+      let%map idempotency_key =
+        Idempotency_key.of_string (Idempotency_key.to_string idempotency_key)
+      in
+      { expected; policy; confirmation; idempotency_key })
+    else
+      Error
+        (Protocol_error.invalid_request "deletion confirmation must equal the session ID")
+  ;;
+
+  let t_of_sexp sexp =
+    let decoded = decoded_of_sexp sexp in
+    match
+      create
+        ~expected:decoded.expected
+        ~policy:decoded.policy
+        ~confirmation:decoded.confirmation
+        ~idempotency_key:decoded.idempotency_key
+    with
+    | Ok t -> t
+    | Error failure -> Sexplib.Conv.of_sexp_error failure.message sexp
+  ;;
+
+  let reference t = Expected.reference t.expected
+
+  let to_json t =
+    `Object
+      [ "expected", Expected.to_json t.expected
+      ; "policy", `String (Session.Delete_request.policy_to_string t.policy)
+      ; "confirmation", `String t.confirmation
+      ; "idempotency_key", Idempotency_key.to_json t.idempotency_key
+      ]
+  ;;
+
+  let of_json json =
+    let open Result.Let_syntax in
+    let%bind fields = Json_codec.fields json in
+    let%bind expected = Json_codec.required_as fields "expected" Expected.of_json in
+    let%bind policy =
+      Json_codec.required_as fields "policy" Session.Delete_request.policy_of_json
+    in
+    let%bind confirmation =
+      Json_codec.required_as fields "confirmation" Json_codec.string
+    in
+    let%bind idempotency_key =
+      Json_codec.required_as fields "idempotency_key" Idempotency_key.of_json
+    in
+    create ~expected ~policy ~confirmation ~idempotency_key
+  ;;
+end
+
 module Result = struct
   module Status = struct
     type t =
@@ -339,6 +477,37 @@ module Result = struct
       ~action
       ~disposition
       ~completed_at
+  ;;
+
+  let matches_transition result expected ~action ~allow_unchanged =
+    let actual = result.expected in
+    let previous = Expected.lifecycle_revision expected in
+    let current = Expected.lifecycle_revision actual in
+    Session_ref.equal (Expected.reference actual) (Expected.reference expected)
+    && Int.equal (Expected.generation actual) (Expected.generation expected)
+    && Int64.equal (Expected.session_revision actual) (Expected.session_revision expected)
+    && Action.equal result.action action
+    &&
+    match result.disposition with
+    | Already_current -> allow_unchanged && Revision.equal current previous
+    | Applied ->
+      Result.ok (Revision.succ previous) |> Option.exists ~f:(Revision.equal current)
+  ;;
+
+  let matches_retained_delete result (request : Retained_delete.t) =
+    match request.policy with
+    | Archive ->
+      matches_transition result request.expected ~action:Archive ~allow_unchanged:true
+    | Remove ->
+      matches_transition result request.expected ~action:Remove ~allow_unchanged:false
+  ;;
+
+  let matches_resume result request =
+    matches_transition
+      result
+      (Request.expected request)
+      ~action:Resume
+      ~allow_unchanged:true
   ;;
 end
 

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 112">
+  <defs>
+    <pattern id="dots" width="9" height="9" patternUnits="userSpaceOnUse">
+      <circle cx="4.5" cy="4.5" r=".8" fill="#b7a1f4" opacity=".31"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="black"/>
+      <stop offset=".78" stop-color="white"/>
+    </linearGradient>
+    <mask id="visible">
+      <rect width="264" height="112" fill="url(#fade)"/>
+    </mask>
+  </defs>
+  <rect width="264" height="112" fill="url(#dots)" mask="url(#visible)"/>
+</svg>

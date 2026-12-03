@@ -363,6 +363,7 @@ let replace_parent_source env root sw daemon connection parent old_target =
             ; expected_revision = (state parent).counters.revision
             ; target_revision
             ; allow_migration = true
+            ; require_current_catalog = false
             ; idempotency_key =
                 P.Idempotency_key.of_string "546-real-parent-source-upgrade"
                 |> protocol_ok

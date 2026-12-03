@@ -1,0 +1,653 @@
+open! Core
+module Sources = Studio_workspace_sources.Workspace_sources
+module Value = Gpuio.Editor_document
+module Native = Gpuio_eio.Editor_document
+module App = Gpuio_eio.App
+module Scope = Gpuio_eio.Scope
+module Effect = Bonsai.Effect
+module Var = Bonsai.Cont.Expert.Var
+module Expected = Sources.A.Context.Expected
+module Files = Studio_workspace_files.Workspace_files
+
+let backing observation =
+  Files.Observation.backing_version observation
+  |> Value.Backing.Version.of_string
+  |> Or_error.ok_exn
+;;
+
+let local_source ~copy observation =
+  let id =
+    Chatml_source.Id.create
+      ~package_namespace:(sprintf "studio-local-%d" copy)
+      ~relative_path:
+        (Source.Portable_path.to_string (Files.Observation.member observation))
+    |> Or_error.ok_exn
+  in
+  Sources.A.Source.create
+    ~id
+    ~digest:(Files.Observation.digest observation)
+    ~byte_length:(String.length (Files.Observation.contents observation))
+    ~editor_revision:None
+  |> Result.map_error ~f:(fun (error : Agent_protocol.Error.t) ->
+    Error.of_string error.message)
+  |> Or_error.ok_exn
+;;
+
+type origin =
+  | Working_copy
+  | Captured of Expected.t
+[@@deriving equal]
+
+module Tab = struct
+  type t =
+    { id : int
+    ; copy : int
+    ; mutable label : string
+    ; mutable source : Agent_protocol.Authoring.Source.t
+    ; mutable local : Files.Observation.t option
+    ; origin : origin
+    ; document : Native.t
+    ; authorized : unit -> bool
+    ; mutable status : Value.Status.t
+    ; mutable source_guard : Value.Guard.t option
+    ; mutable visible : bool
+    ; mutable observation : Scope.Task.t option
+    }
+
+  let id t = t.id
+  let label t = t.label
+  let source t = t.source
+  let origin t = t.origin
+  let local t = t.local
+  let document t = t.document
+  let status t = t.status
+  let source_guard t = t.source_guard
+end
+
+type close_request =
+  { tab : Tab.t
+  ; guard : Native.Guard.t
+  ; check : Value.Guard.t
+  ; discard : bool
+  }
+
+type t =
+  { app : App.t
+  ; clock : Eio.Time.Mono.ty Eio.Time.Mono.t
+  ; changes : int Var.t
+  ; mutable entries : Tab.t Int.Map.t
+  ; mutable copy : int option
+  ; mutable active : int Int.Map.t
+  ; mutable serial : int
+  ; mutable busy : bool
+  ; mutable error : string option
+  ; mutable close_requested : close_request option
+  ; mutable selection_revision : int
+  ; mutable focus_editor : bool
+  }
+
+let create app ~clock =
+  { app
+  ; clock :> Eio.Time.Mono.ty Eio.Time.Mono.t
+  ; changes = Var.create 0
+  ; entries = Int.Map.empty
+  ; copy = None
+  ; active = Int.Map.empty
+  ; serial = 0
+  ; busy = false
+  ; error = None
+  ; close_requested = None
+  ; selection_revision = 0
+  ; focus_editor = false
+  }
+;;
+
+(* A mounted source reserves 8 MiB in GPUIO's 64 MiB window tree, in
+   addition to other native controls and view payloads. Leave room for
+   both the workbench and one auxiliary editor. *)
+let capacity = Int.min Value.Limits.max_open_documents 6
+let changes t = Var.value t.changes
+let error t = t.error
+let publish t = Var.set t.changes (Var.get t.changes + 1)
+
+let clear_error t =
+  if Option.is_some t.error
+  then (
+    t.error <- None;
+    publish t)
+;;
+
+let busy t = t.busy
+
+let set_busy t busy =
+  t.busy <- busy;
+  publish t
+;;
+
+let belongs t (tab : Tab.t) =
+  Option.exists t.copy ~f:(Int.equal tab.copy)
+  && Option.exists (Map.find t.entries tab.id) ~f:(phys_equal tab)
+  && tab.authorized ()
+;;
+
+let tabs t =
+  Map.data t.entries |> List.filter ~f:(fun tab -> tab.visible && belongs t tab)
+;;
+
+let mountable_tabs t =
+  Map.data t.entries |> List.filter ~f:(fun tab -> tab.visible && tab.authorized ())
+;;
+
+let current t =
+  let open Option.Let_syntax in
+  let%bind copy = t.copy in
+  let%bind id = Map.find t.active copy in
+  Option.filter (Map.find t.entries id) ~f:(fun tab -> tab.visible && belongs t tab)
+;;
+
+let has_dirty t =
+  Map.exists t.entries ~f:(fun tab ->
+    not (Value.Status.equal (Tab.status tab) Value.Status.Clean))
+;;
+
+let confirm_quit t =
+  let rec check = function
+    | [] -> Effect.return false
+    | tab :: rest ->
+      let open Effect.Let_syntax in
+      let%bind snapshot = Native.read (Tab.document tab) in
+      (match snapshot with
+       | Ok snapshot
+         when Value.Status.equal
+                (Value.Snapshot.status (Native.Snapshot.value snapshot))
+                Clean -> check rest
+       | Ok _ | Error _ -> Effect.return true)
+  in
+  check (Map.data t.entries)
+;;
+
+let selection_changed t ~focus_editor =
+  t.selection_revision <- t.selection_revision + 1;
+  t.focus_editor <- focus_editor
+;;
+
+let select_copy t copy =
+  if not (Option.equal Int.equal t.copy copy)
+  then (
+    t.copy <- copy;
+    t.error <- None;
+    t.close_requested <- None;
+    selection_changed t ~focus_editor:false;
+    publish t)
+;;
+
+let show t (tab : Tab.t) ~focus_editor =
+  tab.visible <- true;
+  t.active <- Map.set t.active ~key:tab.copy ~data:tab.id;
+  t.error <- None;
+  selection_changed t ~focus_editor;
+  publish t
+;;
+
+let select t tab =
+  Effect.of_thunk (fun () ->
+    if belongs t tab && tab.visible then show t tab ~focus_editor:false)
+;;
+
+let await_effect request =
+  let result, resolve = Eio.Promise.create () in
+  Effect.Expert.handle (Effect.map request ~f:(Eio.Promise.resolve resolve));
+  Eio.Promise.await result
+;;
+
+let selection_revision t = t.selection_revision
+
+let focus_request t =
+  if t.focus_editor
+  then Option.map (current t) ~f:(fun tab -> Tab.id tab, t.selection_revision)
+  else None
+;;
+
+let focus_view t window editor ~id ~request =
+  Effect.of_thunk (fun () ->
+    let still_requested () =
+      Option.exists (focus_request t) ~f:(fun (tab, focus) ->
+        Int.equal id tab && Int.equal request focus)
+    in
+    let rec focus tab remaining =
+      if remaining > 0 && still_requested ()
+      then (
+        match await_effect (Native.read (Tab.document tab)) with
+        | Ok snapshot when still_requested () ->
+          (match
+             await_effect (Native.View.command editor ~if_attached:snapshot Focus)
+           with
+           | Ok () -> ()
+           | Error _ ->
+             Eio.Time.Mono.sleep t.clock 0.025;
+             focus tab (remaining - 1))
+        | Ok _ | Error _ -> ())
+    in
+    Option.iter (current t) ~f:(fun tab ->
+      if still_requested ()
+      then
+        Scope.start
+          (App.Window.scope window)
+          ~f:(fun () -> focus tab 25)
+          ~on_result:(fun _ -> Effect.Ignore)
+        |> ignore))
+;;
+
+let read_status snapshot = Value.Snapshot.status (Native.Snapshot.value snapshot)
+
+let observe t (tab : Tab.t) =
+  let rec loop () =
+    match await_effect (Native.Changes.resnapshot tab.document) with
+    | Error _ -> ()
+    | Ok snapshot ->
+      let status = read_status snapshot in
+      let source_guard = Some (Value.Snapshot.guard (Native.Snapshot.value snapshot)) in
+      if
+        (not (Value.Status.equal tab.status status))
+        || not (Option.equal Value.Guard.equal tab.source_guard source_guard)
+      then (
+        tab.source_guard <- source_guard;
+        tab.status <- status;
+        publish t);
+      (match
+         Native.Changes.await tab.document ~after:(Native.Changes.cursor snapshot)
+       with
+       | Error _ -> ()
+       | Ok (Advanced _ | Resnapshot_required) -> loop ())
+  in
+  Result.ok (Scope.start (App.scope t.app) ~f:loop ~on_result:(fun _ -> Effect.Ignore))
+;;
+
+let invalid_source contents =
+  if String.length contents > Value.Limits.max_source_bytes
+  then Some "This file exceeds the native editor's source byte limit."
+  else if String.contains contents '\000'
+  then Some "This file contains NUL bytes and cannot be opened in the source editor."
+  else if not (String.Utf8.is_valid contents)
+  then Some "This file is not valid UTF-8 and cannot be opened in the source editor."
+  else None
+;;
+
+let fail t message =
+  t.error <- Some message;
+  publish t
+;;
+
+let matches_source (tab : Tab.t) ~copy ~origin source =
+  Int.equal tab.copy copy
+  && equal_origin tab.origin origin
+  && Chatml_source.Id.equal
+       (Agent_protocol.Authoring.Source.id tab.source)
+       (Agent_protocol.Authoring.Source.id source)
+;;
+
+let open_document
+      t
+      ~copy
+      ~origin
+      ~label
+      ~source
+      ~bytes
+      ~backing
+      ~local
+      ~still_current
+      ~authorized
+      ~on_selected
+  =
+  let open Effect.Let_syntax in
+  let current () = still_current () && Option.exists t.copy ~f:(Int.equal copy) in
+  let%bind admission =
+    Effect.of_thunk (fun () ->
+      if t.busy || not (current ())
+      then `Ignored
+      else (
+        match
+          List.find (Map.data t.entries) ~f:(fun tab ->
+            matches_source tab ~copy ~origin source)
+        with
+        | Some tab ->
+          show t tab ~focus_editor:true;
+          `Selected
+        | None when Map.length t.entries >= capacity ->
+          fail t "Close an unused source tab before opening another file.";
+          `Ignored
+        | None ->
+          (match invalid_source bytes with
+           | Some issue ->
+             fail t issue;
+             `Ignored
+           | None ->
+             t.serial <- t.serial + 1;
+             set_busy t true;
+             `Mount (t.serial, t.selection_revision))))
+  in
+  match admission with
+  | `Ignored -> Effect.Ignore
+  | `Selected -> on_selected ()
+  | `Mount (serial, selection_revision) ->
+    let contents = Value.Contents.of_string bytes |> Or_error.ok_exn in
+    let id = Value.Id.of_string (sprintf "studio.tab.%d" serial) |> Or_error.ok_exn in
+    let%bind result =
+      Native.open_document t.app ~id ~contents ~backing:(Version backing)
+    in
+    let%bind disposition =
+      Effect.of_thunk (fun () ->
+        set_busy t false;
+        match result with
+        | Error _ ->
+          if current ()
+          then fail t "The native editor cannot open another source document.";
+          `Ignored
+        | Ok document when current () ->
+          let tab =
+            { Tab.id = serial
+            ; copy
+            ; label
+            ; source
+            ; local
+            ; origin
+            ; document
+            ; authorized
+            ; status = Clean
+            ; source_guard = None
+            ; visible = true
+            ; observation = None
+            }
+          in
+          t.entries <- Map.set t.entries ~key:serial ~data:tab;
+          tab.observation <- observe t tab;
+          if Int.equal selection_revision t.selection_revision
+          then (
+            show t tab ~focus_editor:true;
+            `Selected)
+          else (
+            publish t;
+            `Ignored)
+        | Ok document -> `Retire document)
+    in
+    (match disposition with
+     | `Ignored -> Effect.Ignore
+     | `Selected -> on_selected ()
+     | `Retire document ->
+       let%bind found = Native.read document in
+       (match found with
+        | Ok snapshot ->
+          Effect.map
+            (Native.close
+               document
+               ~if_unchanged:(Native.Snapshot.guard snapshot)
+               ~policy:Require_clean)
+            ~f:ignore
+        | Error _ -> Effect.Ignore))
+;;
+
+let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selected =
+  let source = Sources.Source.metadata read in
+  let backing =
+    Sources.A.Source.digest source
+    |> Chatml_source.Digest.to_hex
+    |> Value.Backing.Version.of_string
+    |> Or_error.ok_exn
+  in
+  open_document
+    t
+    ~copy
+    ~origin
+    ~label
+    ~source
+    ~bytes:(Sources.Source.contents read)
+    ~backing
+    ~local:None
+    ~still_current
+    ~authorized
+    ~on_selected
+;;
+
+let open_local t ~copy observed ~still_current ~authorized ~on_selected =
+  let label = Source.Portable_path.to_string (Files.Observation.member observed) in
+  open_document
+    t
+    ~copy
+    ~origin:Working_copy
+    ~label
+    ~source:(local_source ~copy observed)
+    ~bytes:(Files.Observation.contents observed)
+    ~backing:(backing observed)
+    ~local:(Some observed)
+    ~still_current
+    ~authorized
+    ~on_selected
+;;
+
+let admit_local t tab =
+  if
+    t.busy
+    || Option.is_some t.close_requested
+    || not (Option.exists (current t) ~f:(phys_equal tab))
+  then false
+  else (
+    set_busy t true;
+    true)
+;;
+
+let finish_local t = set_busy t false
+
+let update_local t (tab : Tab.t) ~from observed =
+  if
+    (not (Option.exists tab.local ~f:(phys_equal from)))
+    || not (Option.exists (Map.find t.entries tab.id) ~f:(phys_equal tab))
+  then false
+  else (
+    tab.local <- Some observed;
+    tab.label <- Source.Portable_path.to_string (Files.Observation.member observed);
+    tab.source <- local_source ~copy:tab.copy observed;
+    publish t;
+    true)
+;;
+
+let update_status t (tab : Tab.t) snapshot =
+  tab.status <- read_status snapshot;
+  publish t
+;;
+
+let hide t (tab : Tab.t) =
+  let neighbors =
+    tabs t |> List.filter ~f:(fun other -> not (Int.equal tab.id other.id))
+  in
+  tab.visible <- false;
+  if Option.exists (Map.find t.active tab.copy) ~f:(Int.equal tab.id)
+  then (
+    selection_changed t ~focus_editor:false;
+    let previous, next =
+      List.partition_tf neighbors ~f:(fun other -> other.id < tab.id)
+    in
+    match Option.first_some (List.last previous) (List.hd next) with
+    | None -> t.active <- Map.remove t.active tab.copy
+    | Some other -> t.active <- Map.set t.active ~key:tab.copy ~data:other.id);
+  publish t
+;;
+
+let retire_tab t (tab : Tab.t) ~guard ~policy ~restore =
+  hide t tab;
+  let rec after_detach remaining =
+    match await_effect (Native.read tab.document) with
+    | Error _ -> Error Value.Error.Closed
+    | Ok settled ->
+      if Option.is_none (Value.Snapshot.attachment (Native.Snapshot.value settled))
+      then await_effect (Native.close tab.document ~if_unchanged:guard ~policy)
+      else if remaining < 1
+      then Error Busy
+      else (
+        Eio.Time.Mono.sleep t.clock 0.025;
+        after_detach (remaining - 1))
+  in
+  let launched =
+    Scope.start
+      (App.scope t.app)
+      ~f:(fun () -> after_detach 40)
+      ~on_result:(fun result ->
+        Effect.of_thunk (fun () ->
+          match result with
+          | Ok (Ok Closed) ->
+            Option.iter tab.observation ~f:Scope.Task.cancel;
+            t.entries <- Map.remove t.entries tab.id;
+            set_busy t false
+          | Ok (Ok (Recovered _) | Error _) | Error _ ->
+            restore "The source changed while closing. The tab was retained."))
+  in
+  if Result.is_error launched
+  then restore "The source could not close. The tab was retained."
+;;
+
+let close t (tab : Tab.t) =
+  let open Effect.Let_syntax in
+  let%bind admitted =
+    Effect.of_thunk (fun () ->
+      if t.busy || Option.is_some t.close_requested || not (belongs t tab && tab.visible)
+      then false
+      else (
+        clear_error t;
+        set_busy t true;
+        true))
+  in
+  if not admitted
+  then Effect.Ignore
+  else (
+    let%bind snapshot = Native.read tab.document in
+    Effect.of_thunk (fun () ->
+      let restore message =
+        set_busy t false;
+        tab.visible <- true;
+        if belongs t tab
+        then (
+          if Option.is_none (current t) then show t tab ~focus_editor:true;
+          fail t message)
+      in
+      match snapshot with
+      | _ when not (belongs t tab) -> set_busy t false
+      | Error _ -> restore "The source document is unavailable."
+      | Ok snapshot ->
+        (match read_status snapshot with
+         | Composing -> restore "Finish composing text before closing the tab."
+         | Dirty ->
+           set_busy t false;
+           if belongs t tab
+           then (
+             t.close_requested
+             <- Some
+                  { tab
+                  ; guard = Native.Snapshot.guard snapshot
+                  ; check = Value.Snapshot.guard (Native.Snapshot.value snapshot)
+                  ; discard = false
+                  };
+             publish t)
+         | Clean ->
+           retire_tab
+             t
+             tab
+             ~guard:(Native.Snapshot.guard snapshot)
+             ~policy:Require_clean
+             ~restore)))
+;;
+
+let pending_close t =
+  Option.filter t.close_requested ~f:(fun request -> belongs t request.tab)
+;;
+
+let closing_tab request = request.tab
+
+let cancel_close t request =
+  Effect.of_thunk (fun () ->
+    if Option.exists t.close_requested ~f:(phys_equal request)
+    then (
+      t.close_requested <- None;
+      publish t))
+;;
+
+let keep_draft t request =
+  let open Effect.Let_syntax in
+  let%bind result = Native.read (Tab.document request.tab) in
+  Effect.of_thunk (fun () ->
+    if Option.exists (pending_close t) ~f:(phys_equal request)
+    then (
+      t.close_requested <- None;
+      match result with
+      | Ok snapshot ->
+        let latest = Native.Snapshot.value snapshot in
+        if
+          Value.Guard.equal request.check (Value.Snapshot.guard latest)
+          && Value.Status.equal (Value.Snapshot.status latest) Dirty
+        then hide t request.tab
+        else fail t "This draft changed. Review the tab before closing it."
+      | Error _ -> fail t "This draft could not be checked. Its tab was retained."))
+;;
+
+let is_discard request = request.discard
+
+let review_discard t request =
+  Effect.of_thunk (fun () ->
+    if Option.exists (pending_close t) ~f:(phys_equal request)
+    then (
+      t.close_requested <- Some { request with discard = true };
+      publish t))
+;;
+
+let discard t request =
+  Effect.of_thunk (fun () ->
+    if
+      request.discard
+      && (not t.busy)
+      && Option.exists (pending_close t) ~f:(phys_equal request)
+    then (
+      t.close_requested <- None;
+      set_busy t true;
+      retire_tab
+        t
+        request.tab
+        ~guard:request.guard
+        ~policy:Discard
+        ~restore:(fun message ->
+          set_busy t false;
+          request.tab.visible <- true;
+          if belongs t request.tab
+          then (
+            show t request.tab ~focus_editor:true;
+            fail t message))))
+;;
+
+let reveal t tab ~snapshot location =
+  let open Effect.Let_syntax in
+  let%bind admitted =
+    Effect.of_thunk (fun () ->
+      let value = Native.Snapshot.value snapshot in
+      let source = Tab.source tab in
+      Option.exists (current t) ~f:(phys_equal tab)
+      && Value.Handle.equal
+           (Native.handle (Tab.document tab))
+           (Value.Snapshot.guard value |> Value.Guard.document)
+      && Chatml_source.Id.equal
+           (Agent_protocol.Authoring.Source.id source)
+           (Chatml_source.Location.source location)
+      && (not (Value.Status.equal (Value.Snapshot.status value) Composing))
+      && Chatml_source.Digest.equal
+           (Chatml_source.Location.source_digest location)
+           (Value.Snapshot.contents value
+            |> Value.Contents.text
+            |> Chatml_source.Digest.of_contents ~checkpoint:(fun () -> ())))
+  in
+  if not admitted
+  then Effect.return (Error Value.Error.Stale_revision)
+  else (
+    let span = Chatml_source.Location.span location in
+    match
+      Gpuio.Text_input.Selection.create ~anchor:span.left.offset ~head:span.right.offset
+    with
+    | Error _ -> Effect.return (Error Value.Error.Invalid_selection)
+    | Ok selection ->
+      Native.navigate (Tab.document tab) ~if_current:snapshot Reveal ~selection)
+;;

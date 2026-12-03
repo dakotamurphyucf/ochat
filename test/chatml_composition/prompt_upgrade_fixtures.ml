@@ -40,6 +40,7 @@ let replace env ~root ~daemon ~client ~handle ~entry ~filename ~source ~allow_mi
          ; expected_revision = current.counters.revision
          ; target_revision = target
          ; allow_migration
+         ; require_current_catalog = false
          ; idempotency_key =
              P.Idempotency_key.of_string (sprintf "upgrade-publisher-%d" !attempt)
              |> protocol_ok

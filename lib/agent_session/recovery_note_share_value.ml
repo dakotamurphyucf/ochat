@@ -141,12 +141,19 @@ let recipient_matches_owner owner recipient =
 module Mutation = struct
   type t =
     | Create of Incarnation.t * create
+    | Deliver of Incarnation.t * create
     | Revoke of revoke
 
   let to_json = function
-    | Create (recipient, request) ->
+    | (Create (recipient, request) | Deliver (recipient, request)) as mutation ->
+      let kind =
+        match mutation with
+        | Create _ -> "create"
+        | Deliver _ -> "deliver"
+        | Revoke _ -> assert false
+      in
       `Object
-        [ "kind", `String "create"
+        [ "kind", `String kind
         ; "recipient", Incarnation.to_json recipient
         ; "expected_revision", counter_to_json request.expected_revision
         ; ( "expected_catalog_revision"
@@ -170,7 +177,7 @@ module Mutation = struct
       J.required_as fields "expected_revision" (counter_of_json Revision.of_int64)
     in
     match%bind J.required_as fields "kind" J.string with
-    | "create" ->
+    | ("create" | "deliver") as kind ->
       let%bind recipient = J.required_as fields "recipient" Incarnation.of_json in
       let%bind expected_catalog_revision =
         J.required_as
@@ -180,9 +187,12 @@ module Mutation = struct
       in
       let%bind selection = J.required_as fields "selection" selection_of_json in
       let%map expires_at = J.required_as fields "expires_at" P.Timestamp.of_json in
-      Create
-        ( recipient
-        , { expected_revision; expected_catalog_revision; selection; expires_at } )
+      let request =
+        { expected_revision; expected_catalog_revision; selection; expires_at }
+      in
+      if String.equal kind "create"
+      then Create (recipient, request)
+      else Deliver (recipient, request)
     | "revoke" ->
       let%map reference = J.required_as fields "reference" Reference.of_json in
       Revoke { expected_revision; reference }

@@ -35,6 +35,7 @@ let has_command_receipt = function
   | P.Command.Session_seed _
   | Session_create _
   | Session_attach _
+  | Session_attach_observed _
   | Session_detach _
   | Session_renew_owner _
   | Session_start _
@@ -61,6 +62,7 @@ let has_command_receipt = function
   | Session_rebuild _
   | Session_upgrade_prompt _
   | Session_delete _
+  | Session_retained_delete _
   | Session_restore _
   | Session_resume _
   | Permission_respond _
@@ -68,6 +70,7 @@ let has_command_receipt = function
   | Job_cancel _
   | Schedule_create _
   | Provider_setup _
+  | Provider_observed (Login _ | Logout _)
   | Provider_login_begin _
   | Provider_login_cancel _
   | Provider_logout _
@@ -95,11 +98,14 @@ let has_command_receipt = function
   | Session_search_navigate _
   | Session_runs _
   | Session_run _
+  | Session_run_fresh_query _
+  | Session_run_fresh_start _
   | Session_pending_inputs _
   | Session_pending_input _
   | Session_list _
   | Session_get _
   | Session_configuration_get _
+  | Session_configuration_options _
   | Session_inference_summary _
   | Session_inference_observations _
   | Session_export _
@@ -111,6 +117,7 @@ let has_command_receipt = function
   | Schedule_list _
   | Schedule_get _
   | Provider_status _
+  | Provider_observed (Status _)
   | Provider_login_challenge _
   | Ingress_submit _
   | Instructions _
@@ -118,9 +125,14 @@ let has_command_receipt = function
   | Recovery_history _
   | Recovery_range _
   | Recovery_asset_read _
+  | Recovery_context_facts _
   | Recovery_status _
+  | Recovery_owned_notes _
+  | Recovery_note_shared_read _
+  | Recovery_note_delivery _
   | Recovery_note_shares _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
   | Goal_query _
   | Recovery_enable _
@@ -249,6 +261,14 @@ let unknown_outcome = function
   | Command_queue_full -> false
 ;;
 
+let unmatched_run_receipt () =
+  P.Error.create
+    Interrupted
+    ~message:"run admission receipt does not match its original request"
+    ~retryable:false
+    ()
+;;
+
 let pending_capacity pending byte_count =
   List.length pending < maximum_pending_commands
   && List.sum (module Int) pending ~f:(fun item -> item.byte_count)
@@ -270,6 +290,24 @@ let with_request_lock t f =
   | Error (exn, backtrace) -> Exn.raise_with_original_backtrace exn backtrace
 ;;
 
+let retained_lifecycle_admission initialized request =
+  let module L = P.Session_lifecycle.Retained_delete in
+  match initialized with
+  | Some (current : P.Initialize.Response.t)
+    when List.mem current.enabled_features L.feature ~equal:String.equal ->
+    if P.Id.Server.equal current.server_id (P.Session_ref.server_id (L.reference request))
+    then Ok ()
+    else
+      Error (P.Error.invalid_request "retained lifecycle target belongs to another host")
+  | Some _ | None ->
+    Error
+      (P.Error.create
+         Incompatible_protocol
+         ~message:"retained lifecycle was not negotiated"
+         ~retryable:false
+         ())
+;;
+
 let request_locked t command =
   let open Result.Let_syntax in
   if Atomic.get t.closed
@@ -287,6 +325,14 @@ let request_locked t command =
          ~retryable:false
          ())
   else (
+    let%bind () =
+      match command with
+      | P.Command.Session_retained_delete request ->
+        retained_lifecycle_admission (Atomic.get t.initialization) request
+      | Provider_observed request ->
+        Provider_observation.admit (Atomic.get t.initialization) request
+      | _ -> Ok ()
+    in
     let%bind intent =
       if not (has_command_receipt command)
       then Ok None
@@ -334,6 +380,41 @@ let request_locked t command =
              | _ -> false)
           | _, _ -> true
         in
+        let lifecycle_affinity =
+          match command, value with
+          | P.Command.Session_delete request, P.Public.Result.Non_history public ->
+            (match P.Public.Result.Non_history.value public with
+             | P.Method_result.Session_delete result ->
+               P.Id.Session.equal request.session_id result.session_id
+             | _ -> false)
+          | P.Command.Session_delete _, _ -> false
+          | P.Command.Session_retained_delete request, P.Public.Result.Non_history public
+            ->
+            (match P.Public.Result.Non_history.value public with
+             | P.Method_result.Session_retained_delete result ->
+               P.Session_lifecycle.Result.matches_retained_delete result request
+             | _ -> false)
+          | P.Command.Session_retained_delete _, _ -> false
+          | _, _ -> true
+        in
+        let provider_affinity =
+          match command with
+          | P.Command.Provider_observed request ->
+            Provider_observation.response_matches
+              ~initialized:(Atomic.get t.initialization)
+              request
+              value
+          | _ -> true
+        in
+        let run_affinity =
+          match command with
+          | P.Command.Session_run_start request ->
+            Run_receipt_guard.response_matches
+              ~initialized:(Atomic.get t.initialization)
+              request
+              value
+          | _ -> true
+        in
         if not dependency_affinity
         then
           Error
@@ -342,6 +423,28 @@ let request_locked t command =
                ~message:"dependency update response does not match its original request"
                ~retryable:false
                ())
+        else if not lifecycle_affinity
+        then
+          Error
+            (P.Error.create
+               Interrupted
+               ~message:
+                 (match command with
+                  | Session_delete _ ->
+                    "delete response does not match its original session"
+                  | _ -> "retained lifecycle response does not match its original request")
+               ~retryable:false
+               ())
+        else if not provider_affinity
+        then
+          Error
+            (P.Error.create
+               Interrupted
+               ~message:"provider response does not match its original observation"
+               ~retryable:false
+               ())
+        else if not run_affinity
+        then Error (unmatched_run_receipt ())
         else if
           not
             (String.equal
@@ -414,6 +517,120 @@ let request t command =
 ;;
 
 let initialization t = if Atomic.get t.closed then None else Atomic.get t.initialization
+
+let session_admission t ?initialized_as ?required_features command extract =
+  with_request_lock t (fun () ->
+    let admitted_as = initialization t in
+    let still_current =
+      Option.for_all initialized_as ~f:(fun expected ->
+        Option.exists admitted_as ~f:(phys_equal expected))
+    in
+    if not still_current
+    then
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"connection initialization changed before session attach"
+           ~retryable:true
+           ())
+    else
+      let open Result.Let_syntax in
+      let%bind () =
+        match required_features with
+        | None -> Ok ()
+        | Some features ->
+          if
+            Option.exists admitted_as ~f:(fun initialized ->
+              List.for_all features ~f:(fun feature ->
+                List.mem initialized.enabled_features feature ~equal:String.equal))
+          then Ok ()
+          else
+            Error
+              (P.Error.create
+                 Incompatible_protocol
+                 ~message:"observed lifecycle attachment was not negotiated"
+                 ~retryable:false
+                 ())
+      in
+      let%bind result = request_locked t command in
+      let%map response = extract result in
+      response, admitted_as)
+;;
+
+let attach_session_with_identity t ?initialized_as request =
+  session_admission t ?initialized_as (Session_attach request) (function
+    | Session_attach response -> Ok response
+    | _ -> Error (P.Error.invalid_request "unexpected session.attach result"))
+;;
+
+let attach_session t ?initialized_as request =
+  attach_session_with_identity t ?initialized_as request |> Result.map ~f:fst
+;;
+
+let attach_observed_session
+      t
+      ~(initialized_as : P.Initialize.Response.t)
+      (request : P.Session_lifecycle.Observed_attach.t)
+  =
+  let module L = P.Session_lifecycle in
+  let reference = L.Observed_attach.reference request in
+  let session_id = P.Session_ref.session_id reference in
+  let required_features = [ L.Observed_attach.feature; P.History_budget.feature ] in
+  let unexpected () =
+    Error (P.Error.invalid_request "observed attachment result did not match its request")
+  in
+  if not (P.Id.Server.equal initialized_as.server_id (P.Session_ref.server_id reference))
+  then Error (P.Error.invalid_request "observed session belongs to a different host")
+  else
+    session_admission
+      t
+      ~initialized_as
+      ~required_features
+      (Session_attach_observed request)
+      (function
+      | Session_attach_observed response ->
+        let attachment = response.attachment in
+        (match response.replay with
+         | Bounded_snapshot { snapshot; budget } ->
+           let fields = P.Public.Snapshot.fields snapshot in
+           let lifecycle_matches =
+             Option.exists fields.lifecycle ~f:(fun actual ->
+               let current = L.Observation.expected actual in
+               P.Session_ref.equal (L.Expected.reference current) reference
+               && L.Revision.equal
+                    (L.Expected.lifecycle_revision current)
+                    (L.Expected.lifecycle_revision request.expected)
+               && L.Result.Status.equal (L.Observation.status actual) Active
+               && L.Result.Admission.equal (L.Observation.admission actual) Automatic)
+           in
+           if
+             P.Id.Session.equal fields.session.id session_id
+             && P.Id.Session.equal attachment.session_id session_id
+             && P.Session.equal_attachment_mode
+                  attachment.mode
+                  (L.Observed_attach.Mode.attachment_mode request.mode)
+             && Option.is_none attachment.owner_lease
+             && Option.is_none response.reclaim_token
+             && Int.equal
+                  fields.session.generation
+                  (L.Expected.generation request.expected)
+             && Int64.(fields.revision > L.Expected.session_revision request.expected)
+             && Int64.equal fields.latest_event_sequence response.latest_event_sequence
+             && budget.max_entries <= request.history_budget.max_entries
+             && budget.max_bytes <= request.history_budget.max_bytes
+             && lifecycle_matches
+           then Ok response
+           else unexpected ()
+         | Current | Events _ | Snapshot _ -> unexpected ())
+      | _ -> unexpected ())
+    |> Result.map ~f:fst
+;;
+
+let create_session_with_identity t request =
+  session_admission t (Session_create request) (function
+    | Session_create response -> Ok response
+    | _ -> Error (P.Error.invalid_request "unexpected session.create result"))
+;;
 
 let developer_error message =
   P.Error.create Incompatible_protocol ~message ~retryable:false ()
@@ -623,6 +840,7 @@ let repl_feature = function
   | Task_cancel_and_wait _
   | Reset_and_wait _
   | Close_and_wait _ -> P.Developer_repl_wire.Features.repl
+  | Close_observed_epoch_and_wait _ -> P.Developer_repl_wire.Features.close_observed_epoch
 ;;
 
 let repl_response_matches initialization request response =
@@ -670,7 +888,10 @@ let repl_response_matches initialization request response =
   | Task_observe _, Task_observe None -> true
   | Reset_and_wait current, Reset_and_wait view ->
     R.Wire_id.Instance.equal (R.Current_epoch.instance current) (R.View.instance view)
-  | Close_and_wait _, Close_and_wait | Watch _, Watch | Unwatch _, Unwatch -> true
+  | Close_and_wait _, Close_and_wait
+  | Close_observed_epoch_and_wait _, Close_observed_epoch_and_wait
+  | Watch _, Watch
+  | Unwatch _, Unwatch -> true
   | Capabilities, _
   | Create _, _
   | Submit _, _
@@ -685,6 +906,7 @@ let repl_response_matches initialization request response =
   | Task_cancel_and_wait _, _
   | Reset_and_wait _, _
   | Close_and_wait _, _
+  | Close_observed_epoch_and_wait _, _
   | Watch _, _
   | Unwatch _, _ -> false
 ;;
@@ -1032,12 +1254,111 @@ let non_history_response = function
     Error
       (Agent_protocol.Error.invalid_request
          "private provider challenge requires an explicit private consumer")
-  | Ok (Session_get _ | Session_attach _ | Session_create _) ->
-    Error (Agent_protocol.Error.invalid_request "unexpected history-bearing result")
+  | Ok (Session_get _ | Session_attach _ | Session_attach_observed _ | Session_create _)
+    -> Error (Agent_protocol.Error.invalid_request "unexpected history-bearing result")
   | Error _ as failure -> failure
 ;;
 
 let request_without_history t command = non_history_response (request t command)
+
+module Selection_guard = struct
+  type t =
+    { initialized_as : P.Initialize.Response.t
+    ; still_selected : unit -> bool
+    }
+
+  let create ~initialized_as ~still_selected = { initialized_as; still_selected }
+end
+
+let selection_changed () =
+  P.Error.create
+    Interrupted
+    ~message:"session command selection or connection changed"
+    ~retryable:false
+    ()
+;;
+
+let selection_is_current t (guard : Selection_guard.t) =
+  Option.exists (initialization t) ~f:(phys_equal guard.initialized_as)
+  && guard.still_selected ()
+;;
+
+let request_selected_control t ~guard command =
+  match command with
+  | P.Command.Session_continue_history _ | Session_cancel_operation _ | Session_compact _
+    ->
+    with_request_lock t (fun () ->
+      if selection_is_current t guard
+      then non_history_response (request_locked t command)
+      else Error (selection_changed ()))
+  | _ -> Error (P.Error.invalid_request "expected selected session control")
+;;
+
+module Selected_session = struct
+  module Policy = Selected_session_policy
+
+  type access = Policy.access
+
+  let read = Policy.read
+  let write ?feature () = Policy.write ?feature ()
+  let permission = Policy.permission
+  let organize = Policy.organize
+  let stop = Policy.stop
+  let prompt_catalog = Policy.prompt_catalog
+  let prompt_upgrade = Policy.prompt_upgrade
+  let note_delivery_management = Policy.note_delivery_management ~writes:false
+
+  type connection = t
+
+  type t =
+    { connection : connection
+    ; guard : Selection_guard.t
+    ; mode : P.Session.attachment_mode
+    ; session : P.Session_ref.t
+    ; attachment_id : P.Id.Attachment.t
+    ; verify_dispatch : (unit -> (unit, P.Error.t) result) option
+    }
+
+  let create connection ~guard ~mode ~session ~attachment_id =
+    { connection; guard; mode; session; attachment_id; verify_dispatch = None }
+  ;;
+
+  let with_dispatch_verification t ~verify = { t with verify_dispatch = Some verify }
+  let is_current t = selection_is_current t.connection t.guard
+  let admitted_as t = t.guard.initialized_as
+
+  let require t access =
+    if is_current t
+    then Policy.check access t.guard.initialized_as t.mode
+    else Error (selection_changed ())
+  ;;
+
+  let request t command =
+    let open Result.Let_syntax in
+    let%bind access =
+      Policy.for_command ~session:t.session ~attachment_id:t.attachment_id command
+    in
+    with_request_lock t.connection (fun () ->
+      let%bind () = require t access in
+      let%bind () =
+        match t.verify_dispatch with
+        | None -> Ok ()
+        | Some verify ->
+          let%bind () = verify () in
+          require t access
+      in
+      let result = non_history_response (request_locked t.connection command) in
+      (* Discard read results after selection retirement. Mutation results
+         still belong to the original admitted request and its receipt. *)
+      if access.Policy.writes || is_current t
+      then result
+      else Error (selection_changed ()))
+  ;;
+
+  let pending_commands t =
+    Eio.Mutex.use_ro t.connection.mutex (fun () -> t.connection.pending)
+  ;;
+end
 
 type recovery_command =
   | Enable of P.Recovery_query.Enable.t
@@ -1045,28 +1366,45 @@ type recovery_command =
   | Query_history of P.Recovery_history_request.t
   | Read_text of P.Recovery_text_range.t
   | Read_asset of P.Recovery_asset_read.t
+  | Inspect_context_facts of P.Recovery_context_facts.t
   | Inspect_rollover of P.Recovery_rollover_control.Inspect.t
   | Request_rollover of P.Recovery_rollover_control.Request.t
+  | Checkpoint_and_rollover of P.Recovery_rollover_control.Checkpoint_request.t
   | Control_followup of P.Recovery_followup.t
+  | Note_delivery of Agent_protocol.Recovery_note_delivery_control.Request.t
   | Note_shares of P.Recovery_note_share_control.Request.t
 
+let recovery_command = function
+  | Enable request -> P.Command.Recovery_enable request
+  | List_windows request -> P.Command.Recovery_windows request
+  | Query_history request -> P.Command.Recovery_history request
+  | Read_text request -> P.Command.Recovery_range request
+  | Read_asset request -> P.Command.Recovery_asset_read request
+  | Inspect_context_facts request -> P.Command.Recovery_context_facts request
+  | Inspect_rollover request -> P.Command.Recovery_status request
+  | Request_rollover request -> P.Command.Recovery_rollover request
+  | Checkpoint_and_rollover request -> P.Command.Recovery_checkpoint_rollover request
+  | Control_followup request -> P.Command.Recovery_followup request
+  | Note_delivery request -> P.Command.Recovery_note_delivery request
+  | Note_shares request -> P.Command.Recovery_note_shares request
+;;
+
+let request_selected_recovery selected command =
+  Selected_session.request selected (recovery_command command)
+;;
+
 let request_recovery t ~initialized_as command =
-  let command =
-    match command with
-    | Enable request -> P.Command.Recovery_enable request
-    | List_windows request -> P.Command.Recovery_windows request
-    | Query_history request -> P.Command.Recovery_history request
-    | Read_text request -> P.Command.Recovery_range request
-    | Read_asset request -> P.Command.Recovery_asset_read request
-    | Inspect_rollover request -> P.Command.Recovery_status request
-    | Request_rollover request -> P.Command.Recovery_rollover request
-    | Control_followup request -> P.Command.Recovery_followup request
-    | Note_shares request -> P.Command.Recovery_note_shares request
-  in
+  let command = recovery_command command in
   let check () =
     if Option.exists (initialization t) ~f:(phys_equal initialized_as)
     then Ok ()
-    else Error (P.Error.create Interrupted ~message:"recovery connection changed" ~retryable:false ())
+    else
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"recovery connection changed"
+           ~retryable:false
+           ())
   in
   with_request_lock t (fun () ->
     let open Result.Let_syntax in
@@ -1076,18 +1414,59 @@ let request_recovery t ~initialized_as command =
     result)
 ;;
 
+let delete_retained_session t ~initialized_as request =
+  with_request_lock t (fun () ->
+    if not (Option.exists (initialization t) ~f:(phys_equal initialized_as))
+    then
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:
+             "connection initialization changed before retained lifecycle admission"
+           ~retryable:false
+           ())
+    else (
+      match non_history_response (request_locked t (Session_retained_delete request)) with
+      | Ok (Session_retained_delete result) -> Ok result
+      | Ok _ ->
+        Error (P.Error.invalid_request "unexpected session.retained_delete result")
+      | Error _ as failure -> failure))
+;;
+
+let request_provider_observed t ~initialized_as request =
+  with_request_lock t (fun () ->
+    if Option.exists (initialization t) ~f:(phys_equal initialized_as)
+    then non_history_response (request_locked t (Provider_observed request))
+    else
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"connection initialization changed before provider admission"
+           ~retryable:false
+           ()))
+;;
+
 let pending_identity pending = pending.recovery_identity
 let pending_commands t = Eio.Mutex.use_ro t.mutex (fun () -> t.pending)
 
+let same_pending_authority item current =
+  match item.identity, current with
+  | Some original, Some (current : P.Initialize.Response.t) ->
+    P.Id.Server.equal original.server_id current.server_id
+    && P.Id.Principal.equal original.principal.id current.principal.id
+    &&
+      (match item.command with
+      | Session_retained_delete _ | Provider_observed _ ->
+        String.equal
+          original.principal.authentication_kind
+          current.principal.authentication_kind
+      | _ -> true)
+  | None, _ | _, None -> false
+;;
+
 let adopt_pending t pending =
   Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-    let same_identity item =
-      match item.identity, Atomic.get t.initialization with
-      | Some original, Some current ->
-        P.Id.Server.equal original.server_id current.server_id
-        && P.Id.Principal.equal original.principal.id current.principal.id
-      | None, _ | _, None -> false
-    in
+    let same_identity item = same_pending_authority item (initialization t) in
     if Atomic.get t.closed
     then Error (closed_error ())
     else if not (List.for_all pending ~f:same_identity)
@@ -1121,59 +1500,137 @@ let adopt_pending t pending =
         Ok ())))
 ;;
 
+let retained_receipt_matches_request
+      (request : P.Session_lifecycle.Retained_delete.t)
+      receipt
+  =
+  let expected_session =
+    P.Session_lifecycle.Retained_delete.reference request |> P.Session_ref.session_id
+  in
+  match request.policy, receipt with
+  | Remove, P.Command_receipt.Deleted_session session_id ->
+    P.Id.Session.equal expected_session session_id
+  | Archive, Session_mutation { session_id; mutation } ->
+    P.Id.Session.equal expected_session session_id
+    && Int64.equal
+         mutation.revision
+         (P.Session_lifecycle.Expected.session_revision request.expected)
+  | _, _ -> false
+;;
+
 let reconcile t pending =
-  let open Result.Let_syntax in
-  let%bind () =
-    match pending.identity, initialization t with
-    | Some original, Some current
-      when P.Id.Server.equal original.server_id current.server_id
-           && P.Id.Principal.equal original.principal.id current.principal.id -> Ok ()
-    | Some _, Some _ | None, _ | _, None ->
-      Error
-        (P.Error.create
-           Permission_denied
-           ~message:"receipt reconciliation requires the original host and principal"
-           ~retryable:false
-           ())
-  in
-  let query =
-    P.Command_receipt.Request.
-      { method_name = P.Command.method_name pending.command
-      ; original_params = P.Command.params pending.command
-      }
-  in
-  let%bind result = request_without_history t (Command_receipt query) in
-  match result with
-  | Command_receipt receipt ->
+  (* A concurrent adopter reads this ledger under the same request lock.
+     Keep the terminal receipt and retirement in one admission interval. *)
+  with_request_lock t (fun () ->
+    let open Result.Let_syntax in
+    let current = initialization t in
     let%bind () =
-      match pending.command, receipt with
-      | ( P.Command.Prompt_dependencies_update request
-        , P.Command_receipt.Committed (Prompt_dependencies_updated result) ) ->
-        if P.Prompt_dependency_selection.Update_result.matches_request result request
-        then Ok ()
-        else
+      if same_pending_authority pending current
+      then Ok ()
+      else
+        Error
+          (P.Error.create
+             Permission_denied
+             ~message:"receipt reconciliation requires the original host and principal"
+             ~retryable:false
+             ())
+    in
+    let%bind () =
+      match pending.command with
+      | Session_retained_delete request -> retained_lifecycle_admission current request
+      | Provider_observed request -> Provider_observation.admit current request
+      | _ -> Ok ()
+    in
+    let query =
+      P.Command_receipt.Request.
+        { method_name = P.Command.method_name pending.command
+        ; original_params = P.Command.params pending.command
+        }
+    in
+    let%bind result = non_history_response (request_locked t (Command_receipt query)) in
+    match result with
+    | Command_receipt receipt ->
+      let%bind () =
+        match pending.command, receipt with
+        | ( P.Command.Prompt_dependencies_update request
+          , P.Command_receipt.Committed (Prompt_dependencies_updated result) ) ->
+          if P.Prompt_dependency_selection.Update_result.matches_request result request
+          then Ok ()
+          else
+            Error
+              (P.Error.create
+                 Interrupted
+                 ~message:"dependency receipt does not match its original request"
+                 ~retryable:false
+                 ())
+        | P.Command.Prompt_dependencies_update _, P.Command_receipt.Committed _ ->
           Error
             (P.Error.create
                Interrupted
-               ~message:"dependency receipt does not match its original request"
+               ~message:"unexpected committed dependency receipt"
                ~retryable:false
                ())
-      | P.Command.Prompt_dependencies_update _, P.Command_receipt.Committed _ ->
-        Error
-          (P.Error.create
-             Interrupted
-             ~message:"unexpected committed dependency receipt"
-             ~retryable:false
-             ())
-      | _, _ -> Ok ()
-    in
-    (match receipt with
-     | Committed _ | Failed _ ->
-       Eio.Mutex.use_rw ~protect:true t.mutex (fun () ->
-         t.pending <- List.filter t.pending ~f:(fun item -> not (phys_equal item pending)))
-     | Missing | Unavailable | Pending _ -> ());
-    Ok receipt
-  | _ -> Error (P.Error.invalid_request "unexpected command receipt response")
+        | Session_resume request, Committed outcome ->
+          let expected = P.Session_lifecycle.Request.expected request in
+          (match outcome with
+           | Session_mutation { session_id; mutation }
+             when P.Id.Session.equal
+                    session_id
+                    (P.Session_ref.session_id
+                       (P.Session_lifecycle.Expected.reference expected))
+                  && Int64.equal
+                       mutation.revision
+                       (P.Session_lifecycle.Expected.session_revision expected) -> Ok ()
+           | _ ->
+             Error
+               (P.Error.create
+                  Interrupted
+                  ~message:"Resume receipt does not match the selected session revision."
+                  ~retryable:false
+                  ()))
+        | Session_delete request, Committed receipt ->
+          (match receipt with
+           | Deleted_session session_id
+             when P.Id.Session.equal request.session_id session_id -> Ok ()
+           | _ ->
+             Error
+               (P.Error.create
+                  Interrupted
+                  ~message:"delete receipt does not match its original session"
+                  ~retryable:false
+                  ()))
+        | Session_retained_delete request, Committed receipt ->
+          if retained_receipt_matches_request request receipt
+          then Ok ()
+          else
+            Error
+              (P.Error.create
+                 Interrupted
+                 ~message:"retained lifecycle receipt does not match its original request"
+                 ~retryable:false
+                 ())
+        | Provider_observed request, Committed outcome ->
+          if Provider_observation.receipt_matches request outcome
+          then Ok ()
+          else
+            Error
+              (P.Error.create
+                 Interrupted
+                 ~message:"provider receipt does not match its original observation"
+                 ~retryable:false
+                 ())
+        | Session_run_start request, Committed outcome ->
+          if Run_receipt_guard.receipt_matches ~initialized:current request outcome
+          then Ok ()
+          else Error (unmatched_run_receipt ())
+        | _, _ -> Ok ()
+      in
+      (match receipt with
+       | Committed _ | Failed _ ->
+         t.pending <- List.filter t.pending ~f:(fun item -> not (phys_equal item pending))
+       | Missing | Unavailable | Pending _ -> ());
+      Ok receipt
+    | _ -> Error (P.Error.invalid_request "unexpected command receipt response"))
 ;;
 
 let abandon_pending t pending =

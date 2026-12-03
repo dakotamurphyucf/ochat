@@ -56,6 +56,7 @@ type t =
   ; oauth : OR.t
   ; records : Owner_records.t
   ; intents : Command_intents.t
+  ; login_modes : Profile_admin.Template.t -> DTO.Login_mode.t list
   ; start_login :
       sw:Eio.Switch.t
       -> template:Profile_admin.Template.t
@@ -83,6 +84,7 @@ let owner_error = function
 
 let registry_error = function
   | C.Error.Authorization_denied -> DTO.Error.Denied
+  | Observation_changed -> DTO.Error.Observation_changed
   | Busy | Timed_out -> DTO.Error.Busy
   | Closed -> Closed
   | Publication_uncertain | Binding_unavailable -> Submission_uncertain
@@ -310,6 +312,7 @@ let create
       ~oauth
       ~owner_records
       ~command_intents
+      ~login_modes
       ~start_login
       ~authorize
       ~clock
@@ -343,6 +346,7 @@ let create
     ; oauth
     ; records = owner_records
     ; intents = command_intents
+    ; login_modes
     ; start_login
     ; authorize
     ; clock :> Eio.Time.Mono.ty Eio.Time.Mono.t
@@ -425,7 +429,46 @@ let finish_intent t intent result value =
   |> Result.map ~f:(fun () -> value)
 ;;
 
-let begin_login t ~actor (request : DTO.Login_request.t) =
+let login_modes t template =
+  match Profile_admin.Template.authentication template with
+  | Api_key -> []
+  | Direct_codex ->
+    let configured = t.login_modes template in
+    List.filter [ DTO.Login_mode.Browser; Device ] ~f:(fun mode ->
+      List.mem configured mode ~equal:DTO.Login_mode.equal)
+;;
+
+(* The service owns an immutable template catalog validated against the stored
+   descriptors. Its registry rejects a different on-disk incarnation under the
+   metadata lock before comparing the credential state. *)
+let binding_revision t template =
+  Profile_admin.Template.binding_revision template ~incarnation:t.incarnation
+  |> Result.map_error ~f:profile_error
+;;
+
+let credential_observation (value : DTO.Observation.t) =
+  match value.auth_epoch with
+  | None -> C.Absent
+  | Some auth_epoch ->
+    C.Present
+      { auth_epoch
+      ; credential_revision =
+          Option.map value.credential_revision ~f:DTO.Revision.to_string
+      }
+;;
+
+let observed_login_receipt t (flow : DTO.Flow_result.t) =
+  match flow.phase with
+  | Failed Observation_changed -> P.Command_receipt.Failed DTO.Observation.changed_error
+  | Completed -> Committed (Provider_login flow.flow)
+  | Pending | Interrupted | Expired | Cancelled | Failed _ ->
+    (match Hashtbl.find t.live (flow_key flow.flow) with
+     | Some live when Option.is_some live.challenge ->
+       Committed (Provider_login flow.flow)
+     | _ -> Unavailable)
+;;
+
+let begin_login_impl t ~actor ~admit ~observed ~params (request : DTO.Login_request.t) =
   let open Result.Let_syntax in
   let%bind () = check t actor Login request.profile in
   let%bind template =
@@ -435,18 +478,23 @@ let begin_login t ~actor (request : DTO.Login_request.t) =
   let%bind () =
     match Profile_admin.Template.authentication template with
     | Api_key -> Error DTO.Error.Invalid_request
-    | Direct_codex -> Ok ()
+    | Direct_codex ->
+      if
+        Option.is_none observed
+        || List.mem (login_modes t template) request.mode ~equal:DTO.Login_mode.equal
+      then Ok ()
+      else Error DTO.Error.Invalid_request
   in
   let%bind admission =
-    admit_intent
-      t
-      actor
-      request.idempotency_key
-      "provider.login.begin"
-      (DTO.Login_request.to_json request)
+    admit_intent t actor request.idempotency_key "provider.login.begin" params
   in
   let intent = original_intent admission in
-  let%bind existing = login_receipt t ~actor ~key:request.idempotency_key in
+  let%bind existing =
+    match Command_intents.Intent.committed intent with
+    | Some (Provider_login flow) -> Ok (Some DTO.Flow_result.{ flow; phase = Completed })
+    | Some _ -> Error DTO.Error.Store_unavailable
+    | None -> login_receipt t ~actor ~key:request.idempotency_key
+  in
   match existing with
   | Some result ->
     let%bind record =
@@ -455,7 +503,17 @@ let begin_login t ~actor (request : DTO.Login_request.t) =
     if
       DTO.Profile_id.equal result.flow.profile request.profile
       && DTO.Login_mode.equal (Owner_records.Record.mode record) request.mode
-    then finish_intent t intent (P.Command_receipt.Provider_login result.flow) result.flow
+    then (
+      match observed with
+      | None ->
+        finish_intent t intent (P.Command_receipt.Provider_login result.flow) result.flow
+      | Some _ ->
+        (match observed_login_receipt t result with
+         | Committed (Provider_login flow) ->
+           finish_intent t intent (P.Command_receipt.Provider_login flow) flow
+         | Failed error when DTO.Observation.is_changed_error error ->
+           Error DTO.Error.Observation_changed
+         | _ -> Error DTO.Error.Submission_uncertain))
     else Error DTO.Error.Invalid_request
   | None ->
     let%bind () =
@@ -518,7 +576,9 @@ let begin_login t ~actor (request : DTO.Login_request.t) =
     if not (DTO.Flow_id.equal actual.flow_id flow.flow_id)
     then (
       Private_storage.Lock.release flow_lease;
-      finish_intent t intent (P.Command_receipt.Provider_login actual) actual)
+      match observed with
+      | Some _ -> Error DTO.Error.Submission_uncertain
+      | None -> finish_intent t intent (P.Command_receipt.Provider_login actual) actual)
     else (
       let stop, stop_resolver = Eio.Promise.create () in
       let finished, finished_resolver = Eio.Promise.create () in
@@ -552,6 +612,11 @@ let begin_login t ~actor (request : DTO.Login_request.t) =
                 Eio.Switch.run (fun sw ->
                   match
                     OR.Acquisition.start
+                      ~authorize_begin:(fun () ->
+                        admit ()
+                        && (not t.closed)
+                        && authorized t actor ~operation:Login ~profile:request.profile)
+                      ?observed
                       t.oauth
                       ~registry:t.registry
                       ~sw
@@ -743,7 +808,7 @@ let project_flow t record =
          | Pending | Rejected | Unavailable -> Ok { result with phase = Interrupted }))
 ;;
 
-let status t ~actor (request : DTO.Status_request.t) =
+let status_impl t ~actor ~include_access (request : DTO.Status_request.t) =
   let open Result.Let_syntax in
   let%bind () =
     if t.closed
@@ -802,13 +867,28 @@ let status t ~actor (request : DTO.Status_request.t) =
         | Some (Unavailable Secret_unavailable) -> Secret_unavailable
         | Some (Unavailable Store_unavailable) -> Store_unavailable
       in
-      let%map credential_revision =
+      let%bind credential_revision =
         match Option.bind snapshot ~f:C.Host_snapshot.credential_revision with
         | None -> Ok None
         | Some revision ->
           DTO.Revision.of_string revision
           |> Result.map_error ~f:(fun _ -> DTO.Error.Store_unavailable)
           |> Result.map ~f:Option.some
+      in
+      let%map access =
+        if include_access
+        then (
+          let%map binding_revision = binding_revision t template in
+          let allows operation = authorized t actor ~operation ~profile in
+          Some
+            { DTO.Access.binding_revision
+            ; login_modes = (if allows Login then login_modes t template else [])
+            ; challenge = allows Challenge
+            ; cancel = allows Cancel
+            ; logout = allows Logout
+            ; select = allows Select
+            })
+        else Ok None
       in
       { DTO.Status_result.profile
       ; account =
@@ -818,6 +898,7 @@ let status t ~actor (request : DTO.Status_request.t) =
       ; last_failure = None
       ; auth_epoch = Option.map snapshot ~f:C.Host_snapshot.epoch
       ; credential_revision
+      ; access
       })
     |> Result.all
   in
@@ -844,8 +925,16 @@ let status t ~actor (request : DTO.Status_request.t) =
   in
   { DTO.Status_result.server_id = t.server_id
   ; setup_required = false
-  ; profiles
-  ; flows
+  ; profiles =
+      List.filter profiles ~f:(fun row ->
+        (not include_access) || authorized t actor ~operation:Status ~profile:row.profile)
+  ; flows =
+      List.filter flows ~f:(fun (flow : DTO.Flow_result.t) ->
+        (* A failed observation never admitted this reservation as a flow. The
+           original owner can read the rejection through its command receipt. *)
+        (not (DTO.Flow_result.equal_phase flow.phase (Failed Observation_changed)))
+        && ((not include_access)
+            || authorized t actor ~operation:Status ~profile:flow.flow.profile))
   ; selection =
       (if authorized t actor ~operation:Status ~profile:selection.profile
        then Some selection
@@ -909,7 +998,16 @@ let enroll_private_key_impl t ~actor ~profile ~operation ~sw ~read =
   configuration_result t profile operation
 ;;
 
-let logout_impl t ~actor ~sw ~operation ~mode (request : DTO.Logout_request.t) =
+let logout_impl
+      t
+      ~actor
+      ~sw
+      ~operation
+      ~mode
+      ~admit
+      ~observed
+      (request : DTO.Logout_request.t)
+  =
   let open Result.Let_syntax in
   let%bind () = check t actor Logout request.profile in
   let%bind template =
@@ -922,7 +1020,10 @@ let logout_impl t ~actor ~sw ~operation ~mode (request : DTO.Logout_request.t) =
   let%bind removal =
     C.disable_with_operation
       ~authorize_disable:(fun () ->
-        (not t.closed) && authorized t actor ~operation:Logout ~profile:request.profile)
+        admit ()
+        && (not t.closed)
+        && authorized t actor ~operation:Logout ~profile:request.profile)
+      ?observed
       t.registry
       ~sw
       ~clock:t.clock
@@ -934,39 +1035,42 @@ let logout_impl t ~actor ~sw ~operation ~mode (request : DTO.Logout_request.t) =
       ~reason:Logout
     |> Result.map_error ~f:registry_error
   in
-  let local =
-    Hashtbl.data t.live
-    |> List.filter ~f:(fun live ->
-      M.Id.equal (Owner_records.Record.binding live.record) binding)
+  let%bind retired_live =
+    match removal.retired_candidate with
+    | None -> Ok false
+    | Some operation ->
+      let matches record = M.Id.equal (Owner_records.Record.operation record) operation in
+      Option.iter
+        (Hashtbl.find t.live (M.Id.to_string operation))
+        ~f:(fun live ->
+          if matches live.record
+          then (
+            stop_live live;
+            join_live live));
+      let%bind records =
+        Owner_records.list t.records |> Result.map_error ~f:owner_error
+      in
+      (match List.find records ~f:matches with
+       | None -> Ok false
+       | Some record ->
+         Owner_records.is_live t.records (Owner_records.Record.result record).flow
+         |> Result.map_error ~f:owner_error)
   in
-  List.iter local ~f:stop_live;
-  List.iter local ~f:join_live;
-  let%bind records = Owner_records.list t.records |> Result.map_error ~f:owner_error in
-  let%bind foreign_live =
-    List.filter records ~f:(fun record ->
-      M.Id.equal (Owner_records.Record.binding record) binding)
-    |> List.map ~f:(fun record ->
-      Owner_records.is_live t.records (Owner_records.Record.result record).flow
-      |> Result.map_error ~f:owner_error)
-    |> Result.all
-    |> Result.map ~f:(List.exists ~f:Fn.id)
-  in
-  let%bind () = Bridge.synchronize t.bridge |> Result.map_error ~f:bridge_error in
-  let%map snapshot = snapshot_for t binding in
+  let%map () = Bridge.synchronize t.bridge |> Result.map_error ~f:bridge_error in
   let drain =
     match removal.cleanup.drain with
-    | C.Status.Drained when not foreign_live -> DTO.Logout_result.Drained
+    | C.Status.Drained when not retired_live -> DTO.Logout_result.Drained
     | _ -> Pending
   in
   let cleanup_pending =
-    foreign_live
+    retired_live
     ||
     match removal.cleanup.secrets with
     | Clean -> false
     | _ -> true
   in
   { DTO.Logout_result.profile = request.profile
-  ; auth_epoch = C.Host_snapshot.epoch snapshot
+  ; auth_epoch = removal.auth_epoch
   ; drain
   ; cleanup_pending
   }
@@ -1080,16 +1184,19 @@ let configure_environment t ~actor (request : DTO.Environment_request.t) =
     finish_intent t intent (P.Command_receipt.Provider_configuration result) result
 ;;
 
-let logout t ~actor ~sw (request : DTO.Logout_request.t) =
+let logout_with_intent
+      t
+      ~actor
+      ~sw
+      ~admit
+      ~observed
+      ~params
+      (request : DTO.Logout_request.t)
+  =
   let open Result.Let_syntax in
   let%bind () = check t actor Logout request.profile in
   let%bind admission =
-    admit_intent
-      t
-      actor
-      request.idempotency_key
-      "provider.logout"
-      (DTO.Logout_request.to_json request)
+    admit_intent t actor request.idempotency_key "provider.logout" params
   in
   let%bind replay =
     replay_committed admission (function
@@ -1105,6 +1212,8 @@ let logout t ~actor ~sw (request : DTO.Logout_request.t) =
         t
         ~actor
         ~sw
+        ~admit
+        ~observed
         ~operation:(Command_intents.Intent.operation intent)
         ~mode:
           (match admission with
@@ -1160,12 +1269,95 @@ let enroll_private_key t ~actor ~profile ~key ~source_reference ~sw ~read =
     finish_intent t intent (P.Command_receipt.Provider_configuration result) result
 ;;
 
+let begin_login t ~actor request =
+  begin_login_impl
+    t
+    ~actor
+    ~admit:(fun () -> true)
+    ~observed:None
+    ~params:(DTO.Login_request.to_json request)
+    request
+;;
+
+let authorizes_status t ~actor ~profile =
+  Result.is_ok (check t actor Status profile)
+  && Result.is_ok (Profile_admin.find_template t.profiles profile)
+;;
+
+let status t ~actor request = status_impl t ~actor ~include_access:false request
+
+let logout t ~actor ~sw request =
+  logout_with_intent
+    t
+    ~actor
+    ~sw
+    ~admit:(fun () -> true)
+    ~observed:None
+    ~params:(DTO.Logout_request.to_json request)
+    request
+;;
+
+let dispatch_observed t ~actor ~admit ~sw command =
+  let open Result.Let_syntax in
+  let ensure_current () =
+    if admit () && Actor.is_current actor then Ok () else Error DTO.Error.Denied
+  in
+  let expected operation (observation : DTO.Observation.t) =
+    let%bind () = check t actor operation observation.profile in
+    let%bind template =
+      Profile_admin.find_template t.profiles observation.profile
+      |> Result.map_error ~f:profile_error
+    in
+    let%bind revision = binding_revision t template in
+    if
+      P.Id.Server.equal observation.server_id t.server_id
+      && DTO.Binding_revision.equal observation.binding_revision revision
+    then Ok (Some (credential_observation observation))
+    else Error DTO.Error.Observation_changed
+  in
+  let%bind () = ensure_current () in
+  match command with
+  | DTO.Observed_request.Status request ->
+    let%bind status = status_impl t ~actor ~include_access:true request in
+    let%map () = ensure_current () in
+    P.Method_result.Provider_status status
+  | Login { observation; mode; idempotency_key } ->
+    let%bind observed = expected Login observation in
+    let%map result =
+      begin_login_impl
+        t
+        ~actor
+        ~admit
+        ~observed
+        ~params:(DTO.Observed_request.to_json command)
+        { profile = observation.profile; mode; idempotency_key }
+    in
+    P.Method_result.Provider_login_begin result
+  | Logout { observation; idempotency_key } ->
+    let%bind observed = expected Logout observation in
+    let%map result =
+      logout_with_intent
+        t
+        ~actor
+        ~sw
+        ~admit
+        ~observed
+        ~params:(DTO.Observed_request.to_json command)
+        { profile = observation.profile; idempotency_key }
+    in
+    P.Method_result.Provider_logout result
+;;
+
 let command_receipt t ~actor command =
   let open Result.Let_syntax in
   let%bind identity =
     match command with
     | P.Command.Provider_login_begin request ->
       Ok (DTO.Operation.Login, request.profile, request.idempotency_key)
+    | Provider_observed (Login { observation; idempotency_key; _ }) ->
+      Ok (Login, observation.profile, idempotency_key)
+    | Provider_observed (Logout { observation; idempotency_key }) ->
+      Ok (Logout, observation.profile, idempotency_key)
     | Provider_login_cancel request ->
       Ok (Cancel, request.flow.profile, request.idempotency_key)
     | Provider_logout request -> Ok (Logout, request.profile, request.idempotency_key)
@@ -1192,6 +1384,12 @@ let command_receipt t ~actor command =
      | Some result -> Ok (P.Command_receipt.Committed result)
      | None ->
        (match command with
+        | Provider_observed (Login _) ->
+          let%map flow = login_receipt t ~actor ~key in
+          Option.value_map
+            flow
+            ~default:P.Command_receipt.Unavailable
+            ~f:(observed_login_receipt t)
         | Provider_login_begin _ ->
           let%bind flow = login_receipt t ~actor ~key in
           (match flow with

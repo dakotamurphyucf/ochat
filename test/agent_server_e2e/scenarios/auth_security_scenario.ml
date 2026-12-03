@@ -609,6 +609,7 @@ let scope_attach client session_id after_sequence key =
         ; requested_mode = Read_only
         ; subscribe = true
         ; after_sequence
+        ; history_budget = None
         ; reclaim_token = None
         ; idempotency_key = scope_key key
         })

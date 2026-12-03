@@ -51,6 +51,14 @@ module Prepared : sig
   type t
 
   val entries : t -> Agent_session.Prompt_catalog.entry list
+
+  (** Admit the required definitions before publication. An absent, disabled or
+      unavailable definition returns a bounded operator diagnostic. *)
+  val require_ready
+    :  t
+    -> Agent_protocol.Id.Prompt_definition.t list
+    -> (unit, Agent_protocol.Error.t) Result.t
+
   val previous_history : t -> Prompt_catalog_publication.History.t
   val history : t -> Prompt_catalog_publication.History.t
 end

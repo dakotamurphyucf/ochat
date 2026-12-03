@@ -306,6 +306,7 @@ type t =
       -> Agent_session.Recovery_history_native_service.t
   ; protected_source_authority : Inference_runtime.Protected_delivery.Lease.Authority.t
   ; recovery_asset_submissions : Recovery_asset_submission.t
+  ; mutable recovery_note_delivery : Recovery_note_delivery_service.t option
   ; generated_creation_mutex : Eio.Mutex.t
   ; idempotency_store : Agent_store.Idempotency_store.t
   ; blob_store : Agent_store.Blob_store.t
@@ -480,7 +481,9 @@ let permission_profile_revision t digest =
        ~error:
          (unavailable
             Configuration_invalid
-            "the session's pinned permission profile revision is unavailable")
+            "the session's pinned permission profile revision is unavailable. Reopen \
+             the host with the original authorized permission profile or choose another \
+             session.")
 ;;
 
 let rewrite_session_workspace_path ~final_directory instance =
@@ -1919,25 +1922,18 @@ let check_extension_native actor_ref profile invocation =
   actor, state
 ;;
 
+module Protected_approval = Agent_session.Native_tool_dispatch.Protected_approval
+
 type extension_native_approval_input =
   | Ordinary of Jsonaf.t
-  | Protected of Jsonaf.t
+  | Protected of Protected_approval.t
 
 let extension_native_approval_input (invocation : Agent_protocol.Invocation.t) binding =
-  let module C = Chat_response.Tool_capability in
-  let module H = Agent_protocol.Host_invocation in
-  match C.result_contract binding with
+  match Chat_response.Tool_capability.result_contract binding with
   | Native_output | Invocation_v1 -> Ok (Ordinary invocation.context.input)
   | Protected_recovery_v1 ->
-    let open Result.Let_syntax in
-    let%bind call = H.of_conversation invocation in
-    let%map input =
-      Agent_session.Protected_native_call.input (H.context call) ~binding
-      |> Result.of_option
-           ~error:
-             (unavailable Permission_denied "protected approval input is unavailable")
-    in
-    Protected input
+    Protected_approval.prepare invocation ~binding
+    |> Result.map ~f:(fun stamp -> Protected stamp)
 ;;
 
 let extension_native_permission_identity
@@ -1947,12 +1943,12 @@ let extension_native_permission_identity
       binding
       input
   =
-  let context = invocation.context in
-  let resource_fingerprint =
-    Chat_response.Tool_capability.permission_fingerprint binding
-  in
   match input with
   | Ordinary input ->
+    let context = invocation.context in
+    let resource_fingerprint =
+      Chat_response.Tool_capability.permission_fingerprint binding
+    in
     String.concat
       ~sep:"\000"
       [ "ochat.native-permission.v2"
@@ -1964,18 +1960,11 @@ let extension_native_permission_identity
       ]
     |> Chatmd_shell_spec.Source_ref.digest
     |> Result.return
-  | Protected input ->
-    Agent_store.Session_store.protected_approval_identity
-      t.store
-      ~session_id:context.session_id
-      ~generation:context.generation
+  | Protected stamp ->
+    Protected_approval.identity
+      stamp
+      ~store:t.store
       ~profile_revision:profile.revision_digest
-      ~tool_name:context.tool_name
-      ~tool_revision:context.implementation_revision
-      ~resource_fingerprint
-      ~input
-    |> Result.map_error ~f:(fun _ ->
-      unavailable Permission_denied "protected approval identity is unavailable")
 ;;
 
 let authorize_extension_native t actor_ref profile native invocation binding =
@@ -14050,6 +14039,7 @@ let recover_open_handle_with_selection
       ?original_actor
       ?(prepare_parent_policy = fun () -> Ok Loaded_only)
       ?(selection = Explicit_recovery Ordinary_recovery)
+      ?before_recovery
       t
       handle
   =
@@ -14062,6 +14052,11 @@ let recover_open_handle_with_selection
       ~capacity:None
   in
   Session_registry.with_recovered_owner t.registry owner (fun () ->
+    let%bind () =
+      match before_recovery with
+      | None -> Ok ()
+      | Some check -> check handle
+    in
     let%bind () = require_seed_success t handle in
     let%bind parent_policy = prepare_parent_policy () in
     let%bind lifecycle_observation =
@@ -14374,7 +14369,7 @@ type archive_validation =
   | Validate_archives
   | Defer_archive_reads
 
-let read_owned_session_with_archives t handle archive_validation =
+let read_owned_session_with_archives ?(check_source = true) t handle archive_validation =
   let open Result.Let_syntax in
   let%bind metadata =
     Agent_store.Session_store.Handle.metadata_checked handle
@@ -14420,8 +14415,9 @@ let read_owned_session_with_archives t handle archive_validation =
   let state = Agent_session.Session_persistence.Restored.state restored in
   let%map () =
     match state.spec.protocol.prompt with
-    | Generated _ -> lookup_state_source t state |> Result.map ~f:(fun _ -> ())
-    | Catalog _ | Local_path _ -> Ok ()
+    | Generated _ when check_source ->
+      lookup_state_source t state |> Result.map ~f:(fun _ -> ())
+    | Generated _ | Catalog _ | Local_path _ -> Ok ()
   in
   state
 ;;
@@ -14538,6 +14534,11 @@ let with_read_handle t index_entry f =
 ;;
 
 let read_session t index_entry = with_read_handle t index_entry (read_owned_session t)
+
+let read_indexed_recovery_notes t indexed =
+  with_read_handle t indexed (fun handle ->
+    read_owned_session_with_archives ~check_source:false t handle Defer_archive_reads)
+;;
 
 let read_recurrence_snapshot t ~actor ~authorize ~request indexed =
   let open Result.Let_syntax in
@@ -14690,7 +14691,55 @@ module Recovery_history = struct
     | Range of P.Error.t
   [@@deriving sexp_of]
 
-  let inspect_rollover t ~on_release ~actor ~authorize ~authorize_writer ~authorize_force
+  let source_checkpoint t =
+    let clock = Eio.Stdenv.mono_clock t.env in
+    let started = Eio.Time.Mono.now clock in
+    fun () ->
+      if
+        Mtime.Span.compare
+          (Mtime.span started (Eio.Time.Mono.now clock))
+          (Mtime.Span.of_uint64_ns 5_000_000_000L)
+        >= 0
+      then raise Eio.Time.Timeout
+  ;;
+
+  let context_facts t ~on_release ~authorize (request : P.Recovery_context_facts.t) =
+    let module O = Agent_session.Session_actor.Resource_observation in
+    let module Projection = Agent_session.Recovery_context_facts_projection in
+    let open Result.Let_syntax in
+    let denied () = unavailable Permission_denied "context window facts are unavailable" in
+    let changed () =
+      P.Error.create Conflict ~message:"context window facts changed before release"
+        ~retryable:true ()
+    in
+    let checkpoint = source_checkpoint t in
+    Recovery_source_host.with_observed_source t request.session ~authorize
+      ~f:(fun handle ~observation ~current ~check_owner ->
+        let%map facts, accepted =
+          Projection.read t.store ~handle ~checkpoint ~current
+            ~max_frame_bytes:t.limits.snapshot_payload_limit
+            ~max_payload_bytes:t.limits.max_journal_payload
+            request
+        in
+        let check () =
+          let%bind () = check_owner () |> Result.map_error ~f:(fun _ -> denied ()) in
+          let%bind latest = O.check_recovery_current observation in
+          let%bind () = authorize latest in
+          if phys_equal latest accepted then Ok () else Error (changed ())
+        in
+        on_release check;
+        facts)
+    |> Result.map_error ~f:(function
+      | Source.Denied -> denied ()
+      | Source.Stale -> changed ()
+      | Limit | Budget_exhausted ->
+        unavailable Resource_limit "context window facts exceed source examination limits"
+      | Unavailable | Withdrawn | Expired | Missing | Corrupt | Unsupported ->
+        P.Error.create Interrupted ~message:"context window facts could not be verified"
+          ~retryable:true ())
+  ;;
+
+  let inspect_rollover t ~on_release ~checkpoint_control ~actor ~authorize ~authorize_writer ~authorize_force
         (request : P.Recovery_rollover_control.Inspect.t) =
     let module A = Agent_session.Session_actor in
     let module Status = P.Recovery_rollover_control.Status in
@@ -14704,7 +14753,7 @@ module Recovery_history = struct
         ~f:(fun _handle ~observation ~current ~check_owner ->
           let inspect () =
             A.inspect_context_rollover
-              observation ~actor ~authorize ~authorize_writer ~authorize_force request
+              observation ~checkpoint_control ~actor ~authorize ~authorize_writer ~authorize_force request
           in
           let outcome = inspect () in
           let%map _ = current () |> Result.map_error ~f:(fun _ -> Source.Denied) in
@@ -14806,16 +14855,7 @@ module Recovery_history = struct
       P.Recovery_window.Citation.scope citation |> P.Recovery_window.Scope.session
     in
     let authorize = authorize selection view in
-    let clock = Eio.Stdenv.mono_clock t.env in
-    let started = Eio.Time.Mono.now clock in
-    let checkpoint () =
-      if
-        Mtime.Span.compare
-          (Mtime.span started (Eio.Time.Mono.now clock))
-          (Mtime.Span.of_uint64_ns 5_000_000_000L)
-        >= 0
-      then raise Eio.Time.Timeout
-    in
+    let checkpoint = source_checkpoint t in
     let open Result.Let_syntax in
     let%bind range =
       Recovery_source_host.with_observed_source
@@ -15554,6 +15594,53 @@ module Recovery_note_shares = struct
       ~f
   ;;
 
+  let prepare_selected_read t ~(recipient : Session_registry.entry) ~access reference =
+    let open Result.Let_syntax in
+    let source = Share.Reference.source reference in
+    let source_id = P.Session_ref.session_id source in
+    let%bind recipient_session = session t recipient |> hide_denial in
+    let%bind reader =
+      Actor.reader_for_selected_operator
+        recipient.actor
+        ~access
+        ~check_owner:(check_owner t recipient ~session:recipient_session)
+      |> hide_denial
+    in
+    if
+      (not (P.Id.Server.equal (S.server_id t.store) (P.Session_ref.server_id source)))
+      || P.Session_ref.equal source recipient_session
+    then unavailable ()
+    else (
+      let prepare () =
+        match Session_registry.find t.registry source_id with
+        | Some entry ->
+          let%map disclosure =
+            Actor.select entry.actor ~check_owner:(check_owner t entry ~session:source)
+              ~reader reference
+          in
+          fun () -> Actor.materialize disclosure
+        | None ->
+          let%map disclosure, current =
+            Session_registry.read_indexed_checked t.registry source_id ~f:(fun indexed ->
+              let%bind state = read_indexed_recovery_notes t indexed in
+              let observed = Agent_session.Session_state.summary state in
+              if
+                P.Id.Session.equal observed.id source_id
+                && Int.equal observed.generation indexed.session.generation
+                && Int64.equal observed.revision indexed.session.revision
+              then
+                Actor.select_indexed state ~owner:source ~reader ~now:(fun () -> now t) reference
+              else unavailable ())
+          in
+          fun () ->
+            let%bind () = current () in
+            Actor.materialize disclosure
+      in
+      let timeout = Eio.Time.Timeout.seconds (Eio.Stdenv.mono_clock t.env) 5. in
+      try Eio.Time.Timeout.run_exn timeout prepare |> hide_denial with
+      | Eio.Time.Timeout -> unavailable ())
+  ;;
+
   let with_operation_disclosure t ~recipient ~operation_id reference ~f =
     with_reader_disclosure
       t
@@ -15748,13 +15835,13 @@ let acquire_native_metadata_target t session_id =
       else Error (unavailable Permission_denied "native metadata target changed identity"))
 ;;
 
-let preview_recurrence_authored_target
+let with_authored_target_capabilities
       t
       (entry : Session_registry.entry)
       ~actor
       ~authorize
-      ~name
-      ~mode
+      ~prepare
+      ~verify
   =
   let module A = Agent_session in
   let module P = Agent_protocol in
@@ -15807,18 +15894,10 @@ let preview_recurrence_authored_target
          | Error error -> raise (Guard.Denied error)
        in
        let captured =
-         try
-           Recurrence_authored_source.capture
-             t.authored_resources
-             ~state:before
-             ~public
-             ~name
-             ~mode
-             ~checkpoint
-         with
+         try prepare ~state:before ~public ~checkpoint with
          | Guard.Denied error -> Error error
        in
-       let%bind target = captured in
+       let%bind captured = captured in
        let%bind current = read () in
        let spec state =
          A.Session_state_document.project_spec
@@ -15836,21 +15915,39 @@ let preview_recurrence_authored_target
            Error
              (unavailable Conflict "authored preview source or parent selectors changed")
        in
-       let%bind prepared = Authored_resources.find t.authored_resources ~public ~name in
-       let%bind () =
-         match A.Recurrence_target.view target with
-         | Fresh_child { artifact; source_kind = Authored_tool selector; _ } ->
-           Recurrence_authored_source.check_artifact
-             prepared
-             ~selector
-             ~artifact:(Agent_store.Captured_prompt_artifact.value artifact)
-         | Fresh_child { source_kind = Artifact; _ } | Existing_session _ ->
-           Error
-             (unavailable Invalid_state "authored preview returned another source family")
-       in
+       let%bind () = verify ~public captured in
        let%map () = check_read () in
-       target)
+       captured)
   |> Runtime_owner.Scope_outcome.resume
+;;
+
+let preview_recurrence_authored_target t entry ~actor ~authorize ~name ~mode =
+  let module A = Agent_session in
+  let open Result.Let_syntax in
+  with_authored_target_capabilities
+    t
+    entry
+    ~actor
+    ~authorize
+    ~prepare:(fun ~state ~public ~checkpoint ->
+      Recurrence_authored_source.capture
+        t.authored_resources
+        ~state
+        ~public
+        ~name
+        ~mode
+        ~checkpoint)
+    ~verify:(fun ~public target ->
+      let%bind prepared = Authored_resources.find t.authored_resources ~public ~name in
+      match A.Recurrence_target.view target with
+      | Fresh_child { artifact; source_kind = Authored_tool selector; _ } ->
+        Recurrence_authored_source.check_artifact
+          prepared
+          ~selector
+          ~artifact:(Agent_store.Captured_prompt_artifact.value artifact)
+      | Fresh_child { source_kind = Artifact; _ } | Existing_session _ ->
+        Error
+          (unavailable Invalid_state "authored preview returned another source family"))
 ;;
 
 let recover_owned_session t handle ~actor =
@@ -15868,7 +15965,7 @@ let recover_owned_session t handle ~actor =
     handle
 ;;
 
-let recover_index_entry_with_selection t ~selection index_entry =
+let recover_index_entry_with_selection t ~selection ?before_recovery index_entry =
   let session_id = index_entry.Agent_store.Session_index.Entry.session.id in
   let handle_result =
     Agent_store.Session_store.open_session
@@ -15882,11 +15979,58 @@ let recover_index_entry_with_selection t ~selection index_entry =
   in
   match handle_result with
   | Error _ as failure -> failure
-  | Ok handle -> recover_open_handle_with_selection ~selection t handle
+  | Ok handle ->
+    let before_recovery =
+      Option.map before_recovery ~f:(fun check handle ->
+        check handle ~read_state:(fun () ->
+          (* Establish the exact incarnation before seed reconciliation or tail
+             repair. Ordinary recovery then validates archives and source. *)
+          read_owned_session_with_archives
+            ~check_source:false
+            t
+            handle
+            Defer_archive_reads))
+    in
+    recover_open_handle_with_selection ~selection ?before_recovery t handle
 ;;
 
-let recover_registered_session t index_entry =
-  recover_index_entry_with_selection t ~selection:Registered_recovery index_entry
+module Recovery_note_delivery = struct
+  module W = Agent_protocol.Recovery_note_delivery_control
+  type 'a checked = 'a Recovery_note_delivery_service.checked
+
+  let service t =
+    match t.recovery_note_delivery with
+    | Some service -> service
+    | None ->
+      let service =
+        Recovery_note_delivery_service.create
+          ~env:t.env
+          ~store:t.store
+          ~registry:t.registry
+          ~now:(fun () -> now t)
+          ~recover_target:
+            (recover_index_entry_with_selection
+               t
+               ~selection:(Explicit_recovery Metadata_target_recovery))
+          ~read_indexed:(read_indexed_recovery_notes t)
+          ~check_registered_owner:(check_recovery_source_owner t)
+      in
+      t.recovery_note_delivery <- Some service;
+      service
+  ;;
+
+  let observe t = Recovery_note_delivery_service.observe (service t)
+  let deliver t = Recovery_note_delivery_service.deliver (service t)
+  let issued t = Recovery_note_delivery_service.issued (service t)
+  let received t = Recovery_note_delivery_service.received (service t)
+end
+
+let recover_registered_session t ?before_recovery index_entry =
+  recover_index_entry_with_selection
+    t
+    ~selection:Registered_recovery
+    ?before_recovery
+    index_entry
 ;;
 
 let recover_session t index_entry =
@@ -16859,12 +17003,19 @@ let check_child_pre_link_runtime record (entry : Session_registry.entry) =
   else Error (corrupt "unlinked child already has a loaded runtime")
 ;;
 
+type manual_child_admission =
+  { check_current : unit -> (unit, Agent_protocol.Error.t) result
+  ; check_state : Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result
+  ; reserving : unit -> unit
+  }
+
 let create_delegated_session
       ?(start_immediately = false)
       ?(lifetime = Owned)
       ?invocation_owner
       ?native_callback
       ?origin_preparation
+      ?manual_admission
       t
       ~parent_session_id
       ~idempotency_key
@@ -16965,6 +17116,10 @@ let create_delegated_session
         (* Publication calls this from the actor checkpoint. The runtime lease
            retains the captured immutable policy source; never reacquire its owner
            here, since the idle scheduler may hold it while waiting for this actor. *)
+        let%bind () =
+          Option.value_map manual_admission ~default:(Ok ()) ~f:(fun admission ->
+            admission.check_state current)
+        in
         let%bind fingerprint = fingerprint current in
         let%bind () =
           match invocation_owner with
@@ -16992,6 +17147,10 @@ let create_delegated_session
       in
       let%bind () = check_immediate_parent ~fingerprint:strict_fingerprint before in
       let check_native () =
+        let%bind () =
+          Option.value_map manual_admission ~default:(Ok ()) ~f:(fun admission ->
+            admission.check_current ())
+        in
         Option.value_map
           native_callback
           ~default:(Ok ())
@@ -17087,6 +17246,8 @@ let create_delegated_session
       in
       let%bind bound, child_session_id, transaction_id, goal_origin =
         match existing with
+        | Some _ when Option.is_some manual_admission ->
+          Error (unavailable Conflict "fresh Run already has an original child")
         | Some record ->
           Ok
             ( None
@@ -17140,12 +17301,17 @@ let create_delegated_session
             Invalid_request
             (Sexp.to_string_hum (Inference_runtime.Preparation_error.sexp_of_t error)))
       in
+      let execution_host, liveness =
+        match manual_admission, before.spec.protocol.execution_host with
+        | Some _, Embedded -> P.Session.Embedded, P.Session.Process_bound
+        | _ -> Daemon, Detached
+      in
       let%bind protocol =
         P.Session.Spec.create
-          ~execution_host:Daemon
+          ~execution_host
           ~prompt:(Generated artifact.revision_id)
           ~workspace:before.spec.protocol.workspace
-          ~liveness:Detached
+          ~liveness
           ~persistence:Durable
           ~permission_profile:before.spec.permission_profile
           ~start_immediately
@@ -17173,18 +17339,34 @@ let create_delegated_session
       Eio.Fiber.check ();
       let%bind () = recheck_eligibility () in
       Eio.Cancel.protect (fun () ->
+        let module Guard = struct
+          exception Denied of P.Error.t
+        end
+        in
+        let before_write =
+          Option.map manual_admission ~f:(fun admission () ->
+            match admission.check_current () with
+            | Ok () -> admission.reserving ()
+            | Error error -> raise (Guard.Denied error))
+        in
         let%bind reservation =
-          D.reserve
-            ledger
-            ~key
-            ~request_sha256:source.request_sha256
-            ~admission:candidate
-            ~max_records:t.limits.delegation_recovery_max_count
-            ~max_bytes:t.limits.delegation_recovery_max_bytes
-          |> Result.map_error ~f:protocol_of_store
+          try
+            D.reserve
+              ?before_write
+              ledger
+              ~key
+              ~request_sha256:source.request_sha256
+              ~admission:candidate
+              ~max_records:t.limits.delegation_recovery_max_count
+              ~max_bytes:t.limits.delegation_recovery_max_bytes
+            |> Result.map_error ~f:protocol_of_store
+          with
+          | Guard.Denied error -> Error error
         in
         let%bind record =
           match reservation with
+          | Replay _ when Option.is_some manual_admission ->
+            Error (unavailable Conflict "fresh Run already has an original child")
           | (New record | Replay record) when Option.is_none record.revocation ->
             Ok record
           | New _ | Replay _ ->
@@ -18348,6 +18530,208 @@ let create_authored_session
     ~idempotency_key
     ~display_name:None
     ~prepare_source
+;;
+
+let supports_fresh_authored_runs t = t.qualify_chatml_extensions
+
+let check_fresh_parent t ~actor ~parent ~owns_writer ~attachment_id state =
+  let module P = Agent_protocol in
+  let module A = Agent_session in
+  let open Result.Let_syntax in
+  let principal = Operator_authorization.principal actor in
+  let%bind () =
+    if
+      Operator_authorization.is_current actor
+      && P.Principal.has_scope principal View_session_transcript
+      && P.Principal.has_scope principal Create_sessions
+      && P.Principal.has_scope principal Send_messages
+      && Option.exists
+           state.A.Session_state.identity.creating_principal
+           ~f:(P.Id.Principal.equal principal.id)
+      && Authorization.session_visible_to principal (A.Session_state.summary state)
+      && owns_writer ()
+    then Ok ()
+    else
+      Error (unavailable Permission_denied "fresh Run requires the current parent writer")
+  in
+  let%bind () =
+    if
+      P.Id.Server.equal
+        (P.Session_ref.server_id parent.P.Fresh_run.Parent.session)
+        (Agent_store.Session_store.server_id t.store)
+      && P.Id.Session.equal
+           (P.Session_ref.session_id parent.session)
+           state.identity.session_id
+      && Int.equal parent.generation state.identity.generation
+    then Ok ()
+    else Error (unavailable Conflict "fresh Run parent has changed")
+  in
+  let%bind writer =
+    A.Writer_attachment.require state ~attachment_id ~now:(fun () -> now t)
+  in
+  match writer.owner_lease, state.lifecycle.desired, state.halted, state.failure with
+  | Some lease, Running, false, None
+    when Option.exists lease.principal_id ~f:(P.Id.Principal.equal principal.id) -> Ok ()
+  | None, Running, false, None -> Ok ()
+  | _ -> Error (unavailable Permission_denied "fresh Run parent no longer admits work")
+;;
+
+let fresh_run_offers t entry ~actor ~parent ~attachment_id ~owns_writer =
+  let module P = Agent_protocol in
+  let module C = Chat_response.Tool_capability in
+  let open Result.Let_syntax in
+  let authorize = check_fresh_parent t ~actor ~parent ~attachment_id ~owns_writer in
+  with_authored_target_capabilities
+    t
+    entry
+    ~actor
+    ~authorize
+    ~prepare:(fun ~state ~public ~checkpoint ->
+      let candidates =
+        C.references public
+        |> List.map ~f:(fun binding -> binding.C.name)
+        |> List.sort ~compare:String.compare
+      in
+      let capture worker mode =
+        Fresh_run_source.capture
+          t.authored_resources
+          ~parent
+          ~state
+          ~public
+          ~worker
+          ~mode
+          ~checkpoint
+      in
+      let%map _, offers =
+        List.fold_result candidates ~init:(0, []) ~f:(fun initial worker ->
+          List.fold_result
+            [ P.Run.Mode.Single_turn; Workflow ]
+            ~init:initial
+            ~f:(fun (count, offers) mode ->
+              match capture worker mode with
+              | Ok (offer, _) when count < P.Fresh_run.max_offers ->
+                Ok (count + 1, offer :: offers)
+              | Ok _ ->
+                Error (unavailable Resource_limit "too many eligible authored workers")
+              | Error { code = Invalid_request | Permission_denied | Invalid_state; _ } ->
+                Ok (count, offers)
+              | Error error -> Error error))
+      in
+      List.rev offers)
+    ~verify:(fun ~public:_ _ -> Ok ())
+;;
+
+let create_fresh_run_child
+      t
+      (entry : Session_registry.entry)
+      ~actor
+      ~(intent : Agent_protocol.Fresh_run.Intent.t)
+      ~attachment_id
+      ~owns_writer
+      ~reserving
+  =
+  let module P = Agent_protocol in
+  let module A = Agent_session in
+  let module Source = A.Authored_agent_source in
+  let module D = Agent_store.Delegation_store in
+  let module S = Agent_store.Session_store in
+  let module Observation = A.Session_actor.Resource_observation in
+  let open Result.Let_syntax in
+  let offered = intent.offer in
+  let parent = offered.parent in
+  let parent_session_id = P.Session_ref.session_id parent.session in
+  let principal = Operator_authorization.principal actor in
+  let%bind original =
+    Fresh_run_source.delegation_key
+      (P.Fresh_run.Receipt_query.of_intent intent)
+      ~principal:principal.id
+  in
+  let%bind observed = A.Session_actor.observe_resource_state entry.actor in
+  let check_state state =
+    let%bind () = check_registered_owner t entry ~session:parent.session in
+    let%bind () = check_fresh_parent t ~actor ~parent ~owns_writer ~attachment_id state in
+    if P.Id.Prompt_revision.equal offered.parent_revision state.spec.prompt_revision_id
+    then Ok ()
+    else Error (unavailable Conflict "fresh Run parent source revision changed")
+  in
+  let check_current () =
+    let%bind state = Observation.check_current observed in
+    check_state state
+  in
+  let%bind () = check_current () in
+  let manual_admission = { check_current; check_state; reserving } in
+  let prepare_source ~runtime:_ ~capabilities ~existing =
+    let%bind () =
+      match existing with
+      | None -> Ok ()
+      | Some _ -> Error (unavailable Conflict "fresh Run already has an original child")
+    in
+    let%bind state = Observation.check_current observed in
+    let%bind () = check_state state in
+    Recurrence_effect_guard.run check_current (fun checkpoint ->
+      let%bind current, target =
+        Fresh_run_source.capture
+          t.authored_resources
+          ~parent
+          ~state
+          ~public:capabilities
+          ~worker:offered.worker
+          ~mode:offered.mode
+          ~checkpoint
+      in
+      let%bind artifact, selector, parent_selection =
+        match
+          P.Fresh_run.Offer.equal offered current, A.Recurrence_target.view target
+        with
+        | true, Fresh_child { artifact; source_kind = Authored_tool selector; parent; _ }
+          -> Ok (Agent_store.Captured_prompt_artifact.value artifact, selector, parent)
+        | _ ->
+          Error (unavailable Conflict "fresh Run offered source or host policy changed")
+      in
+      let%bind prepared =
+        Authored_resources.find
+          t.authored_resources
+          ~public:capabilities
+          ~name:offered.worker
+      in
+      let%bind () =
+        Recurrence_authored_source.check_artifact prepared ~selector ~artifact
+      in
+      let elements = A.Prompt_revision.elements prepared.revision in
+      let capability_pins = A.Recurrence_target.Parent.capability_pins parent_selection in
+      let%map _ =
+        Chat_response.Initial_prompt_history.create ~session_id:parent_session_id elements
+      in
+      { artifact
+      ; config = Chat_response.Config.of_elements elements
+      ; capability_pins
+      ; authored_tool =
+          Some { name = selector.name; source_sha256 = selector.source_sha256 }
+      ; request_sha256 = P.Fresh_run.Intent.digest intent
+      ; initial_history =
+          (fun ~session_id ->
+            Chat_response.Initial_prompt_history.create ~session_id elements)
+      ; install =
+          (fun ~artifacts ~record ->
+            let%bind () = check_current () in
+            Source.install_reserved
+              ~delegations:(S.delegations t.store)
+              ~reservation:record
+              ~artifact_store:artifacts
+              ~capability_pins
+              prepared.source)
+      })
+  in
+  let%map child =
+    create_delegated_session
+      ~manual_admission
+      t
+      ~parent_session_id
+      ~idempotency_key:original.D.Key.idempotency_key
+      ~display_name:None
+      ~prepare_source
+  in
+  child, check_current
 ;;
 
 let reconcile_generated_creations t =
@@ -20346,6 +20730,7 @@ let create
     ; recovery_history_service =
         (fun actor_ref -> recovery_history_native_service t actor_ref)
     ; protected_source_authority = Inference_runtime.Protected_delivery.Lease.Authority.create ()
+    ; recovery_note_delivery = None
     ; recovery_asset_submissions = Recovery_asset_submission.create ()
     ; generated_creation_mutex = Eio.Mutex.create ()
     ; idempotency_store

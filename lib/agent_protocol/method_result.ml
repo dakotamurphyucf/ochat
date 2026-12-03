@@ -176,6 +176,7 @@ module Attach = struct
     | Current
     | Events of Event.Durable.t list
     | Snapshot of Snapshot.t
+    | Bounded_snapshot of Jsonaf.t
   [@@deriving sexp]
 
   type t =
@@ -193,6 +194,7 @@ module Attach = struct
         [ "type", `String "events"
         ; "events", `Array (List.map events ~f:Event.Durable.to_json)
         ]
+    | Bounded_snapshot value -> value
     | Snapshot snapshot ->
       `Object [ "type", `String "snapshot"; "snapshot", Snapshot.to_json snapshot ]
   ;;
@@ -210,6 +212,7 @@ module Attach = struct
     | "snapshot" ->
       Result.map (Json_codec.required_as fields "snapshot" Snapshot.of_json) ~f:(fun x ->
         Snapshot x)
+    | "bounded_snapshot" -> Ok (Bounded_snapshot json)
     | _ -> Error (Protocol_error.invalid_request "unknown attach replay disposition")
   ;;
 
@@ -413,6 +416,7 @@ type t =
   | Activity_list of Session_activity.t Page.t
   | Session_work of Session_work.t Page.t
   | Session_configuration_get of Session_configuration.t
+  | Session_configuration_options of Session_configuration_options.t
   | Session_configuration_update of Session_configuration.t
   | Instructions of (Instruction_control.Result.t[@sexp.opaque])
   | Recovery_enable of (Recovery_window.Scope.t[@sexp.opaque])
@@ -420,10 +424,15 @@ type t =
   | Recovery_history of (Recovery_history_page.t[@sexp.opaque])
   | Recovery_range of (Recovery_text_range.Reply.t[@sexp.opaque])
   | Recovery_asset_read of (Recovery_asset_read.Reply.t[@sexp.opaque])
+  | Recovery_context_facts of (Recovery_context_facts.Reply.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Status.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.Reply.t[@sexp.opaque])
+  | Recovery_note_shared_read of (Recovery_note_shared_read.Reply.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Response.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Response.t[@sexp.opaque])
+  | Recovery_note_delivery of (Recovery_note_delivery_control.Response.t[@sexp.opaque])
   | Goal_query of (Goal_query.Result.t[@sexp.opaque])
   | Goal_control of (Goal_control.Result.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Result.t[@sexp.opaque])
@@ -432,6 +441,7 @@ type t =
   | Session_inference_summary of Inference_query.Summary.t
   | Session_inference_observations of Inference_query.Response.t
   | Session_attach of Attach.t
+  | Session_attach_observed of Attach.t
   | Session_detach of Mutation_result.t
   | Session_renew_owner of Session.Owner_lease.t * Mutation_result.t
   | Session_start of Session_mutation.t
@@ -453,6 +463,8 @@ type t =
   | Session_send_message of Send_message.t
   | Session_runs of Run_query.View.t Page.t
   | Session_run of Run_query.Outcome.t
+  | Session_run_fresh_query of (Fresh_run.Observation.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Outcome.t[@sexp.opaque])
   | Session_pending_inputs of Pending_query.View.t
   | Session_pending_input of Pending_query.Outcome.t
   | Session_cancel_pending_input of Pending_control.Result.t
@@ -466,6 +478,7 @@ type t =
   | Session_rebuild of Session_mutation.t
   | Session_upgrade_prompt of Session_mutation.t
   | Session_delete of Delete.t
+  | Session_retained_delete of Session_lifecycle.Result.t
   | Session_restore of Session_lifecycle.Result.t
   | Session_resume of Session_lifecycle.Result.t
   | Permission_list of Permission.t Page.t
@@ -513,16 +526,22 @@ let method_name = function
   | Activity_list _ -> "activity.list"
   | Session_work _ -> "session.work"
   | Session_configuration_get _ -> "session.configuration_get"
+  | Session_configuration_options _ -> "session.configuration_options"
   | Instructions result -> Instruction_control.Result.method_name result
   | Recovery_enable _ -> Recovery_query.Enable.method_name
   | Recovery_windows _ -> Recovery_query.List_windows.method_name
   | Recovery_history _ -> Recovery_history_request.method_name
   | Recovery_range _ -> Recovery_text_range.method_name
   | Recovery_asset_read _ -> Recovery_asset_read.method_name
+  | Recovery_context_facts _ -> Recovery_context_facts.method_name
   | Recovery_status _ -> Recovery_rollover_control.Inspect.method_name
   | Recovery_rollover _ -> Recovery_rollover_control.Request.method_name
+  | Recovery_checkpoint_rollover _ -> Recovery_rollover_control.Checkpoint_request.method_name
   | Recovery_followup _ -> Recovery_followup.method_name
+  | Recovery_note_shared_read _ -> Recovery_note_shared_read.method_name
   | Recovery_note_shares v -> Recovery_note_share_control.Response.method_name v
+  | Recovery_owned_notes v -> Recovery_note_read.Response.method_name v
+  | Recovery_note_delivery v -> Recovery_note_delivery_control.Response.method_name v
   | Goal_query result -> Goal_query.Result.method_name result
   | Goal_control result -> Goal_control.Result.method_name result
   | Recurrence_query result -> Recurrence_query.Result.method_name result
@@ -532,6 +551,7 @@ let method_name = function
   | Session_inference_summary _ -> "session.inference_summary"
   | Session_inference_observations _ -> "session.inference_observations"
   | Session_attach _ -> "session.attach"
+  | Session_attach_observed _ -> "session.attach_observed"
   | Session_detach _ -> "session.detach"
   | Session_renew_owner _ -> "session.renew_owner"
   | Session_start _ -> "session.start"
@@ -553,6 +573,8 @@ let method_name = function
   | Session_send_message _ -> "session.send_message"
   | Session_runs _ -> "session.runs"
   | Session_run _ -> "session.run"
+  | Session_run_fresh_query _ -> "session.run.fresh_query"
+  | Session_run_fresh_start _ -> "session.run.start_fresh"
   | Session_pending_inputs _ -> "session.pending_inputs"
   | Session_pending_input _ -> "session.pending_input"
   | Session_cancel_pending_input _ -> "session.cancel_pending_input"
@@ -566,6 +588,7 @@ let method_name = function
   | Session_rebuild _ -> "session.rebuild"
   | Session_upgrade_prompt _ -> "session.upgrade_prompt"
   | Session_delete _ -> "session.delete"
+  | Session_retained_delete _ -> Session_lifecycle.Retained_delete.method_name
   | Session_restore _ -> "session.restore"
   | Session_resume _ -> "session.resume"
   | Permission_list _ -> "permission.list"
@@ -621,20 +644,26 @@ let to_json = function
   | Recovery_history v -> Recovery_history_page.to_json v
   | Recovery_range v -> Recovery_text_range.Reply.to_json v
   | Recovery_asset_read v -> Recovery_asset_read.Reply.to_json v
+  | Recovery_context_facts v -> Recovery_context_facts.Reply.to_json v
   | Recovery_status v -> Recovery_rollover_control.Status.to_json v
   | Recovery_rollover v -> Recovery_rollover_control.Receipt.to_json v
+  | Recovery_checkpoint_rollover v -> Recovery_rollover_control.Receipt.to_json v
   | Recovery_followup v -> Recovery_followup.Reply.to_json v
+  | Recovery_note_shared_read v -> Recovery_note_shared_read.Reply.to_json v
   | Recovery_note_shares v -> Recovery_note_share_control.Response.to_json v
+  | Recovery_owned_notes v -> Recovery_note_read.Response.to_json v
+  | Recovery_note_delivery v -> Recovery_note_delivery_control.Response.to_json v
   | Goal_query result -> Goal_query.Result.payload result
   | Goal_control result -> Goal_control.Result.payload result
   | Recurrence_query result -> Recurrence_query.Result.payload result
   | Recurrence_control result -> Recurrence_control.Result.payload result
+  | Session_configuration_options value -> Session_configuration_options.to_json value
   | Session_configuration_get value | Session_configuration_update value ->
     Session_configuration.to_json value
   | Session_get value -> Snapshot.to_json value
   | Session_inference_summary value -> Inference_query.Summary.to_json value
   | Session_inference_observations value -> Inference_query.Response.to_json value
-  | Session_attach value -> Attach.to_json value
+  | Session_attach value | Session_attach_observed value -> Attach.to_json value
   | Session_detach value -> Mutation_result.to_json value
   | Session_renew_owner (lease, mutation) ->
     `Object
@@ -666,13 +695,16 @@ let to_json = function
   | Session_send_message value -> Send_message.to_json value
   | Session_runs value -> Page.to_json Run_query.View.to_json value
   | Session_run value -> Run_query.Outcome.to_json value
+  | Session_run_fresh_query value -> Fresh_run.Observation.to_json value
+  | Session_run_fresh_start value -> Fresh_run.Outcome.to_json value
   | Session_pending_inputs value -> Pending_query.View.to_json value
   | Session_pending_input value -> Pending_query.Outcome.to_json value
   | Session_cancel_pending_input value -> Pending_control.Result.to_json value
   | Session_replace_pending_input value -> Pending_control.Result.to_json value
   | Session_export value -> Export.to_json value
   | Session_delete value -> Delete.to_json value
-  | Session_restore value | Session_resume value -> Session_lifecycle.Result.to_json value
+  | Session_retained_delete value | Session_restore value | Session_resume value ->
+    Session_lifecycle.Result.to_json value
   | Permission_list value -> Page.to_json Permission.to_json value
   | Permission_respond value -> Permission.Respond_result.to_json value
   | Grant_list value -> Page.to_json Grant.to_json value
@@ -750,6 +782,9 @@ let decoders =
   ; "session.work", map (Page.of_json Session_work.of_json) (fun x -> Session_work x)
   ; ( "session.configuration_get"
     , map Session_configuration.of_json (fun x -> Session_configuration_get x) )
+  ; ( "session.configuration_options"
+    , map Session_configuration_options.of_json (fun x -> Session_configuration_options x)
+    )
   ; ( "session.configuration_update"
     , map Session_configuration.of_json (fun x -> Session_configuration_update x) )
   ; "session.get", map Snapshot.of_json (fun x -> Session_get x)
@@ -760,6 +795,7 @@ let decoders =
         (fun json -> Inference_query.Response.of_json json ~max_bytes:(16 * 1024 * 1024))
         (fun x -> Session_inference_observations x) )
   ; "session.attach", map Attach.of_json (fun x -> Session_attach x)
+  ; "session.attach_observed", map Attach.of_json (fun x -> Session_attach_observed x)
   ; "session.detach", map Mutation_result.of_json (fun x -> Session_detach x)
   ; "session.renew_owner", renew_owner_of_json
   ; ( "project.create"
@@ -803,13 +839,21 @@ let decoders =
     , map Recovery_text_range.Reply.of_json (fun x -> Recovery_range x) )
   ; ( Recovery_asset_read.method_name
     , map Recovery_asset_read.Reply.of_json (fun x -> Recovery_asset_read x) )
+  ; ( Recovery_context_facts.method_name
+    , map Recovery_context_facts.Reply.of_json (fun x -> Recovery_context_facts x) )
   ; ( Recovery_rollover_control.Inspect.method_name
     , map Recovery_rollover_control.Status.of_json (fun x -> Recovery_status x) )
   ; ( Recovery_rollover_control.Request.method_name
     , map Recovery_rollover_control.Receipt.of_json (fun x -> Recovery_rollover x) )
+  ; ( Recovery_rollover_control.Checkpoint_request.method_name
+    , map Recovery_rollover_control.Receipt.of_json (fun x -> Recovery_checkpoint_rollover x) )
   ; Recovery_followup.method_name, map Recovery_followup.Reply.of_json (fun x -> Recovery_followup x)
   ; "session.runs", map (Page.of_json Run_query.View.of_json) (fun x -> Session_runs x)
   ; "session.run", map Run_query.Outcome.of_json (fun x -> Session_run x)
+  ; ( "session.run.fresh_query"
+    , map Fresh_run.Observation.of_json (fun v -> Session_run_fresh_query v) )
+  ; ( "session.run.start_fresh"
+    , map Fresh_run.Outcome.of_json (fun v -> Session_run_fresh_start v) )
   ; ( "session.pending_inputs"
     , map Pending_query.View.of_json (fun x -> Session_pending_inputs x) )
   ; ( "session.pending_input"
@@ -832,6 +876,8 @@ let decoders =
   ; ( "session.upgrade_prompt"
     , map Session_mutation.of_json (fun x -> Session_upgrade_prompt x) )
   ; "session.delete", map Delete.of_json (fun x -> Session_delete x)
+  ; ( Session_lifecycle.Retained_delete.method_name
+    , map Session_lifecycle.Result.of_json (fun x -> Session_retained_delete x) )
   ; "session.restore", map Session_lifecycle.Result.of_json (fun x -> Session_restore x)
   ; "session.resume", map Session_lifecycle.Result.of_json (fun x -> Session_resume x)
   ; "permission.list", map (Page.of_json Permission.of_json) (fun x -> Permission_list x)
@@ -869,11 +915,26 @@ let decoders =
     , fun result ->
         Recurrence_query.Result.of_method_and_result ~method_ ~result
         |> Result.map ~f:(fun result -> Recurrence_query result) ))
+  @ [ ( Recovery_note_shared_read.method_name
+      , fun result ->
+          Recovery_note_shared_read.Reply.of_json result
+          |> Result.map ~f:(fun value -> Recovery_note_shared_read value) )
+    ]
   @ List.map Recovery_note_share_control.Request.methods ~f:(fun method_ ->
     ( method_
     , fun result ->
         Recovery_note_share_control.Response.of_method_and_json ~method_ result
         |> Result.map ~f:(fun response -> Recovery_note_shares response) ))
+  @ List.map Recovery_note_read.Request.methods ~f:(fun method_ ->
+    ( method_
+    , fun result ->
+        Recovery_note_read.Response.of_method_and_json ~method_ result
+        |> Result.map ~f:(fun response -> Recovery_owned_notes response) ))
+  @ List.map Recovery_note_delivery_control.Request.methods ~f:(fun method_ ->
+    ( method_
+    , fun result ->
+        Recovery_note_delivery_control.Response.of_method_and_json ~method_ result
+        |> Result.map ~f:(fun response -> Recovery_note_delivery response) ))
   @ List.map Recurrence_control.Request.methods ~f:(fun method_ ->
     ( method_
     , fun result ->

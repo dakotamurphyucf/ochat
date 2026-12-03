@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="700" viewBox="0 0 1440 700" preserveAspectRatio="none">
+  <defs>
+    <radialGradient id="repl-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(720 0) scale(530 515)">
+      <stop stop-color="#203539"/>
+      <stop offset="1" stop-color="#203539" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#repl-glow)" d="M0 0h1440v700H0z"/>
+</svg>

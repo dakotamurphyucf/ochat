@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Stage, package and qualify the opt-in macOS arm64 workbench."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import zipfile
+
+
+DESKTOP = Path(__file__).resolve().parent
+REPO = DESKTOP.parent
+PINS = json.loads((DESKTOP / "pins.json").read_text())
+BUNDLE = "OChat.app"
+BINARY = f"{BUNDLE}/Contents/MacOS/ochat-desktop"
+TARGET = "desktop/app/ochat_desktop.exe"
+BRIDGE = "lib/gpuio/native/default/libgpuio_native.a"
+
+
+def digest(file):
+    sha256 = hashlib.sha256()
+    with file.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            sha256.update(chunk)
+    return sha256.hexdigest()
+
+
+def sdk_digest(prefix):
+    """Hash the staged SDK's relative filenames and contents, including OCaml libraries."""
+    entries = []
+    for file in sorted(prefix.rglob("*")):
+        if file.is_symlink() or not (file.is_dir() or file.is_file()):
+            raise ValueError("Unexpected SDK entry: " + str(file.relative_to(prefix)))
+        if file.is_file():
+            entries.append([file.relative_to(prefix).as_posix(), digest(file)])
+    return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()
+
+
+def verified_sdk(prefix, bridge):
+    receipt = prefix.parent / "stage.json"
+    if not receipt.exists():
+        return None
+    data = json.loads(receipt.read_text())
+    if data.get("source") != PINS["gpuio"] or data.get("bridgeSha256") != bridge:
+        raise ValueError("SDK staging receipt does not match the reviewed GPUIO pin and bridge")
+    recorded = data.get("sdkSha256")
+    if recorded is None:
+        return None  # Earlier staging receipts recorded only the native bridge.
+    if recorded != sdk_digest(prefix):
+        raise ValueError("Installed GPUIO SDK differs from the staged libraries")
+    return recorded
+
+
+def run(*command, capture=False, timeout=60, **kwargs):
+    return subprocess.run(command, check=True, text=True, capture_output=capture,
+                          timeout=timeout, **kwargs).stdout
+
+
+def write_json(file, data):
+    with file.open("x") as handle:
+        json.dump(data, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+
+
+def check_host():
+    if sys.platform != "darwin" or os.uname().machine != "arm64":
+        raise ValueError("The desktop package requires macOS arm64")
+
+
+def stage(output, archive, rustup):
+    check_host()
+    output.mkdir()
+    pin = PINS["gpuio"]
+    source = output / pin["directory"]
+    if archive is None:
+        archive = output / "source.tar.gz"
+        run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
+            "--proto", "=https", "--retry", "3", "--output", archive, pin["source"], timeout=240)
+    if digest(archive) != pin["sha256"]:
+        raise ValueError("GPUIO source archive digest does not match the reviewed pin")
+    run("/usr/bin/tar", "-xzf", archive, "-C", output, timeout=120)
+    if not source.is_dir() or source.is_symlink():
+        raise ValueError("Missing GPUIO source directory")
+    toolchain = (source / "rust-toolchain.toml").read_text()
+    if f'channel = "{pin["rust"]}"' not in toolchain.splitlines():
+        raise ValueError("Unexpected GPUIO Rust toolchain pin")
+    env = dict(os.environ)
+    for key in ("DUNE_BUILD_DIR", "OCAMLPATH", "OCHAT_DESKTOP"):
+        env.pop(key, None)
+    env.update(CARGO_HOME=str(output / "cargo-home"), RUSTUP_HOME=str(output / "rustup-home"),
+               RUSTUP_TOOLCHAIN=pin["rust"],
+               CARGO_TARGET_DIR=str(output / "cargo-target"), CARGO_INCREMENTAL="0", GPUIO_JOBS="2")
+    bin_dir = output / "rust-bin"
+    bin_dir.mkdir()
+    for name in ("cargo", "rustc"):
+        # Rustup dispatches on argv[0]; these private links cannot change host defaults.
+        (bin_dir / name).symlink_to(rustup.resolve(strict=True))
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    run(rustup, "toolchain", "install", pin["rust"], "--profile", "minimal", "--no-self-update",
+        cwd=output, env=env, timeout=300)
+    version = run(bin_dir / "rustc", "--version", cwd=source, env=env, capture=True).strip()
+    if not version.startswith(f'rustc {pin["rust"]} '):
+        raise ValueError("Unexpected Rust compiler version")
+    dune_options = ["--build-dir", "_build", "--no-config", "--cache=disabled"]
+    packages = pin["vendor"]
+    manifests = [f"vendor/{name}/{name}.install" for name in packages]
+    run("dune", "build", *dune_options, "-j", "2", "@install", *manifests, cwd=source, env=env, timeout=3600)
+    prefix = output / "prefix"
+    run("dune", "install", *dune_options, "--prefix", prefix, "gpuio", *packages, cwd=source, env=env, timeout=180)
+    installed = digest(prefix / BRIDGE)
+    if installed != digest(source / "_build/default/lib/native_default/libgpuio_native.a"):
+        raise ValueError("Installed GPUIO bridge differs from the native producer")
+    write_json(output / "stage.json", {"source": pin, "bridgeSha256": installed,
+                                      "sdkSha256": sdk_digest(prefix), "rustc": version,
+                                      "ocaml": run("ocamlc", "-version", capture=True).strip()})
+
+
+def package(output, prefix, expected_bridge, build_dir):
+    check_host()
+    output.mkdir()
+    bridge = digest(prefix / BRIDGE)
+    if bridge != expected_bridge:
+        raise ValueError("Installed GPUIO bridge differs from the staged producer")
+    sdk = verified_sdk(prefix, bridge)
+    for name, sha256 in PINS["fonts"]["files"].items():
+        if digest(DESKTOP / "resources" / name) != sha256:
+            raise ValueError(f"Bundled font input mismatch: {name}")
+    # Ordinary core builds do not see GPUIO. Only this command enables the app.
+    env = {**os.environ, "OCHAT_DESKTOP": "true", "OCAMLPATH": str(prefix / "lib")}
+    env.pop("DUNE_BUILD_DIR", None)
+    for library in ("gpuio", "gpuio.bonsai", "gpuio.eio", "gpuio.native.default", "bonsai"):
+        resolved = Path(run("ocamlfind", "query", library, env=env, capture=True).strip())
+        if not resolved.resolve().is_relative_to(prefix):
+            raise ValueError(f"{library} must resolve inside the exact GPUIO prefix")
+    run("dune", "build", "--build-dir", build_dir, "--no-config", "--cache=disabled", "-j", "2",
+        TARGET, cwd=REPO, env=env, timeout=3600)
+    executable = build_dir / "default" / TARGET
+    machine = run("/usr/bin/file", "-b", executable, capture=True)
+    if "Mach-O 64-bit executable arm64" not in machine:
+        raise ValueError("Expected a native arm64 executable")
+    build_version = run("/usr/bin/vtool", "-show-build", executable, capture=True)
+    minimum = re.search(r"(?m)^\s*minos ([0-9.]+)$", build_version)
+    if minimum is None:
+        raise ValueError("Executable has no recorded macOS minimum")
+    bundle = output / BUNDLE
+    target = output / BINARY
+    target.parent.mkdir(parents=True)
+    shutil.copy2(executable, target)
+    shutil.copytree(DESKTOP / "resources", bundle / "Contents/Resources")
+    with (bundle / "Contents/Info.plist").open("xb") as stream:
+        plistlib.dump({
+            "CFBundleName": "OChat", "CFBundleDisplayName": "OChat Desktop",
+            "CFBundleIdentifier": "com.ochatlabs.ochat", "CFBundleExecutable": "ochat-desktop",
+            "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+            "LSMinimumSystemVersion": minimum.group(1), "NSHighResolutionCapable": True,
+        }, stream)
+    files = {str(file.relative_to(output)): digest(file)
+             for file in sorted(bundle.rglob("*")) if file.is_file()}
+    archive = output / "OChat.app.zip"
+    run("/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent", bundle, archive, timeout=180)
+    worktree_changes = run("/usr/bin/git", "status", "--porcelain", cwd=REPO, capture=True)
+    write_json(output / "package.json", {
+        "artifactSha256": digest(archive), "bridgeSha256": bridge, "sdkSha256": sdk,
+        "gpuio": PINS["gpuio"]["commit"] if sdk is not None else None,
+        "files": files, "minimumMacos": minimum.group(1),
+        "nativeDependencies": run("/usr/bin/otool", "-L", target, capture=True).splitlines()[1:],
+        "revision": run("/usr/bin/git", "rev-parse", "HEAD", cwd=REPO, capture=True).strip(),
+        "sourceClean": not worktree_changes,
+    })
+
+
+def extract(package_dir, destination):
+    manifest = json.loads((package_dir / "package.json").read_text())
+    archive = package_dir / "OChat.app.zip"
+    if not archive.is_file() or archive.is_symlink() or digest(archive) != manifest["artifactSha256"]:
+        raise ValueError("Desktop archive digest/type mismatch")
+    with zipfile.ZipFile(archive) as entries:
+        seen = set()
+        expected = set(manifest["files"])
+        files = set()
+        size = 0
+        for entry in entries.infolist():
+            path = PurePosixPath(entry.filename)
+            size += entry.file_size
+            if (not path.parts or path.is_absolute() or ".." in path.parts or "\\" in entry.filename
+                    or path.parts[0] != BUNDLE or str(path) in seen or size > 1024**3
+                    or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFDIR, stat.S_IFREG)):
+                raise ValueError(f"Unsafe desktop archive entry: {entry.filename}")
+            seen.add(str(path))
+            if not entry.is_dir():
+                files.add(str(path))
+        if files != expected or BINARY not in files:
+            raise ValueError("Desktop archive contents do not match the package manifest")
+    run("/usr/bin/ditto", "-x", "-k", archive, destination, timeout=180)
+    for file, sha256 in manifest["files"].items():
+        candidate = destination / file
+        if not candidate.is_file() or candidate.is_symlink() or digest(candidate) != sha256:
+            raise ValueError(f"Extracted package digest/type mismatch: {file}")
+    return manifest
+
+
+def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
+    scenarios = ["smoke"] if profile == "smoke" else ["smoke", "session", "authoring"]
+    scripts = {scenario: DESKTOP / "acceptance" / f"{scenario}.py" for scenario in scenarios}
+    if any(not script.is_file() for script in scripts.values()):
+        raise ValueError(f"Missing native {profile} scenario scripts")
+    output.mkdir()
+    package_receipt = json.loads((package_dir / "package.json").read_text())
+    revision = package_receipt["revision"]
+    artifact = package_receipt["artifactSha256"]
+    if profile == "integrated":
+        if package_receipt.get("sourceClean") is not True:
+            raise ValueError("Integrated qualification requires a clean worktree candidate")
+        bridge = digest(prefix / BRIDGE)
+        sdk = verified_sdk(prefix, bridge)
+        if (sdk is None or package_receipt.get("sdkSha256") != sdk
+                or package_receipt.get("gpuio") != PINS["gpuio"]["commit"]
+                or package_receipt.get("bridgeSha256") != bridge):
+            raise ValueError("Integrated qualification requires the matching pinned and staged GPUIO SDK")
+    if digest(package_dir / "OChat.app.zip") != artifact:
+        raise ValueError("Native candidate archive does not match its receipt")
+    for scenario, script in scripts.items():
+        evidence = output / scenario
+        run(sys.executable, "-B", script, "--package", package_dir,
+            "--gpuio-scripts", gpuio_source / "scripts", "--gpuio-prefix", prefix,
+            "--output", evidence, timeout=900)
+        receipt = json.loads((evidence / f"{scenario}.json").read_text())
+        if (receipt.get("outcome"), receipt.get("revision"), receipt.get("artifactSha256")) != (
+                "pass", revision, artifact):
+            raise ValueError(f"{scenario} did not qualify the exact candidate archive")
+    if digest(package_dir / "OChat.app.zip") != artifact:
+        raise ValueError("Native candidate archive changed after qualification")
+    outputs = {"profile": profile, "revision": revision, "artifactSha256": artifact,
+               **{f"{scenario}Sha256": artifact for scenario in scenarios}}
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as handle:
+            for name, value in outputs.items():
+                if name == "revision" and not re.fullmatch(r"[a-f0-9]{40}", value):
+                    raise ValueError("Unexpected source revision")
+                handle.write(f"{name}={value}\n")
+    write_json(output / "qualification.json", outputs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True, dest="command")
+    stage_command = commands.add_parser("stage-gpuio")
+    stage_command.add_argument("--output", required=True, type=Path)
+    stage_command.add_argument("--source-archive", type=Path)
+    stage_command.add_argument("--rustup", required=True, type=Path)
+    package_command = commands.add_parser("package")
+    package_command.add_argument("--output", required=True, type=Path)
+    package_command.add_argument("--prefix", required=True, type=Path)
+    package_command.add_argument("--bridge-sha256", required=True)
+    package_command.add_argument("--build-dir", type=Path, default=REPO / "_build",
+                                 help="Reuse the Dune build directory for this checkout")
+    qualify_command = commands.add_parser("qualify")
+    qualify_command.add_argument("--profile", choices=("smoke", "integrated"), required=True)
+    qualify_command.add_argument("--package", type=Path, required=True)
+    qualify_command.add_argument("--gpuio-source", type=Path, required=True)
+    qualify_command.add_argument("--prefix", type=Path, required=True)
+    qualify_command.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    output = args.output.resolve()
+    if args.command == "stage-gpuio":
+        stage(output, args.source_archive and args.source_archive.resolve(strict=True), args.rustup.resolve())
+    elif args.command == "package":
+        package(output, args.prefix.resolve(strict=True), args.bridge_sha256, args.build_dir.resolve())
+    else:
+        run_scenarios(args.profile, args.package.resolve(strict=True),
+                      args.gpuio_source.resolve(strict=True), args.prefix.resolve(strict=True), output)
+
+
+if __name__ == "__main__":
+    main()

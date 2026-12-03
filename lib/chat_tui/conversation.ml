@@ -239,6 +239,10 @@ let public_row (entry : Public.t) =
       rendered, Projected_message.Full, Rendered.copy_text rendered
     | Visible value -> Rendered.of_visible value, Visible, None
     | Redacted value -> Rendered.of_redaction value, Redacted, None
+    | Oversized _ ->
+      ( Rendered.create ~role:"unavailable" ~strip:false "[Content exceeds history limit]"
+      , Redacted
+      , None )
   in
   let host_id =
     match entry.provenance with

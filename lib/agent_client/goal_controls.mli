@@ -12,6 +12,12 @@ val create
   -> unit
   -> t
 
+val create_selected
+  :  Connection.Selected_session.t
+  -> session:Agent_protocol.Session_ref.t
+  -> attachment:(unit -> Agent_protocol.Id.Attachment.t)
+  -> t
+
 val list : t -> (Agent_protocol.Goal_query.Result.outcome, Agent_protocol.Error.t) result
 
 val get
@@ -36,3 +42,25 @@ val resume
   :  t
   -> Agent_protocol.Goal_resume_request.t
   -> (Agent_protocol.Goal_control.Resume_result.t, Agent_protocol.Error.t) result
+
+(** Explicit input is a distinct negotiated capability. Old hosts offer no
+    operator input action even when their ordinary Goal controls are available. *)
+val supports_operator_input : t -> bool
+
+val operator_input_offer
+  :  t
+  -> Agent_protocol.Id.Goal.t
+  -> (Agent_protocol.Goal_operator_input.Offer.t option, Agent_protocol.Error.t) result
+
+(** On any lost/unreadable submit response, reconnect and look up this original
+    intent. The lookup is read-only and may prove an older committed operation
+    even after the wait or current Turn changes. *)
+val operator_input_receipt
+  :  t
+  -> Agent_protocol.Goal_operator_input.Intent.t
+  -> (Agent_protocol.Goal_operator_input.Receipt.t option, Agent_protocol.Error.t) result
+
+val submit_operator_input
+  :  t
+  -> Agent_protocol.Goal_operator_input.Intent.t
+  -> (Agent_protocol.Goal_operator_input.Outcome.t, Agent_protocol.Error.t) result

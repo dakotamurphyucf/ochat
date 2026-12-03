@@ -88,6 +88,7 @@ let producer_ready
   let open Result.Let_syntax in
   let%bind () =
     match wake.occurrence with
+    | Operator_input _ -> Error (error Conflict "operator input is not an automatic wake")
     | Job_completion _ ->
       (match
          Option.bind state.run_state ~f:(fun index ->
@@ -110,6 +111,7 @@ let producer_ready
       Run_wake_owner.validate state ~run ~wake
   in
   match wake.occurrence with
+  | Operator_input _ -> Ok false
   | Delivered_timer { schedule_id; _ } ->
     let%bind schedule = find_schedule schedule_id in
     (match schedule.status with
@@ -246,14 +248,14 @@ let select
       match wake.occurrence with
       | Delivered_timer { schedule_id; _ } ->
         Agent_protocol.Id.Schedule.equal schedule_id current.id
-      | Job_completion _ | Subscription_delivery _ -> false)
+      | Job_completion _ | Subscription_delivery _ | Operator_input _ -> false)
   | Job_completion expected ->
     let%bind current = find_job expected.id in
     matching (fun wake ->
       match wake.occurrence with
       | Job_completion { job_id; attempt } ->
         Agent_protocol.Id.Job.equal job_id current.id && Int.equal attempt current.attempt
-      | Delivered_timer _ | Subscription_delivery _ -> false)
+      | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> false)
   | Job_delivery current ->
     matching (fun wake ->
       Option.exists
@@ -270,7 +272,7 @@ let select
       let%bind heads =
         List.filter_map wakes ~f:(fun wake ->
           match wake.Agent_protocol.Run_wake.occurrence with
-          | Subscription_delivery _ -> None
+          | Subscription_delivery _ | Operator_input _ -> None
           | Job_completion _ | Delivered_timer _ -> Some wake)
         |> List.map ~f:(fun wake ->
           let%bind run = pending_run state wake in
@@ -318,7 +320,7 @@ let select
               match wake.occurrence with
               | Subscription_delivery { delivery_id; _ } ->
                 Agent_protocol.Id.Delivery.equal delivery.context.id delivery_id
-              | Job_completion _ | Delivered_timer _ -> false)
+              | Job_completion _ | Delivered_timer _ | Operator_input _ -> false)
           in
           (match selection with
            | Ordinary | Wake _ -> Ok selection

@@ -116,6 +116,22 @@ val advance
   -> intents:Run_intent.t list
   -> (t, Agent_protocol.Error.t) result
 
+(** Lookup and atomic index candidate for using one actual operator checkpoint.
+    The caller separately authenticates, commits canonical input and dispatches
+    the actual operation. Receipt data confers no writer or runtime authority. *)
+val goal_operator_input_receipt
+  :  t
+  -> principal_id:Agent_protocol.Id.Principal.t
+  -> query:Agent_protocol.Goal_operator_input.Receipt_query.t
+  -> (Agent_protocol.Goal_operator_input.Receipt.t option, Agent_protocol.Error.t) result
+
+val advance_with_goal_operator_input
+  :  t
+  -> run:Agent_protocol.Run.t
+  -> intent:Run_intent.t
+  -> receipt:Agent_protocol.Goal_operator_input.Receipt.t
+  -> (t, Agent_protocol.Error.t) result
+
 (** Atomically claim a retained exact job delivery and consume its owning Wait.
     Both run evidence and carrier transition are validated as one final index. *)
 val advance_claim

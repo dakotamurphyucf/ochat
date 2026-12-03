@@ -46,6 +46,7 @@ type body =
   | Full of History_entry.Payload.t
   | Visible of Visible.t
   | Redacted of Redaction.t
+  | Oversized of { encoded_bytes : int }
 [@@deriving sexp_of]
 
 type t = private
@@ -56,25 +57,34 @@ type t = private
   }
 [@@deriving sexp_of]
 
+(** The optional subscriber budget can admit an oversized identity after
+    validating the principal's projected body. *)
 val full
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History_entry.t
   -> provenance:History.provenance
   -> (t, Error.t) result
 
 val visible
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History.Id.t
   -> provenance:History.provenance
   -> Visible.t
   -> (t, Error.t) result
 
 val redacted
-  :  ?content_revision:History.Content_revision.t
+  :  ?budget:History_budget.t
+  -> ?content_revision:History.Content_revision.t
   -> History.Id.t
   -> provenance:History.provenance
   -> Redaction.t
   -> (t, Error.t) result
+
+(** Preserves the item identity and provenance while withholding a body
+    whose principal-projected encoding cannot fit the admitted budget. *)
+val oversized : t -> encoded_bytes:int -> (t, Error.t) result
 
 val header : t -> Transcript.Header.t option
 val full_payload : t -> History_entry.Payload.t option

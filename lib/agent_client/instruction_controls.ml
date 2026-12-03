@@ -3,17 +3,21 @@ module P = Agent_protocol
 module W = P.Instruction_control
 
 type t =
-  { connection : Connection.t
+  { request : P.Command.t -> (P.Method_result.t, P.Error.t) result
   ; session_id : P.Id.Session.t
   ; attachment : unit -> P.Id.Attachment.t
   }
 
-let create ~connection ~session_id ~attachment = { connection; session_id; attachment }
+let create ~connection ~session_id ~attachment =
+  { request = Connection.request_without_history connection; session_id; attachment }
+;;
+
+let create_selected selected ~session_id ~attachment =
+  { request = Connection.Selected_session.request selected; session_id; attachment }
+;;
 
 let request t request =
-  let%bind.Result result =
-    Connection.request_without_history t.connection (P.Command.Instructions request)
-  in
+  let%bind.Result result = t.request (P.Command.Instructions request) in
   match result with
   | P.Method_result.Instructions result
     when String.equal (W.Result.method_name result) (W.Request.method_name request) ->
@@ -49,6 +53,26 @@ let capture t source =
   match result with
   | W.Result.Capture capture -> Ok capture
   | _ -> Error (P.Error.invalid_request "unexpected instruction capture result")
+;;
+
+let preview t ~expected_generation (capture : W.Capture.t) ~member =
+  let%bind.Result result =
+    request
+      t
+      (W.Request.Preview
+         { session_id = t.session_id
+         ; attachment_id = t.attachment ()
+         ; expected_generation
+         ; source = capture.source
+         ; capture_id = capture.capture_id
+         ; member
+         })
+  in
+  match result with
+  | W.Result.Preview body
+    when W.Member.equal member body.member
+         && Chatml_source.Digest.equal capture.capture_id body.capture_id -> Ok body
+  | _ -> Error (P.Error.invalid_request "unexpected instruction preview result")
 ;;
 
 let activate t ~expected_generation ~expected_revision ~key (capture : W.Capture.t) =

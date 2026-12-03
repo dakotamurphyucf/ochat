@@ -281,6 +281,7 @@ let history_start t binding entries request =
   | Before id ->
     Result.map (anchor entries id) ~f:(fun i -> Int.max 0 (i - request.limit))
   | Cursor value -> offset t binding (Some value)
+  | Subscribed _ -> Error (invalid ())
 ;;
 
 let history_window t principal session_id request window =
@@ -358,6 +359,105 @@ let history t principal request snapshot =
           }
         else { snapshot with canonical_history = window; effective_history = None })
 ;;
+
+module Subscribed_history = struct
+  module P = Agent_protocol
+  module R = P.History.Window_request
+
+  let refresh_required () =
+    P.Error.create
+      Cursor_expired
+      ~message:"subscribed history cursor or anchor expired; refresh the page"
+      ~retryable:false
+      ()
+  ;;
+
+  let locate entries ~generation (anchor : R.anchor) =
+    if generation <> anchor.generation
+    then Error (refresh_required ())
+    else
+      List.find_mapi entries ~f:(fun index (entry : P.History.entry) ->
+        Option.some_if
+          (P.History.Id.equal entry.id anchor.id
+           && P.History.Content_revision.equal
+                entry.content_revision
+                anchor.content_revision)
+          index)
+      |> Result.of_option ~error:(refresh_required ())
+  ;;
+
+  let page t principal (request : R.subscribed) (snapshot : P.Snapshot.t) =
+    let open Result.Let_syntax in
+    let entries = snapshot.canonical_history.entries in
+    let length = List.length entries in
+    let generation = snapshot.session.generation in
+    let binding direction =
+      binding
+        t
+        principal
+        (`Array
+            [ `String "subscribed-history-v1"
+            ; `String direction
+            ; P.Id.Session.to_json snapshot.session.id
+            ; P.Id.Attachment.to_json request.attachment_id
+            ; P.History_budget.to_json request.budget
+            ; `Number (Int.to_string generation)
+            ; `String (Int64.to_string snapshot.revision)
+            ])
+        []
+    in
+    let older = binding "older" in
+    let newer = binding "newer" in
+    let%bind direction =
+      match request.position with
+      | Latest -> Ok (`Older length)
+      | At anchor ->
+        Result.map (locate entries ~generation anchor) ~f:(fun i -> `Older (i + 1))
+      | Older anchor ->
+        Result.map (locate entries ~generation anchor) ~f:(fun i -> `Older i)
+      | Continue token ->
+        (match offset t older (Some token), offset t newer (Some token) with
+         | Ok stop, _ when stop <= length -> Ok (`Older stop)
+         | _, Ok start when start <= length -> Ok (`Newer start)
+         | _ -> Error (refresh_required ()))
+    in
+    let select =
+      P.Bounded_history.take_tail
+        request.budget
+        ~project:
+          (Principal_projection.bounded_readable_history_entry principal request.budget)
+    in
+    let%bind entries, start, stop =
+      match direction with
+      | `Older stop ->
+        let first_candidate = Int.max 0 (stop - request.budget.max_entries) in
+        let candidates =
+          List.take (List.drop entries first_candidate) (stop - first_candidate)
+        in
+        let%map selected, _ = select (List.rev candidates) in
+        selected, stop - List.length selected, stop
+      | `Newer start ->
+        let%map selected, _ = select (List.drop entries start) in
+        let selected = List.rev selected in
+        selected, start, start + List.length selected
+    in
+    let%bind previous_cursor =
+      if start = 0 then Ok None else Result.map (cursor t older start) ~f:Option.some
+    in
+    let%map next_cursor =
+      if stop = length then Ok None else Result.map (cursor t newer stop) ~f:Option.some
+    in
+    P.Public.History.Window.
+      { entries
+      ; previous_cursor
+      ; next_cursor
+      ; reached_start = start = 0
+      ; reached_end = stop = length
+      ; structurally_complete =
+          snapshot.canonical_history.structurally_complete && start = 0 && stop = length
+      }
+  ;;
+end
 
 module Inference = struct
   module P = Agent_protocol

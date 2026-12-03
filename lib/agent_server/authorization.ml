@@ -3,42 +3,50 @@ open Core
 let required_scope = function
   | Agent_protocol.Command.Prompt_dependencies_status | Prompt_dependencies_update _ ->
     Some Agent_protocol.Scope.Administer_configuration
-  | Agent_protocol.Command.Provider_status _ -> Some Agent_protocol.Scope.Provider_view
+  | Agent_protocol.Command.Provider_status _ | Provider_observed (Status _) ->
+    Some Agent_protocol.Scope.Provider_view
   | Provider_select _ -> Some Agent_protocol.Scope.Provider_select
   | Provider_setup _
   | Provider_login_begin _
   | Provider_login_challenge _
   | Provider_login_cancel _
   | Provider_logout _
+  | Provider_observed (Login _ | Logout _)
   | Provider_configure_environment _ -> Some Agent_protocol.Scope.Provider_manage
   | Agent_protocol.Command.Protocol_initialize _
   | Authoring _
   | Command_receipt _
   | Protocol_ping _
   | Server_info
-  | Server_health _ -> None
+  | Server_health _
+  | Recovery_note_shared_read _ -> None
   | Instructions request ->
     Some
       (match request with
-       | Agent_protocol.Instruction_control.Request.Inspect _ | Refresh _ | Capture _ ->
-         Agent_protocol.Scope.View_session_transcript
+       | Agent_protocol.Instruction_control.Request.Inspect _
+       | Refresh _
+       | Capture _
+       | Preview _ -> Agent_protocol.Scope.View_session_transcript
        | Activate _ | Remove _ -> Send_messages)
-  | Session_configuration_get _ -> Some Agent_protocol.Scope.View_session_transcript
+  | Session_configuration_get _ | Session_configuration_options _ ->
+    Some Agent_protocol.Scope.View_session_transcript
   | Session_configuration_update _ -> Some Agent_protocol.Scope.Send_messages
   | Session_inference_summary _ -> None
   | Session_inference_observations _ -> Some Agent_protocol.Scope.View_session_transcript
   | Prompt_list _ | Prompt_get _ -> Some Agent_protocol.Scope.List_prompts
   | Workspace_list _ | Workspace_get _ -> Some List_workspaces
   | Blob_read _ -> Some View_session_transcript
-  | Session_create _ | Session_seed _ -> Some Create_sessions
+  | Session_create _ | Session_seed _ | Session_run_fresh_start _ -> Some Create_sessions
   | Activity_list _
   | Session_work _
   | Session_search _
   | Session_search_navigate _
   | Session_runs _
   | Session_run _
+  | Session_run_fresh_query _
   | Recurrence_query _
   | Recovery_windows _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_history _
   | Recovery_range _
@@ -49,6 +57,8 @@ let required_scope = function
   | Session_list _
   | Session_get _
   | Session_attach _
+  | Recovery_owned_notes _
+  | Session_attach_observed _
   | Session_detach _
   | Session_renew_owner _
   | Session_export _ -> Some View_session_transcript
@@ -68,6 +78,7 @@ let required_scope = function
   | Recurrence_control _
   | Recovery_enable _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
   | Goal_control _
   | Session_send_message _
@@ -80,9 +91,13 @@ let required_scope = function
   | Session_cancel_operation _ -> Some Send_messages
   | Session_stop _ -> Some Stop_sessions
   | Session_reset _ | Session_rebuild _ | Session_upgrade_prompt _ -> Some Own_sessions
-  | Session_delete _ | Session_restore _ -> Some Delete_sessions
+  | Session_delete _ | Session_retained_delete _ | Session_restore _ ->
+    Some Delete_sessions
   | Permission_list _ -> Some View_security_state
   | Permission_respond _ -> Some Answer_approvals
+  | Recovery_note_delivery (List_received _) -> Some View_session_transcript
+  | Recovery_note_delivery (Observe_recipient _ | Share_and_deliver _ | List_issued _) ->
+    Some Manage_grants
   | Grant_list _ | Grant_revoke _ | Recovery_note_shares _ -> Some Manage_grants
   | Audit_read _ -> Some Read_audit
   | Ingress_submit _ -> Some Submit_ingress
@@ -174,11 +189,12 @@ let authorize ?(installed_authoring = false) principal command =
          ~message:"pending controls require transcript visibility"
          ~retryable:false
          ())
-  | ( Agent_protocol.Command.Recovery_enable _
-    | Agent_protocol.Command.Recovery_rollover _
-    | Agent_protocol.Command.Recovery_followup _
-    | Agent_protocol.Command.Recurrence_control _
-    | Agent_protocol.Command.Goal_control _ )
+  | Agent_protocol.Command.Recovery_enable _
+  | Agent_protocol.Command.Recovery_rollover _
+  | Agent_protocol.Command.Recovery_checkpoint_rollover _
+  | Agent_protocol.Command.Recovery_followup _
+  | Agent_protocol.Command.Recurrence_control _
+  | Agent_protocol.Command.Goal_control _
     when not (Agent_protocol.Principal.has_scope principal View_session_transcript) ->
     Error
       (Agent_protocol.Error.create
@@ -200,6 +216,10 @@ let authorize ?(installed_authoring = false) principal command =
   | Agent_protocol.Command.Session_create { requested_mode = Some mode; _ } ->
     authorize_attachment_mode principal mode
   | Session_attach request -> authorize_attachment_mode principal request.requested_mode
+  | Session_attach_observed request ->
+    authorize_attachment_mode
+      principal
+      (Agent_protocol.Session_lifecycle.Observed_attach.Mode.attachment_mode request.mode)
   | Session_update_organization _
     when not (Agent_protocol.Principal.has_scope principal Manage_organization) ->
     Error

@@ -1,0 +1,28 @@
+(** Retained native source placement for one Studio window. The component
+    associates native editors with document IDs and delivers current focus
+    requests. Pane toggles and viewport changes render the same placements. *)
+type t
+
+val component
+  :  Desktop_studio.t
+  -> window:Gpuio_eio.App.Window.t
+  -> Bonsai.Cont.graph
+  -> t Bonsai.Cont.t
+
+val render
+  :  t
+  -> Desktop_studio.Documents.t
+  -> Ochat_desktop_ui.Resources.registered
+  -> source_host_visible:bool
+  -> compact:bool
+  -> leading_tool:Ochat_desktop_ui.Workbench.action Gpuio.View.t option
+  -> trailing_tools:Ochat_desktop_ui.Workbench.action Gpuio.View.t list
+  -> diagnostic:string option
+  -> open_copy:(unit -> Ochat_desktop_ui.Workbench.action)
+  -> Ochat_desktop_ui.Workbench.action Gpuio.View.t
+
+val close_sheet
+  :  Desktop_studio.t
+  -> resources:Ochat_desktop_ui.Resources.registered
+  -> compact:bool
+  -> Ochat_desktop_ui.Workbench.action Gpuio.View.t option

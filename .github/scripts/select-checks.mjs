@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { chooseChecks } from "./ci-policy.mjs";
+import { desktopImpact, selectDesktop } from "./desktop-policy.mjs";
 import {
   isDocumentationCandidate,
   isDocumentationOnlyChange,
@@ -270,6 +271,7 @@ async function main() {
     pendingPaths = [],
     documentationPaths = [],
     pendingDocumentationPaths = [],
+    diffKnown = false,
     fallback,
     base,
     deployment;
@@ -279,10 +281,12 @@ async function main() {
     if (kind === "pull_request") {
       base = git(["merge-base", event.pull_request.base.sha, head]);
       paths = changedPaths(base, head);
+      diffKnown = true;
       documentationPaths = documentationOnlyPaths(base, head, paths);
     } else if (kind === "push") {
       base = event.before;
       paths = changedPaths(base, head);
+      diffKnown = true;
       documentationPaths = documentationOnlyPaths(base, head, paths);
       if (ref === "refs/heads/main") {
         const request = async (route) => {
@@ -338,6 +342,21 @@ async function main() {
     fallback,
     mode: event.inputs?.mode || "validate",
   });
+  const impact = desktopImpact(diffKnown ? paths : undefined, documentationPaths);
+  let product = "unverified";
+  if (["toolchain", "unknown"].includes(impact) && ["pull_request", "push"].includes(kind)) {
+    try {
+      // Consult both trees so loss of the app or its CI entry point cannot
+      // suppress qualification. This read is unnecessary for unrelated diffs.
+      if ([head, base].every((sha) => /^[a-f0-9]{40}$/.test(sha))) {
+        const tracked = [head, base].some((sha) => git(["ls-tree", "-z", sha, "--", "desktop"]));
+        product = tracked ? "present" : "absent";
+      }
+    } catch {
+      // The gate still requires native smoke if the checkout cannot prove absence.
+    }
+  }
+  const desktop = selectDesktop({ kind, event, impact, product });
   const report = {
     revision: head,
     event: kind,
@@ -348,6 +367,9 @@ async function main() {
     documentationPaths,
     pendingDocumentationPaths,
     fallback,
+    desktop,
+    desktopImpact: impact,
+    desktopProduct: product,
     ...selection,
   };
   fs.mkdirSync(".ci-evidence", { recursive: true });
@@ -357,12 +379,14 @@ async function main() {
   );
   for (const key of ["framework", "semantics", "website", "deploy", "cold"])
     fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${selection[key]}\n`);
+  fs.appendFileSync(process.env.GITHUB_OUTPUT,
+    `desktop=${desktop}\ndesktopImpact=${impact}\ndesktopProduct=${product}\n`);
   const rows = ["framework", "semantics", "website", "deploy", "cold"]
     .map((key) => `| ${key} | ${selection[key]} |`)
     .join("\n");
   fs.appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,
-    `## Check selection\n\n| Decision | Selected |\n| --- | --- |\n${rows}\n\nChanged paths: ${paths.length}. Unshipped paths: ${pendingPaths.length}. See the retained selection report for paths, reasons and baseline.\n`,
+    `## Check selection\n\n| Decision | Selected |\n| --- | --- |\n${rows}\n| desktop | ${desktop} |\n\nChanged paths: ${paths.length}. Unshipped paths: ${pendingPaths.length}. See the retained selection report for paths, reasons and baseline.\n`,
   );
   console.log(JSON.stringify(report));
 }

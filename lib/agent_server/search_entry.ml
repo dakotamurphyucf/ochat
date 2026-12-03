@@ -59,7 +59,7 @@ let of_public (entry : H.t) =
   | Canonical ->
     let visible =
       match entry.body with
-      | H.Redacted _ -> None
+      | H.Redacted _ | Oversized _ -> None
       | Visible visible -> Some visible
       | Full payload -> H.Visible.of_semantic (History_entry.Payload.semantic payload)
     in

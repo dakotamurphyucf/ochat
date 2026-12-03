@@ -6,7 +6,8 @@ The `Run` module belongs to the `moderator_v1` and
 | Operation | Input | Result |
 | --- | --- | --- |
 | `Run.continue()` | No arguments | `task unit` |
-| `Run.wait(wake)` | JSON describing one exact authorized wake | `task unit` |
+| `Run.wait(wake)` | JSON describing one exact authorized automatic wake | `task unit` |
+| `Run.wait_for_input(reason)` | Nonblank UTF-8 reason, at most 4 KiB | `task unit` |
 | `Run.finish(decision)` | JSON describing a finish decision | `task unit` |
 
 These operations require an actor-owned callback scope. Merely compiling a script
@@ -40,6 +41,22 @@ producer. Model Jobs are outside this wait producer contract: `Run.wait` rejects
 that selection early with nonretryable `Resource_limit`, before admitting the
 wait or retaining delivery. Model completion notifications do not add a Model Wait or
 Model result-artifact publication path.
+
+`Run.wait_for_input` records an explicit operator checkpoint for the current Goal
+Workflow. It can commit at the owning Goal's authored startup or at the end of
+its own Turn, after other owned work has settled successfully. It cannot request
+a new turn, compaction or session end in the same checkpoint. Write a reason the
+operator can read and keep secrets out of it. Save any state needed by the next
+Turn in the moderator state returned by this callback. The callback completes,
+and its committed state and host-issued wait can survive a restart.
+`Run.wait_for_input` records a durable checkpoint for inspection. It does not
+accept input, suspend a ChatML stack or use `Approval.ask_text`.
+
+A job, timer or subscription delivery cannot consume this checkpoint. The host
+heeds the same source installation, session generation and Goal Run owner as the
+callback. A rollback leaves no checkpoint. A failed owning Turn retires its
+wait. Existing administrative Goal Resume can preserve the wait without
+submitting input.
 
 `Run.finish` takes a JSON run action with `kind` equal to `finish`, a `terminal`
 decision, and `relinquish`, a bounded array of exact owned work occurrences. The

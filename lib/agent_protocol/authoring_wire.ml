@@ -33,6 +33,7 @@ module Request = struct
     | Document_replace of X.Document.Replace_request.t
     | Document_close of X.Document.Close_request.t
     | Bundle_begin of B.Begin.request
+    | Bundle_read_begin of B.Begin.request
     | Bundle_chunk of B.Chunk.request
     | Bundle_commit of B.Commit.request
     | Bundle_status of B.Status.request
@@ -57,6 +58,7 @@ module Request = struct
     | Document_replace _ -> A.Method.to_string A.Method.Document_replace
     | Document_close _ -> A.Method.to_string A.Method.Document_close
     | Bundle_begin _ -> A.Method.to_string A.Method.Bundle_begin
+    | Bundle_read_begin _ -> A.Method.to_string A.Method.Bundle_read_begin
     | Bundle_chunk _ -> A.Method.to_string A.Method.Bundle_chunk
     | Bundle_commit _ -> A.Method.to_string A.Method.Bundle_commit
     | Bundle_status _ -> A.Method.to_string A.Method.Bundle_status
@@ -80,6 +82,7 @@ module Request = struct
     | Document_replace request -> X.Document.Replace_request.to_json request
     | Document_close request -> X.Document.Close_request.to_json request
     | Bundle_begin request -> B.Begin.request_to_json request
+    | Bundle_read_begin request -> B.Begin.request_to_json request
     | Bundle_chunk request -> B.Chunk.request_to_json request
     | Bundle_commit request -> B.Commit.request_to_json request
     | Bundle_status request -> B.Status.request_to_json request
@@ -114,6 +117,8 @@ module Request = struct
     ; ( "authoring.document.close"
       , map X.Document.Close_request.of_json (fun x -> Document_close x) )
     ; "authoring.bundle.begin", map B.Begin.request_of_json (fun x -> Bundle_begin x)
+    ; ( "authoring.bundle.read_begin"
+      , map B.Begin.request_of_json (fun x -> Bundle_read_begin x) )
     ; "authoring.bundle.chunk", map B.Chunk.request_of_json (fun x -> Bundle_chunk x)
     ; "authoring.bundle.commit", map B.Commit.request_of_json (fun x -> Bundle_commit x)
     ; "authoring.bundle.status", map B.Status.request_of_json (fun x -> Bundle_status x)
@@ -149,6 +154,7 @@ module Response = struct
     | Document_replace of X.Document.Result.t
     | Document_close of X.Document.Result.t
     | Bundle_begin of B.Begin.response
+    | Bundle_read_begin of B.Begin.response
     | Bundle_chunk of B.Chunk.response
     | Bundle_commit of B.Commit.response
     | Bundle_status of B.Status.t
@@ -173,6 +179,7 @@ module Response = struct
     | Document_replace _ -> A.Method.to_string A.Method.Document_replace
     | Document_close _ -> A.Method.to_string A.Method.Document_close
     | Bundle_begin _ -> A.Method.to_string A.Method.Bundle_begin
+    | Bundle_read_begin _ -> A.Method.to_string A.Method.Bundle_read_begin
     | Bundle_chunk _ -> A.Method.to_string A.Method.Bundle_chunk
     | Bundle_commit _ -> A.Method.to_string A.Method.Bundle_commit
     | Bundle_status _ -> A.Method.to_string A.Method.Bundle_status
@@ -195,6 +202,7 @@ module Response = struct
     | Document_version value -> X.Document.Version.to_json value
     | Document_replace value | Document_close value -> X.Document.Result.to_json value
     | Bundle_begin value -> B.Begin.response_to_json value
+    | Bundle_read_begin value -> B.Begin.response_to_json value
     | Bundle_chunk value -> B.Chunk.response_to_json value
     | Bundle_commit value -> B.Commit.response_to_json value
     | Bundle_status value -> B.Status.to_json value
@@ -227,6 +235,8 @@ module Response = struct
     ; ( "authoring.document.close"
       , map X.Document.Result.of_json (fun x -> Document_close x) )
     ; "authoring.bundle.begin", map B.Begin.response_of_json (fun x -> Bundle_begin x)
+    ; ( "authoring.bundle.read_begin"
+      , map B.Begin.response_of_json (fun x -> Bundle_read_begin x) )
     ; "authoring.bundle.chunk", map B.Chunk.response_of_json (fun x -> Bundle_chunk x)
     ; "authoring.bundle.commit", map B.Commit.response_of_json (fun x -> Bundle_commit x)
     ; "authoring.bundle.status", map B.Status.of_json (fun x -> Bundle_status x)

@@ -289,6 +289,22 @@ let dispatch t ~actor command =
        | _ -> Error DTO.Error.Unsupported))
 ;;
 
+let dispatch_observed t ~actor ~admit request =
+  let open Result.Let_syntax in
+  if not (admission_open t)
+  then Error DTO.Error.Closed
+  else if not (admit ())
+  then Error DTO.Error.Denied
+  else (
+    match request, t.state with
+    | DTO.Observed_request.Status status, Unconfigured ->
+      let%bind result = dispatch t ~actor (Provider_status status) in
+      if admit () then Ok result else Error DTO.Error.Denied
+    | _ ->
+      let%bind opened = opened t in
+      Service.dispatch_observed opened.service ~actor ~admit ~sw:t.sw request)
+;;
+
 let receipt t ~actor command =
   let open Result.Let_syntax in
   if not (admission_open t)
@@ -325,9 +341,14 @@ let enroll_private_key t ~actor ~profile ~key ~source_reference ~sw ~read =
 ;;
 
 let operator_port t =
-  Port.create
+  Port.create_with_observed
+    ~observed_dispatch:(dispatch_observed t)
     ~dispatch:(dispatch t)
     ~receipt:(receipt t)
+    ~authorize_readiness:(fun ~actor ~profile ->
+      match opened t, DTO.Profile_id.of_string profile with
+      | Ok opened, Ok profile -> Service.authorizes_status opened.service ~actor ~profile
+      | Error _, _ | _, Error _ -> false)
     ~current_model_bridge:(fun () -> current_model_bridge t)
     ~close:(fun () -> close t)
 ;;

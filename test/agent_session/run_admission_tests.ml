@@ -2046,8 +2046,8 @@ let%expect_test "actual exact job and timer wakes consume once under current aut
                      ; creator
                      ; subscription
                      }
-                 | Subscription_delivery _ ->
-                   failwith "fixture unexpectedly used subscription"
+                 | Subscription_delivery _ | Operator_input _ ->
+                   failwith "fixture unexpectedly used a different wait"
                in
                P.Run_wake.create ~run_id:run.id ~source:run.source ~occurrence
                |> protocol_ok
@@ -2746,7 +2746,7 @@ let%expect_test "actual retry retains failed attempt and wakes its callback once
          | Waiting wake ->
            (match wake.occurrence with
             | Job_completion { attempt; _ } -> Int.equal attempt 1
-            | Delivered_timer _ | Subscription_delivery _ -> false)
+            | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> false)
          | Admitted | Active | Terminal _ -> false
        in
        let failed_first =

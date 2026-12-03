@@ -209,13 +209,15 @@ let on_event ctx state event = Task.pure(state)
   ;;
 end
 
-let prompt ~recurrence ~(later_callback : Later_callback.t) ~v1 =
+let prompt ~recurrence ~operator_reason ~(later_callback : Later_callback.t) ~v1 =
   let finish_action =
     P.Run_action.to_json Goal_finish_tests.finish_action |> Jsonaf.to_string
   in
   let turn_end =
-    if v1
-    then
+    match operator_reason with
+    | Some reason ->
+      sprintf "Task.map(Run.wait_for_input(%S), fun ignored -> state + 1)" reason
+    | None when v1 ->
       sprintf
         {|%slet* current = call("goal_get", get_input) in
   let action = Json.parse(%S) in
@@ -227,11 +229,11 @@ let prompt ~recurrence ~(later_callback : Later_callback.t) ~v1 =
   Task.map(Goal.finish(intent), fun ignored -> state + 1)|}
         (if recurrence then Native_recurrence.before_finish else "")
         finish_action
-    else (
-      match later_callback with
-      | Disabled -> "Task.pure(state)"
-      | Start_on_explicit_metadata ->
-        {|(match ctx.session_meta with
+    | None ->
+      (match later_callback with
+       | Disabled -> "Task.pure(state)"
+       | Start_on_explicit_metadata ->
+         {|(match ctx.session_meta with
   | `String(encoded) ->
     let mode = match field(Json.parse(encoded), "mode") with | `String(value) -> value | _ -> "" in
     if mode == "start" then Task.map(call("goal_start", `Object([])), fun ignored -> state + 1)
@@ -527,6 +529,7 @@ let with_accepted_start
       ?(before_initial_drain = fun _env _sw _root _daemon _entry -> ())
       ?(later_callback = Later_callback.Disabled)
       ?(recurrence = false)
+      ?operator_reason
       ?(timeout_seconds = 30.)
       ?(timeout_scope = Whole_fixture)
       ~v1
@@ -545,7 +548,7 @@ let with_accepted_start
     ~wrap_env:(fun env ->
       observed_scheduler_clocks env ~pause ~resume ~advance ~await_poll ~monotonic_now
       |> wrap_env)
-    ~prompt_text:(prompt ~recurrence ~later_callback ~v1)
+    ~prompt_text:(prompt ~recurrence ~operator_reason ~later_callback ~v1)
     ?workspace_prompt:startup.workspace_prompt
     ~workspace_project_roots:startup.workspace_project_roots
     ~prepare_sources:startup.prepare_sources
@@ -743,7 +746,7 @@ let with_accepted_start
             | Phased _ -> run ()))
 ;;
 
-let run ?(recurrence = false) ?timeout_scope ~v1 () =
+let run ?(recurrence = false) ?operator_reason ?timeout_scope ~v1 () =
   let providers = ref 0
   and ports = ref 0
   and transcripts = ref [] in
@@ -771,7 +774,7 @@ let run ?(recurrence = false) ?timeout_scope ~v1 () =
     }
   in
   let with_fixture =
-    with_accepted_start ?timeout_scope ~recurrence ~v1 ~policy ~providers
+    with_accepted_start ?operator_reason ?timeout_scope ~recurrence ~v1 ~policy ~providers
   in
   with_fixture (fun env _sw _root daemon entry fixture ->
     let phase name f =
@@ -897,15 +900,37 @@ let run ?(recurrence = false) ?timeout_scope ~v1 () =
                Int64.(
                  summary.failed > 0L || summary.cancelled > 0L || summary.interrupted > 0L)
              then failwith "first native inference ended adversely";
-             let terminal =
-               match
-                 (A.Run_state.find (Option.value_exn current.run_state) admission.run_id
-                  |> Option.value_exn)
-                   .lifecycle
-               with
-               | Terminal (Completed None) -> true
-               | Terminal _ -> failwith "first native Run ended adversely"
-               | Admitted | Active | Waiting _ -> false
+             let run =
+               A.Run_state.find (Option.value_exn current.run_state) admission.run_id
+               |> Option.value_exn
+             in
+             let settled =
+               match run.lifecycle, operator_reason with
+               | Waiting wake, Some reason ->
+                 let checkpoint = P.Run_wake.operator_input wake |> Option.value_exn in
+                 [%test_eq: string]
+                   reason
+                   (P.Goal_text.Reason.to_string checkpoint.reason);
+                 assert (
+                   List.exists current.moderator_executions ~f:(fun completed ->
+                     P.Id.Moderator_execution.equal
+                       completed.context.id
+                       checkpoint.checkpoint
+                     && P.Moderator_execution.equal_phase completed.context.phase Turn_end
+                     && Option.equal
+                          P.Id.Operation.equal
+                          completed.context.operation_id
+                          (Some operation.id)
+                     &&
+                     match completed.status with
+                     | Completed _ -> true
+                     | _ -> false));
+                 List.exists run.terminal_work ~f:(fun proof ->
+                   P.Run_work.Key.equal proof.work.key (Operation operation.id)
+                   && P.Run_work.Terminal.equal_outcome proof.outcome Succeeded)
+               | Terminal (Completed None), None -> true
+               | Terminal _, _ -> failwith "first native Run ended unexpectedly"
+               | (Admitted | Active | Waiting _), _ -> false
              in
              if
                Option.is_none current.active_operation
@@ -914,7 +939,7 @@ let run ?(recurrence = false) ?timeout_scope ~v1 () =
                  match callback.P.Moderator_execution.status with
                  | Completed _ -> true
                  | Running | Failed _ | Interrupted _ -> false)
-               && ((not v1) || terminal)
+               && ((not v1) || settled)
              then current
              else (
                Eio.Promise.await changed;
@@ -950,7 +975,7 @@ let run ?(recurrence = false) ?timeout_scope ~v1 () =
              List.exists
                final.moderator_executions
                ~f:(P.Moderator_execution.equal callback));
-           if v1
+           if v1 && Option.is_none operator_reason
            then (
              let achievement =
                match G.state (Goal.goal final) with
@@ -980,7 +1005,11 @@ let run ?(recurrence = false) ?timeout_scope ~v1 () =
                  Goal_finish_tests.finish_action
                  (P.Goal_achievement.Request.action
                     (P.Goal_achievement.request achievement))))
-           else assert (G.State.equal (Open Enabled) (G.state (Goal.goal final)));
+           else (
+             let current_goal = Goal.goal final in
+             assert (G.State.equal (Open Enabled) (G.state current_goal));
+             assert (
+               Option.equal P.Goal_episode.equal (Some episode) (G.episode current_goal)));
            assert (
              Option.is_none (Actor.select_native_goal_action entry.actor |> protocol_ok));
            (* Source scopes joined at synchronous Driver return. A later
@@ -1021,6 +1050,15 @@ let%expect_test "fresh v1 native Start reaches actual Goal.finish terminal evide
      freezes that Workflow and ACKs exact retry once";
   [%expect
     {| actual fresh v1 Create-to-Start admission; one initial input/account; scoped Goal.finish retains exact terminal evidence and no replay; actual native recurrence freezes that Workflow and ACKs exact retry once |}]
+;;
+
+let%expect_test "owned native Turn_end publishes a passive operator checkpoint" =
+  run ~v1:true ~operator_reason:"Choose the next release channel." ();
+  print_endline
+    "one supplied turn settled; exact Goal/Run and completed Turn_end checkpoint \
+     retained on replay";
+  [%expect
+    {| one supplied turn settled; exact Goal/Run and completed Turn_end checkpoint retained on replay |}]
 ;;
 
 module Example_recovery = struct
@@ -1172,6 +1210,7 @@ module Example_recovery = struct
               ; expected_revision = before.counters.revision
               ; target_revision
               ; allow_migration = true
+              ; require_current_catalog = false
               ; idempotency_key =
                   P.Idempotency_key.of_string "example-prompt-upgrade" |> protocol_ok
               })

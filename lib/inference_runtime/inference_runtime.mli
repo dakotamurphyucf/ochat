@@ -266,9 +266,18 @@ module Adapter : sig
       Request-only guidance is denied by default, before adapter preparation.
       Opt-in asserts actual fixed User-level lowering, complete wire/provenance
       fingerprinting and private-data protection on every transport/session
-      path. It is a trusted adapter contract, never source authorization. *)
+      path. It is a trusted adapter contract, never source authorization.
+
+      [model_independent_history] certifies that all future output remains
+      replayable across the adapter's qualified models within the same
+      binding. This is false by default, permitting settings edits within that
+      origin and requiring the model to remain unchanged while output may
+      still arrive. The closed guarantee composes across repeated edits;
+      a directed compatibility check for particular retained items is not
+      enough here. Preflight of existing history is independently required. *)
   val create
     :  ?supports_request_guidance:bool
+    -> ?model_independent_history:bool
     -> ?prepare_with_policy:
          (policy:Inference.Observation.Transport_policy.t
           -> preparation_id:string
@@ -398,6 +407,9 @@ module Context : sig
     :  t
     -> History_entry.t list
     -> (unit, Preparation_error.t) Result.t
+
+  (** Pure check covering output the active source has yet to append. *)
+  val retains_open_history : t -> source:Inference.Request.Target.t -> bool
 
   val target : t -> Inference.Request.Target.t
   val transport_policy : t -> Inference.Observation.Transport_policy.t

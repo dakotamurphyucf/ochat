@@ -148,6 +148,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_client/developer_connection.mli` | [contract](../../lib/agent_client/developer_connection.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/developer_repl_connection.mli` | [contract](../../lib/agent_client/developer_repl_connection.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/developer_trace_connection.mli` | [contract](../../lib/agent_client/developer_trace_connection.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_client/fresh_runs.mli` | [contract](../../lib/agent_client/fresh_runs.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/goal_controls.mli` | [contract](../../lib/agent_client/goal_controls.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/in_memory.mli` | [contract](../../lib/agent_client/in_memory.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/inference_views.mli` | [contract](../../lib/agent_client/inference_views.mli) | [integration](../lib/inference-observations.md) | Public interface + current host guide. |
@@ -157,10 +158,13 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_client/page_enumeration.mli` | [contract](../../lib/agent_client/page_enumeration.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/projection.mli` | [contract](../../lib/agent_client/projection.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/provider_login.mli` | [contract](../../lib/agent_client/provider_login.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_client/provider_observation.mli` | [contract](../../lib/agent_client/provider_observation.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/reconnect.mli` | [contract](../../lib/agent_client/reconnect.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/recovery_windows.mli` | [contract](../../lib/agent_client/recovery_windows.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/recurrence_controls.mli` | [contract](../../lib/agent_client/recurrence_controls.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_client/run_receipt_guard.mli` | [contract](../../lib/agent_client/run_receipt_guard.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/run_views.mli` | [contract](../../lib/agent_client/run_views.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_client/session_commands.mli` | [contract](../../lib/agent_client/session_commands.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/session_handle.mli` | [contract](../../lib/agent_client/session_handle.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/transport.mli` | [contract](../../lib/agent_client/transport.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/activity.mli` | [contract](../../lib/agent_protocol/activity.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -184,6 +188,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/authoring_source_read.mli` | [contract](../../lib/agent_protocol/authoring_source_read.mli) | [integration](../agent-server/extensibility-foundations.md) | Public interface + current host guide. |
 | `lib/agent_protocol/authoring_wire.mli` | [contract](../../lib/agent_protocol/authoring_wire.mli) | [integration](../agent-server/extensibility-foundations.md) | Public interface + current host guide. |
 | `lib/agent_protocol/blob.mli` | [contract](../../lib/agent_protocol/blob.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/bounded_history.mli` | [contract](../../lib/agent_protocol/bounded_history.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/command.mli` | [contract](../../lib/agent_protocol/command.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/command_receipt.mli` | [contract](../../lib/agent_protocol/command_receipt.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/completion.mli` | [contract](../../lib/agent_protocol/completion.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -213,6 +218,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/execution_owner.mli` | [contract](../../lib/agent_protocol/execution_owner.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/extension_capabilities.mli` | [contract](../../lib/agent_protocol/extension_capabilities.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/extension_status.mli` | [contract](../../lib/agent_protocol/extension_status.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/fresh_run.mli` | [contract](../../lib/agent_protocol/fresh_run.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal.mli` | [contract](../../lib/agent_protocol/goal.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_achievement.mli` | [contract](../../lib/agent_protocol/goal_achievement.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_budget.mli` | [contract](../../lib/agent_protocol/goal_budget.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -229,6 +235,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/goal_native_resume_intent.mli` | [contract](../../lib/agent_protocol/goal_native_resume_intent.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_native_start_intent.mli` | [contract](../../lib/agent_protocol/goal_native_start_intent.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_native_start_request.mli` | [contract](../../lib/agent_protocol/goal_native_start_request.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/goal_operator_input.mli` | [contract](../../lib/agent_protocol/goal_operator_input.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_projection.mli` | [contract](../../lib/agent_protocol/goal_projection.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_query.mli` | [contract](../../lib/agent_protocol/goal_query.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_resume_request.mli` | [contract](../../lib/agent_protocol/goal_resume_request.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -237,6 +244,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/grant.mli` | [contract](../../lib/agent_protocol/grant.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/health.mli` | [contract](../../lib/agent_protocol/health.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/history.mli` | [contract](../../lib/agent_protocol/history.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/history_budget.mli` | [contract](../../lib/agent_protocol/history_budget.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/history_edit.mli` | [contract](../../lib/agent_protocol/history_edit.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/history_text.mli` | [contract](../../lib/agent_protocol/history_text.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/host_invocation.mli` | [contract](../../lib/agent_protocol/host_invocation.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -286,11 +294,15 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/queue_producer.mli` | [contract](../../lib/agent_protocol/queue_producer.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_asset_read.mli` | [contract](../../lib/agent_protocol/recovery_asset_read.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_attempt_evidence.mli` | [contract](../../lib/agent_protocol/recovery_attempt_evidence.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/recovery_context_facts.mli` | [contract](../../lib/agent_protocol/recovery_context_facts.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_followup.mli` | [contract](../../lib/agent_protocol/recovery_followup.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_history_page.mli` | [contract](../../lib/agent_protocol/recovery_history_page.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_history_request.mli` | [contract](../../lib/agent_protocol/recovery_history_request.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_item_version.mli` | [contract](../../lib/agent_protocol/recovery_item_version.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/recovery_note_delivery_control.mli` | [contract](../../lib/agent_protocol/recovery_note_delivery_control.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/recovery_note_read.mli` | [contract](../../lib/agent_protocol/recovery_note_read.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_note_share_control.mli` | [contract](../../lib/agent_protocol/recovery_note_share_control.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/recovery_note_shared_read.mli` | [contract](../../lib/agent_protocol/recovery_note_shared_read.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_query.mli` | [contract](../../lib/agent_protocol/recovery_query.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_rollover_control.mli` | [contract](../../lib/agent_protocol/recovery_rollover_control.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_text_range.mli` | [contract](../../lib/agent_protocol/recovery_text_range.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -326,6 +338,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/session_catalog.mli` | [contract](../../lib/agent_protocol/session_catalog.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/session_catalog_query.mli` | [contract](../../lib/agent_protocol/session_catalog_query.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/session_configuration.mli` | [contract](../../lib/agent_protocol/session_configuration.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/session_configuration_options.mli` | [contract](../../lib/agent_protocol/session_configuration_options.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/session_lifecycle.mli` | [contract](../../lib/agent_protocol/session_lifecycle.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/session_metadata.mli` | [contract](../../lib/agent_protocol/session_metadata.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/session_organization.mli` | [contract](../../lib/agent_protocol/session_organization.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -418,6 +431,8 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_server/config_parser.mli` | [contract](../../lib/agent_server/config_parser.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/config_validator.mli` | [contract](../../lib/agent_server/config_validator.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/config_watcher.mli` | [contract](../../lib/agent_server/config_watcher.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
+| `lib/agent_server/configuration_choices.mli` | [contract](../../lib/agent_server/configuration_choices.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
+| `lib/agent_server/configuration_options_service.mli` | [contract](../../lib/agent_server/configuration_options_service.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/connection_context.mli` | [contract](../../lib/agent_server/connection_context.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/constructor_inference_graph.mli` | [contract](../../lib/agent_server/constructor_inference_graph.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/daemon.mli` | [contract](../../lib/agent_server/daemon.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
@@ -490,6 +505,8 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_server/embedded.mli` | [contract](../../lib/agent_server/embedded.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/embedded_host_cleanup.mli` | [contract](../../lib/agent_server/embedded_host_cleanup.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/embedded_local_template.mli` | [contract](../../lib/agent_server/embedded_local_template.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
+| `lib/agent_server/fresh_run_service.mli` | [contract](../../lib/agent_server/fresh_run_service.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
+| `lib/agent_server/fresh_run_source.mli` | [contract](../../lib/agent_server/fresh_run_source.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/goal_native_resume_dispatcher.mli` | [contract](../../lib/agent_server/goal_native_resume_dispatcher.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/goal_operator_service.mli` | [contract](../../lib/agent_server/goal_operator_service.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/goal_read_service.mli` | [contract](../../lib/agent_server/goal_read_service.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
@@ -514,6 +531,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_server/native_cleanup_observation.mli` | [contract](../../lib/agent_server/native_cleanup_observation.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/native_resource_authority.mli` | [contract](../../lib/agent_server/native_resource_authority.mli) | [integration](../agent-server/permissions-and-security.md) | Public interface + current host guide. |
 | `lib/agent_server/native_resource_lifetime.mli` | [contract](../../lib/agent_server/native_resource_lifetime.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
+| `lib/agent_server/observed_session_attach.mli` | [contract](../../lib/agent_server/observed_session_attach.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
 | `lib/agent_server/operator_manifest_grant.mli` | [contract](../../lib/agent_server/operator_manifest_grant.mli) | [integration](../agent-server/permissions-and-security.md) | Public interface + current host guide. |
 | `lib/agent_server/organization_membership_projection.mli` | [contract](../../lib/agent_server/organization_membership_projection.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/organization_service.mli` | [contract](../../lib/agent_server/organization_service.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
@@ -538,7 +556,12 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_server/recovery_followup_operator.mli` | [contract](../../lib/agent_server/recovery_followup_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_history_host.mli` | [contract](../../lib/agent_server/recovery_history_host.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_history_native_host.mli` | [contract](../../lib/agent_server/recovery_history_native_host.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_server/recovery_note_delivery_operator.mli` | [contract](../../lib/agent_server/recovery_note_delivery_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_server/recovery_note_delivery_service.mli` | [contract](../../lib/agent_server/recovery_note_delivery_service.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_server/recovery_note_operator_selection.mli` | [contract](../../lib/agent_server/recovery_note_operator_selection.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_server/recovery_note_read_operator.mli` | [contract](../../lib/agent_server/recovery_note_read_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_note_share_operator.mli` | [contract](../../lib/agent_server/recovery_note_share_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_server/recovery_note_shared_operator.mli` | [contract](../../lib/agent_server/recovery_note_shared_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_parent.mli` | [contract](../../lib/agent_server/recovery_parent.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_window_operator.mli` | [contract](../../lib/agent_server/recovery_window_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_work.mli` | [contract](../../lib/agent_server/recovery_work.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
@@ -589,6 +612,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_server/session_seed_recovery.mli` | [contract](../../lib/agent_server/session_seed_recovery.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/start_scheduler.mli` | [contract](../../lib/agent_server/start_scheduler.mli) | [integration](../agent-server/chatml-orchestration.md) | Public interface + current host guide. |
 | `lib/agent_server/startup_cleanup.mli` | [contract](../../lib/agent_server/startup_cleanup.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
+| `lib/agent_server/subscribed_history_response.mli` | [contract](../../lib/agent_server/subscribed_history_response.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
 | `lib/agent_server/work_projection.mli` | [contract](../../lib/agent_server/work_projection.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_session/active_calls.mli` | [contract](../../lib/agent_session/active_calls.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
 | `lib/agent_session/actor_reply.mli` | [contract](../../lib/agent_session/actor_reply.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
@@ -710,6 +734,9 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_session/goal_native_metadata_view.mli` | [contract](../../lib/agent_session/goal_native_metadata_view.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
 | `lib/agent_session/goal_native_start_association.mli` | [contract](../../lib/agent_session/goal_native_start_association.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
 | `lib/agent_session/goal_native_start_tool.mli` | [contract](../../lib/agent_session/goal_native_start_tool.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
+| `lib/agent_session/goal_operator_checkpoint.mli` | [contract](../../lib/agent_session/goal_operator_checkpoint.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
+| `lib/agent_session/goal_operator_input_admission.mli` | [contract](../../lib/agent_session/goal_operator_input_admission.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
+| `lib/agent_session/goal_operator_input_receipts.mli` | [contract](../../lib/agent_session/goal_operator_input_receipts.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
 | `lib/agent_session/goal_policy_contributions.mli` | [contract](../../lib/agent_session/goal_policy_contributions.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
 | `lib/agent_session/goal_policy_contributions_capacity.mli` | [contract](../../lib/agent_session/goal_policy_contributions_capacity.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
 | `lib/agent_session/goal_policy_contributions_carrier.mli` | [contract](../../lib/agent_session/goal_policy_contributions_carrier.mli) | [integration](../agent-server/sessions-and-workspaces.md) | Public interface + current host guide. |
@@ -882,6 +909,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_session/recovery_checkpoint_candidate.mli` | [contract](../../lib/agent_session/recovery_checkpoint_candidate.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_checkpoint_cut.mli` | [contract](../../lib/agent_session/recovery_checkpoint_cut.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_checkpoint_opportunity.mli` | [contract](../../lib/agent_session/recovery_checkpoint_opportunity.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_session/recovery_context_facts_projection.mli` | [contract](../../lib/agent_session/recovery_context_facts_projection.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_context_native_tool.mli` | [contract](../../lib/agent_session/recovery_context_native_tool.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_context_service.mli` | [contract](../../lib/agent_session/recovery_context_service.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_effective_archive.mli` | [contract](../../lib/agent_session/recovery_effective_archive.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
@@ -1189,6 +1217,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_store/recovery_asset_record.mli` | [contract](../../lib/agent_store/recovery_asset_record.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/recovery_asset_reference.mli` | [contract](../../lib/agent_store/recovery_asset_reference.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/recovery_asset_store.mli` | [contract](../../lib/agent_store/recovery_asset_store.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_store/recovery_note_inbox.mli` | [contract](../../lib/agent_store/recovery_note_inbox.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/recovery_restoration_cache.mli` | [contract](../../lib/agent_store/recovery_restoration_cache.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/result_intent_file.mli` | [contract](../../lib/agent_store/result_intent_file.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/result_publication_lock.mli` | [contract](../../lib/agent_store/result_publication_lock.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
@@ -1706,6 +1735,17 @@ are qualified in entry points, with complete current tutorials in agent-server.
 | [page](../design/composable-agent-goals.md) | `docs-src/design/composable-agent-goals.md` | Canonical design; conceptual/compatibility qualifications retained. |
 | [page](../design/composable-agent-instructions-and-packages.md) | `docs-src/design/composable-agent-instructions-and-packages.md` | Canonical design; conceptual/compatibility qualifications retained. |
 | [page](../design/composable-agent-recurrence.md) | `docs-src/design/composable-agent-recurrence.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-authoring-integration.md) | `docs-src/design/desktop-authoring-integration.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-macos-qualification.md) | `docs-src/design/desktop-macos-qualification.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-runtime-integration.md) | `docs-src/design/desktop-runtime-integration.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-session-workflows.md) | `docs-src/design/desktop-session-workflows.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-ui/README.md) | `docs-src/design/desktop-ui/README.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-ui/conversation.md) | `docs-src/design/desktop-ui/conversation.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-ui/foundation.md) | `docs-src/design/desktop-ui/foundation.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-ui/hosts.md) | `docs-src/design/desktop-ui/hosts.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-ui/library.md) | `docs-src/design/desktop-ui/library.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-ui/shell.md) | `docs-src/design/desktop-ui/shell.md` | Canonical design; conceptual/compatibility qualifications retained. |
+| [page](../design/desktop-ui/studio.md) | `docs-src/design/desktop-ui/studio.md` | Canonical design; conceptual/compatibility qualifications retained. |
 | [page](../design/developer-command-storage.md) | `docs-src/design/developer-command-storage.md` | Canonical design; conceptual/compatibility qualifications retained. |
 | [page](../design/durable-moderator-queue.md) | `docs-src/design/durable-moderator-queue.md` | Canonical design; conceptual/compatibility qualifications retained. |
 | [page](../design/local-context-recovery.md) | `docs-src/design/local-context-recovery.md` | Canonical design; conceptual/compatibility qualifications retained. |
@@ -1730,8 +1770,10 @@ are qualified in entry points, with complete current tutorials in agent-server.
 | [page](../development/documentation-worklog.md) | `docs-src/development/documentation-worklog.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../development/final-audit-remediation.md) | `docs-src/development/final-audit-remediation.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../development/goal-accounting.md) | `docs-src/development/goal-accounting.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
+| [page](../development/gpuio-preview-qualification.md) | `docs-src/development/gpuio-preview-qualification.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../development/language-highlighting.md) | `docs-src/development/language-highlighting.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../development/library-reference-remediation.md) | `docs-src/development/library-reference-remediation.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
+| [page](../development/macos-core-build-and-distribution.md) | `docs-src/development/macos-core-build-and-distribution.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../development/operator-recovery-rollover.md) | `docs-src/development/operator-recovery-rollover.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../development/persistent-goal-domain.md) | `docs-src/development/persistent-goal-domain.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../development/project-source-host.md) | `docs-src/development/project-source-host.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |

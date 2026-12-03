@@ -48,24 +48,11 @@ let overlay_allows state id =
 let plain_user entry =
   let open Result.Let_syntax in
   let%bind canonical = History_codec.of_protocol entry in
-  let supported =
-    match
-      ( entry.H.provenance
-      , Payload.Semantic.view (Payload.semantic (History_entry.payload canonical)) )
-    with
-    | Canonical, Message { form = Input; role = User; content; phase = Absent } ->
-      (not (List.is_empty content))
-      && List.for_all content ~f:(function
-        | Payload.Content.Text { annotations = []; logprobs = Absent; _ } -> true
-        | Text _ | Refusal _ | Image _ | Unknown _ -> false)
-    | ( ( Canonical
-        | Moderator_inserted
-        | Moderator_replaced _
-        | Runtime_notification _
-        | Runtime_authoring _ )
-      , _ ) -> false
-  in
-  if supported
+  if
+    Option.is_some
+      (P.History_edit.plain_user_parts
+         (History_entry.payload canonical)
+         ~provenance:entry.provenance)
   then Ok ()
   else Error (unsupported entry.id P.History_edit.Unsupported_target.Not_plain_user_text)
 ;;

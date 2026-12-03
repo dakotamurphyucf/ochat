@@ -919,6 +919,7 @@ module Attach_request = struct
     ; requested_mode : attachment_mode
     ; subscribe : bool
     ; after_sequence : int64 option
+    ; history_budget : History_budget.t option [@sexp.option]
     ; reclaim_token : string option
     ; idempotency_key : Idempotency_key.t
     }
@@ -929,6 +930,7 @@ module Attach_request = struct
       [ Some ("session_id", Id.Session.to_json t.session_id)
       ; Some ("requested_mode", `String (attachment_mode_to_string t.requested_mode))
       ; Some ("subscribe", if t.subscribe then `True else `False)
+      ; optional_field "history_budget" t.history_budget History_budget.to_json
       ; optional_field "after_sequence" t.after_sequence int64_to_json
       ; optional_field "reclaim_token" t.reclaim_token (fun value -> `String value)
       ; Some ("idempotency_key", Idempotency_key.to_json t.idempotency_key)
@@ -949,6 +951,9 @@ module Attach_request = struct
     let%bind after_sequence =
       Json_codec.optional_as fields "after_sequence" nonnegative_int64
     in
+    let%bind history_budget =
+      Json_codec.optional_as fields "history_budget" History_budget.of_json
+    in
     let%bind reclaim_token =
       Json_codec.optional_as fields "reclaim_token" Json_codec.string
     in
@@ -960,6 +965,7 @@ module Attach_request = struct
       ; requested_mode
       ; subscribe
       ; after_sequence
+      ; history_budget
       ; reclaim_token
       ; idempotency_key
       })
@@ -1479,15 +1485,37 @@ module Rebuild_request = struct
 end
 
 module Upgrade_prompt_request = struct
+  let current_catalog_feature = "sessions.upgrade_prompt.current_catalog.v1"
+
   type t =
     { session_id : Id.Session.t
     ; attachment_id : Id.Attachment.t
     ; expected_revision : int64
     ; target_revision : Id.Prompt_revision.t
     ; allow_migration : bool
+    ; require_current_catalog : bool
     ; idempotency_key : Idempotency_key.t
     }
   [@@deriving sexp]
+
+  module Moderator_consent = struct
+    let data = `Object [ "reason", `String "moderator_replacement" ]
+
+    let required =
+      Protocol_error.create
+        Migration_required
+        ~message:"prompt upgrade requires moderator migration approval"
+        ~retryable:false
+        ~data
+        ()
+    ;;
+
+    let is_required (error : Protocol_error.t) =
+      Protocol_error.equal_code error.code Migration_required
+      && (not error.retryable)
+      && Jsonaf.exactly_equal error.data data
+    ;;
+  end
 
   let to_json t =
     `Object
@@ -1498,7 +1526,10 @@ module Upgrade_prompt_request = struct
        @ [ "expected_revision", int64_to_json t.expected_revision
          ; "target_revision", Id.Prompt_revision.to_json t.target_revision
          ; ("allow_migration", if t.allow_migration then `True else `False)
-         ])
+         ]
+       @ List.filter_opt
+           [ Option.some_if t.require_current_catalog ("require_current_catalog", `True) ]
+      )
   ;;
 
   let of_json json =
@@ -1510,14 +1541,19 @@ module Upgrade_prompt_request = struct
     let%bind target_revision =
       Json_codec.required_as fields "target_revision" Id.Prompt_revision.of_json
     in
-    let%map allow_migration =
+    let%bind allow_migration =
       Json_codec.required_as fields "allow_migration" Json_codec.bool
+    in
+    let%map require_current_catalog =
+      Json_codec.optional_as fields "require_current_catalog" Json_codec.bool
+      |> Result.map ~f:(Option.value ~default:false)
     in
     { session_id
     ; attachment_id
     ; expected_revision
     ; target_revision
     ; allow_migration
+    ; require_current_catalog
     ; idempotency_key
     }
   ;;

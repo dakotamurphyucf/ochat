@@ -4,6 +4,7 @@ module W = Recovery_wire
 module Scope = Recovery_window.Scope
 
 let feature = "recovery.rollover_control"
+let checkpoint_feature = "recovery.checkpoint_rollover"
 let max_envelope_bytes = 8192
 let limits = W.limits ~max_bytes:max_envelope_bytes ~max_fields:100 ~max_nodes:200
 let invalid message = Error (Protocol_error.invalid_request message)
@@ -110,6 +111,36 @@ module Request = struct
     let%bind key = J.required_as fields "idempotency_key" Idempotency_key.of_json in
     let%map force = J.required_as fields "force" J.bool in
     { expected; attachment_id; key; force }
+  ;;
+end
+
+module Checkpoint_request = struct
+  let method_name = "session.recovery.checkpoint_and_rollover"
+
+  type t =
+    { expected : Basis.t
+    ; attachment_id : Id.Attachment.t
+    ; key : Idempotency_key.t
+    }
+
+  let session t = Scope.session t.expected.scope
+
+  let to_json t =
+    `Object
+      [ "expected", Basis.to_json t.expected
+      ; "attachment_id", Id.Attachment.to_json t.attachment_id
+      ; "idempotency_key", Idempotency_key.to_json t.key
+      ]
+  ;;
+
+  let of_json json =
+    let open Result.Let_syntax in
+    let%bind () = admit json in
+    let%bind fields = W.fields json [ "expected"; "attachment_id"; "idempotency_key" ] in
+    let%bind expected = J.required_as fields "expected" Basis.of_json in
+    let%bind attachment_id = J.required_as fields "attachment_id" Id.Attachment.of_json in
+    let%map key = J.required_as fields "idempotency_key" Idempotency_key.of_json in
+    { expected; attachment_id; key }
   ;;
 end
 
@@ -240,6 +271,19 @@ module Receipt = struct
     if Basis.equal t.expected request.expected && (request.force || not forced)
     then Ok ()
     else invalid "rollover receipt differs from the request"
+  ;;
+
+  let validate_checkpoint t ~(request : Checkpoint_request.t) =
+    let exact_cut =
+      match t.outcome with
+      | Pending | Failed _ -> true
+      | Committed { cut_revision; quality = Checkpointed; _ } ->
+        Int64.(cut_revision = succ request.expected.revision)
+      | Committed _ -> false
+    in
+    if Basis.equal t.expected request.expected && exact_cut
+    then Ok ()
+    else invalid "checkpoint rollover receipt differs from the exact request"
   ;;
 end
 
@@ -406,6 +450,21 @@ module Capacity = struct
 end
 
 module Status = struct
+  type checkpoint =
+    | Can_checkpoint
+    | Writer_required
+    | Settled_window_required
+    | Durable_checkpoint_unavailable
+  [@@deriving equal, sexp_of]
+
+  let checkpoints =
+    [ "available", Can_checkpoint
+    ; "writer_required", Writer_required
+    ; "settled_window_required", Settled_window_required
+    ; "durable_checkpoint_unavailable", Durable_checkpoint_unavailable
+    ]
+  ;;
+
   type actions =
     { rollover : bool
     ; force : bool
@@ -426,14 +485,15 @@ module Status = struct
   type t =
     { session : Session_ref.t
     ; view : view
+    ; checkpoint : checkpoint option
     }
   [@@deriving equal, sexp_of]
 
-  let create session view =
+  let create ?checkpoint session view =
     let local scope = Session_ref.equal session (Scope.session scope) in
     let valid =
       match view with
-      | Unavailable -> true
+      | Unavailable -> not (Option.exists checkpoint ~f:(equal_checkpoint Can_checkpoint))
       | Available { current; previous; capacity; receipt; actions } ->
         local current.scope
         && Option.for_all previous ~f:(fun prior ->
@@ -452,7 +512,7 @@ module Status = struct
         && (actions.rollover || not actions.force)
     in
     if valid
-    then Ok { session; view }
+    then Ok { session; view; checkpoint }
     else invalid "rollover status does not match its session"
   ;;
 
@@ -483,7 +543,12 @@ module Status = struct
             ; optional "receipt" Receipt.to_json receipt
             ]
     in
-    `Object (("session", Session_ref.to_json t.session) :: fields)
+    let checkpoint =
+      label ~name:"checkpoint eligibility" ~equal:equal_checkpoint checkpoints
+    in
+    `Object
+      (("session", Session_ref.to_json t.session)
+       :: (fields @ Option.to_list (optional "checkpoint" checkpoint t.checkpoint)))
   ;;
 
   let of_json json =
@@ -492,7 +557,15 @@ module Status = struct
     let%bind fields = J.fields json in
     let%bind session = J.required_as fields "session" session_of_json in
     let%bind state = J.required_as fields "state" J.string in
-    let closed names = Extension_codec.closed fields ("session" :: "state" :: names) in
+    let%bind checkpoint =
+      J.optional_as
+        fields
+        "checkpoint"
+        (J.enum ~name:"checkpoint eligibility" checkpoints)
+    in
+    let closed names =
+      Extension_codec.closed fields ("session" :: "state" :: "checkpoint" :: names)
+    in
     let%bind view =
       match state with
       | "unavailable" ->
@@ -510,7 +583,7 @@ module Status = struct
         Available { current; previous; capacity; receipt; actions }
       | _ -> invalid "invalid rollover status"
     in
-    create session view
+    create ?checkpoint session view
   ;;
 
   let validate t ~(request : Inspect.t) =
@@ -520,7 +593,11 @@ module Status = struct
       | Available { actions; _ } ->
         Option.is_some request.attachment_id || not (actions.rollover || actions.force)
     in
-    if Session_ref.equal t.session request.session && actions_valid
+    let checkpoint_valid =
+      Option.is_some request.attachment_id
+      || not (Option.exists t.checkpoint ~f:(equal_checkpoint Can_checkpoint))
+    in
+    if Session_ref.equal t.session request.session && actions_valid && checkpoint_valid
     then Ok ()
     else invalid "rollover status differs from the request"
   ;;

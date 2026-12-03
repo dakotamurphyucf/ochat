@@ -945,7 +945,8 @@ module Goal_execution_runtime = struct
     | Pending_wake { wake; _ } ->
       (match wake.occurrence with
        | Subscription_delivery _ -> Kind.Subscription_wake
-       | Job_completion _ | Delivered_timer _ -> Queued_wake)
+       | Job_completion _ | Delivered_timer _ -> Queued_wake
+       | Operator_input _ -> invalid_arg "operator input is not an automatic Goal wake")
     | Claimed_job _ -> Kind.Claimed_job
     | Resume_command _ -> invalid_arg "Resume command is not a Goal execution owner"
   ;;
@@ -4617,6 +4618,25 @@ module Idle_source = struct
   end
 end
 
+module Goal_operator_message = struct
+  type t =
+    { intent : Agent_protocol.Goal_operator_input.Intent.t
+    ; authorize : Session_state.t -> (unit, Agent_protocol.Error.t) result
+    ; authorize_run :
+        Operator_authorization.t
+        -> Session_state.t
+        -> (unit, Agent_protocol.Error.t) result
+    ; attempted : bool ref
+    }
+
+  type prepared =
+    { authorities : Run_authorities.t
+    ; binding : Run_authorities.binding
+    ; run_id : Agent_protocol.Id.Run.t
+    ; check : unit -> (unit, Agent_protocol.Error.t) result
+    }
+end
+
 module Inherited_turn = struct
   module Cancellation = struct
     type t =
@@ -4784,6 +4804,7 @@ module Inherited_turn = struct
       ; entry : Agent_protocol.History.entry
       ; original_actor : Operator_authorization.t option
       ; accepted : bool
+      ; goal : Goal_operator_message.prepared option
       }
 
     type managed =
@@ -5052,6 +5073,7 @@ module Inherited_turn = struct
       ; submitting_principal : Agent_protocol.Id.Principal.t
       ; timing : Agent_protocol.Pending_input.Timing.t
       ; entry : Agent_protocol.History.entry
+      ; goal : Goal_operator_message.t option
       }
 
     type managed =
@@ -5144,14 +5166,7 @@ module Inherited_turn = struct
           -> 'outcome Decision.t t
       | Read_idle_continuation : Idle_completion_data.t -> Idle_retirement.t t
       | Retire_idle_continuation : Idle_completion_data.t * Idle_retirement.t -> unit t
-      | Submit_message :
-          Operator_authorization.t option
-          * Agent_protocol.Id.Attachment.t
-          * Agent_protocol.Id.Principal.t
-          * Agent_protocol.Pending_input.Timing.t
-          * Agent_protocol.History.entry
-          * submission Capture.t
-          -> submission Decision.t t
+      | Submit_message : Input.message * submission Capture.t -> submission Decision.t t
       | Submit_managed :
           Input.managed * Managed_submission.t Capture.t
           -> Managed_submission.t Decision.t t
@@ -5573,6 +5588,10 @@ module Recovery_note_share_request = struct
     | Create :
         Recovery_note_access.t * check_owner * target * P.Idempotency_key.t * S.create
         -> S.Receipt.t t
+    | Deliver :
+        Recovery_note_access.t * check_owner * target * P.Idempotency_key.t * S.create
+        * (S.Receipt.t -> (unit, P.Error.t) result)
+        -> S.Receipt.t t
     | Revoke :
         Recovery_note_access.t * check_owner * P.Idempotency_key.t * S.revoke
         -> S.Receipt.t t
@@ -5644,6 +5663,11 @@ module Recovery_rollover_request = struct
         * authorize
         * authorize
         * P.Recovery_rollover_control.Request.t
+        -> P.Recovery_rollover_control.Receipt.t t
+    | Operator_publish_checkpoint :
+        Operator_authorization.t
+        * authorize
+        * P.Recovery_rollover_control.Checkpoint_request.t
         -> P.Recovery_rollover_control.Receipt.t t
     | Operator_settle :
         Operator_authorization.t
@@ -5744,6 +5768,12 @@ module Goal_request = struct
         Initialization_scope_data.t
         -> Goal_callback_completion.t option t
     | Read : Operator_authorization.t * authorize -> Agent_protocol.Goal.t list t
+    | Operator_input_query :
+        Operator_authorization.t
+        * authorize
+        * Agent_protocol.Session_ref.t
+        * Agent_protocol.Goal_operator_input.Query.t
+        -> Agent_protocol.Goal_operator_input.Observation.t t
     | Apply :
         Operator_authorization.t
         * authorize
@@ -6164,6 +6194,7 @@ type _ request =
       * Session_state.t
       * Session_state.Compaction_archive.kind
       * Session_state.t
+      * (unit -> (unit, Agent_protocol.Error.t) result) option
       -> Agent_protocol.Session.t request
   | Begin_initialization :
       Initialization_scope_data.Purpose.t
@@ -6630,7 +6661,12 @@ type _ request =
       (Agent_protocol.Session.attachment_mode
       * bool
       * Agent_protocol.Id.Principal.t option
-      * string option)
+      * string option
+      * (Agent_protocol.Session.Attachment.t
+         -> Agent_protocol.Snapshot.t
+         -> reclaim_token:string option
+         -> (unit, Agent_protocol.Error.t) result)
+          option)
       -> (Agent_protocol.Session.Attachment.t
          * Subscriber.t option
          * Agent_protocol.Snapshot.t
@@ -11882,7 +11918,8 @@ module Inherited_turn_acknowledgement = struct
 
   type t = Pack : 'outcome plan -> t
 
-  let prepare (acknowledged : _ Inherited_turn.Acknowledged.t) =
+  let prepare : type outcome. outcome Inherited_turn.Acknowledged.t -> t =
+    fun acknowledged ->
     Pack
       { acknowledged
       ; acknowledged_phase = Acknowledged acknowledged
@@ -11890,9 +11927,12 @@ module Inherited_turn_acknowledgement = struct
       ; operation_custody = Some acknowledged.owner
       ; operation_completion = Some acknowledged.owner.completion
       ; run_authorities =
-          Option.map
-            (Inherited_turn.Source.run acknowledged.plan.source)
-            ~f:(fun source -> source.authorities)
+          (match acknowledged.plan.source with
+           | Inherited_turn.Source.Message source ->
+             Option.map source.goal ~f:(fun goal -> goal.authorities)
+           | source ->
+             Option.map (Inherited_turn.Source.run source) ~f:(fun source ->
+               source.authorities))
       }
   ;;
 
@@ -13636,6 +13676,7 @@ let install
       ?descendant_admission_acknowledgement
       ?descendant_import_acknowledgement
       ?turn_stage
+      ?goal_operator_message
       ?held_authored_callback_acknowledgement
       ?goal_runtime_acknowledgement
       ?queued_claim_acknowledgement
@@ -13906,6 +13947,8 @@ let install
     transition;
   Option.iter constructor_job_control ~f:(fun (call, plan) ->
     Constructor_model_custody.install_control t call plan);
+  Option.iter goal_operator_message ~f:(fun (goal : Goal_operator_message.prepared) ->
+    t.run_authorities <- goal.authorities);
   let%bind () =
     Option.value_map turn_stage ~default:(Ok ()) ~f:(fun staged ->
       Turn_admission_staging.acknowledge
@@ -14119,6 +14162,7 @@ let transition
       ?idle_completion_step
       ?goal_runtime_scope
       ?check_before_commit
+      ?admit_prepared
       ?constructor_stop_acknowledgement
       ?admission_hold
       ?retire_legacy_custody
@@ -14138,6 +14182,10 @@ let transition
       let completion_sample = producer_completion_sample ?completion_sample t ~delta in
       let%bind transition =
         prepare_transition ?completion_sample ?run_preparation t ~delta ~payloads
+      in
+      let%bind () =
+        Option.value_map admit_prepared ~default:(Ok ()) ~f:(fun admit ->
+          admit transition)
       in
       let commit_attempted =
         match idle_completion_step with
@@ -17834,7 +17882,14 @@ let validate_administrative_state t attachment_id expected_revision =
       Error (error Invalid_state "administrative mutation requires a stopped session"))
 ;;
 
-let commit_administration t attachment_id expected_revision kind candidate =
+let commit_administration
+      ?check_before_commit
+      t
+      attachment_id
+      expected_revision
+      kind
+      candidate
+  =
   let open Result.Let_syntax in
   let%bind () = validate_administrative_state t attachment_id expected_revision in
   let ingress_matches =
@@ -17870,6 +17925,11 @@ let commit_administration t attachment_id expected_revision kind candidate =
     then
       Error (error Conflict "administrative candidate does not match the captured state")
     else Session_state.validate candidate
+  in
+  (* A catalog change already visible after preparation should fail before
+     staging its archive. Recheck at canonical commit because staging can yield. *)
+  let%bind () =
+    Option.value_map check_before_commit ~default:(Ok ()) ~f:(fun check -> check ())
   in
   let%bind state =
     Administration.archive
@@ -17919,7 +17979,11 @@ let commit_administration t attachment_id expected_revision kind candidate =
       Session_delta.Batch
         [ Pending_transition.delta prepared; Session_delta.Created state ]
   in
-  transition t ~delta ~payloads:(Administration.payloads ~previous:t.state state)
+  transition
+    ?check_before_commit
+    t
+    ~delta
+    ~payloads:(Administration.payloads ~previous:t.state state)
 ;;
 
 let administration_basis (expected : Session_state.t) (state : Session_state.t) =
@@ -17962,7 +18026,14 @@ let validate_administration_basis t attachment_id expected =
   else Error (error Conflict "administration basis changed before resource retirement")
 ;;
 
-let commit_reconciled_administration t attachment_id expected kind candidate =
+let commit_reconciled_administration
+      ?check_before_commit
+      t
+      attachment_id
+      expected
+      kind
+      candidate
+  =
   let open Result.Let_syntax in
   let%bind () =
     Session_state.validate_administration_candidate candidate ~previous:expected
@@ -18008,7 +18079,13 @@ let commit_reconciled_administration t attachment_id expected kind candidate =
     ; counters = t.state.counters
     }
   in
-  commit_administration t attachment_id t.state.counters.revision kind candidate
+  commit_administration
+    ?check_before_commit
+    t
+    attachment_id
+    t.state.counters.revision
+    kind
+    candidate
 ;;
 
 (* Initialization may durably admit jobs and tracking before its final local
@@ -23280,7 +23357,7 @@ let prepared_run_delta
                   job
                   ~run:(Run_transition.run prepared)
                   ~publisher:t.services.job_results)
-           | Delivered_timer _ | Subscription_delivery _ -> Ok ())
+           | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> Ok ())
         | None | Some (Continue | Finish _) -> Ok ()
       in
       let%bind goal_finish =
@@ -30739,30 +30816,130 @@ let prepare_idle_message_input ?original_actor ?operation ~owner ~timing t entry
   pending, operation_custody
 ;;
 
-let idle_message_turn ?operation ~extra_deltas t pending =
-  let operation =
-    Option.value_or_thunk operation ~default:(fun () ->
-      create_turn_operation t User_submit)
+let prepare_message_turn ?(resuming_goal = false) t ~operation ~deltas ~deferred ~entries =
+  let lifecycle =
+    if resuming_goal
+    then
+      Session_state.Lifecycle.
+        { desired = Running
+        ; observed = Running_turn operation.Agent_protocol.Operation.id
+        }
+    else lifecycle_for_operation t operation.id
   in
-  let lifecycle = lifecycle_for_operation t operation.id in
   let delta =
     Session_delta.Batch
-      (extra_deltas
-       @ Pending_turn.turn_deltas pending
+      (deltas
        @ [ Session_delta.Active_operation_changed (Some operation)
          ; Lifecycle_changed lifecycle
          ])
   in
   let payloads =
-    Pending_turn.deferred_payloads pending
-    @ [ Agent_protocol.Event.Durable.Payload.History_appended
-          (Pending_turn.entries pending)
+    deferred
+    @ [ Agent_protocol.Event.Durable.Payload.History_appended entries
       ; Operation_started operation
       ; Session_state_changed
           { desired_state = lifecycle.desired; observed_state = lifecycle.observed }
       ]
   in
   operation, delta, payloads
+;;
+
+let idle_message_turn ?operation ~extra_deltas t pending =
+  let operation =
+    Option.value_or_thunk operation ~default:(fun () ->
+      create_turn_operation t User_submit)
+  in
+  prepare_message_turn
+    t
+    ~operation
+    ~deltas:(extra_deltas @ Pending_turn.turn_deltas pending)
+    ~deferred:(Pending_turn.deferred_payloads pending)
+    ~entries:(Pending_turn.entries pending)
+;;
+
+let commit_idle_message
+      ?run_preparation
+      ?commit_attempted
+      ?goal
+      t
+      ~operation_custody
+      ~entry
+      ~original_actor
+      ~accepted
+      (operation, delta, payloads)
+  =
+  let open Result.Let_syntax in
+  let completion_sample = producer_completion_sample t ~delta in
+  let before = t.state in
+  let%bind candidate =
+    prepare_transition ?completion_sample ?run_preparation t ~delta ~payloads
+  in
+  let attempted = Option.value_or_thunk commit_attempted ~default:(fun () -> ref false) in
+  let%bind staged =
+    Turn_admission_staging.capture
+      ~owner:t.run_preparation_owner
+      ~before
+      ~candidate
+      ~operation
+      ~remaining_audit:t.command_audit
+      ~commit_attempted:attempted
+      ~plan:(operation, operation_custody, entry, original_actor, accepted)
+  in
+  let%bind () =
+    install
+      ~turn_stage:staged
+      ?run_preparation
+      ?goal_operator_message:goal
+      ~commit_attempted:attempted
+      ?completion_sample
+      ~check_before_commit:(fun () ->
+        let%bind () =
+          Option.value_map goal ~default:(Ok ()) ~f:(fun goal -> goal.check ())
+        in
+        let%bind () = check_turn_custody t operation_custody in
+        let%bind () =
+          match run_preparation with
+          | None -> Ok ()
+          | Some preparation ->
+            let%bind () =
+              Run_preparation.check_current
+                preparation
+                ~owner:t.run_preparation_owner
+                ~state:t.state
+            in
+            Run_preparation.check_basis
+              preparation
+              ~owner:t.run_preparation_owner
+              ~state:t.state
+        in
+        Turn_admission_staging.check_before_writer
+          staged
+          ~owner:t.run_preparation_owner
+          ~state:t.state)
+      t
+      candidate
+  in
+  let session = Session_state.summary t.state in
+  let%bind acknowledgement =
+    Turn_admission_staging.acknowledge
+      staged
+      ~owner:t.run_preparation_owner
+      ~state:t.state
+  in
+  let%map operation, operation_custody, entry, original_actor, accepted =
+    Turn_admission_staging.finish
+      acknowledgement
+      ~owner:t.run_preparation_owner
+      ~state:t.state
+  in
+  install_operation_agent_custody t operation operation_custody;
+  remember_pending_agent_actor t entry original_actor;
+  launch_worker t operation;
+  { session
+  ; history_id = entry.id
+  ; disposition = (if accepted then Started else Deferred)
+  ; operation_id = Option.some_if accepted operation.id
+  }
 ;;
 
 let submit_idle_message
@@ -30800,75 +30977,15 @@ let submit_idle_message
     let operation, delta, payloads =
       idle_message_turn ?operation ~extra_deltas t pending
     in
-    let completion_sample = producer_completion_sample t ~delta in
-    let before = t.state in
-    let%bind candidate =
-      prepare_transition ?completion_sample ?run_preparation t ~delta ~payloads
-    in
-    let attempted =
-      Option.value_or_thunk commit_attempted ~default:(fun () -> ref false)
-    in
-    let%bind staged =
-      Turn_admission_staging.capture
-        ~owner:t.run_preparation_owner
-        ~before
-        ~candidate
-        ~operation
-        ~remaining_audit:t.command_audit
-        ~commit_attempted:attempted
-        ~plan:(operation, operation_custody, entry, original_actor, accepted)
-    in
-    let%bind () =
-      install
-        ~turn_stage:staged
-        ?run_preparation
-        ~commit_attempted:attempted
-        ?completion_sample
-        ~check_before_commit:(fun () ->
-          let%bind () = check_turn_custody t operation_custody in
-          let%bind () =
-            match run_preparation with
-            | None -> Ok ()
-            | Some preparation ->
-              let%bind () =
-                Run_preparation.check_current
-                  preparation
-                  ~owner:t.run_preparation_owner
-                  ~state:t.state
-              in
-              Run_preparation.check_basis
-                preparation
-                ~owner:t.run_preparation_owner
-                ~state:t.state
-          in
-          Turn_admission_staging.check_before_writer
-            staged
-            ~owner:t.run_preparation_owner
-            ~state:t.state)
-        t
-        candidate
-    in
-    let session = Session_state.summary t.state in
-    let%bind acknowledgement =
-      Turn_admission_staging.acknowledge
-        staged
-        ~owner:t.run_preparation_owner
-        ~state:t.state
-    in
-    let%map operation, operation_custody, entry, original_actor, accepted =
-      Turn_admission_staging.finish
-        acknowledgement
-        ~owner:t.run_preparation_owner
-        ~state:t.state
-    in
-    install_operation_agent_custody t operation operation_custody;
-    remember_pending_agent_actor t entry original_actor;
-    launch_worker t operation;
-    { session
-    ; history_id = entry.id
-    ; disposition = (if accepted then Started else Deferred)
-    ; operation_id = Option.some_if accepted operation.id
-    })
+    commit_idle_message
+      ?run_preparation
+      ?commit_attempted
+      t
+      ~operation_custody
+      ~entry
+      ~original_actor
+      ~accepted
+      (operation, delta, payloads))
 ;;
 
 let capture_inherited_turn_plan
@@ -31033,6 +31150,7 @@ let capture_inherited_message
             ; entry
             ; original_actor
             ; accepted = Pending_turn.accepted pending
+            ; goal = None
             }
         in
         let%map decision =
@@ -31050,6 +31168,9 @@ let capture_inherited_message
 
 let check_inherited_message_admission t (source : Inherited_turn.Source.message) =
   let open Result.Let_syntax in
+  let%bind () =
+    Option.value_map source.goal ~default:(Ok ()) ~f:(fun goal -> goal.check ())
+  in
   let%bind () = check_turn_custody t source.custody in
   match source.original_actor with
   | None -> Ok ()
@@ -31312,8 +31433,8 @@ let check_goal_subscription_selection
                 current -> Ok ()
     | ( (Resume_command _ | Pending_wake _ | Claimed_job _)
       , (Admitted | Active | Waiting _ | Terminal _)
-      , (Subscription_delivery _ | Delivered_timer _ | Job_completion _) ) ->
-      Error (error Conflict "Goal subscription lost its selected Run or exact Wait")
+      , (Subscription_delivery _ | Delivered_timer _ | Job_completion _ | Operator_input _)
+      ) -> Error (error Conflict "Goal subscription lost its selected Run or exact Wait")
   in
   let%bind () = check_idle_turn_source t selected.turn in
   let%bind () =
@@ -31558,7 +31679,9 @@ let prepare_goal_operation_ack
        | Subscription_delivery _ ->
          Ok (Goal_runtime_handoff.Existing_execution (Subscription_turn operation))
        | Job_completion _ | Delivered_timer _ ->
-         Error (error Invalid_request "queued Goal wake requires an Event claim"))
+         Error (error Invalid_request "queued Goal wake requires an Event claim")
+       | Operator_input _ ->
+         Error (error Invalid_request "operator input is not an automatic Goal wake"))
     | Claimed_job _ ->
       Error (error Invalid_request "claimed Goal Job cannot start another Operation")
   in
@@ -31902,7 +32025,11 @@ let check_inherited_turn_ack_owner
       then Run_admission.Scope.check_current (Run_authorities.scope preparation.binding)
       else Error (error Conflict "ACKed Goal subscription lost its actual Run binding")
     | Idle source -> check_idle_turn_source t (Idle_source.turn source)
-    | Message _ | Managed _ | History _ -> Ok ()
+    | Message { goal = Some goal; _ } ->
+      if Run_authorities.is_current t.run_authorities goal.binding ~run_id:goal.run_id
+      then Run_admission.Scope.check_current (Run_authorities.scope goal.binding)
+      else Error (error Conflict "ACKed operator input lost its original Run binding")
+    | Message { goal = None; _ } | Managed _ | History _ -> Ok ()
     | Run_user (source, _) ->
       let run = Run_admission.run source.admission in
       if Run_authorities.is_current t.run_authorities source.binding ~run_id:run.id
@@ -32252,56 +32379,286 @@ let check_message_authentication original_actor ~submitting_principal =
            "message authentication expired or differs from submitter")
 ;;
 
-let submit_message
-      ?original_actor
+let goal_operator_input_idle t =
+  Option.is_none t.state.active_operation
+  && Option.is_none t.state.failure
+  && (not t.state.halted)
+  && (not t.idle_moderator_borrowed)
+  && (not (moderator_is_borrowed t))
+  && Option.is_none t.run_preparation
+  && Option.is_none t.initialization_scope
+  && Option.is_none t.held_activation
+  && Option.is_none t.held_input_scope
+  && Option.is_none t.held_authored_start
+  && Option.is_none t.legacy_callback_scope
+  && Option.is_none t.queued_event_borrow
+  && List.is_empty t.invocation_executions
+  && List.is_empty t.job_scopes
+  && (not (has_pending_permission t))
+  && (not (Session_delta.awaiting_settled_foreground t.state))
+  && runtime_ready t
+  && runtime_admission_open t
+  &&
+  match t.state.lifecycle.desired, t.state.lifecycle.observed with
+  | Running, Idle | Stopped, Stopped -> true
+  | _ -> false
+;;
+
+let goal_operator_query t ~actor ~authorize ~session query =
+  let module I = Agent_protocol.Goal_operator_input in
+  let open Result.Let_syntax in
+  let%bind () = Goal_command_admission.check_write actor ~authorize t.state in
+  let principal_id = (Operator_authorization.principal actor).id in
+  match (query : I.Query.t) with
+  | Offer goal_id ->
+    let%map () = require_selected_execution t in
+    I.Observation.Offer
+      (if goal_operator_input_idle t
+       then
+         Goal_operator_input_admission.offer
+           t.state
+           ~session
+           ~principal_id
+           ~goal_id
+           ~now:(t.services.now ())
+         |> Option.filter ~f:(fun selected ->
+           let run = Goal_operator_input_admission.run selected in
+           Option.for_all (Run_authorities.find t.run_authorities run.id) ~f:(fun binding ->
+             let scope = Run_authorities.scope binding in
+             Result.is_ok (Run_admission.Scope.authorize scope t.state)
+             && Result.is_ok (Run_admission.Scope.check_current scope)))
+         |> Option.map ~f:Goal_operator_input_admission.observation
+       else None)
+  | Receipt query ->
+    let index = Option.value t.state.run_state ~default:Run_state.empty in
+    let selection = query.selection in
+    let%bind () =
+      match Run_state.find index selection.run_id with
+      | Some run
+        when Agent_protocol.Session_ref.equal run.session session
+             && Agent_protocol.Session_ref.equal selection.session session
+             && Agent_protocol.Id.Principal.equal run.principal_id principal_id -> Ok ()
+      | Some _ | None -> Error (error Permission_denied "Goal input receipt unavailable")
+    in
+    let%map receipt = Run_state.goal_operator_input_receipt index ~principal_id ~query in
+    I.Observation.Receipt receipt
+;;
+
+let check_goal_operator_message t (input : Inherited_turn.Input.message) goal =
+  let goal : Goal_operator_message.t = goal in
+  let open Result.Let_syntax in
+  let%bind () = goal.authorize t.state in
+  let%bind () = require_selected_execution t in
+  let%bind _ = write_attachment t input.attachment_id in
+  let%bind () =
+    if goal_operator_input_idle t
+    then Ok ()
+    else Error (error Conflict "Goal input requires its idle owner")
+  in
+  Goal_operator_input_admission.require
+    t.state
+    ~principal_id:input.submitting_principal
+    ~intent:goal.intent
+    ~now:(t.services.now ())
+;;
+
+let select_goal_operator_authority t input ~actor (goal : Goal_operator_message.t) run =
+  let open Result.Let_syntax in
+  let current = t.run_authorities in
+  let%bind authorities, binding =
+    match Run_authorities.find current run.Agent_protocol.Run.id with
+    | Some binding -> Ok (current, binding)
+    | None ->
+      (* After a process restart there is no process-local binding. The current
+         authenticated original principal can take custody of this same proved
+         durable occurrence through explicit input. The physical attachment is
+         a command guard only, with no lifetime ownership of its Turn. *)
+      let%bind scope =
+        Run_admission.Scope.create_authenticated
+          ~actor
+          ~observer:run.source.observer
+          ~startup_pending:(fun () -> false)
+          ~authorize:(goal.authorize_run actor)
+      in
+      let%bind next =
+        Run_authorities.add_for_caller current ~run ~scope ~caller:Headless_command
+      in
+      let%map binding =
+        Result.of_option
+          (Run_authorities.find next run.id)
+          ~error:(error Conflict "Goal input lost its Run authority")
+      in
+      next, binding
+  in
+  let scope = Run_authorities.scope binding in
+  let%bind original =
+    Run_admission.Scope.original_actor scope
+    |> Result.of_option
+         ~error:(error Permission_denied "Goal Run has no original authority")
+  in
+  let check () =
+    let%bind () = Run_admission.Scope.authorize scope t.state in
+    let%bind () = Run_admission.Scope.check_current scope in
+    let%bind _ = check_goal_operator_message t input goal in
+    if phys_equal current t.run_authorities
+    then Ok ()
+    else Error (error Conflict "Goal Run authority changed")
+  in
+  let%map () = check () in
+  { Goal_operator_message.authorities; binding; run_id = run.id; check }, original
+;;
+
+let admit_goal_operator_message
       t
-      attachment_id
-      submitting_principal
-      timing
-      entry
-      capture
+      (input : Inherited_turn.Input.message)
+      goal
+      ~requirement
+      ~capture
   =
   let open Result.Let_syntax in
-  let%bind _ = write_attachment t attachment_id in
-  let%bind () = require_submit_ready t in
-  let idle =
-    match
-      t.idle_moderator_borrowed, t.state.active_operation, t.state.lifecycle.observed
-    with
-    | false, None, Idle -> not (Session_delta.awaiting_settled_foreground t.state)
-    | (true | false), (Some _ | None), _ -> false
-  in
-  let requirement = if idle then inherited_turn_required t.state else Ordinary in
-  match requirement with
+  let%bind selected = check_goal_operator_message t input goal in
+  match (requirement : Inherited_turn.Origin_requirement.t) with
   | Need_private_origin ->
     let%bind () = Inherited_turn.Capture.check_waiting capture in
     let%map origin = capture_descendant_origin_observation t in
     Inherited_turn.Decision.Need_private_origin
-      { origin
-      ; input =
-          Inherited_turn.Input.Message
-            { original_actor; attachment_id; submitting_principal; timing; entry }
-      ; capture
-      ; remaining_audit = t.command_audit
-      }
-  | Scoped ->
-    capture_inherited_message
-      ?original_actor
+      { origin; input = Message input; capture; remaining_audit = t.command_audit }
+  | Ordinary | Scoped ->
+    let%bind () =
+      if Option.is_some t.operation_worker
+      then Ok ()
+      else Error (error Conflict "Goal input has no prepared worker")
+    in
+    let%bind actor =
+      Result.of_option
+        input.original_actor
+        ~error:(error Permission_denied "Goal input requires original authentication")
+    in
+    let%bind prepared, original =
+      select_goal_operator_authority
+        t
+        input
+        ~actor
+        goal
+        (Goal_operator_input_admission.run selected)
+    in
+    let%bind selected = check_goal_operator_message t input goal in
+    let operation = create_turn_operation t User_submit in
+    let%bind index =
+      Goal_operator_input_admission.prepare
+        selected
+        ~intent:goal.intent
+        ~entry:input.entry
+        ~operation
+        ~state:t.state
+        ~now:(t.services.now ())
+    in
+    (* The selected checkpoint already proves an empty deferred FIFO. Install
+       the prepared input as part of the same writer as the exact owned Turn,
+       including when cold recovery left the session Stopped. *)
+    let turn =
+      prepare_message_turn
+        ~resuming_goal:true
+        t
+        ~operation
+        ~deltas:[ Run_state_changed index; Canonical_entries_appended [ input.entry ] ]
+        ~deferred:[]
+        ~entries:[ input.entry ]
+    in
+    let custody = Some (create_agent_custody original) in
+    let transferred = ref false in
+    Exn.protect
+      ~finally:(fun () ->
+        if not !transferred then Option.iter custody ~f:retire_agent_custody)
+      ~f:(fun () ->
+        match requirement with
+        | Ordinary ->
+          let%map submission =
+            commit_idle_message
+              ~commit_attempted:goal.attempted
+              ~goal:prepared
+              t
+              ~operation_custody:custody
+              ~entry:input.entry
+              ~original_actor:(Some original)
+              ~accepted:true
+              turn
+          in
+          transferred := true;
+          Inherited_turn.Decision.Completed submission
+        | Scoped ->
+          let _, delta, payloads = turn in
+          let source =
+            Inherited_turn.Source.Message
+              { attachment_id = input.attachment_id
+              ; submitting_principal = input.submitting_principal
+              ; operation
+              ; custody
+              ; entry = input.entry
+              ; original_actor = Some original
+              ; accepted = true
+              ; goal = Some prepared
+              }
+          in
+          let%map decision =
+            capture_inherited_turn_plan
+              t
+              ~capture
+              ~source
+              ~commit_attempted:goal.attempted
+              ~delta
+              ~payloads
+          in
+          transferred := true;
+          decision
+        | Need_private_origin -> assert false)
+;;
+
+let submit_message t (input : Inherited_turn.Input.message) capture =
+  let open Result.Let_syntax in
+  let%bind _ = write_attachment t input.attachment_id in
+  match input.goal with
+  | Some goal ->
+    admit_goal_operator_message
       t
+      input
+      goal
+      ~requirement:(inherited_turn_required t.state)
       ~capture
-      ~attachment_id
-      ~submitting_principal
-      ~timing
-      entry
-  | Ordinary ->
-    Result.map
-      (submit_authorized_message
-         ?original_actor
-         ~owner:(Submitting_principal submitting_principal)
-         ~timing
+  | None ->
+    let%bind () = require_submit_ready t in
+    let idle =
+      match
+        t.idle_moderator_borrowed, t.state.active_operation, t.state.lifecycle.observed
+      with
+      | false, None, Idle -> not (Session_delta.awaiting_settled_foreground t.state)
+      | (true | false), (Some _ | None), _ -> false
+    in
+    let requirement = if idle then inherited_turn_required t.state else Ordinary in
+    (match requirement with
+     | Need_private_origin ->
+       let%bind () = Inherited_turn.Capture.check_waiting capture in
+       let%map origin = capture_descendant_origin_observation t in
+       Inherited_turn.Decision.Need_private_origin
+         { origin; input = Message input; capture; remaining_audit = t.command_audit }
+     | Scoped ->
+       capture_inherited_message
+         ?original_actor:input.original_actor
          t
-         entry)
-      ~f:(fun submission -> Inherited_turn.Decision.Completed submission)
+         ~capture
+         ~attachment_id:input.attachment_id
+         ~submitting_principal:input.submitting_principal
+         ~timing:input.timing
+         input.entry
+     | Ordinary ->
+       Result.map
+         (submit_authorized_message
+            ?original_actor:input.original_actor
+            ~owner:(Submitting_principal input.submitting_principal)
+            ~timing:input.timing
+            t
+            input.entry)
+         ~f:(fun submission -> Inherited_turn.Decision.Completed submission))
 ;;
 
 let check_run_caller ?preparation t caller =
@@ -35356,6 +35713,7 @@ let validate_job_generation t (job : Agent_protocol.Job.t) generation =
 let install_held_authored_fact
       ?job_custody
       ?completion_sample
+      ?admit_prepared
       t
       (scope : Held_authored_start.t)
       ~delta
@@ -35374,6 +35732,9 @@ let install_held_authored_fact
   let run_preparation = held_authored_factual_preparation t scope in
   let completion_sample = producer_completion_sample ?completion_sample t ~delta in
   let%bind candidate = prepare_transition ?completion_sample t ~delta ~payloads in
+  let%bind () =
+    Option.value_map admit_prepared ~default:(Ok ()) ~f:(fun admit -> admit candidate)
+  in
   let%bind held_authored_callback_acknowledgement =
     Held_authored_callback_acknowledgement.prepare t scope ~candidate
   in
@@ -48629,7 +48990,9 @@ let deliver_idle_notifications_internal
           (match wake.occurrence with
            | Subscription_delivery _ -> Ok ()
            | Job_completion _ | Delivered_timer _ ->
-             Error (error Invalid_request "Goal queue wake requires Event admission"))
+             Error (error Invalid_request "Goal queue wake requires Event admission")
+           | Operator_input _ ->
+             Error (error Invalid_request "operator input is not a notification wake"))
         | (Resume_command _ | Pending_wake _ | Claimed_job _), _ ->
           Error (error Conflict "Goal subscription lifecycle has not joined")
       in
@@ -49420,17 +49783,26 @@ let submit_observed_turn_origin
           input.original_actor
           ~submitting_principal:input.submitting_principal
       in
-      let%bind _ = write_attachment t input.attachment_id in
-      let%bind () = require_submit_ready t in
-      let%map result =
-        submit_authorized_message
-          ?original_actor:input.original_actor
-          ~owner:(Submitting_principal input.submitting_principal)
-          ~timing:input.timing
-          t
-          input.entry
-      in
-      Inherited_turn.Decision.Completed result
+      (match input.goal with
+       | Some goal ->
+         admit_goal_operator_message
+           t
+           input
+           goal
+           ~requirement:Ordinary
+           ~capture:captured.capture
+       | None ->
+         let%bind _ = write_attachment t input.attachment_id in
+         let%bind () = require_submit_ready t in
+         let%map result =
+           submit_authorized_message
+             ?original_actor:input.original_actor
+             ~owner:(Submitting_principal input.submitting_principal)
+             ~timing:input.timing
+             t
+             input.entry
+         in
+         Inherited_turn.Decision.Completed result)
     | Held_input_selected selected ->
       let%bind () = check_selected_held_input t selected in
       admit_held_input_selection
@@ -49724,13 +50096,66 @@ let validate_attachment_capacity t ~replacing =
   else Error (error Resource_limit "session attachment limit reached")
 ;;
 
-let attach_owner t subscribe ~principal_id ~reclaim_token =
+let commit_attachment
+      t
+      ~subscribe
+      ~admit
+      (attachment : Agent_protocol.Session.Attachment.t)
+      ~reclaim_token
+      ~commit
+  =
+  let open Result.Let_syntax in
+  let admitted = ref None in
+  let completed = ref false in
+  let admit_prepared =
+    Option.map admit ~f:(fun admit (candidate : Session_transition.t) ->
+      Eio.Mutex.use_rw ~protect:true t.subscriber_mutex (fun () ->
+        let active_tool_calls, active_agent_calls =
+          Active_calls.snapshot t.active_calls
+        in
+        let snapshot =
+          { (Session_state.snapshot ~now:(t.services.now ()) candidate.state) with
+            active_tool_calls
+          ; active_agent_calls
+          }
+        in
+        let%map () = admit attachment snapshot ~reclaim_token in
+        (* Capture active calls and start buffering under one lock. Tool fibers
+           may publish while the prepared durable attachment waits on I/O. *)
+        let subscriber = Subscriber.create ~capacity:t.subscriber_capacity in
+        t.subscribers := Map.set !(t.subscribers) ~key:attachment.id ~data:subscriber;
+        admitted := Some (subscriber, snapshot)))
+  in
+  Exn.protect
+    ~f:(fun () ->
+      let%map _ = commit admit_prepared in
+      let subscriber, snapshot =
+        match !admitted with
+        | Some (subscriber, snapshot) -> Some subscriber, snapshot
+        | None -> install_subscriber t attachment.id subscribe, current_snapshot t
+      in
+      completed := true;
+      attachment, subscriber, snapshot, reclaim_token)
+    ~finally:(fun () ->
+      if not !completed
+      then
+        Option.iter !admitted ~f:(fun (subscriber, _) ->
+          Eio.Mutex.use_rw ~protect:true t.subscriber_mutex (fun () ->
+            Subscriber.close subscriber;
+            t.subscribers := Map.remove !(t.subscribers) attachment.id)))
+;;
+
+let attach_owner t subscribe ~principal_id ~reclaim_token ~admit =
   let open Result.Let_syntax in
   let%bind () =
     match owner_attachment t with
     | Some { owner_lease = Some lease; _ }
       when Agent_protocol.Timestamp.compare (lease_deadline lease) (t.services.now ())
-           <= 0 -> owner_expired t lease.generation
+           <= 0 ->
+      (match admit with
+       | None -> owner_expired t lease.generation
+       | Some _ ->
+         Error (error Lease_stale "owner expiry is pending; retry on the current lease"))
     | _ -> Ok ()
   in
   let previous = owner_attachment t in
@@ -49777,17 +50202,25 @@ let attach_owner t subscribe ~principal_id ~reclaim_token =
       ; Session_delta.Owner_lease_generation_changed generation
       ]
   in
-  let%bind _ =
-    transition
+  let%map attached =
+    commit_attachment
       t
-      ~delta:(Session_delta.Batch deltas)
-      ~payloads:
-        [ Agent_protocol.Event.Durable.Payload.Attachment_owner_changed (Some attachment)
-        ]
+      ~subscribe
+      ~admit
+      attachment
+      ~reclaim_token:(Some issued_reclaim_token)
+      ~commit:(fun admit_prepared ->
+        transition
+          ?admit_prepared
+          t
+          ~delta:(Session_delta.Batch deltas)
+          ~payloads:
+            [ Agent_protocol.Event.Durable.Payload.Attachment_owner_changed
+                (Some attachment)
+            ])
   in
   schedule_owner_lease t lease;
-  let subscriber = install_subscriber t attachment_id subscribe in
-  Ok (attachment, subscriber, current_snapshot t, Some issued_reclaim_token)
+  attached
 ;;
 
 (* Nonowner membership changes preserve only an already installed startup's
@@ -49807,7 +50240,7 @@ let held_authored_attachment_scope t mode : Held_authored_start.t option =
      | None, _ | Some _, Some _ -> None)
 ;;
 
-let attach_nonowner t mode subscribe =
+let attach_nonowner t mode subscribe ~admit =
   let open Result.Let_syntax in
   let%bind () = validate_attachment_capacity t ~replacing:false in
   let attachment_id = t.services.create_attachment_id () in
@@ -49819,22 +50252,27 @@ let attach_nonowner t mode subscribe =
       ; owner_lease = None
       }
   in
-  let%bind _ =
-    let delta = Session_delta.Attachment_added attachment in
-    match held_authored_attachment_scope t mode with
-    | Some scope -> install_held_authored_fact t scope ~delta ~payloads:[]
-    | None -> transition t ~delta ~payloads:[]
-  in
-  let subscriber = install_subscriber t attachment_id subscribe in
-  Ok (attachment, subscriber, current_snapshot t, None)
+  commit_attachment
+    t
+    ~subscribe
+    ~admit
+    attachment
+    ~reclaim_token:None
+    ~commit:(fun admit_prepared ->
+      let delta = Session_delta.Attachment_added attachment in
+      match held_authored_attachment_scope t mode with
+      | Some scope ->
+        install_held_authored_fact ?admit_prepared t scope ~delta ~payloads:[]
+      | None -> transition ?admit_prepared t ~delta ~payloads:[])
 ;;
 
-let attach t mode subscribe principal_id reclaim_token =
+let attach t mode subscribe principal_id reclaim_token admit =
   match mode, t.state.spec.protocol.liveness with
   | Agent_protocol.Session.Owner_read_write, Agent_protocol.Session.Owner_bound _ ->
-    attach_owner t subscribe ~principal_id ~reclaim_token
-  | Owner_read_write, (Detached | Process_bound) -> attach_nonowner t mode subscribe
-  | (Read_write | Read_only), _ -> attach_nonowner t mode subscribe
+    attach_owner t subscribe ~principal_id ~reclaim_token ~admit
+  | Owner_read_write, (Detached | Process_bound) ->
+    attach_nonowner t mode subscribe ~admit
+  | (Read_write | Read_only), _ -> attach_nonowner t mode subscribe ~admit
 ;;
 
 let detach t attachment_id =
@@ -50157,7 +50595,7 @@ let lifecycle_request_allowed : type a. a request -> bool = function
   | Lifecycle_state _
   | Retire_lifecycle _
   | Abort_lifecycle _
-  | Goal_request (Read _)
+  | Goal_request (Read _ | Operator_input_query _)
   | Context_request (Recovery_note (Read _ | List _ | Query _ | Shared_operation _))
   | Context_request
       (Recovery_note_share (Management_revision _ | Inspect_management _ | Select _))
@@ -50368,7 +50806,7 @@ let lifecycle_request_allowed : type a. a request -> bool = function
   | Goal_request (Apply _)
   | Context_request
       (Instruction_command _ | Recovery_note (Mutate _) | Enable_recovery_windows _ | Expire_recovery_window _)
-  | Context_request (Recovery_note_share (Establish_target _ | Create _ | Revoke _))
+  | Context_request (Recovery_note_share (Establish_target _ | Create _ | Deliver _ | Revoke _))
   | Context_request
       (Rollover
          ( Native_new_window _
@@ -50383,6 +50821,7 @@ let lifecycle_request_allowed : type a. a request -> bool = function
          | Successor_control _
          | Operator_request _
          | Operator_publish _
+         | Operator_publish_checkpoint _
          | Operator_settle _
          | Operator_checkpoint _
          | Capacity_request _ ))
@@ -52117,6 +52556,7 @@ let reconcile_goal_wake_authority_internal t request =
   let%bind () = validate_goal_wake_request t request in
   let matching (wake : Agent_protocol.Run_wake.t) =
     match request, wake.occurrence with
+    | _, Operator_input _ -> false
     | Goal_execution_runtime.Wake_request.Idle, _ -> true
     | Timer schedule, Delivered_timer { schedule_id; _ } ->
       Agent_protocol.Id.Schedule.equal schedule.id schedule_id
@@ -56743,7 +57183,7 @@ let claim_goal_wake_schedule_internal t execution expected =
     | Delivered_timer { schedule_id; _ }
       when Agent_protocol.Id.Schedule.equal schedule_id current.id ->
       claim_schedule ~goal_runtime_scope:scope t current.id current.generation
-    | Delivered_timer _ | Job_completion _ | Subscription_delivery _ ->
+    | Delivered_timer _ | Job_completion _ | Subscription_delivery _ | Operator_input _ ->
       Error (error Conflict "Goal wake differs from claimed schedule"))
 ;;
 
@@ -56763,7 +57203,7 @@ let complete_goal_wake_schedule_internal t execution expected before manager aft
         (Some expected)
         (Some after)
         (Some manager)
-    | Delivered_timer _ | Job_completion _ | Subscription_delivery _ ->
+    | Delivered_timer _ | Job_completion _ | Subscription_delivery _ | Operator_input _ ->
       Error (error Conflict "Goal wake differs from completed schedule"))
 ;;
 
@@ -56799,7 +57239,7 @@ let deliver_goal_wake_job_internal t execution expected before after =
         (Some expected)
         (Some after)
       |> Result.map ~f:ignore
-    | Job_completion _ | Delivered_timer _ | Subscription_delivery _ ->
+    | Job_completion _ | Delivered_timer _ | Subscription_delivery _ | Operator_input _ ->
       Error (error Conflict "Goal wake differs from completed Job"))
 ;;
 
@@ -57486,7 +57926,7 @@ let exclude_ordinary_deferred_ingress : type a. t -> a request -> unit =
     ()
   | Goal_request request ->
     (match request with
-     | Initialization_completion _ | Read _ | Apply _ -> ())
+     | Initialization_completion _ | Read _ | Operator_input_query _ | Apply _ -> ())
   | _ -> ()
 ;;
 
@@ -58535,6 +58975,7 @@ module Soft_checkpoint_host = struct
             ~history:state.conversation.canonical_history
             ~catalog:state.recovery_notes
         | Authored _ -> Recovery_checkpoint_cut.check_checkpoint state checkpoint
+        | Canonical_only _ -> Error (error Conflict "checkpoint belongs to its rollover")
       in
       Option.some_if (Result.is_ok usable) checkpoint)
   ;;
@@ -58859,9 +59300,13 @@ let admit_recovery_rollover
         then Error (error Conflict "the active window has a pending continuation")
         else Ok ()
       in
-      let%bind _ =
-        Result.of_option (current_context_capacity_basis t)
-          ~error:(error Invalid_state "local context mode is disabled")
+      let%bind () =
+        match requester with
+        | Operator_checkpoint _ -> Ok ()
+        | Native _ | Operator _ | Automatic _ ->
+          if Option.is_some (current_context_capacity_basis t)
+          then Ok ()
+          else Error (error Invalid_state "local context mode is disabled")
       in
       let%map _ =
         Result.of_option (active_rollover_window t)
@@ -58872,8 +59317,22 @@ let admit_recovery_rollover
     let%bind () = check_policy () in
     let%bind () = check_basis () in
     let id = P.Id.Operation.create () in
-    let intent =
-      R.Intent.create ~id ~expected ~requester ~admitted_at:(t.services.now ())
+    let%bind checkpoint =
+      match requester with
+      | Operator_checkpoint { principal; _ } ->
+        let%map checkpoint =
+          R.Checkpoint.capture
+            expected
+            ~history:t.state.conversation.canonical_history
+            ~catalog:None
+            ~notes:[]
+            ~recipe:(Canonical_only principal)
+        in
+        Some checkpoint
+      | Native _ | Operator _ | Automatic _ -> Ok None
+    in
+    let%bind intent =
+      R.Intent.create ?checkpoint ~id ~expected ~requester ~admitted_at:(t.services.now ()) ()
     in
     let check_before_commit () =
       let%bind () = check_policy () in
@@ -59026,7 +59485,7 @@ let record_authored_checkpoint t ~access (request : Recovery_authored_checkpoint
        in
        let qualified =
          match C.recipe selected with
-         | Owner_selection _ -> false
+         | Owner_selection _ | Canonical_only _ -> false
          | Authored binding -> Result.is_ok (B.check_metadata prior ~scope binding)
        in
        Ok (if applicable && current && qualified then Accepted else Stale)
@@ -59120,6 +59579,7 @@ let settle_context_rollover_internal
       ?checkpoint_history
       ?check_live_cut
       ?after_commit_install
+      ?(checkpoint_control = false)
       t
       ~check
       ~authorize_force
@@ -59131,21 +59591,30 @@ let settle_context_rollover_internal
   let module R = Recovery_rollover in
   let module Scope = P.Recovery_window.Scope in
   let open Result.Let_syntax in
-  let%bind principal = check () in
+  let%bind (principal : P.Principal.t) = check () in
   let%bind () = require_rollover_recovered t in
   let find () =
     Option.bind t.state.recovery_rollover ~f:(fun ledger -> R.find ledger ~id)
     |> Result.of_option ~error:(error Conflict "rollover intent is unavailable")
   in
   let%bind receipt = find () in
+  let%bind () =
+    match receipt.intent.requester with
+    | Operator_checkpoint request
+      when checkpoint_control && P.Id.Principal.equal request.principal principal.id ->
+      Ok ()
+    | Operator_checkpoint _ ->
+      Error (error Permission_denied "checkpoint rollover requires its original requester")
+    | Native _ | Operator _ | Automatic _ -> Ok ()
+  in
   match receipt.status with
   | Terminal _ -> Ok receipt
   | Pending
     when match receipt.intent.requester, capacity with
          | Automatic { cut; _ }, Some current ->
            not (Recovery_rollover_capacity.equal cut current)
-         | Automatic _, None | (Native _ | Operator _), Some _ -> true
-         | (Native _ | Operator _), None -> false ->
+         | Automatic _, None | (Native _ | Operator _ | Operator_checkpoint _), Some _ -> true
+         | (Native _ | Operator _ | Operator_checkpoint _), None -> false ->
     Error (error Permission_denied "capacity rollover requires its original worker cut")
   | Pending ->
     let previous = t.state in
@@ -59184,26 +59653,37 @@ let settle_context_rollover_internal
       | Cancel -> supersede cancel_reason
       | Publish { checkpoint; retain } ->
         let%bind basis =
-          Result.of_option
-            (current_context_capacity_basis t)
-            ~error:(error Invalid_state "local context mode is disabled")
+          if checkpoint_control
+          then Ok None
+          else
+            Result.of_option
+              (current_context_capacity_basis t)
+              ~error:(error Invalid_state "local context mode is disabled")
+            |> Result.map ~f:Option.some
         in
         let%bind quality =
           match checkpoint with
           | None -> Ok (Error R.Receipt.Checkpoint_missing)
           | Some checkpoint when P.Principal.has_scope principal View_session_transcript
             ->
-            let stored = Option.value_exn previous.recovery_rollover in
-            (match
-               R.check_checkpoint
-                 ?checkpoint_history
-                 ~validate_authored:(Recovery_checkpoint_cut.check_checkpoint ?checkpoint_history previous)
-                 stored
-                 checkpoint
-                 ~expected
-                 ~history:previous.conversation.canonical_history
-                 ~catalog:previous.recovery_notes
-             with
+            let history = previous.conversation.canonical_history in
+            let verify () =
+              match receipt.intent.checkpoint with
+              | Some proof when R.Checkpoint.equal proof checkpoint ->
+                R.Checkpoint.check_contents checkpoint ~history ~catalog:None
+              | Some _ -> Error (error Conflict "rollover checkpoint proof changed")
+              | None ->
+                let stored = Option.value_exn previous.recovery_rollover in
+                R.check_checkpoint
+                  ?checkpoint_history
+                  ~validate_authored:(Recovery_checkpoint_cut.check_checkpoint ?checkpoint_history previous)
+                  stored
+                  checkpoint
+                  ~expected
+                  ~history
+                  ~catalog:previous.recovery_notes
+            in
+            (match verify () with
              | Ok () -> Ok (Ok (R.Receipt.Checkpointed checkpoint))
              | Error _ -> Ok (Error R.Receipt.Checkpoint_unavailable))
           | Some _ ->
@@ -59225,9 +59705,10 @@ let settle_context_rollover_internal
             let%bind () = check_cut () in
             let%bind () =
               if
-                Option.exists
-                  (current_context_capacity_basis t)
-                  ~f:(Configuration_capture.Capacity_basis.equal basis)
+                Option.for_all basis ~f:(fun basis ->
+                  Option.exists
+                    (current_context_capacity_basis t)
+                    ~f:(Configuration_capture.Capacity_basis.equal basis))
               then Ok ()
               else Error (error Conflict "rollover target or policy changed")
             in
@@ -59309,7 +59790,7 @@ let settle_context_rollover_internal
          | Ok quality, _ -> commit quality
          | Error reason, (Operator { force = true; _ } | Automatic _) ->
            commit (Archive_only reason)
-         | Error _, (Operator _ | Native _) -> supersede Checkpoint_required))
+         | Error _, (Operator _ | Operator_checkpoint _ | Native _) -> supersede Checkpoint_required))
 ;;
 
 let publish_operator_rollover
@@ -59317,25 +59798,34 @@ let publish_operator_rollover
       actor
       ~authorize
       ~authorize_force
-      (request : Agent_protocol.Recovery_rollover_control.Request.t)
+      ~checkpoint_control
+      ~attachment_id
+      ~key
+      ~basis:(basis : Agent_protocol.Recovery_rollover_control.Basis.t)
   =
   let module R = Recovery_rollover in
   let open Result.Let_syntax in
-  let attachment_id = request.attachment_id in
   let check () =
     let%bind principal = rollover_operator t actor ~attachment_id ~authorize in
-    let%map () = if request.force then authorize_force t.state else Ok () in
+    let%bind () =
+      if checkpoint_control && not (Agent_protocol.Principal.has_scope principal View_session_transcript)
+      then Error (error Permission_denied "checkpoint requires transcript authority")
+      else Ok ()
+    in
+    let%map () = Option.value_map authorize_force ~default:(Ok ()) ~f:(fun check ->
+      check t.state)
+    in
     principal
   in
   let module Key = Agent_protocol.Idempotency_key in
-  let%bind key = Key.of_string (Key.to_string request.key) in
-  let%bind expected =
-    R.Expected.create request.expected.scope ~revision:request.expected.revision
-  in
+  let%bind key = Key.of_string (Key.to_string key) in
+  let%bind expected = R.Expected.create basis.scope ~revision:basis.revision in
   let%bind principal = check () in
   let%bind () = require_rollover_recovered t in
   let requester =
-    R.Requester.Operator { principal = principal.id; key; force = request.force }
+    if checkpoint_control
+    then R.Requester.Operator_checkpoint { principal = principal.id; key }
+    else R.Requester.Operator { principal = principal.id; key; force = Option.is_some authorize_force }
   in
   let%bind retained = R.previous t.state.recovery_rollover ~requester ~expected in
   let settle (receipt : R.Receipt.t) =
@@ -59366,7 +59856,10 @@ let publish_operator_rollover
            if exact
            then
              R.Settlement.Publish
-               { checkpoint = Option.bind t.state.recovery_rollover ~f:R.checkpoint
+               { checkpoint =
+                   (if checkpoint_control
+                    then receipt.intent.checkpoint
+                    else Option.bind t.state.recovery_rollover ~f:R.checkpoint)
                ; retain = []
                }
            else Cancel
@@ -59375,7 +59868,8 @@ let publish_operator_rollover
            ~cancel_reason:Basis_changed
            t
            ~check
-           ~authorize_force:(Option.some_if request.force authorize_force)
+           ~checkpoint_control
+           ~authorize_force
            ~id:receipt.intent.id
            cut
            settlement)
@@ -59434,7 +59928,7 @@ let settled_rollover_authority t publication (intent : Recovery_rollover.Intent.
       else Error (error Permission_denied "rollover requester authority changed")
     in
     Some (check, None)
-  | Native _ | Automatic _ -> None
+  | Native _ | Automatic _ | Operator_checkpoint _ -> None
 ;;
 
 let successor_expected t scope =
@@ -60464,7 +60958,7 @@ let settle_foreground_tool_batch t (publication : Foreground_publication.t) live
                      let%bind _ = check () in
                      Option.value_map authorize_force ~default:(Ok ()) ~f:(fun check ->
                        check t.state))
-               | Native _ | Automatic _ -> None
+               | Native _ | Automatic _ | Operator_checkpoint _ -> None
              in
              install_rollover_handoff
                t
@@ -60786,7 +61280,14 @@ let handle_recovery_rollover
     in
     admit_recovery_rollover ~after_admit t ~check ~expected
   | Operator_publish (actor, authorize, authorize_force, request) ->
-    publish_operator_rollover t actor ~authorize ~authorize_force request
+    publish_operator_rollover
+      t actor ~authorize ~authorize_force:(Option.some_if request.force authorize_force)
+      ~checkpoint_control:false ~attachment_id:request.attachment_id ~key:request.key
+      ~basis:request.expected
+  | Operator_publish_checkpoint (actor, authorize, request) ->
+    publish_operator_rollover
+      t actor ~authorize ~authorize_force:None ~checkpoint_control:true
+      ~attachment_id:request.attachment_id ~key:request.key ~basis:request.expected
   | Operator_settle (actor, attachment_id, authorize, authorize_force, id, expected, settlement) ->
     let check () = rollover_operator t actor ~attachment_id ~authorize in
     let%map receipt =
@@ -61077,10 +61578,14 @@ let recovery_share_witness observe =
 let recovery_share_management ?(publication = false) t ~access ~check_owner =
   let open Result.Let_syntax in
   let%bind owner = recovery_share_owner t ~check_owner ~publication in
-  let%bind principal, attachment_id =
-    Recovery_note_access.check_management access t.state ~owner
+  let%bind actor, attachment_id = Recovery_note_access.check_management access t.state ~owner in
+  let principal = (Operator_authorization.principal actor).id in
+  let%map () =
+    match t.state.spec.protocol with
+    | { execution_host = Embedded; liveness = Process_bound; _ } ->
+      require_recovery_window_owner t ~actor ~attachment_id
+    | _ -> require_recovery_owner_writer t ~principal ~attachment_id
   in
-  let%map () = require_recovery_owner_writer t ~principal ~attachment_id in
   owner, principal
 ;;
 
@@ -61131,7 +61636,7 @@ let recovery_share_new_ledger t ~owner =
   ledger, Session_delta.Recovery_note_share_changed change
 ;;
 
-let recovery_share_mutate t ~access ~check_owner ~check_target ~check_fresh make_change =
+let recovery_share_mutate ?(prepare = fun _ -> Ok ()) t ~access ~check_owner ~check_target ~check_fresh make_change =
   let module S = Recovery_note_share in
   let module Change = Recovery_note_share_change in
   let open Result.Let_syntax in
@@ -61162,6 +61667,7 @@ let recovery_share_mutate t ~access ~check_owner ~check_target ~check_fresh make
   | Established _ -> Error (error Invalid_state "invalid recovery note share transition")
   | Replayed receipt -> Ok receipt
   | Applied (_, receipt) ->
+    let%bind () = prepare receipt in
     let delta = Session_delta.Recovery_note_share_changed change in
     let delta =
       Option.value_map establishment ~default:delta ~f:(fun establish ->
@@ -61258,13 +61764,22 @@ let handle_recovery_note_share
       ~check_target:target.check_current
       ~check_fresh
       (fun ~source ~principal ~now ->
-         Recovery_note_share_change.create
-           ~source
-           ~recipient:target.incarnation
-           ~principal
-           ~key
-           ~now
-           request)
+         Recovery_note_share_change.create ~source ~recipient:target.incarnation ~principal ~key ~now request)
+  | Deliver (access, check_owner, Target target, key, request, prepare) ->
+    let check_fresh () =
+      if Agent_protocol.Timestamp.compare (t.services.now ()) request.expires_at < 0
+      then Ok ()
+      else Error (error Invalid_request "recovery note share expiry elapsed")
+    in
+    recovery_share_mutate
+      t
+      ~prepare
+      ~access
+      ~check_owner
+      ~check_target:target.check_current
+      ~check_fresh
+      (fun ~source ~principal ~now ->
+         Recovery_note_share_change.deliver ~source ~recipient:target.incarnation ~principal ~key ~now request)
   | Revoke (access, check_owner, key, request) ->
     recovery_share_mutate
       t
@@ -61796,8 +62311,15 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
       commit_administration t attachment_id expected_revision kind state
     | Validate_administration_basis (attachment_id, expected) ->
       validate_administration_basis t attachment_id expected
-    | Commit_reconciled_administration (attachment_id, expected, kind, candidate) ->
-      commit_reconciled_administration t attachment_id expected kind candidate
+    | Commit_reconciled_administration
+        (attachment_id, expected, kind, candidate, check_before_commit) ->
+      commit_reconciled_administration
+        ?check_before_commit
+        t
+        attachment_id
+        expected
+        kind
+        candidate
     | Begin_initialization (purpose, original_actor, expected) ->
       let open Result.Let_syntax in
       let%bind () =
@@ -62372,6 +62894,8 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
       Recurrence_command_admission.receipt prepared
     | Goal_request (Read (actor, authorize)) ->
       Goal_command_admission.read t.state ~actor ~authorize
+    | Goal_request (Operator_input_query (actor, authorize, session, query)) ->
+      goal_operator_query t ~actor ~authorize ~session query
     | Context_request (Rollover request) -> handle_recovery_rollover t request
     | Context_request (Recovery_note request) -> handle_recovery_note t request
     | Context_request (Recovery_note_share request) ->
@@ -62519,21 +63043,14 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
        | Read_idle_continuation owner -> read_idle_turn_continuation t owner
        | Retire_idle_continuation (owner, continuation) ->
          retire_idle_turn_continuation t owner continuation
-       | Submit_message
-           (original_actor, attachment_id, submitting_principal, timing, entry, capture)
-         ->
+       | Submit_message (input, capture) ->
          let open Result.Let_syntax in
          let%bind () =
-           check_message_authentication original_actor ~submitting_principal
+           check_message_authentication
+             input.original_actor
+             ~submitting_principal:input.submitting_principal
          in
-         submit_message
-           ?original_actor
-           t
-           attachment_id
-           submitting_principal
-           timing
-           entry
-           capture
+         submit_message t input capture
        | Submit_goal_subscription (execution, proposal, capture) ->
          submit_goal_subscription_input t execution proposal ~capture
        | Submit_goal_resume (continuation, capture) ->
@@ -63015,8 +63532,8 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
       fail_schedule t schedule_id generation failure
     | Skip_schedule (schedule_id, generation) -> skip_schedule t schedule_id generation
     | Idle_completion request -> handle_idle_completion_request t request
-    | Attach (mode, subscribe, principal_id, reclaim_token) ->
-      attach t mode subscribe principal_id reclaim_token
+    | Attach (mode, subscribe, principal_id, reclaim_token, admit) ->
+      attach t mode subscribe principal_id reclaim_token admit
     | Detach attachment_id -> detach t attachment_id
     | Renew_owner (attachment_id, generation) -> renew_owner t attachment_id generation
     | Owner_expired generation -> owner_expired t generation
@@ -64545,6 +65062,7 @@ let validate_administration_basis t ~attachment_id ~expected =
 ;;
 
 let commit_reconciled_administration
+      ?check_before_commit
       t
       ~command_audit
       ~attachment_id
@@ -64555,7 +65073,8 @@ let commit_reconciled_administration
   call
     t
     ?command_audit
-    (Commit_reconciled_administration (attachment_id, expected, kind, candidate))
+    (Commit_reconciled_administration
+       (attachment_id, expected, kind, candidate, check_before_commit))
 ;;
 
 let open_inference_owner t ~source = call t (Open_inference_owner (None, source))
@@ -65172,17 +65691,7 @@ let submit_turn_input
           Error
             (error Invalid_state "selected idle Turn requires its finite continuation")
         | Message source ->
-          call
-            t
-            ?command_audit
-            (Inherited_turn
-               (Submit_message
-                  ( source.original_actor
-                  , source.attachment_id
-                  , source.submitting_principal
-                  , source.timing
-                  , source.entry
-                  , capture )))
+          call t ?command_audit (Inherited_turn (Submit_message (source, capture)))
         | Held_input (scope, input) ->
           Eio.Cancel.protect (fun () ->
             call
@@ -65294,7 +65803,7 @@ let submit_message_call
     t
     ?command_audit
     (Inherited_turn.Input.Message
-       { original_actor; attachment_id; submitting_principal; timing; entry })
+       { original_actor; attachment_id; submitting_principal; timing; entry; goal = None })
 ;;
 
 let submit_message
@@ -66492,7 +67001,7 @@ let fail_idle_moderator t failure =
 ;;
 
 let attach_with_snapshot t ~principal_id ~reclaim_token ~mode ~subscribe =
-  call t (Attach (mode, subscribe, principal_id, reclaim_token))
+  call t (Attach (mode, subscribe, principal_id, reclaim_token, None))
 ;;
 
 let attach_with_snapshot_and_command_audit
@@ -66503,7 +67012,19 @@ let attach_with_snapshot_and_command_audit
       ~mode
       ~subscribe
   =
-  call t ~command_audit (Attach (mode, subscribe, principal_id, reclaim_token))
+  call t ~command_audit (Attach (mode, subscribe, principal_id, reclaim_token, None))
+;;
+
+let attach_checked_with_snapshot
+      t
+      ?command_audit
+      ~principal_id
+      ~reclaim_token
+      ~mode
+      ~admit
+      ()
+  =
+  call t ?command_audit (Attach (mode, true, principal_id, reclaim_token, Some admit))
 ;;
 
 let attach t ~mode ~subscribe =
@@ -66648,6 +67169,33 @@ let goal_command t ~actor ~authorize ~session ~request =
 
 let read_goals t ~actor ~authorize = call t (Goal_request (Read (actor, authorize)))
 
+let goal_operator_input_query t ~actor ~authorize ~session query =
+  call t (Goal_request (Operator_input_query (actor, authorize, session, query)))
+;;
+
+let submit_goal_operator_input
+      t
+      ~actor
+      ~authorize
+      ~authorize_run
+      ~attachment_id
+      ~intent
+      ~attempted
+      entry
+  =
+  submit_turn_input
+    t
+    (Inherited_turn.Input.Message
+       { original_actor = Some actor
+       ; attachment_id
+       ; submitting_principal = (Operator_authorization.principal actor).id
+       ; timing = Safe_boundary
+       ; entry
+       ; goal = Some { intent; authorize; authorize_run; attempted }
+       })
+  |> Result.map ~f:(fun submission -> submission.operation_id)
+;;
+
 let context_remaining_native t ~access =
   call t (Context_request (Rollover (Native_remaining access)))
 ;;
@@ -66661,6 +67209,7 @@ let context_checkpoint_native t ~access request =
 ;;
 
 let inspect_context_rollover
+      ?(checkpoint_control = false)
       (observation : Resource_observation.t)
       ~actor
       ~authorize
@@ -66718,24 +67267,49 @@ let inspect_context_rollover
         ~current:capacity_basis
       |> Recovery_rollover_projection.capacity state
     in
-    let rollover =
-      Option.is_some capacity_basis
-      && Result.is_ok (require_rollover_recovered t)
+    let settled =
+      Result.is_ok (require_rollover_recovered t)
       && (not (Session_delta.awaiting_settled_foreground state))
       && (not
             (Option.exists state.recovery_rollover ~f:(fun ledger ->
                Option.is_some (R.pending ledger))))
+    in
+    let writer =
+      Option.exists request.attachment_id ~f:(fun attachment_id ->
+        Result.is_ok (rollover_operator t actor ~attachment_id ~authorize:authorize_writer))
+    in
+    let ready =
+      settled && writer
       && Option.exists request.attachment_id ~f:(fun attachment_id ->
         let check () =
           rollover_operator t actor ~attachment_id ~authorize:authorize_writer
         in
         Result.is_ok (check_rollover_cut t ~previous:state ~expected ~check))
     in
+    let rollover = ready && Option.is_some capacity_basis in
     let force = rollover && Result.is_ok (authorize_force state) in
+    let checkpoint =
+      if not checkpoint_control then None
+      else
+        Some
+          (if not writer then Wire.Status.Writer_required
+           else if not ready then Settled_window_required
+           else if
+             not
+               (Recovery_rollover_checkpoint.within_member_bound
+                  state.conversation.canonical_history)
+           then Durable_checkpoint_unavailable
+           else Can_checkpoint)
+    in
     Wire.Status.create
+      ?checkpoint
       request.session
       (Available { current; previous; capacity; receipt; actions = { rollover; force } })
-  | _ -> Wire.Status.create request.session Unavailable
+  | _ ->
+    Wire.Status.create
+      ?checkpoint:(Option.some_if checkpoint_control Wire.Status.Durable_checkpoint_unavailable)
+      request.session
+      Unavailable
 ;;
 
 let publish_context_rollover t ~actor ~authorize ~authorize_force request =
@@ -66743,6 +67317,10 @@ let publish_context_rollover t ~actor ~authorize ~authorize_force request =
     t
     (Context_request
        (Rollover (Operator_publish (actor, authorize, authorize_force, request))))
+;;
+
+let publish_context_checkpoint_rollover t ~actor ~authorize request =
+  call t (Context_request (Rollover (Operator_publish_checkpoint (actor, authorize, request))))
 ;;
 
 let request_context_rollover t ~actor ~attachment_id ~authorize ?authorize_force ~key expected =
@@ -66843,6 +67421,59 @@ module Recovery_note_shares = struct
     request t (Create (access, check_owner, target, key, create))
   ;;
 
+  let deliver t ~access ~check_owner ~target ~key ~prepare create =
+    request t (Deliver (access, check_owner, target, key, create, prepare))
+  ;;
+
+  let current_target t ~check_owner =
+    let%map.Result witness =
+      recovery_share_witness (fun () -> recovery_share_incarnation t ~check_owner)
+    in
+    Target witness
+  ;;
+
+  let target_incarnation (Target witness) = witness.incarnation
+  let check_target (Target witness) = witness.check_current ()
+  let reader_incarnation (Reader witness) = witness.incarnation
+  let check_reader (Reader witness) = witness.check_current ()
+  let incarnation = recovery_share_incarnation
+
+  let issued t ~access ~check_owner =
+    let%bind.Result _ = recovery_share_management ~publication:true t ~access ~check_owner in
+    match t.state.recovery_note_shares with
+    | None -> Ok []
+    | Some ledger ->
+      Recovery_note_share.issued
+        ledger
+        ~source_generation:t.state.identity.generation
+        ~catalog:t.state.recovery_notes
+        ~now:(t.services.now ())
+  ;;
+
+  let retains_delivery t ~check_owner ~recipient row =
+    let%map.Result _ = recovery_share_owner t ~check_owner ~publication:true in
+    Option.exists t.state.recovery_note_shares ~f:(fun ledger ->
+      Recovery_note_share.retains_delivery
+        ledger
+        ~source_generation:t.state.identity.generation
+        ~catalog:t.state.recovery_notes
+        ~recipient
+        row)
+  ;;
+
+  let delivered_now t ~check_owner ~reader:(Reader reader) row =
+    let%bind.Result _ = recovery_share_owner t ~check_owner ~publication:true in
+    let%map.Result () = reader.check_current () in
+    Option.exists t.state.recovery_note_shares ~f:(fun ledger ->
+      Recovery_note_share.delivered
+        ledger
+        ~source_generation:t.state.identity.generation
+        ~catalog:t.state.recovery_notes
+        ~recipient:reader.incarnation
+        ~now:(t.services.now ())
+        row)
+  ;;
+
   let revoke t ~access ~check_owner ~key revoke =
     request t (Revoke (access, check_owner, key, revoke))
   ;;
@@ -66856,6 +67487,62 @@ module Recovery_note_shares = struct
     in
     let%map witness = recovery_share_witness observe |> recovery_share_unavailable in
     Reader witness
+  ;;
+
+  let check_recipient t ~access ~check_owner =
+    let%bind.Result _ = recovery_share_owner t ~check_owner ~publication:true in
+    recovery_note_access t ~access ~effect_kind:Read |> Result.map ~f:ignore
+  ;;
+
+  let recipient_reader t ~access ~check_owner =
+    let%bind.Result () = check_recipient t ~access ~check_owner in
+    match t.state.recovery_note_shares with
+    | None -> Ok None
+    | Some _ -> reader t ~access ~check_owner |> Result.map ~f:Option.some
+  ;;
+
+  let reader_for_selected_operator t ~access ~check_owner =
+    let module P = Agent_protocol in
+    let open Result.Let_syntax in
+    let unavailable () = Error (Recovery_note_share.unavailable ()) in
+    let observe () =
+      let%bind incarnation = recovery_share_incarnation t ~check_owner in
+      let%bind _, checked = recovery_note_access t ~access ~effect_kind:Read in
+      match checked with
+      | Operator { attachment_id = Some id; _ }
+        when List.exists t.state.attachments ~f:(fun attachment ->
+          P.Id.Attachment.equal id attachment.id) -> Ok incarnation
+      | Operator _ | Native _ -> unavailable ()
+    in
+    let%map witness = recovery_share_witness observe |> recovery_share_unavailable in
+    Reader witness
+  ;;
+
+  let select_indexed (state : Session_state.t) ~owner ~reader:(Reader reader) ~now reference =
+    let module S = Recovery_note_share in
+    let module C = Recovery_notes.Catalog in
+    let open Result.Let_syntax in
+    let unavailable = S.unavailable in
+    let%bind () = reader.check_current () in
+    let%bind ledger = Result.of_option state.recovery_note_shares ~error:(unavailable ()) in
+    let%bind catalog = Result.of_option state.recovery_notes ~error:(unavailable ()) in
+    if not (Agent_protocol.Session_ref.equal (S.owner ledger) owner)
+    then Error (unavailable ())
+    else (
+      let%bind () = Recovery_note_session.check_owner state.recovery_notes ~owner in
+      let%bind selection, check_time =
+        S.resolve_until
+          ledger
+          ~source_generation:state.identity.generation
+          ~recipient:reader.incarnation
+          ~reference
+          ~now:(now ())
+      in
+      let%map content = C.read catalog selection |> recovery_share_unavailable in
+      Disclosure (fun () ->
+        let%bind () = reader.check_current () in
+        let%map () = check_time ~now:(now ()) in
+        content))
   ;;
 
   let reader_for_delivery t ~operation_id ~check_owner =
@@ -67485,6 +68172,10 @@ module Causal_admission = struct
 
     let owner t = t.native.Goal_causal_admission_custody.Route.owner
     let target t = t.native.Goal_causal_admission_custody.Route.target
+
+    let matches_target t expected =
+      Policy_cause_data.Goal_target.equal (target t) expected
+    ;;
   end
 
   let observe_usage t ~source_owner source =

@@ -55,6 +55,9 @@ module Claim : sig
     }
   [@@deriving equal, sexp_of]
 
+  (** The original observed window bound to this claim. *)
+  val scope : t -> P.Recovery_window.Scope.t
+
   val create
     :  id:P.Id.Operation.t
     -> Expected.t

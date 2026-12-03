@@ -30,7 +30,47 @@ val attach
   -> reconnect:(unit -> (Connection.t, Agent_protocol.Error.t) result) option
   -> session_id:Agent_protocol.Id.Session.t
   -> mode:Agent_protocol.Session.attachment_mode
+  -> ?history_budget:Agent_protocol.History_budget.t
+  -> ?max_inbound_event_bytes:int
   -> ?policy:policy
+  -> ?on_update:(Projection.t -> unit)
+  -> ?on_status:(status -> unit)
+  -> ?on_error:(Agent_protocol.Error.t -> unit)
+  -> unit
+  -> (t, Agent_protocol.Error.t) result
+
+(** Transfer freshly initialized connections that have already passed the
+    caller's verification. The manager requires the supplied proof from
+    [Connection.initialization] at actual serialized attachment admission.
+    Reconnection checks the original host and principal and reuses the fresh
+    connection's negotiated features and limits. *)
+val attach_initialized
+  :  sw:Eio.Switch.t
+  -> clock:_ Eio.Time.clock
+  -> connection:Connection.t * Agent_protocol.Initialize.Response.t
+  -> reconnect:
+       (unit
+        -> ( Connection.t * Agent_protocol.Initialize.Response.t
+             , Agent_protocol.Error.t )
+             result)
+         option
+  -> session_id:Agent_protocol.Id.Session.t
+  -> mode:Agent_protocol.Session.attachment_mode
+  -> ?history_budget:Agent_protocol.History_budget.t
+  -> ?policy:policy
+  -> ?on_update:(Projection.t -> unit)
+  -> ?on_status:(status -> unit)
+  -> ?on_error:(Agent_protocol.Error.t -> unit)
+  -> unit
+  -> (t, Agent_protocol.Error.t) result
+
+(** One bounded guarded attachment. Recovery is explicit: a replacement
+    physical connection needs a fresh verified observation and admission. *)
+val attach_observed_initialized
+  :  sw:Eio.Switch.t
+  -> clock:_ Eio.Time.clock
+  -> connection:Connection.t * Agent_protocol.Initialize.Response.t
+  -> request:Agent_protocol.Session_lifecycle.Observed_attach.t
   -> ?on_update:(Projection.t -> unit)
   -> ?on_status:(status -> unit)
   -> ?on_error:(Agent_protocol.Error.t -> unit)
@@ -53,6 +93,14 @@ val create
 
 val session_ref : t -> Agent_protocol.Session_ref.t
 val session_id : t -> Agent_protocol.Id.Session.t
+
+(** A bounded, separately read canonical page on the current verified
+    attachment. Reattachment leaves the caller's exact reading anchor intact. *)
+val history_page
+  :  t
+  -> position:Agent_protocol.History.Window_request.subscribed_position
+  -> (Session_handle.history_page, Agent_protocol.Error.t) result
+
 val attachment : t -> Agent_protocol.Session.Attachment.t option
 val reclaim_token : t -> string option
 val projection : t -> Projection.t
@@ -89,6 +137,15 @@ val cancel_operation
   -> Agent_protocol.Id.Operation.t
   -> (Agent_protocol.Session.t, Agent_protocol.Error.t) result
 
+(** Use the already-owned handle under a selected command's exact physical
+    initialization/attachment guard. A reattach never retargets this command. *)
+val execute_selected_control
+  :  t
+  -> guard:Connection.Selection_guard.t
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> Session_handle.Selected_control.Request.t
+  -> (Session_handle.Selected_control.Outcome.t, Agent_protocol.Error.t) result
+
 val respond_permission
   :  t
   -> permission_id:Agent_protocol.Id.Permission.t
@@ -119,7 +176,9 @@ val read_canonical
   -> checkpoint:(unit -> unit)
   -> (Canonical_export.t, Agent_protocol.Error.t) Result.t
 
+(** A retryable lifecycle conflict leaves the attachment available for another attempt. *)
 val detach : t -> (unit, Agent_protocol.Error.t) result
+
 val close : t -> unit
 val pending_commands : t -> Connection.pending_command list
 
@@ -127,3 +186,12 @@ val reconcile
   :  t
   -> Connection.pending_command
   -> (Agent_protocol.Command_receipt.t, Agent_protocol.Error.t) result
+
+module Selected = Session_handle.Selected
+
+(** Acquire a capability from the current attached handle. No future
+    reconnect can retarget this capability or an operation already queued on it. *)
+val select
+  :  t
+  -> still_selected:(unit -> bool)
+  -> (Selected.t, Agent_protocol.Error.t) result

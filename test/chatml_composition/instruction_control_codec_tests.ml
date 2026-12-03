@@ -61,6 +61,14 @@ let%expect_test "instruction wire methods are bounded consistency data and metho
         ; change = All
         ; key
         }
+    ; Preview
+        { session_id
+        ; attachment_id
+        ; expected_generation = 0
+        ; source
+        ; capture_id = digest
+        ; member = observed
+        }
     ]
   in
   let summary =
@@ -103,6 +111,9 @@ let%expect_test "instruction wire methods are bounded consistency data and metho
     ; Capture capture
     ; Activate receipt
     ; Remove receipt
+    ; Preview
+        (W.Preview.create ~member:observed ~capture_id:digest ~contents:"WIRE DATA ONLY"
+         |> ok)
     ]
   in
   List.iter2_exn requests results ~f:(fun request result ->
@@ -127,6 +138,18 @@ let%expect_test "instruction wire methods are bounded consistency data and metho
       Jsonaf.exactly_equal
         (P.Method_result.to_json result)
         (P.Public.Result.to_json decoded)));
+  let preview = List.last_exn results in
+  let body bytes =
+    W.Result.of_method_and_result
+      ~method_:(W.Result.method_name preview)
+      ~result:
+        (replace_field
+           (W.Result.payload preview)
+           "contents_base64"
+           (`String (Base64.encode_exn bytes)))
+  in
+  rejected (body "another document");
+  rejected (body (String.make 262_145 'x'));
   let activation = List.nth_exn requests 3 in
   let decode params =
     W.Request.of_method_and_params ~method_:(W.Request.method_name activation) ~params
@@ -190,8 +213,8 @@ let%expect_test "instruction wire methods are bounded consistency data and metho
   rejected
     (W.Result.of_method_and_result ~method_:"session.instructions_activate" ~result:json);
   print_endline
-    "five typed wire methods; exact public round trips; strict new fields; duplicate, \
+    "six typed wire methods; exact public round trips; strict new fields; duplicate, \
      bounds, CAS and inconsistent view rejection; existing summary compatibility";
   [%expect
-    {| five typed wire methods; exact public round trips; strict new fields; duplicate, bounds, CAS and inconsistent view rejection; existing summary compatibility |}]
+    {| six typed wire methods; exact public round trips; strict new fields; duplicate, bounds, CAS and inconsistent view rejection; existing summary compatibility |}]
 ;;

@@ -58,6 +58,7 @@ let read_artifact client (reference : P.Job_artifact.t) =
            ; requested_mode = Read_only
            ; subscribe = false
            ; after_sequence = None
+           ; history_budget = None
            ; reclaim_token = None
            ; idempotency_key = key ()
            })

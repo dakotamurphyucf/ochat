@@ -239,6 +239,11 @@ let%expect_test
             |> protocol_ok
           in
           let captured = C.capture controls source |> protocol_ok in
+          let member = List.hd_exn (W.Discovery.members discovery) in
+          let preview controls =
+            C.preview controls ~expected_generation:empty.generation captured ~member
+          in
+          [%test_eq: string] R.root_guidance (preview controls |> protocol_ok).contents;
           [%test_eq: int] 1 !provider_calls;
           let activation_key = key "operator-lost-reply" in
           let activate controls =
@@ -256,6 +261,7 @@ let%expect_test
           [%test_eq: int] 0 (List.length (Agent_client.Connection.pending_commands first));
           Atomic.set current false;
           denied (activate controls);
+          denied (preview controls);
           H.close first_handle;
           Agent_client.Connection.close first;
           let next = client (original (principal ())) in
@@ -266,6 +272,7 @@ let%expect_test
                  (H.attachment first_handle).id
                  (H.attachment next_handle).id));
           let controls = H.instructions next_handle in
+          [%test_eq: string] R.root_guidance (preview controls |> protocol_ok).contents;
           let before_retry = state entry in
           let retry = activate controls |> protocol_ok in
           assert (W.Receipt.equal accepted retry);
@@ -280,7 +287,22 @@ let%expect_test
           [%test_eq: int64] 1L inspected.summary.revision;
           assert (
             List.mem inspected.permitted_actions W.Action.Activate ~equal:W.Action.equal);
+          failed
+            P.Error.Conflict
+            (C.preview controls ~expected_generation:(empty.generation + 1) captured ~member);
           let foreign_connection = client (original (principal ())) in
+          denied
+            (Agent_client.Connection.request_without_history
+               foreign_connection
+               (P.Command.Instructions
+                  (W.Request.Preview
+                     { session_id = H.session_id next_handle
+                     ; attachment_id = (H.attachment next_handle).id
+                     ; expected_generation = empty.generation
+                     ; source = captured.source
+                     ; capture_id = captured.capture_id
+                     ; member
+                     })));
           denied
             (Agent_client.Connection.request_without_history
                foreign_connection
@@ -338,6 +360,7 @@ let%expect_test
             ~create:(`Or_truncate 0o600)
             Eio.Path.(Option.value_exn !workspace / "AGENTS.md")
             replacement;
+          assert (Result.is_error (preview controls));
           let changed = C.refresh controls ~selection:(Some project) |> protocol_ok in
           [%test_eq: int] 1 !provider_calls;
           equal_selection (selection after_ack) (selection (state entry));

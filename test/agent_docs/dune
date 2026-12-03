@@ -27,7 +27,27 @@
   ../../dune-project
   ../../ochat.opam
   ../../DEVELOPMENT.md
+  ../../tooling/darwin-arm64/README.md
   ../../tooling/opam-overlay/README.md
+  ../../tooling/gpuio-preview/dune
+  ../../tooling/gpuio-preview/macos_probe.ml
+  ../../.github/workflows/website.yml
+  ../../.github/scripts/desktop-policy.mjs
+  ../../.github/scripts/release-gate.mjs
+  ../../desktop/README.md
+  ../../desktop/controller/session_controller.mli
+  ../../desktop/controller/session_runtime.mli
+  ../../desktop/studio/trace_service.mli
+  ../../desktop/studio/remote_working_copy.mli
+  ../../desktop/studio/studio_portable_project.mli
+  ../../desktop/studio/native/trace_panel.mli
+  ../../desktop/app/studio_analysis.mli
+  ../../desktop/app/studio_analysis_scope.mli
+  ../../desktop/studio/analysis_queue.mli
+  ../../desktop/studio/repl_service.mli
+  ../../desktop/studio/native/repl_workspace.mli
+  ../../desktop/studio/tests/repl_acceptance.ml
+  ../../desktop/studio/tests/repl_acceptance.py
   (source_tree ../../assets))
  (action
   (run %{exe:docs_check.exe} %{workspace_root}

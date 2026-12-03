@@ -191,6 +191,32 @@ val resolve
 val preparation_error : Error.t -> Inference_runtime.Preparation_error.t
 
 val resolver : t -> principal:string -> Inference_runtime.resolver
+
+type metadata_readiness =
+  | Configured
+  | Unavailable
+  | Action_required
+[@@deriving equal]
+
+(** Refresh readiness metadata only after both profile status permissions pass. *)
+val synchronize_readiness
+  :  t
+  -> principal:string
+  -> authorize_owner:(string -> bool)
+  -> Inference.Request.Target.t
+  -> (unit, Error.t) Result.t
+
+(** Pure snapshot after [synchronize_readiness]. The logical profile and canonical owner
+    must authorize Status, the caller must authorize the canonical owner,
+    and the captured target must match the exact
+    installed binding. No credential is read or refreshed. *)
+val metadata_readiness
+  :  t
+  -> principal:string
+  -> authorize_owner:(string -> bool)
+  -> Inference.Request.Target.t
+  -> (metadata_readiness, Error.t) Result.t
+
 val status : t -> principal:string -> profile:string -> (Status.t, Error.t) Result.t
 
 (** Trusted local secure input only. Authorize before invoking read. Candidate

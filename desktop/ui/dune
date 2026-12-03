@@ -1,0 +1,10 @@
+(library
+ (name ochat_desktop_ui)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (foreign_stubs
+  (language c)
+  (names workbench_font_stubs))
+ (c_library_flags -framework CoreText -framework CoreFoundation)
+ (libraries core eio gpuio gpuio.eio bonsai ochat.agent_protocol)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))

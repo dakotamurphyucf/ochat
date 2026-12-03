@@ -260,6 +260,7 @@ let upgrade_command session ~revision ~target_revision key =
     ; expected_revision = revision
     ; target_revision
     ; allow_migration = true
+    ; require_current_catalog = false
     ; idempotency_key = idempotency_key key
     }
 ;;

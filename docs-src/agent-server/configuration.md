@@ -653,6 +653,46 @@ A reviewer, deterministic policy or OAuth resolver ID selects a host-injected
 implementation; the stock binary does not download or synthesize one. See
 [embedding](embedding.md) and [permissions](permissions-and-security.md).
 
+## Session model and reasoning choices
+
+The optional `server.configuration_choices` field advertises approved model and
+reasoning combinations for a captured adapter and logical provider profile.
+For example, add this field inside the daemon's existing server record:
+
+```sexp
+(configuration_choices
+ (((adapter openai.responses)
+   (profile first-party-openai-responses)
+   (choices (((model gpt-4.1))
+             ((model o4-mini) (reasoning_effort low))
+             ((model o4-mini) (reasoning_effort high)))))))
+```
+
+Use model identifiers approved for the selected deployment. This declaration
+does not discover or verify model entitlements. The actual host validates each
+candidate against the selected binding, retained inputs and adapter
+preparation. Without an effort, the model choice retains the selected settings.
+An effort can be `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, subject
+to adapter support. The host preserves an existing supported reasoning summary
+and omits an effort choice if the existing setting contains unknown members.
+Each adapter/profile group may declare up to 16 distinct choices, with up to 32
+groups. The policy is read at host startup.
+
+For OChat Desktop's This Mac runtime, the same field goes at the top level of
+the trusted file passed with `--local-catalog`. It may appear by itself or with
+the catalog's workspace and prompt sections. Embedded callers can provide the
+validated declaration to `Embedded.Local_catalog.create` or use the normal
+configured host entry point. Without declarations, configuration inspection
+and existing configuration updates remain available.
+
+When an operation can still append history, the host only offers and accepts
+configuration changes that can retain its future output. The built-in Responses
+adapter preserves the captured model and provider binding for that interval, so
+compatible reasoning settings can change without affecting the active request.
+Once the operation settles, a different model may be selected when the retained
+history passes that model's replay policy. Captured provider output can restrict
+model changes even after completion.
+
 ## Compatible provider configuration choices
 
 The trusted local runtime host can load immutable session profile choices from

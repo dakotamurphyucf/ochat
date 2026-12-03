@@ -1,0 +1,1973 @@
+open! Core
+open Ochat_desktop_ui
+module P = Agent_protocol
+module App = Gpuio_eio.App
+module Scope = Gpuio_eio.Scope
+module Effect = Bonsai.Effect
+module Cont = Bonsai.Cont
+module Controller = Desktop_session.Controller
+module Setup = Desktop_setup
+module Route = Workbench.Route
+module Creation = Desktop_setup.Creation
+module Windows = Desktop_windows
+module Conversation = Desktop_conversation
+module Drafts = Desktop_drafts
+module Pool = Desktop_session_pool
+module Borrowed = Borrowed_conversations
+
+let local_origin = Pool.Origin.embedded
+
+type notice = Conversation.notice =
+  { title : string
+  ; detail : string
+  ; tone : Desktop_theme.tone
+  }
+
+type session_recovery =
+  | Retry_selection
+  | Reselect_in_library
+
+type t =
+  { env : Eio_unix.Stdenv.base
+  ; app : App.t
+  ; local_startup : Local_host.startup
+  ; changes : int Cont.Expert.Var.t
+  ; mutable revision : int
+  ; mutable host : Local_host.t option
+  ; mutable host_opening : bool
+  ; sidebar : Desktop_sidebar.t
+  ; library : Library_browser.t
+  ; library_hosts : Library_hosts.t
+  ; mutable stop_library_observer : (unit -> unit) option
+  ; organizer : Library_organizer.t Lazy.t
+  ; mutable search_target : (Route.t * P.History.Window_request.anchor) option
+  ; mutable notice : (notice * session_recovery) option
+  ; mutable form : Setup.t option
+  ; mutable selecting : bool
+  ; mutable pending_creation : Creation.t option
+  ; borrowed : Borrowed.t
+  ; mutable borrowing : bool
+  ; mutable watching_approvals : bool
+  ; mutable borrowed_approval_readable : bool
+  ; owned : Conversation.owned Pool.t
+  ; mutable active : Conversation.t option
+  ; provider_receipts : Provider_receipts.t
+  ; drafts : Drafts.t
+  ; studio : Desktop_studio.t
+  ; windows : Windows.t
+  ; mutable route : Workbench.Route.t
+  ; route_epoch : Pool.Selection.t
+  }
+
+let publish t =
+  t.revision <- t.revision + 1;
+  Cont.Expert.Var.set t.changes t.revision
+;;
+
+let create ~env ~app ~local_startup =
+  let library = Library_browser.create () in
+  let owned = Pool.create ~capacity:Drafts.capacity in
+  let drafts = Drafts.create () in
+  let rec t =
+    { env
+    ; app
+    ; local_startup
+    ; changes = Cont.Expert.Var.create 0
+    ; revision = 0
+    ; host = None
+    ; host_opening = false
+    ; sidebar = Desktop_sidebar.create ()
+    ; library
+    ; library_hosts = Library_hosts.create ~env
+    ; stop_library_observer = None
+    ; organizer =
+        lazy
+          (let owners =
+             Desktop_manage_owners.create
+               ~scope:(App.scope app)
+               ~clock:env
+               ~local:(fun () -> t.host)
+               ~borrowed:t.borrowed
+               ~pool:owned
+               ~drafts
+               ~before_renew:(fun owner ->
+                 if
+                   Option.exists t.active ~f:(fun view ->
+                     phys_equal (Conversation.owner view) owner)
+                 then (
+                   Option.iter t.active ~f:Conversation.retire;
+                   t.active <- None;
+                   Windows.retire_observer t.windows))
+               ~changed:(fun () -> publish t)
+           in
+           Library_organizer.create
+             ~browser:library
+             ~owners
+             ~scope:(App.scope app)
+             ~clock:env
+             ~current:(fun () -> Workbench.Route.equal t.route Library)
+             ~changed:(fun () -> publish t)
+             ~on_removed:(fun ~authority expected ->
+               Library_browser.session_removed
+                 (Desktop_sidebar.browser t.sidebar)
+                 ~authority
+                 expected))
+    ; search_target = None
+    ; notice = None
+    ; form = None
+    ; selecting = false
+    ; pending_creation = None
+    ; borrowed = Borrowed.create ~env ~scope:(App.scope app) ~pool:owned ~drafts
+    ; borrowing = false
+    ; watching_approvals = false
+    ; borrowed_approval_readable = true
+    ; owned
+    ; active = None
+    ; provider_receipts = Provider_receipts.create ()
+    ; drafts
+    ; studio = Desktop_studio.create app ~env
+    ; windows = Windows.create ()
+    ; route = Library
+    ; route_epoch = Pool.Selection.create ()
+    }
+  in
+  t
+;;
+
+let changes t = Cont.Expert.Var.value t.changes
+let studio t = t.studio
+
+let active t reference =
+  Option.filter t.active ~f:(fun mounted ->
+    Conversation.current mounted
+    && P.Session_ref.equal (Conversation.reference mounted) reference)
+;;
+
+let mounted t = Option.filter t.active ~f:Conversation.current
+let local_host t = t.host
+let provider_receipts t = t.provider_receipts
+let library t = t.library
+let sidebar t = t.sidebar
+
+let toggle_sidebar_section t section =
+  Effect.of_thunk (fun () ->
+    Desktop_sidebar.toggle t.sidebar section;
+    publish t)
+;;
+
+let organizer t = Lazy.force t.organizer
+let library_hosts t = t.library_hosts
+let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile
+let form t = t.form
+let notice t = Option.map t.notice ~f:fst
+let session_unavailable t = t.notice
+let last_route t = t.route
+let same x = Option.exists ~f:(phys_equal x)
+let current_form t form = same form t.form
+let current_session t mounted = same mounted t.active
+let endpoint t = Option.map t.host ~f:Local_host.source
+let workspace t = Option.map (endpoint t) ~f:Local_host.Source.workspace_name
+
+let format_error (error : P.Error.t) =
+  match error.code with
+  | Store_locked ->
+    "Another OChat process owns the local session store. Close it and try again."
+  | Configuration_invalid -> error.message
+  | Prompt_unavailable | Prompt_not_found ->
+    "This agent definition is unavailable. Choose an accessible ChatMD file."
+  | Workspace_unavailable | Workspace_not_found ->
+    "This workspace is unavailable. Choose an accessible workspace folder."
+  | _ -> error.message
+;;
+
+let set_notice t ?(recovery = Retry_selection) ~title ~tone detail =
+  t.notice <- Some ({ title; detail; tone }, recovery);
+  publish t
+;;
+
+let failed t ~title error = set_notice t ~title ~tone:Danger (format_error error)
+
+let runtime_failure title =
+  P.Error.create Internal_error ~message:title ~retryable:true ()
+;;
+
+let local_status t =
+  if t.host_opening
+  then "Opening local runtime"
+  else if Option.is_some t.host
+  then "This Mac"
+  else "No runtime connected"
+;;
+
+let catalog t =
+  if t.host_opening
+  then Session_library.Loading
+  else
+    Unavailable "Choose a local workspace and a ChatMD agent definition to open This Mac."
+;;
+
+let mount_sidebar t selection authority =
+  Desktop_sidebar.mount
+    t.sidebar
+    ~app_scope:(App.scope t.app)
+    ~selection
+    ~authority
+    ~changed:(fun () -> publish t)
+;;
+
+let library_sidebar t =
+  match Library_browser.authority t.library, Windows.current t.windows with
+  | Some authority, Some window when Route.equal t.route Library ->
+    let current () = Route.equal t.route Library && Windows.is_current t.windows window in
+    mount_sidebar
+      t
+      (Library_hosts.selection t.library_hosts)
+      (Library_service.Scope.restrict authority ~current)
+  | _ -> Desktop_sidebar.clear t.sidebar
+;;
+
+let show_local_library t host =
+  let source = Local_host.source host in
+  Library_browser.select_host
+    t.library
+    ~app_scope:(App.scope t.app)
+    ~label:"This Mac"
+    ~local:true
+    ~legacy_labels:
+      (Some
+         { workspace_name = Local_host.Source.workspace_name source
+         ; agent_name = Local_host.Source.agent_name source
+         })
+    ~authority:(fun ~current ->
+      Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
+        current () && same host t.host))
+    ~changed:(fun () -> publish t);
+  library_sidebar t
+;;
+
+let retire_chooser t =
+  t.form
+  <- Option.filter t.form ~f:(fun form ->
+       match Setup.intent form with
+       | Connect -> true
+       | Create -> false)
+;;
+
+let stop_library_observation t =
+  Option.iter t.stop_library_observer ~f:(fun stop -> stop ());
+  t.stop_library_observer <- None
+;;
+
+let fence_library t error =
+  Desktop_sidebar.clear t.sidebar;
+  retire_chooser t;
+  Library_organizer.fence (organizer t);
+  Library_browser.deny t.library error;
+  publish t
+;;
+
+let pairing_changed () =
+  P.Error.create
+    Permission_denied
+    ~message:"This saved approval changed. Select the current pairing in Library."
+    ~retryable:false
+    ()
+;;
+
+let require_current_pairing t =
+  set_notice
+    t
+    ~recovery:Reselect_in_library
+    ~title:"Named runtime access unavailable"
+    ~tone:Attention
+    (pairing_changed ()).message
+;;
+
+let refresh_library_hosts t =
+  let window = Windows.current t.windows in
+  Library_hosts.refresh
+    t.library_hosts
+    ~scope:(App.scope t.app)
+    ~current:(fun () ->
+      Route.equal t.route Library
+      && Option.exists window ~f:(Windows.is_current t.windows))
+    ~changed:(fun () -> publish t)
+    ~retired:(fun () -> fence_library t (pairing_changed ()))
+    ~unavailable:(fence_library t)
+;;
+
+let show_named_library t profile =
+  Library_browser.select_host
+    t.library
+    ~app_scope:(App.scope t.app)
+    ~label:(Library_hosts.Profile.name profile)
+    ~local:false
+    ~legacy_labels:None
+    ~authority:(Library_hosts.authority t.library_hosts profile)
+    ~changed:(fun () -> publish t);
+  library_sidebar t
+;;
+
+let observe_library_approval t profile =
+  if Option.is_none t.stop_library_observer
+  then
+    Option.iter (Windows.current t.windows) ~f:(fun window ->
+      let watching = ref true in
+      let still_visible () =
+        !watching
+        && Windows.is_current t.windows window
+        && Route.equal t.route Library
+        && Library_hosts.selected_approval t.library_hosts profile
+        && not (Library_hosts.needs_reselection t.library_hosts)
+      in
+      let notify = function
+        | Borrowed.Current ->
+          if
+            still_visible ()
+            && not
+                 (Option.exists
+                    (Library_browser.authority t.library)
+                    ~f:Library_service.Scope.is_current)
+          then
+            ignore
+              (Scope.Expert.try_enqueue (App.scope t.app) (fun () ->
+                 if still_visible ()
+                 then (
+                   show_named_library t profile;
+                   refresh_library_hosts t)))
+        | Changed replacement ->
+          Library_hosts.retire t.library_hosts profile ~replacement;
+          fence_library t (pairing_changed ());
+          refresh_library_hosts t
+        | Unavailable error | Monitoring_failed error -> fence_library t error
+      in
+      let release =
+        Borrowed.observe_approval t.borrowed ~profile ~still_visible ~notify
+      in
+      t.stop_library_observer
+      <- Some
+           (fun () ->
+             watching := false;
+             release ()))
+;;
+
+let show_library t =
+  Library_browser.show t.library;
+  (match Library_hosts.selection t.library_hosts with
+   | This_mac -> ()
+   | Named profile ->
+     if not (Library_hosts.needs_reselection t.library_hosts)
+     then observe_library_approval t profile);
+  library_sidebar t;
+  refresh_library_hosts t
+;;
+
+let select_library_host t target =
+  Effect.of_thunk (fun () ->
+    if Route.equal t.route Library && Option.is_some (Windows.current t.windows)
+    then (
+      stop_library_observation t;
+      retire_chooser t;
+      Library_organizer.hide (organizer t);
+      Desktop_sidebar.clear t.sidebar;
+      Library_hosts.use t.library_hosts target;
+      (match target with
+       | Library_hosts.This_mac ->
+         Library_browser.clear t.library;
+         Option.iter t.host ~f:(show_local_library t)
+       | Named profile ->
+         show_named_library t profile;
+         observe_library_approval t profile);
+      publish t))
+;;
+
+let form_fields t form =
+  let checking_creation =
+    match Setup.named_catalog form with
+    | None -> Option.is_some t.pending_creation
+    | Some named -> named_creation_pending t ~profile:named.profile
+  in
+  Setup.fields form ~selected:(endpoint t) ~selecting:t.selecting ~checking_creation
+;;
+
+type catalog_form =
+  { scope : Library_service.Scope.t
+  ; profile : Borrowed_host.Profile.t option
+  ; current : unit -> bool
+  ; initial_workspace : Library_chooser.initial_workspace
+  }
+
+let show_form t ~intent ~catalog ~navigate =
+  Effect.of_thunk (fun () ->
+    if
+      Option.is_none t.form
+      && Option.for_all catalog ~f:(fun catalog -> catalog.current ())
+    then (
+      t.notice <- None;
+      let form = Setup.create ~intent ~navigate in
+      t.form <- Some form;
+      Option.iter
+        catalog
+        ~f:(fun { scope; profile; current = origin_current; initial_workspace } ->
+          let current () =
+            current_form t form
+            && origin_current ()
+            && Library_service.Scope.is_current scope
+          in
+          let scope = Library_service.Scope.restrict scope ~current in
+          let named =
+            Option.map profile ~f:(fun profile ->
+              { Setup.profile; still_selected = current })
+          in
+          Setup.use_catalog
+            form
+            ?named
+            (Library_chooser.create
+               ~scope
+               ~app_scope:(App.scope t.app)
+               ~current
+               ~changed:(fun () -> publish t)
+               ~initial_workspace));
+      publish t))
+;;
+
+let new_session t ~authority ~navigate =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       let current () =
+         Workbench.Route.equal t.route Library
+         && Option.equal phys_equal authority (Library_browser.authority t.library)
+         && Option.for_all authority ~f:Library_service.Scope.is_current
+       in
+       let open_catalog scope profile initial_workspace =
+         show_form
+           t
+           ~intent:Create
+           ~catalog:(Some { scope; profile; current; initial_workspace })
+           ~navigate
+       in
+       if current ()
+       then (
+         match Library_hosts.selection t.library_hosts, authority with
+         | This_mac, None -> show_form t ~intent:Create ~catalog:None ~navigate
+         | This_mac, Some authority -> open_catalog authority None Embedded_default
+         | Named profile, Some authority ->
+           open_catalog authority (Some profile) No_preference
+         | Named _, None -> Effect.Ignore)
+       else Effect.Ignore))
+    ~f:Fn.id
+;;
+
+let configure t ~navigate = show_form t ~intent:Connect ~catalog:None ~navigate
+
+let dismiss_form t form =
+  Effect.of_thunk (fun () ->
+    if current_form t form && not t.selecting
+    then (
+      t.form <- None;
+      publish t))
+;;
+
+let can_apply_picker t form window () =
+  current_form t form
+  && Windows.is_current t.windows window
+  && Option.is_none (Setup.catalog form)
+  && Option.is_none t.host
+;;
+
+let pick_workspace t form window =
+  Setup.pick_workspace
+    form
+    window
+    ~can_apply:(can_apply_picker t form window)
+    ~changed:(fun () -> publish t)
+;;
+
+let pick_definition t form window =
+  Setup.pick_definition
+    form
+    window
+    ~can_apply:(can_apply_picker t form window)
+    ~changed:(fun () -> publish t)
+;;
+
+let run t ~f ~deliver =
+  match Scope.start (App.scope t.app) ~f ~on_result:deliver with
+  | Ok _ -> ()
+  | Error _ ->
+    set_notice t ~title:"Operation unavailable" ~tone:Danger "The application is closing."
+;;
+
+let reveal_search_target t mounted =
+  match t.search_target, Conversation.state mounted with
+  | Some (route, anchor), Some state
+    when current_session t mounted && Route.equal t.route route ->
+    (match Controller.State.view state with
+     | Ready _ ->
+       t.search_target <- None;
+       if
+         Option.exists (Conversation.generation mounted) ~f:(fun generation ->
+           Int.equal generation anchor.generation)
+       then Effect.Expert.handle (Conversation.read_at mounted anchor)
+       else
+         set_notice
+           t
+           ~title:"Search result changed"
+           ~tone:Secondary
+           "Search again to find this excerpt in the current conversation."
+     | Opening | Recovering _ | Created_unattached _ | Unattached _ -> ()
+     | Detached | Failed _ | Access_fenced _ -> t.search_target <- None)
+  | _ -> ()
+;;
+
+let retire_view t =
+  Desktop_sidebar.clear t.sidebar;
+  Option.iter t.active ~f:Conversation.retire;
+  t.active <- None;
+  Windows.retire_observer t.windows
+;;
+
+let session_changed () =
+  P.Error.create
+    Conflict
+    ~message:"This conversation has changed. Select its current row in Library."
+    ~retryable:false
+    ()
+;;
+
+let conversation_sidebar t window mounted borrowed =
+  let current () =
+    Windows.is_current t.windows window
+    && current_session t mounted
+    && Option.exists (Conversation.state mounted) ~f:(fun state ->
+      match Controller.State.view state with
+      | Ready _ -> true
+      | _ -> false)
+  in
+  if not (current ())
+  then Desktop_sidebar.clear t.sidebar
+  else if Option.is_none (Library_browser.id (Desktop_sidebar.browser t.sidebar))
+  then (
+    match borrowed, t.host with
+    | Some borrowed, _ ->
+      let profile = Borrowed_host.profile borrowed in
+      mount_sidebar
+        t
+        (Named profile)
+        (Library_hosts.authority t.library_hosts profile ~current)
+    | None, Some host ->
+      mount_sidebar
+        t
+        This_mac
+        (Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
+           same host t.host && current ()))
+    | None, None -> ())
+;;
+
+let observe ?borrowed t window mounted =
+  let still_selected () =
+    current_session t mounted && Windows.is_current t.windows window
+  in
+  let changed () =
+    if Conversation.current mounted
+    then (
+      Conversation.refresh_observation mounted;
+      Conversation.retire_stale_history mounted;
+      Conversation.observe_input mounted;
+      Conversation.observe_configuration mounted;
+      Conversation.observe_prompt_upgrade mounted;
+      Conversation.observe_instructions mounted;
+      Conversation.observe_runs mounted;
+      Conversation.observe_recovery_notes mounted;
+      Conversation.observe_context_windows mounted;
+      conversation_sidebar t window mounted borrowed;
+      reveal_search_target t mounted;
+      publish t)
+    else (
+      retire_view t;
+      t.search_target <- None;
+      failed t ~title:"Session unavailable" (session_changed ()))
+  in
+  let checking = ref false in
+  let dirty = ref false in
+  let rec check host =
+    if (not !checking) && still_selected ()
+    then (
+      checking := true;
+      dirty := false;
+      run
+        t
+        ~f:(fun () ->
+          Borrowed_host.publish_current
+            host
+            ~still_selecting:still_selected
+            ~apply:(function
+            | Ok () -> changed ()
+            | Error error ->
+              Desktop_sidebar.clear t.sidebar;
+              Conversation.suspend_observation mounted;
+              failed t ~title:"Named runtime access unavailable" error))
+        ~deliver:(fun _ ->
+          checking := false;
+          if !dirty then check host;
+          Effect.Ignore))
+  in
+  Windows.observe
+    t.windows
+    ~window
+    ~session:(Conversation.local mounted)
+    ~is_current:still_selected
+    ~changed:(fun () ->
+      match borrowed with
+      | None -> changed ()
+      | Some host ->
+        dirty := true;
+        check host)
+    ~failed:(failed t ~title:"Session view unavailable")
+;;
+
+let draft_pressure =
+  P.Error.invalid_request
+    "Draft storage is full. Open a conversation with an unsent draft and send or clear \
+     it before opening another session."
+;;
+
+let owner_pressure =
+  P.Error.invalid_request
+    "Local work is still running or awaiting confirmation in your open sessions. Return \
+     to one of those conversations to check its progress or its original receipt."
+;;
+
+let owner_busy owned =
+  Conversation.may_own_work owned || Conversation.has_receipt_custody owned
+;;
+
+let retain_owner t ~origin ~principal ~host_name session ~reference ~agent ~workspace =
+  let owned =
+    Conversation.own
+      ~scope:(App.scope t.app)
+      ~session
+      ~reference
+      ~principal
+      ~agent
+      ~workspace
+      ~host_name
+      ~changed:(fun () -> publish t)
+      ~describe_error:format_error
+  in
+  Pool.add t.owned ~origin ~principal reference owned;
+  owned
+;;
+
+let retain t host session ~reference ~agent ~workspace =
+  let owned =
+    retain_owner
+      t
+      ~origin:local_origin
+      ~principal:(Local_host.principal host)
+      ~host_name:"This Mac"
+      session
+      ~reference
+      ~agent
+      ~workspace
+  in
+  if
+    match Library_hosts.selection t.library_hosts with
+    | This_mac -> true
+    | Named _ -> false
+  then Library_browser.refresh t.library;
+  owned
+;;
+
+let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
+  Option.iter (Windows.current t.windows) ~f:(fun window ->
+    let draft =
+      if editable
+      then
+        Drafts.open_entry t.drafts ~origin ~principal ~reference ~on_change:(fun () ->
+          publish t)
+      else None
+    in
+    let verify_read =
+      Option.map borrowed ~f:(fun host ~still_selected ~apply ->
+        let current () = Windows.is_current t.windows window && still_selected () in
+        let unavailable () =
+          if current ()
+          then
+            apply
+              (Error
+                 (P.Error.create
+                    Interrupted
+                    ~message:"The selected runtime could not be verified."
+                    ~retryable:true
+                    ()))
+        in
+        match
+          Scope.start
+            (App.scope t.app)
+            ~f:(fun () ->
+              Borrowed_host.publish_current host ~still_selecting:current ~apply)
+            ~on_result:(function
+              | Ok () -> Effect.Ignore
+              | Error _ -> Effect.of_thunk unavailable)
+        with
+        | Ok _ -> ()
+        | Error _ -> unavailable ())
+    in
+    let expected_generation =
+      match t.route with
+      | Selected_conversation { reference = selected; generation; _ }
+        when P.Session_ref.equal selected reference -> Some generation
+      | _ -> None
+    in
+    retire_view t;
+    let sleep = Eio.Time.sleep (Eio.Stdenv.clock t.env) in
+    let note_clock = Eio.Stdenv.mono_clock t.env in
+    match
+      Conversation.mount
+        owned
+        ~window
+        ~sleep
+        ~note_clock
+        ~verify_read
+        ~draft
+        ~expected_generation
+    with
+    | Error error -> failed t ~title:"Session view unavailable" error
+    | Ok mounted ->
+      t.active <- Some mounted;
+      t.notice <- None;
+      conversation_sidebar t window mounted borrowed;
+      observe ?borrowed t window mounted;
+      Conversation.observe_input mounted;
+      (* A quiet read-only mount can open wide Details with no user action or
+         later controller event. Start its observation with the existing mount. *)
+      Conversation.observe_initial_read_only_configuration mounted;
+      Conversation.observe_instructions mounted;
+      Conversation.observe_runs mounted;
+      Conversation.observe_context_windows mounted;
+      if Option.is_none borrowed then reveal_search_target t mounted;
+      publish t)
+;;
+
+let mount t host reference owned =
+  mount_owner
+    t
+    ~origin:local_origin
+    ~principal:(Local_host.principal host)
+    ~editable:true
+    reference
+    owned
+;;
+
+let borrowed_profile_changed t = Borrowed.profiles_changed t.borrowed
+
+let named_destination t =
+  match t.route with
+  | Selected_conversation { approval = Some approval; reference; generation } ->
+    Borrowed.find t.borrowed ~approval ~reference ~generation
+  | Library | Runtime_hosts | Studio _ | Conversation _ | Selected_conversation _ -> None
+;;
+
+let named_profile t mounted =
+  Option.filter (named_destination t) ~f:(fun target ->
+    current_session t mounted && Borrowed.is_current t.borrowed target)
+  |> Option.map ~f:(fun target -> Borrowed_host.profile target.host)
+;;
+
+let studio_origin t mounted =
+  let open Option.Let_syntax in
+  let%bind generation = Conversation.generation mounted in
+  if not (current_session t mounted && Conversation.current mounted)
+  then None
+  else (
+    let reference = Conversation.reference mounted in
+    match t.route with
+    | Selected_conversation selected
+      when P.Session_ref.equal selected.reference reference
+           && Int.equal selected.generation generation -> Some selected
+    | Conversation expected when P.Session_ref.equal expected reference ->
+      Some { Route.reference; generation; approval = None }
+    | Library | Runtime_hosts | Studio _ | Conversation _ | Selected_conversation _ ->
+      None)
+;;
+
+let studio_origin_name t (origin : Route.selection) =
+  let open Option.Let_syntax in
+  let { Route.reference; generation; approval } = origin in
+  let%bind owned =
+    match approval with
+    | None ->
+      let%bind host = t.host in
+      Pool.find
+        t.owned
+        ~origin:local_origin
+        ~principal:(Local_host.principal host)
+        reference
+    | Some approval ->
+      let%bind () = Option.some_if t.borrowed_approval_readable () in
+      let%bind destination = Borrowed.find t.borrowed ~approval ~reference ~generation in
+      let host = destination.host in
+      if Borrowed_host.current host
+      then Borrowed.find_owner t.borrowed host reference
+      else None
+  in
+  let%bind session, _ = Desktop_session.current (Conversation.session owned) in
+  if
+    Int.equal session.generation generation
+    && P.Id.Session.equal session.id (P.Session_ref.session_id reference)
+  then session.spec.display_name
+  else None
+;;
+
+let visit_studio t route =
+  let local =
+    Option.map t.host ~f:(fun host ->
+      Desktop_studio.Endpoint.create
+        ~name:"This Mac"
+        (Local_host.runtime host)
+        ~current:(fun () -> Option.exists t.host ~f:(phys_equal host)))
+  in
+  let preferred =
+    match route with
+    | Route.Studio { origin = Some { approval = Some approval; reference; generation } }
+      ->
+      Borrowed.find t.borrowed ~approval ~reference ~generation
+      |> Option.map ~f:(fun destination ->
+        let host = destination.Borrowed.host in
+        Desktop_studio.Endpoint.create
+          ~borrowed:true
+          ~name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
+          (Borrowed_host.runtime host)
+          ~current:(fun () ->
+            Borrowed_host.current host && Borrowed.is_current t.borrowed destination))
+    | Studio { origin = Some { approval = None; _ } } -> local
+    | Library | Runtime_hosts
+    | Studio { origin = None }
+    | Conversation _ | Selected_conversation _ -> None
+  in
+  let endpoints =
+    match local, preferred with
+    | Some local, Some other when not (Desktop_studio.Endpoint.equal local other) ->
+      [ local; other ]
+    | _ -> Option.to_list (Option.first_some local preferred)
+  in
+  Desktop_studio.visit t.studio route ~endpoints ~preferred
+;;
+
+let shown_named t =
+  Option.bind (named_destination t) ~f:(fun target ->
+    Option.map (active t target.reference) ~f:(fun mounted -> target.host, mounted))
+;;
+
+let status t =
+  match t.route with
+  | Library ->
+    (match Library_hosts.selection t.library_hosts with
+     | This_mac -> local_status t
+     | Named _ ->
+       Option.value
+         (Library_browser.verified_host t.library)
+         ~default:"Runtime unavailable")
+  | Selected_conversation { approval = Some _; _ } ->
+    (match shown_named t with
+     | Some (_, mounted) ->
+       (match Option.map (Conversation.state mounted) ~f:Controller.State.view with
+        | Some (Ready _) -> Conversation.host_name mounted
+        | Some (Opening | Recovering _) -> "Checking runtime"
+        | _ -> "Runtime unavailable")
+     | None -> "Runtime unavailable")
+  | Studio _ -> Desktop_studio.runtime_status t.studio
+  | _ -> local_status t
+;;
+
+let borrowed_confirmed t host =
+  if not t.borrowed_approval_readable
+  then (
+    t.borrowed_approval_readable <- true;
+    publish t);
+  Desktop_studio.confirm_borrowed t.studio (Borrowed_host.runtime host);
+  match shown_named t with
+  | Some (current, mounted)
+    when phys_equal current host && Option.is_none (Conversation.state mounted) ->
+    Conversation.refresh_observation mounted;
+    Option.iter (Windows.current t.windows) ~f:(fun window ->
+      conversation_sidebar t window mounted (Some host));
+    t.notice <- None;
+    publish t
+  | _ -> ()
+;;
+
+let borrowed_unavailable t error =
+  if t.borrowed_approval_readable
+  then (
+    t.borrowed_approval_readable <- false;
+    publish t);
+  Desktop_studio.suspend_borrowed t.studio;
+  Option.iter (shown_named t) ~f:(fun (_, mounted) ->
+    if Option.is_some (Conversation.state mounted)
+    then (
+      Desktop_sidebar.clear t.sidebar;
+      Conversation.suspend_observation mounted;
+      failed t ~title:"Named runtime access unavailable" error))
+;;
+
+let borrowed_watch_failed t host error =
+  Desktop_studio.refresh_authority t.studio;
+  match shown_named t with
+  | Some (current, _) when phys_equal current host ->
+    retire_view t;
+    failed t ~title:"Named runtime access unavailable" error
+  | _ -> publish t
+;;
+
+let borrowed_revoked t host =
+  Desktop_studio.refresh_authority t.studio;
+  match named_destination t with
+  | Some selected when phys_equal host selected.host ->
+    retire_view t;
+    require_current_pairing t
+  | Some _ | None -> publish t
+;;
+
+let verify_generation expected session =
+  match expected with
+  | None -> Ok ()
+  | Some expected ->
+    if
+      Option.exists (Desktop_session.current session) ~f:(fun (session, _) ->
+        Int.equal session.P.Session.generation expected)
+    then Ok ()
+    else Error (session_changed ())
+;;
+
+let named_generation_matches session generation =
+  Result.is_ok (verify_generation (Some generation) session)
+  || (Option.exists
+        (Desktop_session.state session)
+        ~f:Controller.State.can_reconnect_verified
+      && Option.exists
+           (Controller.observed_incarnation (Desktop_session.controller session))
+           ~f:(fun observed ->
+             Int.equal generation (P.Session_lifecycle.Expected.generation observed)))
+;;
+
+let mount_named t ~window (destination : Borrowed.destination) =
+  let { Borrowed.host; reference; generation } = destination in
+  let still_selecting () =
+    Windows.is_current t.windows window
+    && Route.equal t.route (Borrowed.route destination)
+    && Borrowed.is_current t.borrowed destination
+    && Option.is_none (active t reference)
+  in
+  Effect.of_thunk (fun () ->
+    if still_selecting ()
+    then
+      run
+        t
+        ~f:(fun () ->
+          Borrowed_host.reconcile_approval host ~still_selecting ~apply:(function
+            | Approval_changed -> require_current_pairing t
+            | Unavailable error ->
+              failed t ~title:"Named runtime access unavailable" error
+            | Confirmed ->
+              (match Borrowed.find_owner t.borrowed host reference with
+               | None ->
+                 failed
+                   t
+                   ~title:"Named session unavailable"
+                   (P.Error.invalid_request "Select this session again in Library.")
+               | Some owned
+                 when named_generation_matches (Conversation.session owned) generation ->
+                 mount_owner
+                   ~borrowed:host
+                   t
+                   ~origin:(Borrowed_host.origin host)
+                   ~principal:(Borrowed.principal host)
+                   ~editable:(Borrowed.editable owned)
+                   reference
+                   owned
+               | Some _ ->
+                 failed t ~title:"Named session unavailable" (session_changed ()))))
+        ~deliver:(fun _ -> Effect.Ignore))
+;;
+
+type choice =
+  { selection : Controller.Selection.t
+  ; agent : string
+  ; workspace : string
+  }
+
+let local_selection = function
+  | Route.Conversation reference -> Some (reference, None)
+  | Selected_conversation { approval = None; reference; generation } ->
+    Some (reference, Some generation)
+  | Library | Runtime_hosts | Studio _ | Selected_conversation _ -> None
+;;
+
+let recovery_new_session t ~window mounted ~navigate =
+  let module Runtime = Ochat_desktop_session.Session_runtime in
+  let open Option.Let_syntax in
+  let%bind session = Conversation.recovery_session mounted in
+  let reference = Conversation.reference mounted in
+  let route = t.route in
+  let current () =
+    Windows.is_current t.windows window
+    && Route.equal t.route route
+    && current_session t mounted
+    && Option.exists (Conversation.recovery_session mounted) ~f:(fun fresh ->
+      Int.equal fresh.generation session.generation
+      && P.Id.Session.equal fresh.id (P.Session_ref.session_id reference))
+  in
+  let initial_workspace =
+    Library_chooser.Original (Library_service.original_workspace_id session)
+  in
+  let%bind catalog =
+    match named_destination t, local_selection route, t.host with
+    | Some target, None, _ ->
+      let host = target.host in
+      let profile = Borrowed_host.profile host in
+      let current () =
+        current ()
+        && t.borrowed_approval_readable
+        && Borrowed_host.current host
+        && Borrowed.is_current t.borrowed target
+      in
+      let principal =
+        Runtime.Authority.principal (Runtime.authority (Borrowed_host.runtime host))
+      in
+      if
+        current ()
+        && P.Session_ref.equal target.reference reference
+        && List.for_all
+             [ P.Scope.View_session_transcript
+             ; List_workspaces
+             ; List_prompts
+             ; Create_sessions
+             ]
+             ~f:(P.Principal.has_scope principal)
+      then (
+        let scope = Library_hosts.authority t.library_hosts profile ~current in
+        Some { scope; profile = Some profile; current; initial_workspace })
+      else None
+    | None, Some (expected, _), Some host when P.Session_ref.equal expected reference ->
+      let current () = current () && same host t.host in
+      let scope = Library_service.Scope.embedded (Local_host.runtime host) ~current in
+      Some { scope; profile = None; current; initial_workspace }
+    | _ -> None
+  in
+  Some (fun () -> show_form t ~intent:Create ~catalog:(Some catalog) ~navigate)
+;;
+
+let check_retained_generation expected observed =
+  if
+    Option.exists expected ~f:(fun generation ->
+      not (Int.equal generation (P.Session_lifecycle.Expected.generation observed)))
+  then Error (session_changed ())
+  else Ok ()
+;;
+
+let rec choose t host ~reference ~expected_generation ~choose_session ~finish ~superseded =
+  let principal = Local_host.principal host in
+  let existing =
+    Option.bind reference ~f:(fun reference ->
+      Option.map
+        (Pool.find t.owned ~origin:local_origin ~principal reference)
+        ~f:(fun owned -> reference, owned))
+  in
+  match existing with
+  | Some (reference, owned) when (not t.selecting) && Conversation.needs_reopen owned ->
+    reopen_owned t host reference owned ~expected_generation ~finish
+  | Some (reference, owned) ->
+    (match verify_generation expected_generation (Conversation.session owned) with
+     | Error error -> finish (Error error)
+     | Ok () ->
+       Pool.add t.owned ~origin:local_origin ~principal reference owned;
+       mount t host reference owned;
+       finish (Ok reference))
+  | None when t.selecting -> Effect.Ignore
+  | None when Option.is_some t.pending_creation ->
+    finish
+      (Error
+         (runtime_failure
+            "Check the original creation receipt before opening another session."))
+  | None when not (Drafts.can_open t.drafts ~origin:local_origin ~principal ~reference) ->
+    finish (Error draft_pressure)
+  | None ->
+    (match Pool.reserve t.owned ~is_busy:owner_busy with
+     | Full -> finish (Error owner_pressure)
+     | Place reclaim ->
+       let route_epoch = Pool.Selection.capture t.route_epoch in
+       let current_route () = Pool.Selection.is_current t.route_epoch route_epoch in
+       t.selecting <- true;
+       let original =
+         Option.bind t.active ~f:(fun view ->
+           if Option.exists reclaim ~f:(phys_equal (Conversation.owner view))
+           then (
+             let pinned = Conversation.reference view, Conversation.generation view in
+             retire_view t;
+             Some pinned)
+           else None)
+       in
+       let restore_original () =
+         match original, Windows.current t.windows with
+         | Some (reference, generation), Some window when current_route () ->
+           select_retained t ~window ?expected_generation:generation reference
+         | _ -> Effect.Ignore
+       in
+       let rejected error =
+         let open Effect.Let_syntax in
+         let%bind () = finish (Error error) in
+         restore_original ()
+       in
+       publish t;
+       run
+         t
+         ~f:(fun () ->
+           let open Result.Let_syntax in
+           Option.iter reclaim ~f:Conversation.close;
+           if not (current_route ())
+           then Ok None
+           else (
+             let%bind choice = choose_session () in
+             if not (current_route ())
+             then Ok None
+             else (
+               let%bind outcome =
+                 Creation.select
+                   (Local_host.runtime host)
+                   ~clock:(Eio.Stdenv.clock t.env)
+                   ~selection:choice.selection
+                   ~mode:Owner_read_write
+                   ()
+               in
+               match outcome with
+               | Selected (session, _) ->
+                 (match verify_generation expected_generation session with
+                  | Ok () -> Ok (Some (choice, outcome))
+                  | Error _ as error ->
+                    Desktop_session.close session;
+                    error)
+               | Pending _ -> Ok (Some (choice, outcome)))))
+         ~deliver:(fun result ->
+           t.selecting <- false;
+           publish t;
+           if not (same host t.host)
+           then Effect.Ignore
+           else (
+             match
+               Result.join
+                 (Result.map_error result ~f:(fun _ ->
+                    runtime_failure "The local session could not be opened."))
+             with
+             | Error error -> if current_route () then rejected error else superseded ()
+             | Ok None -> superseded ()
+             | Ok (Some ({ agent; workspace; _ }, Pending (session, pending))) ->
+               t.pending_creation
+               <- Some (Creation.original session pending ~agent ~workspace);
+               finish
+                 (Error
+                    (runtime_failure
+                       "Creation outcome unknown. Check the original receipt before \
+                        trying again."))
+             | Ok (Some ({ agent; workspace; _ }, Selected (session, selected))) ->
+               let owned = retain t host session ~reference:selected ~agent ~workspace in
+               (match reference with
+                | None -> finish (Ok selected)
+                | Some reference
+                  when current_route () && P.Session_ref.equal selected reference ->
+                  mount t host reference owned;
+                  finish (Ok reference)
+                | Some _ -> superseded ())));
+       Effect.Ignore)
+
+and reopen_owned t host reference owned ~expected_generation ~finish =
+  let route = t.route in
+  let still_selected () = same host t.host && Route.equal t.route route in
+  let route_epoch = Pool.Selection.capture t.route_epoch in
+  t.selecting <- true;
+  publish t;
+  run
+    t
+    ~f:(fun () ->
+      let open Result.Let_syntax in
+      let%bind retained = Local_host.retained host reference in
+      let%bind () = check_retained_generation expected_generation retained.expected in
+      match
+        Creation.select
+          (Local_host.runtime host)
+          ~clock:(Eio.Stdenv.clock t.env)
+          ~selection:(Select_retained retained.expected)
+          ~mode:Owner_read_write
+          ()
+      with
+      | Ok (Selected (session, selected))
+        when P.Session_ref.equal reference selected
+             && Option.is_some (Desktop_session.current session) ->
+        (match
+           Result.bind (verify_generation expected_generation session) ~f:(fun () ->
+             Conversation.take_receipts owned session)
+         with
+         | Ok () -> Ok session
+         | Error error ->
+           Desktop_session.close session;
+           Error error)
+      | Ok (Selected (session, _) | Pending (session, _)) ->
+        Desktop_session.close session;
+        Error (runtime_failure "Could not verify a fresh attachment for this session.")
+      | Error error -> Error error)
+    ~deliver:(fun result ->
+      t.selecting <- false;
+      publish t;
+      let finish_route result =
+        let superseded () = resume_selection t in
+        if still_selected ()
+        then
+          Pool.Selection.finish
+            t.route_epoch
+            route_epoch
+            ~current:(fun () -> finish result)
+            ~superseded
+        else superseded ()
+      in
+      match
+        Result.join
+          (Result.map_error result ~f:(fun _ ->
+             runtime_failure "Could not recheck this session on the original runtime."))
+      with
+      | Error error -> finish_route (Error error)
+      | Ok session when same host t.host ->
+        Option.iter (active t reference) ~f:(fun _ -> retire_view t);
+        let previous = Conversation.renew owned session in
+        Pool.add
+          t.owned
+          ~origin:local_origin
+          ~principal:(Local_host.principal host)
+          reference
+          owned;
+        if still_selected () then mount t host reference owned;
+        run
+          t
+          ~f:(fun () -> Desktop_session.close previous)
+          ~deliver:(fun _ -> Effect.Ignore);
+        finish_route (Ok reference)
+      | Ok session ->
+        run
+          t
+          ~f:(fun () -> Desktop_session.close session)
+          ~deliver:(fun _ -> Effect.Ignore);
+        resume_selection t);
+  Effect.Ignore
+
+and resume_selection t =
+  Option.value_map (Windows.current t.windows) ~default:Effect.Ignore ~f:(fun window ->
+    select_current t ~window)
+
+and select_retained t ~window ?expected_generation reference =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       match t.host, local_selection t.route, active t reference with
+       | Some host, Some (target, route_generation), None
+         when Windows.is_current t.windows window && P.Session_ref.equal target reference
+         ->
+         let expected_generation =
+           Option.first_some route_generation expected_generation
+         in
+         choose
+           t
+           host
+           ~reference:(Some reference)
+           ~expected_generation
+           ~choose_session:(fun () ->
+             let open Result.Let_syntax in
+             let%bind retained = Local_host.retained host reference in
+             let%map () =
+               check_retained_generation expected_generation retained.expected
+             in
+             { selection = Controller.Selection.Select_retained retained.expected
+             ; agent = retained.agent
+             ; workspace = retained.workspace
+             })
+           ~finish:(function
+             | Ok _ -> Effect.Ignore
+             | Error error ->
+               Effect.of_thunk (fun () -> failed t ~title:"Session unavailable" error))
+           ~superseded:(fun () -> resume_selection t)
+       | _ -> Effect.Ignore))
+    ~f:Fn.id
+
+and select_current t ~window =
+  match local_selection t.route, named_destination t, Route.reference t.route with
+  | Some (reference, expected_generation), _, _ ->
+    select_retained t ~window ?expected_generation reference
+  | None, Some destination, _ -> mount_named t ~window destination
+  | None, None, Some _ ->
+    Effect.of_thunk (fun () ->
+      if Windows.is_current t.windows window
+      then
+        set_notice
+          t
+          ~recovery:Reselect_in_library
+          ~title:"Named session unavailable"
+          ~tone:Attention
+          "Select this session again under a current pairing in Library.")
+  | None, None, None -> Effect.Ignore
+;;
+
+let close_session t session =
+  run t ~f:(fun () -> Desktop_session.close session) ~deliver:(fun _ -> Effect.Ignore)
+;;
+
+let install_named t host opened =
+  Borrowed.install
+    t.borrowed
+    host
+    opened
+    ~changed:(fun () -> publish t)
+    ~describe_error:format_error
+    ~before_renew:(fun owned ->
+      if
+        Option.exists t.active ~f:(fun view -> phys_equal (Conversation.owner view) owned)
+      then retire_view t)
+;;
+
+let open_named t ~window ~still_selected ~navigate ~failed opening =
+  let still_selected () = Windows.is_current t.windows window && still_selected () in
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       if not (still_selected ())
+       then Effect.Ignore
+       else if t.selecting
+       then
+         failed (P.Error.invalid_request "A session selection is already being checked.")
+       else (
+         t.selecting <- true;
+         t.borrowing <- true;
+         publish t;
+         let finish result =
+           t.selecting <- false;
+           t.borrowing <- false;
+           publish t;
+           if not (still_selected ())
+           then Effect.Ignore
+           else (
+             match result with
+             | Ok destination -> navigate (Borrowed.route destination)
+             | Error error -> failed error)
+         in
+         let unavailable () = runtime_failure "Could not open the named session." in
+         run
+           t
+           ~f:(fun () ->
+             let%bind.Result host, (opened : Borrowed.opened) = opening ~still_selected in
+             match Borrowed.destination host opened with
+             | Error _ as error ->
+               Desktop_session.close opened.session;
+               error
+             | Ok destination ->
+               let%map.Result _ = install_named t host opened in
+               destination)
+           ~deliver:(function
+             | Error _ -> finish (Error (unavailable ()))
+             | Ok (Error error) -> finish (Error error)
+             | Ok (Ok destination) ->
+               let result = ref None in
+               run
+                 t
+                 ~f:(fun () ->
+                   Borrowed_host.publish_current
+                     destination.host
+                     ~still_selecting:still_selected
+                     ~apply:(fun verified ->
+                       Result.iter verified ~f:(fun () ->
+                         Borrowed.remember t.borrowed destination);
+                       result := Some (Result.map verified ~f:(fun () -> destination))))
+                 ~deliver:(fun _ ->
+                   let settled = Option.value !result ~default:(Error (unavailable ())) in
+                   finish settled);
+               Effect.Ignore);
+         Effect.Ignore)))
+    ~f:Fn.id
+;;
+
+let activate_named
+      t
+      ~window
+      ~profile
+      ~server_id
+      ~principal_id
+      ~authentication_kind
+      ~subject
+      ~still_selected
+      ~navigate
+      ~failed
+  =
+  open_named t ~window ~still_selected ~navigate ~failed (fun ~still_selected ->
+    let%bind.Result target =
+      Borrowed_target.create
+        ~profile
+        ~server_id
+        ~principal_id
+        ~authentication_kind
+        ~subject
+    in
+    Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun host ->
+      let%bind.Result () =
+        Borrowed.preflight t.borrowed host ~reference:(Borrowed_target.reference target)
+      in
+      Borrowed.select t.borrowed host target ~still_selected))
+;;
+
+let check_named_creation t ~window ~profile ~still_selected ~navigate ~failed =
+  open_named
+    t
+    ~window
+    ~still_selected
+    ~navigate
+    ~failed
+    (Borrowed.check_current_creation t.borrowed profile)
+;;
+
+let open_library_selection
+      t
+      ~window
+      (activation : Library_browser.activation)
+      anchor
+      ~navigate
+  =
+  let { Library_browser.admission; still_selected; failed } = activation in
+  let still_selected () = Workbench.Route.equal t.route Library && still_selected () in
+  match admission.subject with
+  | New_session _ ->
+    failed (P.Error.invalid_request "Select a retained conversation to open it.")
+  | Retained { expected; session } ->
+    let navigate route =
+      let open Effect.Let_syntax in
+      let%bind allowed =
+        Effect.of_thunk (fun () ->
+          let allowed = Windows.is_current t.windows window && still_selected () in
+          if allowed
+          then t.search_target <- Option.map anchor ~f:(fun anchor -> route, anchor);
+          allowed)
+      in
+      if allowed then navigate route else Effect.Ignore
+    in
+    (match admission.approval with
+     | Embedded ->
+       navigate
+         (Selected_conversation
+            { reference = P.Session_lifecycle.Expected.reference expected
+            ; generation = P.Session_lifecycle.Expected.generation expected
+            ; approval = None
+            })
+     | Named profile ->
+       activate_named
+         t
+         ~window
+         ~profile
+         ~server_id:admission.server_id
+         ~principal_id:admission.principal_id
+         ~authentication_kind:admission.authentication_kind
+         ~subject:(Retained { expected; session })
+         ~still_selected
+         ~navigate
+         ~failed)
+;;
+
+let reconnect_named t mounted (destination : Borrowed.destination) =
+  let { Borrowed.host; reference; _ } = destination in
+  let owned = Conversation.owner mounted in
+  let window = Windows.current t.windows in
+  let still_selected () =
+    current_session t mounted && Borrowed.is_current t.borrowed destination
+  in
+  match
+    Controller.observed_incarnation
+      (Desktop_session.controller (Conversation.local mounted))
+  with
+  | None -> Conversation.reattach mounted
+  | Some expected
+    when still_selected () && Conversation.needs_reopen owned && not t.selecting ->
+    t.selecting <- true;
+    t.borrowing <- true;
+    run
+      t
+      ~f:(fun () ->
+        let%bind.Result opened =
+          Borrowed.reopen
+            t.borrowed
+            destination
+            ~previous:(Conversation.local mounted)
+            ~expected
+            ~agent:(Conversation.agent mounted)
+            ~workspace:(Conversation.workspace mounted)
+            ~still_selected
+        in
+        if not (still_selected ())
+        then (
+          close_session t opened.session;
+          Ok ())
+        else (
+          let%map.Result replacement = install_named t host opened in
+          let still_selecting () =
+            Option.exists window ~f:(Windows.is_current t.windows)
+            && Route.equal t.route (Borrowed.route destination)
+            && Borrowed.is_current t.borrowed destination
+          in
+          Borrowed_host.publish_current host ~still_selecting ~apply:(function
+            | Error error -> failed t ~title:"Named runtime access unavailable" error
+            | Ok () ->
+              mount_owner
+                ~borrowed:host
+                t
+                ~origin:(Borrowed_host.origin host)
+                ~principal:(Borrowed.principal host)
+                ~editable:(Borrowed.editable replacement)
+                reference
+                replacement)))
+      ~deliver:(fun result ->
+        t.selecting <- false;
+        t.borrowing <- false;
+        if still_selected ()
+        then
+          Result.iter_error
+            (Result.map_error result ~f:(fun _ ->
+               runtime_failure "Could not reconnect to the selected runtime.")
+             |> Result.join)
+            ~f:(failed t ~title:"Named runtime access unavailable");
+        publish t;
+        Effect.Ignore);
+    Effect.Ignore
+  | Some _ -> Conversation.reattach mounted
+;;
+
+let reconnect t mounted =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       let owned = Conversation.owner mounted in
+       match named_destination t, local_selection t.route, t.host with
+       | Some destination, _, _ -> reconnect_named t mounted destination
+       | None, Some (_, expected_generation), Some host
+         when Conversation.current mounted
+              && (not t.selecting)
+              && Conversation.needs_reopen owned ->
+         reopen_owned
+           t
+           host
+           (Conversation.reference mounted)
+           owned
+           ~expected_generation
+           ~finish:(function
+           | Ok _ -> Effect.Ignore
+           | Error error ->
+             Effect.of_thunk (fun () ->
+               failed t ~title:"Session access unavailable" error))
+       | None, _, _ -> Conversation.reattach mounted))
+    ~f:Fn.id
+;;
+
+let bind_window t window =
+  if not t.watching_approvals
+  then (
+    t.watching_approvals <- true;
+    Borrowed.watch
+      t.borrowed
+      ~revoked:(borrowed_revoked t)
+      ~confirmed:(borrowed_confirmed t)
+      ~unavailable:(borrowed_unavailable t)
+      ~failed:(borrowed_watch_failed t));
+  Windows.bind t.windows window ~on_close:(fun () ->
+    Desktop_sidebar.cancel_collection t.sidebar;
+    retire_view t;
+    stop_library_observation t;
+    Library_organizer.hide (organizer t);
+    Library_browser.hide t.library;
+    t.form <- None;
+    t.search_target <- None;
+    Pool.Selection.invalidate t.route_epoch);
+  match t.route with
+  | Conversation _ | Selected_conversation _ ->
+    Effect.Expert.handle (select_current t ~window)
+  | Library -> show_library t
+  | _ -> ()
+;;
+
+let complete_creation t form = function
+  | Error error ->
+    if current_form t form
+    then (
+      let detail =
+        match error.P.Error.code, t.host with
+        | (Prompt_unavailable | Prompt_not_found), Some _ ->
+          "This runtime could not admit the selected agent definition. Close this form \
+           to open a saved session, or quit and connect with an available definition."
+        | _ -> format_error error
+      in
+      Setup.set_error form detail;
+      Setup.set_busy form false);
+    publish t;
+    Effect.Ignore
+  | Ok reference ->
+    if current_form t form
+    then (
+      t.form <- None;
+      publish t;
+      Setup.navigate form (Workbench.Route.Conversation reference))
+    else Effect.Ignore
+;;
+
+let create_with_host t form ~name host =
+  let source = Local_host.source host in
+  choose
+    t
+    host
+    ~reference:None
+    ~expected_generation:None
+    ~choose_session:(fun () ->
+      let open Result.Let_syntax in
+      let%bind defaults = Local_host.new_session host ~name in
+      let legacy_agent = Local_host.Source.agent_name source in
+      let legacy_workspace = Local_host.Source.workspace_name source in
+      match Setup.catalog form with
+      | None ->
+        Ok
+          { selection = Controller.Selection.Create defaults
+          ; agent = legacy_agent
+          ; workspace = legacy_workspace
+          }
+      | Some chooser ->
+        let%bind selection = Library_chooser.selection chooser in
+        let%bind spec = Library_service.Selection.create_spec selection ~defaults ~name in
+        (match Library_service.Selection.subject selection with
+         | Ok (New_session { prompt; workspace }) ->
+           Ok
+             { selection = Controller.Selection.Create spec
+             ; agent =
+                 (if String.equal prompt.name "embedded.prompt"
+                  then legacy_agent
+                  else prompt.name)
+             ; workspace =
+                 (if String.equal workspace.name "embedded.workspace"
+                  then legacy_workspace
+                  else workspace.name)
+             }
+         | Ok (Retained _) ->
+           Error (P.Error.invalid_request "Choose a catalog definition.")
+         | Error _ as error -> error))
+    ~finish:(complete_creation t form)
+    ~superseded:(fun () -> Effect.Ignore)
+;;
+
+let check_creation t form host pending =
+  let finish = complete_creation t form in
+  Setup.set_busy form true;
+  publish t;
+  run
+    t
+    ~f:(fun () -> Creation.check pending)
+    ~deliver:(fun result ->
+      if not (same pending t.pending_creation)
+      then Effect.Ignore
+      else (
+        match result with
+        | Ok (Creation.Created recovered, fresh) when fresh () ->
+          t.pending_creation <- None;
+          ignore
+            (retain
+               t
+               host
+               recovered.session
+               ~reference:recovered.reference
+               ~agent:recovered.agent
+               ~workspace:recovered.workspace
+             : Conversation.owned);
+          finish (Ok recovered.reference)
+        | Ok (Failed error, _) ->
+          t.pending_creation <- None;
+          finish (Error error)
+        | Ok (Unknown error, fresh) when fresh () -> finish (Error error)
+        | Ok _ | Error _ ->
+          finish (Error (runtime_failure "The original outcome is still unknown."))));
+  Effect.Ignore
+;;
+
+let connect_and_create t form ~name source =
+  if t.host_opening
+  then Effect.Ignore
+  else (
+    t.host_opening <- true;
+    Setup.set_busy form true;
+    publish t;
+    run
+      t
+      ~f:(fun () ->
+        Local_host.run_scoped
+          ~scope:(App.scope t.app)
+          ~env:t.env
+          t.local_startup
+          source
+          ~on_open:(fun host ->
+            t.host <- Some host;
+            t.host_opening <- false;
+            (match Library_hosts.selection t.library_hosts with
+             | This_mac -> show_local_library t host
+             | Named _ -> ());
+            if current_form t form
+            then (
+              match name with
+              | Some name -> Effect.Expert.handle (create_with_host t form ~name host)
+              | None ->
+                t.form <- None;
+                publish t)
+            else publish t))
+      ~deliver:(fun result ->
+        t.host_opening <- false;
+        t.host <- None;
+        retire_view t;
+        Pool.clear t.owned;
+        t.pending_creation <- None;
+        Library_browser.clear t.library;
+        (match
+           Result.join
+             (Result.map_error result ~f:(fun _ ->
+                runtime_failure "The local runtime could not be opened."))
+         with
+         | Ok () -> ()
+         | Error error ->
+           if current_form t form
+           then (
+             Setup.set_error form (format_error error);
+             Setup.set_busy form false);
+           t.notice
+           <- Some
+                ( { title = "Local runtime unavailable"
+                  ; detail = format_error error
+                  ; tone = Danger
+                  }
+                , Retry_selection ));
+        publish t;
+        Effect.Ignore);
+    Effect.Ignore)
+;;
+
+let navigate_from_form t form route =
+  let open Effect.Let_syntax in
+  let%bind () =
+    Effect.of_thunk (fun () ->
+      if current_form t form then t.form <- None;
+      publish t)
+  in
+  Setup.navigate form route
+;;
+
+let refuse_form t form error =
+  Effect.of_thunk (fun () ->
+    if current_form t form
+    then (
+      Setup.set_busy form false;
+      Setup.set_error form (format_error error);
+      publish t))
+;;
+
+let create_named t form ~window (named : Setup.named_catalog) ~name =
+  Option.iter (Setup.catalog form) ~f:(fun chooser ->
+    Setup.set_busy form true;
+    publish t;
+    run
+      t
+      ~f:(fun () ->
+        let open Result.Let_syntax in
+        let%bind selection = Library_chooser.selection chooser in
+        Library_service.Selection.admission selection)
+      ~deliver:(fun result ->
+        if not (named.still_selected ())
+        then Effect.Ignore
+        else (
+          Setup.set_busy form false;
+          match result with
+          | Ok
+              (Ok
+                 { approval = Named profile
+                 ; server_id
+                 ; principal_id
+                 ; authentication_kind
+                 ; subject = New_session { prompt; workspace }
+                 }) ->
+            activate_named
+              t
+              ~window
+              ~profile
+              ~server_id
+              ~principal_id
+              ~authentication_kind
+              ~subject:(New_session { prompt; workspace; name = Some name })
+              ~still_selected:named.still_selected
+              ~navigate:(navigate_from_form t form)
+              ~failed:(refuse_form t form)
+          | Ok (Error error) -> refuse_form t form error
+          | Ok (Ok _) | Error _ ->
+            refuse_form
+              t
+              form
+              (runtime_failure "Could not verify the chosen agent and workspace."))));
+  Effect.Ignore
+;;
+
+let submit_form t ~window raw_name =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       match t.form with
+       | Some form
+         when Windows.is_current t.windows window && not (Setup.busy form || t.selecting)
+         ->
+         let proceed_local name =
+           match t.host with
+           | Some host ->
+             (match name with
+              | Some name -> create_with_host t form ~name host
+              | None -> dismiss_form t form)
+           | None ->
+             (match Setup.source form ~env:t.env with
+              | Some (Ok source) -> connect_and_create t form ~name source
+              | Some (Error message) ->
+                Setup.set_error form message;
+                publish t;
+                Effect.Ignore
+              | None -> Effect.Ignore)
+         in
+         let with_name use =
+           let name = String.strip raw_name in
+           if
+             String.is_empty name
+             || String.Utf8.length_in_uchars (String.Utf8.of_string name) > 100
+           then (
+             Setup.set_error form "Enter a session name of up to 100 characters.";
+             publish t;
+             Effect.Ignore)
+           else use name
+         in
+         (match Setup.intent form, Setup.named_catalog form with
+          | Connect, _ -> proceed_local None
+          | Create, Some named when named.still_selected () ->
+            if named_creation_pending t ~profile:named.profile
+            then
+              check_named_creation
+                t
+                ~window
+                ~profile:named.profile
+                ~still_selected:named.still_selected
+                ~navigate:(navigate_from_form t form)
+                ~failed:(refuse_form t form)
+            else with_name (fun name -> create_named t form ~window named ~name)
+          | Create, Some _ -> Effect.Ignore
+          | Create, None ->
+            (match t.host, t.pending_creation with
+             | Some host, Some pending -> check_creation t form host pending
+             | _, Some _ -> Effect.Ignore
+             | _, None -> with_name (fun name -> proceed_local (Some name))))
+       | _ -> Effect.Ignore))
+    ~f:Fn.id
+;;
+
+let visit t ~window route =
+  let open Effect.Let_syntax in
+  let%bind current =
+    Effect.of_thunk (fun () ->
+      let current = Windows.is_current t.windows window in
+      if current && not (Workbench.Route.equal t.route route)
+      then (
+        if Workbench.Route.equal t.route Library
+        then (
+          stop_library_observation t;
+          Library_organizer.hide (organizer t);
+          Library_browser.hide t.library);
+        retire_chooser t;
+        t.search_target
+        <- Option.filter t.search_target ~f:(fun (target, _) -> Route.equal route target);
+        retire_view t;
+        t.route <- route;
+        if not (Route.equal route Library)
+        then Desktop_sidebar.cancel_collection t.sidebar;
+        Pool.Selection.invalidate t.route_epoch;
+        t.notice <- None;
+        publish t);
+      current)
+  in
+  if not current
+  then Effect.Ignore
+  else (
+    let%bind () = visit_studio t route in
+    match route with
+    | Workbench.Route.Conversation _ | Selected_conversation _ -> select_current t ~window
+    | Library ->
+      (match Desktop_sidebar.take_collection t.sidebar with
+       | None -> Effect.of_thunk (fun () -> show_library t)
+       | Some (selection, from, id) ->
+         let%bind () = select_library_host t selection in
+         Effect.of_thunk (fun () ->
+           if Windows.is_current t.windows window && Route.equal t.route Library
+           then Library_browser.open_collection t.library ~from id))
+    | Runtime_hosts | Studio _ -> Effect.Ignore)
+;;
+
+let has_owned_work t =
+  (t.selecting && not t.borrowing)
+  || t.host_opening
+  || Option.is_some t.pending_creation
+  || Pool.exists t.owned ~origin:local_origin ~f:Conversation.may_own_work
+;;
+
+let quit_confirmation t =
+  if Windows.confirming_quit t.windows
+  then (
+    let title, detail =
+      match
+        ( has_owned_work t
+        , Drafts.has_unsent t.drafts
+          || Desktop_studio.Documents.has_dirty (Desktop_studio.documents t.studio)
+          || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio) )
+      with
+      | true, true ->
+        ( "Quit with local work and unsent drafts?"
+        , "Quitting ends the runtime owned by this Mac app. Local work can be \
+           interrupted, and unsent drafts will be discarded." )
+      | true, false ->
+        let title =
+          if Pool.exists t.owned ~origin:local_origin ~f:Conversation.has_active_turn
+          then "Quit while a local turn is running?"
+          else "Quit while local work is unresolved?"
+        in
+        ( title
+        , "Quitting ends the runtime owned by this Mac app. Local work can be \
+           interrupted." )
+      | false, true ->
+        ( "Quit with unsent drafts?"
+        , "Quitting discards unsent drafts. Keep OChat open to return to them." )
+      | false, false when Library_organizer.in_flight (organizer t) ->
+        ( "Quit with an unresolved Library change?"
+        , "After quitting, this window cannot check the original change receipt." )
+      | false, false -> "Quit OChat?", "Your local session work has finished."
+    in
+    Some (title, detail))
+  else None
+;;
+
+let keep_open t = Windows.keep_open t.windows
+let confirm_quit t = Windows.confirm_quit t.windows
+let close_window t = Windows.close_window t.windows
+
+let request_quit t ~reveal =
+  let open Effect.Let_syntax in
+  let%bind source_drafts =
+    Desktop_studio.Documents.confirm_quit (Desktop_studio.documents t.studio)
+  in
+  let needs_confirmation =
+    has_owned_work t
+    || Drafts.has_unsent t.drafts
+    || source_drafts
+    || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)
+    || Library_organizer.in_flight (organizer t)
+  in
+  Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->
+    publish t)
+;;

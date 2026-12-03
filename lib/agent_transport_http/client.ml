@@ -7,7 +7,7 @@ type t =
   ; env : Eio_unix.Stdenv.base
   ; rpc_client : P.Client.t
   ; control_rpc_client : P.Client.t
-  ; event_client : P.Client.t
+  ; event_client : P.Client.t option
   ; rpc_path : string
   ; event_path : string
   ; close_path : string
@@ -16,6 +16,8 @@ type t =
   ; mutex : Eio.Mutex.t
   ; control_mutex : Eio.Mutex.t
   ; mutable connection_id : string option
+  ; mutable bounded_history_cap : int option
+  ; mutable bounded_session_stream : bool
   ; mutable next_request_id : int64
   ; mutable event_reader_started : bool
   ; mutable failed : bool
@@ -73,7 +75,7 @@ let read_body response =
 
 exception Response_body_too_large
 
-let read_body_bounded response ~max_bytes =
+let read_body_bounded response ~name ~max_bytes =
   let body = Buffer.create (Int.min max_bytes 4096) in
   match
     P.Body.iter response.P.Response.body ~f:(fun { buffer; off; len } ->
@@ -85,7 +87,7 @@ let read_body_bounded response ~max_bytes =
   | Ok () -> Ok (Buffer.contents body)
   | Error failure -> Error (interrupted (P.Error.to_string failure))
   | exception Response_body_too_large ->
-    Error (interrupted "Developer HTTP response exceeds its negotiated body limit")
+    Error (interrupted (name ^ " HTTP response exceeds its negotiated body limit"))
 ;;
 
 let capture_connection_id t response =
@@ -159,10 +161,15 @@ let parse_sse_data t lines =
     |> String.concat ~sep:"\n"
   in
   if not (String.is_empty data)
-  then (
-    match parse_json data |> Result.bind ~f:Agent_protocol.Envelope.of_json with
-    | Ok (Notification _ as envelope) -> push_notification t envelope
-    | Ok (Request _ | Response _) | Error _ -> fail_connection t)
+  then
+    if
+      t.bounded_session_stream
+      && Option.exists t.bounded_history_cap ~f:(fun cap -> String.length data > cap)
+    then fail_connection t
+    else (
+      match parse_json data |> Result.bind ~f:Agent_protocol.Envelope.of_json with
+      | Ok (Notification _ as envelope) -> push_notification t envelope
+      | Ok (Request _ | Response _) | Error _ -> fail_connection t)
 ;;
 
 let rec read_sse_lines t reader lines =
@@ -199,10 +206,10 @@ let read_sse_body t body =
 
 let event_headers t = ("accept", "text/event-stream") :: connection_headers t
 
-let read_events t =
+let read_events t event_client =
   if not t.closed
   then (
-    match P.Client.get t.event_client ~headers:(event_headers t) t.event_path with
+    match P.Client.get event_client ~headers:(event_headers t) t.event_path with
     | Ok response when P.Status.to_code response.status = 200 ->
       read_sse_body t response.body
     | Ok response ->
@@ -211,10 +218,10 @@ let read_events t =
     | Error _ -> ())
 ;;
 
-let event_loop t =
+let event_loop t event_client =
   Exn.protect
     ~f:(fun () ->
-      try read_events t with
+      try read_events t event_client with
       | Eio.Cancel.Cancelled _ as exn -> raise exn
       | _ -> ())
     ~finally:(fun () -> fail_connection t)
@@ -222,9 +229,10 @@ let event_loop t =
 
 let start_event_reader t =
   if not t.event_reader_started
-  then (
-    t.event_reader_started <- true;
-    Eio.Fiber.fork ~sw:t.sw (fun () -> event_loop t))
+  then
+    Option.iter t.event_client ~f:(fun event_client ->
+      t.event_reader_started <- true;
+      Eio.Fiber.fork ~sw:t.sw (fun () -> event_loop t event_client))
 ;;
 
 let request_locked
@@ -307,17 +315,56 @@ let request_locked
 ;;
 
 let request_command_locked t command =
-  request_locked
-    t
-    ~rpc_client:t.rpc_client
-    ~control:false
-    ~method_:(Agent_protocol.Command.method_name command)
-    ~params:(Agent_protocol.Command.params command)
-    ~max_payload_bytes:None
-    ~max_envelope_bytes:None
-    ~read_body:(fun _ response -> read_body response)
-    ~validate_json:(fun _ -> Ok ())
-    ~decode:(response_result command)
+  let module Agent = Agent_protocol in
+  let read_body =
+    match Agent.Command.requests_bounded_history command, t.bounded_history_cap with
+    | true, Some max_bytes ->
+      fun _ response -> read_body_bounded response ~name:"Bounded history" ~max_bytes
+    | false, _ | true, None -> fun _ response -> read_body response
+  in
+  let was_bounded = t.bounded_session_stream in
+  (match command, t.bounded_history_cap with
+   | (Session_attach { history_budget = Some _; _ } | Session_attach_observed _), Some _
+     ->
+     (* Live frames can arrive before the attach response finishes reading. *)
+     t.bounded_session_stream <- true
+   | _ -> ());
+  let result =
+    request_locked
+      t
+      ~rpc_client:t.rpc_client
+      ~control:false
+      ~method_:(Agent.Command.method_name command)
+      ~params:(Agent.Command.params command)
+      ~max_payload_bytes:None
+      ~max_envelope_bytes:None
+      ~read_body
+      ~validate_json:(fun _ -> Ok ())
+      ~decode:(response_result command)
+  in
+  (match command, result with
+   | ( Session_attach { history_budget = Some _; _ }
+     , Ok (Agent.Public.Result.Session_attach { replay = Bounded_snapshot _; _ }) ) -> ()
+   | ( Session_attach_observed _
+     , Ok (Session_attach_observed { replay = Bounded_snapshot _; _ }) ) -> ()
+   | (Session_attach _ | Session_attach_observed _), _ ->
+     t.bounded_session_stream <- was_bounded
+   | Protocol_initialize request, Ok (Agent.Public.Result.Non_history response) ->
+     (match Agent.Public.Result.Non_history.value response with
+      | Protocol_initialize result ->
+        let chosen =
+          List.mem
+            result.enabled_features
+            Agent.History_budget.feature
+            ~equal:String.equal
+        in
+        t.bounded_history_cap
+        <- Option.some_if
+             chosen
+             (Int.min request.max_inbound_event_bytes result.limits.max_event_bytes)
+      | _ -> ())
+   | _ -> ());
+  result
 ;;
 
 let closed_response_result ~name ~error_within_bound request_id envelope =
@@ -357,7 +404,7 @@ let read_closed_body ~name ~max_result_bytes ~max_error_bytes id response =
   if
     P.Status.to_code response.P.Response.status < 200
     || P.Status.to_code response.P.Response.status >= 300
-  then read_body_bounded response ~max_bytes:max_error_bytes
+  then read_body_bounded response ~name ~max_bytes:max_error_bytes
   else (
     let success_framing =
       Agent_protocol.Envelope.success ~id `Null
@@ -385,6 +432,7 @@ let read_closed_body ~name ~max_result_bytes ~max_error_bytes id response =
     else
       read_body_bounded
         response
+        ~name
         ~max_bytes:
           (Int.max (max_result_bytes + success_framing) (max_error_bytes + error_framing)))
 ;;
@@ -575,54 +623,81 @@ let normalize_prefix uri =
   if String.equal path "/" then "" else path
 ;;
 
-let connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity =
+let connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity ~events =
+  let open Result.Let_syntax in
   let sw = Client_lifetime.switch lifetime in
   let base_uri = Uri.with_path uri "" |> Fn.flip Uri.with_query [] in
-  match
-    ( P.Client.create ~sw env base_uri
-    , P.Client.create ~sw env base_uri
-    , P.Client.create ~sw env base_uri )
-  with
-  | Error failure, _, _ | _, Error failure, _ | _, _, Error failure ->
-    Error (interrupted (P.Error.to_string failure))
-  | Ok rpc_client, Ok control_rpc_client, Ok event_client ->
-    let prefix = normalize_prefix uri in
-    let t =
-      { sw
-      ; lifetime
-      ; env
-      ; rpc_client
-      ; control_rpc_client
-      ; event_client
-      ; rpc_path = prefix ^ "/v1/rpc"
-      ; event_path = prefix ^ "/v1/events"
-      ; close_path = prefix ^ "/v1/connection"
-      ; bearer_token
-      ; notifications = Agent_session.Mailbox.create ~capacity:notification_capacity
-      ; mutex = Eio.Mutex.create ()
-      ; control_mutex = Eio.Mutex.create ()
-      ; connection_id = None
-      ; next_request_id = 1L
-      ; event_reader_started = false
-      ; failed = false
-      ; closed = false
-      }
-    in
-    Agent_client.Transport.create_with_developer_repl_trace
-      ~request:(request t)
-      ~request_developer:(request_developer t)
-      ~request_repl:(request_repl t)
-      ~request_trace:(request_trace t)
-      ~next_notification:(fun () -> next_notification t)
-      ~close:(fun () -> close t)
-    |> Agent_client.Connection.create
-    |> Result.return
+  let open_client () =
+    P.Client.create ~sw env base_uri
+    |> Result.map_error ~f:(fun failure -> interrupted (P.Error.to_string failure))
+  in
+  let%bind rpc_client = open_client () in
+  let%bind control_rpc_client, event_client =
+    if events
+    then (
+      let%bind control = open_client () in
+      let%map events = open_client () in
+      control, Some events)
+    else Ok (rpc_client, None)
+  in
+  let prefix = normalize_prefix uri in
+  let t =
+    { sw
+    ; lifetime
+    ; env
+    ; rpc_client
+    ; control_rpc_client
+    ; event_client
+    ; rpc_path = prefix ^ "/v1/rpc"
+    ; event_path = prefix ^ "/v1/events"
+    ; close_path = prefix ^ "/v1/connection"
+    ; bearer_token
+    ; notifications = Agent_session.Mailbox.create ~capacity:notification_capacity
+    ; mutex = Eio.Mutex.create ()
+    ; control_mutex = Eio.Mutex.create ()
+    ; connection_id = None
+    ; bounded_history_cap = None
+    ; bounded_session_stream = false
+    ; next_request_id = 1L
+    ; event_reader_started = false
+    ; failed = false
+    ; closed = false
+    }
+  in
+  let close () = close t in
+  let transport =
+    if events
+    then
+      Agent_client.Transport.create_with_developer_repl_trace
+        ~request:(request t)
+        ~request_developer:(request_developer t)
+        ~request_repl:(request_repl t)
+        ~request_trace:(request_trace t)
+        ~next_notification:(fun () -> next_notification t)
+        ~close
+    else
+      Agent_client.Transport.create
+        ~request:(function
+          | Protocol_initialize _ as command -> request t command
+          | _ -> Error (invalid_response "this HTTP probe only supports Initialize"))
+        ~next_notification:(fun () -> None)
+        ~close
+  in
+  Ok (Agent_client.Connection.create transport)
 ;;
 
-let connect ~sw ~env ~uri ~bearer_token ~notification_capacity =
+let open_connection ~sw ~env ~uri ~bearer_token ~notification_capacity ~events =
   if notification_capacity <= 0
   then Error (invalid_response "notification capacity must be positive")
   else
     Client_lifetime.start ~sw (fun lifetime ->
-      connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity)
+      connect_owned lifetime ~env ~uri ~bearer_token ~notification_capacity ~events)
+;;
+
+let connect ~sw ~env ~uri ~bearer_token ~notification_capacity =
+  open_connection ~sw ~env ~uri ~bearer_token ~notification_capacity ~events:true
+;;
+
+let connect_probe ~sw ~env ~uri ~bearer_token =
+  open_connection ~sw ~env ~uri ~bearer_token ~notification_capacity:1 ~events:false
 ;;

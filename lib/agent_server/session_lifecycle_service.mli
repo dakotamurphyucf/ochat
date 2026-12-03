@@ -8,8 +8,12 @@ type t
 module Request : sig
   type t =
     | Delete of Agent_protocol.Session.Delete_request.t
+    | Retained_delete of Agent_protocol.Session_lifecycle.Retained_delete.t
     | Restore of Agent_protocol.Session_lifecycle.Request.t
     | Resume of Agent_protocol.Session_lifecycle.Request.t
+
+  val session_id : t -> Agent_protocol.Id.Session.t
+  val is_remove : t -> bool
 end
 
 module Failure : sig
@@ -48,8 +52,8 @@ val create
 (** Caller has authorized the original method/current principal and durably
     admitted its exact Pending record. Reauthorize actual identity before every
     retained observation/replay. Loaded delete requires the original live writer;
-    indexed management uses current visibility and guarded confirmation without
-    manufacturing a connection attachment. Irreversible cleanup is cancellation
+    fresh retained delete requires a stopped indexed, archived or explicitly
+    resumable incarnation with exact guards and needs no attachment. Irreversible cleanup is cancellation
     protected. Uncertain publication keeps owner fenced for recovery.
 
     [No_effect] requires proof under the target reservation: a validated current

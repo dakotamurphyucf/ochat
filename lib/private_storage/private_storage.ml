@@ -360,17 +360,23 @@ module Directory = struct
       | Before_publication
       | Before_directory_sync
 
+    let fault_code = function
+      | Before_publication -> 1
+      | Before_directory_sync -> 2
+    ;;
+
     let create_with_fault t name bytes ~fault =
+      write t name bytes ~replace:false ~fault:(fault_code fault) ~after_native:Fn.ignore
+    ;;
+
+    let replace_with_fault t name bytes ?fault ~after_native () =
       write
         t
         name
         bytes
-        ~replace:false
-        ~fault:
-          (match fault with
-           | Before_publication -> 1
-           | Before_directory_sync -> 2)
-        ~after_native:Fn.ignore
+        ~replace:true
+        ~fault:(Option.value_map fault ~default:0 ~f:fault_code)
+        ~after_native
     ;;
 
     let confirm_absent_with_sync_failure t name =

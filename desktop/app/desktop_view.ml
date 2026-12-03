@@ -1,0 +1,752 @@
+open! Core
+open Ochat_desktop_ui
+module State = Desktop_state
+module Mounted = Desktop_conversation
+module Input = Gpuio_eio.Text_input
+module Text = Gpuio.Text_input
+module Cont = Bonsai.Cont
+module Effect = Bonsai.Effect
+module Find_view = Desktop_conversation_find_view
+
+let px = Gpuio.Length.px_exn
+let pct = Gpuio.Length.percent_exn
+let key = Gpuio.Key.of_string_exn
+let style = Gpuio.Style.create_exn
+let ignore_result operation = Effect.map operation ~f:ignore
+
+let name_field state window graph =
+  let config =
+    Text.Config.create
+      ~mode:Single_line
+      ~label:"Session name"
+      ~placeholder:"e.g. Review the editor changes"
+      ~auto_focus:true
+      ~submit_on_enter:true
+      ()
+    |> Or_error.ok_exn
+  in
+  let on_submit =
+    Cont.return (fun submission ->
+      State.submit_form state ~window (Text.Submission.text submission))
+  in
+  Input.create window ~config:(Cont.return config) ~on_submit graph
+;;
+
+let library_searches t window changes graph =
+  let module Browser = Library_browser in
+  let module Id = Browser.View_id in
+  let library = State.library t in
+  let scope =
+    Cont.map changes ~f:(fun _ ->
+      Option.value_map
+        (Browser.id library)
+        ~default:(Map.empty (module Id))
+        ~f:(fun id -> Map.singleton (module Id) id ()))
+  in
+  Cont.assoc
+    (module Id)
+    scope
+    ~f:(fun id _ graph ->
+      let config =
+        let open Cont.Let_syntax in
+        let%arr id = id
+        and _revision = changes in
+        let restore_focus =
+          Option.exists (Browser.id library) ~f:(Id.equal id)
+          && Option.exists (Browser.view library) ~f:(fun view ->
+            not (String.is_empty view.term))
+        in
+        Text.Config.create
+          ~mode:Single_line
+          ~label:"Search this runtime"
+          ~placeholder:"Find a session…"
+          ~submit_on_enter:true
+          ~auto_focus:restore_focus
+          ()
+        |> Or_error.ok_exn
+      in
+      let on_submit =
+        Cont.map id ~f:(fun id submission ->
+          Browser.search library ~id (Text.Submission.text submission))
+      in
+      Input.create window ~config ~on_submit graph)
+    graph
+;;
+
+let library_search_view t searches ~layout ~resources =
+  let editor =
+    Option.bind (Library_browser.id (State.library t)) ~f:(Map.find searches)
+  in
+  let text =
+    Option.value_map
+      (Library_browser.view (State.library t))
+      ~default:""
+      ~f:(fun state -> state.term)
+  in
+  let compact = Float.(Workbench.Layout.content_width layout <= 595.) in
+  let height = if compact then 44. else 34. in
+  let properties =
+    if compact
+    then [ Gpuio.Style.Property.Grow 1.; Basis (px 112.); Min_width (px 112.) ]
+    else [ Width (px 205.); Min_width (px 146.) ]
+  in
+  let shell_style = style (properties @ [ Position Relative; Height (px height) ]) in
+  let field_style =
+    style
+      [ Width (pct 100.)
+      ; Height (px height)
+      ; Padding_left (px 29.)
+      ; Padding_right (px 9.)
+      ; Background (Gpuio.Background.solid Desktop_theme.canvas)
+      ; Border_width 1.
+      ; Border_color Desktop_theme.line
+      ; Radius 7.
+      ; Foreground (Desktop_theme.color Primary)
+      ; Font_size 12.
+      ]
+    |> fun base ->
+    Gpuio.Style.with_state_exn base Focused [ Border_color Desktop_theme.focus ]
+  in
+  Option.value_map editor ~default:(Gpuio.View.row []) ~f:(fun search ->
+    Gpuio.View.row
+      ~style:shell_style
+      [ Input.view search ~initial_text:text ~style:field_style
+      ; Gpuio.View.row
+          ~style:
+            (style
+               [ Position Absolute
+               ; Left (px 9.)
+               ; Top (px ((height -. 13.) /. 2.))
+               ; Pointer_events false
+               ])
+          [ Resources.icon
+              resources
+              Search
+              ~size:13.
+              ~color:(Desktop_theme.color Muted)
+              ()
+          ]
+      ])
+;;
+
+let context_button state ~window (context : Workbench.context) =
+  let layout = context.layout in
+  let unavailable =
+    if Workbench.Route.equal context.route (State.last_route state)
+    then State.session_unavailable state
+    else None
+  in
+  let title, explanation =
+    Option.value_map
+      unavailable
+      ~default:("Opening session", "Checking the selected session.")
+      ~f:(fun (message, _) -> message.title, message.detail)
+  in
+  let children =
+    [ Desktop_theme.text ~size:21. ~weight:680 title
+    ; Desktop_theme.text ~tone:Secondary explanation
+    ]
+    @ List.map (Option.to_list unavailable) ~f:(fun (_, recovery) ->
+      let label, on_press =
+        match recovery with
+        | State.Retry_selection ->
+          "Try again", fun () -> State.select_current state ~window
+        | State.Reselect_in_library ->
+          "Select in Library", fun () -> context.navigate Library
+      in
+      Desktop_theme.button ~compact:(Workbench.Layout.compact layout) ~label ~on_press ())
+  in
+  { Workbench.title = "Conversation"
+  ; body =
+      Gpuio.View.column
+        ~style:(style [ Padding (px 24.); Gap (px 10.); Grow 1. ])
+        children
+  ; inspector = None
+  ; developer_dock = None
+  }
+;;
+
+let composer_config =
+  Text.Config.create
+    ~mode:Multiline
+    ~label:"Message"
+    ~placeholder:"Message the agent…"
+    ~auto_focus:true
+    ~submit_on_enter:false
+    ~min_rows:2
+    ~max_rows:8
+    ()
+  |> Or_error.ok_exn
+;;
+
+let submit_shortcut mounted window editor ~style =
+  let open Gpuio in
+  let shortcut =
+    Shortcut.create ~key:"enter" ~modifiers:[ Primary ] ~priority:Override ()
+    |> Or_error.ok_exn
+  in
+  let on_invoke () =
+    let open Effect.Let_syntax in
+    let%bind focused = Gpuio_eio.App.Window.focused_input window in
+    match focused, Input.snapshot editor with
+    | Ok (Some focused), Some snapshot
+      when Window.Input.same_text_input focused snapshot && Mounted.can_send mounted ->
+      ignore_result (Input.submit editor)
+    | _ -> Effect.Ignore
+  in
+  let command =
+    Command.create
+      ~id:(Command.Id.of_string "ochat.conversation.send" |> Or_error.ok_exn)
+      ~label:"Send message"
+      ~enabled:(Mounted.can_send mounted)
+      ~shortcuts:[ shortcut ]
+      ~on_invoke
+      ()
+    |> Or_error.ok_exn
+  in
+  let commands = Command.Registry.create [ command ] |> Or_error.ok_exn in
+  View.command_scope
+    ~key:(key "conversation-composer-command-scope")
+    ~style:(Style.create_exn [ Width (pct 100.); Min_width (px 0.) ])
+    ~commands
+    [ Input.view
+        editor
+        ~style
+        ~initial_text:(Mounted.draft mounted)
+        ~on_event:(Mounted.observe_draft mounted ~window ~editor)
+    ]
+;;
+
+let mounted_values state changes =
+  let open Cont.Let_syntax in
+  let%arr _revision = changes in
+  match State.mounted state with
+  | None -> Map.empty (module Mounted.Mount_id)
+  | Some mounted -> Map.singleton (module Mounted.Mount_id) (Mounted.id mounted) mounted
+;;
+
+let exact_editors mounted window changes graph =
+  let open Cont.Let_syntax in
+  Cont.assoc
+    (module Mounted.Mount_id)
+    mounted
+    ~f:(fun _reference mounted graph ->
+      let on_submit =
+        let%arr mounted = mounted in
+        fun submission -> Mounted.submit mounted submission ~window
+      in
+      let editor =
+        Input.create window ~config:(Cont.return composer_config) ~on_submit graph
+      in
+      let focus =
+        let%arr _revision = changes
+        and editor = editor
+        and mounted = mounted in
+        Mounted.focus_draft_after_display mounted editor
+      in
+      Cont.Edge.after_display focus graph;
+      let%arr editor = editor
+      and mounted = mounted in
+      Mounted.set_editor mounted editor;
+      editor)
+    graph
+;;
+
+let recovery_overlays width =
+  let module Inspector = Ochat_desktop_conversation.Conversation_inspector in
+  not (Inspector.equal_placement (Inspector.placement ~width) Docked)
+;;
+
+let conversation
+      t
+      hosts
+      window
+      reference
+      (context : Workbench.context)
+      resources
+      editors
+      find_editors
+  =
+  let module Conversation = Ochat_desktop_conversation.Conversation_view in
+  let active =
+    if Workbench.Route.equal context.route (State.last_route t)
+    then State.active t reference
+    else None
+  in
+  match active with
+  | Some mounted ->
+    let editor =
+      Option.filter
+        (Map.find editors (Mounted.id mounted))
+        ~f:(fun _ -> Mounted.can_show_draft mounted)
+    in
+    let action allowed run =
+      if allowed mounted then Some (fun () -> run mounted) else None
+    in
+    let composer =
+      { Conversation.editor =
+          (fun ~style ->
+            match editor with
+            | Some editor -> submit_shortcut mounted window editor ~style
+            | None -> Gpuio.View.column [])
+      ; has_text = Mounted.has_draft mounted
+      ; submitting = Mounted.is_submitting mounted
+      ; cancelling = Mounted.is_cancelling mounted
+      }
+    in
+    let actions =
+      { Conversation.overview = (fun () -> context.Workbench.navigate Library)
+      ; submit =
+          (if Mounted.can_send mounted
+           then
+             Option.map editor ~f:(fun editor () -> ignore_result (Input.submit editor))
+           else None)
+      ; cancel = Mounted.cancel_action mounted
+      ; start = action Mounted.can_start Mounted.start
+      ; reconnect =
+          action
+            (fun mounted ->
+               Mounted.can_reattach mounted
+               || Mounted.needs_reopen (Mounted.owner mounted))
+            (State.reconnect t)
+      ; manage_connection =
+          action
+            (fun mounted -> Option.is_some (State.named_profile t mounted))
+            (fun mounted ->
+               Effect.bind
+                 (Effect.of_thunk (fun () -> State.named_profile t mounted))
+                 ~f:(function
+                   | None -> Effect.Ignore
+                   | Some profile ->
+                     Desktop_hosts.review_saved hosts profile ~navigate:context.navigate))
+      ; reconcile = action Mounted.can_reconcile Mounted.reconcile
+      ; load_older = action Mounted.can_read_older Mounted.read_older
+      ; jump_to_latest =
+          (if Option.is_some (Mounted.history_page mounted)
+           then Some (fun () -> Mounted.latest mounted)
+           else None)
+      }
+    in
+    let identity =
+      { Conversation.agent = Mounted.agent mounted
+      ; workspace = Mounted.workspace mounted
+      ; host = Mounted.host_name mounted
+      }
+    in
+    let notice =
+      Option.map
+        (Option.first_some (Mounted.notice mounted) (State.notice t))
+        ~f:(fun notice ->
+          { Conversation.title = notice.title
+          ; detail = notice.detail
+          ; tone = notice.tone
+          })
+    in
+    let state = Mounted.state mounted in
+    let width = Workbench.Layout.content_width context.layout in
+    let new_session =
+      State.recovery_new_session t ~window mounted ~navigate:context.navigate
+    in
+    let windows, recovery_access = Mounted.context_windows mounted in
+    let close_recovery_overlay = recovery_overlays width in
+    let find =
+      Find_view.render
+        mounted
+        ~editor:(Map.find find_editors (Mounted.id mounted))
+        ~close_inspector:close_recovery_overlay
+    in
+    let checkpoint_history =
+      Option.map
+        (Desktop_context_windows.historical windows recovery_access)
+        ~f:(fun historical ->
+          let selected =
+            match historical with
+            | Desktop_context_windows.Current selected -> Some selected
+            | Stale -> None
+          in
+          Desktop_checkpoint_history.render selected ~return:(fun () ->
+            Desktop_context_windows.return_to_history windows recovery_access))
+    in
+    let inspector_rows = function
+      | Ochat_desktop_conversation.Conversation_inspector_state.Section.Details ->
+        Option.map (State.studio_origin t mounted) ~f:(fun origin ->
+          [ ( key "studio-source"
+            , Gpuio.View.column
+                ~style:(style [ Gap (px 8.) ])
+                [ Desktop_theme.text
+                    ~size:12.
+                    ~tone:Muted
+                    "Pinned source is unavailable. Choose an authorized working copy in \
+                     Studio."
+                ; Desktop_theme.button
+                    ~kind:Quiet
+                    ~label:"Open Agent Studio"
+                    ~on_press:(fun () ->
+                      Effect.bind
+                        (Effect.of_thunk (fun () -> State.studio_origin t mounted))
+                        ~f:(function
+                          | Some current
+                            when Workbench.Route.equal_selection origin current ->
+                            context.navigate (Studio { origin = Some origin })
+                          | Some _ | None -> Effect.Ignore))
+                    ()
+                ] )
+          ])
+      | Recovery ->
+        Some
+          (Option.value
+             (Mounted.send_receipt_rows mounted ~width ~new_session)
+             ~default:[]
+           @ Desktop_context_windows_view.rows
+               windows
+               recovery_access
+               ~close_inspector:close_recovery_overlay
+               ?find:(Option.map find ~f:(fun find -> find.open_))
+               ()
+           @ Desktop_recovery_notes_view.rows mounted)
+      | Skills -> Some (Desktop_instructions_view.rows mounted ~resources)
+      | Runs ->
+        Some
+          (Desktop_runs_view.rows
+             mounted
+             ~compact:(Workbench.Layout.compact context.layout))
+      | Goals | Schedules -> None
+    in
+    Conversation.render
+      ~delivery_actions:(Mounted.send_shelf_actions mounted ~width ~new_session)
+      ~layout:context.layout
+      ~resources
+      ~identity
+      ~state
+      ~inspector:(Mounted.inspector mounted state)
+      ~inspector_rows
+      ~configuration:(Mounted.configuration mounted)
+      ?prompt_upgrade:(Desktop_prompt_upgrade_view.row mounted)
+      ~composer
+      ~input:(Mounted.input_presentation mounted)
+      ~actions
+      ?stop_session:(Mounted.stop_action mounted)
+      ~notice
+      ~reading:(Mounted.reading_presentation mounted)
+      ~edit_history:(Mounted.history_edit_action mounted)
+      ?continue_history:(Mounted.continue_history mounted)
+      ?history_page:(Mounted.history_page mounted)
+      ?checkpoint_history
+      ?find
+      ()
+  | None -> context_button t ~window context
+;;
+
+let component t ~env ~app ~resources ~window ~width ~height graph =
+  let open Cont.Let_syntax in
+  let changes = State.changes t in
+  let hosts =
+    Desktop_hosts.create ~env ~app ~window ~approval_changed:(fun () ->
+      State.borrowed_profile_changed t)
+  in
+  let selected_local =
+    let%arr _revision = changes in
+    State.local_host t
+  in
+  let runtimes =
+    Desktop_runtime_hosts.create
+      ~env
+      ~hosts
+      ~window
+      ~receipts:(State.provider_receipts t)
+      ~selected_local
+      ~local:(fun () -> State.local_host t)
+      graph
+  in
+  let mounted = mounted_values t changes in
+  let editors = exact_editors mounted window changes graph in
+  let find_editors =
+    Cont.assoc
+      (module Mounted.Mount_id)
+      mounted
+      ~f:(fun _ _ graph -> Find_view.editor window graph)
+      graph
+  in
+  let history_sheet = Desktop_history_sheet.component t ~window ~changes graph in
+  let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
+  let run_sheet = Desktop_run_sheet.component t ~window ~changes graph in
+  let name = name_field t window graph in
+  let search = library_searches t window changes graph in
+  let studio = State.studio t in
+  let studio_changes = Desktop_studio.changes studio in
+  let studio_files = Studio_file_view.component studio ~window graph in
+  let studio = Desktop_studio_view.component studio ~window ~files:studio_files graph in
+  let organizer = State.organizer t in
+  let organize =
+    Library_organizer_view.component
+      organizer
+      ~library:(State.library t)
+      ~window
+      ~changes
+      graph
+  in
+  let slots =
+    let%arr _revision = changes
+    and _studio_revision = studio_changes
+    and runtime_content = runtimes.content
+    and editors = editors
+    and find_editors = find_editors
+    and studio = studio
+    and search = search in
+    fun ~layout ~resources ->
+      let library (context : Workbench.context) =
+        let browser = State.library t in
+        let workspace = State.workspace t in
+        let profiles = State.library_hosts t in
+        let allow permission =
+          Option.exists (Library_browser.authority browser) ~f:(fun authority ->
+            Library_service.Scope.has_scope authority permission)
+        in
+        let host_picker =
+          Some (Library_hosts.selector profiles ~select:(State.select_library_host t))
+        in
+        let new_session =
+          let authority = Library_browser.authority browser in
+          Some (fun () -> State.new_session t ~authority ~navigate:context.navigate)
+        in
+        let activate selection anchor =
+          State.open_library_selection
+            t
+            ~window
+            selection
+            anchor
+            ~navigate:context.navigate
+        in
+        let open_session =
+          Option.map (Library_browser.authority browser) ~f:(fun authority reference ->
+            Library_browser.open_session browser ~authority reference ~activate)
+        in
+        match Library_browser.host browser with
+        | Some (host_name, local, _) ->
+          let can_open = local || allow View_session_transcript in
+          let can_create =
+            local
+            || (can_open
+                && allow List_prompts
+                && allow List_workspaces
+                && allow Create_sessions)
+            ||
+            match Library_hosts.selection profiles with
+            | This_mac -> false
+            | Named profile -> State.named_creation_pending t ~profile
+          in
+          Library_view.render
+            browser
+            ~resources
+            ~layout
+            ~host_name
+            ~host_picker
+            ~search:(library_search_view t search ~layout ~resources)
+            ~new_session:(if can_create then new_session else None)
+            ~open_session:(if can_open then open_session else None)
+            ~open_at:(Option.some_if can_open activate)
+            ~manage:
+              (if
+                 allow View_session_transcript
+                 || allow Send_messages
+                 || allow Delete_sessions
+               then
+                 Option.map (Library_browser.authority browser) ~f:(fun authority row ->
+                   Library_organizer.activate organizer ~authority (Manage row))
+               else None)
+            ~organize:(Some organizer)
+          |> Option.value_exn
+        | None ->
+          Session_library.render
+            ~layout
+            ~resources
+            ~workspace
+            ~catalog:(State.catalog t)
+            ~configure:(Some (fun () -> State.configure t ~navigate:context.navigate))
+            ~new_session
+            ~controls:
+              (if List.is_empty (Library_hosts.profiles profiles)
+               then []
+               else Option.to_list host_picker)
+      in
+      { Workbench.library
+      ; conversation =
+          Some
+            (fun reference context ->
+              conversation t hosts window reference context resources editors find_editors)
+      ; studio =
+          Some
+            (fun ~origin context ->
+              let origin =
+                Option.map2
+                  origin
+                  context.return_to_origin
+                  ~f:(fun origin return_to_session ->
+                    { Studio_header.session_name = State.studio_origin_name t origin
+                    ; return_to_session
+                    })
+              in
+              studio ~origin context resources)
+      ; runtime_hosts =
+          Some
+            (fun context ->
+              runtime_content
+                ~layout:context.Workbench.layout
+                ~resources
+                ~browse_local:(fun () -> context.Workbench.navigate Library)
+                ~setup_local:(fun () -> State.configure t ~navigate:context.navigate))
+      ; sidebar = Some (Desktop_sidebar_view.render t ~hosts ~window ~resources)
+      ; status = State.status t
+      }
+  in
+  let overlay =
+    let%arr _revision = changes
+    and _studio_documents =
+      Desktop_studio.Documents.changes (Desktop_studio.documents (State.studio t))
+    and name = name
+    and runtime_overlay = runtimes.overlay
+    and history_sheet = history_sheet
+    and pending_sheet = pending_sheet
+    and run_sheet = run_sheet
+    and studio_files = studio_files
+    and organize = organize in
+    fun ~layout ~resources ->
+      let compact = Workbench.Layout.compact layout in
+      match State.quit_confirmation t, State.form t with
+      | Some (title, description), _ ->
+        Some
+          (Confirmation_sheet.create_with_content
+             ~key:(key "quit-owned-runtime")
+             ~title
+             ~width:490.
+             ~content:(Desktop_theme.text ~tone:Secondary description)
+             ~cancel_label:"Keep OChat open"
+             ~promote_cancel:true
+             ~cancel:(fun () -> State.keep_open t)
+             ~confirm_label:"Quit OChat"
+             ~confirm:(fun () -> State.confirm_quit t)
+             ~confirm_enabled:true
+             ~destructive:true
+             ~compact
+             ())
+      | None, Some form ->
+        let fields = State.form_fields t form in
+        let actions =
+          { New_session.choose_workspace = (fun () -> State.pick_workspace t form window)
+          ; choose_agent = (fun () -> State.pick_definition t form window)
+          ; cancel = (fun () -> State.dismiss_form t form)
+          ; create =
+              (fun () ->
+                match fields.intent, fields.checking_creation with
+                | New_session.Create, false -> ignore_result (Input.submit name)
+                | (Connect | Create), _ -> State.submit_form t ~window "")
+          }
+        in
+        Some
+          (New_session.render
+             ~layout
+             ~resources
+             ~fields
+             ?catalog:(Desktop_setup.catalog form)
+             ~name:
+               (match fields.intent with
+                | New_session.Create ->
+                  Some (Input.view name ~style:(New_session.input_style ~compact))
+                | Connect -> None)
+             ~actions
+             ())
+      | None, None ->
+        let route_sheet =
+          match State.last_route t with
+          | Studio _ ->
+            Option.first_some
+              (studio_files.sheet ~resources ~compact)
+              (Studio_editor_view.close_sheet (State.studio t) ~resources ~compact)
+          | Conversation _ | Selected_conversation _ ->
+            let stop =
+              Option.bind (State.mounted t) ~f:(fun mounted ->
+                Option.first_some
+                  (Mounted.send_review mounted ~compact)
+                  (Mounted.stop_review mounted ~compact))
+            in
+            let upgrade =
+              Option.bind
+                (State.mounted t)
+                ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
+            in
+            let notes =
+              Option.bind (State.mounted t) ~f:(fun mounted ->
+                Desktop_recovery_note_sheet.render mounted ~resources ~compact)
+            in
+            let rollover =
+              Option.bind (State.mounted t) ~f:(fun mounted ->
+                let windows, access = Mounted.context_windows mounted in
+                Desktop_context_windows_view.sheet windows access ~compact)
+            in
+            Option.first_some
+              stop
+              (Option.first_some
+                 (history_sheet ~compact)
+                 (Option.first_some
+                    (pending_sheet ~compact)
+                    (Option.first_some
+                       (run_sheet ~compact)
+                       (Option.first_some upgrade (Option.first_some notes rollover)))))
+          | Library | Runtime_hosts -> None
+        in
+        (match route_sheet with
+         | Some _ as overlay -> overlay
+         | None ->
+           (match organize layout resources with
+            | Some _ as overlay -> overlay
+            | None -> runtime_overlay ~layout ~resources))
+  in
+  let launcher_actions =
+    let%arr find_editors = find_editors
+    and _revision = changes in
+    fun (context : Workbench.context) ->
+      if not (Workbench.Route.equal context.route (State.last_route t))
+      then []
+      else (
+        let mounted =
+          Option.bind (Workbench.Route.reference context.route) ~f:(State.active t)
+        in
+        let close_inspector =
+          recovery_overlays (Workbench.Layout.content_width context.layout)
+        in
+        List.filter_map (Option.to_list mounted) ~f:(fun mounted ->
+          let _, access = Mounted.find mounted in
+          if Desktop_conversation_find.available access
+          then (
+            let name = Agent_client.Session_commands.Id.name Find in
+            let id =
+              Gpuio.Command.Id.of_string ("ochat.conversation." ^ name) |> Or_error.ok_exn
+            in
+            Some
+              { Workbench.id
+              ; label = "Find in conversation"
+              ; invoke =
+                  (fun () ->
+                    Find_view.open_
+                      mounted
+                      ~editor:(Map.find find_editors (Mounted.id mounted))
+                      ~close_inspector)
+              })
+          else None))
+  in
+  Workbench.component
+    ~launcher_actions
+    ~app
+    ~window
+    ~resources
+    ~initial_route:(State.last_route t)
+    ~on_route:(fun route ->
+      let open Effect.Let_syntax in
+      let%bind () = runtimes.visit route in
+      State.visit t ~window route)
+    ~initial_width:width
+    ~initial_height:height
+    ~slots
+    ~overlay
+    graph
+;;

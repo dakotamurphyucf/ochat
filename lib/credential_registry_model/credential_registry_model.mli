@@ -233,11 +233,21 @@ module Removal : sig
     | Revoked
   [@@deriving sexp_of]
 
+  type admission = private
+    { epoch : Epoch.t
+    ; retired_candidate : Id.t option
+    ; retired_revisions : Id.t list
+    }
+
   type t
 
   val operation : t -> Id.t
   val drain : t -> drain
   val revocation : t -> revocation
+
+  (** Exact transition evidence. Older tombstones without this evidence remain
+      readable. A later candidate is never part of the retired operation. *)
+  val admission : t -> admission option
 end
 
 module Cleanup : sig

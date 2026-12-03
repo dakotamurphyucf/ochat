@@ -43,6 +43,7 @@ val create
   -> oauth:Provider_oauth_registry.t
   -> owner_records:Owner_records.t
   -> command_intents:Command_intents.t
+  -> login_modes:(Profile_admin.Template.t -> DTO.Login_mode.t list)
   -> start_login:
        (sw:Eio.Switch.t
         -> template:Profile_admin.Template.t
@@ -58,6 +59,10 @@ val create
   -> limits:DTO.Limits.t
   -> environment:Environment_source.t list
   -> (t, DTO.Error.t) Result.t
+
+(** Nonyielding authorization for the exact declared profile. Obtains no
+    lifecycle status and reads no credential material. *)
+val authorizes_status : t -> actor:Actor.t -> profile:DTO.Profile_id.t -> bool
 
 val status
   :  t
@@ -95,6 +100,17 @@ val select
   -> actor:Actor.t
   -> DTO.Select_request.t
   -> (DTO.Selection_result.t, DTO.Error.t) Result.t
+
+(** [admit] is the current physical feature lease, checked at the observed
+    credential mutation. An admitted OAuth worker stays under host ownership
+    with its original actor, independent of the request connection. *)
+val dispatch_observed
+  :  t
+  -> actor:Actor.t
+  -> admit:(unit -> bool)
+  -> sw:Eio.Switch.t
+  -> DTO.Observed_request.t
+  -> (P.Method_result.t, DTO.Error.t) Result.t
 
 val configure_environment
   :  t

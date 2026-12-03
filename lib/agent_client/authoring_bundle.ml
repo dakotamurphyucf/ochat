@@ -111,22 +111,31 @@ let state_matches_manifest manifest = function
   | Validating | Rejected _ | Expired -> true
 ;;
 
-let begin_upload t (request : B.Begin.request) =
-  let open Result.Let_syntax in
+let matches_begin t (request : B.Begin.request) response =
+  same_owner t (B.Begin.owner response)
+  && P.Idempotency_key.equal (B.Begin.idempotency_key response) request.idempotency_key
+  && Chatml_source.Digest.equal
+       (B.Begin.manifest_fingerprint response)
+       (B.Manifest.fingerprint request.manifest)
+  && Option.equal
+       A.Context.Expected.equal
+       (B.Begin.parent_context response)
+       request.parent_context
+;;
+
+let begin_upload t request =
   match send t (W.Request.Bundle_begin request) with
-  | Ok (W.Response.Bundle_begin response)
-    when same_owner t (B.Begin.owner response)
-         && P.Idempotency_key.equal
-              (B.Begin.idempotency_key response)
-              request.idempotency_key
-         && Chatml_source.Digest.equal
-              (B.Begin.manifest_fingerprint response)
-              (B.Manifest.fingerprint request.manifest)
-         && Option.equal
-              A.Context.Expected.equal
-              (B.Begin.parent_context response)
-              request.parent_context -> Ok response
+  | Ok (W.Response.Bundle_begin response) when matches_begin t request response ->
+    Ok response
   | Ok _ -> incompatible "bundle begin changed owner or request identity"
+  | Error _ as failure -> failure
+;;
+
+let read_begin t request =
+  match send t (W.Request.Bundle_read_begin request) with
+  | Ok (W.Response.Bundle_read_begin response) when matches_begin t request response ->
+    Ok response
+  | Ok _ -> incompatible "bundle begin receipt changed owner or request identity"
   | Error _ as failure -> failure
 ;;
 

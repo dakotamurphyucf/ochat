@@ -1,46 +1,34 @@
 # Build & installation troubleshooting
 
-This project is a normal `opam` / `dune` workspace and should build on any
-supported OCaml version with a working C toolchain. In a few environments,
-notably Apple Silicon macOS, some transitive dependencies can still be
-fragile. This page collects **known workarounds** so you do not have to hunt
-through issue trackers when a fresh clone fails to build.
-
-The list below is intentionally short and pragmatic; if you hit a different
-problem, please check the upstream project first and then consider sending a
-PR with an additional note here.
-
----
+Use the repository's documented toolchain for source builds. On Apple Silicon,
+build from a native arm64 terminal and use an isolated opam switch. Check
+`uname -m` and `ocamlc -config` when a dependency reports an architecture mismatch.
 
 ## Owl / OpenBLAS on Apple Silicon (macOS arm64)
 
-Some parts of the search / vector‑DB stack depend on
-[Owl](https://github.com/owlbarn/owl), which in turn uses OpenBLAS. On
-Apple Silicon machines (M1/M2/M3) the default opam package can occasionally
-fail to build or link due to OpenBLAS configuration issues.
+The vector and search libraries use [Owl](https://github.com/owlbarn/owl), which
+finds OpenBLAS through `pkg-config`. The repository dependency baseline uses
+stock Owl 1.2. Earlier instructions for Owl 1.1.0 referred to a mutable
+workaround branch. For the current baseline, check OpenBLAS discovery and
+architecture before making changes to your task's switch.
 
-Symptoms typically include build errors mentioning BLAS symbols or
-architecture mismatches during `opam install . --deps-only` or `dune build`.
-
-One workaround, adapted from
-<https://github.com/owlbarn/owl/issues/597#issuecomment-1119470934>, is to
-pin an Apple‑Silicon‑friendly Owl build and ensure `pkg-config` can locate
-your OpenBLAS installation:
+If the OpenBLAS dependency comes from an arm64 Homebrew installation, check
+what Owl's configurator will see:
 
 ```sh
-opam pin -n git+https://github.com/mseri/owl.git#arm64 --with-version=1.1.0
-PKG_CONFIG_PATH="/opt/homebrew/opt/openblas/lib/pkgconfig" opam install owl.1.1.0
+openblas_prefix="$(brew --prefix openblas)"
+export PKG_CONFIG_PATH="$openblas_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+pkg-config --modversion openblas
+pkg-config --cflags --libs openblas
+file "$openblas_prefix/lib/libopenblas.0.dylib"
 ```
 
-Notes:
+Use the matching pkg-config directory if OpenBLAS is installed under another
+prefix. Inspect the reported include and library paths for stale or Intel
+installations. The opam Homebrew configuration package can add the OpenBLAS
+pkg-config path in the selected switch. Keep build-specific overrides local to
+that switch or build shell. [Owl ARM64 release history](https://github.com/owlbarn/owl/issues/684).
 
-- The `PKG_CONFIG_PATH` above assumes OpenBLAS is installed via Homebrew
-  under `/opt/homebrew`. If you installed it elsewhere, adjust the path
-  accordingly.
-- The exact Owl version or pin target may change over time; if the commands
-  above stop working, please refer to the latest guidance in the
-  [upstream Owl issue tracker](https://github.com/owlbarn/owl/issues).
-- [follow this if you do not want to pin](https://github.com/owlbarn/owl/issues/684#issuecomment-3076071845)
-- Once Owl and its BLAS dependencies build successfully in your switch,
-  `dune build` for this project should proceed normally.
-
+Owl 1.2 defaults to host-specific instructions on Apple Silicon. A dependency
+that links on a development Mac still needs a portable CPU target and a check
+of its Mach-O library dependencies before redistribution.

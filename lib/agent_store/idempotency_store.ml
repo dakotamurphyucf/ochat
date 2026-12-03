@@ -201,7 +201,12 @@ let restore_outcome outcomes = function
 ;;
 
 let removal_scope (key : Key.t) retention =
-  if equal_retention retention Protected && String.equal key.method_name "session.delete"
+  if
+    equal_retention retention Protected
+    && (String.equal key.method_name "session.delete"
+        || String.equal
+             key.method_name
+             Agent_protocol.Session_lifecycle.Retained_delete.method_name)
   then key.session_id
   else None
 ;;
@@ -248,7 +253,8 @@ let removed_evidence outcomes (record : Persisted.record) =
         its ordinary public receipt. It never gains positive Remove evidence. *)
      | Reserved, (Pending | Success _ | Failure _) -> Ok None
      | Applied generation, Success json ->
-       Removal.of_delete_json ~session_id ~generation json |> Result.map ~f:Option.some
+       Removal.of_json ~method_name:record.key.method_name ~session_id ~generation json
+       |> Result.map ~f:Option.some
      | Applied _, (Pending | Failure _) ->
        corrupt "private removal proof disagrees with its receipt outcome")
 ;;
@@ -945,7 +951,10 @@ let complete_remove t ~key ~request_digest ~generation ~result =
     Option.exists key.Key.session_id ~f:(fun session_id ->
       Removal.valid_result ~session_id ~generation result)
   in
-  if (not valid) || not (String.equal key.method_name "session.delete")
+  if
+    (not valid)
+    || not
+         (String.equal key.method_name (Agent_protocol.Method_result.method_name result))
   then Error (Store_error.Corrupt "invalid private lifecycle removal completion")
   else
     complete_with_removal
@@ -953,7 +962,7 @@ let complete_remove t ~key ~request_digest ~generation ~result =
       ~key
       ~request_digest
       ~accepted_transaction_sequence:None
-      ~outcome:(Success (Agent_protocol.Method_result.Delete.to_json result))
+      ~outcome:(Success (Agent_protocol.Method_result.to_json result))
       ~generation:(Some generation)
 ;;
 

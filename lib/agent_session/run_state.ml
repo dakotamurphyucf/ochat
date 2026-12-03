@@ -26,6 +26,7 @@ type t =
   ; job_deliveries : Run_job_deliveries.t
   ; goal_links : Run_goal_links.t
   ; recurrence_origins : Run_recurrence_origins.t
+  ; goal_operator_input_receipts : Goal_operator_input_receipts.t
   }
 
 let empty =
@@ -37,6 +38,7 @@ let empty =
   ; job_deliveries = Run_job_deliveries.empty
   ; goal_links = Run_goal_links.empty
   ; recurrence_origins = Run_recurrence_origins.empty
+  ; goal_operator_input_receipts = Goal_operator_input_receipts.empty
   }
 ;;
 
@@ -49,6 +51,7 @@ let equal
       ; job_deliveries
       ; goal_links
       ; recurrence_origins
+      ; goal_operator_input_receipts
       }
       other
   =
@@ -60,6 +63,9 @@ let equal
   && Run_job_deliveries.equal job_deliveries other.job_deliveries
   && Run_goal_links.equal goal_links other.goal_links
   && Run_recurrence_origins.equal recurrence_origins other.recurrence_origins
+  && Goal_operator_input_receipts.equal
+       goal_operator_input_receipts
+       other.goal_operator_input_receipts
 ;;
 
 let equal_observation t other =
@@ -116,6 +122,102 @@ let validate_goal_links t =
     | _, _ ->
       Error
         (P.Error.invalid_request "goal association lacks its exact Workflow admission"))
+;;
+
+let checkpoint_key checkpoint =
+  P.Idempotency_key.of_string
+    ("run-action:" ^ P.Id.Moderator_execution.to_string checkpoint)
+;;
+
+let goal_operator_input_receipt t ~principal_id ~query =
+  Goal_operator_input_receipts.find t.goal_operator_input_receipts ~principal_id ~query
+;;
+
+let validate_operator_input_receipt
+      ?(require_current_work = false)
+      t
+      (receipt : P.Goal_operator_input.Receipt.t)
+  =
+  let open Result.Let_syntax in
+  let selection = receipt.selection in
+  let%bind key = checkpoint_key selection.checkpoint in
+  match
+    ( find t selection.run_id
+    , goal_link t selection.run_id
+    , Map.find t.intents (receipt.principal_id, key) )
+  with
+  | ( Some run
+    , Some link
+    , Some
+        { execution_id
+        ; action = Wait wake
+        ; disposition = Consumed (Some operation_id)
+        ; _
+        } )
+    when P.Session_ref.equal run.session selection.session
+         && P.Id.Principal.equal run.principal_id receipt.principal_id
+         && P.Run_source.equal run.source selection.source
+         && Int64.(run.revision > selection.run_revision)
+         && P.Id.Goal.equal (Run_goal_link.goal_id link) selection.goal_id
+         && P.Id.Moderator_execution.equal execution_id selection.checkpoint
+         && P.Run_source.equal wake.source selection.source
+         && P.Id.Run.equal wake.run_id selection.run_id
+         && Option.exists (P.Run_wake.operator_input wake) ~f:(fun checkpoint ->
+           P.Id.Moderator_execution.equal checkpoint.checkpoint selection.checkpoint)
+         && P.Id.Operation.equal operation_id receipt.operation_id
+         &&
+         let admitted_work (work : P.Run_work.t) =
+           P.Run_work.Key.equal work.key (Operation receipt.operation_id)
+         in
+         List.exists run.owned_work ~f:admitted_work
+         || ((not require_current_work)
+             && List.exists run.relinquished_work ~f:admitted_work) -> Ok ()
+  | _ ->
+    Error
+      (P.Error.invalid_request
+         "Goal input receipt lacks its exact consumed checkpoint and operation")
+;;
+
+let validate_operator_input_receipts t =
+  List.fold_result
+    (Goal_operator_input_receipts.entries t.goal_operator_input_receipts)
+    ~init:()
+    ~f:(fun () receipt -> validate_operator_input_receipt t receipt)
+;;
+
+let validate_operator_checkpoints t =
+  let open Result.Let_syntax in
+  let invalid () =
+    Error
+      (P.Error.invalid_request
+         "operator input checkpoint lacks its retained Goal and action owner")
+  in
+  let%bind () =
+    Map.fold t.runs ~init:(Ok ()) ~f:(fun ~key:_ ~data:run accumulated ->
+      let%bind () = accumulated in
+      match run.lifecycle with
+      | Admitted | Active | Terminal _ -> Ok ()
+      | Waiting wake ->
+        (match P.Run_wake.operator_input wake with
+         | None -> Ok ()
+         | Some checkpoint ->
+           let%bind key = checkpoint_key checkpoint.checkpoint in
+           (match goal_link t run.id, Map.find t.intents (run.principal_id, key) with
+            | ( Some _
+              , Some { execution_id; disposition = Pending; action = Wait retained; _ } )
+              when P.Id.Moderator_execution.equal execution_id checkpoint.checkpoint
+                   && P.Run_wake.equal wake retained -> Ok ()
+            | _, _ -> invalid ())))
+  in
+  Map.fold t.intents ~init:(Ok ()) ~f:(fun ~key:_ ~data:intent accumulated ->
+    let%bind () = accumulated in
+    match intent.disposition, intent.action with
+    | Pending, Wait wake when Option.is_some (P.Run_wake.operator_input wake) ->
+      (match Map.find t.runs intent.receipt.run_id with
+       | Some { lifecycle = Waiting retained; _ } when P.Run_wake.equal retained wake ->
+         Ok ()
+       | Some _ | None -> invalid ())
+    | (Pending | Consumed _ | Retired), (Continue | Wait _ | Finish _) -> Ok ())
 ;;
 
 let validate_recurrence_origins t =
@@ -232,7 +334,8 @@ let to_jsonaf t =
      @ Moderator_lifecycle.Field.fields t.moderator_lifecycle
      @ Run_job_deliveries.fields t.job_deliveries
      @ Run_goal_links.fields t.goal_links
-     @ Run_recurrence_origins.fields t.recurrence_origins)
+     @ Run_recurrence_origins.fields t.recurrence_origins
+     @ Goal_operator_input_receipts.fields t.goal_operator_input_receipts)
 ;;
 
 let reserved_bytes t =
@@ -549,6 +652,10 @@ let of_jsonaf json =
     Run_recurrence_origins.of_field
       (List.Assoc.find (J.to_alist fields) ~equal:String.equal "recurrence_origins")
   in
+  let%bind goal_operator_input_receipts =
+    Goal_operator_input_receipts.of_field
+      (J.optional fields "goal_operator_input_receipts")
+  in
   let%bind moderator_lifecycle =
     Moderator_lifecycle.Field.of_field (J.optional fields "moderator_lifecycle")
   in
@@ -561,11 +668,14 @@ let of_jsonaf json =
     ; job_deliveries
     ; goal_links
     ; recurrence_origins
+    ; goal_operator_input_receipts
     }
   in
   let%bind () = validate_encoded_capacity t json in
   let%bind () = validate_lifecycle_source t in
   let%bind () = validate_goal_links t in
+  let%bind () = validate_operator_checkpoints t in
+  let%bind () = validate_operator_input_receipts t in
   let%bind () = validate_recurrence_origins t in
   let%bind () =
     Map.fold receipts ~init:(Ok ()) ~f:(fun ~key:_ ~data:receipt result ->
@@ -638,6 +748,7 @@ let shape =
     ; "job_deliveries", Run_job_deliveries.shape
     ; "goal_links", Run_goal_links.shape
     ; "recurrence_origins", Document_schema.Shape.value
+    ; "goal_operator_input_receipts", Goal_operator_input_receipts.shape
     ]
 ;;
 
@@ -646,6 +757,8 @@ let validate t ~session_id ~generation =
   let%bind.Result () = validate_document_size t in
   let%bind.Result () = validate_job_deliveries t in
   let%bind.Result () = validate_goal_links t in
+  let%bind.Result () = validate_operator_checkpoints t in
+  let%bind.Result () = validate_operator_input_receipts t in
   let%bind.Result () = validate_recurrence_origins t in
   Map.fold t.runs ~init:(Ok ()) ~f:(fun ~key:_ ~data:run accumulated ->
     let%bind.Result () = accumulated in
@@ -699,6 +812,13 @@ let validate_transition ~previous next =
     Run_goal_links.validate_transition ~previous:previous.goal_links next.goal_links
   in
   let%bind () = validate_goal_links next in
+  let%bind () = validate_operator_checkpoints next in
+  let%bind () =
+    Goal_operator_input_receipts.validate_transition
+      ~previous:previous.goal_operator_input_receipts
+      next.goal_operator_input_receipts
+      ~validate_new:(validate_operator_input_receipt next)
+  in
   let%bind () =
     List.fold_result (goal_links next) ~init:() ~f:(fun () link ->
       let id = Run_goal_link.run_id link in
@@ -866,6 +986,20 @@ let advance_owner t ~job_delivery ~(run : P.Run.t) ~intents =
 ;;
 
 let advance t ~run ~intents = advance_owner t ~job_delivery:None ~run ~intents
+
+let advance_with_goal_operator_input t ~run ~intent ~receipt =
+  let open Result.Let_syntax in
+  let%bind next = advance t ~run ~intents:[ intent ] in
+  let%bind goal_operator_input_receipts =
+    Goal_operator_input_receipts.add next.goal_operator_input_receipts receipt
+  in
+  let next = { next with goal_operator_input_receipts } in
+  (* A later context rollover may move this work to a successor. The original
+     receipt still proves admission of the now relinquished predecessor. *)
+  let%bind () = validate_operator_input_receipt ~require_current_work:true next receipt in
+  let%map () = validate_document_size next in
+  next
+;;
 
 let advance_claim t ~job_delivery ~run ~intents =
   advance_owner t ~job_delivery:(Some job_delivery) ~run ~intents

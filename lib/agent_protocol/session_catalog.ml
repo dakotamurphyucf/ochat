@@ -10,6 +10,15 @@ type t =
   }
 [@@deriving sexp]
 
+let lifecycle_expected t ~server_id =
+  let reference = Session_ref.create ~server_id ~session_id:t.session.id in
+  Session_lifecycle.Expected.create
+    ~reference
+    ~generation:t.session.generation
+    ~session_revision:t.session.revision
+    ~lifecycle_revision:t.lifecycle_revision
+;;
+
 let to_json t =
   match Session.to_json t.session with
   | `Object fields ->

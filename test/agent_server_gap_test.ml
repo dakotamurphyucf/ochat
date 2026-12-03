@@ -112,7 +112,11 @@ let request_without_history = Agent_client.Connection.request_without_history
 let non_history = function
   | Agent_protocol.Public.Result.Non_history value ->
     Agent_protocol.Public.Result.Non_history.value value
-  | Session_get _ | Session_attach _ | Session_create _ | Private_provider_challenge _ ->
+  | Session_get _
+  | Session_attach _
+  | Session_attach_observed _
+  | Session_create _
+  | Private_provider_challenge _ ->
     failwith "expected non-history result"
 ;;
 
@@ -232,6 +236,7 @@ let attach_reader host session_id =
          ; requested_mode = Read_only
          ; subscribe = false
          ; after_sequence = None
+         ; history_budget = None
          ; reclaim_token = None
          ; idempotency_key = key "attach-reader"
          })
@@ -291,6 +296,7 @@ let mutations session_id attachment_id expected_revision target_revision =
       ; expected_revision
       ; target_revision
       ; allow_migration = true
+      ; require_current_catalog = false
       ; idempotency_key
       }
   ; Session_delete
@@ -507,6 +513,7 @@ let%expect_test "attachment mode checks cover original requests and cached retri
                   ; requested_mode = Owner_read_write
                   ; subscribe = false
                   ; after_sequence = None
+                  ; history_budget = None
                   ; reclaim_token = None
                   ; idempotency_key = key "scope-retry-attach"
                   }
@@ -683,6 +690,7 @@ let%expect_test
            ; requested_mode = Read_only
            ; subscribe = true
            ; after_sequence
+           ; history_budget = None
            ; reclaim_token = None
            ; idempotency_key
            })

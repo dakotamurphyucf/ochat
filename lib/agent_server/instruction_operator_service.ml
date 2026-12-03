@@ -271,6 +271,67 @@ let capture t actor (request : W.Request.Capture.t) =
     W.Result.Capture (W.Capture.create ~source:request.source ~capture_id))
 ;;
 
+let preview t actor context (request : W.Request.Preview.t) =
+  let open Result.Let_syntax in
+  let check_attachment () =
+    owned_attachment
+      context
+      ~session_id:request.session_id
+      ~attachment_id:request.attachment_id
+  in
+  let%bind () = check_attachment () in
+  let%bind state = read_state t actor request.session_id in
+  if not (Int.equal state.identity.generation request.expected_generation)
+  then error Conflict "instruction preview belongs to a different session generation"
+  else if
+    not
+      (List.mem
+         (W.Source_request.members request.source)
+         request.member
+         ~equal:W.Member.equal)
+  then error Invalid_request "instruction preview member is outside the requested capture"
+  else (
+    let%bind admission = read_admission actor state Read in
+    let%bind source = domain_request request.source in
+    let%bind captured =
+      Service.Shared.capture
+        (read_service t actor request.session_id)
+        ~admission
+        ~request:source
+    in
+    let%bind () = check_attachment () in
+    if
+      not
+        (String.equal
+           (A.Instruction_capture.id captured)
+           (Chatml_source.Digest.to_hex request.capture_id))
+    then error Conflict "the instruction capture changed before preview"
+    else (
+      let%bind loaded =
+        Result.of_option
+          (List.find (A.Instruction_capture.loaded captured) ~f:(fun loaded ->
+             let observed = I.Loaded.observed loaded in
+             let id = I.Observed.id observed in
+             String.equal
+               (I.Root_id.to_string (I.Id.root id))
+               (W.Root_id.to_string request.member.root)
+             && Source.Portable_path.equal (I.Id.member id) request.member.member
+             && Chatml_source.Digest.equal
+                  (I.Observed.digest observed)
+                  request.member.digest))
+          ~error:
+            (P.Error.invalid_request
+               "instruction preview member does not match the capture")
+      in
+      let%map body =
+        W.Preview.create
+          ~member:request.member
+          ~capture_id:request.capture_id
+          ~contents:(I.Loaded.contents loaded)
+      in
+      W.Result.Preview body))
+;;
+
 let activate t actor context (request : W.Request.Activate.t) =
   let open Result.Let_syntax in
   let%bind source = domain_request request.source in
@@ -337,7 +398,8 @@ let execute t ~actor ~context request =
   let%bind actor = Connection_context.request_actor context (Some actor) in
   let scope =
     match request with
-    | W.Request.Inspect _ | Refresh _ | Capture _ -> P.Scope.View_session_transcript
+    | W.Request.Inspect _ | Refresh _ | Capture _ | Preview _ ->
+      P.Scope.View_session_transcript
     | Activate _ | Remove _ -> Send_messages
   in
   let%bind () = current actor scope in
@@ -345,6 +407,7 @@ let execute t ~actor ~context request =
   | W.Request.Inspect request -> inspect t actor context request
   | Refresh request -> refresh t actor request
   | Capture request -> capture t actor request
+  | Preview request -> preview t actor context request
   | Activate request -> activate t actor context request
   | Remove request -> remove t actor context request
 ;;

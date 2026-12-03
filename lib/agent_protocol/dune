@@ -27,14 +27,19 @@
   blob
   authoring_guidance
   authoring_reference
+  history_budget
   history
   recovery_wire
   recovery_item_version
   recovery_window
   recovery_query
   recovery_rollover_control
+  recovery_context_facts
   recovery_followup
   recovery_note_share_control
+  recovery_note_read
+  recovery_note_shared_read
+  recovery_note_delivery_control
   recovery_history_request
   recovery_text_range
   recovery_asset_read
@@ -123,6 +128,7 @@
   session_catalog_query
 
   session_configuration
+  session_configuration_options
   session
   session_seed
   session_catalog
@@ -137,6 +143,7 @@
   run_receipt
   run_input
   run_start
+  fresh_run
   run_query
   goal_text
   goal_budget
@@ -154,6 +161,7 @@
   goal_command_receipt
   goal_query
   goal_control
+  goal_operator_input
   recurrence_wire
   recurrence_schedule
   recurrence_policy
@@ -202,6 +210,7 @@
   public_history
   public_snapshot
   public_durable_event
+  bounded_history
   public_result
   public
   stream_error
@@ -220,7 +229,6 @@
   developer_repl_wire_common
   developer_repl_wire_result
   developer_repl_wire_task
-  protocol_error
   developer_codec
   developer_route
   developer_fixture

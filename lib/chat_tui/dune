@@ -94,6 +94,7 @@
   ui_helpers)
  (libraries ochat.inference_host ochat.inference_client ochat.inference_runtime ochat.inference ochat.history_chatmd ochat.transcript ochat.document_schema
   core
+  ochat.markdown_fences
   ochat.terminal_highlighting
   ochat.terminal_source_highlighting
   ochat.language_highlighting

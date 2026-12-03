@@ -305,7 +305,7 @@ let%expect_test "session creation returns the requested attachment after session
         | Agent_protocol.Public.Result.Attach.Snapshot snapshot ->
           Int64.(
             (Agent_protocol.Public.Snapshot.fields snapshot).latest_event_sequence >= 2L)
-        | Current | Events _ -> false
+        | Current | Events _ | Bounded_snapshot _ -> false
       in
       Agent_server.Embedded.close embedded;
       print_s
@@ -501,6 +501,7 @@ let%expect_test "read-only sends do not consume history IDs" =
              ; requested_mode = Read_only
              ; subscribe = false
              ; after_sequence = None
+             ; history_budget = None
              ; reclaim_token = None
              ; idempotency_key =
                  Agent_protocol.Idempotency_key.of_string "readonly-history:attach"

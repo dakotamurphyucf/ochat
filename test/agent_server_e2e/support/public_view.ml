@@ -14,7 +14,11 @@ let snapshot_to_json fields =
 let non_history = function
   | Agent_protocol.Public.Result.Non_history value ->
     Agent_protocol.Public.Result.Non_history.value value
-  | Session_get _ | Session_attach _ | Session_create _ | Private_provider_challenge _ ->
+  | Session_get _
+  | Session_attach _
+  | Session_attach_observed _
+  | Session_create _
+  | Private_provider_challenge _ ->
     failwith "expected a response without inline history"
 ;;
 
@@ -25,11 +29,13 @@ let shared_payload (event : Agent_protocol.Public.Durable.t) =
   | Full
       ( History_message_deferred _
       | History_appended _
+      | Bounded_append _
       | History_replaced _
       | Moderator_overlay_changed _ )
   | Filtered
       ( History_message_deferred _
       | History_appended _
+      | Bounded_append _
       | History_replaced _
       | Moderator_overlay_changed _ )
   | Hidden -> failwith "expected a visible shared durable payload"
@@ -50,13 +56,14 @@ let history_text (entry : Agent_protocol.Public.History.t) =
     List.filter_map content ~f:(function
       | Text text -> Some text
       | Refusal _ | Image _ | Redacted_part _ -> None)
-  | Visible (Reasoning _) | Redacted _ -> []
+  | Visible (Reasoning _) | Redacted _ | Oversized _ -> []
 ;;
 
 let full_payload (entry : Agent_protocol.Public.History.t) =
   match entry.body with
   | Full payload -> payload
-  | Visible _ | Redacted _ -> failwith "assertion requires admitted Full history"
+  | Visible _ | Redacted _ | Oversized _ ->
+    failwith "assertion requires admitted Full history"
 ;;
 
 let has_header entry header =
@@ -92,6 +99,7 @@ let shared_payload_opt event =
   | Some
       ( History_message_deferred _
       | History_appended _
+      | Bounded_append _
       | History_replaced _
       | Moderator_overlay_changed _ )
   | None -> None

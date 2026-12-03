@@ -18,6 +18,8 @@ module Headless : sig
     ; mode : Agent_protocol.Run.Mode.t
     ; input : Agent_protocol.Run_start.Input.t
     ; key : Agent_protocol.Idempotency_key.t
+    ; fresh_child :
+        (Agent_protocol.Session_ref.t * Agent_protocol.Fresh_run.Receipt_query.t) option
     }
 
   (** Validated command intent, with no attachment or caller-selected source/Run.
@@ -30,6 +32,15 @@ module Headless : sig
     -> input:Agent_protocol.Run_start.Input.t
     -> key:Agent_protocol.Idempotency_key.t
     -> (t, Agent_protocol.Error.t) result
+
+  (** Private command DATA for the exact just-created child under a real manual
+      admission. Selects original authored startup. Admission still checks the
+      actual child, original authenticated authority and expected live revision. *)
+  val create_fresh_child
+    :  intent:Agent_protocol.Fresh_run.Intent.t
+    -> child:Agent_protocol.Session_ref.t
+    -> expected_revision:int64
+    -> (t, Agent_protocol.Error.t) result
 end
 
 type t = private
@@ -39,6 +50,8 @@ type t = private
   ; mode : Agent_protocol.Run.Mode.t
   ; input : Agent_protocol.Run_start.Input.t
   ; key : Agent_protocol.Idempotency_key.t
+  ; fresh_child :
+      (Agent_protocol.Session_ref.t * Agent_protocol.Fresh_run.Receipt_query.t) option
   ; caller : Caller.t
   }
 

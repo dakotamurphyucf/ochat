@@ -11,6 +11,14 @@ on:
         type: choice
         options: [validate, redeploy, cold]
         default: validate
+      darwin_audit:
+        description: Add a cache-free Darwin ARM64 audit to a manual cold run on main
+        type: boolean
+        default: false
+      desktop_qualification:
+        description: Qualify the exact macOS desktop candidate with session and authoring workflows
+        type: boolean
+        default: false
   schedule:
     - cron: "17 8 * * 1"
 permissions:
@@ -34,6 +42,11 @@ jobs:
       website: ${{ steps.select.outputs.website }}
       deploy: ${{ steps.select.outputs.deploy }}
       cold: ${{ steps.select.outputs.cold }}
+      darwin: ${{ steps.darwin.outputs.selection }}
+      darwinInputs: ${{ steps.darwin.outputs.inputs }}
+      desktop: ${{ steps.select.outputs.desktop }}
+      desktopImpact: ${{ steps.select.outputs.desktopImpact }}
+      desktopProduct: ${{ steps.select.outputs.desktopProduct }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,6 +64,13 @@ jobs:
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github/scripts/select-checks.mjs
+      - id: darwin
+        name: Select Darwin qualification
+        env:
+          CI_FRAMEWORK: ${{ steps.select.outputs.framework }}
+          CI_MODE: ${{ inputs.mode }}
+          CI_DARWIN_AUDIT: ${{ inputs.darwin_audit }}
+        run: node .github/scripts/darwin-qualification.mjs select
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -399,9 +419,200 @@ jobs:
           retention-days: 90
           if-no-files-found: error
           overwrite: true
+  darwin-prepare:
+    needs: changes
+    if: needs.changes.outputs.darwin == 'pair' || needs.changes.outputs.darwin == 'audit'
+    runs-on: macos-15
+    timeout-minutes: 225
+    permissions:
+      contents: read
+      actions: read
+    env:
+      OCHAT_DARWIN_PROFILE: github
+      OCHAT_DARWIN_JOBS: '2'
+      CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+    outputs:
+      revision: ${{ steps.prepare.outputs.revision }}
+      attempt: ${{ steps.prepare.outputs.attempt }}
+      key: ${{ steps.prepare.outputs.key }}
+      cache: ${{ steps.prepare.outputs.cache }}
+      artifactId: ${{ steps.prepare.outputs.artifactId || steps.bundle.outputs.artifact-id }}
+      digest: ${{ steps.prepare.outputs.digest || steps.bundle.outputs.artifact-digest }}
+      producerRun: ${{ steps.prepare.outputs.producerRun }}
+      producerAttempt: ${{ steps.prepare.outputs.producerAttempt }}
+      producerRevision: ${{ steps.prepare.outputs.producerRevision }}
+      coldAudit: ${{ steps.prepare.outputs.coldAudit }}
+      coldSmoke: ${{ steps.prepare.outputs.coldSmoke }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ env.CI_HEAD_SHA }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: website/.nvmrc
+      - id: prepare
+        name: Admit host and find exact protected setup or provision cold
+        env:
+          CI_DARWIN_SELECTION: ${{ needs.changes.outputs.darwin }}
+          DARWIN_ACTIONS_TOKEN: ${{ github.token }}
+        run: node .github/scripts/darwin-qualification.mjs prepare
+      - id: bundle
+        if: steps.prepare.outputs.cache == 'same-run'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.prepare.outputs.artifactName }}
+          path: /private/tmp/ochat-darwin-ci-v1/darwin-environment.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ needs.changes.outputs.darwin == 'audit' && 14 || 1 }}
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwin-prepare-evidence-${{ github.run_attempt }}
+          path: .ci-evidence/darwin/*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+  darwin-qualify:
+    needs: [changes, darwin-prepare]
+    if: needs.changes.outputs.darwin == 'pair'
+    runs-on: macos-15
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+    env:
+      OCHAT_DARWIN_PROFILE: github
+      OCHAT_DARWIN_JOBS: '2'
+      CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      CI_HEAD_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id }}
+      CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    outputs:
+      revision: ${{ steps.qualify.outputs.revision }}
+      attempt: ${{ steps.qualify.outputs.attempt }}
+      key: ${{ steps.qualify.outputs.key }}
+      cache: ${{ steps.qualify.outputs.cache }}
+      tiers: ${{ steps.qualify.outputs.tiers }}
+      rejections: ${{ steps.qualify.outputs.rejections }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ env.CI_HEAD_SHA }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: website/.nvmrc
+      - id: qualify
+        name: Verify and restore dependencies, then run deterministic Darwin tiers
+        env:
+          DARWIN_ACTIONS_TOKEN: ${{ github.token }}
+          CI_DARWIN_KEY: ${{ needs.darwin-prepare.outputs.key }}
+          CI_DARWIN_CACHE: ${{ needs.darwin-prepare.outputs.cache }}
+          CI_DARWIN_ATTEMPT: ${{ needs.darwin-prepare.outputs.attempt }}
+          CI_DARWIN_ARTIFACT: ${{ needs.darwin-prepare.outputs.artifactId }}
+          CI_DARWIN_DIGEST: ${{ needs.darwin-prepare.outputs.digest }}
+          CI_DARWIN_PRODUCER_RUN: ${{ needs.darwin-prepare.outputs.producerRun }}
+          CI_DARWIN_PRODUCER_ATTEMPT: ${{ needs.darwin-prepare.outputs.producerAttempt }}
+          CI_DARWIN_PRODUCER_REVISION: ${{ needs.darwin-prepare.outputs.producerRevision }}
+        run: node .github/scripts/darwin-qualification.mjs warm
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: darwin-warm-evidence-${{ github.run_attempt }}
+          path: .ci-evidence/darwin/*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+  desktop-qualify:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'smoke' || needs.changes.outputs.desktop == 'integrated'
+    runs-on: macos-15
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      OCHAT_DARWIN_PROFILE: github
+      OCHAT_DARWIN_JOBS: '2'
+      CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DESKTOP_PROFILE: ${{ needs.changes.outputs.desktop }}
+    outputs:
+      revision: ${{ steps.qualify.outputs.revision }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+      profile: ${{ steps.qualify.outputs.profile }}
+      artifactSha256: ${{ steps.qualify.outputs.artifactSha256 }}
+      smokeSha256: ${{ steps.qualify.outputs.smokeSha256 }}
+      sessionSha256: ${{ steps.qualify.outputs.sessionSha256 }}
+      authoringSha256: ${{ steps.qualify.outputs.authoringSha256 }}
+      evidenceId: ${{ steps.evidence.outputs.artifact-id }}
+      evidenceSha256: ${{ steps.evidence.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ env.CI_HEAD_SHA }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: website/.nvmrc
+      - id: candidate
+        name: Validate the candidate and stage the pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
+          git diff-index --quiet HEAD --
+          if [[ "$DESKTOP_PROFILE" == integrated ]]; then
+            test -f desktop/acceptance/session.py
+            test -f desktop/acceptance/authoring.py
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/ochat-desktop.XXXXXXXX")
+          printf 'root=%s\n' "$work" >> "$GITHUB_OUTPUT"
+          node scripts/bootstrap-darwin.mjs create "$work/bootstrap"
+          rustup=$(command -v rustup)
+          node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+            /usr/bin/python3 -B desktop/qualification.py stage-gpuio \
+            --output "$work/gpuio" --rustup "$rustup"
+          bridge=$(node -p 'require(process.argv[1]).bridgeSha256' "$work/gpuio/stage.json")
+          node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+            /usr/bin/python3 -B desktop/qualification.py package --output "$work/package" \
+            --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
+      - id: qualify
+        name: Run selected scenarios against the exact extracted macOS bundle
+        env:
+          DESKTOP_WORK: ${{ steps.candidate.outputs.root }}
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_name=$(node -p 'require("./desktop/pins.json").gpuio.directory')
+          source="$DESKTOP_WORK/gpuio/$source_name"
+          xcrun swift -module-cache-path "$DESKTOP_WORK/swift-cache" "$source/scripts/ci_macos_display.swift" --apply
+          xcrun swift -module-cache-path "$DESKTOP_WORK/swift-cache" "$source/scripts/ci_macos_display.swift" --check
+          /usr/bin/python3 -B desktop/qualification.py qualify --profile "$DESKTOP_PROFILE" \
+            --package "$DESKTOP_WORK/package" --gpuio-source "$source" \
+            --prefix "$DESKTOP_WORK/gpuio/prefix" --output "$DESKTOP_WORK/qualification"
+      - id: evidence
+        name: Upload the exact workbench archive and native evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-native-${{ github.run_id }}-${{ github.run_attempt }}
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            ${{ steps.candidate.outputs.root }}/gpuio/stage.json
+            ${{ steps.candidate.outputs.root }}/package/OChat.app.zip
+            ${{ steps.candidate.outputs.root }}/package/package.json
+            ${{ steps.candidate.outputs.root }}/qualification/**/*.json
+            ${{ steps.candidate.outputs.root }}/qualification/**/*.log
+            ${{ steps.candidate.outputs.root }}/qualification/**/*.png
   release-gate:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    needs: [changes, semantics, framework-plan, framework, website, browser, website-qualification]
+    needs: [changes, semantics, framework-plan, framework, website, browser, website-qualification, darwin-prepare, darwin-qualify, desktop-qualify]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -415,6 +626,9 @@ jobs:
       - name: Require every selected validation job
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_MODE: ${{ inputs.mode }}
+          CI_DARWIN_AUDIT: ${{ inputs.darwin_audit }}
         run: node .github/scripts/release-gate.mjs
       - uses: actions/download-artifact@v4
         if: needs.changes.outputs.framework == 'true'

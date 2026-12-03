@@ -28,6 +28,12 @@ val load_bearer_token
 
 val kind : t -> kind
 
+(** True for a Unix socket, HTTPS, or plain HTTP with a literal loopback
+    address. This classification never resolves a name. *)
+val is_local_or_tls : t -> bool
+
+val uses_tls : t -> bool
+
 (** [description t] returns a credential-free endpoint description suitable
     for diagnostics. *)
 val description : t -> string
@@ -35,7 +41,8 @@ val description : t -> string
 (** [connect t ~sw ~env ~notification_capacity] opens the selected transport.
     Connection failures are returned as retryable protocol errors. *)
 val connect
-  :  t
+  :  ?probe_only:bool
+  -> t
   -> sw:Eio.Switch.t
   -> env:Eio_unix.Stdenv.base
   -> notification_capacity:int

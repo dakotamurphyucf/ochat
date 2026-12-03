@@ -160,6 +160,8 @@ module Claim = struct
     }
   [@@deriving equal, sexp_of]
 
+  let scope t = t.expected.scope
+
   let create
         ~id
         expected

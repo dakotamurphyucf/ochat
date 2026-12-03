@@ -49,6 +49,27 @@ Private challenges have a separate authorized transport representation. Generic
 results, receipts, status, history and debug output cannot serialize their URI
 parameters or device code.
 
+Desktop Provider access uses the `provider.operator.observed.v1`
+feature. An explicit observed status request adds the authorized actions and
+configured Login modes to each visible profile. Reviewing status grants no
+authority. The returned anchor identifies the host, profile, registry
+incarnation, persisted profile descriptor, credential epoch and optional
+credential revision. The host distinguishes a missing binding from an existing
+binding with no active credential.
+
+Observed Login and Logout use the existing methods with an `observed` request
+member. Current authorization and the Initialize lease are checked at candidate
+or tombstone admission. The credential metadata lock covers the comparison and
+admission together. A different binding or credential observation produces a
+definite conflict before OAuth acquisition or disabling the binding. Refresh
+status and review the new profile after this conflict. A lost reply keeps the
+original key and observation for authorized receipt lookup. Ordinary legacy
+status has the existing shape and existing clients continue using their current
+methods. Selection continues to use its separate selection-revision comparison. Logout
+reports the original durable disable epoch. Drain and cleanup refer to that
+tombstone and its retired material. A new authorized login admitted while a
+previous logout drains keeps its own flow and result.
+
 Login workers belong to the runtime host, independently of the initiating RPC
 or session. Disconnecting a remote client does not cancel a login. Explicit
 cancellation joins the owned worker; host shutdown interrupts it. Reopening the

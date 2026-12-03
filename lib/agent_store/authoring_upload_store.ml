@@ -1808,6 +1808,37 @@ let begin_response t upload =
   |> Result.map_error ~f:(fun _ -> Error.Invalid_manifest)
 ;;
 
+let find_begin t ~principal (request : B.Begin.request) =
+  match Hashtbl.find t.begin_keys (key principal request.idempotency_key) with
+  | None -> Ok None
+  | Some upload_id ->
+    let* previous = find_owned t principal upload_id in
+    if
+      B.Manifest.equal previous.manifest_doc.manifest request.manifest
+      && Option.equal
+           P.Authoring_context.Context.Expected.equal
+           previous.manifest_doc.parent_context
+           request.parent_context
+    then Ok (Some previous)
+    else Error Error.Idempotency_conflict
+;;
+
+let read_begin t ~principal ~request ~now ~checkpoint =
+  use_gate t (fun () ->
+    let checkpoint = work t.limits checkpoint in
+    checkpoint ();
+    let* () = ensure_consistent t ~checkpoint in
+    checkpoint ();
+    let* previous = find_begin t ~principal request in
+    match previous with
+    | None -> Error Error.Missing_or_foreign
+    | Some { phase = { outcome = Expired _; _ }; _ } -> Error Error.Expired
+    | Some upload ->
+      if expired (now ()) (phase_deadline upload)
+      then Error Error.Expired
+      else begin_response t upload)
+;;
+
 let begin_upload t ~principal ~request ~now ~checkpoint =
   use_gate t (fun () ->
     let checkpoint = work t.limits checkpoint in
@@ -1816,18 +1847,9 @@ let begin_upload t ~principal ~request ~now ~checkpoint =
     checkpoint ();
     let now = now () in
     let request : B.Begin.request = request in
-    let identity = key principal request.idempotency_key in
-    match Hashtbl.find t.begin_keys identity with
-    | Some upload_id ->
-      let* previous = find_owned t principal upload_id in
-      if
-        B.Manifest.equal previous.manifest_doc.manifest request.manifest
-        && Option.equal
-             P.Authoring_context.Context.Expected.equal
-             previous.manifest_doc.parent_context
-             request.parent_context
-      then begin_response t previous
-      else Error Error.Idempotency_conflict
+    let* previous = find_begin t ~principal request in
+    match previous with
+    | Some previous -> begin_response t previous
     | None ->
       let members = B.Manifest.members request.manifest in
       let declared =
@@ -1897,7 +1919,10 @@ let begin_upload t ~principal ~request ~now ~checkpoint =
           }
         in
         Hashtbl.set t.uploads ~key:upload_id ~data:upload;
-        Hashtbl.set t.begin_keys ~key:identity ~data:upload_id;
+        Hashtbl.set
+          t.begin_keys
+          ~key:(key principal request.idempotency_key)
+          ~data:upload_id;
         t.uncertain <- false;
         begin_response t upload)
 ;;

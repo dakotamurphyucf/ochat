@@ -1,0 +1,124 @@
+open! Core
+open Ochat_desktop_ui
+
+type t
+
+type notice = Desktop_conversation.notice =
+  { title : string
+  ; detail : string
+  ; tone : Desktop_theme.tone
+  }
+
+type session_recovery =
+  | Retry_selection
+  | Reselect_in_library
+
+val create
+  :  env:Eio_unix.Stdenv.base
+  -> app:Gpuio_eio.App.t
+  -> local_startup:Local_host.startup
+  -> t
+
+val changes : t -> int Bonsai.Cont.t
+val studio : t -> Desktop_studio.t
+val studio_origin : t -> Desktop_conversation.t -> Workbench.Route.selection option
+
+(** Display name from the retained owner for this exact origin, when its
+    current snapshot and approval still permit disclosure. *)
+val studio_origin_name : t -> Workbench.Route.selection -> string option
+
+val status : t -> string
+val workspace : t -> string option
+val local_host : t -> Local_host.t option
+val provider_receipts : t -> Provider_receipts.t
+val notice : t -> notice option
+val session_unavailable : t -> (notice * session_recovery) option
+val library : t -> Library_browser.t
+val sidebar : t -> Desktop_sidebar.t
+val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action
+val organizer : t -> Library_organizer.t
+val library_hosts : t -> Library_hosts.t
+val select_library_host : t -> Library_hosts.selection -> Workbench.action
+val named_profile : t -> Desktop_conversation.t -> Borrowed_host.Profile.t option
+
+val open_library_selection
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Library_browser.activation
+  -> Agent_protocol.History.Window_request.anchor option
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Workbench.action
+
+val catalog : t -> Session_library.catalog
+val form : t -> Desktop_setup.t option
+val form_fields : t -> Desktop_setup.t -> New_session.fields
+
+val new_session
+  :  t
+  -> authority:Library_service.Scope.t option
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Workbench.action
+
+(** Offer the standard chooser from the current receipt's exact conversation
+    origin. The callback rechecks this mounted window, session and authority. *)
+val recovery_new_session
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Desktop_conversation.t
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> (unit -> Workbench.action) option
+
+val configure : t -> navigate:(Workbench.Route.t -> Workbench.action) -> Workbench.action
+val dismiss_form : t -> Desktop_setup.t -> Workbench.action
+val pick_workspace : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
+val pick_definition : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
+val submit_form : t -> window:Gpuio_eio.App.Window.t -> string -> Workbench.action
+val active : t -> Agent_protocol.Session_ref.t -> Desktop_conversation.t option
+val mounted : t -> Desktop_conversation.t option
+val reconnect : t -> Desktop_conversation.t -> Workbench.action
+val borrowed_profile_changed : t -> unit
+
+(** Bridge an exact selected admission into a named Conversation. The caller's
+    [still_selected] includes its active Library or mounted form origin. *)
+val activate_named
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> profile:Borrowed_host.Profile.t
+  -> server_id:Agent_protocol.Id.Server.t
+  -> principal_id:Agent_protocol.Id.Principal.t
+  -> authentication_kind:string
+  -> subject:Borrowed_target.subject
+  -> still_selected:(unit -> bool)
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> failed:(Agent_protocol.Error.t -> Workbench.action)
+  -> Workbench.action
+
+val named_creation_pending : t -> profile:Borrowed_host.Profile.t -> bool
+
+val check_named_creation
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> profile:Borrowed_host.Profile.t
+  -> still_selected:(unit -> bool)
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> failed:(Agent_protocol.Error.t -> Workbench.action)
+  -> Workbench.action
+
+val select_current : t -> window:Gpuio_eio.App.Window.t -> Workbench.action
+val last_route : t -> Workbench.Route.t
+val visit : t -> window:Gpuio_eio.App.Window.t -> Workbench.Route.t -> Workbench.action
+val bind_window : t -> Gpuio_eio.App.Window.t -> unit
+
+val request_quit
+  :  t
+  -> reveal:(unit -> bool Bonsai.Effect.t)
+  -> Gpuio.Window.Close_decision.t Bonsai.Effect.t
+
+val close_window
+  :  t
+  -> Gpuio.Window.Close_reason.t
+  -> Gpuio.Window.Close_decision.t Bonsai.Effect.t
+
+val quit_confirmation : t -> (string * string) option
+val keep_open : t -> Workbench.action
+val confirm_quit : t -> Workbench.action

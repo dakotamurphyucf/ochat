@@ -36,6 +36,13 @@ val interactive_permission_profile
   :  authorize_shell_manifest:bool
   -> Config.Permission_profile.t
 
+(** Parse an explicitly selected absolute regular Developer policy file with the
+    local policy validator. Principal selectors are bound only at host startup. *)
+val load_local_policy
+  :  env:Eio_unix.Stdenv.base
+  -> path:string
+  -> (Config_validator.Embedded_local.t, Agent_protocol.Error.t) result
+
 (** [daemon_options] supplies the shared runtime's trusted host configuration,
     including provider adapters, policy and internal extension qualification.
     Defaults match [Daemon.default_options]. The embedded host always derives
@@ -138,6 +145,63 @@ val with_local_host
   -> options
   -> f:(host -> ('a, Agent_protocol.Error.t) Result.t)
   -> ('a, Agent_protocol.Error.t) Result.t
+
+module Local_catalog : sig
+  type t
+
+  (** Compose the desktop operator's explicitly granted legacy source pair and
+      additional named entries in one durable local catalog. Keep the original
+      [legacy] paths when opening an existing single-source store. The added
+      names must be distinct and must reference this catalog's workspaces,
+      prompts and permission profile. Use absolute, normalized paths for
+      added sources. Keep names stable for the same configured sources across
+      restarts. Each prompt's availability is established by the
+      host on opening. [legacy] supplies the durable storage and host options.
+      With an explicit durable root, discovery and retained stopped-session
+      access work without [legacy.home]. Creating or starting a session that
+      needs native runtime paths still requires a configured runtime home.
+      Additional project sources require explicit trusted operator
+      configuration. The selected prompt and workspace paths confer no
+      project-source grants. *)
+  val create
+    :  env:Eio_unix.Stdenv.base
+    -> ?project_sources:Project_source_configuration.t
+    -> ?configuration_choices:Configuration_choices.t
+    -> legacy:options
+    -> prompts:Config.Prompt.t list
+    -> workspaces:Config.Workspace.t list
+    -> unit
+    -> (t, Agent_protocol.Error.t) Result.t
+
+  (** Load explicitly selected additional named rows through the bounded
+      desktop catalog grammar. Enabled added definitions must prepare under
+      this host's actual source policy before catalog publication. The legacy
+      pair and intentionally disabled rows retain their existing behavior. *)
+  val load
+    :  env:Eio_unix.Stdenv.base
+    -> ?project_sources:Project_source_configuration.t
+    -> legacy:options
+    -> path:string
+    -> unit
+    -> (t, Agent_protocol.Error.t) Result.t
+
+  (** Open with the regular on-demand embedded owner and close it when the
+      callback returns. Discover admitted or unavailable entries with the
+      initialized connection and the shared [Agent_client.Catalog] methods.
+      Session creation uses the host's returned definition and workspace IDs.
+      As with [with_local_host], an explicit [local_policy] binds to the same
+      store-owned operator and conflicts with separate project sources.
+      Callback-owned clients must retire before returning. *)
+  val with_host
+    :  t
+    -> sw:Eio.Switch.t
+    -> env:Eio_unix.Stdenv.base
+    -> ?daemon_options:Daemon.options
+    -> ?local_policy:Config_validator.Embedded_local.t
+    -> f:(host -> ('a, Agent_protocol.Error.t) Result.t)
+    -> unit
+    -> ('a, Agent_protocol.Error.t) Result.t
+end
 
 (** Borrow the host-owned, already initialized local connection on its owning
     Eio domain. Developer and REPL methods are usable only when installed and

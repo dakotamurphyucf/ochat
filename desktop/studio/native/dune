@@ -1,0 +1,64 @@
+(library
+ (name studio_testing_native)
+ (modules developer_dock dock_style testing_view)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  core
+  gpuio
+  studio_testing
+  ochat_desktop_ui
+  ochat.agent_protocol
+  ochat.chatml_source)
+ (preprocess
+  (pps ppx_jane)))
+
+(library
+ (name studio_repl_native)
+ (modules repl_placement repl_view repl_workspace repl_composer repl_ink)
+ (private_modules repl_placement repl_view repl_composer repl_ink)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries bonsai core eio gpuio gpuio.eio studio_repl studio_testing_native
+  ochat_desktop_ui ochat.agent_protocol ochat.chatml ochat.chatml_source)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))
+
+(library
+ (name studio_trace_native)
+ (modules trace_panel trace_view)
+ (private_modules trace_view)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  bonsai
+  core
+  gpuio
+  gpuio.eio
+  jsonaf
+  studio_trace
+  studio_testing_native
+  ochat_desktop_ui
+  ochat.agent_protocol
+  ochat.chatml_source)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))
+
+(library
+ (name studio_workspace_native)
+ (modules workspace_documents)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  bonsai
+  core
+  eio
+  gpuio
+  gpuio.eio
+  ochat.agent_protocol
+  ochat.chatml_source
+  ochat.source
+  studio_workspace_files
+  studio_workspace_sources)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))

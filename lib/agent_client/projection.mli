@@ -12,6 +12,23 @@ val install_snapshot
   -> Agent_protocol.Public.Snapshot.t
   -> t
 
+(** Checks the negotiated count and bytes before retaining the projection.
+    The same budget applies to every subsequent durable reduction. *)
+val install_bounded_snapshot
+  :  ?live_limits:Live_projection.Limits.t
+  -> Agent_protocol.History_budget.t
+  -> Agent_protocol.Public.Snapshot.t
+  -> (t, Agent_protocol.Error.t) result
+
+(** Process-local authority for retained canonical history reads. It survives
+    only contiguous observations known to preserve canonical history and
+    authority. An independently installed snapshot always starts a new basis.
+    Effective inference history would require its own validity rule. *)
+type history_basis
+
+val history_basis : t -> history_basis
+val same_history_basis : t -> history_basis -> bool
+val history_budget : t -> Agent_protocol.History_budget.t option
 val snapshot : t -> Agent_protocol.Public.Snapshot.t
 val synchronization : t -> synchronization
 

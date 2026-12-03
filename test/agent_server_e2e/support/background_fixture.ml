@@ -131,6 +131,7 @@ let attach_after client summary name after_sequence =
          ; requested_mode = Read_write
          ; subscribe = false
          ; after_sequence
+         ; history_budget = None
          ; reclaim_token = None
          ; idempotency_key = key name
          })
@@ -233,7 +234,8 @@ let events_since client session name sequence =
   let _, replay = attach_after client session.summary name (Some sequence) in
   match replay with
   | Events events -> events
-  | Current | Snapshot _ -> failwith "background replay did not return retained events"
+  | Current | Snapshot _ | Bounded_snapshot _ ->
+    failwith "background replay did not return retained events"
 ;;
 
 let events client session name = events_since client session name 0L

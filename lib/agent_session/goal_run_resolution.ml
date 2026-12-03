@@ -76,7 +76,7 @@ let settle index goal =
     current_adverse_hold index goal
 ;;
 
-let plan_catalog catalog ~runs ~hold_for_review =
+let plan_catalog ?(preserve_for_review = fun _ -> false) catalog ~runs ~hold_for_review =
   let open Result.Let_syntax in
   let index = Option.value runs ~default:Run_state.empty in
   let%bind goals =
@@ -85,7 +85,8 @@ let plan_catalog catalog ~runs ~hold_for_review =
       let%bind changed =
         match changed with
         | Some _ -> Ok changed
-        | None -> if hold_for_review then hold goal else Ok None
+        | None ->
+          if hold_for_review && not (preserve_for_review goal) then hold goal else Ok None
       in
       match changed with
       | None -> Ok changes
