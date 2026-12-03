@@ -13,7 +13,7 @@ import time
 from urllib.parse import urlsplit
 
 from runtime_hosts import invoke_from_focus
-from session import choose, enabled_button, focused, set_field, stop_owned, transcript_contains
+from session import choose, enabled_button, field_equals, focused, set_field, stop_owned, transcript_contains
 from smoke import KEY_ESCAPE, TITLE, find, wait, window_dimensions
 from qualification import check_host, digest, write_json
 
@@ -121,14 +121,18 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
             def capture(name):
                 screenshot(mac, output / f"{name}.png", title=TITLE)
 
-            def picker(label, option):
-                node = mac.wait_find(TITLE, label, "AXPopUpButton")
+            def choose_second_profile():
+                label = "Provider profile"
+                role = "AXPopUpButton"
+                node = mac.wait_find(TITLE, label, role)
                 try:
                     mac.set(node, "AXFocused", mac.true)
-                    wait(lambda: focused(mac, label, "AXPopUpButton"), f"focus {label}", child)
-                    panel_key(mac, 49)
-                    panel_key(mac, 115 if option == "first" else 119)
-                    panel_key(mac, 36)
+                    wait(lambda: focused(mac, label, role), f"focus {label}", child)
+                    mac.key(49)  # Space opens the native chooser.
+                    mac.key(119)  # End reaches the fixture's second profile.
+                    mac.key(36)
+                    wait(lambda: field_equals(mac, label, role, "build-subscription"),
+                         "full selected provider profile", child)
                 finally:
                     mac.release(node)
 
@@ -201,7 +205,7 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
                 assert (root / "exchanges-named").read_text() == "1"
                 # Both configured templates must remain independent. Select the other
                 # profile draft, configure it, and explicitly move the host default.
-                picker("Provider profile", "last")
+                choose_second_profile()
                 text("Available to select for this host")
                 begin()
                 text("TEST-ONLY")
