@@ -150,21 +150,35 @@ let disconnected t ~connection =
     wake_observer t)
 ;;
 
-let open_capture t ~request ~selection ~target ~entrypoint =
+let open_capture_checked t ~request ~selection ~target ~entrypoint ~verify =
   with_lock t (fun () ->
     let open Result.Let_syntax in
     let authoring = t.endpoint.authoring in
     let%bind context = Agent_client.Authoring.open_context authoring request in
-    match Run_capture.create ~authoring ~context ~selection ~target ~entrypoint with
-    | Ok capture -> Ok capture
-    | Error _ as failure ->
-      let expected = Context.Expected.of_view context in
-      let _ : (_, _) result =
-        Agent_client.Authoring.close_context
-          authoring
-          (Context.Close_request.create ~expected)
-      in
-      failure)
+    let retained = ref false in
+    Exn.protect
+      ~finally:(fun () ->
+        if not !retained
+        then
+          Eio.Cancel.protect (fun () ->
+            let expected = Context.Expected.of_view context in
+            ignore
+              (Agent_client.Authoring.close_context
+                 authoring
+                 (Context.Close_request.create ~expected)
+               : (_, _) result)))
+      ~f:(fun () ->
+        let%bind () = verify authoring context in
+        let%map capture =
+          Run_capture.create ~authoring ~context ~selection ~target ~entrypoint
+        in
+        retained := true;
+        capture))
+;;
+
+let open_capture t ~request ~selection ~target ~entrypoint =
+  open_capture_checked t ~request ~selection ~target ~entrypoint ~verify:(fun _ _ ->
+    Ok ())
 ;;
 
 let can_submit t kind = Snapshot.can_submit t.snapshot kind

@@ -10,6 +10,8 @@ module Cont = Bonsai.Cont
 module Var = Cont.Expert.Var
 module Effect = Bonsai.Effect
 module P = Agent_protocol
+module Testing = Studio_testing.Testing_service
+module Run = Studio_testing.Run_capture
 
 module Endpoint = struct
   type t =
@@ -49,17 +51,25 @@ let selected_capture project =
       ~environment:project.environment)
 ;;
 
+type prepared =
+  { saved_id : int
+  ; saved : Studio_local_workspace.Saved.t
+  ; run : Run.t
+  ; approval_epoch : int
+  }
+
 type copy =
   { id : int
   ; root : Read.Root.t
   ; mutable directory : string option
   ; mutable members : string list
   ; mutable project : project option
+  ; mutable prepared : prepared option
   }
 
 type connection =
   | Connecting
-  | Ready of Sources.t * Read.Root.t list
+  | Ready of Sources.t * Read.Root.t list * Testing.t option
   | Unavailable of string
 
 type host =
@@ -74,30 +84,59 @@ type host =
   ; mutable approval_epoch : int
   }
 
+module Local = Studio_local_workspace
+module Saved = Local.Saved
+
+type local_project = Local.project =
+  { declaration : Saved.project
+  ; entry : string option
+  ; environment : string option
+  }
+
 type t =
   { app : App.t
   ; documents : Documents.t
+  ; local : Local.t
   ; changes : int Var.t
   ; mutable route : Route.t
   ; mutable available : Endpoint.t list
   ; mutable hosts : host list
   ; mutable active : host option
-  ; mutable serial : int
+  ; next_id : unit -> int
   }
 
-let create app ~clock =
+let create app ~env =
+  let documents = Documents.create app ~clock:env#mono_clock in
+  let changes = Var.create 0 in
+  let changed () = Var.set changes (Var.get changes + 1) in
+  let serial = ref 0 in
+  let next_id () =
+    Int.incr serial;
+    !serial
+  in
+  let local = Local.create app ~env ~documents ~next_id ~changed in
   { app
-  ; documents = Documents.create app ~clock
-  ; changes = Var.create 0
+  ; documents
+  ; local
+  ; changes
   ; route = Library
   ; available = []
   ; hosts = []
   ; active = None
-  ; serial = 0
+  ; next_id
   }
 ;;
 
 let documents t = t.documents
+let file_edits t = Local.file_edits t.local
+let file_target t = Local.file_target t.local
+let pick_local t = Local.pick_local t.local
+let select_local t = Local.select_local t.local
+let can_rename t = Local.can_rename t.local
+let create_chatmd t = Local.create_chatmd t.local
+let rename_chatmd t = Local.rename_chatmd t.local
+let can_capture t = Local.can_capture t.local
+let capture_saved t = Local.capture_saved t.local
 let changes t = Var.value t.changes
 let publish t = Var.set t.changes (Var.get t.changes + 1)
 
@@ -107,7 +146,7 @@ let route_active = function
 ;;
 
 let selected t =
-  if route_active t.route
+  if route_active t.route && not (Local.active t.local)
   then
     Option.filter t.active ~f:(fun host ->
       (not host.suspended) && host.endpoint.current ())
@@ -175,11 +214,12 @@ let start_host t endpoint =
             ~f:(fun () ->
               let%bind client = Sources.create connection in
               let%bind roots = Sources.roots client in
+              let testing = Testing.create connection |> Result.ok in
               let%bind () = Runtime.verify endpoint.runtime in
               Scope.Expert.enqueue scope (fun () ->
                 if endpoint.current ()
                 then (
-                  host.connection <- Ready (client, roots);
+                  host.connection <- Ready (client, roots, testing);
                   publish t));
               let stop, _ = Eio.Promise.create () in
               Eio.Promise.await stop))
@@ -208,7 +248,7 @@ let refresh_authority t =
   if Option.exists t.active ~f:(fun host -> not (host.endpoint.current ()))
   then (
     t.active <- None;
-    Documents.select_copy t.documents None);
+    if not (Local.active t.local) then Documents.select_copy t.documents None);
   if not (List.is_empty retired) then publish t
 ;;
 
@@ -218,7 +258,8 @@ let suspend_borrowed t =
     then (
       host.suspended <- true;
       host.approval_epoch <- host.approval_epoch + 1));
-  if Option.exists t.active ~f:(fun host -> host.suspended)
+  if
+    (not (Local.active t.local)) && Option.exists t.active ~f:(fun host -> host.suspended)
   then Documents.select_copy t.documents None;
   publish t
 ;;
@@ -233,7 +274,9 @@ let confirm_borrowed t runtime =
     publish t)
 ;;
 
-let extend_current_host t = function
+let extend_current_host t endpoint =
+  Local.deactivate t.local;
+  match endpoint with
   | None ->
     t.active <- None;
     Documents.select_copy t.documents None
@@ -261,21 +304,25 @@ let visit t route ~endpoints ~preferred =
     let route_changed = not (Route.equal t.route route) in
     t.route <- route;
     t.available <- endpoints;
+    Local.set_visible t.local ~visible:(route_active route) ~changed_route:route_changed;
     if route_active route
-    then (
-      let existing =
-        Option.map t.active ~f:(fun host -> host.endpoint)
-        |> Option.filter ~f:still_available
-      in
-      let preferred = Option.filter preferred ~f:still_available in
-      let next =
-        match route with
-        | Studio { origin = Some _ } when route_changed -> preferred
-        | Studio { origin = Some _ } -> Option.first_some existing preferred
-        | Studio { origin = None } -> Option.first_some existing (List.hd endpoints)
-        | Library | Runtime_hosts | Conversation _ | Selected_conversation _ -> None
-      in
-      extend_current_host t next)
+    then
+      if Local.active t.local && not (route_changed && Option.is_some preferred)
+      then Local.restore_selection t.local
+      else (
+        let existing =
+          Option.map t.active ~f:(fun host -> host.endpoint)
+          |> Option.filter ~f:still_available
+        in
+        let preferred = Option.filter preferred ~f:still_available in
+        let next =
+          match route with
+          | Studio { origin = Some _ } when route_changed -> preferred
+          | Studio { origin = Some _ } -> Option.first_some existing preferred
+          | Studio { origin = None } -> Option.first_some existing (List.hd endpoints)
+          | Library | Runtime_hosts | Conversation _ | Selected_conversation _ -> None
+        in
+        extend_current_host t next)
     else Documents.select_copy t.documents None;
     publish t)
 ;;
@@ -284,6 +331,12 @@ type view =
   { revision : int
   ; endpoints : Endpoint.t list
   ; endpoint : Endpoint.t option
+  ; local_copies : (string * int) list
+  ; local : (string * int) option
+  ; local_project : local_project option
+  ; saved : Saved.t option
+  ; saved_projects : (string * int) list
+  ; prepared : Run.Summary.t option
   ; roots : Read.Root.t list
   ; root : Read.Root.t option
   ; directory : string option
@@ -296,37 +349,66 @@ type view =
 let view t =
   let host = selected t in
   let copy = Option.bind host ~f:(fun host -> host.copy) in
+  let local = Local.view t.local in
   let roots, busy, message =
-    match host with
-    | None when Option.exists t.active ~f:(fun host -> host.suspended) ->
-      ( []
-      , false
-      , Some "Saved runtime approval is being checked. Select another runtime to browse."
-      )
-    | None when List.length t.hosts >= 4 ->
-      ( []
-      , false
-      , Some
-          "Studio has reached its retained runtime limit. Choose an already open runtime."
-      )
-    | None -> [], false, Some "Connect a runtime with Studio source access."
-    | Some { connection = Connecting; _ } -> [], true, Some "Checking source access…"
-    | Some { connection = Unavailable message; _ } -> [], false, Some message
-    | Some { connection = Ready (_, roots); busy; message; _ } -> roots, busy, message
+    if Option.is_some local.active
+    then [], local.busy, local.message
+    else (
+      match host with
+      | None when Option.exists t.active ~f:(fun host -> host.suspended) ->
+        ( []
+        , false
+        , Some
+            "Saved runtime approval is being checked. Select another runtime to browse." )
+      | None when List.length t.hosts >= 4 ->
+        ( []
+        , false
+        , Some
+            "Studio has reached its retained runtime limit. Choose an already open \
+             runtime." )
+      | None -> [], false, Some "Connect a runtime with Studio source access."
+      | Some { connection = Connecting; _ } -> [], true, Some "Checking source access…"
+      | Some { connection = Unavailable message; _ } -> [], false, Some message
+      | Some { connection = Ready (_, roots, _); busy; message; _ } ->
+        roots, busy, message)
   in
   { revision = Var.get t.changes
   ; endpoints = t.available
   ; endpoint = Option.map host ~f:(fun host -> host.endpoint)
+  ; local_copies = local.copies
+  ; local = local.active
+  ; local_project = local.project
+  ; saved = local.saved
+  ; saved_projects =
+      (match host, copy with
+       | Some { connection = Ready (_, _, Some testing); _ }, Some _
+         when Studio_saved_project.can_prepare testing -> Local.saved_projects t.local
+       | _ -> [])
+  ; prepared =
+      Option.bind (Option.both host copy) ~f:(fun (host, copy) ->
+        Option.bind copy.prepared ~f:(fun prepared ->
+          Option.some_if
+            (Int.equal host.approval_epoch prepared.approval_epoch
+             && Option.exists
+                  (Local.saved_project t.local prepared.saved_id)
+                  ~f:(phys_equal prepared.saved))
+            (Run.summary prepared.run)))
   ; roots
   ; root = Option.map copy ~f:(fun copy -> copy.root)
-  ; directory = Option.bind copy ~f:(fun copy -> copy.directory)
-  ; members = Option.value_map copy ~default:[] ~f:(fun copy -> copy.members)
+  ; directory =
+      (if Option.is_some local.active
+       then local.directory
+       else Option.bind copy ~f:(fun copy -> copy.directory))
+  ; members =
+      (if Option.is_some local.active
+       then local.members
+       else Option.value_map copy ~default:[] ~f:(fun copy -> copy.members))
   ; project =
       Option.bind copy ~f:(fun copy -> copy.project)
       |> Option.map ~f:(fun project ->
         { project with capture = selected_capture project })
   ; busy
-  ; message
+  ; message = Option.first_some local.message message
   }
 ;;
 
@@ -346,6 +428,7 @@ let select_endpoint t endpoint =
       && endpoint.Endpoint.current ()
       && List.exists t.available ~f:(Endpoint.equal endpoint)
     then (
+      Local.cancel_picker t.local;
       extend_current_host t (Some endpoint);
       publish t))
 ;;
@@ -365,7 +448,7 @@ let with_selected t f =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match selected t with
-       | Some ({ busy = false; connection = Ready (client, roots); _ } as host) ->
+       | Some ({ busy = false; connection = Ready (client, roots, _); _ } as host) ->
          Some (host, client, roots)
        | Some _ | None -> None))
     ~f:(function
@@ -474,9 +557,14 @@ let open_root t root =
           ~f:(fun () -> Sources.list_members client ~root ~directory:None)
           ~on_ok:(fun members ->
             Effect.of_thunk (fun () ->
-              t.serial <- t.serial + 1;
               let copy =
-                { id = t.serial; root; directory = None; members; project = None }
+                { id = t.next_id ()
+                ; root
+                ; directory = None
+                ; members
+                ; project = None
+                ; prepared = None
+                }
               in
               host.copies <- copy :: host.copies;
               host.copy <- Some copy;
@@ -484,7 +572,7 @@ let open_root t root =
               publish t))))
 ;;
 
-let browse t directory =
+let browse_host t directory =
   with_copy t (fun host client copy ->
     run
       t
@@ -497,7 +585,7 @@ let browse t directory =
           publish t)))
 ;;
 
-let open_member t member ~on_selected =
+let open_host_member t member ~on_selected =
   with_copy t (fun host client copy ->
     let directory = copy.directory in
     if List.mem copy.members member ~equal:String.equal
@@ -531,7 +619,7 @@ let retire_project host client project =
     ~f:(fun capture -> retire_later host (fun () -> close_capture client capture))
 ;;
 
-let read_project t member =
+let read_host_project t member =
   with_copy t (fun host client copy ->
     if List.mem copy.members member ~equal:String.equal
     then
@@ -557,7 +645,7 @@ let select_project t f =
         publish t)))
 ;;
 
-let select_entry t entry =
+let select_host_entry t entry =
   select_project t (fun project ->
     if
       Option.for_all entry ~f:(fun entry ->
@@ -566,7 +654,7 @@ let select_entry t entry =
     else project)
 ;;
 
-let select_environment t environment =
+let select_host_environment t environment =
   select_project t (fun project ->
     if
       Option.for_all environment ~f:(fun environment ->
@@ -576,6 +664,34 @@ let select_environment t environment =
           ~equal:String.equal)
     then { project with environment }
     else project)
+;;
+
+let browse (t : t) directory =
+  if Local.active t.local then Local.browse t.local directory else browse_host t directory
+;;
+
+let open_member (t : t) member ~on_selected =
+  if Local.active t.local
+  then Local.open_member t.local member ~on_selected
+  else open_host_member t member ~on_selected
+;;
+
+let read_project (t : t) member =
+  if Local.active t.local
+  then Local.read_project t.local member
+  else read_host_project t member
+;;
+
+let select_entry (t : t) entry =
+  if Local.active t.local
+  then Local.select_entry t.local entry
+  else select_host_entry t entry
+;;
+
+let select_environment (t : t) environment =
+  if Local.active t.local
+  then Local.select_environment t.local environment
+  else select_host_environment t environment
 ;;
 
 let open_project t =
@@ -600,6 +716,43 @@ let open_project t =
             retire_project host client (Some project);
             copy.project <- Some { project with capture = Some capture };
             publish t)))
+;;
+
+let prepare_saved t id =
+  with_copy t (fun host _ copy ->
+    match host.connection, Local.saved_project t.local id with
+    | Ready (_, _, Some testing), Some saved when Studio_saved_project.has_entry saved ->
+      let retire capture = ignore (Run.close capture : (unit, P.Error.t) result) in
+      let approval_epoch = host.approval_epoch in
+      let still_selected () =
+        is_copy t host copy
+        && Int.equal host.approval_epoch approval_epoch
+        && Option.exists (Local.saved_project t.local id) ~f:(phys_equal saved)
+      in
+      run
+        ~describe_error:(fun error ->
+          match error.P.Error.code with
+          | Conflict ->
+            "The host capture differs from the saved working copy. Review both versions."
+          | _ -> read_failed error)
+        ~discard:retire
+        t
+        host
+        ~f:(fun () ->
+          if still_selected ()
+          then Studio_saved_project.prepare testing ~root:copy.root saved
+          else Error (studio_unavailable "The selected saved capture changed."))
+        ~on_ok:(fun capture ->
+          Effect.of_thunk (fun () ->
+            if still_selected ()
+            then (
+              Option.iter copy.prepared ~f:(fun previous ->
+                retire_later host (fun () -> retire previous.run));
+              copy.prepared
+              <- Some { saved_id = id; saved; run = capture; approval_epoch };
+              publish t)
+            else retire_later host (fun () -> retire capture)))
+    | _ -> Effect.Ignore)
 ;;
 
 let open_captured t source_id ~on_selected =

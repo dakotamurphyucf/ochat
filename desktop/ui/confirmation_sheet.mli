@@ -32,7 +32,8 @@ type appearance =
     a single footer divider.
     [body_max_height] limits scrolling to the body and keeps the actions visible.
     [promote_cancel] highlights the safe action at the trailing edge and keeps
-    it first in native focus order. *)
+    it first in native focus order. [focus_cancel] keeps standard action styling
+    and focuses Cancel ahead of body actions in an alert. *)
 val create_with_content
   :  key:Gpuio.Key.t
   -> title:string
@@ -47,6 +48,7 @@ val create_with_content
   -> content:'action Gpuio.View.t
   -> ?cancel_label:string
   -> ?promote_cancel:bool
+  -> ?focus_cancel:bool
   -> cancel:(unit -> 'action)
   -> confirm_label:string
   -> confirm:(unit -> 'action)

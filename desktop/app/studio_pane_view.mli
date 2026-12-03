@@ -15,6 +15,7 @@ val render
   -> overlaid:bool
   -> notice:string option
   -> on_selected:(unit -> Ochat_desktop_ui.Workbench.action)
+  -> choose_folder:(unit -> Ochat_desktop_ui.Workbench.action)
   -> close:(unit -> Ochat_desktop_ui.Workbench.action)
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t
 
