@@ -61,6 +61,24 @@ independently.
 [Session handle](../../lib/agent_client/session_handle.mli) ·
 [Reconnect](../../lib/agent_client/reconnect.mli)
 
+## Change the model or reasoning effort
+
+Open the conversation and select the model name beside the composer. Its
+accessibility label is **Open model configuration**. In a narrow window,
+open **Session inspector** and look for
+**Model configuration**. **Effective** shows the settings for the current
+request. Choose an available model and reasoning combination from **Next
+request model** and wait for **Saved for the next request**.
+
+For example, while a request is running with low reasoning, you can select
+high reasoning for the next request. The running request finishes with low
+reasoning. Your unsent text stays in the composer. When you send it, the new
+request uses high reasoning and **Effective** reflects that choice.
+
+The embedded runtime or named daemon serving the conversation determines
+which combinations are available. See the
+[host configuration guide](../agent-server/configuration.md#session-model-and-reasoning-choices).
+
 ## Queue a follow-up or answer an approval
 
 While a turn is running, choose **After current** to wait until it finishes.
