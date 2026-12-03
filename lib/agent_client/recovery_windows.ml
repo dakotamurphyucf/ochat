@@ -207,23 +207,51 @@ module Note_shares = struct
 end
 
 module Selected = struct
-  type t = endpoint
+  type t = Connection.Selected_session.t
 
-  let create selected = Selected selected
-  let enable = enable_on
-  let list = list_on
-  let query = query_on
-  let read_text = read_text_on
-  let read_asset = read_asset_on
-  let inspect_rollover = inspect_rollover_on
-  let request_rollover = request_rollover_on
-  let followup = followup_on
+  let create selected = selected
+  let enable selected = enable_on (Selected selected)
+  let list selected = list_on (Selected selected)
+  let query selected = query_on (Selected selected)
+  let read_text selected = read_text_on (Selected selected)
+  let read_asset selected = read_asset_on (Selected selected)
+  let inspect_rollover selected = inspect_rollover_on (Selected selected)
+  let request_rollover selected = request_rollover_on (Selected selected)
+  let followup selected = followup_on (Selected selected)
+
+  module Owned_notes = struct
+    module Wire = P.Recovery_note_read
+
+    let execute selected request =
+      let open Result.Let_syntax in
+      let%bind result =
+        Connection.Selected_session.request selected (Recovery_owned_notes request)
+      in
+      match result with
+      | Recovery_owned_notes result ->
+        let%map () = Wire.Response.validate result ~request in
+        result
+      | _ -> Error (P.Error.invalid_request "unexpected owned recovery note reply")
+    ;;
+
+    let list endpoint source =
+      match%bind.Result execute endpoint (List source) with
+      | Listed { catalog_revision; notes } -> Ok (catalog_revision, notes)
+      | Contents _ -> Error (P.Error.invalid_request "expected owned note list")
+    ;;
+
+    let read endpoint source selection =
+      match%bind.Result execute endpoint (Read (source, selection)) with
+      | Contents { text; _ } -> Ok text
+      | Listed _ -> Error (P.Error.invalid_request "expected owned note contents")
+    ;;
+  end
 
   module Note_shares = struct
     module Wire = Note_shares_on.Wire
 
-    let inspect = Note_shares_on.inspect
-    let create = Note_shares_on.create
-    let revoke = Note_shares_on.revoke
+    let inspect selected = Note_shares_on.inspect (Selected selected)
+    let create selected = Note_shares_on.create (Selected selected)
+    let revoke selected = Note_shares_on.revoke (Selected selected)
   end
 end

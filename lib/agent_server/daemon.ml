@@ -2107,6 +2107,7 @@ let compose
       | Recovery_windows _
       | Recovery_status _
       | Recovery_history _
+      | Recovery_owned_notes _
       | Recovery_range _
       | Recovery_asset_read _
       | Goal_query _

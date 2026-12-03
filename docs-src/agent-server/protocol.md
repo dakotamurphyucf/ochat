@@ -159,6 +159,8 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.recovery.status` | `Recovery_rollover_control.Inspect` | `session.transcript.read` and session visibility | Inspect the current window, capacity evidence, offered actions and transition receipt. |
 | `session.recovery.rollover` | `Recovery_rollover_control.Request` | `session.message.send`, transcript visibility and current writer | Submit or retry against an expected window and revision. Forcing a rollover also requires configuration administration. |
 | `session.recovery.followup` | `Recovery_followup` | `session.message.send`, transcript visibility and current owner writer | Inspect the successor phase or apply an action at the exact current window and revision. Negotiate `recovery.followup_control`. |
+| `session.recovery.notes.list_owned` | `Recovery_note_read.Request.List` | Current attachment and `session.transcript.read` | List the selected session’s private note metadata and catalog revision. |
+| `session.recovery.notes.read_owned` | `Recovery_note_read.Request.Read` | Current attachment and `session.transcript.read` | Explicitly open one current note by ID and revision. |
 | `session.recovery.notes.inspect` | `Recovery_note_share_control.Request` | `grant.manage` and `session.transcript.read`, source owner writer | Read revision metadata for grant management or an exact note path. |
 | `session.recovery.notes.share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Grant one recipient access to a specific note revision until the supplied expiry. |
 | `session.recovery.notes.revoke_share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Revoke the specified grant and return its receipt. |
@@ -555,6 +557,20 @@ or an exactly-once external-execution guarantee. Keys are nonempty, up to 256 ch
 characters or `-_.:/`. Revision preconditions and idempotency solve different
 problems. Acknowledgement is not terminal model/tool completion, and durability
 depends on selected flush mode. No exactly-once external side-effect guarantee.
+
+## Read a session’s recovery notes
+
+Negotiate `recovery.note_read` and attach to the source session with transcript
+access. In the OCaml client, `Recovery_windows.Selected.Owned_notes.list` returns
+the current catalog revision and each note’s virtual path, exact revision, ID,
+and UTF-8 byte length. To open a note, pass its selection to `Owned_notes.read`.
+A read-only attachment can perform both operations.
+
+The host rechecks the original operator, attachment, session generation and
+current catalog or note revision before releasing a response. After a revision
+conflict, refresh the list and explicitly open the new revision. Reconnecting
+requires a fresh attachment. Opening another session’s shared note requires its
+separate grant.
 
 ## Explicit instruction selection
 

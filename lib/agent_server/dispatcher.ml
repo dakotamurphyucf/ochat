@@ -101,7 +101,17 @@ let recurrence_query_limits =
     Agent_protocol.Recurrence_query.max_envelope_bytes
 ;;
 
+let owned_note_method name =
+  List.mem Agent_protocol.Recovery_note_read.Request.methods name ~equal:String.equal
+;;
+
+let owned_note_limits =
+  query_envelope_limits ~max_depth:16 ~max_fields:1024 ~max_nodes:1536
+    Agent_protocol.Recovery_note_read.max_envelope_bytes
+;;
+
 let recovery_method name =
+  owned_note_method name ||
   String.equal name Agent_protocol.Recovery_query.Enable.method_name
   || String.equal name Agent_protocol.Recovery_query.List_windows.method_name
   || String.equal name Agent_protocol.Recovery_history_request.method_name
@@ -163,6 +173,7 @@ let operator_query_limits method_ =
   then Some ("Recovery", asset_read_limits)
   else if recovery_control_method method_
   then Some ("Recovery", recovery_control_limits)
+  else if owned_note_method method_ then Some ("Recovery note", owned_note_limits)
   else if recovery_note_share_method method_
   then Some ("Recovery note share", recovery_note_share_limits)
   else if recovery_method method_

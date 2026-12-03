@@ -3486,6 +3486,7 @@ type t =
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Request.t[@sexp.opaque])
   | Goal_query of (Goal_query.Request.t[@sexp.opaque])
   | Goal_control of (Goal_control.Request.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Request.t[@sexp.opaque])
@@ -10629,6 +10630,7 @@ type t =
   | Recovery_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.Reply.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Response.t[@sexp.opaque])
+  | Recovery_owned_notes of (Recovery_note_read.Response.t[@sexp.opaque])
   | Goal_query of (Goal_query.Result.t[@sexp.opaque])
   | Goal_control of (Goal_control.Result.t[@sexp.opaque])
   | Recurrence_query of (Recurrence_query.Result.t[@sexp.opaque])
@@ -13107,6 +13109,71 @@ val to_json : t -> Jsonaf.t
 val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 ```
 
+## recovery_note_read
+
+[implementation](../../lib/agent_protocol/recovery_note_read.ml) · [interface](../../lib/agent_protocol/recovery_note_read.mli)
+
+```ocaml
+(** Selected-session reads of the current owned note catalog. Only an explicit
+    read returns text. A reference to a different session is never followed. *)
+module Share = Recovery_note_share_control
+
+val feature : string
+val max_notes : int
+val max_note_bytes : int
+val max_envelope_bytes : int
+
+(** Shared with durable note admission. Preserves UTF-8 bytes and line endings. *)
+val validate_text : string -> (unit, Protocol_error.t) result
+
+module Request : sig
+  type t =
+    | List of Share.Source.t
+    | Read of Share.Source.t * Share.Selection.t
+
+  val source : t -> Share.Source.t
+  val methods : string list
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_params : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+end
+
+module Metadata : sig
+  type t = private
+    { selection : Share.Selection.t
+    ; path : Share.Path.t
+    ; byte_length : int
+    }
+
+  val create
+    :  Share.Selection.t
+    -> path:Share.Path.t
+    -> byte_length:int
+    -> (t, Protocol_error.t) result
+end
+
+module Response : sig
+  type t = private
+    | Listed of
+        { catalog_revision : int64
+        ; notes : Metadata.t list
+        }
+    | Contents of
+        { selection : Share.Selection.t
+        ; text : string
+        }
+
+  (** Metadata is unique by ID and in strictly ascending path order. *)
+  val listed : catalog_revision:int64 -> Metadata.t list -> (t, Protocol_error.t) result
+
+  val contents : Share.Selection.t -> string -> (t, Protocol_error.t) result
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_method_and_json : method_:string -> Jsonaf.t -> (t, Protocol_error.t) result
+  val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+end
+```
+
 ## recovery_note_share_control
 
 [implementation](../../lib/agent_protocol/recovery_note_share_control.ml) · [interface](../../lib/agent_protocol/recovery_note_share_control.mli)
@@ -13123,6 +13190,8 @@ module Path : sig
 
   val of_string : string -> (t, Protocol_error.t) result
   val to_string : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Selection : sig
@@ -13132,6 +13201,8 @@ module Selection : sig
     }
 
   val create : id:int64 -> revision:int64 -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 (** The opaque route accepted by the selected recipient tool. The route
@@ -13164,6 +13235,12 @@ module Source : sig
     -> attachment_id:Id.Attachment.t
     -> expected_generation:int
     -> (t, Protocol_error.t) result
+
+  val names : string list
+  val fields : t -> (string * Jsonaf.t) list
+  val of_fields : Json_codec.fields -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Basis : sig

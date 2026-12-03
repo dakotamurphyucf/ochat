@@ -54,6 +54,7 @@ let required_scope = function
   | Session_list _
   | Session_get _
   | Session_attach _
+  | Recovery_owned_notes _
   | Session_attach_observed _
   | Session_detach _
   | Session_renew_owner _

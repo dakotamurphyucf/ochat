@@ -251,6 +251,7 @@
   instruction_operator_service
   recovery_window_operator
   recovery_followup_operator
+  recovery_note_read_operator
   recovery_note_share_operator
   command_handler
   observed_session_attach
