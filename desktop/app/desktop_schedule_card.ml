@@ -7,6 +7,7 @@ module Theme = Desktop_theme
 
 let px = Length.px_exn
 let style = Style.create_exn
+let key = Key.of_string_exn
 let gap n = style [ Gap (px n); Min_width (px 0.) ]
 let muted text = Theme.text ~size:12. ~tone:Muted text
 let heading text = Theme.text ~size:13. ~weight:650 text

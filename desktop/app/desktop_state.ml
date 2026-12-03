@@ -1919,7 +1919,7 @@ let has_owned_work t =
   || Pool.exists t.owned ~origin:local_origin ~f:Conversation.may_own_work
 ;;
 
-let has_schedule_receipt t = Pool.exists t.owned ~f:Conversation.has_schedule_receipt
+let has_schedule_receipt t = Pool.exists_any t.owned ~f:Conversation.has_schedule_receipt
 
 let quit_confirmation t =
   if Windows.confirming_quit t.windows
