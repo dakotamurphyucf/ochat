@@ -155,6 +155,17 @@ let configure env root session_id (config : Server.Config.t) =
   }
 ;;
 
+(* The test advances through several days of host time while its client runs in
+   real time. Keep the fixture's ordinary writer lease valid across those advances. *)
+let daemon_options =
+  let options = Daemon.default_options in
+  let owner_lease_duration_ms = 7 * 24 * 60 * 60 * 1_000 in
+  { options with
+    timing = { options.timing with owner_lease_duration_ms }
+  ; factory_limits = { options.factory_limits with owner_lease_duration_ms }
+  }
+;;
+
 let clock (env : Eio_unix.Stdenv.base) =
   let base =
     time "2030-01-01T00:00:00Z" |> Time_ns.to_span_since_epoch |> Time_ns.Span.to_sec
