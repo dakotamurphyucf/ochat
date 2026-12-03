@@ -386,6 +386,11 @@ module Selected : sig
         Agent_protocol.History.Id.t
         -> Agent_protocol.Pending_query.Outcome.t read
     | Configuration : Agent_protocol.Session_configuration.t read
+    | Configuration_options :
+        { generation : int
+        ; revision : int64
+        }
+        -> Agent_protocol.Session_configuration_options.t read
 
   type _ write =
     | Start : { queue_if_limited : bool } -> Agent_protocol.Session.t write

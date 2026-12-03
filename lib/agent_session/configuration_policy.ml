@@ -14,6 +14,12 @@ type t =
       -> (Inference_runtime.Context.t, Agent_protocol.Error.t) Result.t
   }
 
+let history (state : Session_state.t) =
+  History_codec.all_of_protocol
+    (state.conversation.canonical_history
+     @ List.map state.conversation.deferred_user_entries ~f:Pending_input_document.entry)
+;;
+
 let invalid _ =
   Agent_protocol.Error.invalid_request
     "selected model/settings or retained history are incompatible"

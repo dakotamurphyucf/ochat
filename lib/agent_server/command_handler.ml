@@ -52,6 +52,7 @@ type t =
   ; start_queue : Agent_session.Start_queue.t
   ; idempotency_store : Agent_store.Idempotency_store.t
   ; provider_operator : Provider_operator_port.t option
+  ; configuration_choices : Configuration_choices.t option
   ; dependency_administration : Dependency_administration.t option
   ; dependency_receipts : Dependency_update_receipt.t
   ; seed_factory : Session_factory.t option
@@ -125,6 +126,7 @@ let create
       ~prepare_session_start
       ~workspace_retained
       ~provider_operator
+      ~configuration_choices
       ~dependency_administration
       ~prepare_administration
   =
@@ -167,6 +169,7 @@ let create
     [ ( Agent_protocol.Provider_operator.observed_feature
       , Option.exists provider_operator ~f:Provider_operator_port.supports_observed )
     ; Agent_protocol.History_budget.feature, true
+    ; Agent_protocol.Session_configuration_options.feature, Option.is_some seed_factory
     ; Agent_protocol.Session_lifecycle.Observed_attach.feature, true
     ; Agent_protocol.Session_lifecycle.Retained_delete.feature, true
     ; Agent_protocol.Recovery_query.Features.windows, Option.is_some seed_factory
@@ -270,6 +273,7 @@ let create
   ; start_queue
   ; idempotency_store
   ; provider_operator
+  ; configuration_choices
   ; idempotency_mutex
   ; dependency_administration
   ; dependency_receipts
@@ -658,6 +662,7 @@ let idempotency = function
   | Session_list _
   | Session_get _
   | Session_configuration_get _
+  | Session_configuration_options _
   | Session_inference_summary _
   | Session_inference_observations _
   | Session_export _
@@ -2396,6 +2401,108 @@ let handle_configuration_get t context request =
   Agent_protocol.Method_result.Session_configuration_get view
 ;;
 
+let handle_configuration_options
+      t
+      ~on_release
+      ~actor
+      ~agent_actor
+      context
+      (request : Agent_protocol.Session_configuration_options.Request.t)
+  =
+  let module P = Agent_protocol in
+  let module S = Agent_session in
+  let module Observation = S.Session_actor.Resource_observation in
+  let open Result.Let_syntax in
+  let principal = Connection_context.principal context in
+  let%bind lease =
+    match Connection_context.authoring_negotiation context with
+    | Some lease
+      when Connection_context.Authoring_negotiation.selected
+             lease
+             P.Session_configuration_options.feature -> Ok lease
+    | Some _ | None ->
+      Error
+        (error Incompatible_protocol "session configuration options were not negotiated")
+  in
+  let check_authority () =
+    let%bind () =
+      if
+        Operator_authorization.is_current actor
+        && Connection_context.current_authoring_negotiation context lease
+      then Ok ()
+      else
+        Error
+          (error Permission_denied "configuration observation is no longer authorized")
+    in
+    require_connection_attachment
+      context
+      ~session_id:request.session_id
+      ~attachment_id:request.attachment_id
+  in
+  let%bind () = check_authority () in
+  let%bind factory =
+    Result.of_option
+      t.seed_factory
+      ~error:(error Incompatible_protocol "session configuration options are unavailable")
+  in
+  let%bind entry =
+    Result.of_option
+      (Session_registry.find t.registry request.session_id)
+      ~error:(error Lease_stale "attachment is stale; attach to the session again")
+  in
+  let%bind observation = S.Session_actor.observe_resource_state entry.actor in
+  let visible state =
+    if
+      state_visible_to principal state
+      && List.exists state.S.Session_state.attachments ~f:(fun attachment ->
+        P.Id.Attachment.equal attachment.id request.attachment_id)
+    then Ok ()
+    else Error (error Permission_denied "session or attachment is no longer visible")
+  in
+  let current_state () =
+    let%bind () = check_authority () in
+    let%bind current = Observation.check_current observation in
+    let%bind () =
+      match Session_registry.find t.registry request.session_id with
+      | Some current when phys_equal current.actor entry.actor -> Ok ()
+      | Some _ | None -> Error (error Conflict "session configuration attachment changed")
+    in
+    let%map () = visible current in
+    current
+  in
+  let state = Observation.state observation in
+  let%bind () = visible state in
+  let now () =
+    Eio.Time.now (Eio.Stdenv.clock t.env)
+    |> Time_ns.Span.of_sec
+    |> Time_ns.of_span_since_epoch
+    |> P.Timestamp.of_time_ns
+  in
+  let can_edit state =
+    P.Principal.has_scope principal Send_messages
+    && Result.is_ok
+         (S.Writer_attachment.require state ~attachment_id:request.attachment_id ~now)
+  in
+  let readiness target =
+    match t.provider_operator, agent_actor with
+    | Some provider, Some actor ->
+      Provider_operator_port.configuration_readiness provider ~actor target
+    | _ -> P.Session_configuration_options.Unknown, fun () -> true
+  in
+  let%map options, check =
+    Configuration_options_service.observe
+      ~request
+      ~state
+      ~current_state
+      ~can_edit
+      ~declarations:t.configuration_choices
+      ~policy:(Session_factory.configuration_policy factory)
+      ~readiness
+  in
+  on_release check;
+  P.Method_result.Session_configuration_options options
+;;
+
 let handle_configuration_update
       t
       ?prepared_writer
@@ -3377,6 +3484,7 @@ let prepared_writer_attachment command =
   | Activity_list _
   | Session_work _
   | Session_configuration_get _
+  | Session_configuration_options _
   | Session_get _
   | Session_inference_summary _
   | Session_inference_observations _
@@ -3702,6 +3810,8 @@ let dispatch_authorized
     Instruction_operator_service.execute service ~actor ~context request
     |> Result.map ~f:(fun result -> Agent_protocol.Method_result.Instructions result)
   | Session_configuration_get request -> handle_configuration_get t context request
+  | Session_configuration_options request ->
+    handle_configuration_options t ~on_release ~actor ~agent_actor context request
   | Session_configuration_update request ->
     handle_configuration_update t ?prepared_writer context command_audit request
   | Session_run_start request ->
@@ -3840,6 +3950,7 @@ let command_session_id = function
   | Instructions request ->
     Some (Agent_protocol.Instruction_control.Request.session_id request)
   | Session_configuration_get request -> Some request.session_id
+  | Session_configuration_options request -> Some request.session_id
   | Session_configuration_update request -> Some request.session_id
   | Session_inference_summary request -> Some request.session_id
   | Session_inference_observations request -> Some request.session_id
@@ -4087,6 +4198,7 @@ let receipt_summary ~session_id result =
   | Session_list _
   | Session_get _
   | Session_configuration_get _
+  | Session_configuration_options _
   | Session_inference_summary _
   | Session_inference_observations _
   | Session_export _
@@ -4802,6 +4914,10 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
        | _ -> outcome)
     | Ok _, Ok _, None ->
       (match command, !release with
+       | Session_configuration_options _, Some check ->
+         let%bind () = check () in
+         on_release check;
+         outcome
        | Session_get request, Some check
          when Option.is_some (subscribed_history_request request) ->
          let%bind () = check () in

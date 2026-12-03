@@ -11,6 +11,11 @@ type _ read =
   | Pending_inputs : P.Page.Request.t -> P.Pending_query.View.t read
   | Pending_input : P.History.Id.t -> P.Pending_query.Outcome.t read
   | Configuration : P.Session_configuration.t read
+  | Configuration_options :
+      { generation : int
+      ; revision : int64
+      }
+      -> P.Session_configuration_options.t read
 
 type _ write =
   | Start : { queue_if_limited : bool } -> P.Session.t write

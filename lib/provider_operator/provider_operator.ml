@@ -1279,6 +1279,11 @@ let begin_login t ~actor request =
     request
 ;;
 
+let authorizes_status t ~actor ~profile =
+  Result.is_ok (check t actor Status profile)
+  && Result.is_ok (Profile_admin.find_template t.profiles profile)
+;;
+
 let status t ~actor request = status_impl t ~actor ~include_access:false request
 
 let logout t ~actor ~sw request =

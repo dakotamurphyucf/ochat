@@ -18,6 +18,9 @@ type t =
       -> (Inference_runtime.Context.t, Agent_protocol.Error.t) Result.t
   }
 
+(** Prepare the canonical and deferred inputs that a future root can adopt. *)
+val history : Session_state.t -> (History_entry.t list, Agent_protocol.Error.t) Result.t
+
 (** Resolve/approve outside the mailbox, check retained opaque history, then
     explicit options via adapter preparation without dispatch. The returned
     Context supplies the existing pure current-binding check at final admission.

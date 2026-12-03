@@ -97,6 +97,7 @@ let server_config ~project_sources data_root =
     ; session_helpers = []
     ; authoring_packages = []
     ; authoring_budget = None
+    ; configuration_choices = None
     ; developer = None
     ; project_sources
     ; authoring_project_access = None
@@ -484,6 +485,7 @@ let initialize connection =
         ; Agent_protocol.Recovery_query.Features.windows
         ; Agent_protocol.Recovery_rollover_control.feature
         ; Agent_protocol.Recovery_followup.feature
+        ; Agent_protocol.Session_configuration_options.feature
         ]
       ~event_encodings:[ Json ]
       ~max_inbound_event_bytes:(16 * 1024 * 1024)
@@ -813,7 +815,15 @@ module Local_catalog = struct
 
   let invalid_config = configuration_diagnostics ~configuration:"Local catalog"
 
-  let create ~env ?project_sources ~(legacy : options) ~prompts ~workspaces () =
+  let create
+        ~env
+        ?project_sources
+        ?configuration_choices
+        ~(legacy : options)
+        ~prompts
+        ~workspaces
+        ()
+    =
     let open Result.Let_syntax in
     let%bind root = Local_storage.durable_root legacy.storage ~home:legacy.home in
     let%bind root =
@@ -834,7 +844,7 @@ module Local_catalog = struct
       Config_validator.extend_local_catalog ~env primary ~prompts ~workspaces
       |> Result.map_error ~f:invalid_config
     in
-    { config
+    { config = { config with server = { config.server with configuration_choices } }
     ; home = legacy.home
     ; tool_dir = legacy.tool_dir
     ; event_capacity = legacy.event_capacity
@@ -844,10 +854,13 @@ module Local_catalog = struct
 
   let load ~env ?project_sources ~legacy ~path () =
     let open Result.Let_syntax in
-    let%bind workspaces, prompts =
-      Config_validator.load_local_catalog ~env ~path |> Result.map_error ~f:invalid_config
+    let%bind workspaces, prompts, configuration_choices =
+      Config_validator.load_local_catalog_with_choices ~env ~path
+      |> Result.map_error ~f:invalid_config
     in
-    let%map catalog = create ~env ?project_sources ~legacy ~prompts ~workspaces () in
+    let%map catalog =
+      create ~env ?project_sources ?configuration_choices ~legacy ~prompts ~workspaces ()
+    in
     let required_catalog_prompts =
       List.filter_map prompts ~f:(fun prompt ->
         if prompt.Config.Prompt.enabled

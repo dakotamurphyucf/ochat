@@ -60,6 +60,10 @@ val create
   -> environment:Environment_source.t list
   -> (t, DTO.Error.t) Result.t
 
+(** Nonyielding authorization for the exact declared profile. Obtains no
+    lifecycle status and reads no credential material. *)
+val authorizes_status : t -> actor:Actor.t -> profile:DTO.Profile_id.t -> bool
+
 val status
   :  t
   -> actor:Actor.t

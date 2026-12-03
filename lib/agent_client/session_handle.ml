@@ -77,7 +77,8 @@ let initialize
     ~implementation_version
     ~features:
       (Agent_protocol.Inference_query.Features.all
-       @ [ Agent_protocol.Recovery_query.Features.windows
+       @ [ Agent_protocol.Session_configuration_options.feature
+         ; Agent_protocol.Recovery_query.Features.windows
          ; Agent_protocol.Recovery_history_request.feature
          ; Agent_protocol.Recovery_text_range.feature
          ; Agent_protocol.Recovery_asset_read.feature
@@ -1506,6 +1507,33 @@ module Selected = struct
     | Pending_inputs page -> pending_inputs_on t.handle ~request_on page
     | Pending_input id -> pending_input_on t.handle ~request_on id
     | Configuration -> configuration_on t.handle ~request_on
+    | Configuration_options { generation; revision } ->
+      let open Result.Let_syntax in
+      let conflict =
+        P.Error.create
+          Conflict
+          ~message:"configuration options belong to a different observation"
+          ~retryable:false
+          ()
+      in
+      let%bind () = if Int.equal generation t.generation then Ok () else Error conflict in
+      let%bind result =
+        request_on
+          (Session_configuration_options
+             { session_id = t.handle.session_id
+             ; attachment_id = t.attachment_id
+             ; generation
+             ; revision
+             })
+      in
+      (match result with
+       | Session_configuration_options options ->
+         if
+           Int.equal options.generation generation
+           && Int64.equal options.revision revision
+         then Ok options
+         else Error conflict
+       | _ -> Error (P.Error.invalid_request "unexpected configuration options result"))
   ;;
 
   type 'a prepared =

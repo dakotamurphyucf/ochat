@@ -30,6 +30,7 @@ type t =
   | Activity_list of Activity_query.t
   | Session_work of Session_work.Query.t
   | Session_configuration_get of Session_configuration.Get_request.t
+  | Session_configuration_options of Session_configuration_options.Request.t
   | Session_configuration_update of Session_configuration.Update_request.t
   | Instructions of (Instruction_control.Request.t[@sexp.opaque])
   | Recovery_enable of (Recovery_query.Enable.t[@sexp.opaque])

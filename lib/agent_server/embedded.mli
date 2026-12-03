@@ -166,6 +166,7 @@ module Local_catalog : sig
   val create
     :  env:Eio_unix.Stdenv.base
     -> ?project_sources:Project_source_configuration.t
+    -> ?configuration_choices:Configuration_choices.t
     -> legacy:options
     -> prompts:Config.Prompt.t list
     -> workspaces:Config.Workspace.t list

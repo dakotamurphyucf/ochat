@@ -25,7 +25,8 @@ let required_scope = function
        | Agent_protocol.Instruction_control.Request.Inspect _ | Refresh _ | Capture _ ->
          Agent_protocol.Scope.View_session_transcript
        | Activate _ | Remove _ -> Send_messages)
-  | Session_configuration_get _ -> Some Agent_protocol.Scope.View_session_transcript
+  | Session_configuration_get _ | Session_configuration_options _ ->
+    Some Agent_protocol.Scope.View_session_transcript
   | Session_configuration_update _ -> Some Agent_protocol.Scope.Send_messages
   | Session_inference_summary _ -> None
   | Session_inference_observations _ -> Some Agent_protocol.Scope.View_session_transcript

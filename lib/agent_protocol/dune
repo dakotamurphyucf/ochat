@@ -124,6 +124,7 @@
   session_catalog_query
 
   session_configuration
+  session_configuration_options
   session
   session_seed
   session_catalog
