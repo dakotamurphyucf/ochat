@@ -1,6 +1,28 @@
 open! Core
 module J = Json_codec
 
+module Operator_input = struct
+  type t =
+    { checkpoint : Id.Moderator_execution.t
+    ; reason : Goal_text.Reason.t
+    }
+  [@@deriving equal]
+
+  let feature = "sessions.run_operator_input_checkpoint.v1"
+
+  let validate t =
+    Extension_codec.validate_id
+      Id.Moderator_execution.to_json
+      Id.Moderator_execution.of_json
+      t.checkpoint
+  ;;
+
+  let create ~checkpoint ~reason =
+    let t = { checkpoint; reason } in
+    Result.map (validate t) ~f:(fun () -> t)
+  ;;
+end
+
 module Occurrence = struct
   type t =
     | Job_completion of
@@ -19,6 +41,7 @@ module Occurrence = struct
         ; delivery_id : Id.Delivery.t
         ; creator : Job.launch_owner
         }
+    | Operator_input of Operator_input.t
   [@@deriving equal]
 
   let creator_to_json = function
@@ -54,6 +77,7 @@ module Occurrence = struct
   ;;
 
   let validate = function
+    | Operator_input checkpoint -> Operator_input.validate checkpoint
     | Job_completion { job_id; attempt } ->
       let open Result.Let_syntax in
       let%bind () = Extension_codec.validate_id Id.Job.to_json Id.Job.of_json job_id in
@@ -101,6 +125,12 @@ module Occurrence = struct
   ;;
 
   let to_json = function
+    | Operator_input { checkpoint; reason } ->
+      `Object
+        [ "kind", `String "operator_input"
+        ; "checkpoint", Id.Moderator_execution.to_json checkpoint
+        ; "reason", Goal_text.Reason.to_json reason
+        ]
     | Job_completion { job_id; attempt } ->
       `Object
         [ "kind", `String "job_completion"
@@ -143,6 +173,12 @@ module Occurrence = struct
     let%bind f = J.fields json in
     let%bind kind = J.required_as f "kind" J.string in
     match kind with
+    | "operator_input" ->
+      let%bind () = Extension_codec.closed f [ "kind"; "checkpoint"; "reason" ] in
+      let%bind checkpoint = J.required_as f "checkpoint" Id.Moderator_execution.of_json in
+      let%bind reason = J.required_as f "reason" Goal_text.Reason.of_json in
+      let%map checkpoint = Operator_input.create ~checkpoint ~reason in
+      Operator_input checkpoint
     | "job_completion" ->
       let%bind job_id = J.required_as f "job_id" Id.Job.of_json in
       let%map attempt = J.required_as f "attempt" nonnegative in
@@ -181,6 +217,12 @@ type t =
   ; occurrence : Occurrence.t
   }
 [@@deriving equal]
+
+let operator_input t =
+  match t.occurrence with
+  | Operator_input checkpoint -> Some checkpoint
+  | Job_completion _ | Delivered_timer _ | Subscription_delivery _ -> None
+;;
 
 let validate t =
   let open Result.Let_syntax in

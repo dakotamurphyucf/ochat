@@ -155,7 +155,7 @@ recursive type. `moderator_data_mappings` adds Item, Context and Tool_call plus
 their five data aliases on the two moderator surfaces.
 `host_effect_mappings` adds Log, Turn and each surface's exact Tool exports.
 Runtime control, background work and invocation-context mappings complete
-`Coverage.reviewed_mappings`: all 609 compiler-binding targets across the four
+`Coverage.reviewed_mappings`: all 611 compiler-binding targets across the four
 extension surfaces. To update a pin, review the changed contract or
 topic closure and its relevant behavior tests first; regenerating pins on each
 build would defeat this check. Authoring-context service construction also audits

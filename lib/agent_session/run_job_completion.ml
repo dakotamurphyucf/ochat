@@ -9,7 +9,7 @@ let exact_wait (run : P.Run.t) (job : P.Job.t) =
        P.Id.Job.equal job_id job.id
        && Int.equal attempt job.attempt
        && Int.equal wake.source.generation job.generation
-     | Delivered_timer _ | Subscription_delivery _ -> false)
+     | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> false)
   | Admitted | Active | Terminal _ -> false
 ;;
 
@@ -382,7 +382,7 @@ let cancel_queued ?startup_run (state : Session_state.t) ~job ~now =
                          | Subscription _
                          | Delivery _
                          | Moderator_execution _ ) -> false)
-                 | Delivered_timer _ | Subscription_delivery _ -> false)
+                 | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> false)
               | Admitted | Active | Terminal _ -> false
             in
             if waiting

@@ -21057,7 +21057,7 @@ module Goal_wake_consumer = struct
       (match wake.Agent_protocol.Run_wake.occurrence with
        | Job_completion { job_id; attempt } ->
          enqueue_latest_job t runtime execution state job_id attempt
-       | Delivered_timer _ | Subscription_delivery _ ->
+       | Delivered_timer _ | Subscription_delivery _ | Operator_input _ ->
          Error (conflict "Goal Job wake changed occurrence"))
   ;;
 
@@ -21191,7 +21191,8 @@ module Goal_wake_consumer = struct
            run_queue_head t runtime execution
          | Job_completion _ ->
            let%bind () = enqueue_job t runtime execution state wake in
-           run_queue_head t runtime execution)
+           run_queue_head t runtime execution
+         | Operator_input _ -> Error (conflict "operator input is not an automatic wake"))
       | Waiting _ | Terminal _ | Admitted | Active ->
         (* The actual finisher validates a new Wait or writes the same genuine
            Finish aggregate. No second producer is enqueued after lifecycle use. *)

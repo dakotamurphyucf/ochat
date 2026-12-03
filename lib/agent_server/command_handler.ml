@@ -183,6 +183,7 @@ let create
     ; Agent_protocol.Recovery_note_shared_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_note_share_control.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_note_delivery_control.feature, Option.is_some seed_factory
+    ; Agent_protocol.Run_wake.Operator_input.feature, true
     ; Agent_protocol.Goal_query.Features.inspect, Option.is_some goal_read
     ; Agent_protocol.Goal_control.Features.control, Option.is_some goal_operator
     ; Agent_protocol.Recurrence_query.Features.inspect, Option.is_some recurrence_read
@@ -1612,11 +1613,20 @@ let pending_service t context =
 ;;
 
 let run_read_service t ~actor context =
+  let module Negotiation = Connection_context.Authoring_negotiation in
   let open Result.Let_syntax in
+  let checkpoint_feature =
+    Option.filter (Connection_context.authoring_negotiation context) ~f:(fun lease ->
+      Negotiation.selected lease Agent_protocol.Run_wake.Operator_input.feature)
+  in
   let current () =
-    if Operator_authorization.is_current actor
-    then Ok ()
-    else Error (error Permission_denied "run inspection authority expired or was revoked")
+    if not (Operator_authorization.is_current actor)
+    then Error (error Permission_denied "run inspection authority expired or was revoked")
+    else if
+      Option.exists checkpoint_feature ~f:(fun lease ->
+        not (Connection_context.current_authoring_negotiation context lease))
+    then Error (error Incompatible_protocol "run inspection feature selection changed")
+    else Ok ()
   in
   let%bind () = current () in
   let read session_id =
@@ -1626,6 +1636,7 @@ let run_read_service t ~actor context =
     state
   in
   Run_read_service.create
+    ~operator_input_checkpoint:(Option.is_some checkpoint_feature)
     (Connection_context.principal context)
     ~server_id:(Agent_store.Session_store.server_id t.session_store)
     ~read

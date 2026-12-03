@@ -90,6 +90,7 @@ let initialize
          ; Agent_protocol.Recovery_note_shared_read.feature
          ; Agent_protocol.Recovery_note_share_control.feature
          ; Agent_protocol.Recovery_note_delivery_control.feature
+         ; Agent_protocol.Run_wake.Operator_input.feature
          ; Agent_protocol.Goal_query.Features.inspect
          ; Agent_protocol.Goal_control.Features.control
          ; Agent_protocol.Recurrence_query.Features.inspect

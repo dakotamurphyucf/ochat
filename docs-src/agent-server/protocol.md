@@ -1098,6 +1098,17 @@ owned occurrence proofs, pending action intent and retained admission/terminal
 receipts when available. Receipt absence does not rewrite the committed lifecycle.
 An unavailable lookup is not evidence that the host terminated a run.
 
+A client can request `sessions.run_operator_input_checkpoint.v1` in Initialize.
+A selected connection can read a waiting Run with an `operator_input` occurrence
+containing the host-issued checkpoint ID and bounded authored reason. Existing
+Run scopes and visibility still apply. A client that does not select the feature
+receives `unavailable` for a lookup of that Run and its listing omits the affected
+row. Automatic waits keep their existing representation. Goal inspection still
+reports the associated Run as Waiting. Ordinary Goal Resume preserves the wait
+and supplies no operator input. On restart, the host preserves a passive wait
+only while the same Goal, source installation, completed callback, and fully
+settled owned work still prove it. Generation replacement retires the old wait.
+
 Result references retain exact operation history IDs or job generation/attempt,
 actual terminal outcome and artifact metadata. A failed first attempt can remain
 referenced while a second attempt runs; it is not a successful run completion.

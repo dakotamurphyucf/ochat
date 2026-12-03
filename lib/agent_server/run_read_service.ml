@@ -4,6 +4,7 @@ module A = Agent_session
 
 type t =
   { principal : P.Principal.t
+  ; operator_input_checkpoint : bool
   ; server_id : P.Id.Server.t
   ; read : P.Id.Session.t -> (A.Session_state.t, P.Error.t) result
   ; pagination : Pagination.t
@@ -29,11 +30,20 @@ let can_view principal ~run_owner =
       || P.Principal.has_scope principal Administer_configuration)
 ;;
 
-let create principal ~server_id ~read ~pagination =
-  if has_scope principal then Ok { principal; server_id; read; pagination } else denied ()
+let create ?(operator_input_checkpoint = false) principal ~server_id ~read ~pagination =
+  if has_scope principal
+  then Ok { principal; operator_input_checkpoint; server_id; read; pagination }
+  else denied ()
 ;;
 
-let visible t (run : P.Run.t) = can_view t.principal ~run_owner:run.principal_id
+let visible t (run : P.Run.t) =
+  can_view t.principal ~run_owner:run.principal_id
+  &&
+  match run.lifecycle with
+  | Waiting wake ->
+    t.operator_input_checkpoint || Option.is_none (P.Run_wake.operator_input wake)
+  | Admitted | Active | Terminal _ -> true
+;;
 
 let read t reference =
   let open Result.Let_syntax in
