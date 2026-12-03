@@ -14,6 +14,7 @@ type access =
   { basis : unit -> basis option
   ; visible : unit -> bool
   ; changed : unit -> unit
+  ; now : unit -> Mtime.t
   ; after : float -> (unit -> unit) -> unit
   ; read :
       'a.
@@ -40,12 +41,12 @@ val mount : owner -> t
 val hide : t -> unit
 val observe : t -> access -> unit
 
-type disclosure =
+type disclosure = Desktop_recovery_note_disclosure.selection =
   | Owned of Share.Selection.t
   | Received of Share.Reference.t
 [@@deriving equal]
 
-type body =
+type body = Desktop_recovery_note_disclosure.body =
   | Closed
   | Opening of disclosure
   | Open of disclosure * string

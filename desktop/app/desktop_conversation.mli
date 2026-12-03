@@ -52,6 +52,7 @@ val mount
   :  owned
   -> window:Gpuio_eio.App.Window.t
   -> sleep:(float -> unit)
+  -> note_clock:Eio.Time.Mono.ty Eio.Time.Mono.t
   -> verify_read:verify_read option
   -> draft:Desktop_drafts.Entry.t option
   -> expected_generation:int option

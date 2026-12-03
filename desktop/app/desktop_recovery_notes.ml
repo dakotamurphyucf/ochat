@@ -5,6 +5,7 @@ module Delivery = P.Recovery_note_delivery_control
 module Read = P.Recovery_note_read
 module Client = Agent_client.Recovery_windows.Selected
 module Requests = Desktop_recovery_note_requests
+module Disclosure = Desktop_recovery_note_disclosure
 module Effect = Bonsai.Effect
 
 type basis =
@@ -16,6 +17,7 @@ type access =
   { basis : unit -> basis option
   ; visible : unit -> bool
   ; changed : unit -> unit
+  ; now : unit -> Mtime.t
   ; after : float -> (unit -> unit) -> unit
   ; read :
       'a.
@@ -31,12 +33,13 @@ type access =
       -> unit
   }
 
-type disclosure =
+type disclosure = Disclosure.selection =
   | Owned of Share.Selection.t
   | Received of Share.Reference.t
-[@@deriving equal]
 
-type body =
+let equal_disclosure = Disclosure.equal_selection
+
+type body = Disclosure.body =
   | Closed
   | Opening of disclosure
   | Open of disclosure * string
@@ -114,10 +117,7 @@ type t =
   ; mutable loading : bool
   ; mutable form : form option
   ; mutable form_id : int
-  ; mutable body : body
-  ; mutable body_version : int
-  ; mutable last_verified : P.Timestamp.t option
-  ; mutable ticking : bool
+  ; disclosure : Disclosure.t
   ; mutable notice : string option
   }
 
@@ -132,19 +132,12 @@ let mount owner =
   ; loading = false
   ; form = None
   ; form_id = 0
-  ; body = Closed
-  ; body_version = 0
-  ; last_verified = None
-  ; ticking = false
+  ; disclosure = Disclosure.create ()
   ; notice = None
   }
 ;;
 
-let clear_body t =
-  t.body <- Closed;
-  t.body_version <- t.body_version + 1;
-  t.last_verified <- None
-;;
+let clear_body t = Disclosure.close t.disclosure
 
 let hide t =
   t.epoch <- t.epoch + 1;
@@ -152,7 +145,6 @@ let hide t =
   t.catalog <- None;
   t.loading <- false;
   t.form <- None;
-  t.ticking <- false;
   t.notice <- None;
   clear_body t
 ;;
@@ -226,12 +218,7 @@ let can_open (catalog : catalog) = function
 
 let update_outline t catalog =
   t.catalog <- Some catalog;
-  match t.body with
-  | Closed -> ()
-  | Opening disclosure | Open (disclosure, _) ->
-    if can_open catalog disclosure
-    then t.last_verified <- Some (P.Timestamp.now ())
-    else clear_body t
+  Disclosure.reconcile t.disclosure ~allowed:(can_open catalog)
 ;;
 
 let rec refresh_basis ?(retry = true) t access basis =
@@ -281,107 +268,65 @@ let refresh t access =
       access.changed ()))
 ;;
 
-let lease_current t =
-  Option.exists t.last_verified ~f:(fun observed ->
-    let elapsed = P.Timestamp.diff_ns (P.Timestamp.now ()) observed in
-    Int64.(elapsed >= 0L && elapsed < 3_000_000_000L))
-;;
-
-let verify_disclosure client source = function
-  | Owned selection ->
-    let%map.Result _, notes = Client.Owned_notes.list client source in
-    List.exists notes ~f:(fun note -> Share.Selection.equal note.selection selection)
-  | Received reference ->
-    let%map.Result notes = Requests.list_received client source in
-    List.exists notes ~f:(fun note ->
-      Share.Reference.equal note.reference reference && unexpired note.expires_at)
-;;
-
-let rec verify_displayed t access basis =
-  if not t.ticking
-  then (
-    t.ticking <- true;
-    let epoch = t.epoch in
-    access.after 1. (fun () ->
-      if Int.equal t.epoch epoch
-      then (
-        t.ticking <- false;
-        if is_current t access basis epoch
+let disclosure_access t access basis : Disclosure.access =
+  let epoch = t.epoch in
+  let current () = is_current t access basis epoch in
+  let allowed selection =
+    Option.exists t.catalog ~f:(fun catalog -> can_open catalog selection)
+    &&
+    match selection with
+    | Owned _ -> basis.permissions.owned
+    | Received _ -> basis.permissions.read_shared
+  in
+  let read selection ~still_selected ~apply =
+    access.read ~still_selected ~apply (fun client ->
+      match selection with
+      | Owned selection -> Client.Owned_notes.read client basis.source selection
+      | Received reference ->
+        let%map.Result reply =
+          Client.read_shared_note
+            client
+            P.Recovery_note_shared_read.Request.{ recipient = basis.source; reference }
+        in
+        reply.text)
+  in
+  let verify selection ~still_selected ~apply =
+    access.read ~still_selected ~apply (fun client ->
+      match selection with
+      | Owned selection ->
+        let%map.Result _, notes = Client.Owned_notes.list client basis.source in
+        List.exists notes ~f:(fun note -> Share.Selection.equal note.selection selection)
+      | Received reference ->
+        let%map.Result notes = Requests.list_received client basis.source in
+        List.exists notes ~f:(fun note ->
+          Share.Reference.equal note.reference reference && unexpired note.expires_at))
+  in
+  { current
+  ; allowed
+  ; read
+  ; verify
+  ; now = access.now
+  ; after = access.after
+  ; changed = access.changed
+  ; read_failed =
+      (fun () ->
+        if current ()
         then (
-          match t.body with
-          | Closed | Opening _ -> ()
-          | Open (selection, _) ->
-            if not (lease_current t)
-            then (
-              clear_body t;
-              refresh_basis t access basis;
-              access.changed ())
-            else (
-              let version = t.body_version in
-              let still_selected () =
-                is_current t access basis epoch && Int.equal version t.body_version
-              in
-              access.read
-                ~still_selected
-                (fun client -> verify_disclosure client basis.source selection)
-                ~apply:(fun result ->
-                  if still_selected ()
-                  then (
-                    (match result with
-                     | Ok true -> t.last_verified <- Some (P.Timestamp.now ())
-                     | Ok false | Error _ ->
-                       clear_body t;
-                       refresh_basis t access basis);
-                    access.changed ()));
-              verify_displayed t access basis)))))
+          t.notice
+          <- Some "This recovery note is no longer available. Refresh to check access.";
+          refresh_basis t access basis))
+  ; access_lost = (fun () -> if current () then refresh_basis t access basis)
+  }
 ;;
 
 let disclose t access selection =
   Effect.of_thunk (fun () ->
-    match applicable t access, t.catalog with
-    | Some basis, Some catalog
-      when can_open catalog selection
-           &&
-           match selection with
-           | Owned _ -> basis.permissions.owned
-           | Received _ -> basis.permissions.read_shared ->
-      clear_body t;
-      t.body <- Opening selection;
-      t.notice <- None;
-      let epoch = t.epoch
-      and version = t.body_version in
-      let still_selected () =
-        is_current t access basis epoch && Int.equal version t.body_version
-      in
-      let request client =
-        match selection with
-        | Owned selection -> Client.Owned_notes.read client basis.source selection
-        | Received reference ->
-          let open Result.Let_syntax in
-          let%map reply =
-            Client.read_shared_note
-              client
-              P.Recovery_note_shared_read.Request.{ recipient = basis.source; reference }
-          in
-          reply.text
-      in
-      access.read ~still_selected request ~apply:(fun result ->
-        if still_selected ()
-        then (
-          match result with
-          | Ok body when Option.exists t.catalog ~f:(fun c -> can_open c selection) ->
-            t.body <- Open (selection, body);
-            t.last_verified <- Some (P.Timestamp.now ());
-            verify_displayed t access basis;
-            access.changed ()
-          | Error _ | Ok _ ->
-            clear_body t;
-            t.notice
-            <- Some "This recovery note is no longer available. Refresh to check access.";
-            refresh_basis t access basis;
-            access.changed ()));
-      access.changed ()
-    | _ -> ())
+    Option.iter (applicable t access) ~f:(fun basis ->
+      let disclosure = disclosure_access t access basis in
+      if disclosure.allowed selection
+      then (
+        t.notice <- None;
+        Disclosure.read t.disclosure disclosure selection)))
 ;;
 
 let close_body t access =
@@ -423,13 +368,6 @@ let present t access =
       Option.value_map catalog.catalog ~default:(None, []) ~f:(fun (revision, notes) ->
         Some revision, notes)
     in
-    let body =
-      match t.body with
-      | Closed -> Closed
-      | Opening selection when can_open catalog selection -> t.body
-      | Open (selection, _) when can_open catalog selection && lease_current t -> t.body
-      | _ -> Closed
-    in
     Notes
       { catalog_revision
       ; owned
@@ -439,7 +377,7 @@ let present t access =
           List.filter catalog.received ~f:(fun value -> unexpired value.expires_at)
       ; can_read_shared = basis.permissions.read_shared
       ; can_manage = Option.is_some catalog.management && not (has_receipt t.owner)
-      ; body
+      ; body = Disclosure.present t.disclosure (disclosure_access t access basis)
       ; message = Option.first_some t.notice catalog.issue
       ; management_available = basis.permissions.manage
       ; checking_receipt = t.owner.writing

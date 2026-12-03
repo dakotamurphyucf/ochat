@@ -699,8 +699,16 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
     in
     retire_view t;
     let sleep = Eio.Time.sleep (Eio.Stdenv.clock t.env) in
+    let note_clock = Eio.Stdenv.mono_clock t.env in
     match
-      Conversation.mount owned ~window ~sleep ~verify_read ~draft ~expected_generation
+      Conversation.mount
+        owned
+        ~window
+        ~sleep
+        ~note_clock
+        ~verify_read
+        ~draft
+        ~expected_generation
     with
     | Error error -> failed t ~title:"Session view unavailable" error
     | Ok mounted ->

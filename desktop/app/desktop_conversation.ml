@@ -89,6 +89,7 @@ and t =
   ; prompt_upgrade : Desktop_prompt_upgrade.t
   ; instructions : Instructions.t
   ; notes : Notes.t
+  ; note_clock : Eio.Time.Mono.ty Eio.Time.Mono.t
   ; sleep : float -> unit
   }
 
@@ -127,7 +128,7 @@ let own
   }
 ;;
 
-let mount owned ~window ~sleep ~verify_read ~draft ~expected_generation =
+let mount owned ~window ~sleep ~note_clock ~verify_read ~draft ~expected_generation =
   let open Result.Let_syntax in
   let%map binding = Controller.bind (Desktop_session.controller owned.local) in
   let editable, draft =
@@ -162,6 +163,7 @@ let mount owned ~window ~sleep ~verify_read ~draft ~expected_generation =
     ; prompt_upgrade = Desktop_prompt_upgrade.mount owned.prompt_upgrade_owner
     ; instructions = Instructions.mount owned.instructions_owner
     ; notes = Notes.mount owned.notes_owner
+    ; note_clock
     ; sleep
     }
   in
@@ -1579,11 +1581,12 @@ let note_access t : Notes.access =
       (fun () ->
         current t && Inspector_state.section_visible (D.Entry.inspector t.draft) Recovery)
   ; changed = (fun () -> publish t)
+  ; now = (fun () -> Eio.Time.Mono.now t.note_clock)
   ; after =
       (fun delay f ->
         run
           t.owned
-          ~f:(fun () -> t.sleep delay)
+          ~f:(fun () -> Eio.Time.Mono.sleep t.note_clock delay)
           ~deliver:(fun _ ->
             f ();
             Effect.Ignore)

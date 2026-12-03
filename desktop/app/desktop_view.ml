@@ -619,7 +619,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             in
             let notes =
               Option.bind (State.mounted t) ~f:(fun mounted ->
-                Desktop_recovery_notes_view.sheet mounted ~resources ~compact)
+                Desktop_recovery_note_sheet.render mounted ~resources ~compact)
             in
             Option.first_some
               stop
