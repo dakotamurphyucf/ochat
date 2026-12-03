@@ -48,7 +48,15 @@ val hide : t -> unit
 val observe : t -> access -> unit
 val offers : t -> access -> F.Offer.t list
 val can_start : t -> access -> F.Offer.t -> bool
-val start : t -> access -> F.Offer.t -> finished:(string option -> unit) -> unit
+
+val start
+  :  t
+  -> access
+  -> F.Offer.t
+  -> still_confirmed:(unit -> bool)
+  -> finished:(string option -> unit)
+  -> unit
+
 val receipt : t -> access -> receipt option
 val check_receipt : t -> access -> unit
 

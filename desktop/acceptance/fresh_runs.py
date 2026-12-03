@@ -197,6 +197,12 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             click("Start run")
             wait(lambda: enabled("Check fresh Run receipt"), "lost actual admission holds the original")
             capture("original")
+            session.dock_quit(Mac, binary, child)
+            wait(lambda: seen("Keep OChat open to check the original session request"),
+                 "the named parent still owns the unresolved fresh intent")
+            click("Keep OChat open")
+            wait(lambda: seen(PARENT) and enabled("Check fresh Run receipt"),
+                 "keeping the app open preserves the original parent and intent")
             click("Check fresh Run receipt")
             wait(lambda: enabled("Open child Run"), "matching original child and Run receipt")
             facts = faults.facts()

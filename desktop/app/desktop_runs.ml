@@ -619,14 +619,19 @@ let submit_fresh t access (form : Form.t) =
   | Fresh offer, Some fresh when can_submit t access form ->
     form.submitting <- true;
     form.issue <- None;
-    Fresh.start t.fresh fresh offer ~finished:(fun issue ->
-      if current t access form
-      then (
-        match issue with
-        | None -> t.form <- None
-        | Some _ ->
-          form.submitting <- false;
-          form.issue <- issue))
+    Fresh.start
+      t.fresh
+      fresh
+      offer
+      ~still_confirmed:(fun () -> current t access form)
+      ~finished:(fun issue ->
+        if current t access form
+        then (
+          match issue with
+          | None -> t.form <- None
+          | Some _ ->
+            form.submitting <- false;
+            form.issue <- issue))
   | _ -> ()
 ;;
 

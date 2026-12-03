@@ -141,7 +141,7 @@ let remember owner entry (receipt : F.Receipt.t) =
     owner.admitted <- Some entry
 ;;
 
-let start t access offer ~finished =
+let start t access offer ~still_confirmed ~finished =
   if can_start t access offer
   then
     Option.iter (access.current ()) ~f:(fun scope ->
@@ -159,7 +159,7 @@ let start t access offer ~finished =
         in
         t.owner.pending <- Some entry;
         access.changed ();
-        let still_selected () = current access scope in
+        let still_selected () = current access scope && still_confirmed () in
         let result_receipt = function
           | Response (Ok (F.Outcome.Admitted receipt | Partial (receipt, _))) ->
             Some receipt
