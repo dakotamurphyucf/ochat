@@ -299,6 +299,16 @@ let features =
       ; "test/chatml_semantics/domain_tests.ml"
       ; "test/chatml_semantics/provisional_tests.ml"
       ] )
+  ; ( "scope.checked_binding_navigation"
+    , "A certified source selection identifies one checked binding and its distinct \
+       recorded use sites"
+    , [ "lib/chatml_semantics/chatml_semantic_query.ml"
+      ; "lib/chatml_semantics/chatml_semantic_snapshot.ml"
+      ]
+    , "chatml.inference"
+    , [ "test/chatml_semantics/authoring_query_tests.ml"
+      ; "docs-src/agent-server/protocol.md"
+      ] )
   ; ( "types.module_interfaces"
     , "Transparent interfaces check fixed-arity universal schemes and shared weak types"
     , [ "lib/chatml/chatml_module_signature.ml"
@@ -546,9 +556,9 @@ let implementation_sources =
   ; ( "lib/chatml_semantics/chatml_semantic_publication.ml"
     , "195777ec3f4f5b476fec049fe24774362db638277bda7202c1fdadbdbfc32d09" )
   ; ( "lib/chatml_semantics/chatml_semantic_query.ml"
-    , "2a8b718f84bee6caf8ba9b0f8268eda73fab087ec16a5e70fa5b99b9ea0e78f0" )
+    , "44ebf60c715c00aca6316518a20c0c327adea9c44ed86d3ff9c56e5fec85f4db" )
   ; ( "lib/chatml_semantics/chatml_semantic_snapshot.ml"
-    , "343fef2b5374fc4fe059a22831abb3db65f7bc2937e166d67db80a172265e4a7" )
+    , "19ab25681ba54dcbc19c866c5eb5f5fc29bf4983be3a014accbe0aa8508e79fe" )
   ; ( "lib/chatml_semantics/chatml_semantics.ml"
     , "72fa76851ebc603db4fcb269c06f52520e46cc876f24f3e28bab35e8b97a74c4" )
   ]

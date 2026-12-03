@@ -366,6 +366,22 @@ let shared_features =
       ; "test/authoring_installation/installation_tests.ml"
       ; "docs-src/design/chatml-authoring-services.md"
       ] )
+  ; ( "execution.authoring_binding_navigation"
+    , "Negotiated checked navigation projects owned declaration and reference sites, \
+       reauthorizes current access, and binds continuation to the actor and unchanged \
+       snapshot"
+    , [ "lib/agent_server/authoring_context_service_core.ml"
+      ; "lib/agent_server/authoring_installation.ml"
+      ; "lib/agent_server/command_handler.ml"
+      ; "lib/agent_server/authoring_semantic_query.ml"
+      ; "lib/agent_server/authoring_semantic_service.ml"
+      ; "lib/agent_server/pagination.ml"
+      ]
+    , "runtime.execution"
+    , [ "test/authoring_context_service/analysis_tests.ml"
+      ; "test/authoring_context_service/service_tests.ml"
+      ; "docs-src/agent-server/protocol.md"
+      ] )
   ; ( "execution.trace"
     , "Optional bounded source-owned event prefix, final outcome custody and unchanged \
        execution, effects and cancellation"
@@ -1276,7 +1292,7 @@ let implementation_sources =
   ; ( "lib/agent_server/dispatcher.ml"
     , "e56adaa7893d653e94548e85d57a70e675daa0f72b974a0b2984ee776d94dc1c" )
   ; ( "lib/agent_server/authoring_installation.ml"
-    , "107736f1fb6d511bfff8a14bb208952951e7680e8ee111b348e45a02c6257ce9" )
+    , "dea1c48210c3effc0979e4658b3f412ee28b0d30b84bbcb950f5c0c5fea5b833" )
   ; ( "lib/agent_server/connection_context.ml"
     , "37eee62b4b07e8e4a4349c842f0a387025e70b69633e01c0b536a991d31244df" )
   ; ( "lib/agent_server/startup_cleanup.ml"
@@ -1344,7 +1360,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "c1af0d14925aa42c8c90ff1da03d39b8fc66a9fc9f2ffb063cb056eaba8f27a9" )
+    , "2be6dd3b46f22882dc252c985e1efb9249e0d4e89aecddd4dc0abde5a317f5e5" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"
@@ -1604,9 +1620,15 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_historical_source.ml"
     , "57397ec74cd606e528c2c5954fe150decc65834cee02504bd3e3b67e3ccce0c5" )
   ; ( "lib/agent_server/authoring_context_service_core.ml"
-    , "6161283a3d6f31540a2cd75e52e2caea7099269ead4a2953a63a864b000ae5da" )
+    , "9e4f74f01c5927040ea4e503220a2de91c8eeefd126152fd76edac4d23b9900a" )
   ; ( "lib/agent_server/authoring_context_service.ml"
     , "514a11a719d6156fcda7bb5c71348a17b45c3863ab5f966baa5053c93d29213c" )
+  ; ( "lib/agent_server/authoring_semantic_query.ml"
+    , "d8538f021183ce4931ee3ff0ad729364d363a657c8c2b7a84f6bd73424236dd4" )
+  ; ( "lib/agent_server/authoring_semantic_service.ml"
+    , "6142072a0447b9ddd9da0500a92cdbcbcdc0e495a2f001c6622b35e3829abc4e" )
+  ; ( "lib/agent_server/pagination.ml"
+    , "a0aacb552a4f811dccd6612204d26b6a6d3b98544763685fdf9966636c144317" )
   ; ( "lib/agent_server/authoring_host_policy.ml"
     , "b48f6f6c86b47207bf134b535edf388a44fa4d9a7bbf59953b4b91a7f1bde30c" )
   ; ( "lib/agent_server/authoring_upload_host.ml"
