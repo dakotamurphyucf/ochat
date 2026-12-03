@@ -17,6 +17,7 @@ module Icon : sig
     | Workspace
     | Messages
     | Runtime
+    | Cpu
     | Circle_alert
     | Flask_conical
     | Activity

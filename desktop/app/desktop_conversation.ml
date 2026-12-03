@@ -54,6 +54,7 @@ type owned =
   ; mutable uncertain_submission : submission option
   ; mutable commands : int
   ; mutable cancelling : bool
+  ; configuration_owner : Desktop_configuration.owner
   }
 
 and observation =
@@ -78,6 +79,7 @@ and t =
   ; mutable history_reveal : P.History.Window_request.anchor option
   ; mutable history_pending : bool
   ; input_workflow : Input_workflow.t
+  ; configuration : Desktop_configuration.t
   }
 
 let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~describe_error =
@@ -97,6 +99,7 @@ let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~descri
   ; uncertain_submission = None
   ; commands = 0
   ; cancelling = false
+  ; configuration_owner = Desktop_configuration.own ()
   }
 ;;
 
@@ -128,6 +131,7 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
     ; history_reveal = None
     ; history_pending = false
     ; input_workflow = Input_workflow.create ()
+    ; configuration = Desktop_configuration.mount owned.configuration_owner
     }
   in
   owned.view <- Some view;
@@ -205,6 +209,7 @@ let refresh_observation t =
 ;;
 
 let suspend_observation t =
+  Desktop_configuration.hide t.configuration;
   match t.observation with
   | Live -> ()
   | Borrowed { state; _ } -> state := None
@@ -230,22 +235,6 @@ let reference t = t.owned.reference
 let agent t = t.owned.agent
 let workspace t = t.owned.workspace
 let host_name t = t.owned.host_name
-
-let inspector t observation =
-  let details =
-    Details.observe
-      ~reference:(reference t)
-      ~labels:t.owned.inspector_labels
-      ~host_name:(P.Session_ref.server_id (reference t), host_name t)
-      observation
-  in
-  Inspector.create
-    ~state:(D.Entry.inspector t.draft)
-    ~details
-    ~current:(fun () -> current t)
-    ~changed:t.owned.changed
-;;
-
 let close owned = Desktop_session.close owned.local
 
 let may_own_work owned =
@@ -452,18 +441,19 @@ let can_reattach mounted =
 
 let general_receipts mounted state =
   List.filter (Controller.State.pending state) ~f:(fun token ->
-    not
-      (Option.exists (D.Entry.pending_edit mounted.draft) ~f:(fun saved ->
-         match saved.status with
-         | Uncertain original -> phys_equal original token
-         | Review
-         | Issuing
-         | Conflict _
-         | Rejected _
-         | Unconfirmed
-         | Check_committed_item
-         | Adopted _
-         | Gone _ -> false)))
+    (not (Controller.Pending.is_configuration_update token))
+    && not
+         (Option.exists (D.Entry.pending_edit mounted.draft) ~f:(fun saved ->
+            match saved.status with
+            | Uncertain original -> phys_equal original token
+            | Review
+            | Issuing
+            | Conflict _
+            | Rejected _
+            | Unconfirmed
+            | Check_committed_item
+            | Adopted _
+            | Gone _ -> false)))
 ;;
 
 let can_reconcile mounted =
@@ -1014,6 +1004,106 @@ let observe_input t = Input_workflow.observe t.input_workflow (input_access t)
 
 let input_presentation t =
   Input_workflow.present t.input_workflow (input_access t) ~timing:(queueing t)
+;;
+
+let configuration_access t : Desktop_configuration.access =
+  let selected_actions = input_access t in
+  let fail () =
+    P.Error.invalid_request "Configuration observation is no longer current."
+  in
+  let read ~apply =
+    let binding = t.binding in
+    let f () =
+      let open Result.Let_syntax in
+      let%bind selected =
+        Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding
+      in
+      let generation = Controller.Selected.generation selected in
+      let query : type a. a C.Reconnect.Selected.read -> (a, P.Error.t) result =
+        fun command ->
+        let%bind request = Controller.Selected.read selected command in
+        Option.value
+          (Controller.Request.await request ~for_binding:binding)
+          ~default:(Error (fail ()))
+      in
+      let rec observe retries =
+        let%bind configuration = query Configuration in
+        match
+          query (Configuration_options { generation; revision = configuration.revision })
+        with
+        | Ok options ->
+          Ok { Desktop_configuration.generation; configuration; options = Some options }
+        | Error { code = Incompatible_protocol; _ } ->
+          Ok { Desktop_configuration.generation; configuration; options = None }
+        | Error { code = Conflict; _ } when retries > 0 -> observe (retries - 1)
+        | Error error -> Error error
+      in
+      let%map observed = observe 1 in
+      selected, observed
+    in
+    let deliver = function
+      | Ok (Ok (selected, observed)) ->
+        publish_read t ~apply:(fun verified ->
+          if current t
+          then
+            apply
+              (Result.bind verified ~f:(fun () ->
+                 if Controller.Selected.is_current selected
+                 then Ok observed
+                 else Error (fail ()))));
+        Effect.Ignore
+      | Ok (Error error) ->
+        if current t then apply (Error error);
+        Effect.Ignore
+      | Error _ ->
+        if current t then apply (Error (fail ()));
+        Effect.Ignore
+    in
+    run t.owned ~f ~deliver ~on_refused:(fun () -> apply (Error (fail ())))
+  in
+  { projection = selected_actions.projection
+  ; visible = (fun () -> Inspector_state.details_visible (D.Entry.inspector t.draft))
+  ; changed = (fun () -> publish t)
+  ; pending =
+      (fun () ->
+        Option.bind (state t) ~f:(fun state ->
+          List.find
+            (Controller.State.pending state)
+            ~f:Controller.Pending.is_configuration_update))
+  ; can_write = selected_actions.can_write
+  ; read
+  ; write =
+      (fun command ~on_accept ~finish ->
+        selected_actions.write command ~on_accept ~record:finish ~apply:ignore)
+  ; reconcile =
+      (fun token ~finish -> selected_actions.reconcile token ~record:finish ~apply:ignore)
+  ; reference = reference t
+  }
+;;
+
+let observe_configuration t =
+  Desktop_configuration.observe t.configuration (configuration_access t)
+;;
+
+let configuration t =
+  Desktop_configuration.present t.configuration (configuration_access t)
+;;
+
+let inspector t observation =
+  let details =
+    Details.observe
+      ~reference:(reference t)
+      ~labels:t.owned.inspector_labels
+      ~host_name:(P.Session_ref.server_id (reference t), host_name t)
+      observation
+  in
+  Inspector.create
+    ~state:(D.Entry.inspector t.draft)
+    ~details
+    ~current:(fun () -> current t)
+    ~changed:(fun () ->
+      observe_configuration t;
+      publish t)
 ;;
 
 let pending_form t = Input_workflow.form t.input_workflow (input_access t)

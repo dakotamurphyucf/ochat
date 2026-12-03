@@ -19,6 +19,7 @@ module Pending : sig
 
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val is_send : t -> bool
+  val is_configuration_update : t -> bool
   val is_permission_response : t -> id:Agent_protocol.Id.Permission.t -> bool
 end
 

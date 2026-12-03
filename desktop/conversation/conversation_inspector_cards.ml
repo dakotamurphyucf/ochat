@@ -207,7 +207,7 @@ let unavailable title detail =
     [ Theme.text ~size:13. ~weight:650 title; Theme.text ~size:12. ~tone:Muted detail ]
 ;;
 
-let detail_rows ~resources ~activity = function
+let detail_rows ~resources ~activity ~configuration = function
   | Details.Current facts ->
     let status =
       match facts.access with
@@ -221,25 +221,27 @@ let detail_rows ~resources ~activity = function
     in
     [ key "host", host_card ~resources attached facts.host status
     ; key "pin", pin_card ~resources facts
-    ; ( key "lifecycle"
-      , View.column
-          ~style:
-            (style
-               [ Gap (px 6.)
-               ; Margin_top (px 6.)
-               ; Padding_top (px 13.)
-               ; Border_top_width 1.
-               ; Border_color Theme.line
-               ])
-          [ identified
-              ~label:"Session"
-              (P.Id.Session.to_string facts.session)
-              (Theme.text ~size:13.5 ~weight:660 "Session state")
-          ; row "Attachment" (Details.Access.label facts.access)
-          ; row "Lifecycle" lifecycle
-          ; row "Activity" activity
-          ] )
     ]
+    @ Option.to_list configuration
+    @ [ ( key "lifecycle"
+        , View.column
+            ~style:
+              (style
+                 [ Gap (px 6.)
+                 ; Margin_top (px 6.)
+                 ; Padding_top (px 13.)
+                 ; Border_top_width 1.
+                 ; Border_color Theme.line
+                 ])
+            [ identified
+                ~label:"Session"
+                (P.Id.Session.to_string facts.session)
+                (Theme.text ~size:13.5 ~weight:660 "Session state")
+            ; row "Attachment" (Details.Access.label facts.access)
+            ; row "Lifecycle" lifecycle
+            ; row "Activity" activity
+            ] )
+      ]
   | Reconnecting host ->
     [ key "connection", host_card ~resources disconnected host "Reconnecting" ]
   | Disconnected host ->

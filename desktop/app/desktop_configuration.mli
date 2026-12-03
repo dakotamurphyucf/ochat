@@ -1,0 +1,47 @@
+open! Core
+module P = Agent_protocol
+module C = Agent_client
+module Controller = Ochat_desktop_session.Session_controller
+module View = Ochat_desktop_conversation.Conversation_configuration
+
+(** A configuration intent belongs to the retained session owner. Readbacks and
+    controls belong to one mounted view of that owner. *)
+type owner
+
+type t
+
+val own : unit -> owner
+val mount : owner -> t
+
+type observation =
+  { generation : int
+  ; configuration : P.Session_configuration.t
+  ; options : P.Session_configuration_options.t option
+  }
+
+type access =
+  { projection : unit -> C.Projection.t option
+  ; visible : unit -> bool
+  ; changed : unit -> unit
+  ; pending : unit -> Controller.Pending.t option
+  ; can_write : P.Session_configuration.t C.Reconnect.Selected.write -> bool
+  ; read : apply:((observation, P.Error.t) result -> unit) -> unit
+  ; write :
+      P.Session_configuration.t C.Reconnect.Selected.write
+      -> on_accept:(P.Session_configuration.t -> unit)
+      -> finish:
+           ((P.Session_configuration.t Controller.Outcome.t, P.Error.t) result -> unit)
+      -> unit
+  ; reconcile :
+      Controller.Pending.t
+      -> finish:((P.Command_receipt.t, P.Error.t) result -> unit)
+      -> unit
+  ; reference : P.Session_ref.t
+  }
+
+(** Observe once per new durable basis while Details is visible. At most one
+    read is outstanding, with a single coalesced follow-up. *)
+val observe : t -> access -> unit
+
+val hide : t -> unit
+val present : t -> access -> View.t

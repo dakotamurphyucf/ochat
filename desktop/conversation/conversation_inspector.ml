@@ -89,11 +89,11 @@ let icon_button
   |> Or_error.ok_exn
 ;;
 
-let trigger t ~width ~resources =
+let trigger ?(model_available = false) t ~width ~resources =
   let position =
     if Float.(width <= 540.) then 10. else if Float.(width <= 760.) then 15. else 23.
   in
-  let focus = State.opener_focus t.state in
+  let focus = State.opener_focus t.state ~model_available in
   let id =
     Option.value_map
       focus
@@ -273,16 +273,42 @@ let tabs t ~width ~resources =
 type section_rows =
   Section.t -> (Key.t * Ochat_desktop_ui.Workbench.action View.t) list option
 
-let panel t ~resources ~activity ~section_rows =
+let model_shortcut t ~resources ~model =
+  let focus = State.model_opener_focus t.state in
+  let name =
+    Option.value_map
+      focus
+      ~default:"configuration-shortcut"
+      ~f:(sprintf "configuration-shortcut-%d")
+  in
+  Conversation_configuration.shortcut
+    ~resources
+    ~key:(key name)
+    ~model
+    ~focus:(Option.is_some focus)
+    ~open_details:(fun () ->
+      update t (fun state ->
+        State.open_model state ~row:Conversation_configuration.row_key))
+;;
+
+let panel t ~resources ~activity ~section_rows ~configuration =
   let selected = State.selected t.state in
   let label = Section.label selected in
   let rows =
     match selected, t.details with
     | Details, Current _ ->
-      Conversation_inspector_cards.detail_rows ~resources ~activity t.details
+      Conversation_inspector_cards.detail_rows
+        ~resources
+        ~activity
+        ~configuration
+        t.details
       @ Option.value (section_rows selected) ~default:[]
     | Details, details ->
-      Conversation_inspector_cards.detail_rows ~resources ~activity details
+      Conversation_inspector_cards.detail_rows
+        ~resources
+        ~activity
+        ~configuration:None
+        details
     | _, Current _ ->
       Option.value_or_thunk (section_rows selected) ~default:(fun () ->
         [ ( key "unavailable"
@@ -317,6 +343,15 @@ let panel t ~resources ~activity ~section_rows =
       ?scroll
       ~config
       (List.map rows ~f:(fun (id, body) ->
+         let body =
+           if Option.exists (State.model_target t.state) ~f:(Key.equal id)
+           then
+             View.focus_scope
+               ~key:(key (sprintf "configuration-target-%d" version))
+               ~config:(Focus_scope.create ~auto_focus:true ())
+               [ body ]
+           else body
+         in
          ( id
          , View.column
              ~style:
@@ -347,7 +382,11 @@ let panel t ~resources ~activity ~section_rows =
     ]
 ;;
 
-let pane t ~width ~resources ~activity ?(section_rows = fun _ -> None) () =
+let pane t ~width ~resources ~activity ?(section_rows = fun _ -> None) ?configuration () =
+  let configuration =
+    Option.map configuration ~f:(fun value ->
+      Conversation_configuration.row_key, Conversation_configuration.card ~resources value)
+  in
   let placement = placement ~width in
   let width = if equal_placement placement Full_track then width else dock_width in
   let box =
@@ -420,6 +459,9 @@ let pane t ~width ~resources ~activity ?(section_rows = fun _ -> None) () =
         ~commands:close_commands
         ~style:
           (style [ Direction Column; Grow 1.; Min_height (px 0.); Padding_top (px 46.) ])
-        [ tabs t ~width ~resources; panel t ~resources ~activity ~section_rows; header ]
+        [ tabs t ~width ~resources
+        ; panel t ~resources ~activity ~section_rows ~configuration
+        ; header
+        ]
     ]
 ;;

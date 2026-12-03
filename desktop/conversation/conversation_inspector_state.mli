@@ -27,8 +27,14 @@ val remount : t -> unit
 val is_open : t -> width:float -> bool
 
 val selected : t -> Section.t
+val details_visible : t -> bool
 val toggle : t -> width:float -> unit
 val close : t -> unit
+
+(** Open Details at its model row and use the composer shortcut as the opener. *)
+val open_model : t -> row:Gpuio.Key.t -> unit
+
+val model_target : t -> Gpuio.Key.t option
 
 (** Select a native tab, or move vertically across the tab grid and reenter
     its native focus owner on the newly selected tab. *)
@@ -36,7 +42,8 @@ val select : t -> Section.t -> unit
 
 val move_row : t -> unit
 val focus_pane : t -> bool
-val opener_focus : t -> int option
+val opener_focus : ?model_available:bool -> t -> int option
+val model_opener_focus : t -> int option
 val tab_focus : t -> int
 val pane_version : t -> int
 

@@ -24,9 +24,16 @@ val create
 val is_open : t -> width:float -> bool
 
 val trigger
-  :  t
+  :  ?model_available:bool
+  -> t
   -> width:float
   -> resources:Ochat_desktop_ui.Resources.registered
+  -> Ochat_desktop_ui.Workbench.action Gpuio.View.t
+
+val model_shortcut
+  :  t
+  -> resources:Ochat_desktop_ui.Resources.registered
+  -> model:string option
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t
 
 type section_rows =
@@ -41,5 +48,6 @@ val pane
   -> resources:Ochat_desktop_ui.Resources.registered
   -> activity:string
   -> ?section_rows:section_rows
+  -> ?configuration:Conversation_configuration.t
   -> unit
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t

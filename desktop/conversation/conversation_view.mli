@@ -88,5 +88,6 @@ val render
   -> ?history_page:Agent_client.Session_handle.history_page
   -> ?inspector:Conversation_inspector.t
   -> ?inspector_rows:Conversation_inspector.section_rows
+  -> ?configuration:Conversation_configuration.t
   -> unit
   -> Workbench.content

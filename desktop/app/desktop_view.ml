@@ -322,6 +322,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~identity
       ~state
       ~inspector:(Mounted.inspector mounted state)
+      ~configuration:(Mounted.configuration mounted)
       ~composer
       ~input:(Mounted.input_presentation mounted)
       ~actions

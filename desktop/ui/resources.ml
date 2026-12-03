@@ -13,6 +13,7 @@ module Icon = struct
     | Workspace
     | Messages
     | Runtime
+    | Cpu
     | Circle_alert
     | Flask_conical
     | Activity
@@ -55,6 +56,7 @@ module Icon = struct
     | Workspace -> "workspace.svg"
     | Messages -> "messages.svg"
     | Runtime -> "runtime.svg"
+    | Cpu -> "cpu.svg"
     | Circle_alert -> "circle-alert.svg"
     | Flask_conical -> "flask-conical.svg"
     | Activity -> "activity.svg"
