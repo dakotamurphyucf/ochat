@@ -88,7 +88,7 @@ def drop_one_logout_reply(daemon_endpoint):
 def run_case(binary, resources, output, width, height, *, lose_reply):
     from test_agent_chat import Mac
     from test_canvas import screenshot
-    from test_gallery import element_rect
+    from test_gallery import GalleryMouse, element_rect
     from test_gallery_desktop_macos import panel_key
 
     output.mkdir(mode=0o700)
@@ -137,21 +137,59 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
                 finally:
                     mac.release(node)
 
-            def pair(name, fixture_credential, endpoint):
+            def pair_with_pointer():
                 with retained(mac, mac.window(TITLE)) as window:
                     x, y, width, height = element_rect(mac, window)
 
-                def pair_is_visible():
+                def pair_point():
                     with retained(mac, mac.find(TITLE, "Pair runtime", "AXButton")) as button:
-                        if not button:
-                            return False
-                        _, top, _, height = element_rect(mac, button)
-                        return height > 0 and top >= y + 55
+                        if button:
+                            left, top, size_x, size_y = element_rect(mac, button)
+                            if size_x > 0 and size_y > 0 and y + 55 <= top < y + height - size_y:
+                                return left + size_x / 2, top + size_y / 2
 
-                if not pair_is_visible():
+                point = pair_point()
+                if point is None:
                     scroll_owned(mac, (x + 0.70 * width, y + 0.42 * height), round(height))
-                    wait(pair_is_visible, "the runtime pairing control scrolled into view", child)
-                invoke_from_focus(mac, child, "Pair runtime")
+                    point = wait(pair_point, "the visible Pair runtime control", child)
+                mouse = GalleryMouse(mac)
+                mouse.check_owner(point)
+                for event in (5, 1, 2):
+                    mouse.send(event, point)
+                wait(lambda: focused(mac, "Profile name", "AXTextField"),
+                     "the pointer-opened pair form", child)
+                print("Native pointer opened Pair runtime", flush=True)
+
+            def pair_with_keyboard():
+                def focus_position():
+                    with retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as node:
+                        if node:
+                            return (mac.text(node, "AXRole"), mac.text(node, "AXTitle"),
+                                    mac.text(node, "AXDescription"), tuple(element_rect(mac, node)))
+
+                wait(lambda: focused(mac, "Manage provider", "AXButton"),
+                     "restored Manage provider focus after expiry", child)
+                position = focus_position()
+                visited = []
+                while position not in visited:
+                    if focused(mac, "Pair runtime", "AXButton"):
+                        print(f"Native keyboard reached Pair runtime via {visited}", flush=True)
+                        panel_key(mac, 49)  # Space activates a keyboard-focused button.
+                        wait(lambda: focused(mac, "Profile name", "AXTextField"),
+                             "the keyboard-opened pair form", child)
+                        return True
+                    visited.append(position)
+                    panel_key(mac, 48, 1 << 17)  # Shift-Tab from the card toward the title.
+                    try:
+                        position = wait(lambda: (value := focus_position()) != position and value,
+                                        "a different native focus stop", child, timeout=1)
+                    except RuntimeError:
+                        break
+                print(f"Native keyboard did not reach Pair runtime via {visited}", flush=True)
+                return False
+
+            def pair(name, fixture_credential, endpoint, *, open_form):
+                open_form()
                 set_field(mac, "Profile name", "AXTextField", name)
                 set_field(mac, "Daemon endpoint", "AXTextField", endpoint)
                 choose(mac, child, root / fixture_credential, label="Choose file…", accept="Choose file")
@@ -197,7 +235,8 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
             daemon_endpoint = (root / "named-endpoint").read_text()
             relay = drop_one_logout_reply(daemon_endpoint) if lose_reply else nullcontext((daemon_endpoint, None))
             with relay as (endpoint, dropped):
-                pair("Build host", "owner.bearer", endpoint)
+                pair("Build host", "owner.bearer", endpoint,
+                     open_form=lambda: invoke_from_focus(mac, child, "Pair runtime"))
                 text("Provider credentials stay on Build host.")
                 capture("named-provider-card")
                 press("Manage provider")
@@ -262,7 +301,13 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
                 text("expired", timeout=25)
                 assert not transcript_contains(mac, "TEST-ONLY")
                 press("Done")
-                pair("Observer", "viewer.bearer", daemon_endpoint)
+                keyboard_pair = pair_with_keyboard()
+                if keyboard_pair:
+                    panel_key(mac, KEY_ESCAPE)
+                    wait(lambda: not find(mac, "Profile name", "AXTextField"),
+                         "the pair form dismissed", child)
+                pair("Observer", "viewer.bearer", daemon_endpoint, open_form=pair_with_pointer)
+                assert keyboard_pair, "Pair runtime must also remain reachable by keyboard"
                 press("Manage provider")
                 text("This account can view status. Changes require provider management.")
                 assert not enabled_button(mac, "Sign out…")
