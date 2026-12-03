@@ -37,6 +37,7 @@ type access =
   }
 
 module Form = Desktop_pending_review
+module Approval = Desktop_conversation_approval
 
 type observed =
   { projection : C.Projection.t
@@ -71,9 +72,7 @@ type t =
   ; mutable reading : bool
   ; mutable attempted : observed option
   ; mutable dirty : bool
-  ; mutable expanded : P.Id.Permission.t option
-  ; mutable answering : P.Id.Permission.t option
-  ; mutable observed_pending : P.Id.Permission.t option
+  ; approval : Approval.t
   ; mutable form : Form.t option
   }
 
@@ -82,9 +81,7 @@ let create () =
   ; reading = false
   ; attempted = None
   ; dirty = false
-  ; expanded = None
-  ; answering = None
-  ; observed_pending = None
+  ; approval = Approval.create ()
   ; form = None
   }
 ;;
@@ -134,16 +131,21 @@ let refresh_after_write t access =
   Option.iter (observed access) ~f:(fun basis -> load t access basis ~offset:0 None)
 ;;
 
+let approval_access access : Approval.access =
+  { fields = (fun () -> Option.map (observed access) ~f:(fun state -> state.fields))
+  ; changed = access.changed
+  ; receipt_pending = access.has_permission_receipt
+  ; can_respond = (fun command -> access.can_write command)
+  ; respond =
+      (fun command ~apply -> access.write command ~on_accept:ignore ~record:ignore ~apply)
+  ; reveal = access.reveal_approval
+  ; notice = access.notice
+  }
+;;
+
 let observe t access =
   Option.iter (observed access) ~f:(fun basis ->
-    let offers = Model.Approval.current basis.fields in
-    let pending offer = P.Permission.equal_state offer.P.Permission.state Pending in
-    Option.iter (List.find offers ~f:pending) ~f:(fun offer ->
-      t.observed_pending <- Some offer.id);
-    t.answering
-    <- Option.filter t.answering ~f:(fun id ->
-         List.exists offers ~f:(fun offer ->
-           P.Id.Permission.equal id offer.id && pending offer));
+    Approval.observe t.approval basis.fields;
     refresh t access basis)
 ;;
 
@@ -179,7 +181,7 @@ let store_edit access (form : Form.t) text =
 
 let edit t access form text =
   Effect.of_thunk (fun () ->
-    if current_form t access form && not (Form.working form)
+    if current_form t access form && Form.editable form
     then (
       store_edit access form text;
       access.changed ()))
@@ -268,7 +270,8 @@ let review_outcome t access (form : Form.t) disposition ~committed =
           | Edit -> false -> close ()
    | Cancelled _ -> form.status <- Gone "The host removed this queued message."
    | Retired _ -> form.status <- Gone "The host retired this queued message."
-   | Unavailable _ -> form.status <- Unconfirmed);
+   | Unavailable _ ->
+     form.status <- (if committed then Check_committed_item else Unconfirmed));
   refresh_after_write t access;
   access.changed ()
 ;;
@@ -284,7 +287,7 @@ let inspect t access (form : Form.t) ~committed =
                form.target.history_id ->
         review_outcome t access form disposition ~committed
       | Ok _ | Error _ ->
-        form.status <- Unconfirmed;
+        form.status <- (if committed then Check_committed_item else Unconfirmed);
         access.changed ()))
 ;;
 
@@ -304,6 +307,10 @@ let record_edit access (form : Form.t) result =
          when (not (Form.is_edit form.kind))
               && P.History.Id.equal history_id form.target.history_id ->
          clear_saved access form
+       | outcome
+         when P.History.Id.equal
+                (P.Pending_query.Outcome.history_id outcome)
+                form.target.history_id -> form.status <- Check_committed_item
        | _ -> form.status <- Unconfirmed)
     | Ok (Rejected _) ->
       form.status
@@ -399,90 +406,6 @@ let reveal t access (form : Form.t) =
   | _ -> Effect.Ignore
 ;;
 
-let permission_request (offer : P.Permission.t) choice =
-  C.Reconnect.Selected.Respond_permission
-    { id = offer.id; generation = offer.generation; choice; reason = None }
-;;
-
-let answer t access offer choice =
-  Effect.of_thunk (fun () ->
-    let request = permission_request offer choice in
-    let still_offered =
-      Option.exists (observed access) ~f:(fun basis ->
-        List.exists (Model.Approval.current basis.fields) ~f:(fun candidate ->
-          Model.Approval.same_offer offer candidate
-          && Model.Approval.offers candidate choice))
-    in
-    if
-      still_offered
-      && (not (access.has_permission_receipt offer.id))
-      && Option.is_none t.answering
-      && access.can_write request
-    then (
-      t.answering <- Some offer.id;
-      access.changed ();
-      access.write request ~on_accept:ignore ~record:ignore ~apply:(fun result ->
-        (match result with
-         | Ok (Rejected _ | Uncertain _) | Error _ -> t.answering <- None
-         | Ok (Accepted _) -> ());
-        if Option.is_some (observed access)
-        then (
-          (match result with
-           | Ok (Controller.Outcome.Accepted _) -> ()
-           | Ok (Uncertain _) | Error _ ->
-             access.notice
-               ~title:"Approval reply unconfirmed"
-               Attention
-               "Check the original request receipt."
-           | Ok (Rejected { code = Already_resolved | Conflict; _ }) ->
-             access.notice
-               ~title:"Approval changed"
-               Attention
-               "Review the current host decision."
-           | Ok (Rejected _) ->
-             access.notice
-               ~title:"Approval response rejected"
-               Attention
-               "Review the current offer and access.");
-          access.changed ()))))
-;;
-
-let approvals t access basis =
-  let approvals = Model.Approval.current basis.fields in
-  let pending, terminal =
-    List.partition_tf approvals ~f:(fun offer ->
-      P.Permission.equal_state offer.state Pending)
-  in
-  let terminal =
-    List.filter terminal ~f:(fun offer ->
-      Option.exists t.observed_pending ~f:(P.Id.Permission.equal offer.id))
-  in
-  List.map
-    (List.take pending 8 @ List.take terminal 1)
-    ~f:(fun request ->
-      let is_open () = Option.exists t.expanded ~f:(P.Id.Permission.equal request.id) in
-      { UI.request
-      ; open_details = is_open ()
-      ; toggle_details =
-          (fun () ->
-            Effect.of_thunk (fun () ->
-              if Option.exists (observed access) ~f:(same_incarnation basis)
-              then (
-                t.expanded <- (if is_open () then None else Some request.id);
-                access.changed ())))
-      ; choose =
-          (fun choice ->
-            let command = permission_request request choice in
-            if
-              Option.is_none t.answering
-              && (not (access.has_permission_receipt request.id))
-              && Model.Approval.offers request choice
-              && access.can_write command
-            then Some (fun () -> answer t access request choice)
-            else None)
-      })
-;;
-
 let review_queue t access form =
   Effect.of_thunk (fun () ->
     if current_form t access form && Form.can_review_queue form
@@ -571,17 +494,8 @@ let present t access ~timing =
           (Int.equal review.target.expected_generation basis.fields.session.generation)
           (fun () -> resume t access basis review))
     in
-    let jump_to_approval =
-      List.find (Model.Approval.current basis.fields) ~f:(fun offer ->
-        P.Permission.equal_state offer.state Pending)
-      |> Option.map ~f:(fun offer () ->
-        Effect.of_thunk (fun () ->
-          if
-            Option.exists (observed access) ~f:(fun current ->
-              List.exists (Model.Approval.current current.fields) ~f:(fun shown ->
-                Model.Approval.same_offer offer shown
-                && P.Permission.equal_state shown.state Pending))
-          then access.reveal_approval offer.id))
-    in
-    { UI.timing; approvals = approvals t access basis; queue; review; jump_to_approval }
+    let approval = approval_access access in
+    let approvals = Approval.present t.approval approval basis.fields in
+    let jump_to_approval = Approval.jump approval basis.fields in
+    { UI.timing; approvals; queue; review; jump_to_approval }
 ;;

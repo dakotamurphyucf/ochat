@@ -46,7 +46,9 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
 
-    run_dir, env, *_ = session.setup_run(output, provider_endpoint, size, "inputs")
+    run_dir, env, workspace, definition, *_ = session.setup_run(
+        output, provider_endpoint, size, "inputs"
+    )
     credential = run_dir / "input-fixture.token"
     write_credential(credential, "fixture-daemon-inputs")
     child = session.launch(binary, run_dir, env, "inputs", size, sandbox)
@@ -107,6 +109,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
     pairing = False
     try:
         mac = Mac(child.pid, child)
+        session.connect_local(mac, child, workspace, definition, expected="New session")
         runtime_hosts.activate(mac, child)
         pairing = True
         runtime_hosts.pair_form(mac, child, credential, endpoint)

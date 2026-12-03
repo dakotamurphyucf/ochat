@@ -24,7 +24,7 @@ let config ~read_only =
   |> Or_error.ok_exn
 ;;
 
-let render ~compact resources mounted form editor =
+let render ~compact mounted form editor =
   let dismiss () = Mounted.dismiss_pending mounted form in
   let working = Form.working form in
   let field =
@@ -96,30 +96,18 @@ let render ~compact resources mounted form editor =
       (match kind with
        | Edit -> true
        | Remove -> false)
-    ~leading:
-      (Resources.icon
-         resources
-         (match kind with
-          | Edit -> Pencil
-          | Remove -> List_end)
-         ~size:21.
-         ~color:(Desktop_theme.color Accent)
-         ())
+    ~subtitle:description
     ~width:468.
     ~body_max_height:(if compact then 260. else 370.)
     ~content:
       (View.column
          ~style:(style [ Gap (px 12.); Min_width (px 0.) ])
-         (Desktop_theme.text ~tone:Secondary description
-          :: List.filter_opt [ subject; field; issue ]))
+         (List.filter_opt [ subject; field; issue ]))
     ~cancel:dismiss
     ~confirm_label
     ~confirm
     ~confirm_enabled:enabled
-    ~destructive:
-      (match kind with
-       | Remove -> Form.can_submit form
-       | Edit -> false)
+    ~destructive:false
     ~compact
     ()
 ;;
@@ -149,7 +137,7 @@ let component state ~window ~changes graph =
         let config =
           let%arr _, form = item
           and _revision = changes in
-          config ~read_only:(Form.working form)
+          config ~read_only:(not (Form.editable form))
         in
         let on_submit =
           let%arr mounted, form = item in
@@ -164,7 +152,7 @@ let component state ~window ~changes graph =
   in
   let%arr form = form
   and editors = editors in
-  fun ~compact ~resources ->
+  fun ~compact ->
     Option.map form ~f:(fun (mounted, form) ->
-      render ~compact resources mounted form (Map.find editors (Form.id form)))
+      render ~compact mounted form (Map.find editors (Form.id form)))
 ;;

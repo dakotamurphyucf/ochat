@@ -38,6 +38,10 @@ module Approval = struct
     && Int.equal t.generation other.generation
     && P.Permission.equal_owner t.owner other.owner
     && String.equal t.call_id other.call_id
+    && String.equal t.tool_name other.tool_name
+    && String.equal t.invocation_display other.invocation_display
+    && Option.equal String.equal t.runtime_identity other.runtime_identity
+    && List.equal P.Permission.equal_choice t.choices other.choices
   ;;
 
   let offers (t : t) choice =
@@ -78,11 +82,15 @@ module Pending = struct
     match item.history.provenance, P.Public.History.full_payload item.history with
     | Canonical, Some payload ->
       (match Payload.Semantic.view (Payload.semantic payload) with
-       | Message { form = Input; role = User; content; phase = Absent } ->
-         (match content with
-          | [ Payload.Content.Text { text; annotations = []; logprobs = Absent } ] ->
-            Some text
-          | _ -> None)
+       | Message
+           { form = Input; role = User; content = _ :: _ as content; phase = Absent } ->
+         let rec collect acc = function
+           | [] -> Some (String.concat (List.rev acc))
+           | Payload.Content.Text { text; annotations = []; logprobs = Absent } :: rest ->
+             collect (text :: acc) rest
+           | _ :: _ -> None
+         in
+         collect [] content
        | _ -> None)
     | _ -> None
   ;;

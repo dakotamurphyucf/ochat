@@ -513,7 +513,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
-        (match pending_sheet ~compact ~resources with
+        (match pending_sheet ~compact with
          | Some _ as overlay -> overlay
          | None ->
            (match organize layout resources with

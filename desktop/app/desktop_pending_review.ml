@@ -40,6 +40,12 @@ let working t =
   | _ -> false
 ;;
 
+let editable t =
+  match t.kind, t.status with
+  | Edit, (Review | Rejected _) -> true
+  | _ -> false
+;;
+
 let can_submit t =
   match t.status with
   | Review | Rejected _ ->
