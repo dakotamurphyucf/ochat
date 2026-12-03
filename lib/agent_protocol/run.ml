@@ -202,7 +202,11 @@ let validate_invariants t =
     match t.lifecycle with
     | Lifecycle.Waiting wake ->
       if Id.Run.equal wake.run_id t.id && Run_source.equal wake.source t.source
-      then Ok ()
+      then (
+        match Run_wake.operator_input wake, t.mode with
+        | None, _ | Some _, Workflow -> Ok ()
+        | Some _, Single_turn ->
+          Error (Protocol_error.invalid_request "operator input requires a Workflow run"))
       else Error (Protocol_error.invalid_request "run wake belongs to another scope")
     | Admitted | Active | Terminal _ -> Ok ()
   in

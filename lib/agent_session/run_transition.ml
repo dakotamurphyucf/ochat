@@ -195,7 +195,12 @@ let prepare_internal
     then Ok ()
     else Error (conflict "execution no longer owns this run")
   in
-  let%bind () = Option.value_map action ~default:(Ok ()) ~f:P.Run_action.validate in
+  let%bind () =
+    match previous.lifecycle, action with
+    | Waiting wake, Some _ when Option.is_some (P.Run_wake.operator_input wake) ->
+      Error (conflict "operator input checkpoint requires its explicit continuation")
+    | _, _ -> Option.value_map action ~default:(Ok ()) ~f:P.Run_action.validate
+  in
   let%bind () =
     Option.value_map action ~default:(Ok ()) ~f:(fun action ->
       Run_state.check_action index ~run_id:previous.id ~action)
@@ -305,7 +310,18 @@ let prepare_internal
           ~created_at:previous.created_at
           ~updated_at:previous.updated_at
       in
-      let%map () = Run_wake_owner.validate work_state ~run:projected ~wake in
+      let%map () =
+        match P.Run_wake.operator_input wake with
+        | None -> Run_wake_owner.validate work_state ~run:projected ~wake
+        | Some _ ->
+          Goal_operator_checkpoint.validate
+            work_state
+            ~index
+            ~run:projected
+            ~wake
+            ~executing
+            ~completed
+      in
       P.Run.Lifecycle.Waiting wake, previous.relinquished_work, Set.to_list owned
     | Some (Finish { terminal; relinquish }) ->
       let%bind () =
@@ -670,7 +686,7 @@ let admit_turn
                  | Subscription_delivery { delivery_id; _ } ->
                    List.exists deliveries ~f:(fun (delivery : P.Delivery.t) ->
                      P.Id.Delivery.equal delivery.context.id delivery_id)
-                 | Job_completion _ | Delivered_timer _ -> false)
+                 | Job_completion _ | Delivered_timer _ | Operator_input _ -> false)
               | Finish _, _
               | Continue, (Waiting _ | Terminal _)
               | Wait _, (Admitted | Active | Waiting _ | Terminal _) -> false

@@ -19,7 +19,10 @@ let select (state : Session_state.t) ~context deliveries =
             (match wake.occurrence with
              | Subscription_delivery { delivery_id; _ }
                when P.Id.Delivery.equal delivery_id delivery.context.id -> Some (run, wake)
-             | Subscription_delivery _ | Job_completion _ | Delivered_timer _ -> None)
+             | Subscription_delivery _
+             | Job_completion _
+             | Delivered_timer _
+             | Operator_input _ -> None)
           | Admitted | Active | Terminal _ -> None))
     in
     match matching with

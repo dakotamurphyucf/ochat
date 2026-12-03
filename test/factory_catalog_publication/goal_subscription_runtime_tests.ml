@@ -348,7 +348,7 @@ let%expect_test
                        P.Id.Delivery.equal
                          (delivery passive "545-subscription").context.id
                          delivery_id)
-                   | Delivered_timer _ | Job_completion _ ->
+                   | Delivered_timer _ | Job_completion _ | Operator_input _ ->
                      failwith "actual subscription did not own Wait");
                   [%test_eq: int] 2 (List.length passive.deliveries);
                   List.iter passive.deliveries ~f:(fun value ->

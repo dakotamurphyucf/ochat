@@ -974,7 +974,7 @@ let implementation_sources =
   ; ( "lib/agent_session/moderator_lifecycle.mli"
     , "bd2034d5326b4a81c06748c38453814c809ded2e7554dddf517ceb58f457ffed" )
   ; ( "lib/agent_session/run_state.ml"
-    , "9cb96b4da7fb354e46985f2bcd45f7c7c5eea6f0317d51e21d3d6fa9ff519f98" )
+    , "4784e44bc64c9a55395c3bf2a1cb9a17e96291233ee8745e3af61ac6a0ec9f1e" )
   ; ( "lib/agent_session/run_state.mli"
     , "6293ace6a1162a861309252c911a59b8cc52d4b904e3b9001fb2b4b17008b915" )
   ; ( "lib/agent_session/session_state.mli"
@@ -1158,11 +1158,11 @@ let implementation_sources =
   ; ( "lib/chat_response/in_memory_stream.ml"
     , "6911d56454f4d8aae59ca07289f630f10339f3faa4af96d9613c2929d3747e78" )
   ; ( "lib/agent_session/run_job_completion.ml"
-    , "f8d8d2b2523ba7de9df158362e4cf25a67f9334c58b293462451a53d208a788e" )
+    , "4ae5df1edb60c1e12e3538937b3534db42e3aa0550ff35aff0910cdeb68688ec" )
   ; ( "lib/agent_session/run_rollover_work.ml"
     , "e1f338b3afe481138e0374bc53a3f6271554714a078f588ecdbffd76c4a1d9bf" )
   ; ( "lib/agent_session/run_transition.ml"
-    , "a409d91056f413a6a4f694e8381d04633cd168f27fbb1da8c3fd0602f9c18ba3" )
+    , "8d91d91ee372016888b5bc5f30b0522fa6e4da9de0546b28f551a23f4e7fb72a" )
   ; ( "lib/agent_session/run_subscription_evidence.ml"
     , "cd6f05412544bcf1154be210f332f737b58b66943b3ea47086550ec395e11cad" )
   ; ( "lib/agent_session/run_delivery_evidence.ml"
@@ -1170,7 +1170,7 @@ let implementation_sources =
   ; ( "lib/agent_session/run_producer_settlement.ml"
     , "c619b5ee028ae63319da3c9166ab23aefd638775d725f75d3f9344a85fb57035" )
   ; ( "lib/agent_session/run_work_settlement.ml"
-    , "3e4a12c5d3e9bd013110524c40a5590424cfed82b3088735b2516ac95ed512aa" )
+    , "c7143383dc1f8d0b8521288bb23320a7f79e51b7da4873358ad812ad6681bbbd" )
   ; ( "lib/agent_session/constructor_permission_checkpoint.ml"
     , "f1d765c7b5bd1a488e360d2b27cc93e58503478e69d9e7f1a0d61e00751ebe5f" )
   ; ( "lib/agent_session/legacy_callback_runtime.ml"
@@ -1344,7 +1344,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "d0e67bdb3bfa60429e41fdd7ad461555a819fb0f883bc6fa86a672a4605761c8" )
+    , "f5aa39f4bcc860c178aab896cf6360db406b4fabeada080aadefc35b18a5c807" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"
@@ -1364,7 +1364,7 @@ let implementation_sources =
   ; ( "lib/agent_server/runtime_callback_data.mli"
     , "03e05233b9f160fd0b137489be33fcf2e5eabb20ec943f819cd6d2fdd79629c0" )
   ; ( "lib/agent_server/runtime_owner.ml"
-    , "a74883be707523ac25e4706a756ecb50f2b25e2a099ffe690cb4acfcb6c347c6" )
+    , "1df34a9c0705391e06b3bcec7f0627ced5745c2c7136a1b65250bfa1b852c8a4" )
   ; ( "lib/agent_session/managed_submission_tracking.ml"
     , "6c8804b2d0c2033631b965769af63c5240afeb6dabff72695c818dc1a68baed8" )
   ; ( "lib/agent_server/managed_output_cursor.ml"
@@ -1530,17 +1530,17 @@ let implementation_sources =
   ; ( "lib/agent_session/script_subscription_service.ml"
     , "54c775836b551733687e907ff46a2a7a0cc26bd46ff915cc6fd5f0cf5116f069" )
   ; ( "lib/agent_session/notification_wake_selection.ml"
-    , "001872ff3729d6a4a7cd861cd6ec4ebbf75296637bd5c5cdaf3ede82c6f9b6ba" )
+    , "d608a93ee6579e49dee1b303019cb785b14e48c661b924cb41b909030904a5ec" )
   ; ( "lib/agent_session/initial_lifecycle_startup.ml"
     , "34befd9d623fc41ffc0e0013960277ff03d4cde6d0f2febf6f0149dd91f074eb" )
   ; ( "lib/agent_session/inference_graph_owner.ml"
     , "50e6bf5e41f6f3ce3e40551569b8a99b5e4ab0ec00ca7346aceb047600782f3a" )
   ; ( "lib/agent_session/goal_wake_selection.ml"
-    , "800d7f82dd88851acbc56ff6b90b528d9e355673c68f5f825c0a2f555ca91ea8" )
+    , "f98e9e4f6eedacb169e97bdc5278cf031b1f642c7c7b2a016fe24f641e957aa4" )
   ; ( "lib/agent_session/goal_continuation_phase.ml"
     , "e24a210492bfcc9e94c7bf472603531eb053eb7654de7c6100083464da9b1b51" )
   ; ( "lib/agent_session/session_actor.ml"
-    , "9ff8df3bc9ff4f85df8f26325f198abcae26a5367a12a01f53bfa3c92d6f5cce" )
+    , "bb565cc023360abc3a583b89353860bd1abd149cdb0a96f32e9d1851a8dd5835" )
   ; ( "lib/agent_session/idle_completion_write.ml"
     , "d427fa80c4346b64f3f9bf4d5025ad2218403278816ade76ff17ba1adaa426d9" )
   ; ( "lib/agent_session/goal_descendant_admission_custody.ml"

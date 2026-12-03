@@ -945,7 +945,8 @@ module Goal_execution_runtime = struct
     | Pending_wake { wake; _ } ->
       (match wake.occurrence with
        | Subscription_delivery _ -> Kind.Subscription_wake
-       | Job_completion _ | Delivered_timer _ -> Queued_wake)
+       | Job_completion _ | Delivered_timer _ -> Queued_wake
+       | Operator_input _ -> invalid_arg "operator input is not an automatic Goal wake")
     | Claimed_job _ -> Kind.Claimed_job
     | Resume_command _ -> invalid_arg "Resume command is not a Goal execution owner"
   ;;
@@ -23329,7 +23330,7 @@ let prepared_run_delta
                   job
                   ~run:(Run_transition.run prepared)
                   ~publisher:t.services.job_results)
-           | Delivered_timer _ | Subscription_delivery _ -> Ok ())
+           | Delivered_timer _ | Subscription_delivery _ | Operator_input _ -> Ok ())
         | None | Some (Continue | Finish _) -> Ok ()
       in
       let%bind goal_finish =
@@ -31361,8 +31362,8 @@ let check_goal_subscription_selection
                 current -> Ok ()
     | ( (Resume_command _ | Pending_wake _ | Claimed_job _)
       , (Admitted | Active | Waiting _ | Terminal _)
-      , (Subscription_delivery _ | Delivered_timer _ | Job_completion _) ) ->
-      Error (error Conflict "Goal subscription lost its selected Run or exact Wait")
+      , (Subscription_delivery _ | Delivered_timer _ | Job_completion _ | Operator_input _)
+      ) -> Error (error Conflict "Goal subscription lost its selected Run or exact Wait")
   in
   let%bind () = check_idle_turn_source t selected.turn in
   let%bind () =
@@ -31607,7 +31608,9 @@ let prepare_goal_operation_ack
        | Subscription_delivery _ ->
          Ok (Goal_runtime_handoff.Existing_execution (Subscription_turn operation))
        | Job_completion _ | Delivered_timer _ ->
-         Error (error Invalid_request "queued Goal wake requires an Event claim"))
+         Error (error Invalid_request "queued Goal wake requires an Event claim")
+       | Operator_input _ ->
+         Error (error Invalid_request "operator input is not an automatic Goal wake"))
     | Claimed_job _ ->
       Error (error Invalid_request "claimed Goal Job cannot start another Operation")
   in
@@ -48682,7 +48685,9 @@ let deliver_idle_notifications_internal
           (match wake.occurrence with
            | Subscription_delivery _ -> Ok ()
            | Job_completion _ | Delivered_timer _ ->
-             Error (error Invalid_request "Goal queue wake requires Event admission"))
+             Error (error Invalid_request "Goal queue wake requires Event admission")
+           | Operator_input _ ->
+             Error (error Invalid_request "operator input is not a notification wake"))
         | (Resume_command _ | Pending_wake _ | Claimed_job _), _ ->
           Error (error Conflict "Goal subscription lifecycle has not joined")
       in
@@ -52237,6 +52242,7 @@ let reconcile_goal_wake_authority_internal t request =
   let%bind () = validate_goal_wake_request t request in
   let matching (wake : Agent_protocol.Run_wake.t) =
     match request, wake.occurrence with
+    | _, Operator_input _ -> false
     | Goal_execution_runtime.Wake_request.Idle, _ -> true
     | Timer schedule, Delivered_timer { schedule_id; _ } ->
       Agent_protocol.Id.Schedule.equal schedule.id schedule_id
@@ -56863,7 +56869,7 @@ let claim_goal_wake_schedule_internal t execution expected =
     | Delivered_timer { schedule_id; _ }
       when Agent_protocol.Id.Schedule.equal schedule_id current.id ->
       claim_schedule ~goal_runtime_scope:scope t current.id current.generation
-    | Delivered_timer _ | Job_completion _ | Subscription_delivery _ ->
+    | Delivered_timer _ | Job_completion _ | Subscription_delivery _ | Operator_input _ ->
       Error (error Conflict "Goal wake differs from claimed schedule"))
 ;;
 
@@ -56883,7 +56889,7 @@ let complete_goal_wake_schedule_internal t execution expected before manager aft
         (Some expected)
         (Some after)
         (Some manager)
-    | Delivered_timer _ | Job_completion _ | Subscription_delivery _ ->
+    | Delivered_timer _ | Job_completion _ | Subscription_delivery _ | Operator_input _ ->
       Error (error Conflict "Goal wake differs from completed schedule"))
 ;;
 
@@ -56919,7 +56925,7 @@ let deliver_goal_wake_job_internal t execution expected before after =
         (Some expected)
         (Some after)
       |> Result.map ~f:ignore
-    | Job_completion _ | Delivered_timer _ | Subscription_delivery _ ->
+    | Job_completion _ | Delivered_timer _ | Subscription_delivery _ | Operator_input _ ->
       Error (error Conflict "Goal wake differs from completed Job"))
 ;;
 

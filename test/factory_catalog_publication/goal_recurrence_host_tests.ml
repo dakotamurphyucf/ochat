@@ -143,7 +143,7 @@ let timer (current : A.Session_state.t) (wake : Wake.t) =
     assert (Option.is_none subscription);
     assert (P.Moderator_observer.equal wake.source.observer ownership.source);
     schedule
-  | Job_completion _ | Subscription_delivery _ ->
+  | Job_completion _ | Subscription_delivery _ | Operator_input _ ->
     failwith "Wrong producer for review wait"
 ;;
 

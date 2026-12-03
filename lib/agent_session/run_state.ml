@@ -118,6 +118,44 @@ let validate_goal_links t =
         (P.Error.invalid_request "goal association lacks its exact Workflow admission"))
 ;;
 
+let validate_operator_checkpoints t =
+  let open Result.Let_syntax in
+  let invalid () =
+    Error
+      (P.Error.invalid_request
+         "operator input checkpoint lacks its retained Goal and action owner")
+  in
+  let%bind () =
+    Map.fold t.runs ~init:(Ok ()) ~f:(fun ~key:_ ~data:run accumulated ->
+      let%bind () = accumulated in
+      match run.lifecycle with
+      | Admitted | Active | Terminal _ -> Ok ()
+      | Waiting wake ->
+        (match P.Run_wake.operator_input wake with
+         | None -> Ok ()
+         | Some checkpoint ->
+           let%bind key =
+             P.Idempotency_key.of_string
+               ("run-action:" ^ P.Id.Moderator_execution.to_string checkpoint.checkpoint)
+           in
+           (match goal_link t run.id, Map.find t.intents (run.principal_id, key) with
+            | ( Some _
+              , Some { execution_id; disposition = Pending; action = Wait retained; _ } )
+              when P.Id.Moderator_execution.equal execution_id checkpoint.checkpoint
+                   && P.Run_wake.equal wake retained -> Ok ()
+            | _, _ -> invalid ())))
+  in
+  Map.fold t.intents ~init:(Ok ()) ~f:(fun ~key:_ ~data:intent accumulated ->
+    let%bind () = accumulated in
+    match intent.disposition, intent.action with
+    | Pending, Wait wake when Option.is_some (P.Run_wake.operator_input wake) ->
+      (match Map.find t.runs intent.receipt.run_id with
+       | Some { lifecycle = Waiting retained; _ } when P.Run_wake.equal retained wake ->
+         Ok ()
+       | Some _ | None -> invalid ())
+    | (Pending | Consumed _ | Retired), (Continue | Wait _ | Finish _) -> Ok ())
+;;
+
 let validate_recurrence_origins t =
   List.fold_result (recurrence_origins t) ~init:() ~f:(fun () origin ->
     let admission = Recurrence_run_origin.admission origin in
@@ -566,6 +604,7 @@ let of_jsonaf json =
   let%bind () = validate_encoded_capacity t json in
   let%bind () = validate_lifecycle_source t in
   let%bind () = validate_goal_links t in
+  let%bind () = validate_operator_checkpoints t in
   let%bind () = validate_recurrence_origins t in
   let%bind () =
     Map.fold receipts ~init:(Ok ()) ~f:(fun ~key:_ ~data:receipt result ->
@@ -646,6 +685,7 @@ let validate t ~session_id ~generation =
   let%bind.Result () = validate_document_size t in
   let%bind.Result () = validate_job_deliveries t in
   let%bind.Result () = validate_goal_links t in
+  let%bind.Result () = validate_operator_checkpoints t in
   let%bind.Result () = validate_recurrence_origins t in
   Map.fold t.runs ~init:(Ok ()) ~f:(fun ~key:_ ~data:run accumulated ->
     let%bind.Result () = accumulated in
@@ -699,6 +739,7 @@ let validate_transition ~previous next =
     Run_goal_links.validate_transition ~previous:previous.goal_links next.goal_links
   in
   let%bind () = validate_goal_links next in
+  let%bind () = validate_operator_checkpoints next in
   let%bind () =
     List.fold_result (goal_links next) ~init:() ~f:(fun () link ->
       let id = Run_goal_link.run_id link in

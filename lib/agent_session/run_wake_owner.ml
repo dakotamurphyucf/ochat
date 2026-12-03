@@ -13,6 +13,7 @@ let validate (state : Session_state.t) ~(run : P.Run.t) ~(wake : P.Run_wake.t) =
     && P.Run_source.equal run.source wake.source
     &&
     match wake.occurrence with
+    | Operator_input _ -> false
     | Job_completion { job_id; attempt } ->
       owns (Job { id = job_id; attempt })
       && List.exists state.jobs ~f:(fun (job : P.Job.t) ->
@@ -142,12 +143,13 @@ let claim_matches
                        && Int.equal left_epoch right_epoch)
                     ownership.subscription
                     subscription))
-         | Subscription_delivery _ -> Ok false
+         | Subscription_delivery _ | Operator_input _ -> Ok false
        in
        if not matches
        then Ok false
        else (
          match wake.occurrence with
+         | Operator_input _ -> Ok false
          | Job_completion _ -> Ok true
          | Delivered_timer _ | Subscription_delivery _ ->
            let%map () = validate state ~run ~wake in

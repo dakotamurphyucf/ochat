@@ -48,37 +48,48 @@ let prepare_change (state : Session_state.t) ~delta =
 
 let recovery_delta (state : Session_state.t) ~now =
   let open Result.Let_syntax in
-  let%bind run =
+  let%bind run, preserved =
     match state.run_state with
-    | None -> Ok None
+    | None -> Ok (None, [])
     | Some index ->
-      if
-        List.for_all (Run_state.runs index) ~f:(fun run ->
+      let preserves = Goal_operator_checkpoint.preserves_on_recovery state ~index in
+      let preserved, losing_custody =
+        List.filter (Run_state.runs index) ~f:(fun run ->
           match run.P.Run.lifecycle with
-          | Terminal _ -> true
-          | Admitted | Active | Waiting _ -> false)
-      then Ok None
-      else if Int64.equal state.counters.revision Int64.max_value
-      then
-        Error
-          (P.Error.create
-             Invalid_state
-             ~message:"session revision exhausted during run recovery"
-             ~retryable:false
-             ())
-      else
-        Result.map
-          (Run_retirement.recover
-             index
-             ~session_revision:(Int64.succ state.counters.revision)
-             ~now)
-          ~f:Option.some
+          | Terminal _ -> false
+          | Admitted | Active | Waiting _ -> true)
+        |> List.partition_tf ~f:preserves
+      in
+      (match losing_custody with
+       | [] -> Ok (None, preserved)
+       | _ :: _ when Int64.equal state.counters.revision Int64.max_value ->
+         Error
+           (P.Error.create
+              Invalid_state
+              ~message:"session revision exhausted during run recovery"
+              ~retryable:false
+              ())
+       | _ :: _ ->
+         let%map retained =
+           List.fold_result losing_custody ~init:index ~f:(fun index run ->
+             Run_retirement.interrupt_run
+               index
+               ~run_id:run.P.Run.id
+               ~session_revision:(Int64.succ state.counters.revision)
+               ~now)
+         in
+         Some retained, preserved)
+  in
+  let preserve_for_review goal =
+    Option.exists (P.Goal.episode goal) ~f:(fun episode ->
+      List.exists preserved ~f:(P.Goal_episode.matches_run episode))
   in
   let%bind goal =
     match state.goal_catalog with
     | None -> Ok None
     | Some catalog ->
       Goal_run_resolution.plan_catalog
+        ~preserve_for_review
         catalog
         ~runs:(Option.first_some run state.run_state)
         ~hold_for_review:true

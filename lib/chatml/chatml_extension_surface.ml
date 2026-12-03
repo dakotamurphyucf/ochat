@@ -220,6 +220,7 @@ let run_module : S.builtin_module =
   ; exports =
       [ operation "continue" []
       ; operation "wait" [ S.json_ty ]
+      ; operation "wait_for_input" [ S.TString ]
       ; operation "finish" [ S.json_ty ]
       ]
   }

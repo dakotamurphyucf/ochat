@@ -60,7 +60,12 @@ let prepare
   in
   let awaiting_callback =
     match previous.lifecycle with
-    | Waiting _ -> true
+    | Waiting wake ->
+      (* A successful initiating turn leaves the explicit wait intact. If
+         that turn fails after the callback checkpoint, retire its wait
+         along with the Run's factual terminal outcome. *)
+      Option.is_none (P.Run_wake.operator_input wake)
+      || P.Run_work.Terminal.equal_outcome outcome Succeeded
     | Admitted | Active | Terminal _ -> false
   in
   let terminal =
@@ -101,7 +106,11 @@ let prepare
     match terminal with
     | None -> Ok []
     | Some _ ->
-      List.map pending ~f:(fun intent -> Run_intent.consume intent ~operation_id)
+      List.map pending ~f:(fun intent ->
+        match intent.Run_intent.action with
+        | Wait wake when Option.is_some (P.Run_wake.operator_input wake) ->
+          Ok (Run_intent.retire intent)
+        | Continue | Wait _ | Finish _ -> Run_intent.consume intent ~operation_id)
       |> Result.all
   in
   let%bind index = Run_state.advance index ~run ~intents in

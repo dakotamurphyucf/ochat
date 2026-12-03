@@ -604,7 +604,7 @@ module Waiting_fixture = struct
                      P.Id.Delivery.equal
                        (Subscription.delivery passive "545-subscription").context.id
                        delivery_id)
-                 | Delivered_timer _ | Job_completion _ ->
+                 | Delivered_timer _ | Job_completion _ | Operator_input _ ->
                    failwith "native subscription lacks real Wait");
                 [%test_eq: int] 2 (List.length passive.deliveries);
                 List.iter passive.deliveries ~f:(fun value ->
