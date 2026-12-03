@@ -410,7 +410,9 @@ let present t access : View.t =
       | Some label when List.exists choices ~f:can_change ->
         let chosen =
           List.find choices ~f:(fun choice ->
-            Option.exists selected ~f:(fun state -> matches state choice))
+            Option.exists selected ~f:(fun state ->
+              String.equal (Setting.model state) (Choice.model choice)
+              && Option.equal Choice.equal_effort (effort state) (Choice.effort choice)))
         in
         Available
           { label
