@@ -794,6 +794,7 @@ module Remote_copy = struct
   type t =
     { host : host
     ; connection : Agent_client.Connection.t
+    ; project_name : string
     ; plan : Copy.plan
     ; still_selected : unit -> bool
     }
@@ -802,6 +803,7 @@ module Remote_copy = struct
   let members t = Copy.members t.plan
   let entry t = Copy.Provenance.entry (Copy.provenance t.plan)
   let host_name t = Endpoint.name t.host.endpoint
+  let project_name t = t.project_name
 end
 
 let can_review_copy (t : t) =
@@ -823,15 +825,16 @@ let review_copy t ~visible ~on_result =
       let open Option.Let_syntax in
       let%bind host = selected t in
       let%bind copy = host.copy in
-      let%bind capture = Option.bind copy.project ~f:selected_capture in
+      let%bind project = copy.project in
+      let%bind capture = selected_capture project in
       match host.connection with
       | Ready (connection, client, _, _) when host.endpoint.borrowed && not host.busy ->
-        Some (host, copy, connection, client, capture)
+        Some (host, copy, connection, client, project, capture)
       | _ -> None
     in
     match source () with
     | None -> on_result (Error (unavailable ()))
-    | Some (host, copy, connection, client, capture) ->
+    | Some (host, copy, connection, client, project, capture) ->
       let approval_epoch = host.approval_epoch in
       let still_selected () =
         visible ()
@@ -850,7 +853,12 @@ let review_copy t ~visible ~on_result =
               Copy.prepare client capture ~still_selected ~authorize:(fun () ->
                 Runtime.verify host.endpoint.runtime)
             in
-            { Remote_copy.host; connection; plan; still_selected })
+            { Remote_copy.host
+            ; connection
+            ; project_name = Sources.Project.name project.declaration
+            ; plan
+            ; still_selected
+            })
           ~on_result:(function
             | Ok result when still_selected () -> on_result result
             | Ok _ | Error _ -> on_result (Error (unavailable ())))

@@ -111,6 +111,9 @@ def copy_review(mac, child):
     wait(lambda: session.enabled_button(mac, "Create local copy and open"),
          "authorized remote copy inventory", child)
     library.choose(mac, child, "Open member", UTILITY)
+    session.set_field(mac, "Local folder name", "AXTextField", PACKAGE)
+    wait(lambda: session.field_equals(mac, "Local folder name", "AXTextField", PACKAGE),
+         "the explicitly named destination copy", child)
 
 
 def install_copy(mac, child, directory):

@@ -42,7 +42,7 @@ type t =
 
 let px = Length.px_exn
 let css = Style.create_exn
-let default_name = "Review Project"
+let default_name = "Working copy"
 
 let is_open studio forms form =
   Int.equal (Studio.visit_generation studio) form.visit
@@ -88,7 +88,11 @@ let choose studio forms form source =
         then (
           let reviewed =
             match result with
-            | Ok copy -> Ready (copy, Copy.entry copy)
+            | Ok copy ->
+              let name = Copy.project_name copy ^ " copy" in
+              if String.equal form.name default_name && Result.is_ok (Name.create name)
+              then form.name <- name;
+              Ready (copy, Copy.entry copy)
             | Error { Agent_protocol.Error.code = Permission_denied | Unauthenticated; _ }
               -> Unavailable "This account cannot read the selected Project capture."
             | Error { code = Invalid_request | Resource_limit; message; _ } ->
@@ -225,6 +229,10 @@ let render studio ~window forms resources form input ~compact =
                    form.name <- Text_input.Snapshot.text snapshot;
                    form.error <- None)
                | _ -> Effect.Ignore))
+        ; Theme.text
+            ~tone:Muted
+            ~size:12.
+            "Unsaved edits stay in their current working copy."
         ] )
     | Remote, Some (Ready _) ->
       ( "The original runtime approval or Project capture changed. Choose an authorized \

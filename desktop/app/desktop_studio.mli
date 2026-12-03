@@ -120,6 +120,7 @@ module Remote_copy : sig
   val members : t -> Source.Portable_path.t list
   val entry : t -> Source.Portable_path.t
   val host_name : t -> string
+  val project_name : t -> string
 end
 
 val can_review_copy : t -> bool
