@@ -43,9 +43,6 @@ val model_target : t -> Gpuio.Key.t option
     its native focus owner on the newly selected tab. *)
 val select : t -> Section.t -> unit
 
-(** Transfer focus to this section, opening an overlay when needed. *)
-val open_section : t -> Section.t -> unit
-
 val move_row : t -> unit
 val focus_pane : t -> bool
 val opener_focus : ?model_available:bool -> t -> int option

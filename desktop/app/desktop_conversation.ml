@@ -1772,7 +1772,7 @@ let observe_runs t = Runs.observe t.runs (runs_access t)
 let runs t = t.runs, runs_access t
 
 let reveal_run t id =
-  Inspector_state.open_section (D.Entry.inspector t.draft) Runs;
+  Inspector_state.open_section (D.Entry.inspector t.draft) Runs ~from_draft:false;
   Runs.reveal t.runs (runs_access t) id
 ;;
 

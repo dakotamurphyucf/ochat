@@ -137,15 +137,6 @@ let select t section =
     restore t)
 ;;
 
-let open_section t section =
-  t.visibility <- Some true;
-  t.focus_pane <- true;
-  t.opener <- Header;
-  t.opener_focus <- None;
-  select t section;
-  restore t
-;;
-
 let open_model t ~row =
   t.visibility <- Some true;
   t.selected <- Details;
