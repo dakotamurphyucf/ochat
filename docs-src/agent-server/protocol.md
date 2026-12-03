@@ -163,6 +163,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.recovery.notes.share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Grant one recipient access to a specific note revision until the supplied expiry. |
 | `session.recovery.notes.revoke_share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Revoke the specified grant and return its receipt. |
 | `session.configuration_get` | `Session_configuration.Get_request` | `session.transcript.read` | Safe selected/captured configuration and independent configuration revision; profile identity requires `diagnostics.read`. |
+| `session.configuration_options` | `Session_configuration_options.Request` | `session.transcript.read`, current visible attachment | Optional negotiated read of exact generation and configuration revision. Editable choices require a current writer and `session.message.send`. |
 | `session.configuration_update` | `Session_configuration.Update_request` | `session.message.send`; profile patches also require `provider.select` | Writable attachment, expected generation/configuration revision and nonempty model/profile/settings patch; next root capture selection. |
 | `session.instructions_get` | `Instruction_control.Request.Inspect` | `session.transcript.read` plus current session/root visibility | Selected safe root/member/digest identities and available actions; no bodies or execution activation. |
 | `session.instructions_refresh` | `Instruction_control.Request.Refresh` | `session.transcript.read` plus current session/root visibility | Explicit root listing or discovery; never replaces selected bytes. |
@@ -701,6 +702,25 @@ configuration revision. A fresh command with stale generation/revision returns
 `conflict`. Profile patches require `provider.select` on fresh admission, replay
 and original receipt lookup; ordinary model/settings reads do not require broad
 diagnostics permission.
+
+With `sessions.configuration_options.v1` selected at Initialize,
+`session.configuration_options` checks the current physical attachment and the
+exact session generation and configuration revision. A changed basis returns
+`conflict`. The host offers only its declared model and reasoning combinations
+that pass the same provider policy, retained history check and preparation used
+by a configuration update. `choices: null` means there is no applicable
+declaration or the caller cannot edit configuration. `choices: []` means no
+declared combination currently passes preparation. Older peers still support the
+ordinary configuration view.
+
+The optional provider readiness signal describes the exact selected binding. It
+requires `provider.view` and the host's provider status permission. Its values
+are `unknown`, `configured`, `action_required` and `unavailable`. It checks
+metadata only. A configured binding does not confirm that authentication or an
+inference request would succeed. The response carries no profile/account
+identity, endpoint, credential or provider diagnostic. For a save, construct the
+patch from a returned option and use the existing revisioned update and
+original-key receipt.
 
 The returned view separates selected intent from a root capture. `preparing`
 means resolution/preparation is in progress; `effective` identifies a currently

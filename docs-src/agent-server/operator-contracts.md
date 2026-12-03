@@ -174,6 +174,7 @@ module Server : sig
     ; authoring_budget : Chat_response.Authoring_validation.context_budget option
           [@sexp.option]
       (** Explicit query/default/preload estimates; changes require restart. *)
+    ; configuration_choices : Configuration_choices.t option [@sexp.option]
     ; unix_socket : string
     ; http : http
     ; shutdown_grace_ms : int
