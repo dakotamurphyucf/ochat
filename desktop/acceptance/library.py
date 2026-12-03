@@ -284,7 +284,7 @@ def qualify_archive(mac, child, run_dir, name):
     screenshot(mac, run_dir / "resume-eligible.png", title=session.TITLE)
 
 
-def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, export_only):
+def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, export_only, history_edit_only):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
@@ -320,6 +320,12 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
             measured = element_rect(mac, window)[2:]
         assert all(abs(a - b) <= 1 for a, b in zip(measured, dimensions)), measured
         choose_session(mac, child, FIRST)
+        if history_edit_only:
+            from history_edit import qualify
+            result = qualify(mac, child, arrivals, run_dir)
+            session.dock_quit(Mac, app, child)
+            assert child.wait(timeout=20) == 0
+            return {"size": list(dimensions), "measuredWindow": measured, **result}
         if export_only:
             active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
             def saved_reply(stream):
@@ -505,6 +511,7 @@ def main():
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--size", action="append", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--history-edit-only", action="store_true")
     mode.add_argument("--lifecycle-only", action="store_true")
     mode.add_argument("--export-only", action="store_true",
                       help="Exercise the native Save dialog and the saved transcript")
@@ -531,7 +538,8 @@ def main():
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
             outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox,
-                                  lifecycle_only=args.lifecycle_only, export_only=args.export_only))
+                                  lifecycle_only=args.lifecycle_only, export_only=args.export_only,
+                                  history_edit_only=args.history_edit_only))
     session.write_json(output / "library.json", {
         "revision": package["revision"], "artifactSha256": package["artifactSha256"],
         "journeys": outcomes,

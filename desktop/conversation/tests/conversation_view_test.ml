@@ -172,3 +172,52 @@ let%expect_test "Conversation placement and fresh inspector visibility use conte
     1020 Docked true
     |}]
 ;;
+
+let%test_unit
+    "saved edit offers require complete canonical text and a known tail for counts"
+  =
+  let module Offer = Ochat_desktop_conversation.History_edit_offer in
+  let user text =
+    Semantic.Message
+      { form = Input
+      ; role = User
+      ; content = [ Text { text; annotations = []; logprobs = Absent } ]
+      ; phase = Absent
+      }
+  in
+  let first = history 0 (user "Keep the original café 🧪.") in
+  let visible =
+    Public.Visible.of_semantic (semantics (user "projected")) |> Option.value_exn
+  in
+  let entries =
+    [ first
+    ; Public.visible (id 1) ~provenance:Canonical visible |> ok
+    ; Public.redacted
+        (id 2)
+        ~provenance:Canonical
+        (Public.Redaction.create ~disclosed_header:None)
+      |> ok
+    ; Public.oversized (history 3 (user "withheld")) ~encoded_bytes:8192 |> ok
+    ; history 4 (user "not\000native input")
+    ; call 5 "argument"
+    ]
+  in
+  let source = window entries in
+  let offers reached_end =
+    Offer.for_window
+      { source with reached_end }
+      ~session_id:(Protocol.Id.Session.of_string "ses_edit_offer" |> ok)
+      ~generation:1
+      ~revision:4L
+  in
+  List.iter [ true; false ] ~f:(fun complete ->
+    let offered = List.hd_exn (offers complete) in
+    assert (List.length (offers complete) = 1);
+    assert (Protocol.History.Id.equal first.id (Offer.id offered));
+    assert (String.equal (Offer.original offered) "Keep the original café 🧪.");
+    assert (
+      Option.equal Int.equal (Offer.later_entries offered) (Option.some_if complete 5));
+    let replacement = Offer.edit offered ~text:"" |> ok in
+    assert (
+      Protocol.History_edit.Mode.equal (Protocol.History_edit.mode replacement) Save_only))
+;;

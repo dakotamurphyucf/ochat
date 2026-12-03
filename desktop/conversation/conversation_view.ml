@@ -408,6 +408,8 @@ let timeline
       ~compact
       ~actions
       ~page
+      ~edit_history
+      ~continue_history
       ~(input : Conversation_input_view.t)
       ~projection
   =
@@ -432,6 +434,18 @@ let timeline
       | None, Some (Controller.State.Ready _) -> Some (Projection.live projection)
       | _ -> None
     in
+    let edits =
+      Option.value_map edit_history ~default:String.Map.empty ~f:(fun allow ->
+        History_edit_offer.for_window
+          window
+          ~session_id:fields.session.id
+          ~generation:fields.session.generation
+          ~revision:fields.revision
+        |> List.filter_map ~f:(fun offer ->
+          Option.map (allow offer) ~f:(fun run ->
+            Transcript_view.history_key (History_edit_offer.id offer), run))
+        |> Map.of_alist_exn (module String))
+    in
     let entries = Transcript_view.rows window ~live in
     if List.is_empty entries && (Option.is_some page || List.is_empty input.approvals)
     then empty_timeline ~resources ~identity ~can_reconnect view
@@ -451,11 +465,16 @@ let timeline
           ~style:
             (style
                [ Padding_top (px (if compact then 16. else 25.)); Padding_bottom (px 6.) ])
-          (history_divider ~loading ~actions ~jump_to_approval:input.jump_to_approval)
+          (history_divider ~loading ~actions ~jump_to_approval:input.jump_to_approval
+           @ Option.to_list
+               (Option.map continue_history ~f:(fun on_press ->
+                  Theme.button ~kind:Quiet ~label:"Continue saved history" ~on_press ()))
+          )
       in
       let rows =
         ((key "conversation-history-divider", header)
          :: Conversation_rows.rows
+              ~edit:(Map.find edits)
               ~resources
               ~agent:identity.agent
               ~compact
@@ -849,6 +868,8 @@ let render
       ~actions
       ~reading
       ~notice
+      ?edit_history
+      ?continue_history
       ?(input = Conversation_input_view.empty)
       ?history_page
       ?inspector
@@ -917,6 +938,8 @@ let render
                   ~reading
                   ~compact
                   ~actions
+                  ~edit_history
+                  ~continue_history
                   ~page:history_page
                   ~input
                   ~projection

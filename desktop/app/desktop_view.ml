@@ -327,6 +327,8 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~actions
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
+      ~edit_history:(Mounted.history_edit_action mounted)
+      ?continue_history:(Mounted.continue_history mounted)
       ?history_page:(Mounted.history_page mounted)
       ()
   | None -> context_button t ~window context
@@ -354,6 +356,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       graph
   in
   let editors = exact_editors t window changes graph in
+  let history_sheet = Desktop_history_sheet.component t ~window ~changes graph in
   let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
@@ -469,6 +472,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     let%arr _revision = changes
     and name = name
     and runtime_overlay = runtimes.overlay
+    and history_sheet = history_sheet
     and pending_sheet = pending_sheet
     and organize = organize in
     fun ~layout ~resources ->
@@ -517,7 +521,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
-        (match pending_sheet ~compact with
+        (match Option.first_some (history_sheet ~compact) (pending_sheet ~compact) with
          | Some _ as overlay -> overlay
          | None ->
            (match organize layout resources with

@@ -226,3 +226,17 @@ workflow. Packaging reuses the
 representative flow at the installed boundary where appropriate. Unrelated
 changes add no UI jobs. See the [agent-server scenarios](../../test/agent_server_e2e/scenarios/)
 and [catalog contracts](../../test/session_catalog/).
+
+## Edit a saved user message
+
+On an idle conversation, use the pencil beside **You** to edit a saved message.
+The sheet starts with the complete original text and explains which later
+entries will leave the active history. **Cancel** preserves the conversation.
+**Save edit** keeps the earlier entries and replaces the selected message. The
+host retains the previous revision and the composer keeps its unsent draft.
+
+Choose **Continue saved history** to start a turn from the revised conversation.
+Saving alone makes no provider request. A history conflict keeps the proposal
+in the sheet for review. If the save reply is lost, **Check receipt** checks
+the original request. Editing requires write access and a complete plain-text
+user message that fits the native editor.

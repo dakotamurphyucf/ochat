@@ -36,6 +36,7 @@ module Entry = struct
     ; reading : Reading.t
     ; inspector : Inspector.t
     ; mutable timing : P.Pending_input.Timing.t
+    ; mutable history_edit : Desktop_history_review.t option
     ; mutable pending_edit : Desktop_pending_review.t option
     }
 
@@ -47,6 +48,7 @@ module Entry = struct
     ; reading = Reading.create ~on_change ()
     ; inspector = Inspector.create ()
     ; timing = After_current_operation
+    ; history_edit = None
     ; pending_edit = None
     }
   ;;
@@ -68,6 +70,8 @@ module Entry = struct
   let inspector t = t.inspector
   let timing t = t.timing
   let set_timing t timing = t.timing <- timing
+  let history_edit t = t.history_edit
+  let set_history_edit t value = t.history_edit <- value
   let pending_edit t = t.pending_edit
   let set_pending_edit t value = t.pending_edit <- value
 
@@ -95,7 +99,9 @@ let capacity = 8
 let create () = { recent = [] }
 
 let is_empty entry =
-  String.is_empty (Entry.text entry) && Option.is_none (Entry.pending_edit entry)
+  String.is_empty (Entry.text entry)
+  && Option.is_none (Entry.pending_edit entry)
+  && Option.is_none (Entry.history_edit entry)
 ;;
 
 let has_unsent t = List.exists t.recent ~f:(fun (_, entry) -> not (is_empty entry))

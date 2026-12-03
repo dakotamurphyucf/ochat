@@ -84,6 +84,8 @@ val render
   -> actions:actions
   -> reading:Reading.presentation
   -> notice:notice option
+  -> ?edit_history:(History_edit_offer.t -> (unit -> Workbench.action) option)
+  -> ?continue_history:(unit -> Workbench.action)
   -> ?input:Conversation_input_view.t
   -> ?history_page:Agent_client.Session_handle.history_page
   -> ?inspector:Conversation_inspector.t
