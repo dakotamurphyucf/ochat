@@ -146,7 +146,8 @@ let save (access : Access.access) (review : Form.t) ~text =
                    <- Conflict
                         "The host returned a different edit. Review the saved history."
                | Ok (Uncertain token) -> review.status <- Uncertain token
-               | Error error | Ok (Rejected error) ->
+               | Error error -> review.status <- Conflict error.message
+               | Ok (Rejected error) ->
                  review.status
                  <- (match error.P.Error.code with
                      | Conflict -> Conflict stale

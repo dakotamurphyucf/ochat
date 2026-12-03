@@ -80,7 +80,7 @@ let render ~compact mounted (form : Form.t) editor =
 let component state ~window ~changes graph =
   let open Cont.Let_syntax in
   let forms =
-    let%arr _ = changes in
+    let%arr _revision = changes in
     match
       Option.bind (Desktop_state.mounted state) ~f:(fun mounted ->
         Option.map (Mounted.history_form mounted) ~f:(fun form -> mounted, form))
@@ -95,7 +95,7 @@ let component state ~window ~changes graph =
       ~f:(fun _ item graph ->
         let config =
           let%arr _, form = item
-          and _ = changes in
+          and _revision = changes in
           config ~read_only:(not (Form.editable form))
         in
         let on_submit =
@@ -109,7 +109,7 @@ let component state ~window ~changes graph =
         let editor = Input.create window ~config ~on_submit graph in
         let%arr mounted, form = item
         and editor = editor
-        and _ = changes in
+        and _revision = changes in
         fun ~compact -> render ~compact mounted form editor)
       graph
   in
