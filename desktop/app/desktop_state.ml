@@ -33,6 +33,7 @@ type t =
   ; mutable host_opening : bool
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
+  ; mutable stop_library_observer : (unit -> unit) option
   ; organizer : Library_organizer.t Lazy.t
   ; mutable search_target : (Route.t * P.History.Window_request.anchor) option
   ; mutable notice : notice option
@@ -69,6 +70,7 @@ let create ~env ~app ~local_startup =
     ; host_opening = false
     ; library
     ; library_hosts = Library_hosts.create ~env
+    ; stop_library_observer = None
     ; organizer =
         lazy
           (Library_organizer.create
@@ -177,28 +179,106 @@ let retire_chooser t =
        | Create -> false)
 ;;
 
+let stop_library_observation t =
+  Option.iter t.stop_library_observer ~f:(fun stop -> stop ());
+  t.stop_library_observer <- None
+;;
+
+let fence_library t error =
+  retire_chooser t;
+  Library_organizer.hide (organizer t);
+  Library_browser.deny t.library error;
+  publish t
+;;
+
+let pairing_changed () =
+  P.Error.create
+    Permission_denied
+    ~message:"This saved approval changed. Select the current pairing in Library."
+    ~retryable:false
+    ()
+;;
+
 let refresh_library_hosts t =
+  let window = Windows.current t.windows in
   Library_hosts.refresh
     t.library_hosts
     ~scope:(App.scope t.app)
     ~current:(fun () ->
-      Workbench.Route.equal t.route Library && Option.is_some (Windows.current t.windows))
+      Route.equal t.route Library
+      && Option.exists window ~f:(Windows.is_current t.windows))
     ~changed:(fun () -> publish t)
-    ~retired:(fun () ->
-      retire_chooser t;
-      Library_browser.deny
-        t.library
-        (P.Error.create
-           Permission_denied
-           ~message:"The runtime pairing changed. Select a current approved host."
-           ~retryable:false
-           ()))
+    ~retired:(fun () -> fence_library t (pairing_changed ()))
+    ~unavailable:(fence_library t)
+;;
+
+let show_named_library t profile =
+  Library_browser.select_host
+    t.library
+    ~app_scope:(App.scope t.app)
+    ~label:(Library_hosts.Profile.name profile)
+    ~local:false
+    ~authority:(Library_hosts.authority t.library_hosts profile)
+    ~changed:(fun () -> publish t)
+;;
+
+let observe_library_approval t profile =
+  if Option.is_none t.stop_library_observer
+  then
+    Option.iter (Windows.current t.windows) ~f:(fun window ->
+      let watching = ref true in
+      let still_visible () =
+        !watching
+        && Windows.is_current t.windows window
+        && Route.equal t.route Library
+        && Library_hosts.selected_approval t.library_hosts profile
+        && not (Library_hosts.needs_reselection t.library_hosts)
+      in
+      let notify = function
+        | Borrowed.Current ->
+          if
+            still_visible ()
+            && not
+                 (Option.exists
+                    (Library_browser.authority t.library)
+                    ~f:Library_service.Scope.is_current)
+          then
+            ignore
+              (Scope.Expert.try_enqueue (App.scope t.app) (fun () ->
+                 if still_visible ()
+                 then (
+                   show_named_library t profile;
+                   refresh_library_hosts t)))
+        | Changed replacement ->
+          Library_hosts.retire t.library_hosts profile ~replacement;
+          fence_library t (pairing_changed ())
+        | Unavailable error | Monitoring_failed error -> fence_library t error
+      in
+      let release =
+        Borrowed.observe_approval t.borrowed ~profile ~still_visible ~notify
+      in
+      t.stop_library_observer
+      <- Some
+           (fun () ->
+             watching := false;
+             release ()))
+;;
+
+let show_library t =
+  Library_browser.show t.library;
+  (match Library_hosts.selection t.library_hosts with
+   | This_mac -> ()
+   | Named profile ->
+     if not (Library_hosts.needs_reselection t.library_hosts)
+     then observe_library_approval t profile);
+  refresh_library_hosts t
 ;;
 
 let select_library_host t target =
   Effect.of_thunk (fun () ->
-    if Workbench.Route.equal t.route Library
+    if Route.equal t.route Library && Option.is_some (Windows.current t.windows)
     then (
+      stop_library_observation t;
       retire_chooser t;
       Library_organizer.hide (organizer t);
       Library_hosts.use t.library_hosts target;
@@ -207,13 +287,8 @@ let select_library_host t target =
          Library_browser.clear t.library;
          Option.iter t.host ~f:(show_local_library t)
        | Named profile ->
-         Library_browser.select_host
-           t.library
-           ~app_scope:(App.scope t.app)
-           ~label:(Library_hosts.Profile.name profile)
-           ~local:false
-           ~authority:(Library_hosts.authority t.library_hosts profile)
-           ~changed:(fun () -> publish t));
+         show_named_library t profile;
+         observe_library_approval t profile);
       publish t))
 ;;
 
@@ -1149,6 +1224,7 @@ let bind_window t window =
       ~failed:(borrowed_watch_failed t));
   Windows.bind t.windows window ~on_close:(fun () ->
     retire_view t;
+    stop_library_observation t;
     Library_organizer.hide (organizer t);
     Library_browser.hide t.library;
     t.form <- None;
@@ -1157,9 +1233,7 @@ let bind_window t window =
   match t.route with
   | Conversation _ | Selected_conversation _ ->
     Effect.Expert.handle (select_current t ~window)
-  | Library ->
-    Library_browser.show t.library;
-    refresh_library_hosts t
+  | Library -> show_library t
   | _ -> ()
 ;;
 
@@ -1448,6 +1522,7 @@ let visit t ~window route =
       then (
         if Workbench.Route.equal t.route Library
         then (
+          stop_library_observation t;
           retire_chooser t;
           Library_organizer.hide (organizer t);
           Library_browser.hide t.library);
@@ -1465,10 +1540,7 @@ let visit t ~window route =
   else (
     match route with
     | Workbench.Route.Conversation _ | Selected_conversation _ -> select_current t ~window
-    | Library ->
-      Effect.of_thunk (fun () ->
-        Library_browser.show t.library;
-        refresh_library_hosts t)
+    | Library -> Effect.of_thunk (fun () -> show_library t)
     | Runtime_hosts | Studio _ -> Effect.Ignore)
 ;;
 

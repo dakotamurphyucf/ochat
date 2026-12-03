@@ -159,7 +159,16 @@ let run s ~f ~deliver =
               fence s error
             | Error _ -> ())
         in
-        ignore (Scope.start s.app_scope ~f:apply ~on_result:(fun _ -> Effect.Ignore))))
+        match Scope.start s.app_scope ~f:apply ~on_result:(fun _ -> Effect.Ignore) with
+        | Ok _ -> ()
+        | Error _ ->
+          fence
+            s
+            (P.Error.create
+               Interrupted
+               ~message:"The app is closing."
+               ~retryable:false
+               ())))
   in
   match Scope.start s.app_scope ~f ~on_result with
   | Ok _ -> ()
@@ -332,7 +341,9 @@ let hide t =
 let show t =
   Option.iter t.scope ~f:(fun s ->
     s.visible <- true;
-    if s.local
+    if not !(s.live)
+    then s.changed ()
+    else if s.local
     then refresh t
     else (
       (* Keep hidden route state for Back, but restore its contents only when
@@ -351,7 +362,9 @@ let show t =
 ;;
 
 let host t =
-  Option.map t.scope ~f:(fun s -> s.label, s.local, Service.Scope.server_id s.authority)
+  Option.map t.scope ~f:(fun s ->
+    let label = if s.local || !(s.live) then s.label else "Runtime unavailable" in
+    label, s.local, Service.Scope.server_id s.authority)
 ;;
 
 let verified_host t =

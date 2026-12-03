@@ -12,6 +12,9 @@ val create : env:Eio_unix.Stdenv.base -> t
 val profiles : t -> Profile.t list
 val selection : t -> selection
 val use : t -> selection -> unit
+val selected_approval : t -> Profile.t -> bool
+val retire : t -> Profile.t -> replacement:Profile.t option -> unit
+val needs_reselection : t -> bool
 
 val refresh
   :  t
@@ -19,6 +22,7 @@ val refresh
   -> current:(unit -> bool)
   -> changed:(unit -> unit)
   -> retired:(unit -> unit)
+  -> unavailable:(P.Error.t -> unit)
   -> unit
 
 val authority : t -> Profile.t -> current:(unit -> bool) -> Library_service.Scope.t

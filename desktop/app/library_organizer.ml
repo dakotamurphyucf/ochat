@@ -153,15 +153,31 @@ let page_members t form direction =
               (Result.map_error result ~f:(fun _ ->
                  P.Error.invalid_request "The group members could not be read."))
           in
-          ignore
-            (Scope.start
-               t.scope
-               ~f:(fun () -> apply result)
-               ~on_result:(fun _ -> Effect.Ignore)))
+          match
+            Scope.start
+              t.scope
+              ~f:(fun () -> apply result)
+              ~on_result:(fun _ -> Effect.Ignore)
+          with
+          | Ok _ -> ()
+          | Error _ when current () ->
+            Library_pages.fence
+              form.members
+              (P.Error.create
+                 Interrupted
+                 ~message:"The app is closing."
+                 ~retryable:false
+                 ());
+            t.changed ()
+          | Error _ -> ())
       in
       match Scope.start t.scope ~f ~on_result with
       | Ok _ -> t.changed ()
-      | Error _ -> apply (Error (P.Error.invalid_request "The app is closing.")))
+      | Error _ ->
+        Library_pages.fence
+          form.members
+          (P.Error.create Interrupted ~message:"The app is closing." ~retryable:false ());
+        t.changed ())
   | _ -> ()
 ;;
 
@@ -230,7 +246,16 @@ let activate_on t ~authority ~still_selected ~return_to page =
           if phys_equal request t.form_request
           then Option.iter t.form ~f:(fun form -> page_members t form First))
       in
-      ignore (Scope.start t.scope ~f ~on_result)))
+      match Scope.start t.scope ~f ~on_result with
+      | Ok _ -> ()
+      | Error _ when current () ->
+        t.view_token <- ref ();
+        t.panel_open <- false;
+        t.form <- None;
+        Library_browser.deny
+          t.browser
+          (P.Error.create Interrupted ~message:"The app is closing." ~retryable:false ())
+      | Error _ -> ()))
 ;;
 
 let activate t ~authority page =

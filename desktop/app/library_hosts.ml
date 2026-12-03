@@ -15,6 +15,7 @@ type t =
   { env : Eio_unix.Stdenv.base
   ; store : (Profiles.t, P.Error.t) Result.t
   ; mutable selected : selection
+  ; mutable reselect : bool
   ; mutable rows : Profile.t list
   ; mutable request : unit ref
   }
@@ -23,6 +24,7 @@ let create ~env =
   { env
   ; store = Profiles.create ~home:(Sys.getenv "HOME")
   ; selected = This_mac
+  ; reselect = false
   ; rows = []
   ; request = ref ()
   }
@@ -30,9 +32,38 @@ let create ~env =
 
 let profiles t = t.rows
 let selection t = t.selected
-let use t selection = t.selected <- selection
 
-let refresh t ~scope ~current ~changed ~retired =
+let use t selection =
+  t.request <- ref ();
+  t.selected <- selection;
+  t.reselect <- false
+;;
+
+let selected_approval t profile =
+  match t.selected with
+  | This_mac -> false
+  | Named current ->
+    (match Profile.same_approval current profile with
+     | Ok equal -> equal
+     | Error _ -> false)
+;;
+
+let retire t profile ~replacement =
+  if selected_approval t profile
+  then (
+    t.request <- ref ();
+    t.reselect <- true;
+    let name = Profile.name profile in
+    let remaining =
+      List.filter t.rows ~f:(fun current ->
+        not (String.equal name (Profile.name current)))
+    in
+    t.rows <- Option.to_list replacement @ remaining)
+;;
+
+let needs_reselection t = t.reselect
+
+let refresh t ~scope ~current ~changed ~retired ~unavailable =
   let request = ref () in
   t.request <- request;
   let f () =
@@ -42,11 +73,11 @@ let refresh t ~scope ~current ~changed ~retired =
       ~allowed:(fun () -> current () && phys_equal request t.request)
       ~apply:(fun result ->
         match result with
-        | Error _ ->
+        | Error error ->
           t.rows <- [];
           (match t.selected with
            | This_mac -> ()
-           | Named _ -> retired ());
+           | Named _ -> unavailable error);
           changed ()
         | Ok profiles ->
           t.rows <- profiles;
@@ -55,10 +86,22 @@ let refresh t ~scope ~current ~changed ~retired =
            | Named original ->
              (match Delivery.resolve profiles ~still_current:true original with
               | Current canonical -> t.selected <- Named canonical
-              | Retired | Replaced _ | Forgotten -> retired ()));
+              | Retired -> ()
+              | Replaced _ | Forgotten ->
+                t.reselect <- true;
+                retired ()));
           changed ())
   in
-  Scope.start scope ~f ~on_result:(fun _ -> Effect.Ignore) |> ignore
+  match Scope.start scope ~f ~on_result:(fun _ -> Effect.Ignore) with
+  | Ok _ -> ()
+  | Error _ ->
+    t.rows <- [];
+    (match t.selected with
+     | This_mac -> ()
+     | Named _ ->
+       unavailable
+         (P.Error.create Interrupted ~message:"The app is closing." ~retryable:false ()));
+    changed ()
 ;;
 
 let authority t profile ~current =
@@ -135,7 +178,8 @@ let selector t ~select =
     | This_mac -> Some local
     | Named profile ->
       Option.some_if
-        (List.exists t.rows ~f:(fun row ->
+        ((not t.reselect)
+         && List.exists t.rows ~f:(fun row ->
            Result.equal
              Bool.equal
              (fun _ _ -> false)
