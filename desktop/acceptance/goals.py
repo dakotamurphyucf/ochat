@@ -25,8 +25,8 @@ DEFINITION = Path(__file__).with_name("fixtures") / "goal-workflow.chatmd"
 NAME = "Audit the session"
 HOST = "Build host"
 READER = "Build host reader"
-WRITER_TOKEN = "fixture-daemon-conversation"
-READER_TOKEN = runtime_hosts.CREDENTIALS["read"]
+WRITER_TOKEN = "fixture-daemon-goals-writer"
+READER_TOKEN = "fixture-daemon-goals-reader"
 OBJECTIVE = "Review the recovery workflow"
 CRITERIA = "Verify the release channel and report the result."
 WARMUP = "Initialize the isolated Goal fixture."
@@ -375,6 +375,10 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential):
                         "Resume goal work", "Check original Goal input receipt"):
             assert not session.enabled_button(mac, control), control
         screenshot(mac, directory / "goals-read-only.png", title=TITLE)
+        press(mac, child, "View goal run")
+        wait(lambda: selected(mac, "Runs")
+             and session.transcript_contains(mac, "Terminal result committed"),
+             "authorized reader can inspect the linked terminal receipt")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
     finally:
