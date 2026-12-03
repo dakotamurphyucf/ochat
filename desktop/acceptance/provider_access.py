@@ -13,7 +13,7 @@ import time
 from urllib.parse import urlsplit
 
 from runtime_hosts import invoke_from_focus
-from session import choose, enabled_button, field_equals, focused, set_field, stop_owned, transcript_contains
+from session import choose, enabled_button, field_equals, focused, retained, scroll_owned, set_field, stop_owned, transcript_contains
 from smoke import KEY_ESCAPE, TITLE, find, wait, window_dimensions
 from qualification import check_host, digest, write_json
 
@@ -88,6 +88,7 @@ def drop_one_logout_reply(daemon_endpoint):
 def run_case(binary, resources, output, width, height, *, lose_reply):
     from test_agent_chat import Mac
     from test_canvas import screenshot
+    from test_gallery import element_rect
     from test_gallery_desktop_macos import panel_key
 
     output.mkdir(mode=0o700)
@@ -137,6 +138,19 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
                     mac.release(node)
 
             def pair(name, fixture_credential, endpoint):
+                with retained(mac, mac.window(TITLE)) as window:
+                    x, y, width, height = element_rect(mac, window)
+
+                def pair_is_visible():
+                    with retained(mac, mac.find(TITLE, "Pair runtime", "AXButton")) as button:
+                        if not button:
+                            return False
+                        _, top, _, height = element_rect(mac, button)
+                        return height > 0 and top >= y + 55
+
+                if not pair_is_visible():
+                    scroll_owned(mac, (x + 0.70 * width, y + 0.42 * height), round(height))
+                    wait(pair_is_visible, "the runtime pairing control scrolled into view", child)
                 invoke_from_focus(mac, child, "Pair runtime")
                 set_field(mac, "Profile name", "AXTextField", name)
                 set_field(mac, "Daemon endpoint", "AXTextField", endpoint)
@@ -215,6 +229,12 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
                 press("Set as default")
                 text("The host default changed for future requests.")
                 text("Current host default")
+                press("Done")
+                wait(lambda: focused(mac, "Manage provider", "AXButton"),
+                     "restored Manage provider after setting a default", child)
+                text("Default for this host")
+                capture("named-provider-card-configured")
+                press("Manage provider")
 
                 press("Sign out…")
                 text("Sign out on host?")

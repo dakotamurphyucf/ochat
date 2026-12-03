@@ -13,7 +13,7 @@ let description value = Theme.text ~size:14. ~tone:Secondary value
 let quiet value = Theme.text ~size:12. ~tone:Muted value
 
 let readiness = function
-  | Dto.Status_result.Configured -> "Signed in", Theme.Accent
+  | Dto.Status_result.Configured -> "Signed in", Theme.Success
   | Missing -> "Sign-in required", Attention
   | Disabled -> "Disabled", Muted
   | Renewal_required -> "Renewal required", Attention
@@ -45,7 +45,72 @@ let configured (view : Provider.view) =
     Dto.Status_result.equal_availability row.availability Configured)
 ;;
 
-let card provider ~compact ~fallback =
+let profile_summary resources row ~default =
+  let label, tone = readiness row.Dto.Status_result.availability in
+  let profile_mark =
+    View.row
+      ~style:
+        (style
+           [ Width (px 29.)
+           ; Height (px 29.)
+           ; Shrink 0.
+           ; Radius 7.
+           ; Align_items Center
+           ; Justify_content Center
+           ; Border_width 1.
+           ; Border_color Theme.line
+           ; Background (Background.solid (Color.rgb_exn 0x272c3a))
+           ])
+      [ Resources.icon resources Key_round ~size:15. ~color:(Theme.color Accent) () ]
+  in
+  let background, border =
+    match tone with
+    | Theme.Success -> 0x293b3c, 0x425c58
+    | Attention -> 0x392f31, 0x605046
+    | _ -> 0x282a36, 0x494b58
+  in
+  let badge =
+    View.row
+      ~style:
+        (style
+           [ Align_self Start
+           ; Shrink 0.
+           ; Padding_left (px 7.)
+           ; Padding_right (px 7.)
+           ; Padding_top (px 2.)
+           ; Padding_bottom (px 2.)
+           ; Radius 10.
+           ; Border_width 1.
+           ; Border_color (Color.rgb_exn border)
+           ; Background (Background.solid (Color.rgb_exn background))
+           ])
+      [ Theme.text ~size:11. ~weight:600 ~tone label ]
+  in
+  View.row
+    ~style:
+      (style
+         [ Gap (px 7.)
+         ; Wrap Wrap
+         ; Align_items Center
+         ; Padding (px 9.)
+         ; Radius 8.
+         ; Border_width 1.
+         ; Border_color Theme.line
+         ; Background (Background.solid (Color.rgb_exn 0x1c222d))
+         ])
+    [ profile_mark
+    ; View.column
+        ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 2.) ])
+        ([ Theme.text ~size:13. ~weight:610 (profile_name row) ]
+         @
+         if default
+         then [ Theme.text ~size:11. ~tone:Muted "Default for this host" ]
+         else [])
+    ; badge
+    ]
+;;
+
+let card provider ~resources ~compact ~fallback =
   match Provider.view provider with
   | None -> [ description fallback ]
   | Some view ->
@@ -60,13 +125,7 @@ let card provider ~compact ~fallback =
     in
     let details =
       match summary, view.status with
-      | Some row, _ ->
-        let label, tone = readiness row.availability in
-        [ View.row
-            ~style:(style [ Gap (px 8.); Wrap Wrap; Align_items Center ])
-            ([ Theme.text ~size:13. ~weight:600 (profile_name row); status label tone ]
-             @ if is_default view row then [ quiet "Default for this host" ] else [])
-        ]
+      | Some row, _ -> [ profile_summary resources row ~default:(is_default view row) ]
       | None, Some { setup_required = true; _ } ->
         [ description "Provider access needs setup on this runtime." ]
       | None, _ ->
@@ -78,14 +137,25 @@ let card provider ~compact ~fallback =
           ; quiet fallback
           ]
     in
+    let label = "Manage provider" in
     let button =
-      Theme.button
+      View.button_with_content
         ~key:(key "manage-provider")
-        ~compact
-        ~label:"Manage provider"
-        ~on_press:(fun () -> Provider.act provider view Manage)
-        ~enabled:(not view.busy)
-        ()
+        ~style:(Theme.button_style ~kind:Default ~compact)
+        ~accessible_name:label
+        ~on_click:(fun () -> Provider.act provider view Manage)
+        ~disabled:view.busy
+        (View.row
+           ~style:(style [ Gap (px 7.); Align_items Center ])
+           [ Resources.icon
+               resources
+               Arrow_right
+               ~size:15.
+               ~color:(Theme.color Primary)
+               ()
+           ; Theme.text ~size:13. ~weight:560 label
+           ])
+      |> Or_error.ok_exn
     in
     let button =
       match view.restore_focus with
@@ -96,7 +166,10 @@ let card provider ~compact ~fallback =
           [ button ]
       | Some _ | None -> button
     in
-    details @ [ quiet ("Provider credentials stay on " ^ view.host ^ "."); button ]
+    details
+    @ [ quiet ("Provider credentials stay on " ^ view.host ^ ".")
+      ; View.row ~style:(style [ Justify_content Start ]) [ button ]
+      ]
 ;;
 
 let field title child =
@@ -140,7 +213,11 @@ let chooser ~compact ~label ~options ~selected ~on_select =
 ;;
 
 let notice (view : Provider.view) =
-  Option.to_list (Option.map view.notice ~f:(fun text -> status text Attention))
+  Option.to_list
+    (Option.map view.notice ~f:(function
+       | Provider.Confirmation text -> status text Success
+       | Information text -> status text Secondary
+       | Warning text -> status text Attention))
 ;;
 
 let mode_name = function
@@ -293,11 +370,15 @@ let waiting_fields resources view flow mode challenge =
       Dto.Private_challenge.with_device_prompt
         challenge
         ~f:(fun ~verification_uri ~user_code ->
-          boxed
+          let expiry = Provider.P.Timestamp.to_string flow.Dto.Flow_ref.expires_at in
+          let expiry =
+            String.prefix expiry 19 |> String.tr ~target:'T' ~replacement:' '
+          in
+          challenge_row
+            Key_round
             [ description (Uri.to_string verification_uri)
             ; Theme.text ~size:18. ~weight:680 user_code
-            ; quiet
-                ("Expires " ^ Provider.P.Timestamp.to_string flow.Dto.Flow_ref.expires_at)
+            ; quiet ("Expires " ^ expiry ^ " UTC")
             ]))
   in
   [ description (mode_name mode ^ " sign-in is pending on " ^ view.Provider.host ^ ".") ]

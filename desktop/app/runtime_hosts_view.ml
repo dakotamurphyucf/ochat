@@ -324,6 +324,7 @@ let supporting resources ~stack ~compact ~local ~provider ~permission =
         "Provider access"
         (Provider_access_view.card
            provider
+           ~resources
            ~compact
            ~fallback:
              (match permission with

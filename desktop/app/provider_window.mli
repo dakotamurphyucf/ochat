@@ -9,6 +9,11 @@ type phase =
   | Confirm_logout
   | Waiting of Dto.Login_mode.t * Dto.Flow_ref.t * Dto.Private_challenge.t option
 
+type notice =
+  | Confirmation of string
+  | Information of string
+  | Warning of string
+
 type view = private
   { serial : int
   ; host : string
@@ -16,7 +21,7 @@ type view = private
   ; profile : Dto.Status_result.profile option
   ; phase : phase
   ; modes : Dto.Login_mode.t list
-  ; notice : string option
+  ; notice : notice option
   ; busy : bool
   ; unresolved : bool
   ; other_pending : bool

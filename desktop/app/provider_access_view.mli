@@ -2,6 +2,7 @@ open Ochat_desktop_ui
 
 val card
   :  Provider_window.t
+  -> resources:Resources.registered
   -> compact:bool
   -> fallback:string
   -> Workbench.action Gpuio.View.t list

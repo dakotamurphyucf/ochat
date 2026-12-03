@@ -13,6 +13,11 @@ type phase =
   | Confirm_logout
   | Waiting of Dto.Login_mode.t * Dto.Flow_ref.t * Dto.Private_challenge.t option
 
+type notice =
+  | Confirmation of string
+  | Information of string
+  | Warning of string
+
 type view =
   { serial : int
   ; host : string
@@ -20,7 +25,7 @@ type view =
   ; profile : Dto.Status_result.profile option
   ; phase : phase
   ; modes : Dto.Login_mode.t list
-  ; notice : string option
+  ; notice : notice option
   ; busy : bool
   ; unresolved : bool
   ; other_pending : bool
@@ -47,7 +52,7 @@ type panel =
   ; mutable chosen : Dto.Profile_id.t option
   ; mutable dialog : bool
   ; mutable phase : phase
-  ; mutable notice : string option
+  ; mutable notice : notice option
   ; mutable busy : bool
   ; mutable poll : Scope.Task.t option
   ; mutable restore_focus : int option
@@ -236,7 +241,7 @@ let checked t panel f =
 let unavailable panel error =
   panel.status <- None;
   panel.phase <- Profiles;
-  panel.notice <- Some (message error)
+  panel.notice <- Some (Warning (message error))
 ;;
 
 let start t (panel : panel) f ~deliver =
@@ -263,13 +268,17 @@ let start t (panel : panel) f ~deliver =
     publish t
 ;;
 
-let terminal_message = function
-  | Dto.Flow_result.Completed -> "Signed in on this runtime."
-  | Cancelled -> "Sign-in cancelled."
-  | Expired -> "This authorization expired. Start a new sign-in."
-  | Interrupted -> "This sign-in was interrupted. Review the current profile."
-  | Failed _ -> "Sign-in failed. Review the current profile."
-  | Pending -> "Authorization is pending."
+let terminal_notice = function
+  | Dto.Flow_result.Completed -> Confirmation "Signed in on this runtime."
+  | Cancelled -> Information "Sign-in cancelled."
+  | Expired -> Warning "This authorization expired. Start a new sign-in."
+  | Interrupted -> Warning "This sign-in was interrupted. Review the current profile."
+  | Failed _ -> Warning "Sign-in failed. Review the current profile."
+  | Pending -> Information "Authorization is pending."
+;;
+
+let prompt_expired =
+  Warning "This authorization prompt expired. Check status for the result."
 ;;
 
 let waiting_for panel flow =
@@ -319,12 +328,11 @@ let poll t panel flow =
             (match result with
              | Ok (`Observed (Ok (status, phase))) ->
                update_status panel status;
-               panel.notice <- Some (terminal_message phase)
+               panel.notice <- Some (terminal_notice phase)
              | Ok (`Observed (Error error)) -> unavailable panel error
              | Ok `Deadline ->
                panel.status <- None;
-               panel.notice
-               <- Some "This authorization prompt expired. Check status for the result."
+               panel.notice <- Some prompt_expired
              | Error _ -> unavailable panel (local_error "Provider polling failed."));
             publish t)))
   in
@@ -341,7 +349,7 @@ let show_waiting t panel mode flow challenge =
   else (
     panel.phase <- Profiles;
     panel.status <- None;
-    panel.notice <- Some "This authorization prompt expired. Check status for the result.")
+    panel.notice <- Some prompt_expired)
 ;;
 
 let challenge_mode challenge =
@@ -403,10 +411,12 @@ let refresh t panel ?notice () =
       panel.notice
       <- (match receipt with
           | Some (_, P.Command_receipt.Committed _) ->
-            Some "The original provider operation was confirmed."
-          | Some (operation, Failed error) -> Some (message ~operation error)
+            Some (Confirmation "The original provider operation was confirmed.")
+          | Some (operation, Failed error) -> Some (Warning (message ~operation error))
           | Some (_, (Pending _ | Missing | Unavailable)) ->
-            Some "The original result is unconfirmed. Check status before another change."
+            Some
+              (Warning
+                 "The original result is unconfirmed. Check status before another change.")
           | None -> notice);
       Option.iter resumed ~f:(fun (mode, flow, challenge) ->
         if panel.dialog
@@ -469,7 +479,7 @@ let mutate t panel kind ~operation ~confirmed =
   start t panel request ~deliver:(function
     | Ok result -> confirmed result
     | Error error ->
-      let notice = message ~operation:kind error in
+      let notice = Warning (message ~operation:kind error) in
       let uncertain = Receipts.occupied t.receipts panel.endpoint in
       let authority_lost =
         P.Error.equal_code error.code Permission_denied
@@ -538,7 +548,7 @@ let cancel_login t panel flow =
       Client.cancel connection { flow; idempotency_key })
     ~confirmed:(fun result ->
       panel.login <- None;
-      refresh t panel ~notice:(terminal_message result.phase) ())
+      refresh t panel ~notice:(terminal_notice result.phase) ())
 ;;
 
 let logout t panel observation =
@@ -551,10 +561,11 @@ let logout t panel observation =
     ~confirmed:(fun result ->
       let notice =
         match result.drain, result.cleanup_pending with
-        | Pending, _ -> "Signed out. This runtime is still finishing prior requests."
+        | Pending, _ ->
+          Information "Signed out. This runtime is still finishing prior requests."
         | Drained, true ->
-          "Signed out. The runtime is still cleaning up prior credentials."
-        | Drained, false -> "Signed out on this runtime."
+          Information "Signed out. The runtime is still cleaning up prior credentials."
+        | Drained, false -> Confirmation "Signed out on this runtime."
       in
       refresh t panel ~notice ())
 ;;
@@ -567,7 +578,11 @@ let choose_default t panel profile expected_revision =
     ~operation:(fun connection _ idempotency_key ->
       Client.select_profile connection { profile; expected_revision; idempotency_key })
     ~confirmed:(fun _ ->
-      refresh t panel ~notice:"The host default changed for future requests." ())
+      refresh
+        t
+        panel
+        ~notice:(Confirmation "The host default changed for future requests.")
+        ())
 ;;
 
 let open_browser t panel flow =
@@ -586,7 +601,8 @@ let open_browser t panel flow =
                  (Option.value
                     (Dto.Private_challenge.with_browser_uri challenge ~f:t.open_browser)
                     ~default:false)
-          then panel.notice <- Some "The system could not open the sign-in page."))
+          then
+            panel.notice <- Some (Warning "The system could not open the sign-in page.")))
 ;;
 
 let is_configured (profile : Dto.Status_result.profile) =
@@ -625,7 +641,11 @@ let act t (shown : view) action =
                Dto.Profile_id.equal item.profile profile)
            then panel.chosen <- Some profile)
        | Sign_in, Profiles when ready ->
-         Option.iter (List.hd (modes panel)) ~f:(fun mode -> panel.phase <- Method mode)
+         Option.iter
+           (List.hd (modes panel))
+           ~f:(fun mode ->
+             panel.notice <- None;
+             panel.phase <- Method mode)
        | Choose_mode mode, Method _
          when List.mem (modes panel) mode ~equal:Dto.Login_mode.equal ->
          panel.phase <- Method mode
@@ -636,6 +656,7 @@ let act t (shown : view) action =
          when ready
               && allowed panel (fun access -> access.logout)
               && Option.exists (row panel) ~f:is_configured ->
+         panel.notice <- None;
          panel.phase <- Confirm_logout
        | Logout, Confirm_logout when ready && allowed panel (fun access -> access.logout)
          -> Option.iter (observation panel) ~f:(logout t panel)
