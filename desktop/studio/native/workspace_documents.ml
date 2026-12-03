@@ -7,6 +7,31 @@ module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 module Var = Bonsai.Cont.Expert.Var
 module Expected = Sources.A.Context.Expected
+module Files = Studio_workspace_files.Workspace_files
+
+let backing observation =
+  Files.Observation.backing_version observation
+  |> Value.Backing.Version.of_string
+  |> Or_error.ok_exn
+;;
+
+let local_source ~copy observation =
+  let id =
+    Chatml_source.Id.create
+      ~package_namespace:(sprintf "studio-local-%d" copy)
+      ~relative_path:
+        (Source.Portable_path.to_string (Files.Observation.member observation))
+    |> Or_error.ok_exn
+  in
+  Sources.A.Source.create
+    ~id
+    ~digest:(Files.Observation.digest observation)
+    ~byte_length:(String.length (Files.Observation.contents observation))
+    ~editor_revision:None
+  |> Result.map_error ~f:(fun (error : Agent_protocol.Error.t) ->
+    Error.of_string error.message)
+  |> Or_error.ok_exn
+;;
 
 type origin =
   | Working_copy
@@ -17,8 +42,9 @@ module Tab = struct
   type t =
     { id : int
     ; copy : int
-    ; label : string
-    ; source : Agent_protocol.Authoring.Source.t
+    ; mutable label : string
+    ; mutable source : Agent_protocol.Authoring.Source.t
+    ; mutable local : Files.Observation.t option
     ; origin : origin
     ; document : Native.t
     ; authorized : unit -> bool
@@ -31,13 +57,16 @@ module Tab = struct
   let label t = t.label
   let source t = t.source
   let origin t = t.origin
+  let local t = t.local
   let document t = t.document
   let status t = t.status
 end
 
 type close_request =
   { tab : Tab.t
-  ; guard : Value.Guard.t
+  ; guard : Native.Guard.t
+  ; check : Value.Guard.t
+  ; discard : bool
   }
 
 type t =
@@ -251,9 +280,19 @@ let matches_source (tab : Tab.t) ~copy ~origin source =
        (Agent_protocol.Authoring.Source.id source)
 ;;
 
-let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selected =
-  let source = Sources.Source.metadata read in
-  let bytes = Sources.Source.contents read in
+let open_document
+      t
+      ~copy
+      ~origin
+      ~label
+      ~source
+      ~bytes
+      ~backing
+      ~local
+      ~still_current
+      ~authorized
+      ~on_selected
+  =
   let open Effect.Let_syntax in
   let current () = still_current () && Option.exists t.copy ~f:(Int.equal copy) in
   let%bind admission =
@@ -285,11 +324,7 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selec
   | `Ignored -> Effect.Ignore
   | `Selected -> on_selected ()
   | `Mount (serial, selection_revision) ->
-    let digest =
-      Agent_protocol.Authoring.Source.digest source |> Chatml_source.Digest.to_hex
-    in
     let contents = Value.Contents.of_string bytes |> Or_error.ok_exn in
-    let backing = Value.Backing.Version.of_string digest |> Or_error.ok_exn in
     let id = Value.Id.of_string (sprintf "studio.tab.%d" serial) |> Or_error.ok_exn in
     let%bind result =
       Native.open_document t.app ~id ~contents ~backing:(Version backing)
@@ -308,6 +343,7 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selec
             ; copy
             ; label
             ; source
+            ; local
             ; origin
             ; document
             ; authorized
@@ -343,6 +379,75 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selec
         | Error _ -> Effect.Ignore))
 ;;
 
+let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selected =
+  let source = Sources.Source.metadata read in
+  let backing =
+    Sources.A.Source.digest source
+    |> Chatml_source.Digest.to_hex
+    |> Value.Backing.Version.of_string
+    |> Or_error.ok_exn
+  in
+  open_document
+    t
+    ~copy
+    ~origin
+    ~label
+    ~source
+    ~bytes:(Sources.Source.contents read)
+    ~backing
+    ~local:None
+    ~still_current
+    ~authorized
+    ~on_selected
+;;
+
+let open_local t ~copy observed ~still_current ~authorized ~on_selected =
+  let label = Source.Portable_path.to_string (Files.Observation.member observed) in
+  open_document
+    t
+    ~copy
+    ~origin:Working_copy
+    ~label
+    ~source:(local_source ~copy observed)
+    ~bytes:(Files.Observation.contents observed)
+    ~backing:(backing observed)
+    ~local:(Some observed)
+    ~still_current
+    ~authorized
+    ~on_selected
+;;
+
+let admit_local t tab =
+  if
+    t.busy
+    || Option.is_some t.close_requested
+    || not (Option.exists (current t) ~f:(phys_equal tab))
+  then false
+  else (
+    set_busy t true;
+    true)
+;;
+
+let finish_local t = set_busy t false
+
+let update_local t (tab : Tab.t) ~from observed =
+  if
+    (not (Option.exists tab.local ~f:(phys_equal from)))
+    || not (Option.exists (Map.find t.entries tab.id) ~f:(phys_equal tab))
+  then false
+  else (
+    tab.local <- Some observed;
+    tab.label <- Source.Portable_path.to_string (Files.Observation.member observed);
+    tab.source <- local_source ~copy:tab.copy observed;
+    publish t;
+    true)
+;;
+
+let update_status t (tab : Tab.t) snapshot =
+  tab.status <- read_status snapshot;
+  publish t
+;;
+
 let hide t (tab : Tab.t) =
   let neighbors =
     tabs t |> List.filter ~f:(fun other -> not (Int.equal tab.id other.id))
@@ -358,6 +463,38 @@ let hide t (tab : Tab.t) =
     | None -> t.active <- Map.remove t.active tab.copy
     | Some other -> t.active <- Map.set t.active ~key:tab.copy ~data:other.id);
   publish t
+;;
+
+let retire_tab t (tab : Tab.t) ~guard ~policy ~restore =
+  hide t tab;
+  let rec after_detach remaining =
+    match await_effect (Native.read tab.document) with
+    | Error _ -> Error Value.Error.Closed
+    | Ok settled ->
+      if Option.is_none (Value.Snapshot.attachment (Native.Snapshot.value settled))
+      then await_effect (Native.close tab.document ~if_unchanged:guard ~policy)
+      else if remaining < 1
+      then Error Busy
+      else (
+        Eio.Time.Mono.sleep t.clock 0.025;
+        after_detach (remaining - 1))
+  in
+  let launched =
+    Scope.start
+      (App.scope t.app)
+      ~f:(fun () -> after_detach 40)
+      ~on_result:(fun result ->
+        Effect.of_thunk (fun () ->
+          match result with
+          | Ok (Ok Closed) ->
+            Option.iter tab.observation ~f:Scope.Task.cancel;
+            t.entries <- Map.remove t.entries tab.id;
+            set_busy t false
+          | Ok (Ok (Recovered _) | Error _) | Error _ ->
+            restore "The source changed while closing. The tab was retained."))
+  in
+  if Result.is_error launched
+  then restore "The source could not close. The tab was retained."
 ;;
 
 let close t (tab : Tab.t) =
@@ -396,45 +533,19 @@ let close t (tab : Tab.t) =
            then (
              t.close_requested
              <- Some
-                  { tab; guard = Value.Snapshot.guard (Native.Snapshot.value snapshot) };
+                  { tab
+                  ; guard = Native.Snapshot.guard snapshot
+                  ; check = Value.Snapshot.guard (Native.Snapshot.value snapshot)
+                  ; discard = false
+                  };
              publish t)
          | Clean ->
-           hide t tab;
-           let rec after_detach remaining =
-             match await_effect (Native.read tab.document) with
-             | Error _ -> Error Value.Error.Closed
-             | Ok settled ->
-               if
-                 Option.is_none
-                   (Value.Snapshot.attachment (Native.Snapshot.value settled))
-               then
-                 await_effect
-                   (Native.close
-                      tab.document
-                      ~if_unchanged:(Native.Snapshot.guard snapshot)
-                      ~policy:Require_clean)
-               else if remaining < 1
-               then Error Busy
-               else (
-                 Eio.Time.Mono.sleep t.clock 0.025;
-                 after_detach (remaining - 1))
-           in
-           let launched =
-             Scope.start
-               (App.scope t.app)
-               ~f:(fun () -> after_detach 40)
-               ~on_result:(fun result ->
-                 Effect.of_thunk (fun () ->
-                   match result with
-                   | Ok (Ok Closed) ->
-                     Option.iter tab.observation ~f:Scope.Task.cancel;
-                     t.entries <- Map.remove t.entries tab.id;
-                     set_busy t false
-                   | Ok (Ok (Recovered _) | Error _) | Error _ ->
-                     restore "The source changed while closing. The tab was retained."))
-           in
-           if Result.is_error launched
-           then restore "The source could not close. The tab was retained.")))
+           retire_tab
+             t
+             tab
+             ~guard:(Native.Snapshot.guard snapshot)
+             ~policy:Require_clean
+             ~restore)))
 ;;
 
 let pending_close t =
@@ -462,11 +573,44 @@ let keep_draft t request =
       | Ok snapshot ->
         let latest = Native.Snapshot.value snapshot in
         if
-          Value.Guard.equal request.guard (Value.Snapshot.guard latest)
+          Value.Guard.equal request.check (Value.Snapshot.guard latest)
           && Value.Status.equal (Value.Snapshot.status latest) Dirty
         then hide t request.tab
         else fail t "This draft changed. Review the tab before closing it."
       | Error _ -> fail t "This draft could not be checked. Its tab was retained."))
+;;
+
+let is_discard request = request.discard
+
+let review_discard t request =
+  Effect.of_thunk (fun () ->
+    if Option.exists (pending_close t) ~f:(phys_equal request)
+    then (
+      t.close_requested <- Some { request with discard = true };
+      publish t))
+;;
+
+let discard t request =
+  Effect.of_thunk (fun () ->
+    if
+      request.discard
+      && (not t.busy)
+      && Option.exists (pending_close t) ~f:(phys_equal request)
+    then (
+      t.close_requested <- None;
+      set_busy t true;
+      retire_tab
+        t
+        request.tab
+        ~guard:request.guard
+        ~policy:Discard
+        ~restore:(fun message ->
+          set_busy t false;
+          request.tab.visible <- true;
+          if belongs t request.tab
+          then (
+            show t request.tab ~focus_editor:true;
+            fail t message))))
 ;;
 
 let reveal t tab ~snapshot location =

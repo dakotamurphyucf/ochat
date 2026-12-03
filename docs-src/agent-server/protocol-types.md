@@ -9372,7 +9372,7 @@ val contents : t -> string
 open! Core
 
 (** Transport-neutral consistency DATA. No type in this module is source,
-    native execution, operator, capture-use or writer authority. No bodies,
+    native execution, operator, capture-use or writer authority. Except for explicit member preview, no bodies,
     host paths, metadata descriptions or unrelated retained captures appear. *)
 module Root_id : sig
   type t [@@deriving equal, sexp_of]
@@ -9437,6 +9437,24 @@ module Capture : sig
   (** Host projects an actual Port.capture result. A wire-decoded instance is
       only a future comparison request; it is never Port.Captured authority. *)
   val create : source:Source_request.t -> capture_id:Chatml_source.Digest.t -> t
+end
+
+(** Explicit, single-member source disclosure. The wire representation binds the
+    UTF-8 bytes to the member digest, with a maximum decoded size of 256 KiB.
+    Contents are omitted from diagnostic sexps. A value carries no authority. *)
+module Preview : sig
+  type t = private
+    { member : Member.t
+    ; capture_id : Chatml_source.Digest.t
+    ; contents : (string[@sexp.opaque])
+    }
+  [@@deriving sexp_of]
+
+  val create
+    :  member:Member.t
+    -> capture_id:Chatml_source.Digest.t
+    -> contents:string
+    -> (t, Protocol_error.t) result
 end
 
 module Action : sig
@@ -9558,6 +9576,18 @@ module Request : sig
     [@@deriving sexp_of]
   end
 
+  module Preview : sig
+    type t =
+      { session_id : Id.Session.t
+      ; attachment_id : Id.Attachment.t
+      ; expected_generation : int
+      ; source : Source_request.t
+      ; capture_id : Chatml_source.Digest.t
+      ; member : Member.t
+      }
+    [@@deriving sexp_of]
+  end
+
   module Activate : sig
     type t =
       { session_id : Id.Session.t
@@ -9593,6 +9623,7 @@ module Request : sig
     | Inspect of Inspect.t
     | Refresh of Refresh.t
     | Capture of Capture.t
+    | Preview of Preview.t
     | Activate of Activate.t
     | Remove of Remove.t
   [@@deriving sexp_of]
@@ -9622,6 +9653,7 @@ module Result : sig
     | Inspect of View.t
     | Refresh of Discovery.t
     | Capture of Capture.t
+    | Preview of Preview.t
     | Activate of Receipt.t
     | Remove of Receipt.t
   [@@deriving sexp_of]
@@ -9631,7 +9663,7 @@ module Result : sig
 
   (** Complete result admission is capped at 512 KiB to cover 64 bounded
       1024-byte portable paths even with JSON escaping, plus safe identities.
-      No input bytes or provider fields are included. *)
+      Only Preview contains explicit member bytes; other results contain no bodies. *)
   val of_method_and_result
     :  method_:string
     -> result:Jsonaf.t

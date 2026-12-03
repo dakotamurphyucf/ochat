@@ -14,14 +14,13 @@ let checked = function
     raise_s [%sexp "Instruction operator protocol error", (error : P.Error.t)]
 ;;
 
+let source_text = "Conformance instructions for the selected workspace.\n"
+
 let configure ~env fixture =
   Fixture.grant_public_all_scopes fixture;
   let fs = Eio.Stdenv.fs env in
   let root = Fixture.physical_workspace fixture in
-  Eio.Path.save
-    ~create:(`Exclusive 0o600)
-    Eio.Path.(fs / root / "AGENTS.md")
-    "Conformance instructions for the selected workspace.\n";
+  Eio.Path.save ~create:(`Exclusive 0o600) Eio.Path.(fs / root / "AGENTS.md") source_text;
   let fields =
     [%sexp
       { project_sources = { external_roots = ([ root ] : string list) }
@@ -117,6 +116,19 @@ let check ~sw ~env fixture ~spec =
             "Refresh did not return the real project Instruction file";
           let source = W.Source_request.create ~selection ~members |> checked in
           let capture = Controls.capture control source |> checked in
+          let member = List.hd_exn members in
+          let preview =
+            Controls.preview
+              control
+              ~expected_generation:initial.generation
+              capture
+              ~member
+            |> checked
+          in
+          require
+            (String.equal preview.contents source_text
+             && W.Member.equal preview.member member)
+            "Preview did not return the exact admitted instruction member";
           let key suffix =
             P.Idempotency_key.of_string ("instruction-conformance:" ^ suffix) |> checked
           in

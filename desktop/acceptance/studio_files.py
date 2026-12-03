@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Qualify native local Studio writes in an extracted, sealed app."""
+
+import argparse
+import os
+from pathlib import Path
+import stat
+import subprocess
+
+import library
+import session
+import studio_workspace as studio
+from qualification import BINARY, REPO, digest, extract, run, write_json
+from smoke import COMMAND, KEY_ESCAPE, KEY_Q, TITLE, find, wait
+
+STARTER = "<developer>\n\n</developer>\n"
+SAVED = "<developer>Review π.</developer>\n"
+DRAFT = "<developer>Keep this exact draft.</developer>\n"
+EXTERNAL = "<developer>Written by another editor.</developer>\n"
+FORM_FIELD = "File name"
+FILE_ACTIONS = "File actions"
+RETURN, SAVE, CLOSE, SPACE, KEY_X = 36, 1, 13, 49, 7
+
+
+def action(mac, child, label):
+    with session.retained(mac, mac.wait_find(TITLE, FILE_ACTIONS)) as menu:
+        mac.perform(menu, "AXPress")
+    with session.retained(mac, mac.wait_find(TITLE, label)) as item:
+        mac.perform(item, "AXPress")
+
+
+def close_pane(mac, child, heading, opener):
+    from test_gallery_desktop_macos import panel_key
+
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not find(mac, f"Hide {heading}", "AXButton")
+         and session.focused(mac, opener, "AXButton"),
+         f"dismissed {heading} and restored its opener", child)
+
+
+def open_local(mac, child, directory):
+    studio.reopen_explorer(mac, child, compact=not find(mac, "Choose local folder…", "AXButton"))
+    session.choose(
+        mac, child, directory, label="Choose local folder…", accept="Choose folder"
+    )
+
+
+def open_file(mac, child, name, *, narrow):
+    studio.reopen_explorer(mac, child, compact=narrow)
+    library.press(mac, child, f"Open {name}")
+
+
+def form_name(mac, name):
+    session.set_field(mac, FORM_FIELD, "AXTextField", name)
+
+
+def editor_text(mac, text):
+    session.set_field(mac, studio.EDITOR, studio.ROLE, text)
+
+
+def exercise_files(mac, child, folder, output, width):
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection
+
+    narrow = width <= 510
+    check_editor = lambda text: studio.expect_editor(mac, child, text)
+    open_local(mac, child, folder)
+    studio.reopen_explorer(mac, child, compact=narrow)
+    wait(lambda: find(mac, "Open existing.chatmd", "AXButton"), "the actual local files", child)
+    if narrow:
+        close_pane(mac, child, "Explorer", "Toggle Explorer")
+
+    action(mac, child, "New ChatMD file…")
+    wait(lambda: session.focused(mac, FORM_FIELD, "AXTextField"), "new file name focus", child)
+    with session.retained(mac, mac.wait_find(TITLE, FORM_FIELD, "AXTextField")) as field:
+        Selection(mac).expect(field, "Untitled", 0, len("Untitled"))
+    panel_key(mac, KEY_X)
+    wait(lambda: session.field_equals(mac, FORM_FIELD, "AXTextField", "x.chatmd"),
+         "typing replaces the selected basename and keeps the suffix", child)
+    form_name(mac, "existing.chatmd")
+    library.press(mac, child, "Create and open")
+    wait(lambda: session.transcript_contains(mac, "This name already exists")
+         and not session.enabled_button(mac, "Create and open"),
+         "disabled confirmation for the known no-clobber conflict", child)
+    screenshot(mac, output / "create-collision.png", title=TITLE)
+    assert (folder / "existing.chatmd").read_text() == "Existing member\n"
+
+    form_name(mac, "draft.chatmd")
+    library.press(mac, child, "Create and open")
+    check_editor(STARTER)
+    member = folder / "draft.chatmd"
+    assert member.read_text() == STARTER
+    member.chmod(0o640)
+
+    # Reload the deliberate fixture mode change, then type and save physically.
+    action(mac, child, "Reload from disk…")
+    library.press(mac, child, "Reload file")
+    wait(lambda: session.transcript_contains(mac, "Reloaded from disk."), "the refreshed backing", child)
+    editor_text(mac, SAVED)
+    check_editor(SAVED)
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    panel_key(mac, SAVE, COMMAND)
+    wait(lambda: member.read_bytes() == SAVED.encode("utf-8"), "the persisted editor revision", child)
+    wait(lambda: session.transcript_contains(mac, "Saved to disk."), "the exact save acknowledgement", child)
+    assert stat.S_IMODE(member.stat().st_mode) == 0o640
+    screenshot(mac, output / "saved.png", title=TITLE)
+
+    editor_text(mac, DRAFT)
+    check_editor(DRAFT)
+    action(mac, child, "Rename…")
+    wait(lambda: session.focused(mac, FORM_FIELD, "AXTextField"), "rename field focus", child)
+    with session.retained(mac, mac.wait_find(TITLE, FORM_FIELD, "AXTextField")) as field:
+        Selection(mac).expect(field, "draft", 0, len("draft"))
+    screenshot(mac, output / "rename.png", title=TITLE)
+    panel_key(mac, KEY_X)
+    wait(lambda: session.field_equals(mac, FORM_FIELD, "AXTextField", "x.chatmd"),
+         "the renamed basename draft", child)
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not find(mac, FORM_FIELD, "AXTextField"), "the cancelled rename", child)
+    check_editor(DRAFT)
+    assert member.read_bytes() == SAVED.encode("utf-8")
+    action(mac, child, "Rename…")
+    wait(lambda: session.focused(mac, FORM_FIELD, "AXTextField"), "reopened rename focus", child)
+    form_name(mac, "renamed.chatmd")
+    library.press(mac, child, "Rename")
+    wait(lambda: (folder / "renamed.chatmd").is_file(), "the committed renamed file", child)
+    member = folder / "renamed.chatmd"
+    assert member.read_bytes() == SAVED.encode("utf-8") and not (folder / "draft.chatmd").exists()
+    check_editor(DRAFT)
+
+    member.write_text(EXTERNAL)
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    panel_key(mac, SAVE, COMMAND)
+    wait(lambda: find(mac, "File changed on disk"), "the real disk conflict", child)
+    assert session.focused(mac, "Keep editing", "AXButton")
+    screenshot(mac, output / "compare.png", title=TITLE)
+    assert member.read_text() == EXTERNAL
+    library.press(mac, child, "Back up and reload")
+    check_editor(EXTERNAL)
+    action(mac, child, "Restore backed-up draft")
+    check_editor(DRAFT)
+    assert member.read_text() == EXTERNAL
+
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    panel_key(mac, CLOSE, COMMAND)
+    wait(lambda: session.focused(mac, "Keep editing", "AXButton"), "safe dirty-close focus", child)
+    screenshot(mac, output / "dirty-close.png", title=TITLE)
+    panel_key(mac, KEY_ESCAPE)
+    check_editor(DRAFT)
+    wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE),
+         "dirty-close Cancel restored the source editor", child)
+    panel_key(mac, CLOSE, COMMAND)
+    library.press(mac, child, "Keep draft and close")
+    wait(lambda: not find(mac, studio.EDITOR, studio.ROLE), "the retained draft to detach", child)
+    open_file(mac, child, "renamed.chatmd", narrow=narrow)
+    check_editor(DRAFT)
+    screenshot(mac, output / "restored.png", title=TITLE)
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    panel_key(mac, CLOSE, COMMAND)
+    library.press(mac, child, "Discard draft…")
+    wait(lambda: session.focused(mac, "Keep editing", "AXButton"), "safe discard focus", child)
+    studio.focus(mac, child, "Discard draft", "AXButton")
+    panel_key(mac, SPACE)
+    wait(lambda: not find(mac, studio.EDITOR, studio.ROLE), "the discarded draft to detach", child)
+    open_file(mac, child, "renamed.chatmd", narrow=narrow)
+    check_editor(EXTERNAL)
+
+    for unsupported in ("aliased.chatmd", "stream.chatmd"):
+        open_file(mac, child, unsupported, narrow=narrow)
+        wait(lambda: session.transcript_contains(mac, "regular file"),
+             f"the exact refusal of {unsupported}", child)
+        check_editor(EXTERNAL)
+    assert member.read_bytes() == EXTERNAL.encode("utf-8")
+    assert not list(folder.glob(".ochat-save-*"))
+    return {"native_create_rename": True, "kept_mode": "0640", "external_conflict": True,
+            "guarded_keep_reload_restore_discard": True, "denied_link_fifo": True}
+
+
+def exercise_capture(mac, child, project, width):
+    narrow = width <= 510
+    open_local(mac, child, project)
+    studio.reopen_explorer(mac, child, compact=narrow)
+    library.press(mac, child, "Select Project chatml.project.json")
+    if narrow:
+        close_pane(mac, child, "Explorer", "Toggle Explorer")
+        library.press(mac, child, "Toggle agent definition")
+    library.choose(mac, child, "Project entry", "main")
+    library.press(mac, child, "Capture saved sources")
+    wait(lambda: session.transcript_contains(mac, "3 saved sources"),
+         "the complete saved declaration, entry and helper", child)
+    if narrow:
+        close_pane(mac, child, "Agent definition", "Toggle agent definition")
+    studio.choose_boundary(mac, child, "Studio runtime", studio.HOME, "This Mac")
+    studio.reopen_explorer(mac, child, compact=narrow)
+    library.choose(mac, child, "Source root", "Root 1")
+    if narrow:
+        close_pane(mac, child, "Explorer", "Toggle Explorer")
+        library.press(mac, child, "Toggle agent definition")
+
+    # A change to a non-entry source must prevent preparation for the host.
+    helper = project / "src/helpers.chatml"
+    saved_helper = helper.read_bytes()
+    helper.write_bytes(saved_helper + b"let changed = 1\n")
+    try:
+        label = f"Verify saved Project · {project.name}"
+        library.press(mac, child, label)
+        wait(lambda: session.transcript_contains(mac, "differs from the saved working copy"),
+             "the runtime refusal of a different member inventory", child)
+        assert not find(mac, "Verified for Developer")
+    finally:
+        helper.write_bytes(saved_helper)
+    library.press(mac, child, label)
+    wait(lambda: find(mac, "Verified for Developer"), "the exact runtime capture", child)
+
+
+def drive(binary, path, dimensions, endpoint, arrivals):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+    from test_gallery import element_rect
+    from test_gallery_desktop_macos import panel_key
+
+    path.mkdir(mode=0o700)
+    workspace, policy = studio.fixture(path)
+    folder = path / "Local draft files"
+    folder.mkdir()
+    (folder / "existing.chatmd").write_text("Existing member\n")
+    (folder / "aliased.chatmd").symlink_to(workspace / "review.chatmd")
+    os.mkfifo(folder / "stream.chatmd")
+    environment = {"HOME": str(path / "home"), "TMPDIR": str(path / "tmp"),
+                   "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
+                   "API_URL": endpoint, "OPENAI_API_KEY": "studio-qualification-loopback-only"}
+    for operation in ("setup", "configure-environment"):
+        run(REPO / "_build/default/bin/main.exe", "provider", operation,
+            "-key", f"studio-files-{operation}", cwd=path, env=environment, timeout=30)
+    with (path / "process.log").open("xb") as log:
+        child = subprocess.Popen([
+            binary, "--content-width", str(dimensions[0]), "--content-height", str(dimensions[1]),
+            "--developer-policy", policy,
+        ], cwd=path, env=environment, start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
+    mac = None
+    try:
+        mac = Mac(child.pid, child)
+        session.connect_local(mac, child, workspace, workspace / "review.chatmd",
+                              expected="New session")
+        with session.retained(mac, mac.window(TITLE)) as window:
+            measured = element_rect(mac, window)[2:]
+        assert all(abs(a - b) <= 2 for a, b in zip(measured, dimensions)), measured
+        session.create_saved(mac, child, studio.NAME)
+        studio.enter_studio(mac, child)
+        result = exercise_files(mac, child, folder, path, dimensions[0])
+        exercise_capture(mac, child, workspace, dimensions[0])
+        screenshot(mac, path / "captured.png", title=TITLE)
+        panel_key(mac, KEY_Q, COMMAND)
+        if child.poll() is None and session.enabled_button(mac, "Quit OChat"):
+            library.press(mac, child, "Quit OChat")
+        assert child.wait(timeout=20) == 0
+        assert arrivals.empty()
+        return {"requested": dimensions, "actual": measured, **result,
+                "saved_capture_member_count": 3, "authorized_run_capture": True, "provider_calls": 0}
+    except Exception:
+        if mac and child.poll() is None:
+            screenshot(mac, path / "failure.png", title=TITLE)
+        raise
+    finally:
+        session.stop_owned(child)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--size", action="append")
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.mkdir(mode=0o700)
+    manifest = extract(args.package.resolve(), output / "extracted")
+    app = output / "extracted" / BINARY
+    results = []
+    for size in args.size or ["1440x900", "390x780"]:
+        dimensions = tuple(map(int, size.split("x")))
+        with session.serving() as (endpoint, arrivals):
+            results.append(drive(app, output / size, dimensions, endpoint, arrivals))
+    write_json(output / "receipt.json",
+               {"package": manifest, "binary_sha256": digest(app), "results": results})
+
+
+if __name__ == "__main__":
+    main()

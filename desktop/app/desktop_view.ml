@@ -410,7 +410,15 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
-  let studio = Desktop_studio_view.component (State.studio t) ~window graph in
+  let studio = State.studio t in
+  let studio_files =
+    Studio_file_view.component
+      studio
+      ~window
+      ~open_copy:(fun () -> Desktop_studio.pick_local studio window)
+      graph
+  in
+  let studio = Desktop_studio_view.component studio ~window ~files:studio_files graph in
   let organizer = State.organizer t in
   let organize =
     Library_organizer_view.component
@@ -540,6 +548,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and runtime_overlay = runtimes.overlay
     and history_sheet = history_sheet
     and pending_sheet = pending_sheet
+    and studio_files = studio_files
     and organize = organize in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
@@ -589,7 +598,10 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       | None, None ->
         let route_sheet =
           match State.last_route t with
-          | Studio _ -> Studio_editor_view.close_sheet (State.studio t) ~compact
+          | Studio _ ->
+            Option.first_some
+              (studio_files.sheet ~resources ~compact)
+              (Studio_editor_view.close_sheet (State.studio t) ~resources ~compact)
           | Conversation _ | Selected_conversation _ ->
             let stop =
               Option.bind (State.mounted t) ~f:(fun mounted ->

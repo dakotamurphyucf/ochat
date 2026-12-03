@@ -23,7 +23,15 @@ let key = Key.of_string_exn
 let fill color = Background (Background.solid color)
 let rgb = Color.rgb_exn
 
-let title resources ~inset ~compact ~detail ~runtime_selector ~open_working_copy =
+let title
+      resources
+      ~inset
+      ~compact
+      ~detail
+      ~runtime_selector
+      ~file_actions
+      ~open_working_copy
+  =
   let heading =
     let metadata = Accessibility.create ~role:(Heading 2) () |> Or_error.ok_exn in
     View.with_accessibility (Theme.text ~size:19. ~weight:650 "Studio") metadata
@@ -62,14 +70,14 @@ let title resources ~inset ~compact ~detail ~runtime_selector ~open_working_copy
                  ; fill (rgb 0x353149)
                  ; Shrink 0.
                  ])
-            [ Resources.icon resources Terminal ~size:19. ~color:(Theme.color Accent) ()
-            ]
+            [ Resources.icon resources Terminal ~size:19. ~color:(Theme.color Accent) () ]
         ; View.column [ heading; Theme.text ~size:12. ~tone:Muted detail ]
         ]
     ; View.row
         ~style:(css [ Wrap Wrap; Gap (px 7.); Align_items Center ])
         (Option.to_list runtime_selector
-         @ [ Theme.button
+         @ [ file_actions
+           ; Theme.button
                ~compact
                ~kind:Quiet
                ~label:"Open working copy…"
@@ -96,8 +104,10 @@ let return_link { session_name; return_to_session } =
       ; Radius 4.
       ; fill (rgb 0x252636)
       ]
-    |> fun style -> Style.with_state_exn style Hovered [ fill Theme.raised ]
-    |> fun style -> Style.with_state_exn style Pressed [ fill (rgb 0x3a384d) ]
+    |> fun style ->
+    Style.with_state_exn style Hovered [ fill Theme.raised ]
+    |> fun style ->
+    Style.with_state_exn style Pressed [ fill (rgb 0x3a384d) ]
     |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
   in
   View.button_with_content
@@ -160,6 +170,7 @@ let render
       ~width
       ~title_detail
       ~runtime_selector
+      ~file_actions
       ~open_working_copy
       ~origin
       ~working_copy
@@ -175,6 +186,7 @@ let render
        ~compact
        ~detail:title_detail
        ~runtime_selector
+       ~file_actions
        ~open_working_copy
      :: Option.to_list
           (Option.map origin ~f:(fun origin -> origin_strip ~inset origin working_copy)))

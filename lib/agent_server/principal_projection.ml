@@ -477,7 +477,7 @@ let project_result principal = function
   | Instructions result as value ->
     let scope =
       match result with
-      | P.Instruction_control.Result.Inspect _ | Refresh _ | Capture _ ->
+      | P.Instruction_control.Result.Inspect _ | Refresh _ | Capture _ | Preview _ ->
         P.Scope.View_session_transcript
       | Activate _ | Remove _ -> Send_messages
     in

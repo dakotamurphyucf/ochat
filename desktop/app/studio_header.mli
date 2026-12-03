@@ -21,6 +21,7 @@ val render
   -> width:float
   -> title_detail:string
   -> runtime_selector:action Gpuio.View.t option
+  -> file_actions:action Gpuio.View.t
   -> open_working_copy:(unit -> action)
   -> origin:origin option
   -> working_copy:working_copy option

@@ -159,6 +159,10 @@ let for_command ~session ~attachment_id command =
     select
       (read ())
       (same_session request.session_id && optional_attachment request.attachment_id)
+  | Instructions (Preview request) ->
+    select
+      (read ())
+      (same_session request.session_id && same_attachment request.attachment_id)
   | Instructions (Refresh request) -> session_read request.session_id
   | Instructions (Capture request) -> session_read request.session_id
   | Instructions

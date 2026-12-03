@@ -1,6 +1,7 @@
 val component
   :  Desktop_studio.t
   -> window:Gpuio_eio.App.Window.t
+  -> files:Studio_file_view.t Bonsai.Cont.t
   -> Bonsai.Cont.graph
   -> (origin:Studio_header.origin option
       -> Ochat_desktop_ui.Workbench.context
