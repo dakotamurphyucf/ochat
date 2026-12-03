@@ -11,6 +11,7 @@ from threading import Lock
 from borrowed_conversation import write_credential
 from inspector import press_tab, selected
 from library import choose, choose_session, in_sidebar, press
+from loopback_link import interruptible_link
 from managed_runs import provider_inputs
 from qualification import BINARY, REPO, check_host, extract, write_json
 import runtime_hosts
@@ -24,6 +25,8 @@ DEFINITION = Path(__file__).with_name("fixtures") / "goal-workflow.chatmd"
 NAME = "Audit the session"
 HOST = "Build host"
 READER = "Build host reader"
+WRITER_TOKEN = "fixture-daemon-conversation"
+READER_TOKEN = runtime_hosts.CREDENTIALS["read"]
 OBJECTIVE = "Review the recovery workflow"
 CRITERIA = "Verify the release channel and report the result."
 WARMUP = "Initialize the isolated Goal fixture."
@@ -39,7 +42,7 @@ COMMAND = "session.goal.command"
 
 
 class GoalFaults:
-    """Drop only the first actual committed operator-input response."""
+    """Withhold the original Start ACK and drop the committed input reply."""
 
     def __init__(self):
         self._lock = Lock()
@@ -57,6 +60,17 @@ class GoalFaults:
         reply = json.loads(encoded)
         with self._lock:
             self._evidence[method].append({"params": params, "response": reply})
+            if (method == START and len(self._evidence[method]) == 1
+                    and "admission" in reply.get("result", {})):
+                self._evidence[method][-1]["deliveredError"] = "permission_denied"
+                refused = {key: value for key, value in reply.items() if key != "result"}
+                refused["error"] = {
+                    "code": "permission_denied",
+                    "message": "Goal Start acknowledgement was withheld.",
+                    "retryable": False,
+                    "data": {},
+                }
+                return json.dumps(refused).encode("utf-8")
             if (method == SUBMIT and len(self._evidence[method]) == 1
                     and reply.get("result", {}).get("kind") == "admitted"):
                 return None
@@ -72,10 +86,16 @@ class GoalFaults:
 
     def assert_exact(self):
         facts = self.facts()
-        assert len(facts[START]) == len(facts[RESUME]) == len(facts[SUBMIT]) == 1
+        assert len(facts[START]) == 2
+        assert len(facts[RESUME]) == len(facts[SUBMIT]) == 1
         assert len(facts[COMMAND]) == 2, facts[COMMAND]
         start, resume, submit = (facts[name][0] for name in (START, RESUME, SUBMIT))
+        replay = facts[START][1]
         assert start["response"]["result"]["kind"] in ("activated", "controlled", "settled")
+        assert start["deliveredError"] == "permission_denied"
+        assert replay["params"]["intent"] == start["params"]["intent"]
+        assert replay["response"]["result"]["kind"] == "retained"
+        assert replay["response"]["result"]["admission"] == start["response"]["result"]["admission"]
         assert resume["response"]["result"]["kind"] == "resumed"
         assert resume["response"]["result"]["continuation"]["kind"] == "waiting"
         assert start["params"]["session"] == resume["params"]["session"] == submit["params"]["session"]
@@ -88,7 +108,7 @@ class GoalFaults:
         assert len({start["params"]["intent"]["key"], resume["params"]["intent"]["key"], original["key"]}) == 3
 
 
-def drive(binary, directory, size, sandbox, *, env, connect, provider, faults=None):
+def drive(binary, directory, size, sandbox, *, env, connect, provider, named_access=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -97,6 +117,7 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, faults=No
     mac = Mac(child.pid, child)
     captures = {}
     may_capture = False
+    faults, credential, set_online = named_access or (None, None, None)
 
     def wait(predicate, detail, timeout=25):
         return session.wait(predicate, detail, child, timeout=timeout)
@@ -180,6 +201,12 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, faults=No
         capture("start")
         click("Start workflow")
         provider(2, FIRST, child)
+        if faults is not None:
+            wait(lambda: enabled("Retry original Goal decision"),
+                 "a withheld Start acknowledgement preserves its original decision")
+            assert seen("Original decision"), "The verified writer can review its exact decision"
+            capture("start-unknown")
+            click("Retry original Goal decision")
         wait(lambda: selected(mac, "Runs") and seen("native_goals") and seen("Admission committed"),
              "the matching admitted Run receipt, linked by its exact ID")
         if faults is not None:
@@ -226,6 +253,26 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, faults=No
             if not enabled("Reconnect") and enabled("Close inspector"):
                 click("Close inspector")
             wait(lambda: enabled("Reconnect"), "the original named runtime can be verified again")
+            write_credential(credential, READER_TOKEN)
+            click("Reconnect")
+            wait(lambda: (enabled("Session inspector") or enabled("Close inspector"))
+                 and not session.find(mac, "Message", "AXTextArea")
+                 and not seen("Disconnected"),
+                 "the original profile reattaches under a reduced read-only grant")
+            tab("Goals")
+            wait(lambda: seen(OBJECTIVE) and enabled("View goal run"),
+                 "the reduced grant shows the authorized Goal and linked Run")
+            assert not enabled("Check original Goal input receipt")
+            assert not seen("Original decision")
+            assert not session.find(mac, "Input", "AXTextArea")
+            capture("reduced-grant")
+            set_online(False)
+            wait(lambda: seen("Disconnected"), "the read-only attachment was disconnected")
+            if not enabled("Reconnect") and enabled("Close inspector"):
+                click("Close inspector")
+            wait(lambda: enabled("Reconnect"), "a read-only attachment can be verified again")
+            write_credential(credential, WRITER_TOKEN)
+            set_online(True)
             click("Reconnect")
             tab("Goals")
             wait(lambda: enabled("Check original Goal input receipt"),
@@ -267,7 +314,7 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential):
     from test_agent_chat import Mac
     from test_canvas import screenshot
 
-    write_credential(credential, "fixture-daemon-reader")
+    write_credential(credential, READER_TOKEN)
     child = session.launch(binary, directory, env, "read-only-goals", size, sandbox)
     mac = Mac(child.pid, child)
 
@@ -312,16 +359,22 @@ def named(binary, output, size, sandbox, fixture, definition):
     home.mkdir(mode=0o700)
     tmp.mkdir(mode=0o700)
     credential = directory / "runtime.token"
-    write_credential(credential, "fixture-daemon-conversation")
+    write_credential(credential, WRITER_TOKEN)
     env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     daemon = output / f"daemon-{name}"
+    def disconnect_input(request, disconnect):
+        if request["method"] == SUBMIT:
+            disconnect()
+
     with runtime_hosts.daemon(fixture, daemon, mode="--serve-goals", arguments=(definition,)) as (endpoint, _, _):
-        with fault_link(endpoint, faults=GoalFaults()) as (relay, faults):
+        with (fault_link(endpoint, faults=GoalFaults(), disconnect_subscription=disconnect_input)
+              as (relay, faults),
+              interruptible_link(relay) as (link, set_online)):
             def connect(mac, child, click, wait, seen):
                 wait(lambda: session.enabled_button(mac, "New session"), "native workbench")
                 mac.set(mac.app, "AXFrontmost", mac.true)
                 runtime_hosts.activate(mac, child)
-                runtime_hosts.pair_form(mac, child, credential, relay, name=HOST)
+                runtime_hosts.pair_form(mac, child, credential, link, name=HOST)
                 click("Review pairing")
                 wait(lambda: session.focused(mac, "Cancel", "AXButton"), "verified named Pair review")
                 click("Confirm pairing")
@@ -335,7 +388,8 @@ def named(binary, output, size, sandbox, fixture, definition):
                              f"real named inference input {index}", child, timeout=30)
 
             captures = drive(binary, directory, size, sandbox, env=env,
-                             connect=connect, provider=provider, faults=faults)
+                             connect=connect, provider=provider,
+                             named_access=(faults, credential, set_online))
             assert len(list(daemon.glob("provider-request-*"))) == 3
         verify_reader(binary, directory, size, sandbox, env, endpoint, credential)
         assert len(list(daemon.glob("provider-request-*"))) == 3
