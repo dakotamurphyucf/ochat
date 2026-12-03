@@ -188,6 +188,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         choose(mac, child, "Runtime host", HOST)
         click(NAME)
         wait(lambda: seen(NAME) and session.find(mac, "Message", "AXTextArea"), "exact retained controller")
+        click("Start")  # The retained fixture creates its controller stopped.
         fill("Message", WARMUP, "AXTextArea")
         click("Send")
         wait(lambda: provider_inputs(daemon, 1)[-1:] == [WARMUP]
