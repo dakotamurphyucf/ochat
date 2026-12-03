@@ -58,7 +58,13 @@ let row_content ~resources ~alias row =
     else Theme.text ~size:11. ~tone:Secondary "↵"
   in
   View.row
-    ~style:(style [ Align_items Center; Gap (px 8.); Min_width (px 0.) ])
+    ~style:
+      (style
+         [ Align_items Center
+         ; Gap (px (if alias then 8. else 13.))
+         ; Width (pct 100.)
+         ; Min_width (px 0.)
+         ])
     [ Resources.icon
         resources
         (icon row.metadata.id)
@@ -67,7 +73,11 @@ let row_content ~resources ~alias row =
         ()
     ; View.column
         ~style:(style [ Grow 1.; Gap (px 2.); Min_width (px 0.) ])
-        (Theme.text ~size:13. ~tone title
+        (Theme.text
+           ~size:(if alias then 13. else 14.)
+           ~weight:(if alias then 550 else 630)
+           ~tone
+           title
          :: List.map (Option.to_list description) ~f:(Theme.text ~size:11.5 ~tone:Muted))
     ; View.row ~style:(style [ Shrink 0. ]) [ hint ]
     ]
@@ -138,9 +148,10 @@ let launcher mounted ~find_editor ~resources ~close_inspector =
       let id = Command.Id.of_string ("ochat.conversation." ^ name) |> Or_error.ok_exn in
       let invocation = Commands.select context ~surface:Launcher command () in
       let reject = Mounted.command_notice mounted in
+      let description = Option.value (reason row) ~default:row.metadata.help in
       Some
         { Workbench.id
-        ; label = row.metadata.title
+        ; label = row.metadata.title ^ ". " ^ description
         ; keywords = row.metadata.help :: name :: row.metadata.aliases
         ; content = row_content ~resources ~alias:false row
         ; enabled = Option.is_none (reason row)
