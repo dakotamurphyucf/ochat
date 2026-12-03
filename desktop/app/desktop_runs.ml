@@ -253,7 +253,11 @@ let change_page t access cursor =
   access.input.changed ()
 ;;
 
-let refresh t access = change_page t access None
+let refresh t access =
+  Fresh.hide t.fresh;
+  change_page t access None
+;;
+
 let latest t access = change_page t access None
 
 let reveal t access id =
@@ -294,6 +298,7 @@ let start_block t access scope =
 
 let can_begin t access scope = Option.is_none (start_block t access scope)
 let fresh_offers t access = Fresh.offers t.fresh access.authored
+let fresh_offers_unavailable t access = Fresh.offers_unavailable t.fresh access.authored
 let can_begin_fresh t access offer = Fresh.can_start t.fresh access.authored offer
 let fresh_receipt t access = Fresh.receipt t.fresh access.authored
 let check_fresh_receipt t access = Fresh.check_receipt t.fresh access.authored

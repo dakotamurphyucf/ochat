@@ -300,6 +300,7 @@ let rows mounted ~compact ~open_fresh =
   let button ~label ?(enabled = true) action =
     Theme.button ~compact ~enabled ~label ~on_press:(fun () -> Effect.of_thunk action) ()
   in
+  let refresh () = button ~label:"Refresh runs" (fun () -> Model.refresh model access) in
   let heading =
     ( key "managed-runs-heading"
     , View.row
@@ -310,8 +311,22 @@ let rows mounted ~compact ~open_fresh =
         ] )
   in
   let feedback =
+    let offer_issue =
+      if Model.fresh_offers_unavailable model access
+      then (
+        let message = muted "Could not load fresh targets." in
+        Some
+          ( key "run-fresh-offer-issue"
+          , View.column
+              ~style:(gap 7.)
+              (match presentation.page with
+               | Unavailable _ -> [ message ]
+               | Checking | Rows _ -> [ message; refresh () ]) ))
+      else None
+    in
     List.filter_opt
       [ Option.map presentation.issue ~f:(fun issue -> key "run-issue", muted issue)
+      ; offer_issue
       ; Option.some_if
           presentation.check_original
           ( key "run-original-receipt"
@@ -326,13 +341,7 @@ let rows mounted ~compact ~open_fresh =
     match presentation.page with
     | Checking -> [ key "run-loading", muted "Reading managed runs…" ]
     | Unavailable message ->
-      [ ( key "run-unavailable"
-        , View.column
-            ~style:(gap 7.)
-            [ muted message
-            ; button ~label:"Refresh runs" (fun () -> Model.refresh model access)
-            ] )
-      ]
+      [ key "run-unavailable", View.column ~style:(gap 7.) [ muted message; refresh () ] ]
     | Rows { cards = []; has_latest = false; _ } ->
       [ ( key "run-empty"
         , muted (Option.value presentation.start_block ~default:"No managed Runs yet.") )

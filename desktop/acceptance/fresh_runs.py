@@ -74,6 +74,12 @@ class FreshFaults:
             if method == QUERY and result["kind"] == "offers" and result["offers"]:
                 self._offers.append(exchange)
                 if len(self._offers) == 1:
+                    exchange["deliveredError"] = "interrupted"
+                    reply.pop("result")
+                    reply["error"] = {"code": "interrupted", "message": "Fixture offer read interrupted.",
+                                      "retryable": True, "data": {}}
+                    return json.dumps(reply).encode("utf-8")
+                if len(self._offers) == 2:
                     reply["result"] = dict(result, offers=[
                         dict(offer, capture_sha256=STALE) for offer in result["offers"]])
                     return json.dumps(reply).encode("utf-8")
@@ -184,7 +190,13 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             wait(lambda: provider_inputs(daemon, 1)[-1:] == [WARMUP]
                  and seen("Borrowed host completed operation 1."), "first parent turn")
             tab_runs()
-            wait(lambda: bool(faults.facts()["offers"]), "genuine worker capture list")
+            wait(lambda: seen("Could not load fresh targets.") and enabled("Refresh runs"),
+                 "an interrupted offer read exposes the refresh control")
+            assert len(faults.facts()["offers"]) == 1
+            click("Refresh runs")
+            wait(lambda: len(faults.facts()["offers"]) == 2
+                 and not seen("Could not load fresh targets."),
+                 "explicit Refresh re-reads offers on the same attachment")
             form()
             panel_key(mac, KEY_ESCAPE)
             wait(lambda: session.focused(mac, "New run", "AXButton"), "Cancel restores the native opener")

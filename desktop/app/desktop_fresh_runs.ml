@@ -43,10 +43,14 @@ type owner =
   ; mutable admitted : original option
   }
 
+type offers_state =
+  | Offered of F.Offer.t list
+  | Offers_unavailable
+
 type t =
   { owner : owner
   ; mutable loading : scope option
-  ; mutable offered : (scope * F.Offer.t list) option
+  ; mutable offered : (scope * offers_state) option
   }
 
 type receipt =
@@ -93,8 +97,9 @@ let observe t access =
           t.loading <- None;
           let offers =
             match result with
-            | Response (Ok offers) -> List.filter offers ~f:(matches_parent scope)
-            | Unsent | Interrupted | Response (Error _) -> []
+            | Response (Ok offers) ->
+              Offered (List.filter offers ~f:(matches_parent scope))
+            | Unsent | Interrupted | Response (Error _) -> Offers_unavailable
           in
           t.offered <- Some (scope, offers);
           access.changed ())
@@ -107,10 +112,22 @@ let observe t access =
         ~apply)
 ;;
 
+let selected_offers t access =
+  Option.filter t.offered ~f:(fun (scope, _) ->
+    access.can_offer () && current access scope)
+  |> Option.map ~f:snd
+;;
+
 let offers t access =
-  match t.offered with
-  | Some (scope, offers) when access.can_offer () && current access scope -> offers
-  | Some _ | None -> []
+  match selected_offers t access with
+  | Some (Offered offers) -> offers
+  | Some Offers_unavailable | None -> []
+;;
+
+let offers_unavailable t access =
+  match selected_offers t access with
+  | Some Offers_unavailable -> true
+  | Some (Offered _) | None -> false
 ;;
 
 let can_start t access offer =

@@ -47,6 +47,7 @@ val mount : owner -> t
 val hide : t -> unit
 val observe : t -> access -> unit
 val offers : t -> access -> F.Offer.t list
+val offers_unavailable : t -> access -> bool
 val can_start : t -> access -> F.Offer.t -> bool
 
 val start
@@ -61,5 +62,5 @@ val receipt : t -> access -> receipt option
 val check_receipt : t -> access -> unit
 
 (** Recheck the sealed parent placement and an exact published child receipt
-    before handing its reference to the named selection path. *)
+    before handing its reference to the runtime's normal selection path. *)
 val can_open : t -> access -> F.Receipt.t -> bool
