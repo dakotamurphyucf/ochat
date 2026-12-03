@@ -22,7 +22,7 @@ val refresh
   -> current:(unit -> bool)
   -> changed:(unit -> unit)
   -> retired:(unit -> unit)
-  -> unavailable:(P.Error.t -> unit)
+  -> unavailable:(Agent_protocol.Error.t -> unit)
   -> unit
 
 val authority : t -> Profile.t -> current:(unit -> bool) -> Library_service.Scope.t
