@@ -378,6 +378,7 @@ let error_action (failure : P.Error.t) =
   match failure.code with
   | Permission_denied | Unauthenticated | Lease_stale ->
     "The runtime did not authorize this action."
+  | Command_queue_full -> "The runtime is busy. Try this Goal action again."
   | Conflict | Invalid_state ->
     "The session, Goal or Run changed. Review its current state."
   | _ -> failure.message

@@ -139,10 +139,18 @@ let interrupted =
    outcome."
 ;;
 
-let refusal_or_uncertain (failure : P.Error.t) =
-  match failure.code with
-  | Conflict | Invalid_state | Resource_limit | Method_not_found | Incompatible_protocol
-    -> Refused failure
+let refusal_or_uncertain t (failure : P.Error.t) =
+  match t, failure.code with
+  | Metadata _, (Command_queue_full | Lease_stale) ->
+    (* The actor did not enqueue the command, or its writer lease failed
+       before metadata persistence. *)
+    Refused failure
+  | ( _
+    , ( Conflict
+      | Invalid_state
+      | Resource_limit
+      | Method_not_found
+      | Incompatible_protocol ) ) -> Refused failure
   (* The host can withhold a committed Goal response after publishing its
      audit. An outer authority error carries no evidence about admission. *)
   | _ -> Uncertain interrupted
@@ -153,7 +161,7 @@ let execute t controls =
   | Metadata intent ->
     (match Controls.command controls intent with
      | Ok _receipt -> committed ()
-     | Error failure -> refusal_or_uncertain failure)
+     | Error failure -> refusal_or_uncertain t failure)
   | Start intent ->
     (match Controls.start controls intent with
      | Ok
@@ -169,7 +177,7 @@ let execute t controls =
             receipt."
          ()
      | Ok (Admission_uncertain _) -> Uncertain interrupted
-     | Error failure -> refusal_or_uncertain failure)
+     | Error failure -> refusal_or_uncertain t failure)
   | Resume intent ->
     (match Controls.resume controls intent with
      | Ok (Resumed { continuation = Waiting; _ }) ->
@@ -180,13 +188,13 @@ let execute t controls =
        committed ~notice:"The runtime recorded Resume but could not continue the Run." ()
      | Ok (Rejected failure) -> Refused failure
      | Ok (Uncertain _) -> Uncertain interrupted
-     | Error failure -> refusal_or_uncertain failure)
+     | Error failure -> refusal_or_uncertain t failure)
   | Input intent ->
     (match Controls.submit_operator_input controls intent with
      | Ok (Admitted _ | Retained _) -> committed ()
      | Ok (Rejected failure) -> Refused failure
      | Ok (Uncertain _) -> Uncertain interrupted
-     | Error failure -> refusal_or_uncertain failure)
+     | Error failure -> refusal_or_uncertain t failure)
 ;;
 
 let reconcile t controls =

@@ -42,11 +42,26 @@ COMMAND = "session.goal.command"
 
 
 class GoalFaults:
-    """Withhold the original Start ACK and drop the committed input reply."""
+    """Reject two metadata attempts before dispatch and interrupt two committed replies."""
 
     def __init__(self):
         self._lock = Lock()
-        self._evidence = {name: [] for name in (START, RESUME, COMMAND, SUBMIT, "receipt")}
+        self._evidence = {
+            name: [] for name in (START, RESUME, COMMAND, SUBMIT, "receipt", "metadata_refusals")
+        }
+
+    def reject(self, request):
+        if request["method"] != COMMAND:
+            return None
+        with self._lock:
+            rejected = self._evidence["metadata_refusals"]
+            codes = ("command_queue_full", "lease_stale")
+            if len(rejected) == len(codes):
+                return None
+            code = codes[len(rejected)]
+            rejected.append({"code": code, "params": request["params"]})
+        return {"code": code, "message": "Goal metadata write refused.",
+                "retryable": code == "command_queue_full", "data": {}}
 
     def response(self, request, encoded):
         method = request["method"]
@@ -89,6 +104,9 @@ class GoalFaults:
         assert len(facts[START]) == 2
         assert len(facts[RESUME]) == len(facts[SUBMIT]) == 1
         assert len(facts[COMMAND]) == 2, facts[COMMAND]
+        refusals = facts["metadata_refusals"]
+        assert [row["code"] for row in refusals] == ["command_queue_full", "lease_stale"]
+        assert len({row["params"]["intent"]["key"] for row in refusals + facts[COMMAND]}) == 4
         start, resume, submit = (facts[name][0] for name in (START, RESUME, SUBMIT))
         replay = facts[START][1]
         assert start["response"]["result"]["kind"] in ("activated", "controlled", "settled")
@@ -188,6 +206,15 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, named_acc
         wait(lambda: seen("Enter a nonnegative whole number"), "invalid budget stays unadmitted")
         fill("Maximum admitted turns", "AXTextField", "3")
         capture("create")
+        if faults is not None:
+            for refusal in ("The runtime is busy. Try this Goal action again.",
+                            "The runtime did not authorize this action."):
+                click("Save goal")
+                wait(lambda: seen(refusal) and enabled("Save goal"),
+                     "a definite pre-admission refusal leaves the form editable")
+                assert session.field_equals(mac, "Objective", "AXTextArea", OBJECTIVE)
+                assert not enabled("Retry original Goal decision")
+            assert not faults.facts()[COMMAND]
         click("Save goal")
         wait(lambda: seen(OBJECTIVE) and seen(CRITERIA) and seen("0 of 3 admitted turns")
              and enabled("Start goal work"), "the host’s exact held objective and budget")
@@ -365,13 +392,15 @@ def named(binary, output, size, sandbox, fixture, definition):
     write_credential(credential, WRITER_TOKEN)
     env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     daemon = output / f"daemon-{name}"
+
     def disconnect_input(request, disconnect):
         if request["method"] == SUBMIT:
             disconnect()
 
+    faults = GoalFaults()
     with runtime_hosts.daemon(fixture, daemon, mode="--serve-goals", arguments=(definition,)) as (endpoint, _, _):
-        with (fault_link(endpoint, faults=GoalFaults(), disconnect_subscription=disconnect_input)
-              as (relay, faults),
+        with (fault_link(endpoint, faults=faults, disconnect_subscription=disconnect_input,
+                         reject=faults.reject) as (relay, _),
               interruptible_link(relay) as (link, set_online)):
             def connect(mac, child, click, wait, seen):
                 wait(lambda: session.enabled_button(mac, "New session"), "native workbench")
