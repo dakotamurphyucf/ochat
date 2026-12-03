@@ -848,9 +848,13 @@ let%expect_test
   let module Inbox = Store.Recovery_note_inbox in
   with_actor_workspace (fun env workspace ->
     Eio.Switch.run (fun sw ->
-      let root = workspace.A.Workspace_instance.canonical_root.native_path in
-      let directory = Filename.concat root "private-target-inbox" in
-      Eio.Path.mkdir ~perm:0o700 Eio.Path.(Eio.Stdenv.fs env / directory);
+      let storage =
+        Job_artifact_fixtures.create
+          ~server_id:(P.Session_ref.server_id recipient)
+          env
+          sw
+          (source_state workspace recipient)
+      in
       new_session env sw workspace owner ~name:"delivery-source" (fun source _ journal ->
         new_session env sw workspace recipient ~name:"delivery-target" (fun target _ _ ->
           let attachment_id = R.attach source Owner_read_write in
@@ -861,13 +865,38 @@ let%expect_test
           let recipient =
             Wire.Recipient.of_json (S.Incarnation.to_json incarnation) |> protocol_ok
           in
+          let wrong_recipient =
+            Wire.Recipient.create
+              ~session:other
+              ~nonce:(P.Id.Session_incarnation.create ())
+              ~generation:0
+            |> protocol_ok
+          in
+          assert (
+            Result.is_error
+              (Inbox.list
+                 storage.sessions
+                 ~handle:storage.session
+                 ~recipient:wrong_recipient
+                 ~now:timestamp));
           let expires_at = later timestamp 5000 in
           let list () =
-            Inbox.list ~env ~directory ~recipient ~now:timestamp |> store_ok
+            Inbox.list storage.sessions ~handle:storage.session ~recipient ~now:timestamp
+            |> store_ok
           in
           let stage ~discard row =
-            Inbox.stage ~env ~directory ~recipient ~now:timestamp ~discard row
-            |> protocol_ok
+            match
+              Inbox.stage
+                storage.sessions
+                ~handle:storage.session
+                ~recipient
+                ~now:timestamp
+                ~discard
+                row
+            with
+            | Ok () -> ()
+            | Error Unavailable -> failwith "lost original fixture store"
+            | Error (Rejected error) -> protocol_ok (Error error)
           in
           let retains row =
             Shares.retains_delivery source ~check_owner ~recipient:incarnation row

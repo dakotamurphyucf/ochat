@@ -72,13 +72,13 @@ let with_directory ~env directory ~f =
            exn))
 ;;
 
-let list ~env ~directory ~recipient ~now =
+let list_in_directory ~env ~directory ~recipient ~now =
   with_directory ~env directory ~f:(fun directory ->
     let%map.Result rows = read directory ~recipient in
     List.filter rows ~f:(active ~now))
 ;;
 
-let stage ~env ~directory ~recipient ~now ~discard row =
+let stage_in_directory ~env ~directory ~recipient ~now ~discard row =
   let unavailable error =
     Result.map_error error ~f:(fun _ ->
       P.Error.create
@@ -125,4 +125,36 @@ let stage ~env ~directory ~recipient ~now ~discard row =
            |> unavailable)))
   |> unavailable
   |> Result.join
+;;
+
+type stage_error =
+  | Unavailable
+  | Rejected of P.Error.t
+
+let with_recipient store ~handle ~recipient ~f =
+  let session = Wire.Recipient.session recipient in
+  if
+    P.Id.Server.equal (P.Session_ref.server_id session) (Session_store.server_id store)
+    && P.Id.Session.equal
+         (P.Session_ref.session_id session)
+         (Session_store.Handle.session_id handle)
+  then
+    Session_store.with_recovery_assets store ~handle ~f:(fun ~env ->
+      f ~env ~directory:(Session_store.Handle.directory handle))
+  else
+    Error (Store_error.Corrupt "private routing recipient differs from its store handle")
+;;
+
+let list store ~handle ~recipient ~now =
+  with_recipient store ~handle ~recipient ~f:(fun ~env ~directory ->
+    list_in_directory ~env ~directory ~recipient ~now)
+;;
+
+let stage store ~handle ~recipient ~now ~discard row =
+  match
+    with_recipient store ~handle ~recipient ~f:(fun ~env ~directory ->
+      Ok (stage_in_directory ~env ~directory ~recipient ~now ~discard row))
+  with
+  | Error _ -> Error Unavailable
+  | Ok result -> Result.map_error result ~f:(fun error -> Rejected error)
 ;;
