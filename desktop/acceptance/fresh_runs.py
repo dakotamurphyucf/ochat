@@ -257,7 +257,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
 
             click("Open child Run")
             wait(lambda: selected(mac, "Runs") and seen(run_id) and enabled("Go to approval")
-                 and seen("Fresh session ·") and seen("Authored run · admitted")
+                 and seen("Fresh run ·") and seen("Manual run · admitted")
                  and focus_is(mac, "Hide Run receipt", "AXButton"),
                  "exact child's verified Run and genuine pending permission")
             assert not seen("Goal episode")
@@ -283,7 +283,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
                 click("Check fresh Run receipt")
             click("Open child Run")
             wait(lambda: selected(mac, "Runs") and seen(run_id) and seen("Terminal result committed")
-                 and seen("Authored run · admitted"),
+                 and seen("Fresh run ·") and seen("Manual run · admitted"),
                  "re-entry is the same child and exact terminal receipt")
             assert not seen("Goal episode")
             facts = faults.facts()
@@ -296,7 +296,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             click("Latest runs")
             wait(lambda: seen("Target session ·") and enabled("Run receipt"),
                  "the generic Run list uses neutral target copy")
-            assert not seen("Goal episode") and not seen("Authored run · admitted")
+            assert not seen("Goal episode") and not seen("Manual run · admitted")
             click("Run receipt")
             wait(lambda: seen(run_id), "the neutral entry has the same exact Run identity")
 
@@ -412,7 +412,7 @@ def embedded(binary, output, size, sandbox, cli):
             press(mac, child, "Open child Run")
             wait(lambda: selected(mac, "Runs") and focus_is(mac, "Hide Run receipt", "AXButton")
                  and shown(run_id) and shown("Terminal result committed")
-                 and shown("Fresh session ·") and shown("Authored run · admitted"),
+                 and shown("Fresh run ·") and shown("Manual run · admitted"),
                  "the exact embedded child terminal receipt has focus")
             assert not shown("Goal episode")
             child_ids = ids("ses_") & family
