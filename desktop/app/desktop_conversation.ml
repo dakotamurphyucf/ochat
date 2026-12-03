@@ -1655,76 +1655,78 @@ let runs_access t : Runs.access =
     |> Option.map ~f:Controller.Selected.attachment_id
   in
   let authored =
-    match t.observation with
-    | Live -> None
-    | Borrowed _ ->
-      let module Fresh = Desktop_fresh_runs in
-      let current () =
-        let open Option.Let_syntax in
-        let%bind () = Option.some_if (visible ()) () in
-        let%bind projection = input.projection () in
-        let%bind attachment = attachment () in
-        let%bind () =
-          match C.Projection.synchronization projection with
-          | Current -> Some ()
-          | Snapshot_required _ -> None
-        in
-        let session =
-          (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
-        in
-        let%bind () =
-          Option.some_if
-            (P.Id.Session.equal session.id (P.Session_ref.session_id (reference t)))
-            ()
-        in
-        let%map parent =
-          P.Fresh_run.Parent.create ~session:(reference t) ~generation:session.generation
-          |> Result.ok
-        in
-        { Fresh.parent; attachment; revision = session.prompt_revision }
+    let module Fresh = Desktop_fresh_runs in
+    let current () =
+      let open Option.Let_syntax in
+      let%bind () = Option.some_if (visible ()) () in
+      let%bind projection = input.projection () in
+      let%bind selected =
+        Controller.Selected.acquire (controller ()) ~binding:t.binding |> Result.ok
       in
-      let dispatch ~write ~still_selected action ~record ~apply =
-        if write then t.owned.commands <- t.owned.commands + 1;
-        let select () =
-          let%bind.Result selected =
-            Controller.Selected.acquire_current
-              (controller ())
-              ~binding:t.binding
-              ~still_selected
-          in
-          Controller.Selected.fresh_runs selected
-        in
-        let finish outcome =
-          if write then t.owned.commands <- t.owned.commands - 1;
-          record outcome;
-          if still_selected ()
-          then
-            publish_read t ~apply:(fun verified ->
-              if still_selected ()
-              then apply (if Result.is_ok verified then outcome else Fresh.Interrupted))
-        in
-        run
-          t.owned
-          ~f:(fun () ->
-            match select () with
-            | Ok fresh -> Fresh.Response (action fresh)
-            | Error _ -> Fresh.Unsent)
-          ~deliver:(fun result ->
-            finish (Result.ok result |> Option.value ~default:Fresh.Interrupted);
-            Effect.Ignore)
-          ~on_refused:(fun () -> finish Fresh.Unsent)
+      let%bind (_ : C.Fresh_runs.t) =
+        Controller.Selected.fresh_runs selected |> Result.ok
       in
-      Some
-        { Fresh.current
-        ; can_offer = input.can_show_draft
-        ; can_start =
-            (fun () ->
-              input.can_show_draft ()
-              && (not t.owned.submitting)
-              && Int.equal t.owned.commands 0)
-        ; changed = input.changed
-        ; dispatch
-        }
+      let attachment = Controller.Selected.attachment_id selected in
+      let%bind () =
+        match C.Projection.synchronization projection with
+        | Current -> Some ()
+        | Snapshot_required _ -> None
+      in
+      let session =
+        (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
+      in
+      let%bind () =
+        Option.some_if
+          (P.Id.Session.equal session.id (P.Session_ref.session_id (reference t)))
+          ()
+      in
+      let%map parent =
+        P.Fresh_run.Parent.create ~session:(reference t) ~generation:session.generation
+        |> Result.ok
+      in
+      { Fresh.parent; attachment; revision = session.prompt_revision }
+    in
+    let dispatch ~write ~still_selected action ~record ~apply =
+      if write then t.owned.commands <- t.owned.commands + 1;
+      let select () =
+        let%bind.Result selected =
+          Controller.Selected.acquire_current
+            (controller ())
+            ~binding:t.binding
+            ~still_selected
+        in
+        Controller.Selected.fresh_runs selected
+      in
+      let finish outcome =
+        if write then t.owned.commands <- t.owned.commands - 1;
+        record outcome;
+        if still_selected ()
+        then
+          publish_read t ~apply:(fun verified ->
+            if still_selected ()
+            then apply (if Result.is_ok verified then outcome else Fresh.Interrupted))
+      in
+      run
+        t.owned
+        ~f:(fun () ->
+          match select () with
+          | Ok fresh -> Fresh.Response (action fresh)
+          | Error _ -> Fresh.Unsent)
+        ~deliver:(fun result ->
+          finish (Result.ok result |> Option.value ~default:Fresh.Interrupted);
+          Effect.Ignore)
+        ~on_refused:(fun () -> finish Fresh.Unsent)
+    in
+    { Fresh.current
+    ; can_offer = input.can_show_draft
+    ; can_start =
+        (fun () ->
+          input.can_show_draft ()
+          && (not t.owned.submitting)
+          && Int.equal t.owned.commands 0)
+    ; changed = input.changed
+    ; dispatch
+    }
   in
   let run_read ~still_selected action request ~apply =
     let read () =

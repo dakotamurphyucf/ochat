@@ -522,6 +522,14 @@ admission and terminal result if present. A successful admission hands off
 a durable Run even when work is waiting. Keep it inspectable while other
 views are selected.
 
+**Fresh session** appears when the connected runtime offers a declared
+worker to the selected parent’s writer. Review the worker, its supported
+mode, exact capture revision and SHA-256 before starting. The worker uses
+its authored input. The parent keeps its own draft and pending work.
+If the runtime response is lost, **Check fresh Run receipt** looks up the
+original command. Once the child Run is admitted, **Open child Run** verifies
+its exact session and Run on the same runtime and opens the Run receipt.
+
 Use the typed state and wake/result records for Admitted, Active, Waiting
 for permission, Waiting for input and terminal Completed, Failed, Cancelled,
 Limited or Interrupted. Show an authorized typed detail for a waiting

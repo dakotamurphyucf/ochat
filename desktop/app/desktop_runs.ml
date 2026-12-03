@@ -9,7 +9,7 @@ type access =
   { input : Desktop_conversation_input.access
   ; visible : unit -> bool
   ; writer : unit -> bool
-  ; authored : Fresh.access option
+  ; authored : Fresh.access
   ; attachment : unit -> P.Id.Attachment.t option
   ; pending : unit -> Controller.Pending.t option
   ; read :
@@ -187,7 +187,7 @@ let current_page (t : t) scope =
 ;;
 
 let rec observe t access =
-  Option.iter access.authored ~f:(Fresh.observe t.fresh);
+  Fresh.observe t.fresh access.authored;
   match snapshot t access with
   | None -> hide t
   | Some scope ->
@@ -293,23 +293,13 @@ let start_block t access scope =
 ;;
 
 let can_begin t access scope = Option.is_none (start_block t access scope)
-
-let fresh_offers t access =
-  Option.value_map access.authored ~default:[] ~f:(Fresh.offers t.fresh)
-;;
-
-let can_begin_fresh t access offer =
-  Option.exists access.authored ~f:(fun fresh -> Fresh.can_start t.fresh fresh offer)
-;;
-
-let fresh_receipt t access = Option.bind access.authored ~f:(Fresh.receipt t.fresh)
-
-let check_fresh_receipt t access =
-  Option.iter access.authored ~f:(Fresh.check_receipt t.fresh)
-;;
+let fresh_offers t access = Fresh.offers t.fresh access.authored
+let can_begin_fresh t access offer = Fresh.can_start t.fresh access.authored offer
+let fresh_receipt t access = Fresh.receipt t.fresh access.authored
+let check_fresh_receipt t access = Fresh.check_receipt t.fresh access.authored
 
 let can_open_fresh_receipt t access receipt =
-  Option.exists access.authored ~f:(fun fresh -> Fresh.can_open t.fresh fresh receipt)
+  Fresh.can_open t.fresh access.authored receipt
 ;;
 
 let owns (run : P.Run.t) ~generation key =
@@ -649,13 +639,13 @@ let submit t access (form : Form.t) text =
 ;;
 
 let submit_fresh t access (form : Form.t) =
-  match form.target, access.authored with
-  | Fresh offer, Some fresh when can_submit t access form ->
+  match form.target with
+  | Fresh offer when can_submit t access form ->
     form.submitting <- true;
     form.issue <- None;
     Fresh.start
       t.fresh
-      fresh
+      access.authored
       offer
       ~still_confirmed:(fun () -> current t access form)
       ~finished:(fun issue ->

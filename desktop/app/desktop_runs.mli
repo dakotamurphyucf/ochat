@@ -32,7 +32,7 @@ type access =
   { input : Desktop_conversation_input.access
   ; visible : unit -> bool
   ; writer : unit -> bool
-  ; authored : Desktop_fresh_runs.access option
+  ; authored : Desktop_fresh_runs.access
   ; attachment : unit -> P.Id.Attachment.t option
   ; pending : unit -> Controller.Pending.t option
   ; read :
