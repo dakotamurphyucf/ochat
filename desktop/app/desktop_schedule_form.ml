@@ -113,13 +113,17 @@ let choose_catch_up t catch_up =
   if Int.between catch_up ~low:1 ~high:catch_up_limit then { t with catch_up } else t
 ;;
 
+let toggle set value =
+  if Set.mem set value then Set.remove set value else Set.add set value
+;;
+
 let toggle_weekday t day =
-  { t with weekdays = Set.change t.weekdays day ~f:not; calendar_edited = true }
+  { t with weekdays = toggle t.weekdays day; calendar_edited = true }
 ;;
 
 let toggle_month_day t day =
   if Int.between day ~low:1 ~high:31
-  then { t with month_days = Set.change t.month_days day ~f:not; calendar_edited = true }
+  then { t with month_days = toggle t.month_days day; calendar_edited = true }
   else t
 ;;
 

@@ -165,14 +165,15 @@ let last_date_view model access review picker ~compact =
     [ label "Last date (optional)"
     ; View.row
         ~style:(style [ Gap (px 8.); Wrap Wrap ])
-        (Date_picker.view
-           ~style:(style [ Background (Background.solid Theme.raised) ])
-           ~trigger_style:(Theme.button_style ~kind:Default ~compact)
-           ~overlay:(Or_error.ok_exn overlay)
-           ~label:trigger_label
-           ~apply_label:"Apply last date"
-           ~cancel_label:"Cancel date selection"
-           picker
+        ((Date_picker.view
+            ~style:(style [ Background (Background.solid Theme.raised) ])
+            ~trigger_style:(Theme.button_style ~kind:Default ~compact)
+            ~overlay:(Or_error.ok_exn overlay)
+            ~label:trigger_label
+            ~apply_label:"Apply last date"
+            ~cancel_label:"Cancel date selection"
+            picker
+          |> fun view -> View.with_key view (key "schedule-last-date-picker"))
          :: Option.to_list
               (Option.map value ~f:(fun _ ->
                  Theme.button
