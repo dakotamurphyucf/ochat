@@ -245,7 +245,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             child_admission = receipt["phase"]["admission"]
             run_id = child_admission["run_id"]
             assert child_id != parent_id
-            assert child_admission["source"]["script_id"] == "worker_lifecycle"
+            assert child_admission["source"]["script_id"] == "native_fresh_worker"
             assert receipt["original"]["key"] == admitted["params"]["intent"]["key"]
             assert receipt["child"]["server_id"] == offered["parent"]["session"]["server_id"]
             restored = facts["receipts"][-1]
