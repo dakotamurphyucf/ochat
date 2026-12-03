@@ -6,6 +6,8 @@ type t =
   | Inspector
 [@@deriving equal]
 
+val width : t -> available:float -> overlaid:bool -> float
+
 val render
   :  t
   -> Desktop_studio.t

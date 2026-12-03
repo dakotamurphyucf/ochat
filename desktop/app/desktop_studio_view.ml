@@ -149,10 +149,23 @@ let render
     ]
     |> List.filter_opt
   in
+  let explorer_inline = (not compact) && shown.explorer in
+  let inspector_inline = (not inspector_overlay) && shown.inspector in
+  let side_width which visible =
+    if visible then Pane.width which ~available:width ~overlaid:false else 0.
+  in
+  let developer_dock =
+    Option.some_if (source_visible && Option.is_some (Docs.current docs)) ()
+    |> Option.map ~f:(fun () ->
+      let width =
+        width
+        -. side_width Pane.Explorer explorer_inline
+        -. side_width Pane.Inspector inspector_inline
+      in
+      problems ~width ~window_height:(Workbench.Layout.height context.layout) resources)
+  in
   let inline =
-    (if (not compact) && shown.explorer
-     then [ pane Pane.Explorer ~overlaid:false ]
-     else [])
+    (if explorer_inline then [ pane Pane.Explorer ~overlaid:false ] else [])
     @ [ Studio_editor_view.render
           editors
           docs
@@ -161,13 +174,11 @@ let render
           ~compact
           ~leading_tool
           ~trailing_tools
+          ~developer_dock
           ~diagnostic:(if explorer_overlay then None else diagnostic)
           ~open_copy
       ]
-    @
-    if (not inspector_overlay) && shown.inspector
-    then [ pane Pane.Inspector ~overlaid:false ]
-    else []
+    @ if inspector_inline then [ pane Pane.Inspector ~overlaid:false ] else []
   in
   let overlays =
     match shown.overlay with
@@ -213,10 +224,7 @@ let render
                (inline @ overlays)
            ])
   ; inspector = None
-  ; developer_dock =
-      Option.some_if (source_visible && Option.is_some (Docs.current docs)) ()
-      |> Option.map ~f:(fun () ->
-        problems ~width ~window_height:(Workbench.Layout.height context.layout) resources)
+  ; developer_dock = None
   }
 ;;
 

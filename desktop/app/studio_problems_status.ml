@@ -17,6 +17,8 @@ let style = Style.create_exn
 let rgb = Color.rgb_exn
 let fill hex = Background (Background.solid (rgb hex))
 let accent = rgb 0xffabaf
+let problem_surface = 0x27272f
+let transparent = Color.with_opacity accent 0. |> Or_error.ok_exn
 
 let quick_fix_style =
   style
@@ -26,10 +28,10 @@ let quick_fix_style =
     ; Padding_left (px 8.)
     ; Padding_right (px 8.)
     ; Border_width 1.
-    ; Border_color (Color.with_opacity accent 0. |> Or_error.ok_exn)
-    ; Foreground accent
-    ; Font_size 12.
-    ; Font_weight 620
+    ; Border_color transparent
+    ; Background (Background.solid transparent)
+    ; Align_items Center
+    ; Justify_content Center
     ]
   |> fun style ->
   Style.with_state_exn style Hovered [ fill 0x393039 ]
@@ -41,7 +43,7 @@ let describe_error (error : Agent_protocol.Error.t) =
   match error.code, A.Failure.classify error with
   | Conflict, _ -> "The saved source changed. Reopen it to refresh analysis."
   | _, Unauthorized -> "Analysis is unavailable for this account and source."
-  | Resource_limit, _ -> "The source exceeds an analysis limit."
+  | Resource_limit, _ -> "Analysis limit reached."
   | _, Environment_unavailable -> "Project environment unavailable."
   | _, _ -> "Host analysis unavailable for this source."
 ;;
@@ -157,7 +159,11 @@ let row
     | None -> View.column ~style:(style (Justify_content Center :: props)) [ body ]
     | Some on_click ->
       let style =
-        style (Border_width 1. :: Border_color (rgb 0x27272f) :: fill 0x27272f :: props)
+        style
+          (Border_width 1.
+           :: Border_color transparent
+           :: Background (Background.solid transparent)
+           :: props)
         |> fun style ->
         Style.with_state_exn style Hovered [ fill 0x30303a; Text_decoration Underline ]
         |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
@@ -173,12 +179,28 @@ let row
   in
   let fix =
     Option.map fix ~f:(fun on_click ->
-      View.button
+      View.button_with_content
         ~key:(key ("fix-problem-" ^ Int.to_string index))
         ~style:quick_fix_style
         ~accessible_name:("Quick fix · " ^ message)
         ~on_click
-        "Quick fix")
+        (View.text
+           ~style:(style [ Foreground accent; Font_size 12.; Font_weight 620 ])
+           "Quick fix")
+      |> Or_error.ok_exn)
+  in
+  let stripe =
+    View.column
+      ~style:
+        (style
+           [ Width (px 2.)
+           ; Align_self Stretch
+           ; Shrink 0.
+           ; Top_left_radius 6.
+           ; Bottom_left_radius 6.
+           ; Background (Background.solid accent)
+           ])
+      []
   in
   View.row
     ~key:(key ("problem-" ^ Int.to_string index))
@@ -186,15 +208,15 @@ let row
       (style
          [ Align_items Center
          ; Min_height (px 56.)
-         ; Gap (px 6.)
-         ; Padding_right (px 5.)
+         ; Gap (px 2.)
+         ; Padding_right (px 8.)
          ; Border_width 1.
-         ; Border_left_width 2.
-         ; Border_color (rgb 0x73616d)
+         ; Border_left_width 0.
+         ; Border_color (rgb 0x735c67)
          ; Radius 7.
-         ; fill 0x27272f
+         ; fill problem_surface
          ])
-    (main :: Option.to_list fix)
+    (stripe :: main :: Option.to_list fix)
 ;;
 
 type presentation =
@@ -237,6 +259,8 @@ let describe state ~actions ~compact resources =
   | Analysis.Idle -> info "Draft analysis" "Analysis is paused for this source."
   | Updating -> info "Draft analysis" "Updating analysis…"
   | Refreshing -> info "Draft analysis" "Refreshing stale evidence…"
+  | Unavailable { code = Resource_limit; _ } ->
+    info "Analysis limit reached" "Plain text · No current highlighting or diagnostics"
   | Unavailable error -> info "Host analysis unavailable" (describe_error error)
   | Ready receipt ->
     let result = Analysis.result receipt in
