@@ -71,6 +71,8 @@ authorization when the local runtime supports it. A paired host can offer
 Device code when enabled for that profile. If the runtime requires initial
 setup, its operator can run `ochat provider setup` on that machine.
 
+When you reopen a saved named runtime from the sidebar, choose **Reconnect** to verify the host and account before managing its provider. In Conversation, **Effective** shows the settings used for the current or last request. Saving a change under **Next request** leaves a running turn on its original settings. The new setting becomes effective when the host starts the next request.
+
 The provider profile popup changes the profile you are inspecting. **Set as
 default** applies to future host requests. When a reply is lost, use **Check
 status** to reconcile the original request. A privately displayed device code
@@ -184,6 +186,8 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --output "$work/conversation-configuration"
 ```
 
+To exercise a named host, add `--named-daemon` with the path to the stock `bin/ochat_agent_server.exe` build output and `--embedded-cli` with the matching OChat CLI. Use a fresh output directory. This case pairs a loopback daemon, saves a setting during a held request, verifies the next provider request, then reconnects to sign out. It also checks that switching hosts preserves the independent local draft.
+
 The Conversation input drive qualifies the real host approval and pending
 input paths on this same extracted package. An isolated loopback daemon
 offers an actual tool permission. Native controls deny one request and
@@ -206,6 +210,8 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 
 The native captures and `conversation-input.json` record both regular and
 compact sizes for the package revision and archive digest.
+
+Add `--joined-history` and use a fresh output directory to continue the same journey through **Edit saved message**. The driver saves a correction, returns through Sessions and chooses **Continue saved history**. It checks the provider received the corrected message exactly once and that the unsent composer draft survived.
 
 To exercise the local session independently, launch the same extracted package with the session harness. The harness provisions the existing provider CLI in a private home and connects only to its loopback inference fixture. It creates through the native file pickers, submits Unicode from the focused composer, observes real streaming and tool activity, cancels the exact operation, then reconnects to retained history after an app restart. Its output directory holds both native captures and `session.json`.
 
