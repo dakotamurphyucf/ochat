@@ -98,6 +98,9 @@ val organizer_committed
   -> deleted:group option
   -> unit
 
+(** Refresh the remaining rows and any scoped search after a confirmed removal. *)
+val session_removed : t -> authority:Library_service.Scope.t -> unit
+
 val view : t -> presentation option
 val host : t -> (string * bool * P.Id.Server.t) option
 val verified_host : t -> string option

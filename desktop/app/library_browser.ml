@@ -495,6 +495,14 @@ let organizer_committed t ~authority ~deleted =
       refresh t))
 ;;
 
+let session_removed t ~authority =
+  Option.iter t.scope ~f:(fun s ->
+    if Service.Scope.same_approval authority s.authority
+    then (
+      load_results s Refresh;
+      if Option.is_some s.search then load_sessions s Refresh))
+;;
+
 let filter t filter =
   change t (fun s ->
     if not (equal_filter s.filter filter)

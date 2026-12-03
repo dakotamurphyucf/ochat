@@ -32,6 +32,7 @@ module Pending : sig
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val is_send : t -> bool
   val is_start_run : t -> bool
+  val is_delete : t -> policy:Agent_protocol.Session.Delete_request.policy -> bool
   val is_configuration_update : t -> bool
   val prompt_upgrade : t -> Prompt_upgrade.t option
   val is_permission_response : t -> id:Agent_protocol.Id.Permission.t -> bool
@@ -275,10 +276,13 @@ module Selected : sig
     -> receipt_binding:Binding.t
     -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
 
-  val archive
+  (** Apply the reviewed policy to this writer alone. An unresolved delete
+      occupies the lane for both policies until its original receipt settles. *)
+  val delete
     :  t
     -> receipt_binding:Binding.t
     -> expected_revision:int64
+    -> policy:Agent_protocol.Session.Delete_request.policy
     -> ( Agent_protocol.Method_result.Delete.t Outcome.t Request.t
          , Agent_protocol.Error.t )
          result

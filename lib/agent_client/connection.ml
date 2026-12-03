@@ -380,6 +380,12 @@ let request_locked t command =
         in
         let lifecycle_affinity =
           match command, value with
+          | P.Command.Session_delete request, P.Public.Result.Non_history public ->
+            (match P.Public.Result.Non_history.value public with
+             | P.Method_result.Session_delete result ->
+               P.Id.Session.equal request.session_id result.session_id
+             | _ -> false)
+          | P.Command.Session_delete _, _ -> false
           | P.Command.Session_retained_delete request, P.Public.Result.Non_history public
             ->
             (match P.Public.Result.Non_history.value public with
@@ -420,7 +426,11 @@ let request_locked t command =
           Error
             (P.Error.create
                Interrupted
-               ~message:"retained lifecycle response does not match its original request"
+               ~message:
+                 (match command with
+                  | Session_delete _ ->
+                    "delete response does not match its original session"
+                  | _ -> "retained lifecycle response does not match its original request")
                ~retryable:false
                ())
         else if not provider_affinity
@@ -1574,6 +1584,17 @@ let reconcile t pending =
                (P.Error.create
                   Interrupted
                   ~message:"Resume receipt does not match the selected session revision."
+                  ~retryable:false
+                  ()))
+        | Session_delete request, Committed receipt ->
+          (match receipt with
+           | Deleted_session session_id
+             when P.Id.Session.equal request.session_id session_id -> Ok ()
+           | _ ->
+             Error
+               (P.Error.create
+                  Interrupted
+                  ~message:"delete receipt does not match its original session"
                   ~retryable:false
                   ()))
         | Session_retained_delete request, Committed receipt ->

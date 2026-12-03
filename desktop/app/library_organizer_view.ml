@@ -15,6 +15,92 @@ let style = Style.create_exn
 
 open Library_organizer_content
 
+let remove_session organizer library window form review ~layout ~resources =
+  let row = Library_manage_runtime.removal_row review in
+  let compact = Workbench.Layout.compact layout in
+  let busy = Form.working form in
+  let pending = Form.pending form in
+  let can_confirm = Form.can_confirm_removal form review in
+  let name = session_name row in
+  let server =
+    P.Session_ref.server_id (Library_manage_runtime.removal_reference review)
+  in
+  let host, local =
+    match Browser.host library with
+    | Some (host, local, current) when P.Id.Server.equal server current -> host, local
+    | _ -> P.Id.Server.to_string server, false
+  in
+  let identity =
+    View.row
+      ~style:(style [ Align_items Center; Gap (px 7.); Wrap Wrap; Min_width (px 0.) ])
+      [ note ~tone:Secondary name
+      ; View.row
+          ~style:(style [ Align_items Center; Gap (px 4.); Min_width (px 0.) ])
+          [ Resources.icon
+              resources
+              (if local then Laptop else Server)
+              ~size:13.
+              ~color:(Theme.color Secondary)
+              ()
+          ; note ~tone:Secondary host
+          ]
+      ]
+  in
+  let export =
+    Option.some_if
+      ((not pending) && Form.allows form View_session_transcript)
+      (Library_manage_card.button
+         resources
+         ~compact
+         ~enabled:(not busy)
+         ~token:Download
+         ~label:"Export transcript"
+         ~on_press:(fun () -> Form.export organizer form ~window))
+  in
+  let status =
+    match Form.error form with
+    | Some error -> [ note ~tone:Attention error.P.Error.message ]
+    | None when (not can_confirm) && not busy ->
+      [ note
+          ~tone:Attention
+          "Session state or access changed. Refresh before trying again."
+      ]
+    | None when Form.exported form -> [ note ~tone:Secondary "Transcript exported." ]
+    | None -> []
+  in
+  let title = "Delete session?" in
+  let width = Workbench.Layout.width layout in
+  Confirmation_sheet.create_with_content
+    ~key:(key ("remove-session-" ^ Form.Form_id.to_string (Form.id form)))
+    ~title
+    ~appearance:Compact_decision
+    ~leading:
+      (Library_style.emblem resources Trash ~size:43. ~glyph_size:22. ~tone:0xf29ba3)
+    ~identity
+    ~close:(resources, "Close session settings")
+    ?body_max_height:
+      (Option.some_if
+         Float.(width <= 360.)
+         (Float.max 70. ((Workbench.Layout.height layout *. 0.84) -. 208.)))
+    ~width:(Float.min 514. (width -. 32.))
+    ~content:
+      (View.column
+         ~style:(style [ Gap (px 8.); Min_width (px 0.) ])
+         (note
+            ~tone:Secondary
+            "Permanently delete this stopped session and its saved transcript."
+          :: status))
+    ?secondary_action:export
+    ~focus_cancel:true
+    ~cancel:(fun () -> Form.dismiss organizer)
+    ~confirm_label:(if pending then "Check original receipt" else "Delete session")
+    ~confirm:(fun () -> Form.submit organizer form ~name:"" ~tags:"")
+    ~confirm_enabled:((not busy) && can_confirm)
+    ~destructive:true
+    ~compact
+    ()
+;;
+
 let render_form organizer library form ~layout ~resources ~name ~tags:_ =
   let busy = Form.working form in
   let pending = Form.pending form in
@@ -31,7 +117,7 @@ let render_form organizer library form ~layout ~resources ~name ~tags:_ =
   let name_field title = field title name (Form.initial_name form) in
   let title, confirm_label, destructive, content, confirm =
     match Form.page form with
-    | Manage _ -> assert false
+    | Manage _ | Confirm_remove _ -> assert false
     | Organize (kind, selected) ->
       let destination =
         match selected with
@@ -230,8 +316,10 @@ let component organizer ~library ~window ~changes graph =
         and form = form
         and _revision = changes in
         fun layout resources ->
-          match Form.runtime form with
-          | Some runtime ->
+          match Form.page form, Form.runtime form with
+          | Confirm_remove review, _ ->
+            remove_session organizer library window form review ~layout ~resources
+          | _, Some runtime ->
             Library_manage_view.view
               organizer
               form
@@ -242,7 +330,7 @@ let component organizer ~library ~window ~changes graph =
               ~resources
               ~name
               ~tags
-          | None -> render_form organizer library form ~layout ~resources ~name ~tags)
+          | _, None -> render_form organizer library form ~layout ~resources ~name ~tags)
       graph
   in
   let%arr views = exact in

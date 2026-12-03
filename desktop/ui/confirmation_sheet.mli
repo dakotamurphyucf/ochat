@@ -43,10 +43,12 @@ val create_with_content
   -> ?leading:'action Gpuio.View.t
   -> ?consequence:string
   -> ?subtitle:string
+  -> ?identity:'action Gpuio.View.t
   -> ?close:Resources.registered * string
   -> ?body_max_height:float
   -> width:float
   -> content:'action Gpuio.View.t
+  -> ?secondary_action:'action Gpuio.View.t
   -> ?cancel_label:string
   -> ?promote_cancel:bool
   -> ?focus_cancel:bool

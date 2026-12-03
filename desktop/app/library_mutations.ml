@@ -52,7 +52,7 @@ let dispatch_admin scope command =
     C.Connection.request_without_history connection command |> Result.map ~f:ignore)
 ;;
 
-let archive_retained scope row =
+let delete_retained scope expected ~policy =
   Authority.write scope ~method_name:Retained_delete.method_name (fun connection ->
     let open Result.Let_syntax in
     let%bind initialized_as =
@@ -60,13 +60,15 @@ let archive_retained scope row =
         (C.Connection.initialization connection)
         ~error:(P.Error.invalid_request "The connection has no verified authority.")
     in
-    let%bind expected = expected scope row in
     let%bind idempotency_key = key () in
     let%bind request =
       Retained_delete.create
         ~expected
-        ~policy:Archive
-        ~confirmation:(P.Id.Session.to_string row.session.id)
+        ~policy
+        ~confirmation:
+          (P.Session_lifecycle.Expected.reference expected
+           |> P.Session_ref.session_id
+           |> P.Id.Session.to_string)
         ~idempotency_key
     in
     let%bind () = Authority.check scope in
@@ -121,7 +123,10 @@ let execute scope request =
            { host_id; id = row.id; expected_revision = row.revision; idempotency_key }))
   | Archive row ->
     (match archive_path row with
-     | Some Retained -> archive_retained scope row
+     | Some Retained ->
+       (match expected scope row with
+        | Ok expected -> delete_retained scope expected ~policy:Archive
+        | Error error -> Settled (Error error))
      | Some Attached | None ->
        Settled
          (Error (changed "This session requires an existing management attachment.")))

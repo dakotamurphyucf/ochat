@@ -303,6 +303,18 @@ let authenticate_fixture _ token =
       ; View_session_transcript
       ; Send_messages
       ]
+  | Some "fixture-daemon-removal" ->
+    actor
+      "pri_named_fixture"
+      "synthetic.bearer"
+      [ List_prompts
+      ; List_workspaces
+      ; Create_sessions
+      ; View_session_transcript
+      ; Send_messages
+      ; Stop_sessions
+      ; Delete_sessions
+      ]
   | Some token when String.equal token Runtime_prompt_upgrade_fixture.token ->
     actor
       Runtime_prompt_upgrade_fixture.principal_id

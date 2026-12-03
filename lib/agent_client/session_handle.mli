@@ -486,6 +486,14 @@ module Selected : sig
       retired selection or retryable conflict leaves the handle available. *)
   val detach : t -> (unit, Agent_protocol.Error.t) result
 
+  (** Delete using this exact current attachment and the reviewed revision.
+      The policy is retained with the original receipt request. *)
+  val delete
+    :  t
+    -> expected_revision:int64
+    -> policy:Agent_protocol.Session.Delete_request.policy
+    -> (Agent_protocol.Method_result.Delete.t, Agent_protocol.Error.t) result
+
   val archive
     :  t
     -> expected_revision:int64

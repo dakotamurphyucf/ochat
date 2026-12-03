@@ -17,7 +17,7 @@ let solid value = Background.solid (rgb value)
 let plum = 0xc5b0f5
 let peach = 0xefbb96
 
-let retention organizer form (state : Status.presentation) resources ~compact =
+let retention organizer form runtime (state : Status.presentation) resources ~compact =
   let row = state.row in
   let icon = Resources.Icon.History in
   let resume_required =
@@ -43,15 +43,15 @@ let retention organizer form (state : Status.presentation) resources ~compact =
     then "Attach to archive this stopped session."
     else "Keep this stopped session and its transcript in the archive."
   in
-  let action kind ~available ~label page =
+  let action kind ~available ~label ~token on_press =
     let action =
       button
         resources
         ~compact
         ~enabled:(available && not state.busy)
-        ~token:icon
+        ~token
         ~label
-        ~on_press:(fun () -> Form.advance organizer form page)
+        ~on_press
     in
     if
       available
@@ -62,11 +62,8 @@ let retention organizer form (state : Status.presentation) resources ~compact =
     else action
   in
   let archive () =
-    action
-      Archive
-      ~available:can_archive
-      ~label:"Archive session"
-      (Form.Confirm_archive row)
+    action Archive ~available:can_archive ~label:"Archive session" ~token:icon (fun () ->
+      Form.advance organizer form (Form.Confirm_archive row))
   in
   let actions =
     if row.archived
@@ -75,7 +72,8 @@ let retention organizer form (state : Status.presentation) resources ~compact =
           Restore
           ~available:(Form.allows form Delete_sessions)
           ~label:"Restore session"
-          (Form.Confirm_restore row)
+          ~token:icon
+          (fun () -> Form.advance organizer form (Form.Confirm_restore row))
       ]
     else if resume_required
     then
@@ -83,16 +81,31 @@ let retention organizer form (state : Status.presentation) resources ~compact =
         Resume
         ~available:(Form.allows form Send_messages)
         ~label:"Resume eligibility"
-        (Form.Confirm_resume row)
+        ~token:icon
+        (fun () -> Form.advance organizer form (Form.Confirm_resume row))
       :: (if can_archive then [ archive () ] else [])
     else [ archive () ]
+  in
+  let actions =
+    if Runtime.can_remove runtime
+    then
+      List.append
+        actions
+        [ action
+            Remove
+            ~available:true
+            ~label:"Delete…"
+            ~token:Resources.Icon.Trash
+            (fun () -> Form.review_removal organizer form)
+        ]
+    else actions
   in
   panel
     [ heading
         resources
         icon
         peach
-        (if row.archived then "Retention" else "Archive or delete")
+        (if row.archived then "Permanent deletion" else "Archive or delete")
     ; copy message
     ; View.row ~style:(style [ Gap (px 6.); Wrap Wrap ]) actions
     ]
@@ -265,7 +278,7 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
         ~name
         ~tags
     in
-    let runtime =
+    let runtime_card =
       Library_manage_runtime_card.view resources runtime state ~compact ~local
     in
     let transcript =
@@ -285,7 +298,7 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
           ~style:(style [ Gap (px 5.) ])
           [ transcript; copy ~tone:Attention error.message ]
     in
-    let retention = retention organizer form state resources ~compact in
+    let retention = retention organizer form runtime state resources ~compact in
     let columns left right =
       let stretch ratio child =
         View.column
@@ -298,8 +311,8 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
     in
     let sections =
       if compact
-      then [ details; runtime; transcript; retention ]
-      else [ columns details runtime; columns transcript retention ]
+      then [ details; runtime_card; transcript; retention ]
+      else [ columns details runtime_card; columns transcript retention ]
     in
     sheet
       organizer

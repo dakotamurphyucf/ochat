@@ -43,3 +43,17 @@ val archive
   -> P.Session_catalog.t
   -> current:(unit -> bool)
   -> (unit, P.Error.t) result
+
+type removal
+
+(** A confirmation remembers the observed incarnation and, for a loaded
+    session, the actual selected writer. It never changes to another path. *)
+val can_remove : t -> bool
+
+val review_removal : t -> (removal, P.Error.t) result
+val removal_row : removal -> P.Session_catalog.t
+val removal_reference : removal -> P.Session_ref.t
+val removal_current : t -> removal -> bool
+val removal_pending : removal -> bool
+val remove : t -> removal -> current:(unit -> bool) -> unit Authority.outcome
+val retire_removed : t -> removal -> unit

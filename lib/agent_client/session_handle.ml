@@ -1494,17 +1494,18 @@ module Selected = struct
   let pending_commands t = Lane.pending_commands t.lane
   let detach t = detach_on t.handle ~request_on:(Lane.request t.lane)
 
-  let archive t ~expected_revision =
+  let delete t ~expected_revision ~policy =
     delete_on
       t.handle
       ~request_on:(Lane.request t.lane)
       ~expected_revision
-      ~policy:Archive
+      ~policy
       ~confirmation:
         (Agent_protocol.Id.Session.to_string
            (Agent_protocol.Session_ref.session_id t.reference))
   ;;
 
+  let archive t ~expected_revision = delete t ~expected_revision ~policy:Archive
   let can_read t = Lane.require t.lane (Lane.read ())
   let can_review_prompt_upgrade t = Lane.require t.lane Lane.prompt_catalog
 

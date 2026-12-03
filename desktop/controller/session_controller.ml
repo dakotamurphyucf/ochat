@@ -1275,12 +1275,12 @@ module Selected = struct
             outcome))
   ;;
 
-  let archive t ~receipt_binding ~expected_revision =
+  let delete t ~receipt_binding ~expected_revision ~policy =
     let open Result.Let_syntax in
     let controller = t.controller in
     let%bind () = check_binding controller receipt_binding in
     let%bind _ = writable controller in
-    if has_pending controller Archive
+    if has_pending controller (Delete Archive) || has_pending controller (Delete Remove)
     then Error (unresolved ())
     else
       admit controller ~binding:receipt_binding (fun _ ->
@@ -1289,11 +1289,11 @@ module Selected = struct
         | Ok () ->
           let before = Client.pending_commands t.client in
           run_mutation controller (fun () ->
-            let result = Client.archive t.client ~expected_revision in
+            let result = Client.delete t.client ~expected_revision ~policy in
             let outcome =
               settle_command
                 controller
-                Archive
+                (Delete policy)
                 ~before
                 ~pending:(fun () -> Client.pending_commands t.client)
                 result

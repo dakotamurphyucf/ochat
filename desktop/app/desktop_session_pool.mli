@@ -50,6 +50,14 @@ val add
   -> 'a
   -> unit
 
+(** Transfer just this exact cached owner to the caller. *)
+val take
+  :  'a t
+  -> origin:Origin.t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> Agent_protocol.Session_ref.t
+  -> 'a option
+
 val exists : 'a t -> origin:Origin.t -> f:('a -> bool) -> bool
 val retire_origin : 'a t -> origin:Origin.t -> retain:('a -> bool) -> unit
 

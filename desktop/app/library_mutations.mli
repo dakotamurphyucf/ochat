@@ -23,4 +23,12 @@ type archive_path =
   | Retained
 
 val archive_path : P.Session_catalog.t -> archive_path option
+
+(** Run the exact indexed deletion without constructing a runtime or attachment. *)
+val delete_retained
+  :  Authority.t
+  -> P.Session_lifecycle.Expected.t
+  -> policy:P.Session.Delete_request.policy
+  -> unit Authority.outcome
+
 val execute : Authority.t -> request -> unit Authority.outcome

@@ -106,6 +106,11 @@ let is_empty entry =
 
 let has_unsent t = List.exists t.recent ~f:(fun (_, entry) -> not (is_empty entry))
 
+let forget t ~origin ~principal reference =
+  let key = Key.create ~origin ~principal ~reference in
+  t.recent <- List.filter t.recent ~f:(fun (stored, _) -> not (Key.equal key stored))
+;;
+
 let can_open t ~origin ~principal ~reference =
   List.length t.recent < capacity
   || List.exists t.recent ~f:(fun (key, entry) ->
