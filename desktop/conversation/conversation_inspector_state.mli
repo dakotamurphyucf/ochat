@@ -27,6 +27,7 @@ val remount : t -> unit
 val is_open : t -> width:float -> bool
 
 val selected : t -> Section.t
+val section_visible : t -> Section.t -> bool
 val details_visible : t -> bool
 val toggle : t -> width:float -> unit
 

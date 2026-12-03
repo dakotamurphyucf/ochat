@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Qualify native Skills against server-owned instruction sources."""
+
+import argparse
+from contextlib import redirect_stdout
+from pathlib import Path
+import sys
+
+import inspector
+import library
+from loopback_link import interruptible_link
+from qualification import BINARY, REPO, check_host, extract, run, write_json
+import runtime_hosts
+import session
+from session_provider import serving
+from smoke import TITLE, deny_profile, window_dimensions
+
+
+HOST = "Skills host"
+SESSION = "Review instruction packages"
+REPOSITORY = "Repository review"
+RELEASE = "Release review"
+PROJECT = "Project guidance"
+REPOSITORY_TEXT = "Inspect the checked source and cite the concrete evidence."
+RELEASE_TEXT = "Confirm the packaging inputs and receipts."
+PROJECT_TEXT = "Project guidance is separate from selected skills."
+SOURCE = "Inspect source instructions"
+CAPTURE = "Capture snapshot"
+READ = "Read captured snapshot"
+ACTIVATE = "Activate capture"
+REMOVE = "Remove selection"
+SELECTED = "Selected by this session"
+REFRESH = "Refresh discovery"
+
+
+def descendant(mac, group, label):
+    values, children = mac.node_values(group)
+    try:
+        if label in values[1:]:
+            return mac.retain(group)
+        for child in children:
+            found = descendant(mac, child, label)
+            if found:
+                return found
+        return None
+    finally:
+        for child in children:
+            mac.release(child)
+
+
+def card_has(mac, card, label):
+    with session.retained(mac, mac.find(TITLE, card, "AXGroup")) as group:
+        with session.retained(mac, descendant(mac, group, label) if group else None) as item:
+            return item is not None
+
+
+def card_press(mac, child, card, label):
+    def invoke():
+        with session.retained(mac, mac.find(TITLE, card, "AXGroup")) as group:
+            with session.retained(mac, descendant(mac, group, label) if group else None) as item:
+                if not item:
+                    return False
+                mac.perform(item, "AXScrollToVisible")
+                mac.perform(item, "AXPress")
+                return True
+
+    session.wait(invoke, f"{label} for {card}", child)
+
+
+def select_host(mac, child):
+    library.in_sidebar(mac, child, "Sessions")
+    with session.retained(mac, mac.wait_find(TITLE, "Runtime host", "AXPopUpButton")) as popup:
+        mac.perform(popup, "AXPress")
+
+    def choose_exact_option():
+        with session.retained(mac, mac.find(TITLE, "Runtime host", "AXList")) as options:
+            with session.retained(mac, descendant(mac, options, HOST) if options else None) as item:
+                if not item:
+                    return False
+                mac.perform(item, "AXPress")
+                return True
+
+    session.wait(choose_exact_option, "the named Skills host", child)
+    session.wait(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", HOST)
+                 and not session.find(mac, "Runtime host", "AXList")
+                 and session.find(mac, "Search this runtime", "AXTextField"),
+                 "the verified Skills host catalog", child)
+
+
+def drive(binary, fixture, output, dimensions, sandbox, endpoint, set_online, provider_endpoint):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+
+    run_dir, env, *_ = session.setup_run(output, provider_endpoint, dimensions, "skills")
+    credential = run_dir / "skills-daemon.token"
+    credential.write_text("fixture-daemon-conversation")
+    credential.chmod(0o600)
+    child = session.launch(binary, run_dir, env, "skills", dimensions, sandbox)
+    mac = Mac(child.pid, child)
+    wait = session.wait
+    contains = lambda text: session.transcript_contains(mac, text)
+    body_names = (REPOSITORY_TEXT, RELEASE_TEXT, PROJECT_TEXT)
+    captures = {}
+
+    def capture(name):
+        captures[name] = list(window_dimensions(mac))
+        screenshot(mac, run_dir / f"{name}.png", title=TITLE)
+
+    def open_skills():
+        if not session.find(mac, "Skills", "AXRadioButton"):
+            library.press(mac, child, "Session inspector")
+        inspector.press_tab(mac, "Skills")
+        wait(lambda: contains("Instruction packages"), "the mounted Skills inspector", child)
+        wait(lambda: session.enabled_button(mac, REFRESH), "authorized instruction inspection", child)
+
+    def selected(card):
+        return card_has(mac, card, SELECTED)
+
+    def activate(card):
+        card_press(mac, child, card, CAPTURE)
+        wait(lambda: card_has(mac, card, ACTIVATE), f"reviewed capture for {card}", child)
+        card_press(mac, child, card, ACTIVATE)
+        wait(lambda: selected(card), f"the host committed {card}", child)
+
+    try:
+        runtime_hosts.activate(mac, child)
+        runtime_hosts.pair_form(mac, child, credential, endpoint)
+        session.set_field(mac, "Profile name", "AXTextField", HOST)
+        library.press(mac, child, "Review pairing")
+        wait(lambda: session.focused(mac, "Cancel", "AXButton"), "the pairing review", child)
+        library.press(mac, child, "Confirm pairing")
+        wait(lambda: contains(f"{HOST} paired")
+             and not session.find(mac, "Profile name", "AXTextField"), "the durable Skills approval", child)
+        select_host(mac, child)
+        library.choose_session(mac, child, SESSION, "restart.workspace", "restart.prompt")
+        open_skills()
+        assert not any(map(contains, body_names))
+        library.press(mac, child, REFRESH)
+        wait(lambda: contains(RELEASE) and contains(REPOSITORY),
+             "both authorized skill manifests", child)
+        assert not any(map(contains, body_names))
+        card_press(mac, child, REPOSITORY, SOURCE)
+        wait(lambda: contains(REPOSITORY_TEXT), "the explicitly opened source member", child)
+        assert not contains(RELEASE_TEXT)
+        capture("skills-source-preview")
+        card_press(mac, child, REPOSITORY, SOURCE)
+        wait(lambda: not contains(REPOSITORY_TEXT), "collapse releases the source body", child)
+
+        card_press(mac, child, REPOSITORY, CAPTURE)
+        wait(lambda: card_has(mac, REPOSITORY, READ), "the exact reviewed snapshot", child)
+        assert not any(map(contains, body_names))
+        card_press(mac, child, REPOSITORY, READ)
+        wait(lambda: contains(REPOSITORY_TEXT), "the exact captured member preview", child)
+        capture("skills-captured-preview")
+        card_press(mac, child, REPOSITORY, ACTIVATE)
+        wait(lambda: selected(REPOSITORY) and not contains(REPOSITORY_TEXT),
+             "verified selection without an implicit preview", child)
+        library.press(mac, child, REFRESH)
+        wait(lambda: card_has(mac, RELEASE, CAPTURE), "rediscovery before adding another skill", child)
+        activate(RELEASE)
+        wait(lambda: selected(RELEASE) and selected(REPOSITORY),
+             "adding a skill preserves the previous exact selection", child)
+
+        library.press(mac, child, REFRESH)
+        wait(lambda: session.enabled_button(mac, "Discover project guidance"),
+             "the authorized project root", child)
+        library.press(mac, child, "Discover project guidance")
+        wait(lambda: card_has(mac, PROJECT, CAPTURE), "the separate project manifest", child)
+        activate(PROJECT)
+        wait(lambda: selected(PROJECT) and selected(RELEASE) and selected(REPOSITORY),
+             "project guidance preserves both skills", child)
+
+        card_press(mac, child, RELEASE, SOURCE)
+        wait(lambda: contains(RELEASE_TEXT), "explicit selected skill disclosure", child)
+        set_online(False)
+        wait(lambda: session.enabled_button(mac, "Reconnect") and not any(map(contains, body_names)),
+             "real link failure retires both inspector bodies and access", child, timeout=30)
+        capture("skills-disconnected")
+        set_online(True)
+        library.press(mac, child, "Reconnect")
+        wait(lambda: session.find(mac, "Message", "AXTextArea"),
+             "the verified same-approval conversation", child)
+        open_skills()
+        wait(lambda: selected(REPOSITORY) and selected(RELEASE) and selected(PROJECT),
+             "selected identities returned from fresh host inspection", child)
+        assert not any(map(contains, body_names))
+        card_press(mac, child, RELEASE, REMOVE)
+        wait(lambda: not selected(RELEASE) and selected(REPOSITORY) and selected(PROJECT),
+             "removing one selection leaves the other packages", child)
+        capture("skills-effective-selection")
+        card_press(mac, child, REPOSITORY, SOURCE)
+        wait(lambda: contains(REPOSITORY_TEXT), "fresh disclosure before quiet revocation", child)
+        replacement = run(fixture, "--repair-approval", env["HOME"], HOST,
+                          cwd=run_dir, env=env, timeout=10, capture=True)
+        assert "approved replacement verified de novo" in replacement
+        wait(lambda: contains("This saved approval changed")
+             and not contains("Instruction packages") and not any(map(contains, body_names)),
+             "quiet approval replacement discards expanded instruction bytes", child, timeout=6)
+        capture("skills-revoked")
+        session.dock_quit(Mac, binary, child)
+        assert child.wait(timeout=20) == 0
+    except Exception:
+        if child.poll() is None:
+            try:
+                capture("failed-skills")
+                with (run_dir / "failed-accessibility.txt").open("w") as report:
+                    with redirect_stdout(report):
+                        mac.dump(TITLE)
+            except Exception as error:
+                print(f"Could not capture failed Skills: {error}", file=sys.stderr)
+        raise
+    finally:
+        session.stop_owned(child)
+
+    return {
+        "requestedContentSize": dimensions, "windowDimensions": captures,
+        "namedDiscoveryAndExplicitMemberPreview": True, "captureAndActivation": True,
+        "otherSelectionsPreserved": True, "separateProjectGuidance": True,
+        "physicalLinkLossAndExplicitReconnect": True,
+        "selectedRemovalAndApprovalFence": True,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--runtime-fixture", type=Path, required=True)
+    parser.add_argument("--gpuio-scripts", type=Path, required=True)
+    parser.add_argument("--gpuio-prefix", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--size", action="append", default=None)
+    args = parser.parse_args()
+    check_host()
+    scripts = args.gpuio_scripts.resolve(strict=True)
+    prefix = args.gpuio_prefix.resolve(strict=True)
+    sys.path.insert(0, str(scripts))
+    from test_agent_chat import Mac
+
+    Mac.require_accessibility()
+    output = args.output.resolve()
+    output.mkdir(mode=0o700)
+    package = args.package.resolve(strict=True)
+    extracted = output / "extracted"
+    extracted.mkdir(mode=0o700)
+    manifest = extract(package, extracted)
+    binary = extracted / BINARY
+    sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile([REPO, package, scripts.parent, prefix])]
+    fixture = args.runtime_fixture.resolve(strict=True)
+    dimensions = [tuple(map(int, size.split("x"))) for size in (args.size or ["1280x800", "390x760"])]
+    cases = []
+    for width, height in dimensions:
+        daemon_dir = output / f"daemon-{width}x{height}"
+        with (runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-skills") as
+              (daemon_endpoint, _, _),
+              interruptible_link(daemon_endpoint) as (endpoint, set_online),
+              serving() as (provider_endpoint, arrivals)):
+            cases.append(drive(binary, fixture, output, (width, height), sandbox,
+                               endpoint, set_online, provider_endpoint))
+            assert arrivals.empty()
+    write_json(output / "skills.json", {
+        "outcome": "pass", "revision": manifest["revision"],
+        "artifactSha256": manifest["artifactSha256"], "cases": cases,
+    })
+
+
+if __name__ == "__main__":
+    main()

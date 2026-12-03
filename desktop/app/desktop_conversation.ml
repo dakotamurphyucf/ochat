@@ -14,6 +14,7 @@ module Reading = Ochat_desktop_conversation.Conversation_view.Reading
 module Details = Ochat_desktop_conversation.Conversation_details
 module Inspector = Ochat_desktop_conversation.Conversation_inspector
 module Input_workflow = Desktop_conversation_input
+module Instructions = Desktop_instructions
 module Input_model = Ochat_desktop_conversation.Conversation_input
 module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
@@ -54,6 +55,7 @@ type owned =
   ; mutable cancelling : bool
   ; configuration_owner : Desktop_configuration.owner
   ; prompt_upgrade_owner : Desktop_prompt_upgrade.owner
+  ; instructions_owner : Instructions.owner
   }
 
 and observation =
@@ -83,9 +85,20 @@ and t =
   ; input_workflow : Input_workflow.t
   ; configuration : Desktop_configuration.t
   ; prompt_upgrade : Desktop_prompt_upgrade.t
+  ; instructions : Instructions.t
   }
 
-let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~describe_error =
+let own
+      ~scope
+      ~session
+      ~reference
+      ~principal
+      ~agent
+      ~workspace
+      ~host_name
+      ~changed
+      ~describe_error
+  =
   { local = session
   ; reference
   ; agent
@@ -105,6 +118,7 @@ let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~descri
   ; cancelling = false
   ; configuration_owner = Desktop_configuration.own ()
   ; prompt_upgrade_owner = Desktop_prompt_upgrade.own ()
+  ; instructions_owner = Instructions.own ~principal ~reference
   }
 ;;
 
@@ -141,6 +155,7 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
     ; input_workflow = Input_workflow.create ()
     ; configuration = Desktop_configuration.mount owned.configuration_owner
     ; prompt_upgrade = Desktop_prompt_upgrade.mount owned.prompt_upgrade_owner
+    ; instructions = Instructions.mount owned.instructions_owner
     }
   in
   owned.view <- Some view;
@@ -171,6 +186,7 @@ let retire t =
     Controller.Binding.close t.binding;
     Option.iter t.pending_clear ~f:clear_saved);
   Desktop_delivery.suspend t.delivery;
+  Instructions.hide t.instructions;
   t.focus_draft <- false;
   t.clear <- None;
   t.pending_clear <- None;
@@ -225,6 +241,7 @@ let suspend_observation t =
   t.focus_draft <- false;
   Desktop_delivery.suspend t.delivery;
   Desktop_configuration.hide t.configuration;
+  Instructions.hide t.instructions;
   match t.observation with
   | Live -> ()
   | Borrowed { state; _ } -> state := None
@@ -263,6 +280,7 @@ let has_receipt_custody owned =
   owned.submitting
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
+  || Instructions.has_receipt_custody owned.instructions_owner
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
 
@@ -1335,6 +1353,125 @@ let confirm_prompt_upgrade t form =
     Desktop_prompt_upgrade.confirm model access form)
 ;;
 
+let instruction_projection t =
+  Option.bind (state t) ~f:(fun observation ->
+    match Controller.State.view observation with
+    | Ready { projection; mode } ->
+      (match C.Projection.synchronization projection with
+       | Current ->
+         Some (P.Public.Snapshot.fields (C.Projection.snapshot projection), mode)
+       | Snapshot_required _ -> None)
+    | Opening
+    | Unattached _
+    | Created_unattached _
+    | Recovering _
+    | Failed _
+    | Access_fenced _
+    | Detached -> None)
+;;
+
+let instruction_basis t : Instructions.basis option =
+  Option.bind (instruction_projection t) ~f:(fun (fields, _) ->
+    Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding:t.binding
+    |> Result.ok
+    |> Option.filter ~f:Controller.Selected.is_current
+    |> Option.map ~f:(fun selected ->
+      { Instructions.generation = Controller.Selected.generation selected
+      ; attachment = Controller.Selected.attachment_id selected
+      ; selection_revision =
+          Option.map fields.instruction_status ~f:(fun status -> status.revision)
+      }))
+;;
+
+let instruction_access t : Instructions.access =
+  let retired () =
+    P.Error.create
+      Interrupted
+      ~message:"The instruction view is no longer selected."
+      ~retryable:false
+      ()
+  in
+  let unavailable () =
+    P.Error.create
+      Interrupted
+      ~message:"The instruction operation was interrupted."
+      ~retryable:true
+      ()
+  in
+  let invoke ~still_selected action () =
+    let open Result.Let_syntax in
+    let%bind selected =
+      Controller.Selected.acquire_current
+        (Desktop_session.controller (local t))
+        ~binding:t.binding
+        ~still_selected
+    in
+    let%bind controls = Controller.Selected.instructions selected in
+    action controls
+  in
+  let deliver_current ~still_selected ~apply result =
+    if not (still_selected ())
+    then apply (Error (retired ()))
+    else
+      publish_read t ~apply:(fun verified ->
+        if still_selected ()
+        then apply (Result.bind verified ~f:(fun () -> result))
+        else apply (Error (retired ())))
+  in
+  let read ~still_selected action ~apply =
+    let deliver result =
+      deliver_current
+        ~still_selected
+        ~apply
+        (Result.map_error result ~f:(fun _ -> unavailable ()) |> Result.join);
+      Effect.Ignore
+    in
+    run t.owned ~f:(invoke ~still_selected action) ~deliver ~on_refused:(fun () ->
+      apply (Error (retired ())))
+  in
+  let write ~still_selected action ~record ~apply =
+    t.owned.commands <- t.owned.commands + 1;
+    let finish result =
+      t.owned.commands <- t.owned.commands - 1;
+      record result;
+      deliver_current ~still_selected ~apply (Result.map result ~f:ignore)
+    in
+    let deliver result =
+      finish (Result.map_error result ~f:(fun _ -> unavailable ()) |> Result.join);
+      Effect.Ignore
+    in
+    run t.owned ~f:(invoke ~still_selected action) ~deliver ~on_refused:(fun () ->
+      finish (Error (retired ())))
+  in
+  { basis = (fun () -> instruction_basis t)
+  ; visible =
+      (fun () ->
+        current t && Inspector_state.section_visible (D.Entry.inspector t.draft) Skills)
+  ; writer =
+      (fun () ->
+        match instruction_projection t with
+        | Some (_, (Read_write | Owner_read_write)) -> true
+        | None | Some (_, Read_only) -> false)
+  ; idle =
+      (fun () ->
+        (not t.owned.submitting)
+        && Option.exists (instruction_projection t) ~f:(fun (fields, _) ->
+          (not
+             (List.exists fields.permissions ~f:(fun permission ->
+                P.Permission.equal_state permission.state Pending)))
+          &&
+          match fields.session.observed_state with
+          | Running_turn _ | Waiting_for_permission _ -> false
+          | _ -> true))
+  ; changed = (fun () -> publish t)
+  ; read
+  ; write
+  }
+;;
+
+let observe_instructions t = Instructions.observe t.instructions (instruction_access t)
+let instructions t = t.instructions, instruction_access t
+
 let inspector t observation =
   let details =
     Details.observe
@@ -1352,6 +1489,7 @@ let inspector t observation =
     ~changed:(fun () ->
       observe_configuration t;
       observe_prompt_upgrade t;
+      observe_instructions t;
       publish t)
 ;;
 

@@ -99,6 +99,7 @@ let install_local t host reference ~generation ~agent ~workspace session =
          ~scope:t.scope
          ~session
          ~reference
+         ~principal
          ~agent
          ~workspace
          ~host_name:"This Mac"

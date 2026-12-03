@@ -354,7 +354,8 @@ let conversation t hosts window reference (context : Workbench.context) resource
           ])
       | Recovery ->
         Option.filter (Mounted.send_receipt_rows mounted ~width) ~f:(Fn.non List.is_empty)
-      | Runs | Goals | Schedules | Skills -> None
+      | Skills -> Some (Desktop_instructions_view.rows mounted ~resources)
+      | Runs | Goals | Schedules -> None
     in
     Conversation.render
       ~delivery_actions:(Mounted.send_shelf_actions mounted ~width)

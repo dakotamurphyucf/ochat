@@ -1077,7 +1077,7 @@ let serve
        | exception End_of_file -> ())
 ;;
 
-let serve_studio env root =
+let serve_authorized_sources env root ~prepare =
   let working_copy = Filename.concat root "working-copy" in
   let project_sources =
     { Agent_server.Project_source_configuration.local_only with
@@ -1105,8 +1105,32 @@ let serve_studio env root =
   in
   let copy = Eio.Path.(Eio.Stdenv.fs env / working_copy) in
   Eio.Path.mkdir ~perm:0o700 copy;
-  save Eio.Path.(copy / "review.chatml") "let source = \"Borrowed Studio document\"\n";
+  prepare copy;
   serve ~configure env root
+;;
+
+let serve_studio env root =
+  serve_authorized_sources env root ~prepare:(fun copy ->
+    save Eio.Path.(copy / "review.chatml") "let source = \"Borrowed Studio document\"\n")
+;;
+
+let serve_skills env root =
+  serve_authorized_sources env root ~prepare:(fun copy ->
+    let skill slug description contents =
+      let directory = Eio.Path.(copy / slug) in
+      Eio.Path.mkdir ~perm:0o700 directory;
+      save
+        Eio.Path.(directory / "SKILL.md")
+        (sprintf "---\nname: %s\ndescription: %s\n---\n%s\n" slug description contents)
+    in
+    skill
+      "repository-review"
+      "Review the source"
+      "Inspect the checked source and cite the concrete evidence.";
+    skill "release-review" "Review packaging" "Confirm the packaging inputs and receipts.";
+    save
+      Eio.Path.(copy / "AGENTS.md")
+      "Project guidance is separate from selected skills.\n")
 ;;
 
 let serve_prompt_upgrade env root =
@@ -1305,6 +1329,8 @@ let () =
     | [ _; "--serve"; root ] when Filename.is_absolute root -> serve env root
     | [ _; "--serve-studio"; root ] when Filename.is_absolute root ->
       serve_studio env root
+    | [ _; "--serve-skills"; root ] when Filename.is_absolute root ->
+      serve_skills env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->
       serve_conversation env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->

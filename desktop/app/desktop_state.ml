@@ -551,6 +551,7 @@ let observe ?borrowed t window mounted =
       Conversation.observe_input mounted;
       Conversation.observe_configuration mounted;
       Conversation.observe_prompt_upgrade mounted;
+      Conversation.observe_instructions mounted;
       conversation_sidebar t window mounted borrowed;
       reveal_search_target t mounted;
       publish t)
@@ -619,6 +620,7 @@ let retain_owner t ~origin ~principal ~host_name session ~reference ~agent ~work
       ~scope:(App.scope t.app)
       ~session
       ~reference
+      ~principal
       ~agent
       ~workspace
       ~host_name
@@ -685,6 +687,7 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
       conversation_sidebar t window mounted borrowed;
       observe ?borrowed t window mounted;
       Conversation.observe_input mounted;
+      Conversation.observe_instructions mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)
 ;;

@@ -239,6 +239,7 @@ let install t host (opened : opened) ~changed ~describe_error ~before_renew =
            ~scope:t.scope
            ~session:fresh
            ~reference:opened.reference
+           ~principal
            ~agent:opened.agent
            ~workspace:opened.workspace
            ~host_name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
