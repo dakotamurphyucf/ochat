@@ -4,18 +4,37 @@ module P = Agent_protocol
 module Authority = Library_service.Scope
 module Browser = Library_browser
 
+type section =
+  | Recent
+  | Collections
+[@@deriving equal]
+
 type t =
   { browser : Browser.t
+  ; mutable collapsed : section list
   ; mutable selection : (Library_hosts.selection * Gpuio_eio.Scope.t) option
   ; mutable collection :
       (Library_hosts.selection * Authority.t * P.Id.Collection.t) option
   }
 
 let create () =
-  { browser = Browser.create_sidebar (); selection = None; collection = None }
+  { browser = Browser.create_sidebar ()
+  ; collapsed = []
+  ; selection = None
+  ; collection = None
+  }
 ;;
 
 let browser t = t.browser
+let expanded t section = not (List.mem t.collapsed section ~equal:equal_section)
+
+let toggle t section =
+  if expanded t section
+  then t.collapsed <- section :: t.collapsed
+  else
+    t.collapsed
+    <- List.filter t.collapsed ~f:(fun item -> not (equal_section item section))
+;;
 
 let clear t =
   Browser.clear t.browser;

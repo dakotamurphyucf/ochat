@@ -115,6 +115,13 @@ let local_host t = t.host
 let provider_receipts t = t.provider_receipts
 let library t = t.library
 let sidebar t = t.sidebar
+
+let toggle_sidebar_section t section =
+  Effect.of_thunk (fun () ->
+    Desktop_sidebar.toggle t.sidebar section;
+    publish t)
+;;
+
 let organizer t = Lazy.force t.organizer
 let library_hosts t = t.library_hosts
 let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile

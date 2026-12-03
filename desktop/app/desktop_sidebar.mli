@@ -5,6 +5,12 @@ module Authority = Library_service.Scope
 
 type t
 
+type section =
+  | Recent
+  | Collections
+
+val expanded : t -> section -> bool
+val toggle : t -> section -> unit
 val create : unit -> t
 val clear : t -> unit
 val browser : t -> Library_browser.t

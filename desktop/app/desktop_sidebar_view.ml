@@ -14,43 +14,102 @@ let items = function
   | Loading _ | Unloaded | Failed _ -> []
 ;;
 
-let section heading rows =
+let section state ~compact id heading ?caption rows =
   if List.is_empty rows
   then []
-  else
-    [ View.column
-        ~style:(style [ Gap (px 4.) ])
-        (Library_style.heading 12. heading :: rows)
-    ]
+  else (
+    let expanded = Desktop_sidebar.expanded (Desktop_state.sidebar state) id in
+    let title =
+      View.text
+        ~style:(style (Theme.text_style ~size:12. ~weight:620 ~tone:Secondary))
+        heading
+    in
+    let trigger =
+      View.button_with_content
+        ~accessible_name:heading
+        ~style:
+          (Style.merge
+             [ Theme.button_style ~kind:Quiet ~compact
+             ; style
+                 [ Min_height (px (if compact then 44. else 30.)); Padding_left (px 8.) ]
+             ])
+        ~on_click:(fun () -> Desktop_state.toggle_sidebar_section state id)
+        (View.row
+           ~style:
+             (style [ Width (Length.percent_exn 100.); Gap (px 7.); Align_items Center ])
+           ([ title ]
+            @ Option.to_list (Option.map caption ~f:(Theme.text ~size:11. ~tone:Muted))
+            @ [ View.column ~style:(style [ Grow 1. ]) []
+              ; Theme.text ~size:12. ~tone:Muted (if expanded then "⌄" else "›")
+              ]))
+      |> Or_error.ok_exn
+    in
+    [ View.disclosure_with_header
+        ~label:heading
+        ~expanded
+        ~hidden:Unmount
+        ~header:[]
+        ~trigger
+        ~panel_style:(style [ Gap (px 3.) ])
+        (if expanded then rows else [])
+      |> Or_error.ok_exn
+    ])
 ;;
 
-let row ~resources ~compact ~key ~label ~text ~icon ~tone ~selected ~enabled on_click =
+let row
+      ~resources
+      ~compact
+      ~key
+      ~label
+      ~text
+      ~icon
+      ~tone
+      ~selected
+      ~enabled
+      ?(needs_input = false)
+      on_click
+  =
+  let active : Style.Property.t list =
+    if selected
+    then
+      [ Border_left_width 2.
+      ; Border_color (Color.rgb_exn 0xc6abff)
+      ; Background (Theme.gradient ~angle:100. 0x403951 0x353045)
+      ]
+    else []
+  in
   let paint =
     Style.merge
-      [ Library_style.selection_style ~selected ~tone
-      ; style [ Min_height (px (if compact then 44. else 32.)); Shrink 0. ]
+      [ Theme.button_style ~kind:Quiet ~compact
+      ; style
+          ([ Style.Property.Min_height (px (if compact then 44. else 35.))
+           ; Padding_left (px 8.)
+           ; Shrink 0.
+           ]
+           @ active)
       ]
   in
   let control =
     View.button_with_content
       ~key:(Key.of_string_exn key)
-      ~accessible_name:label
+      ~accessible_name:(if needs_input then label ^ ", needs input" else label)
       ~disabled:(not enabled)
       ~style:paint
       ~on_click
       (View.row
          ~style:(style [ Gap (px 8.); Align_items Center; Min_width (px 0.) ])
-         [ Resources.icon resources icon ~size:15. ~color:(Color.rgb_exn tone) ()
-         ; View.text
-             ~style:
-               (style
-                  (Theme.text_style
-                     ~size:13.
-                     ~weight:(if selected then 640 else 510)
-                     ~tone:Primary
-                   @ [ Min_width (px 0.); White_space Normal ]))
-             text
-         ])
+         ([ Resources.icon resources icon ~size:15. ~color:(Color.rgb_exn tone) ()
+          ; View.text
+              ~style:
+                (style
+                   (Theme.text_style
+                      ~size:13.
+                      ~weight:(if selected then 640 else 510)
+                      ~tone:Primary
+                    @ [ Min_width (px 0.); White_space Normal ]))
+              text
+          ]
+          @ if needs_input then [ Theme.text ~size:13. ~tone:Attention "●" ] else []))
     |> Or_error.ok_exn
   in
   if selected
@@ -120,6 +179,10 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
         ~key:("sidebar-recent-" ^ id)
         ~label:("Recent session: " ^ title)
         ~text:title
+        ~needs_input:
+          (match s.observed_state with
+           | Waiting_for_permission _ -> true
+           | _ -> false)
         ~icon:Messages
         ~tone:0xc5b0f5
         ~selected
@@ -134,7 +197,14 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
       | Library -> []
       | _ ->
         section
+          state
+          ~compact
+          Collections
           "Collections"
+          ~caption:
+            (match selection with
+             | This_mac -> "This Mac"
+             | Named p -> Library_hosts.Profile.name p)
           (List.map
              (items view.collections)
              ~f:(fun (c : P.Organization_group.Collection.t) ->
@@ -205,6 +275,9 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
         library_sections
         @ collections
         @ section
+            state
+            ~compact
+            Recent
             "Recent sessions"
             (List.map (List.take (items view.sessions) 5) ~f:recent)
     ; runtime = Some runtime
