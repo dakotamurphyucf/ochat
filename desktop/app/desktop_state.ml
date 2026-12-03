@@ -570,6 +570,7 @@ let observe ?borrowed t window mounted =
       Conversation.observe_configuration mounted;
       Conversation.observe_prompt_upgrade mounted;
       Conversation.observe_instructions mounted;
+      Conversation.observe_runs mounted;
       conversation_sidebar t window mounted borrowed;
       reveal_search_target t mounted;
       publish t)
@@ -680,15 +681,29 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
     in
     let verify_read =
       Option.map borrowed ~f:(fun host ~still_selected ~apply ->
-        run
-          t
-          ~f:(fun () ->
-            Borrowed_host.publish_current
-              host
-              ~still_selecting:(fun () ->
-                Windows.is_current t.windows window && still_selected ())
-              ~apply)
-          ~deliver:(fun _ -> Effect.Ignore))
+        let current () = Windows.is_current t.windows window && still_selected () in
+        let unavailable () =
+          if current ()
+          then
+            apply
+              (Error
+                 (P.Error.create
+                    Interrupted
+                    ~message:"The selected runtime could not be verified."
+                    ~retryable:true
+                    ()))
+        in
+        match
+          Scope.start
+            (App.scope t.app)
+            ~f:(fun () ->
+              Borrowed_host.publish_current host ~still_selecting:current ~apply)
+            ~on_result:(function
+              | Ok () -> Effect.Ignore
+              | Error _ -> Effect.of_thunk unavailable)
+        with
+        | Ok _ -> ()
+        | Error _ -> unavailable ())
     in
     let expected_generation =
       match t.route with
@@ -709,6 +724,7 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
          later controller event. Start its observation with the existing mount. *)
       Conversation.observe_initial_read_only_configuration mounted;
       Conversation.observe_instructions mounted;
+      Conversation.observe_runs mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)
 ;;

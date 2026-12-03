@@ -107,11 +107,12 @@ class ReceiptFaults:
 
 
 @contextmanager
-def fault_link(endpoint):
+def fault_link(endpoint, *, faults=None):
     target = urlsplit(endpoint)
     if (target.scheme, target.hostname, target.path) != ("http", "127.0.0.1", ""):
         raise ValueError("The receipt fault requires an isolated loopback daemon")
-    faults = ReceiptFaults()
+    if faults is None:
+        faults = ReceiptFaults()
     hop_headers = {"connection", "host", "keep-alive", "transfer-encoding", "content-length",
                    "proxy-authenticate", "proxy-authorization", "trailer", "upgrade"}
     upstreams = set()

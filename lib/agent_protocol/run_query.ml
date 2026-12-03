@@ -98,6 +98,7 @@ module View = struct
     { run : Run.t
     ; result_references : Run_result_reference.t list
     ; pending_action : Run_action.t option
+    ; current_permission : Id.Permission.t option
     ; admission_receipt : Run_receipt.t option
     ; terminal_receipt : Run_receipt.t option
     ; session_revision : int64
@@ -147,15 +148,17 @@ module View = struct
 
   let to_json t =
     `Object
-      [ "run", Run.to_json t.run
-      ; ( "result_references"
-        , `Array (List.map t.result_references ~f:Run_result_reference.to_json) )
-      ; "pending_action", optional Run_action.to_json t.pending_action
-      ; "admission_receipt", optional Run_receipt.to_json t.admission_receipt
-      ; "terminal_receipt", optional Run_receipt.to_json t.terminal_receipt
-      ; "session_revision", `String (Int64.to_string t.session_revision)
-      ; "event_sequence", `String (Int64.to_string t.event_sequence)
-      ]
+      ([ "run", Run.to_json t.run
+       ; ( "result_references"
+         , `Array (List.map t.result_references ~f:Run_result_reference.to_json) )
+       ; "pending_action", optional Run_action.to_json t.pending_action
+       ; "admission_receipt", optional Run_receipt.to_json t.admission_receipt
+       ; "terminal_receipt", optional Run_receipt.to_json t.terminal_receipt
+       ; "session_revision", `String (Int64.to_string t.session_revision)
+       ; "event_sequence", `String (Int64.to_string t.event_sequence)
+       ]
+       @ Option.value_map t.current_permission ~default:[] ~f:(fun id ->
+         [ "current_permission", Id.Permission.to_json id ]))
   ;;
 
   let create
@@ -266,6 +269,7 @@ module View = struct
       { run
       ; result_references
       ; pending_action
+      ; current_permission = None
       ; admission_receipt
       ; terminal_receipt
       ; session_revision
@@ -274,6 +278,15 @@ module View = struct
     in
     let%map () = bounded (to_json t) in
     t
+  ;;
+
+  let with_current_permission t id =
+    match t.run.lifecycle with
+    | Terminal _ -> invalid "a terminal Run cannot have a current permission"
+    | Admitted | Active | Waiting _ ->
+      let view = { t with current_permission = Some id } in
+      let%map.Result () = bounded (to_json view) in
+      view
   ;;
 
   let revision_of_json = function
@@ -311,14 +324,22 @@ module View = struct
       J.required_as fields "session_revision" revision_of_json
     in
     let%bind event_sequence = J.required_as fields "event_sequence" revision_of_json in
-    create
-      ~run
-      ~result_references
-      ~pending_action
-      ~admission_receipt
-      ~terminal_receipt
-      ~session_revision
-      ~event_sequence
+    let%bind current_permission =
+      J.optional_as fields "current_permission" Id.Permission.of_json
+    in
+    let%bind view =
+      create
+        ~run
+        ~result_references
+        ~pending_action
+        ~admission_receipt
+        ~terminal_receipt
+        ~session_revision
+        ~event_sequence
+    in
+    match current_permission with
+    | None -> Ok view
+    | Some id -> with_current_permission view id
   ;;
 
   let sexp_of_t t = Jsonaf.sexp_of_t (to_json t)

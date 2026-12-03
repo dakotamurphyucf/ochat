@@ -190,8 +190,8 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.renew_owner` | `Session.Renew_owner_request` | `session.transcript.read` plus valid owner lease | Renew matching generation; owner lease and mutation result. |
 | `session.start` | `Session.Start_request` | `session.message.send` | Writable attachment; start or queue if permitted. |
 | `session.run.start` | `Run_start` | `session.message.send`, current original authentication and session visibility | Writable attachment; expected generation/session revision, explicit run mode and durable admission receipt. |
-| `session.runs` | `Run_query.Request` | Current transcript/security visibility and session visibility | Host-qualified, bounded page; original run principal or session administrator. |
-| `session.run` | `Run_query.Lookup_request` | Current transcript/security visibility and session visibility | Exact retained run lookup; hidden foreign or expired evidence is unavailable. |
+| `session.runs` | `Run_query.Request` | Current transcript/security visibility and session visibility | Host-qualified, bounded page for the original run principal or session administrator. A visible run may carry the current associated permission ID. |
+| `session.run` | `Run_query.Lookup_request` | Current transcript/security visibility and session visibility | Exact retained run lookup with the same projection as the page. Hidden foreign or expired evidence is unavailable. |
 | `session.update_metadata` | `Session_metadata.Request` | `session.message.send` | Writable attachment; expected metadata revision; rename and label patch. |
 | `session.update_organization` | `Session_organization.Request` | `session.message.send` and `organization.manage` | Current writable attachment; shared expected metadata revision; project set/clear and collection add/remove. |
 | `session.stop` | `Session.Stop_request` | `session.stop` | Writable attachment; graceful/cancel stop. |

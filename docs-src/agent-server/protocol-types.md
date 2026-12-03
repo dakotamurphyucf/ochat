@@ -14648,6 +14648,9 @@ module View : sig
     { run : Run.t
     ; result_references : Run_result_reference.t list
     ; pending_action : Run_action.t option
+    ; current_permission : Id.Permission.t option
+      (** Exact current offer associated with this nonterminal Run by the host.
+            Omitted for older peers or absent evidence. This grants no authority. *)
     ; admission_receipt : Run_receipt.t option
     ; terminal_receipt : Run_receipt.t option
     ; session_revision : int64
@@ -14667,6 +14670,7 @@ module View : sig
     -> event_sequence:int64
     -> (t, Error.t) result
 
+  val with_current_permission : t -> Id.Permission.t -> (t, Error.t) result
   val sexp_of_t : t -> Sexplib0.Sexp.t
   val t_of_sexp : Sexplib0.Sexp.t -> t
   val to_json : t -> Jsonaf.t

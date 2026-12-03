@@ -1030,6 +1030,8 @@ let accept_receipt t token receipt =
    | Unresolved -> ()
    | Settled ->
      (match Pending.prompt_upgrade token, receipt with
+      | _, Committed (Accepted_run { receipt; _ }) ->
+        note_accepted t ~revision:receipt.session_revision ~sequence:0L
       | Some _, Committed (Session_mutation { mutation; _ }) ->
         note_accepted
           t
@@ -1196,8 +1198,8 @@ module Selected = struct
     | Update_configuration _
     | Update_metadata _
     | Update_organization _
-    | Respond_permission _
-    | Start_run _ -> ()
+    | Respond_permission _ -> ()
+    | Start_run _ -> note_accepted t ~revision:value.session_revision ~sequence:0L
   ;;
 
   let write_if

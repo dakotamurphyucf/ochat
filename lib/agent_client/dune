@@ -21,6 +21,7 @@
   developer_repl_connection
   developer_trace_connection
   activity_views
+  run_receipt_guard
   run_views
   recovery_windows
   conversation_search
@@ -37,6 +38,6 @@
   canonical_export
   reconnect)
  (libraries core eio base64 digestif ochat.agent_protocol ochat.transcript ochat.document_schema ochat.chatml_source)
- (private_modules authoring_connection provider_observation session_command_catalog selected_session_policy selected_session_request)
+ (private_modules authoring_connection provider_observation run_receipt_guard session_command_catalog selected_session_policy selected_session_request)
  (preprocess
   (pps ppx_jane)))

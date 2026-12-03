@@ -76,6 +76,10 @@ let note_session t (session : P.Session.t) =
   t.accepted_revision <- Int64.max t.accepted_revision session.revision
 ;;
 
+let note_run_admission t (receipt : P.Run_receipt.t) =
+  t.accepted_revision <- Int64.max t.accepted_revision receipt.session_revision
+;;
+
 let note_mutation t (mutation : P.Mutation_result.t) =
   t.accepted_revision <- Int64.max t.accepted_revision mutation.revision;
   t.accepted_sequence <- Int64.max t.accepted_sequence mutation.latest_event_sequence

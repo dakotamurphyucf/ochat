@@ -139,6 +139,8 @@ val observe_configuration : ?refresh_on_open:bool -> t -> unit
 val observe_initial_read_only_configuration : t -> unit
 val observe_instructions : t -> unit
 val instructions : t -> Desktop_instructions.t * Desktop_instructions.access
+val observe_runs : t -> unit
+val runs : t -> Desktop_runs.t * Desktop_runs.access
 val configuration : t -> Ochat_desktop_conversation.Conversation_configuration.t
 val observe_prompt_upgrade : t -> unit
 val prompt_upgrade : t -> Desktop_prompt_upgrade.row option
