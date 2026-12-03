@@ -24,6 +24,16 @@ module Public_module : sig
   val with_value_scheme : t -> Inferred.typ -> (t, [ `Invalid_module_scheme ]) Result.t
 end
 
+module Member_repair : sig
+  (** Consider at most 128 checked exports and bounded spellings. A spelling
+      that is present or has multiple one-character repairs has no suggestion. *)
+  val find
+    :  Inferred.typ Inferred.Env.t
+    -> spelling:string
+    -> checkpoint:(unit -> unit)
+    -> string option
+end
+
 module Annotation : sig
   type t =
     | Value_read of Origin.t

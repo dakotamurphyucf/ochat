@@ -448,7 +448,7 @@ let implementation_sources =
   ; ( "lib/chatml/chatml_value_scope.ml"
     , "d62656a93ae67c8341b26e877594590d8ad1b947fb07708503afcdad373fbfb0" )
   ; ( "lib/chatml/chatml_configured_resolution.ml"
-    , "105f42d8f9d3127c6df78cfc317b6c148dc47b104175c462049aa10e728344a5" )
+    , "5dde94f02945316006ea87aa2830c9a7a63ca2dcf4e67fa8dc0bae1361d86401" )
   ; ( "lib/chatml/chatml_configured_check.ml"
     , "e78a396dcf886c484f5e2c490edda0b112d49a48938500632e39b19dd6dd1af0" )
   ; ( "lib/chatml/chatml_repl_type_roots.ml"
@@ -510,7 +510,7 @@ let implementation_sources =
   ; ( "lib/chatml/chatml_resolver.ml"
     , "ef2332fcd329f6cd92080e06fae7ba1736811f30e994120c8cc580df6b94ecd0" )
   ; ( "lib/chatml/chatml_typechecker.ml"
-    , "0a35b5ca1466631a6d13cc6d667940a5bae7f11811a39477db870676d5b8e7b3" )
+    , "11e2fcfd8fb385800d77355d6e7ad22dfb02f34c6b555ec99c108d60efb3537d" )
   ; ( "lib/chatml/chatml_type_scheme.ml"
     , "fbfe49403016d3367736f369881a50491bf38f0f574106be753ef5be3f506961" )
   ; ( "lib/chatml/chatml_value_codec.ml"
