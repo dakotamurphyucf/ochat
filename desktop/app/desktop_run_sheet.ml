@@ -135,7 +135,7 @@ let render mounted model access form editor ~compact =
     ~standard:true
     ~subtitle:"Start host-owned work in the selected conversation."
     ~width:510.
-    ~body_max_height:(if compact then 300. else 406.)
+    ~body_max_height:(if compact then 352. else 406.)
     ~content:(View.column ~style:(style [ Gap (px 9.); Min_width (px 0.) ]) subject)
     ~cancel:dismiss
     ~confirm_label:(if Model.Form.submitting form then "Starting…" else "Start run")
