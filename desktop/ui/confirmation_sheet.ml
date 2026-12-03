@@ -8,11 +8,11 @@ type appearance =
   | Standard
   | Host_access
 
-let close_control resources ~label ~on_press =
+let close_control ?(focus = Button.Focus.Preserve) resources ~label ~on_press =
   let transparent = Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:0 |> Or_error.ok_exn in
   View.button_with_content
     ~key:(Key.of_string_exn "close-sheet-header")
-    ~config:(Button.Config.create ~focus:Preserve ())
+    ~config:(Button.Config.create ~focus ())
     ~accessible_name:label
     ~style:
       (Style.create_exn

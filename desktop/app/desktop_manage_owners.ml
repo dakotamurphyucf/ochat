@@ -137,7 +137,12 @@ let attach_local t scope identity host expected ~still_selected =
         ()
     in
     match outcome with
-    | Selected (session, opened) when P.Session_ref.equal reference opened ->
+    | Selected (session, opened)
+      when P.Session_ref.equal reference opened
+           && Option.exists (Desktop_session.current session) ~f:(function
+             | current, (P.Session.Owner_read_write | Read_write) ->
+               Int.equal current.generation (Lifecycle.Expected.generation expected)
+             | _, Read_only -> false) ->
       install_local
         t
         host

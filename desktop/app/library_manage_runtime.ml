@@ -38,6 +38,11 @@ type presentation =
   ; error : P.Error.t option
   }
 
+type readback =
+  | Status
+  | Review_fields
+  | Reconciled_details
+
 type t =
   { owners : Owners.t
   ; scope : Scope.t
@@ -249,8 +254,8 @@ let presentation t =
     then [ Check_receipt ]
     else (
       match connection, live with
-      | Attached, Some (_, session, _, state) when editable ->
-        let available = idle session && not (Controller.State.observed_work state) in
+      | Attached, Some (local, session, _, _) when editable ->
+        let available = idle session && not (Desktop_session.may_own_work local) in
         let lifecycle =
           match session.observed_state, session.desired_state with
           | Stopped, Stopped when available -> [ Start ]
@@ -333,10 +338,11 @@ let observed_row t (session, lifecycle) =
       ; archived = L.Result.Status.equal (L.Observation.status lifecycle) Archived
       ; lifecycle_revision = L.Expected.lifecycle_revision expected
       ; admission = L.Observation.admission lifecycle
+      ; effective_organization = session.organization
       }
 ;;
 
-let observe_current t ~review =
+let observe_current t readback =
   if is_visible t
   then (
     t.checking <- true;
@@ -353,10 +359,12 @@ let observe_current t ~review =
           t.unavailable <- false;
           t.disconnected <- false;
           t.observed <- row;
-          if review
-          then (
-            t.reviewed <- row;
-            t.review_epoch <- t.review_epoch + 1)
+          (match readback with
+           | Status -> ()
+           | Review_fields ->
+             t.reviewed <- row;
+             t.review_epoch <- t.review_epoch + 1
+           | Reconciled_details -> t.reviewed <- row)
         | Error error ->
           t.error <- Some error;
           (match error.code with
@@ -398,7 +406,7 @@ let resume t ~review =
   then
     Option.iter (owner t) ~f:(fun local ->
       ignore (binding t local : (Controller.Binding.t, P.Error.t) result));
-  observe_current t ~review
+  observe_current t (if review then Review_fields else Status)
 ;;
 
 let observe t = resume t ~review:true
@@ -433,17 +441,17 @@ let write t local ~still_selected ?on_accept command =
   await local request
 ;;
 
-let finish t ~review result =
+let finish t readback result =
   match error_of_task result with
   | Ok () ->
     Option.iter (owner t) ~f:(fun local ->
       ignore (binding t local : (Controller.Binding.t, P.Error.t) result));
     t.refresh ();
-    observe_current t ~review
+    observe_current t readback
   | Error error -> t.error <- Some error
 ;;
 
-let settled t ?(review = false) ?(saved = false) f =
+let settled t ?(readback = Status) ?(saved = false) f =
   t.busy <- true;
   t.error <- None;
   t.saved <- false;
@@ -452,7 +460,7 @@ let settled t ?(review = false) ?(saved = false) f =
     (fun () -> Result.bind (Authority.check (authority t)) ~f:(fun () -> f ()))
     ~deliver:(fun result ->
       t.saved <- saved && Result.is_ok (error_of_task result);
-      finish t ~review result);
+      finish t readback result);
   t.changed ()
 ;;
 
@@ -507,7 +515,7 @@ let archive t row ~current =
           && (match session.observed_state with
               | Stopped -> true
               | _ -> false)
-          && (not (Controller.State.observed_work state))
+          && (not (Desktop_session.may_own_work local))
           && List.is_empty (Controller.State.pending state))
       in
       if not (still_selected ())
@@ -537,11 +545,11 @@ let act t action =
       | Reload ->
         t.error <- None;
         t.saved <- false;
-        observe_current t ~review:true;
+        observe_current t Review_fields;
         t.changed ()
       | Attach ->
         let row = t.observed in
-        settled t ~review:true (fun () ->
+        settled t ~readback:Review_fields (fun () ->
           let%map.Result _ =
             Owners.attach t.owners t.authority row ~still_selected:(fun () ->
               is_visible t)
@@ -557,7 +565,9 @@ let act t action =
               &&
               match action with
               | Start | Stop ->
-                idle current && Int64.equal current.revision session.revision
+                idle current
+                && (not (Desktop_session.may_own_work local))
+                && Int64.equal current.revision session.revision
               | Detach -> true
               | Attach | Check_receipt | Reload -> false)
           in
@@ -601,7 +611,13 @@ let act t action =
             | Attach | Check_receipt | Reload -> assert false))
       | Check_receipt ->
         Option.iter (pending t) ~f:(fun (local, original) ->
-          settled t (fun () -> reconcile local original))))
+          let readback =
+            match (Controller.Pending.identity original).method_name with
+            | "session.update_metadata" | "session.update_organization" ->
+              Reconciled_details
+            | _ -> Status
+          in
+          settled t ~readback (fun () -> reconcile local original))))
 ;;
 
 let save t ~name ~tags ~project ~collections =

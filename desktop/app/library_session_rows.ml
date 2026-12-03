@@ -63,7 +63,16 @@ let table_header () =
     ]
 ;;
 
-let session_row ~metadata ~compact ~resources ~host_name ~open_session ~manage row =
+let session_row
+      ~metadata
+      ~compact
+      ~resources
+      ~host_name
+      ~open_session
+      ~manage
+      ~focus_settings
+      row
+  =
   let session = row.P.Session_catalog.session in
   let name = session_name session in
   let id = P.Id.Session.to_string session.id in
@@ -162,13 +171,21 @@ let session_row ~metadata ~compact ~resources ~host_name ~open_session ~manage r
     match manage with
     | None -> View.row ~style:(style [ Width (px 34.); Shrink 0. ]) []
     | Some manage ->
-      View.button_with_content
-        ~key:(key ("manage-session-" ^ id))
-        ~accessible_name:("Manage " ^ name)
-        ~style:menu_style
-        ~on_click:(fun () -> manage row)
-        (Theme.text ~size:16. ~weight:630 "⋯")
-      |> Or_error.ok_exn
+      let control =
+        View.button_with_content
+          ~key:(key ("manage-session-" ^ id))
+          ~accessible_name:("Manage " ^ name)
+          ~style:menu_style
+          ~on_click:(fun () -> manage row)
+          (Theme.text ~size:16. ~weight:630 "⋯")
+        |> Or_error.ok_exn
+      in
+      if focus_settings
+      then
+        View.focus_scope
+          ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:false ())
+          [ control ]
+      else control
   in
   let host =
     View.row

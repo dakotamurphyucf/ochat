@@ -295,6 +295,17 @@ conversation. If that saved approval changes, select the current pairing in
 Library. OChat hides the former runtime's rows and previews as soon as it learns
 that the approval has changed.
 
+Open a row’s **Manage session** to see its current runtime and whether this app
+holds an attachment. **Attach to edit** opens an editable attachment on the
+selected runtime. **Detach** releases that attachment. A retryable conflict
+keeps it open so you can retry. **Save details** updates the name, tags and
+organization on the attached writer. Browse-only access can still export the
+saved transcript if the host permits it.
+
+Use **Start session** or **Stop session** in Manage when the attached session is
+idle and eligible. During an active turn or an approval request, Manage shows
+the current activity. Follow the Conversation controls for that turn.
+
 Use **Archive session** on an eligible stopped session. **Archived** keeps the
 session available for **Restore session**. Restoring keeps the session stopped
 and requires **Allow resume** before it can be opened again. The runtime checks
@@ -312,6 +323,10 @@ Use the extracted-package Library fixture for the two-workspace journey. It
 keeps a turn running in the first workspace while it creates and organizes a
 session in the second, then searches saved text and returns to both drafts. It
 also exercises loaded and retained Archive, Restore and Allow resume.
+Add `--lifecycle-only` to exercise the Manage panel with a controlled active
+turn, explicit Start, Stop, Detach and reattach, and the actual attachment journal.
+The borrowed Conversation fixture also exercises the read-only Manage panel and
+fences it after a saved approval is replaced.
 
 ```sh
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \

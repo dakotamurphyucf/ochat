@@ -253,17 +253,22 @@ let render
           [ status; scope ]
       in
       let results =
+        let focus_settings =
+          Option.bind organize ~f:(fun organizer ->
+            Library_organizer.focus_row organizer authority)
+        in
         let session_rows =
-          List.map
-            (page_items state.sessions)
-            ~f:
-              (Library_session_rows.session_row
-                 ~metadata:(Library_labels.session state)
-                 ~compact
-                 ~resources
-                 ~host_name
-                 ~open_session
-                 ~manage)
+          List.map (page_items state.sessions) ~f:(fun (row : P.Session_catalog.t) ->
+            Library_session_rows.session_row
+              ~metadata:(Library_labels.session state)
+              ~compact
+              ~resources
+              ~host_name
+              ~open_session
+              ~manage
+              ~focus_settings:
+                (Option.exists focus_settings ~f:(P.Id.Session.equal row.session.id))
+              row)
         in
         match state.results with
         | Browser.Sessions_page ->

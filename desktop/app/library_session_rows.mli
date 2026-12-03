@@ -11,6 +11,7 @@ val session_row
   -> host_name:string
   -> open_session:(P.Session_catalog.t -> Workbench.action) option
   -> manage:(P.Session_catalog.t -> Workbench.action) option
+  -> focus_settings:bool
   -> P.Session_catalog.t
   -> Workbench.action Gpuio.View.t
 

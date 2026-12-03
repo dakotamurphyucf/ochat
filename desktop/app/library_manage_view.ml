@@ -17,6 +17,21 @@ let plum = 0xc5b0f5
 let mint = 0x9ad8cb
 let peach = 0xefbb96
 
+let panel children =
+  View.column
+    ~style:
+      (style
+         [ Grow 1.
+         ; Padding (px 13.)
+         ; Gap (px 10.)
+         ; Radius 11.
+         ; Border_width 1.
+         ; Border_color Theme.line
+         ; Background (solid 0x201f2b)
+         ])
+    children
+;;
+
 let icon resources token size color =
   Resources.icon resources token ~size ~color:(rgb color) ()
 ;;
@@ -128,6 +143,12 @@ let fact label (value, tone) ~last =
     ]
 ;;
 
+let focus_on_mount child =
+  View.focus_scope
+    ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:false ())
+    [ child ]
+;;
+
 let runtime_card resources runtime (state : Runtime.presentation) ~compact ~local =
   let message =
     match state.connection with
@@ -157,9 +178,17 @@ let runtime_card resources runtime (state : Runtime.presentation) ~compact ~loca
         (match b with
          | Runtime.Detach -> 1
          | _ -> 0))
-    |> List.map ~f:(runtime_action resources runtime ~compact ~enabled:(not state.busy))
+    |> List.map ~f:(fun action ->
+      let button =
+        runtime_action resources runtime ~compact ~enabled:(not state.busy) action
+      in
+      match action, state.error with
+      | Runtime.Detach, Some { code = Conflict; retryable = true; message; _ }
+        when String.equal message "Your attachment is still open. Retry detach." ->
+        focus_on_mount button
+      | _ -> button)
   in
-  Library_style.panel
+  panel
     ([ heading resources Activity mint "Runtime"
      ; View.column
          ~style:
@@ -184,10 +213,6 @@ let runtime_card resources runtime (state : Runtime.presentation) ~compact ~loca
      @ [ View.row ~style:(style [ Gap (px 6.); Wrap Wrap ]) actions ])
 ;;
 
-let focus_on_mount child =
-  View.focus_scope ~config:(Focus_scope.create ~auto_focus:true ()) [ child ]
-;;
-
 let details
       organizer
       form
@@ -201,19 +226,40 @@ let details
   =
   let working = state.busy || Form.working form in
   let input label field text kind =
-    let width : Style.Property.t = if compact then Width (pct 100.) else Grow 1. in
+    let width : Style.Property.t =
+      if compact
+      then Width (pct 100.)
+      else
+        Grow
+          (match kind with
+           | `Name -> 1.3
+           | `Tags -> 1.)
+    in
+    let caption =
+      View.row
+        ~style:(style [ Align_items Center; Gap (px 5.); Wrap Wrap ])
+        (Theme.text ~size:12. ~weight:620 label
+         ::
+         (match kind with
+          | `Name -> []
+          | `Tags -> [ Theme.text ~size:11. ~tone:Secondary "Comma-separated" ]))
+    in
     View.column
       ~style:(style [ width; Basis (px 0.); Min_width (px 0.); Gap (px 5.) ])
-      [ Theme.text ~size:12. ~weight:620 label
+      [ caption
       ; Input.view
           field
-          ~style:Library_organizer_content.input_style
+          ~style:
+            (Style.merge
+               [ Library_organizer_content.input_style
+               ; style [ Font_size 13.; Height (px (if compact then 40. else 36.)) ]
+               ])
           ~initial_text:text
           ~on_event:(function
-          | Text_input.Event.Changed snapshot
-            when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-            Form.edit_text organizer form kind (Text_input.Snapshot.text snapshot)
-          | _ -> Bonsai.Effect.Ignore)
+            | Text_input.Event.Changed snapshot
+              when Option.is_none (Text_input.Snapshot.composition snapshot) ->
+              Form.edit_text organizer form kind (Text_input.Snapshot.text snapshot)
+            | _ -> Bonsai.Effect.Ignore)
       ]
   in
   let workspace =
@@ -249,7 +295,7 @@ let details
         ~tags:(Text_input.Snapshot.text tags)
     | _ -> Bonsai.Effect.Ignore
   in
-  Library_style.panel
+  panel
     ([ View.row
          ~style:
            (style
@@ -262,7 +308,7 @@ let details
      ; (if compact then View.column else View.row)
          ~style:(style [ Direction (if compact then Column else Row); Gap (px 8.) ])
          [ input "Session name" name (Form.initial_name form) `Name
-         ; input "Tags · Comma-separated" tags (Form.initial_tags form) `Tags
+         ; input "Tags" tags (Form.initial_tags form) `Tags
          ]
      ]
      @ Library_organizer_content.membership
@@ -332,33 +378,71 @@ let retention organizer form (state : Runtime.presentation) resources ~compact =
     then "Attach to archive this stopped session."
     else "Keep this stopped session and its transcript in the archive."
   in
-  Library_style.panel
+  let action =
+    button
+      resources
+      ~compact
+      ~enabled:(available && not state.busy)
+      ~token:icon
+      ~label
+      ~on_press:(fun () -> Form.advance organizer form page)
+  in
+  let action =
+    if available && Form.return_to_retention form then focus_on_mount action else action
+  in
+  panel
     [ heading
         resources
         icon
         peach
         (if row.archived then "Retention" else "Archive or delete")
     ; copy message
-    ; button
-        resources
-        ~compact
-        ~enabled:(available && not state.busy)
-        ~token:icon
-        ~label
-        ~on_press:(fun () -> Form.advance organizer form page)
+    ; action
     ]
 ;;
 
-let sheet organizer form ~layout ~resources ~title ~subtitle ~unavailable ~sections =
+let sheet
+      organizer
+      form
+      ~layout
+      ~resources
+      ~title
+      ~subtitle
+      ~unavailable
+      ~focus_close
+      ~sections
+  =
   let width = Workbench.Layout.width layout in
   let compact = Float.(width <= 580.) in
   let height = Workbench.Layout.height layout in
   let width = Float.min (if unavailable then 514. else 748.) (width -. 32.) in
+  let close =
+    Confirmation_sheet.close_control
+      ~focus:(Focusable Tab_order.default)
+      resources
+      ~label:"Close session settings"
+      ~on_press:(fun () -> Form.dismiss organizer)
+  in
+  let artwork =
+    Resources.manage_header_dots
+      resources
+      ~style:
+        (style
+           [ Position Absolute
+           ; Right (px 0.)
+           ; Top (px 0.)
+           ; Width (px (if compact then 136. else 264.))
+           ; Height (pct 100.)
+           ; Pointer_events false
+           ])
+  in
   let header =
     View.row
       ~style:
         (style
            [ Align_items Center
+           ; Overflow_x Hidden
+           ; Overflow_y Hidden
            ; Gap (px (if compact then 9. else 14.))
            ; Padding_top (px 21.)
            ; Padding_bottom (px 21.)
@@ -369,27 +453,25 @@ let sheet organizer form ~layout ~resources ~title ~subtitle ~unavailable ~secti
            ; Border_color Theme.line
            ; Shrink 0.
            ])
-      [ Library_style.emblem
-          resources
-          (if unavailable then Shield_alert else Inspector_sliders_horizontal)
-          ~size:(if compact then 38. else 43.)
-          ~glyph_size:22.
-          ~tone:plum
-      ; View.column
-          ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 4.) ])
-          (Library_style.heading (if compact then 19. else 22.) title :: subtitle)
-      ; focus_on_mount
-          (Confirmation_sheet.close_control
+      (Option.to_list artwork
+       @ [ Library_style.emblem
              resources
-             ~label:"Close session settings"
-             ~on_press:(fun () -> Form.dismiss organizer))
-      ]
+             (if unavailable then Shield_alert else Inspector_sliders_horizontal)
+             ~size:(if compact then 38. else 43.)
+             ~glyph_size:22.
+             ~tone:plum
+         ; View.column
+             ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 4.) ])
+             (Library_style.heading (if compact then 19. else 22.) title :: subtitle)
+         ; (if focus_close then focus_on_mount close else close)
+         ])
   in
   let body =
     View.column
       ~style:
         (style
            [ Padding (px (if compact then 12. else 18.))
+           ; Padding_top (px 14.)
            ; Gap (px 10.)
            ; Max_height (px (Float.max 84. (height -. if compact then 139. else 121.)))
            ; Min_height (px 0.)
@@ -403,6 +485,8 @@ let sheet organizer form ~layout ~resources ~title ~subtitle ~unavailable ~secti
     ~style:
       (style
          [ Width (px width)
+         ; Padding (px 0.)
+         ; Max_height (pct (if compact then 96. else 92.))
          ; Radius 19.
          ; Border_width 1.
          ; Border_color (rgb 0x525463)
@@ -436,6 +520,7 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
       ~title:"Session unavailable"
       ~subtitle:[]
       ~unavailable:true
+      ~focus_close:true
       ~sections:[ copy message ]
   | _ ->
     let subtitle, local =
@@ -475,6 +560,14 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
         ~exported:(Form.exported form)
         ~on_export:(fun () -> Form.export organizer form ~window)
     in
+    let transcript =
+      match Form.error form with
+      | None -> transcript
+      | Some error ->
+        View.column
+          ~style:(style [ Gap (px 5.) ])
+          [ transcript; copy ~tone:Attention error.message ]
+    in
     let retention = retention organizer form state resources ~compact in
     let columns left right =
       let stretch ratio child =
@@ -499,5 +592,11 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
       ~title:(if state.row.archived then "Archived session" else "Manage session")
       ~subtitle
       ~unavailable:false
+      ~focus_close:
+        ((not state.editable)
+         && not
+              (List.exists state.actions ~f:(function
+                 | Runtime.Attach -> true
+                 | _ -> false)))
       ~sections
 ;;

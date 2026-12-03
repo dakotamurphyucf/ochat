@@ -31,6 +31,7 @@ type form =
   ; members : P.Session_catalog.t Library_pages.t
   ; mutable name_draft : string option
   ; mutable tags_draft : string option
+  ; mutable return_to_retention : bool
   ; mutable draft_epoch : int
   ; mutable project : P.Id.Project.t option
   ; mutable collections : P.Id.Collection.t list
@@ -48,6 +49,7 @@ type t =
   ; mutable fenced : bool
   ; mutable view_token : unit ref
   ; mutable form_request : unit ref
+  ; mutable row_focus : (Authority.t * P.Id.Session.t) option
   }
 
 let create ~browser ~owners ~scope ~clock ~current ~changed =
@@ -62,6 +64,7 @@ let create ~browser ~owners ~scope ~clock ~current ~changed =
   ; fenced = false
   ; view_token = ref ()
   ; form_request = ref ()
+  ; row_focus = None
   }
 ;;
 
@@ -69,6 +72,12 @@ let id f = f.id
 let page f = f.page
 let error f = f.error
 let runtime f = f.runtime
+let return_to_retention f = f.return_to_retention
+
+let focus_row t authority =
+  Option.bind t.row_focus ~f:(fun (original, id) ->
+    Option.some_if (phys_equal original authority && Authority.is_current authority) id)
+;;
 
 let attached_archive f =
   match f.page, f.return_to with
@@ -318,6 +327,7 @@ let activate_on t ~authority ~still_selected ~return_to page =
                   ; members = Library_pages.create ()
                   ; name_draft = None
                   ; tags_draft = None
+                  ; return_to_retention = false
                   ; draft_epoch = 0
                   ; project
                   ; collections
@@ -329,6 +339,7 @@ let activate_on t ~authority ~still_selected ~return_to page =
                     then Runtime.suspend runtime
                     else Runtime.retire runtime));
                 t.form <- Some form;
+                t.row_focus <- None;
                 t.panel_open <- true;
                 t.fenced <- false;
                 t.changed ()))
@@ -381,6 +392,7 @@ let hide t =
   t.form_request <- ref ();
   t.panel_open <- false;
   t.fenced <- false;
+  t.row_focus <- None;
   Option.iter t.form ~f:(fun form ->
     Option.iter form.runtime ~f:Runtime.retire;
     Option.iter form.return_to ~f:(fun parent ->
@@ -406,6 +418,7 @@ let dismiss t =
          (match form.return_to with
           | Some parent ->
             t.form <- Some parent;
+            parent.return_to_retention <- Option.is_some parent.runtime;
             (match parent.runtime with
              | Some runtime -> Runtime.resume runtime ~review:false
              | None -> ());
@@ -413,6 +426,9 @@ let dismiss t =
             Effect.Ignore
           | None ->
             hide t;
+            (match form.page with
+             | Manage row -> t.row_focus <- Some (form.authority, row.session.id)
+             | _ -> ());
             t.changed ();
             Effect.Ignore)
        | Some _ | None ->
