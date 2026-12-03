@@ -733,6 +733,7 @@ let architecture_methods =
   ; "session.instructions_get"
   ; "session.instructions_refresh"
   ; "session.instructions_capture"
+  ; "session.instructions_preview"
   ; "session.instructions_activate"
   ; "session.instructions_remove"
   ; "session.stop"

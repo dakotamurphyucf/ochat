@@ -55,6 +55,26 @@ let capture t source =
   | _ -> Error (P.Error.invalid_request "unexpected instruction capture result")
 ;;
 
+let preview t ~expected_generation (capture : W.Capture.t) ~member =
+  let%bind.Result result =
+    request
+      t
+      (W.Request.Preview
+         { session_id = t.session_id
+         ; attachment_id = t.attachment ()
+         ; expected_generation
+         ; source = capture.source
+         ; capture_id = capture.capture_id
+         ; member
+         })
+  in
+  match result with
+  | W.Result.Preview body
+    when W.Member.equal member body.member
+         && Chatml_source.Digest.equal capture.capture_id body.capture_id -> Ok body
+  | _ -> Error (P.Error.invalid_request "unexpected instruction preview result")
+;;
+
 let activate t ~expected_generation ~expected_revision ~key (capture : W.Capture.t) =
   let%bind.Result result =
     request

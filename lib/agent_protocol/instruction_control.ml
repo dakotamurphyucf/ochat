@@ -278,6 +278,54 @@ module Capture = struct
   ;;
 end
 
+module Preview = struct
+  type t =
+    { member : Member.t
+    ; capture_id : Chatml_source.Digest.t
+    ; contents : (string[@sexp.opaque])
+    }
+  [@@deriving sexp_of]
+
+  let max_bytes = 262_144
+
+  let create ~member ~capture_id ~contents =
+    if
+      String.length contents > max_bytes
+      || (not (Stdlib.String.is_valid_utf_8 contents))
+      || String.is_prefix contents ~prefix:"\239\187\191"
+      || String.contains contents '\000'
+      || not
+           (Chatml_source.Digest.equal
+              member.Member.digest
+              (Chatml_source.Digest.of_contents contents ~checkpoint:ignore))
+    then Codec.invalid "invalid instruction preview contents"
+    else Ok { member; capture_id; contents }
+  ;;
+
+  let to_json t =
+    `Object
+      [ "member", Member.to_json t.member
+      ; "capture_id", Codec.digest_json t.capture_id
+      ; "contents_base64", `String (Base64.encode_exn t.contents)
+      ]
+  ;;
+
+  let of_json json =
+    let open Result.Let_syntax in
+    let%bind fields = Codec.fields json [ "member"; "capture_id"; "contents_base64" ] in
+    let%bind member = J.required_as fields "member" Member.of_json in
+    let%bind capture_id = J.required_as fields "capture_id" Codec.digest in
+    let%bind encoded = J.required_as fields "contents_base64" J.string in
+    if String.length encoded > 4 * ((max_bytes + 2) / 3)
+    then Codec.invalid "instruction preview is too large"
+    else (
+      match Base64.decode encoded with
+      | Ok contents when String.equal encoded (Base64.encode_exn contents) ->
+        create ~member ~capture_id ~contents
+      | Ok _ | Error _ -> Codec.invalid "invalid instruction preview encoding")
+  ;;
+end
+
 module Action = struct
   type t =
     | Inspect
@@ -578,6 +626,18 @@ module Request = struct
     [@@deriving sexp_of]
   end
 
+  module Preview = struct
+    type t =
+      { session_id : Id.Session.t
+      ; attachment_id : Id.Attachment.t
+      ; expected_generation : int
+      ; source : Source_request.t
+      ; capture_id : Chatml_source.Digest.t
+      ; member : Member.t
+      }
+    [@@deriving sexp_of]
+  end
+
   module Activate = struct
     type t =
       { session_id : Id.Session.t
@@ -644,6 +704,7 @@ module Request = struct
     | Inspect of Inspect.t
     | Refresh of Refresh.t
     | Capture of Capture.t
+    | Preview of Preview.t
     | Activate of Activate.t
     | Remove of Remove.t
   [@@deriving sexp_of]
@@ -652,6 +713,7 @@ module Request = struct
     [ "session.instructions_get"
     ; "session.instructions_refresh"
     ; "session.instructions_capture"
+    ; "session.instructions_preview"
     ; "session.instructions_activate"
     ; "session.instructions_remove"
     ]
@@ -661,6 +723,7 @@ module Request = struct
     | Inspect _ -> "session.instructions_get"
     | Refresh _ -> "session.instructions_refresh"
     | Capture _ -> "session.instructions_capture"
+    | Preview _ -> "session.instructions_preview"
     | Activate _ -> "session.instructions_activate"
     | Remove _ -> "session.instructions_remove"
   ;;
@@ -669,6 +732,7 @@ module Request = struct
     | Inspect t -> t.session_id
     | Refresh t -> t.session_id
     | Capture t -> t.session_id
+    | Preview t -> t.session_id
     | Activate t -> t.session_id
     | Remove t -> t.session_id
   ;;
@@ -688,6 +752,15 @@ module Request = struct
       `Object
         [ "session_id", Id.Session.to_json t.session_id
         ; "source", Source_request.to_json t.source
+        ]
+    | Preview t ->
+      `Object
+        [ "session_id", Id.Session.to_json t.session_id
+        ; "attachment_id", Id.Attachment.to_json t.attachment_id
+        ; "expected_generation", `Number (Int.to_string t.expected_generation)
+        ; "source", Source_request.to_json t.source
+        ; "capture_id", Codec.digest_json t.capture_id
+        ; "member", Member.to_json t.member
         ]
     | Activate t ->
       `Object
@@ -735,6 +808,33 @@ module Request = struct
       let%bind session_id = session fields in
       let%map source = J.required_as fields "source" Source_request.of_json in
       Capture { session_id; source }
+    | "session.instructions_preview" ->
+      let%bind fields =
+        fields
+          [ "attachment_id"; "expected_generation"; "source"; "capture_id"; "member" ]
+      in
+      let%bind session_id = session fields in
+      let%bind attachment_id =
+        J.required_as fields "attachment_id" Id.Attachment.of_json
+      in
+      let%bind expected_generation =
+        J.required_as fields "expected_generation" Codec.generation
+      in
+      let%bind source = J.required_as fields "source" Source_request.of_json in
+      let%bind capture_id = J.required_as fields "capture_id" Codec.digest in
+      let%bind member = J.required_as fields "member" Member.of_json in
+      if List.mem (Source_request.members source) member ~equal:Member.equal
+      then
+        Ok
+          (Preview
+             { session_id
+             ; attachment_id
+             ; expected_generation
+             ; source
+             ; capture_id
+             ; member
+             })
+      else Codec.invalid "instruction preview member is outside the requested capture"
     | "session.instructions_activate" ->
       let%bind fields =
         fields
@@ -813,6 +913,7 @@ module Result = struct
     | Inspect of View.t
     | Refresh of Discovery.t
     | Capture of Capture.t
+    | Preview of Preview.t
     | Activate of Receipt.t
     | Remove of Receipt.t
   [@@deriving sexp_of]
@@ -821,6 +922,7 @@ module Result = struct
     | Inspect _ -> "session.instructions_get"
     | Refresh _ -> "session.instructions_refresh"
     | Capture _ -> "session.instructions_capture"
+    | Preview _ -> "session.instructions_preview"
     | Activate _ -> "session.instructions_activate"
     | Remove _ -> "session.instructions_remove"
   ;;
@@ -829,6 +931,7 @@ module Result = struct
     | Inspect t -> View.to_json t
     | Refresh t -> Discovery.to_json t
     | Capture t -> Capture.to_json t
+    | Preview t -> Preview.to_json t
     | Activate t | Remove t -> Receipt.to_json t
   ;;
 
@@ -842,6 +945,8 @@ module Result = struct
       Result.map (Discovery.of_json result) ~f:(fun t -> Refresh t)
     | "session.instructions_capture" ->
       Result.map (Capture.of_json result) ~f:(fun t -> Capture t)
+    | "session.instructions_preview" ->
+      Result.map (Preview.of_json result) ~f:(fun t -> Preview t)
     | "session.instructions_activate" ->
       Result.map (Receipt.of_json result) ~f:(fun t -> Activate t)
     | "session.instructions_remove" ->

@@ -168,6 +168,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.instructions_get` | `Instruction_control.Request.Inspect` | `session.transcript.read` plus current session/root visibility | Selected safe root/member/digest identities and available actions; no bodies or execution activation. |
 | `session.instructions_refresh` | `Instruction_control.Request.Refresh` | `session.transcript.read` plus current session/root visibility | Explicit root listing or discovery; never replaces selected bytes. |
 | `session.instructions_capture` | `Instruction_control.Request.Capture` | `session.transcript.read` plus current session/root visibility | Fresh manifest verification and comparison capture ID; no bodies or source capability. |
+| `session.instructions_preview` | `Instruction_control.Request.Preview` | Current connection attachment, session visibility and source-root read grants | Read one member of the exact capture after checking its digest and session generation. |
 | `session.instructions_activate` | `Instruction_control.Request.Activate` | `session.message.send` plus current session/root visibility | Connection-owned writable attachment, expected generation/selection revision and explicit key; durable selection receipt. |
 | `session.instructions_remove` | `Instruction_control.Request.Remove` | `session.message.send` plus current session visibility | Connection-owned writable attachment, expected generation/selection revision and explicit key; Clear/project/qualified-skill removal without source access. |
 | `session.inference_summary` | `Inference_query.Summary_request` | Authentication plus session visibility | Safe retained totals, coverage and host turns; not lifetime totals or pricing. |
@@ -557,7 +558,7 @@ depends on selected flush mode. No exactly-once external side-effect guarantee.
 
 ## Explicit instruction selection
 
-The five `session.instructions_*` methods use the closed
+The `session.instructions_*` methods use the closed
 [`Instruction_control` request/result types](../../lib/agent_protocol/instruction_control.mli).
 Descriptors contain configured root labels, portable members and SHA-256 digests;
 they are comparison data, never host paths or permission proofs. Capture responses
@@ -565,6 +566,15 @@ contain no file bodies. `instructions_get` denies the complete identity view if
 any selected root is no longer readable. The ordinary `instruction_status`
 snapshot/event summary remains counts-only and retains its existing compatibility
 codec.
+
+To review a file before activation, call `session.instructions_preview` with the current
+session generation, your connection's attachment ID, the capture returned by
+`instructions_capture` (source manifest and capture ID), and one member from that
+manifest. The host checks current source access and reproduces the exact capture.
+A changed file requires a fresh review. The reply contains the member identity,
+capture ID and up to 256 KiB of exact UTF-8 file contents encoded in `contents_base64`.
+The typed client's `Instruction_controls.preview` validates and decodes the bytes.
+Preview leaves the session's instruction selection and tool permissions unchanged.
 
 Nullable fields must be present: use `attachment_id: null` for
 `session.instructions_get` without an attachment, `selection: null` for

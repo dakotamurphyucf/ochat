@@ -4357,6 +4357,7 @@ let method_coverage =
   ; "session.instructions_get", "conformance.instruction-operator"
   ; "session.instructions_refresh", "conformance.instruction-operator"
   ; "session.instructions_capture", "conformance.instruction-operator"
+  ; "session.instructions_preview", "conformance.instruction-operator"
   ; "session.instructions_activate", "conformance.instruction-operator"
   ; "session.instructions_remove", "conformance.instruction-operator"
   ; "session.run", "conformance.run-admission"
