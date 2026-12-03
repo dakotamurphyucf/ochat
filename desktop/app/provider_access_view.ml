@@ -166,10 +166,9 @@ let card provider ~resources ~compact ~fallback =
           [ button ]
       | Some _ | None -> button
     in
-    details
-    @ [ quiet ("Provider credentials stay on " ^ view.host ^ ".")
-      ; View.row ~style:(style [ Justify_content Start ]) [ button ]
-      ]
+    [ quiet ("Provider credentials stay on " ^ view.host ^ ".") ]
+    @ details
+    @ [ View.row ~style:(style [ Justify_content Start ]) [ button ] ]
 ;;
 
 let field title child =
