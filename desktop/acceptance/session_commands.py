@@ -12,7 +12,8 @@ MESSAGE = "Message"
 FIND = "Find in conversation"
 DRAFT = "Keep Account=AcmeNorth and Agents/MixedCase.chatml 🧪"
 QUERY = "PreviewCaseSensitive"
-SELECTION = (5, 17)
+SELECTED_TEXT = "Account=AcmeNorth"
+SELECTION = (5, len(SELECTED_TEXT))
 
 
 def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
@@ -62,7 +63,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
              and field_equals(mac, MESSAGE, "AXTextArea", DRAFT)
              and focused(mac, MESSAGE, "AXTextArea"), "Escape to the intact composer", child)
         with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
-            selection.expect(field, "composer", *SELECTION)
+            selection.expect(field, SELECTED_TEXT, *SELECTION)
 
         press("Session commands")
         panel_key(mac, 125)  # Down to Details from Find.
@@ -73,7 +74,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
              and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
              "return to the original draft from Details", child)
         with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
-            selection.expect(field, "composer", *SELECTION)
+            selection.expect(field, SELECTED_TEXT, *SELECTION)
 
         draft(f"/FiNd {QUERY}")
         wait(lambda: enabled_button(mac, "Run command"), "typed Find command", child)

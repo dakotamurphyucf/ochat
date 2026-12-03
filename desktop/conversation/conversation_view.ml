@@ -883,41 +883,59 @@ let composer_shelf
           ]
       ])
   in
+  let details =
+    Option.to_list status
+    @ List.map notices ~f:(notice_view ~resources)
+    @ recovery
+    @ (match delivery_actions with
+       | [] -> []
+       | actions ->
+         [ View.row
+             ~style:(style [ Wrap Wrap; Gap (px 5.) ])
+             (List.map actions ~f:(fun (label, on_press) ->
+                Theme.button ~compact:true ~kind:Quiet ~label ~on_press ()))
+         ])
+    @ Option.to_list
+        (Option.map input.review ~f:(fun on_press ->
+           Theme.button
+             ~kind:Quiet
+             ~compact:true
+             ~label:"Review queued input"
+             ~on_press
+             ()))
+    @ Option.to_list
+        (Option.map input.refresh_queue ~f:(fun on_press ->
+           Theme.button
+             ~kind:Quiet
+             ~compact:true
+             ~label:"Refresh queued messages"
+             ~on_press
+             ()))
+    @ Option.to_list
+        (Option.map input.queue ~f:(Conversation_input_view.queue ~resources ~compact))
+  in
+  let details =
+    if List.is_empty details
+    then []
+    else
+      [ View.column
+          ~key:(key "conversation-composer-details")
+          ~style:(style [ Shrink 1.; Min_height (px 0.); Gap (px 7.); Overflow_y Scroll ])
+          details
+      ]
+  in
   let column =
     View.column
       ~style:
-        (style [ Width (pc 100.); Max_width (px 725.); Gap (px 7.); Min_width (px 0.) ])
-      (Option.to_list status
-       @ List.map notices ~f:(notice_view ~resources)
-       @ recovery
-       @ (match delivery_actions with
-          | [] -> []
-          | actions ->
-            [ View.row
-                ~style:(style [ Wrap Wrap; Gap (px 5.) ])
-                (List.map actions ~f:(fun (label, on_press) ->
-                   Theme.button ~compact:true ~kind:Quiet ~label ~on_press ()))
-            ])
-       @ Option.to_list
-           (Option.map input.review ~f:(fun on_press ->
-              Theme.button
-                ~kind:Quiet
-                ~compact:true
-                ~label:"Review queued input"
-                ~on_press
-                ()))
-       @ Option.to_list
-           (Option.map input.refresh_queue ~f:(fun on_press ->
-              Theme.button
-                ~kind:Quiet
-                ~compact:true
-                ~label:"Refresh queued messages"
-                ~on_press
-                ()))
-       @ Option.to_list
-           (Option.map input.queue ~f:(Conversation_input_view.queue ~resources ~compact))
-       @ [ box ]
-       @ help)
+        (style
+           [ Width (pc 100.)
+           ; Max_width (px 725.)
+           ; Min_width (px 0.)
+           ; Min_height (px 0.)
+           ; Shrink 1.
+           ; Gap (px 7.)
+           ])
+      (details @ [ box ] @ help)
   in
   View.column
     ~key:(key "conversation-composer-shelf")
@@ -932,7 +950,6 @@ let composer_shelf
          ; Border_top_width 1.
          ; Border_color Theme.line
          ; Max_height (pc 58.)
-         ; Overflow_y Scroll
          ])
     [ column ]
 ;;
