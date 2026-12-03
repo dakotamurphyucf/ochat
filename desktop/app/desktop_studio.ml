@@ -948,12 +948,10 @@ let runtime_status t =
       | Ready _ | Unavailable _ -> "Runtime unavailable")
   in
   match current_import t with
-  | Some source ->
-    if not (source_available t source)
-    then "Runtime unavailable"
-    else if Publication.rebound_connected source.publication
+  | Some (_, source) ->
+    if source_available t source && Publication.connection_available source.publication
     then Endpoint.name source.host.endpoint
-    else host_status source.host
+    else "Runtime unavailable"
   | None ->
     if Local.active t.local
     then "No runtime connected"
