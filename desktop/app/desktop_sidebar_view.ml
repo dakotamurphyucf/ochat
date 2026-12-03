@@ -57,7 +57,8 @@ let row ~resources ~compact ~key ~label ~text ~icon ~tone ~selected ~enabled on_
   then
     View.with_accessibility
       control
-      (Accessibility.create ~current:Page ~description:"Current session" () |> Or_error.ok_exn)
+      (Accessibility.create ~current:Page ~description:"Current session" ()
+       |> Or_error.ok_exn)
     |> Or_error.ok_exn
   else control
 ;;

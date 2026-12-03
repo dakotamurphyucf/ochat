@@ -22,6 +22,13 @@ the durable session catalog so the user can return to an existing conversation.
 A retained session keeps its captured prompt revision. Selecting a different
 file in the connection sheet does not change the definition that session runs.
 
+The sidebar lists up to five recent sessions from the selected runtime. Choose
+one to switch conversations and restore its draft. From a conversation, choose
+a collection to see its sessions in the Library, or choose the runtime name in
+the sidebar footer to open its connection settings. On a narrow window, open
+the sidebar with the navigation toggle. These shortcuts use the permissions of
+the current runtime connection.
+
 In the composer, Return inserts a newline and ⌘Return submits the text.
 **Cancel operation** targets the displayed operation. If the provider stream
 fails, the status shelf reports the failure and keeps any newer unsent draft.

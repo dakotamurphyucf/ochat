@@ -174,7 +174,9 @@ val detach
   -> binding:Binding.t
   -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
 
-(** A separate, bounded read. The caller keeps its own reading anchor. *)
+(** A bounded read of the selected attachment. One read can wait for active
+    work to finish. Retiring its binding or attachment prevents dispatch. The
+    caller keeps its own reading anchor. *)
 val history_page
   :  t
   -> binding:Binding.t

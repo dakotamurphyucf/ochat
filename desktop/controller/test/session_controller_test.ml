@@ -1079,6 +1079,20 @@ let authority_fence () =
            let queued_completion =
              Controller.history_page controller ~binding ~position:Latest |> ok
            in
+           let retired = Controller.bind controller |> ok in
+           let first_waiter =
+             Controller.history_page controller ~binding:retired ~position:Latest |> ok
+           in
+           assert (
+             Result.is_error
+               (Controller.history_page controller ~binding ~position:Latest));
+           Binding.close retired;
+           let replacement =
+             Controller.history_page controller ~binding ~position:Latest |> ok
+           in
+           assert (
+             Option.is_none (Controller.Request.await first_waiter ~for_binding:retired));
+           ignore (await binding replacement |> ok : C.Session_handle.history_page);
            ignore (await binding queued_completion |> ok : C.Session_handle.history_page);
            assert (Controller.Request.is_current queued_completion ~for_binding:binding);
            Controller.submit controller ~binding (content "held during authority change")

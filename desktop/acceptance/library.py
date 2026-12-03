@@ -312,6 +312,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
             cwd=run_dir, env=env, start_new_session=True, stdout=log, stderr=subprocess.STDOUT,
         )
     active = None
+    mac = None
     try:
         mac = Mac(child.pid, child)
         session.connect_local(mac, child, workspace, definition, expected="New session")
@@ -477,6 +478,10 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
                 "revisionedNameAndTag": True, "backgroundQuitGuard": True,
                 "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,
                 "sheetPointerActionsAndFocus": True}
+    except Exception:
+        if mac is not None and child.poll() is None:
+            mac.dump(session.TITLE)
+        raise
     finally:
         session.stop_owned(child)
         if active:
