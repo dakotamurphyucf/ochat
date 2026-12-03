@@ -427,14 +427,15 @@ def qualify_archive(mac, child, run_dir, name):
     screenshot(mac, run_dir / "resume-eligible.png", title=session.TITLE)
 
 
-def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, export_only, history_edit_only):
+def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, export_only,
+          history_edit_only, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
     from test_gallery_desktop_macos import panel_key
 
     run_dir, env, workspace, definition, other_workspace, other_definition = session.setup_run(
-        out, endpoint, dimensions, "library"
+        out, endpoint, dimensions, "library", cli=cli
     )
     catalog = run_dir / "local-catalog.sexp"
     catalog.write_text(f'''
@@ -657,6 +658,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
+    parser.add_argument("--embedded-cli", type=session.embedded_cli_path,
+                        help="Use this already-built local OChat CLI to initialize the fixture")
     parser.add_argument("--size", action="append", required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--history-edit-only", action="store_true")
@@ -687,7 +690,7 @@ def main():
         with session.serving() as (endpoint, arrivals):
             outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox,
                                   lifecycle_only=args.lifecycle_only, export_only=args.export_only,
-                                  history_edit_only=args.history_edit_only))
+                                  history_edit_only=args.history_edit_only, cli=args.embedded_cli))
     session.write_json(output / "library.json", {
         "revision": package["revision"], "artifactSha256": package["artifactSha256"],
         "journeys": outcomes,

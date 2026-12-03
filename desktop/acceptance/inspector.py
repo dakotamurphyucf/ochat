@@ -135,7 +135,7 @@ def verify_scroll(mac, child, width, height):
     wait(lambda: selected(mac, "Recovery"), "recovery after the scroll test", child)
 
 
-def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
+def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -145,7 +145,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     rail = 0 if width <= 660 else 178 if width <= 800 else 204 if width <= 1080 else 232
     content_width = width - rail
     run_dir, environment, workspace, definition, _, _ = setup_run(
-        output, endpoint, dimensions, "inspector")
+        output, endpoint, dimensions, "inspector", cli=cli)
     child = launch(binary, run_dir, environment, "initial", dimensions, sandbox)
     try:
         mac = Mac(child.pid, child)

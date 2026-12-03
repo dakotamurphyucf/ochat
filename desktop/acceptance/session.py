@@ -18,6 +18,7 @@ from smoke import COMMAND, KEY_ESCAPE, KEY_K, KEY_Q, TITLE, deny_profile, enable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from qualification import BINARY, REPO, check_host, extract, run, write_json
 
+DEFAULT_EMBEDDED_CLI = REPO / "_build/default/bin/main.exe"
 NAME = "Review the editor changes"
 FIRST_LINE = "Review cafés and emoji 🧪."
 SECOND_LINE = "Keep this on the next line."
@@ -371,6 +372,13 @@ def connect_local(mac, child, workspace, definition, *, expected=NAME):
          and enabled_button(mac, expected), "the authorized runtime catalog", child, timeout=30)
 
 
+def embedded_cli_path(value):
+    path = Path(value).resolve()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise argparse.ArgumentTypeError(f"expected an executable local CLI: {value}")
+    return path
+
+
 def setup_run(output, endpoint, dimensions, scenario, *, cli=None):
     width, height = dimensions
     run_dir = output / f"{scenario}-{width}x{height}"
@@ -393,7 +401,7 @@ def setup_run(output, endpoint, dimensions, scenario, *, cli=None):
         "API_URL": endpoint, "OPENAI_API_KEY": "desktop-qualification-loopback-only",
     }
     if cli is None:
-        cli = REPO / "_build/default/bin/main.exe"
+        cli = DEFAULT_EMBEDDED_CLI
     for operation in ("setup", "configure-environment"):
         run(cli, "provider", operation, "-key", f"desktop-{operation}",
             cwd=run_dir, env=environment, timeout=30)
@@ -422,13 +430,13 @@ def create_first_session(mac, child, workspace, definition, run_dir):
     screenshot(mac, run_dir / "conversation-new.png", title=TITLE)
 
 
-def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
+def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
 
     run_dir, environment, workspace, definition, alternate_workspace, alternate_definition = setup_run(
-        output, endpoint, dimensions, "session"
+        output, endpoint, dimensions, "session", cli=cli
     )
     pressure = dimensions[0] >= 1000
     restore_workspace, restore_definition = (
@@ -677,7 +685,7 @@ def open_saved(mac, child, name):
          f"the exact conversation for {name}", child)
 
 
-def drive_background(binary, output, endpoint, arrivals, dimensions, sandbox):
+def drive_background(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -691,7 +699,7 @@ def drive_background(binary, output, endpoint, arrivals, dimensions, sandbox):
     next_message = "Hold the next editor review through window close."
     cancelled_name = "An uncommitted session name"
     run_dir, environment, workspace, definition, _, _ = setup_run(
-        output, endpoint, dimensions, "background"
+        output, endpoint, dimensions, "background", cli=cli
     )
     child = launch(binary, run_dir, environment, "initial", dimensions, sandbox)
     try:
@@ -822,6 +830,8 @@ def main():
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--embedded-cli", type=embedded_cli_path,
+                        help="Use this already-built local OChat CLI to initialize the fixture")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--background", action="store_true",
                         help="Run the two-session background ownership workflow")
@@ -848,9 +858,8 @@ def main():
     if any(root == Path("/") or binary.is_relative_to(root) for root in denied):
         raise ValueError("The native package must run outside the development roots")
     sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(denied)]
-    if cli is None:
-        cli = REPO / "_build/default/bin/main.exe"
-    if not cli.is_file():
+    cli = args.embedded_cli or DEFAULT_EMBEDDED_CLI
+    if args.embedded_cli is None and not cli.is_file():
         run("dune", "build", "--build-dir", "_build", "--no-config", "--cache=disabled",
             "-j", "2", "bin/main.exe", cwd=REPO, timeout=600)
     dimensions = tuple(tuple(map(int, size.split("x"))) for size in args.size) if args.size else (
@@ -865,7 +874,7 @@ def main():
         exercise = drive_background if args.background else drive
     for size in dimensions:
         with serving() as (endpoint, arrivals):
-            cases.append(exercise(binary, output, endpoint, arrivals, size, sandbox))
+            cases.append(exercise(binary, output, endpoint, arrivals, size, sandbox, cli=cli))
     write_json(output / "session.json", {
         "outcome": "pass", "revision": manifest["revision"], "artifactSha256": manifest["artifactSha256"],
         "cases": cases,

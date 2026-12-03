@@ -34,7 +34,7 @@ def write_credential(file, value):
 
 
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
-          provider_endpoint, arrivals):
+          provider_endpoint, arrivals, *, cli=None):
     from library import (activate, choose, choose_session, export_sandbox, in_sidebar,
                          open_shortcut, press, reveal_control, save_transcript)
     from test_agent_chat import Mac
@@ -46,7 +46,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
     contains = session.transcript_contains
     enabled = session.enabled_button
     run_dir, env, workspace, definition, _, _ = session.setup_run(
-        output, provider_endpoint, size, "borrowed"
+        output, provider_endpoint, size, "borrowed", cli=cli
     )
     sandbox = export_sandbox(sandbox, run_dir)
     credential = run_dir / "borrowed-daemon.token"
@@ -377,6 +377,8 @@ def main():
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--embedded-cli", type=session.embedded_cli_path,
+                        help="Use this already-built local OChat CLI to initialize the fixture")
     parser.add_argument("--size", action="append")
     args = parser.parse_args()
     check_host()
@@ -405,7 +407,7 @@ def main():
               interruptible_link(daemon_endpoint) as (endpoint, set_online),
               serving() as (provider_endpoint, arrivals)):
             cases.append(drive(binary, fixture, output, size, sandbox, endpoint, daemon_dir,
-                               set_online, provider_endpoint, arrivals))
+                               set_online, provider_endpoint, arrivals, cli=args.embedded_cli))
     write_json(output / "borrowed-conversation.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

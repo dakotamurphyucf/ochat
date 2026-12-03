@@ -395,7 +395,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--size", action="append")
     parser.add_argument("--new-session", action="store_true", help="Qualify Recovery to New Session")
-    parser.add_argument("--embedded-cli", type=Path,
+    parser.add_argument("--embedded-cli", type=session.embedded_cli_path,
                         help="Exact local CLI to seed the optional packaged Embedded form supplement")
     options = parser.parse_args()
     if options.embedded_cli and not options.new_session:
@@ -428,7 +428,7 @@ def main():
                              recover_into_new=options.new_session, fixture=fixture)
         if options.embedded_cli:
             case["embedded"] = embedded_new_session(
-                binary, output, (width, height), sandbox, options.embedded_cli.resolve(strict=True)
+                binary, output, (width, height), sandbox, options.embedded_cli
             )
         cases.append(case)
         write_json(output / f"send-recovery-{width}x{height}.json", case)
