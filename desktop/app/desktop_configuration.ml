@@ -202,6 +202,8 @@ let observe t access =
   refresh t access ~force:just_opened
 ;;
 
+let refresh_visible t access = if access.visible () then refresh t access ~force:true
+
 let effort state =
   List.find_map (Setting.settings state) ~f:(fun setting ->
     match setting.Setting.name, setting.selection with

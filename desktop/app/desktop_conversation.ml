@@ -1028,8 +1028,11 @@ let input_presentation t =
   Input_workflow.present t.input_workflow (input_access t) ~timing:(queueing t)
 ;;
 
-let prompt_upgrade_access t : Desktop_prompt_upgrade.access =
+let rec prompt_upgrade_access t : Desktop_prompt_upgrade.access =
   let actions = input_access t in
+  let refresh_configuration () =
+    Desktop_configuration.refresh_visible t.configuration (configuration_access t)
+  in
   { projection = actions.projection
   ; visible = (fun () -> Inspector_state.details_visible (D.Entry.inspector t.draft))
   ; can_review =
@@ -1052,17 +1055,25 @@ let prompt_upgrade_access t : Desktop_prompt_upgrade.access =
   ; read = (fun id ~apply -> actions.read (Prompt_upgrade_target id) ~apply)
   ; write =
       (fun command ~record ~apply ->
-        actions.write command ~on_accept:ignore ~record ~apply)
-  ; reconcile = actions.reconcile
+        actions.write command ~on_accept:ignore ~record ~apply:(fun result ->
+          apply result;
+          match result with
+          | Ok (Accepted _) -> refresh_configuration ()
+          | _ -> ()))
+  ; reconcile =
+      (fun token ~record ~apply ->
+        actions.reconcile token ~record ~apply:(fun result ->
+          apply result;
+          match result with
+          | Ok (Committed (Session_mutation _)) -> refresh_configuration ()
+          | _ -> ()))
   }
-;;
 
-let observe_prompt_upgrade t =
+and observe_prompt_upgrade t =
   if not (Desktop_configuration.is_reading t.configuration)
   then Desktop_prompt_upgrade.observe t.prompt_upgrade (prompt_upgrade_access t)
-;;
 
-let configuration_access t : Desktop_configuration.access =
+and configuration_access t : Desktop_configuration.access =
   let selected_actions = input_access t in
   let fail () =
     P.Error.invalid_request "Configuration observation is no longer current."
