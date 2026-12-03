@@ -386,6 +386,11 @@ module Selected : sig
         Agent_protocol.History.Id.t
         -> Agent_protocol.Pending_query.Outcome.t read
     | Configuration : Agent_protocol.Session_configuration.t read
+    | Configuration_options :
+        { generation : int
+        ; revision : int64
+        }
+        -> Agent_protocol.Session_configuration_options.t read
 
   type _ write =
     | Start : { queue_if_limited : bool } -> Agent_protocol.Session.t write
@@ -457,6 +462,11 @@ module Selected : sig
 
   val is_current : t -> bool
   val can_read : t -> (unit, Agent_protocol.Error.t) result
+
+  (** Current selected authority can see full canonical payloads. Individual
+      window entries can still be redacted or omitted by the host. *)
+  val can_inspect_full_history : t -> bool
+
   val can_write : t -> 'a write -> (unit, Agent_protocol.Error.t) result
   val read : t -> 'a read -> ('a, Agent_protocol.Error.t) result
 

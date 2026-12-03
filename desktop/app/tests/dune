@@ -1,5 +1,6 @@
 (executable
  (name local_policy_acceptance)
+ (modules local_policy_acceptance)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (modes exe)
  (libraries
@@ -15,3 +16,21 @@
   studio_test_fixture)
  (preprocess
   (pps ppx_jane)))
+
+
+(executable
+ (name provider_access_acceptance)
+ (modules provider_access_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core eio eio.unix gpuio gpuio.eio bonsai base64 mirage-crypto-rng.unix uri
+  agent_server_test_support ochat_desktop_app ochat_desktop_local_host
+  ochat_desktop_session ochat_desktop_ui
+  ochat.agent_protocol ochat.agent_client ochat.agent_server ochat.agent_transport_http
+  ochat.operator_authorization ochat.provider_runtime_host ochat.provider_runtime
+  ochat.provider_operator ochat.provider_oauth ochat.provider_oauth_registry
+  ochat.credential_registry_model ochat.provider_secret_store ochat.private_storage
+  ochat.inference_host ochat.inference_runtime ochat.openai)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))

@@ -111,3 +111,31 @@ val reconcile : t -> Workbench.action
 val read_older : t -> Workbench.action
 val read_at : t -> Agent_protocol.History.Window_request.anchor -> Workbench.action
 val latest : t -> Workbench.action
+val observe_input : t -> unit
+val input_presentation : t -> Desktop_conversation_input.UI.t
+val pending_form : t -> Desktop_conversation_input.Form.t option
+val edit_pending : t -> Desktop_conversation_input.Form.t -> string -> Workbench.action
+val dismiss_pending : t -> Desktop_conversation_input.Form.t -> Workbench.action
+
+val submit_pending
+  :  t
+  -> Desktop_conversation_input.Form.t
+  -> text:string option
+  -> Workbench.action
+
+val check_pending_receipt : t -> Desktop_conversation_input.Form.t -> Workbench.action
+val reveal_pending : t -> Desktop_conversation_input.Form.t -> Workbench.action
+val review_pending_queue : t -> Desktop_pending_review.t -> unit Bonsai.Effect.t
+val check_pending_item : t -> Desktop_pending_review.t -> unit Bonsai.Effect.t
+
+val history_edit_action
+  :  t
+  -> Ochat_desktop_conversation.History_edit_offer.t
+  -> (unit -> Workbench.action) option
+
+val history_form : t -> Desktop_history_review.t option
+val edit_history_text : t -> Desktop_history_review.t -> string -> Workbench.action
+val dismiss_history : t -> Desktop_history_review.t -> Workbench.action
+val save_history : t -> Desktop_history_review.t -> text:string -> Workbench.action
+val check_history_receipt : t -> Desktop_history_review.t -> Workbench.action
+val continue_history : t -> (unit -> Workbench.action) option

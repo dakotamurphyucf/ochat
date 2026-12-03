@@ -29,6 +29,11 @@ type work =
   | Running
   | Checking of Pending.t * receipt_result Eio.Promise.t
 
+type deferred_read =
+  { is_current : unit -> bool
+  ; dispatch_or_retire : unit -> unit
+  }
+
 type borrowed_labels = Borrowed_admission.labels =
   { agent : string option
   ; workspace : string option
@@ -46,6 +51,7 @@ type t =
   ; joined : unit Eio.Promise.t
   ; intents : Session_intent.t
   ; mutable work : work
+  ; mutable deferred_history : deferred_read option
   ; mutable command_in_flight : unit Eio.Promise.t option
   ; mutable unverified_command : bool
   ; mutable accepted_floor : (int64 * int64) option
@@ -83,7 +89,10 @@ let reject_verified_reconnect t (failure : P.Error.t) =
   if Session_view.can_reconnect_verified t.view && not failure.retryable
   then (
     match failure.code with
-    | Permission_denied | Unauthenticated | Session_not_found | Conflict
+    | Permission_denied
+    | Unauthenticated
+    | Session_not_found
+    | Conflict
     | Incompatible_protocol -> fence t failure
     | _ -> ())
 ;;
@@ -182,15 +191,26 @@ let bind t =
   else Ok (Binding.create t.view)
 ;;
 
-let schedule t ~binding ?still_current ~work ~response ~resolve run =
-  let ticket = Request.create ?still_current binding response in
+let finish_work t =
+  t.work <- Idle;
+  let next = t.deferred_history in
+  t.deferred_history <- None;
+  Option.iter next ~f:(fun read -> read.dispatch_or_retire ())
+;;
+
+let enqueue t ~work ~resolve run =
   t.work <- work;
   (* Admission holds [work] until the worker finishes, so the single-slot
      mailbox has space without waiting for the service or the view. *)
   Eio.Stream.add t.jobs (fun client_scope ->
     Exn.protect
-      ~finally:(fun () -> t.work <- Idle)
-      ~f:(fun () -> Eio.Promise.resolve resolve (run client_scope)));
+      ~finally:(fun () -> finish_work t)
+      ~f:(fun () -> Eio.Promise.resolve resolve (run client_scope)))
+;;
+
+let schedule t ~binding ?still_current ~work ~response ~resolve run =
+  let ticket = Request.create ?still_current binding response in
+  enqueue t ~work ~resolve run;
   ticket
 ;;
 
@@ -389,8 +409,7 @@ let attach t ?(can_dispatch = fun () -> Ok ()) ~client_scope reference =
           in
           let on_status = function
             | C.Reconnect.Connected -> ()
-            | Disconnected when guarded ->
-              connection_lost ()
+            | Disconnected when guarded -> connection_lost ()
             | Failed { code = Interrupted; retryable = true; _ } when guarded ->
               connection_lost ()
             | Failed failure when guarded || is_access_error failure -> fence t failure
@@ -625,7 +644,7 @@ let run t ~finish selection ~can_dispatch ~quitting =
                 Eio.Fiber.first
                   (fun () ->
                      open_selection t ~client_scope ~can_dispatch selection;
-                     t.work <- Idle;
+                     finish_work t;
                      let rec work () =
                        let run = Eio.Stream.take t.jobs in
                        run client_scope;
@@ -675,6 +694,7 @@ let open_session
     ; joined
     ; intents = Session_intent.create ()
     ; work = Running
+    ; deferred_history = None
     ; command_in_flight = None
     ; unverified_command = false
     ; accepted_floor = None
@@ -845,17 +865,48 @@ let detach t ~binding =
 let history_page t ~binding ~position =
   let open Result.Let_syntax in
   let%bind () = check_binding t binding in
-  let%bind _ = ready t in
-  admit t ~binding (fun _ ->
+  let%bind manager, _, _ = ready t in
+  let still_selected () =
+    Binding.active binding && Option.exists t.manager ~f:(phys_equal manager)
+  in
+  let%bind selected = C.Reconnect.select manager ~still_selected in
+  let response, resolve = Eio.Promise.create () in
+  let ticket =
+    Request.create
+      ~still_current:(fun () -> C.Reconnect.Selected.is_current selected)
+      binding
+      response
+  in
+  let current () = Request.is_current ticket ~for_binding:binding in
+  let read _ =
+    let%bind () = check_binding t binding in
     let%bind () = verify_admission t in
-    let%bind manager, _, _ = ready t in
-    let result = C.Reconnect.history_page manager ~position in
-    (match result with
-     | Error failure when is_access_error failure ->
-       fence t failure;
-       close_manager t
-     | _ -> ());
-    result)
+    if not (current ())
+    then Error (closed ())
+    else (
+      let result = C.Reconnect.history_page manager ~position in
+      (match result with
+       | Error failure when is_access_error failure ->
+         fence t failure;
+         close_manager t
+       | _ -> ());
+      result)
+  in
+  let dispatch () =
+    if current ()
+    then enqueue t ~work:Running ~resolve read
+    else Eio.Promise.resolve resolve (Error (closed ()))
+  in
+  match t.work, t.deferred_history with
+  | Idle, _ ->
+    dispatch ();
+    Ok ticket
+  | (Running | Checking _), Some previous when previous.is_current () ->
+    Error (conflict "another history read is already waiting")
+  | (Running | Checking _), previous ->
+    Option.iter previous ~f:(fun read -> read.dispatch_or_retire ());
+    t.deferred_history <- Some { is_current = current; dispatch_or_retire = dispatch };
+    Ok ticket
 ;;
 
 let retry_attachment_on t ~binding ~can_dispatch =
@@ -1003,6 +1054,7 @@ module Selected = struct
   let attachment_id t = Client.attachment_id t.client
   let is_current t = Client.is_current t.client
   let can_write t command = Client.can_write t.client command
+  let can_inspect_full_history t = Client.can_inspect_full_history t.client
 
   let read t command =
     let%bind.Result () = Client.can_read t.client in
@@ -1026,6 +1078,7 @@ module Selected = struct
       Edit_history
         { id = P.History_edit.history_id edit
         ; expected_content_revision = P.History_edit.expected_content_revision edit
+        ; mode = P.History_edit.mode edit
         }
     | Continue_history _ -> Continue_history
     | Update_configuration _ -> Update_configuration

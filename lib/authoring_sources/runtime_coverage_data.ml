@@ -1190,7 +1190,7 @@ let implementation_sources =
   ; ( "lib/agent_client/developer_trace_connection.ml"
     , "a737c2bc921e42546ae3ae8165eae078a409861563acbb61782db870dcf4adf6" )
   ; ( "lib/agent_client/connection.ml"
-    , "f6d683a885364e771d879d68806ff928bfb4b5ee9d659d2cb55f1604a8eba672" )
+    , "d73e94606fa23f761fe4177619f27588e787252a8b9aab30898eaec794287b1d" )
   ; ( "lib/agent_client/transport.ml"
     , "d39a1097e48c06192980ded2c44f4d268d7f93d333a3fe2227f30fb8ac0c6ab6" )
   ; ( "lib/agent_client/in_memory.ml"
@@ -1208,11 +1208,11 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_startup_policy.ml"
     , "4f9bb9a387599ae65a60dff32f59e49bffd4e5a66dfa9181345ec344447699b8" )
   ; ( "lib/agent_server/config_validator.ml"
-    , "df027a5a04a08c504107804d2067d83a7dc04e2f5cd7e4c0aa5a978f1e1fab49" )
+    , "b1bbe0e16cd9b8cc863f4a11c895c15a74a9f6054af3e34352b9f9b3609fc46b" )
   ; ( "lib/agent_server/embedded_local_template.ml"
     , "93691f37b0b11d3b5ef3303d2d6f35d7bdffe2ea2eb360db9d007ab841210e3e" )
   ; ( "lib/agent_server/embedded.ml"
-    , "f3e31377990ae5e795a385880a437aefb93afbb4f98f1b89fb2dfcdd357cd85f" )
+    , "874a9e35205df9284d4fa2d5a215a5358272f1d9872b3d1363d85b3d73c57f21" )
   ; ( "bin/ochat_agent_stdio.ml"
     , "8073971f80cc5cacc975ea12c13fba9630dc70a5e20f5ea1fce8f7579561943f" )
   ; ( "lib/agent_server/native_resource_authority.ml"
@@ -1302,7 +1302,7 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_model_job_runner.ml"
     , "7604ff6140540e3b53720515526242e7bc1014c97d6895aacadbfb2909bda718" )
   ; ( "lib/agent_server/daemon.ml"
-    , "f9771a017b610e2ada6ed52494b37a469ee4c7b43beb131b44599630f5e99b70" )
+    , "346a23adb8696686c7fdda15acdf0b1834c35ca9a4e6398fd33943993e014306" )
   ; ( "lib/agent_session/developer_claimed_resource_owner.ml"
     , "fb251c6e022f9880820b15807018adc5cf240500050a0424321d7507d3e2bc41" )
   ; ( "lib/agent_server/developer_claim_deadline.ml"
@@ -1344,7 +1344,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "9860d8b4aec59872c5464e0f5c4f5ca78b6445182c4e913cb8b1cae32fdb273d" )
+    , "71bf0f17317eaa93b39427a16f6890364faa8b3089e7f9c85d2a18471543ffb9" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"

@@ -356,9 +356,12 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~inspector:(Mounted.inspector mounted state)
       ~inspector_rows
       ~composer
+      ~input:(Mounted.input_presentation mounted)
       ~actions
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
+      ~edit_history:(Mounted.history_edit_action mounted)
+      ?continue_history:(Mounted.continue_history mounted)
       ?history_page:(Mounted.history_page mounted)
       ()
   | None -> context_button t ~window context
@@ -371,9 +374,23 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     Desktop_hosts.create ~env ~app ~window ~approval_changed:(fun () ->
       State.borrowed_profile_changed t)
   in
-  let host_changes = Desktop_hosts.changes hosts in
-  let host_overlay = Runtime_host_sheet.overlay hosts ~window graph in
+  let selected_local =
+    let%arr _revision = changes in
+    State.local_host t
+  in
+  let runtimes =
+    Desktop_runtime_hosts.create
+      ~env
+      ~hosts
+      ~window
+      ~receipts:(State.provider_receipts t)
+      ~selected_local
+      ~local:(fun () -> State.local_host t)
+      graph
+  in
   let editors = exact_editors t window changes graph in
+  let history_sheet = Desktop_history_sheet.component t ~window ~changes graph in
+  let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
   let studio = Desktop_studio_view.component (State.studio t) ~window graph in
@@ -388,7 +405,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   in
   let slots =
     let%arr _revision = changes
-    and _hosts_revision = host_changes
+    and runtime_content = runtimes.content
     and editors = editors
     and studio = studio
     and search = search in
@@ -445,7 +462,10 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~open_session:(if can_open then open_session else None)
             ~open_at:(Option.some_if can_open activate)
             ~manage:
-              (if allow Send_messages || allow Delete_sessions
+              (if
+                 allow View_session_transcript
+                 || allow Send_messages
+                 || allow Delete_sessions
                then
                  Option.map (Library_browser.authority browser) ~f:(fun authority row ->
                    Library_organizer.activate organizer ~authority (Manage row))
@@ -486,23 +506,12 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       ; runtime_hosts =
           Some
             (fun context ->
-              Runtime_hosts_view.render
-                hosts
-                ~local:(State.local_host t)
+              runtime_content
                 ~layout:context.Workbench.layout
                 ~resources
                 ~browse_local:(fun () -> context.Workbench.navigate Library)
                 ~setup_local:(fun () -> State.configure t ~navigate:context.navigate))
-      ; sidebar =
-          (let browser = State.library t in
-           let manage =
-             Option.exists (Library_browser.authority browser) ~f:(fun authority ->
-               Library_service.Scope.has_scope authority Manage_organization)
-           in
-           Library_view.sidebar
-             browser
-             ~resources
-             ~organize:(Option.some_if manage organizer))
+      ; sidebar = Some (Desktop_sidebar_view.render t ~hosts ~window ~resources)
       ; status = State.status t
       }
   in
@@ -511,7 +520,9 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and _studio_documents =
       Desktop_studio.Documents.changes (Desktop_studio.documents (State.studio t))
     and name = name
-    and host_overlay = host_overlay
+    and runtime_overlay = runtimes.overlay
+    and history_sheet = history_sheet
+    and pending_sheet = pending_sheet
     and organize = organize in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
@@ -559,12 +570,19 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
-        (match Desktop_studio_view.close_sheet (State.studio t) ~compact with
+        let route_sheet =
+          match State.last_route t with
+          | Studio _ -> Desktop_studio_view.close_sheet (State.studio t) ~compact
+          | Conversation _ | Selected_conversation _ ->
+            Option.first_some (history_sheet ~compact) (pending_sheet ~compact)
+          | Library | Runtime_hosts -> None
+        in
+        (match route_sheet with
          | Some _ as overlay -> overlay
          | None ->
            (match organize layout resources with
             | Some _ as overlay -> overlay
-            | None -> host_overlay ~layout ~resources))
+            | None -> runtime_overlay ~layout ~resources))
   in
   Workbench.component
     ~app
@@ -573,7 +591,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     ~initial_route:(State.last_route t)
     ~on_route:(fun route ->
       let open Effect.Let_syntax in
-      let%bind () = Desktop_hosts.visit hosts route in
+      let%bind () = runtimes.visit route in
       State.visit t ~window route)
     ~initial_width:width
     ~initial_height:height

@@ -65,6 +65,9 @@ module Reading : sig
       latest succeeds. *)
   val latest : t -> unit
 
+  (** Reveal a still offered approval on the current live timeline. *)
+  val reveal_latest : t -> Gpuio.Key.t -> unit
+
   (** Reveal an exact history row after the mounted canonical page is verified. *)
   val reveal : t -> Agent_protocol.History.Id.t -> unit
 end
@@ -81,6 +84,9 @@ val render
   -> actions:actions
   -> reading:Reading.presentation
   -> notice:notice option
+  -> ?edit_history:(History_edit_offer.t -> (unit -> Workbench.action) option)
+  -> ?continue_history:(unit -> Workbench.action)
+  -> ?input:Conversation_input_view.t
   -> ?history_page:Agent_client.Session_handle.history_page
   -> ?inspector:Conversation_inspector.t
   -> ?inspector_rows:Conversation_inspector.section_rows

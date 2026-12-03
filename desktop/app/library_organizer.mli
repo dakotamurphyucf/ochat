@@ -62,3 +62,9 @@ val toggle_collection
   -> Workbench.action
 
 val submit : t -> form -> name:string -> tags:string -> Workbench.action
+
+(** Open a native Save dialog for the visible management form. A cancelled
+    picker or retired view cannot publish the selected transcript. *)
+val export : t -> form -> window:Gpuio_eio.App.Window.t -> Workbench.action
+
+val exported : form -> bool

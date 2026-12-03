@@ -30,6 +30,15 @@ val load_local_catalog
   -> path:string
   -> (Config.Workspace.t list * Config.Prompt.t list, Config.Diagnostic.t list) result
 
+(** Also include the optional configuration choices that the desktop catalog
+    host consumes. It uses the same model declaration rules as daemon config. *)
+val load_local_catalog_with_choices
+  :  env:Eio_unix.Stdenv.base
+  -> path:string
+  -> ( Config.Workspace.t list * Config.Prompt.t list * Configuration_choices.t option
+       , Config.Diagnostic.t list )
+       result
+
 (** Read one explicitly selected local file containing the value of the daemon's
     [recovery_capacity] setting. Uses the same target and reserve validation,
     with bounded input and syntax. [off] yields [None]. *)

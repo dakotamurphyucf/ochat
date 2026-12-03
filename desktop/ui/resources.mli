@@ -30,9 +30,14 @@ module Icon : sig
     | Link
     | Key_round
     | History
+    | File_text
+    | Download
     | Power
     | Arrow_right
     | Shield_alert
+    | Shield_check
+    | List_end
+    | Pencil
     | Unplug
     | Refresh_cw
     | Inspector_panel_right

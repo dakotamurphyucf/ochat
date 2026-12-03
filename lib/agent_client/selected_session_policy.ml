@@ -84,6 +84,10 @@ let for_command ~session ~attachment_id command =
   | P.Command.Session_pending_input request -> session_read request.session_id
   | Session_pending_inputs request -> session_read request.session_id
   | Session_configuration_get request -> session_read request.session_id
+  | Session_configuration_options request ->
+    select
+      (read ~feature:P.Session_configuration_options.feature ())
+      (same_session request.session_id && same_attachment request.attachment_id)
   | Session_runs request -> select (read ()) (same_reference request.session)
   | Session_run request -> select (read ()) (same_reference request.session)
   | Session_start { session_id; attachment_id; _ }

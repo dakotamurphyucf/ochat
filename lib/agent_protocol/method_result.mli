@@ -157,6 +157,7 @@ type t =
   | Activity_list of Session_activity.t Page.t
   | Session_work of Session_work.t Page.t
   | Session_configuration_get of Session_configuration.t
+  | Session_configuration_options of Session_configuration_options.t
   | Session_configuration_update of Session_configuration.t
   | Instructions of (Instruction_control.Result.t[@sexp.opaque])
   | Recovery_enable of (Recovery_window.Scope.t[@sexp.opaque])

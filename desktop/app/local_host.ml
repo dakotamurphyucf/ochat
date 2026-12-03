@@ -54,7 +54,7 @@ let source t = t.source
 let runtime t = t.runtime
 let principal t = Runtime.Authority.principal_id (Runtime.authority t.runtime)
 
-let with_open ~env startup (source : Source.t) ~f =
+let with_open ?daemon_options ~env startup (source : Source.t) ~f =
   Eio.Switch.run
   @@ fun sw ->
   let options =
@@ -86,10 +86,13 @@ let with_open ~env startup (source : Source.t) ~f =
   in
   let%bind daemon_options =
     match
-      Inference_composition.daemon_options_default
-        ~sw
-        ~env
-        ~default_model:"gpt-4.5-preview"
+      match daemon_options with
+      | Some options -> options
+      | None ->
+        Inference_composition.daemon_options_default
+          ~sw
+          ~env
+          ~default_model:"gpt-4.5-preview"
     with
     | options -> Ok options
     | exception Failure _ ->

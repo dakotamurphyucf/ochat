@@ -15,6 +15,7 @@ module Mutation : sig
     | Edit_history of
         { id : Agent_protocol.History.Id.t
         ; expected_content_revision : Agent_protocol.History.Content_revision.t
+        ; mode : Agent_protocol.History_edit.Mode.t
         }
     | Continue_history
     | Update_configuration
@@ -30,6 +31,7 @@ module Pending : sig
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val original : t -> Agent_client.Connection.pending_command
   val is_send : t -> bool
+  val is_permission_response : t -> id:Agent_protocol.Id.Permission.t -> bool
 end
 
 module Outcome : sig

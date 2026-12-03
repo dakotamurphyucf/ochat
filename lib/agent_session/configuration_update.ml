@@ -58,10 +58,7 @@ let create ~owner ~policy ~request ~(state : Session_state.t) =
   let%bind current = Configuration_transition.target state in
   let canonical = state.conversation.canonical_history in
   let deferred = state.conversation.deferred_user_entries in
-  let%map history =
-    History_codec.all_of_protocol
-      (canonical @ List.map deferred ~f:Pending_input_document.entry)
-  in
+  let%map history = Configuration_policy.history state in
   { owner; policy; request; current; canonical; deferred; history }
 ;;
 

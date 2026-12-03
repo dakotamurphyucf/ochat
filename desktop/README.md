@@ -16,6 +16,21 @@ In Sessions, choose a verified named runtime in **Runtime host**. With the requi
 
 Drafts and unresolved requests belong to the original approval and session. A new pairing cannot open those drafts or adopt those requests. If an approval changes in another process, an open conversation checks for the change once per second while idle and validates the approval separately when publishing new results. **Quit** closes OChat's borrowed connections. The daemon continues to own its running sessions and operations.
 
+### Provider access
+
+Choose **Manage provider** on a verified runtime to see its provider profiles,
+sign in or out, and select its default when your account has permission. The
+runtime stores and exchanges the credentials. **This Mac** can open Browser
+authorization when the local runtime supports it. A paired host can offer
+Device code when enabled for that profile. If the runtime requires initial
+setup, its operator can run `ochat provider setup` on that machine.
+
+The provider profile popup changes the profile you are inspecting. **Set as
+default** applies to future host requests. When a reply is lost, use **Check
+status** to reconcile the original request. A privately displayed device code
+or browser prompt belongs to the current authorization and is cleared when its
+view closes, expires or loses access.
+
 ## Build and open
 
 Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO preview alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256, builds the OCaml libraries and Rust bridge, and records the installed SDK digest in `stage.json`. Packaging reads this receipt alongside `prefix/`. The package records the verified GPUIO revision. A local prefix without a complete staging receipt can still produce a development build with an unverified SDK. Integrated qualification requires the pinned SDK receipt.
@@ -100,6 +115,29 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --runtime-fixture _build/default/desktop/hosts/test/runtime_hosts_test.exe \
   --output "$work/borrowed-conversation"
 ```
+
+The Conversation input drive qualifies the real host approval and pending
+input paths on this same extracted package. An isolated loopback daemon
+offers an actual tool permission. Native controls deny one request and
+observe the host's deadline fallback denying another. The drive sends both
+queue timings, edits an exact deferred message, checks that the host adopts
+the updated bytes and verifies a separately removed message stays out of
+inference. It checks
+native sheet focus and preserves the original composer draft when returning
+from Sessions. The daemon only uses synthetic provider output and temporary
+workspaces.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/acceptance/conversation_input.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" \
+  --gpuio-prefix "$work/gpuio/prefix" \
+  --runtime-fixture _build/default/desktop/hosts/test/runtime_hosts_test.exe \
+  --output "$work/conversation-input"
+```
+
+The native captures and `conversation-input.json` record both regular and
+compact sizes for the package revision and archive digest.
 
 To exercise the local session independently, launch the same extracted package with the session harness. The harness provisions the existing provider CLI in a private home and connects only to its loopback inference fixture. It creates through the native file pickers, submits Unicode from the focused composer, observes real streaming and tool activity, cancels the exact operation, then reconnects to retained history after an app restart. Its output directory holds both native captures and `session.json`.
 
@@ -223,6 +261,13 @@ env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH=/usr/bin:/bin \
 
 ## Organize and search the Sessions library
 
+Open a session’s **Manage** sheet and choose **Export text** to save its
+authorized conversation as a ChatMD transcript. Choose the destination in
+the macOS Save dialog. The export uses the saved revision and preserves the
+runtime’s disclosure for each message. Unsent drafts stay in their session.
+If the selected host or session changes, reopen its Manage sheet before
+exporting again.
+
 Select a runtime to browse its authorized sessions and catalog. **New session**
 uses a workspace and agent definition admitted by that runtime. Projects group
 sessions independently of their execution workspace. A session can also belong
@@ -259,4 +304,23 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --package "$work/package" --gpuio-scripts "$source/scripts" \
   --gpuio-prefix "$work/gpuio/prefix" --output "$work/library" \
   --size 1280x800 --size 390x760
+```
+
+
+### Isolated Provider access check
+
+Use the same staged GPUIO prefix and isolated Darwin bootstrap as the desktop
+package. This optional native check uses an Embedded runtime and a real
+loopback daemon. It scripts the OAuth transport and checks the Browser handoff
+without opening a provider page. The driver creates fresh private per-size
+stores and saves matched native captures.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/env OCHAT_DESKTOP=true OCAMLPATH="$work/gpuio/prefix/lib" \
+  dune build --build-dir _build --no-config --cache=disabled \
+  desktop/app/tests/provider_access_acceptance.exe
+PYTHONPATH="$source/scripts" /usr/bin/python3 -B desktop/acceptance/provider_access.py \
+  _build/default/desktop/app/tests/provider_access_acceptance.exe \
+  desktop/resources "$work/provider-access"
 ```

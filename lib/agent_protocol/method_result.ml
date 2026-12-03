@@ -416,6 +416,7 @@ type t =
   | Activity_list of Session_activity.t Page.t
   | Session_work of Session_work.t Page.t
   | Session_configuration_get of Session_configuration.t
+  | Session_configuration_options of Session_configuration_options.t
   | Session_configuration_update of Session_configuration.t
   | Instructions of (Instruction_control.Result.t[@sexp.opaque])
   | Recovery_enable of (Recovery_window.Scope.t[@sexp.opaque])
@@ -518,6 +519,7 @@ let method_name = function
   | Activity_list _ -> "activity.list"
   | Session_work _ -> "session.work"
   | Session_configuration_get _ -> "session.configuration_get"
+  | Session_configuration_options _ -> "session.configuration_options"
   | Instructions result -> Instruction_control.Result.method_name result
   | Recovery_enable _ -> Recovery_query.Enable.method_name
   | Recovery_windows _ -> Recovery_query.List_windows.method_name
@@ -636,6 +638,7 @@ let to_json = function
   | Goal_control result -> Goal_control.Result.payload result
   | Recurrence_query result -> Recurrence_query.Result.payload result
   | Recurrence_control result -> Recurrence_control.Result.payload result
+  | Session_configuration_options value -> Session_configuration_options.to_json value
   | Session_configuration_get value | Session_configuration_update value ->
     Session_configuration.to_json value
   | Session_get value -> Snapshot.to_json value
@@ -758,6 +761,9 @@ let decoders =
   ; "session.work", map (Page.of_json Session_work.of_json) (fun x -> Session_work x)
   ; ( "session.configuration_get"
     , map Session_configuration.of_json (fun x -> Session_configuration_get x) )
+  ; ( "session.configuration_options"
+    , map Session_configuration_options.of_json (fun x -> Session_configuration_options x)
+    )
   ; ( "session.configuration_update"
     , map Session_configuration.of_json (fun x -> Session_configuration_update x) )
   ; "session.get", map Snapshot.of_json (fun x -> Session_get x)

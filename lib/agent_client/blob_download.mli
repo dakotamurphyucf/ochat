@@ -23,3 +23,14 @@ val install_atomic
   :  path:_ Eio.Path.t
   -> download:(Eio.Flow.sink_ty Eio.Resource.t -> (unit, Agent_protocol.Error.t) result)
   -> unit Or_error.t
+
+(** Stage and sync in the selected existing directory. [publish] must atomically
+    rename the closed sibling [temporary] to [path] on success. A desktop caller
+    can perform that rename under its current window and host approval. On
+    rejection return [Error] without moving the file. The installer owns
+    cleanup on rejection, exception or cancellation. *)
+val install_atomic_guarded
+  :  path:'a Eio.Path.t
+  -> download:(Eio.Flow.sink_ty Eio.Resource.t -> (unit, Agent_protocol.Error.t) result)
+  -> publish:(temporary:'a Eio.Path.t -> path:'a Eio.Path.t -> unit Or_error.t)
+  -> unit Or_error.t

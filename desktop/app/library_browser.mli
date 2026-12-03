@@ -71,6 +71,11 @@ type presentation =
 
 val create : unit -> t
 
+(** Independent bounded recent-session and collection pages. Selecting a host
+    here does not change the Library filters, cursors, or search. Row activation
+    uses the same observed-incarnation and runtime approval as the Library. *)
+val create_sidebar : unit -> t
+
 val select_host
   :  t
   -> app_scope:Gpuio_eio.Scope.t
@@ -106,6 +111,10 @@ val group
   -> group
   -> title:string
   -> Workbench.action
+
+(** Select only the returned collection identity under the freshly mounted
+    Library authority, ignoring a stale route, approval or newer selection. *)
+val open_collection : t -> from:Library_service.Scope.t -> P.Id.Collection.t -> unit
 
 val search : t -> id:View_id.t -> string -> Workbench.action
 val move : t -> Library_pages.direction -> Workbench.action

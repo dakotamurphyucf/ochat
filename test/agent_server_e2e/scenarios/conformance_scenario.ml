@@ -216,12 +216,13 @@ let stop_daemon env daemon =
   | None -> ignore (Daemon_process.stop daemon ~env ~grace_seconds:1.)
 ;;
 
-let with_daemon ~sw env fixture f =
+let with_daemon ?(environment_overrides = []) ~sw env fixture f =
   let daemon =
-    Daemon_process.start
+    Daemon_process.start_with_environment_overrides
       ~sw
       ~env
       ~fixture
+      ~environment_overrides
       ~config_path:(Config_fixture.config_path fixture)
   in
   let health =
@@ -455,15 +456,19 @@ let require_equal_portable_read expected actual =
       , { expected : portable_read_observation; actual : portable_read_observation }]
 ;;
 
-let http_client ~sw env fixture =
+let http_connection ~sw env fixture ~token =
   Agent_transport_http.Client.connect
     ~sw
     ~env
     ~uri:
       (Uri.of_string (sprintf "http://127.0.0.1:%d" (Config_fixture.http_port fixture)))
-    ~bearer_token:(Some (Config_fixture.admin_token fixture))
+    ~bearer_token:(Some token)
     ~notification_capacity:1_024
   |> protocol_ok
+;;
+
+let http_client ~sw env fixture =
+  http_connection ~sw env fixture ~token:(Config_fixture.admin_token fixture)
   |> client_of_connection
 ;;
 
@@ -590,32 +595,35 @@ let embedded_options environment fixture data_root =
     }
 ;;
 
+let embedded_daemon_options ?transport_policy ?(default_model = "gpt-4.1") ~sw env ~home =
+  let module Platform = Inference_composition.Provider_platform in
+  let platform =
+    Platform.create
+      ?transport_policy
+      ~sw
+      ~env
+      ~home
+      ~api_url:None
+      ~lookup:(fun _ -> None)
+      ~default_model
+      ~namespace:(Platform.new_namespace env)
+      ~callback_port:1455
+      ()
+    |> Result.map_error ~f:(fun error ->
+      Sexp.to_string_hum (Agent_protocol.Provider_operator.Error.sexp_of_t error))
+    |> Result.ok_or_failwith
+  in
+  { (Inference_composition.daemon_options (Platform.host platform)) with
+    provider_operator_factory = Some (Platform.factory platform)
+  }
+;;
+
 let direct_embedded_observation env environment fixture =
   let roots : Temporary_environment.roots = Temporary_environment.roots environment in
   let data_root = Filename.concat roots.data "conformance-embedded-direct" in
   Support.Provider_fixture.provision ~env fixture;
   Eio.Switch.run (fun sw ->
-    let module Platform = Inference_composition.Provider_platform in
-    let platform =
-      Platform.create
-        ~sw
-        ~env
-        ~home:roots.home
-        ~api_url:None
-        ~lookup:(fun _ -> None)
-        ~default_model:"gpt-4.1"
-        ~namespace:(Platform.new_namespace env)
-        ~callback_port:1455
-        ()
-      |> Result.map_error ~f:(fun error ->
-        Sexp.to_string_hum (Agent_protocol.Provider_operator.Error.sexp_of_t error))
-      |> Result.ok_or_failwith
-    in
-    let daemon_options =
-      { (Inference_composition.daemon_options (Platform.host platform)) with
-        provider_operator_factory = Some (Platform.factory platform)
-      }
-    in
+    let daemon_options = embedded_daemon_options ~sw env ~home:roots.home in
     let embedded =
       Agent_server.Embedded.start
         ~daemon_options
@@ -2341,7 +2349,10 @@ type configuration_observation =
 
 let configuration_observation connection ~key_prefix =
   let module C = Agent_protocol.Session_configuration in
-  ignore (initialize connection : Agent_protocol.Initialize.Response.t);
+  let module Options = Agent_protocol.Session_configuration_options in
+  ignore
+    (initialize ~features:[ Options.feature ] connection
+     : Agent_protocol.Initialize.Response.t);
   let created, _duplicate = create_session connection ~key:(key_prefix ^ ":create") in
   let session_id = created.session.id in
   let attachment = (Option.value_exn created.attachment).attachment in
@@ -2352,6 +2363,18 @@ let configuration_observation connection ~key_prefix =
     | _ -> fail "configuration_get returned the wrong result variant"
   in
   let initial = get () in
+  (match
+     request
+       connection
+       (Session_configuration_options
+          { session_id
+          ; attachment_id = attachment.id
+          ; generation = created.session.generation
+          ; revision = initial.revision
+          })
+   with
+   | Session_configuration_options { choices = None; _ } -> ()
+   | _ -> fail "unconfigured hosts must not advertise configuration choices");
   let patch =
     C.Patch.create ~model:"conformance-config-model" ~settings:[] () |> protocol_ok
   in
@@ -2494,6 +2517,28 @@ let test_session_configuration env environment =
                    , (baseline : configuration_observation)
                    , (actual : configuration_observation)]))))
 ;;
+
+module Configuration_options = Configuration_options_conformance.Make (struct
+    type nonrec client = client
+
+    let fixture = fixture
+    let with_daemon = with_daemon
+    let embedded_options = embedded_options
+    let embedded_daemon_options = embedded_daemon_options
+    let http_connection = http_connection
+    let client_of_connection = client_of_connection
+    let catalog_ids = catalog_ids
+    let create_session = create_session
+    let attach_replay = attach_replay
+    let history_snapshot = history_snapshot
+    let initialize = initialize
+    let request_public = request_public
+    let request = request
+    let request_error = request_error
+    let protocol_ok = protocol_ok
+    let fail = fail
+    let idempotency_key = idempotency_key
+  end)
 
 type organization_observation =
   { create_retry_exact : bool
@@ -4211,6 +4256,7 @@ let cases =
   ; "conformance.session-activity", test_session_activity
   ; "conformance.session-organization", test_session_organization
   ; "conformance.session-configuration", test_session_configuration
+  ; "conformance.configuration-options", Configuration_options.run
   ; "conformance.organization-crud", test_organization_crud
   ; "conformance.organization-authority-reopen", test_organization_authority_reopen
   ; "conformance.organization-missing-scopes", test_organization_missing_scopes
@@ -4276,10 +4322,12 @@ let method_coverage =
   ; "session.search.navigate", "conformance.conversation-search"
   ; "session.update_organization", "conformance.session-organization"
   ; "session.configuration_get", "conformance.session-configuration"
+  ; "session.configuration_options", "conformance.configuration-options"
   ; "session.configuration_update", "conformance.session-configuration"
   ; "session.inference_summary", "conformance.inference-reads"
   ; "session.inference_observations", "conformance.inference-reads"
   ; "session.attach", "conformance.session-lifecycle"
+  ; "session.attach_observed", "session_lifecycle/observed_attach_tests"
   ; "session.detach", "conformance.session-lifecycle"
   ; "session.renew_owner", "conformance.error-codes"
   ; "session.start", "conformance.session-lifecycle"
@@ -4328,6 +4376,7 @@ let method_coverage =
   ; "session.rebuild", "conformance.error-codes"
   ; "session.upgrade_prompt", "conformance.error-codes"
   ; "session.delete", "conformance.retained-lifecycle"
+  ; "session.retained_delete", "session_lifecycle/lifecycle_service_tests"
   ; "session.restore", "conformance.retained-lifecycle"
   ; "session.resume", "conformance.retained-lifecycle"
   ; "permission.list", "conformance.permissions-grants"

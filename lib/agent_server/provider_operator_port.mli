@@ -42,6 +42,7 @@ val create_with_observed
         -> (P.Command_receipt.t, DTO.Error.t) Result.t)
   -> current_model_bridge:
        (unit -> (Inference_host.Credential_bridge.t, DTO.Error.t) Result.t)
+  -> authorize_readiness:(actor:Operator_authorization.t -> profile:string -> bool)
   -> close:(unit -> unit)
   -> t
 
@@ -86,6 +87,15 @@ val select_model
   -> actor:Operator_authorization.t
   -> target:Inference.Request.Target.t
   -> (Model_selection.t, P.Error.t) result
+
+(** For an exact captured binding and authorized Provider_view only. Returns a
+    coarse metadata observation and a nonyielding currentness check. No status
+    operation that reads credential bytes or acquires a lease is used. *)
+val configuration_readiness
+  :  t
+  -> actor:Operator_authorization.t
+  -> Inference.Request.Target.t
+  -> Agent_protocol.Session_configuration_options.readiness * (unit -> bool)
 
 type factory = sw:Eio.Switch.t -> server_id:P.Id.Server.t -> (t, P.Error.t) Result.t
 

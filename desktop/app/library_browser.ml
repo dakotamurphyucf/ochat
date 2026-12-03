@@ -100,9 +100,17 @@ type view_scope =
   ; mutable notice : P.Error.t option
   }
 
-type t = { mutable scope : view_scope option }
+type purpose =
+  | Library
+  | Sidebar
 
-let create () = { scope = None }
+type t =
+  { purpose : purpose
+  ; mutable scope : view_scope option
+  }
+
+let create () = { purpose = Library; scope = None }
+let create_sidebar () = { purpose = Sidebar; scope = None }
 
 let clear t =
   Option.iter t.scope ~f:(fun s -> s.live := false);
@@ -318,19 +326,25 @@ let select_host t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
   in
   t.scope <- Some scope;
   load_results scope First;
-  load_projects scope First;
   load_collections scope First;
-  load_workspaces scope First;
-  load_prompt_names scope First
+  match t.purpose with
+  | Sidebar -> ()
+  | Library ->
+    load_projects scope First;
+    load_workspaces scope First;
+    load_prompt_names scope First
 ;;
 
 let refresh t =
   Option.iter t.scope ~f:(fun s ->
     if Option.is_none s.search then load_results s Refresh;
-    load_projects s Refresh;
     load_collections s Refresh;
-    load_workspaces s Refresh;
-    load_prompt_names s Refresh)
+    match t.purpose with
+    | Sidebar -> ()
+    | Library ->
+      load_projects s Refresh;
+      load_workspaces s Refresh;
+      load_prompt_names s Refresh)
 ;;
 
 let hide t =
@@ -496,6 +510,36 @@ let group t ~authority group ~title =
       s.group <- group;
       s.group_title <- title;
       restart s))
+;;
+
+let open_collection t ~from id =
+  Option.iter t.scope ~f:(fun s ->
+    if !(s.live) && s.visible && Service.Scope.same_approval from s.authority
+    then (
+      retire_context s;
+      let request = s.context_request in
+      run
+        s
+        ~f:(fun () ->
+          Service.Scope.read s.authority (fun connection ->
+            Agent_client.Admin.get_collection
+              connection
+              { host_id = Service.Scope.server_id s.authority; id }))
+        ~deliver:(fun result ->
+          if phys_equal request s.context_request
+          then (
+            match result with
+            | Ok row when P.Id.Collection.equal id row.id ->
+              s.group <- Collection id;
+              s.group_title <- P.Organization_group.Name.to_string row.name;
+              s.workspace <- None;
+              s.term <- "";
+              s.filter <- All;
+              restart s
+            | Error error ->
+              s.notice <- Some error;
+              s.changed ()
+            | Ok _ -> fence s (P.Error.invalid_request "The selected collection changed.")))))
 ;;
 
 let search t ~id raw =

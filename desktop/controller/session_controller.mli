@@ -19,6 +19,7 @@ module Pending : sig
 
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val is_send : t -> bool
+  val is_permission_response : t -> id:Agent_protocol.Id.Permission.t -> bool
 end
 
 module Outcome : sig
@@ -173,7 +174,9 @@ val detach
   -> binding:Binding.t
   -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
 
-(** A separate, bounded read. The caller keeps its own reading anchor. *)
+(** A bounded read of the selected attachment. One read can wait for active
+    work to finish. Retiring its binding or attachment prevents dispatch. The
+    caller keeps its own reading anchor. *)
 val history_page
   :  t
   -> binding:Binding.t
@@ -203,6 +206,7 @@ module Selected : sig
   val attachment_id : t -> Agent_protocol.Id.Attachment.t
 
   val is_current : t -> bool
+  val can_inspect_full_history : t -> bool
 
   val can_write
     :  t

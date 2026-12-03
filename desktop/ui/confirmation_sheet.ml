@@ -42,6 +42,7 @@ let create_with_content
       ?(standard = false)
       ?(appearance = Standard)
       ?leading
+      ?consequence
       ?subtitle
       ?close
       ?body_max_height
@@ -76,14 +77,17 @@ let create_with_content
               @ [ Min_width (px 0.); Shrink 1.; White_space Normal ]))
         text
     in
-    if Option.is_some close || Option.is_some subtitle
+    if Option.is_some close || Option.is_some consequence || Option.is_some subtitle
     then
       View.column
         ~style:(Style.create_exn [ Grow 1.; Min_width (px 0.); Gap (px 3.) ])
         (formatted title ~size:(if compact then 19. else 21.) ~weight:680 ~tone:Primary
-         :: List.map
-              (Option.to_list subtitle)
-              ~f:(formatted ~size:12. ~weight:500 ~tone:Secondary))
+         :: (List.map
+               (Option.to_list consequence)
+               ~f:(formatted ~size:13. ~weight:500 ~tone:Attention)
+             @ List.map
+                 (Option.to_list subtitle)
+                 ~f:(formatted ~size:12. ~weight:500 ~tone:Secondary)))
     else if promote_cancel
     then formatted title ~size:19. ~weight:680 ~tone:Primary
     else Desktop_theme.text ~size:(if host_access then 21. else 25.) ~weight:680 title

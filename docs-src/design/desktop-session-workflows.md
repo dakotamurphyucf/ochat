@@ -22,6 +22,13 @@ the durable session catalog so the user can return to an existing conversation.
 A retained session keeps its captured prompt revision. Selecting a different
 file in the connection sheet does not change the definition that session runs.
 
+The sidebar lists up to five recent sessions from the selected runtime. Choose
+one to switch conversations and restore its draft. From a conversation, choose
+a collection to see its sessions in the Library, or choose the runtime name in
+the sidebar footer to open its connection settings. On a narrow window, open
+the sidebar with the navigation toggle. These shortcuts use the permissions of
+the current runtime connection.
+
 In the composer, Return inserts a newline and ⌘Return submits the text.
 **Cancel operation** targets the displayed operation. If the provider stream
 fails, the status shelf reports the failure and keeps any newer unsent draft.
@@ -53,6 +60,32 @@ independently.
 [Embedded host](../../lib/agent_server/embedded.mli) ·
 [Session handle](../../lib/agent_client/session_handle.mli) ·
 [Reconnect](../../lib/agent_client/reconnect.mli)
+
+## Queue a follow-up or answer an approval
+
+While a turn is running, choose **After current** to wait until it finishes.
+Choose **At safe boundary** to let the host adopt the message at an eligible
+point in the operation. Then choose **Queue**. The pending card confirms that
+the host has queued the message. Its later appearance in conversation history
+shows that the host adopted it.
+
+Use the pencil on a pending message to change its text. Its timing stays the
+same. The remove action shows the selected message and focuses **Cancel**.
+If another client changed the item, review the host's current queue before
+submitting the retained edit again.
+
+A waiting tool displays the choices its runtime offered. Open **Scope and
+request details** before choosing a broader grant. If someone else answers
+or the deadline passes, the card shows the decision the host recorded.
+
+## Save a conversation transcript
+
+In **Sessions**, open the session’s management menu and select **Export text**
+on the **Transcript** card. Choose a destination in the native Save dialog.
+The ChatMD file contains committed messages visible to your account. Your
+unsent draft stays in the composer. You can also export an authorized archived
+conversation while its runtime is stopped. If access changes before the file
+is published, an existing file at the destination keeps its previous contents.
 
 ## Workflow parity
 
@@ -193,3 +226,17 @@ workflow. Packaging reuses the
 representative flow at the installed boundary where appropriate. Unrelated
 changes add no UI jobs. See the [agent-server scenarios](../../test/agent_server_e2e/scenarios/)
 and [catalog contracts](../../test/session_catalog/).
+
+## Edit a saved user message
+
+On an idle conversation, use the pencil beside **You** to edit a saved message.
+The sheet starts with the complete original text and explains which later
+entries will leave the active history. **Cancel** preserves the conversation.
+**Save edit** keeps the earlier entries and replaces the selected message. The
+host retains the previous revision and the composer keeps its unsent draft.
+
+Choose **Continue saved history** to start a turn from the revised conversation.
+Saving alone makes no provider request. A history conflict keeps the proposal
+in the sheet for review. If the save reply is lost, **Check receipt** checks
+the original request. Editing requires write access and a complete plain-text
+user message that fits the native editor.

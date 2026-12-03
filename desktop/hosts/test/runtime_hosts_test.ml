@@ -154,6 +154,7 @@ let provider_fixture ~sw:_ ~server_id =
 let with_http
       ?(post_stream = fun ~sw:_ ~inputs:_ -> failwith "unexpected provider network")
       ?(configure = Fn.id)
+      ?profile
       env
       ~root
       ~prompt
@@ -172,7 +173,7 @@ let with_http
       Daemon.start
         ~sw
         ~env
-        ~config:(configure (Support.config root root prompt))
+        ~config:(configure (Support.config ?profile root root prompt))
         ~tool_dir:root
         ~home:root
         ~process_start_identity:None
@@ -291,6 +292,18 @@ let authenticate_fixture _ token =
       ; Create_sessions
       ; View_session_transcript
       ; Send_messages
+      ]
+  | Some "fixture-daemon-inputs" ->
+    actor
+      "pri_named_fixture"
+      "synthetic.bearer"
+      [ List_prompts
+      ; List_workspaces
+      ; Create_sessions
+      ; View_session_transcript
+      ; Send_messages
+      ; Answer_approvals
+      ; View_security_state
       ]
   | Some "fixture-daemon-control" ->
     actor "pri_named_fixture" "synthetic.bearer" [ Stop_sessions ]
@@ -1008,14 +1021,20 @@ let verify env =
             Ok ()))))
 ;;
 
-let serve ?post_stream ?configure env root =
+let serve
+      ?post_stream
+      ?configure
+      ?profile
+      ?(prompt_source = "<developer>Named runtime acceptance.</developer>")
+      env
+      root
+  =
   let prompt = Filename.concat root "named-runtime.chatmd" in
-  save
-    Eio.Path.(Eio.Stdenv.fs env / prompt)
-    "<developer>Named runtime acceptance.</developer>";
+  save Eio.Path.(Eio.Stdenv.fs env / prompt) prompt_source;
   with_http
     ?post_stream
     ?configure
+    ?profile
     env
     ~root
     ~prompt
@@ -1062,7 +1081,7 @@ let serve_studio env root =
   serve ~configure env root
 ;;
 
-let serve_conversation env root =
+let serve_conversation ?profile ?prompt_source ?tool_approval env root =
   let module Res = Openai.Responses in
   let operation = ref 0 in
   let file name = Eio.Path.(Eio.Stdenv.fs env / root / name) in
@@ -1072,15 +1091,53 @@ let serve_conversation env root =
     let operation = !operation in
     let admission = file (sprintf "provider-request-%d" operation) in
     let staging = file (sprintf "provider-request-%d.next" operation) in
-    save staging (`Array (List.map inputs ~f:Res.Item.jsonaf_of_t) |> Jsonaf.to_string);
+    let input = `Array (List.map inputs ~f:Res.Item.jsonaf_of_t) |> Jsonaf.to_string in
+    save staging input;
     Eio.Path.rename staging admission;
     let rec wait () =
-      if not (Eio.Path.is_file (file (sprintf "release-%d" operation)))
+      if
+        (Option.is_none tool_approval || Int.equal operation 1)
+        && not (Eio.Path.is_file (file (sprintf "release-%d" operation)))
       then (
         Eio.Time.sleep clock 0.020;
         wait ())
     in
     Eio.Time.with_timeout_exn clock 120. wait;
+    match Option.bind tool_approval ~f:(fun tool -> tool input) with
+    | Some marker ->
+      let item_id = sprintf "permission-item-%d" operation in
+      let arguments =
+        Jsonaf.to_string
+          (`Object [ "path", `String marker; "content", `String "unexpected execution" ])
+      in
+      let call : Res.Function_call.t =
+        { name = "append_to_file"
+        ; arguments = ""
+        ; call_id = sprintf "permission-call-%d" operation
+        ; _type = "function_call"
+        ; id = Some item_id
+        ; status = Some "in_progress"
+        }
+      in
+      [ Res.Response_stream.Output_item_added
+          { item = Function_call call
+          ; output_index = 0
+          ; type_ = "response.output_item.added"
+          }
+      ; Function_call_arguments_done
+          { arguments
+          ; item_id
+          ; output_index = 0
+          ; type_ = "response.function_call_arguments.done"
+          }
+      ; Output_item_done
+          { item = Function_call { call with arguments; status = Some "completed" }
+          ; output_index = 0
+          ; type_ = "response.output_item.done"
+          }
+      ]
+      |> Stdlib.List.to_seq
+    | None ->
     let text = sprintf "Borrowed host completed operation %d." operation in
     let message : Res.Output_message.t =
       { role = Assistant
@@ -1105,7 +1162,36 @@ let serve_conversation env root =
     ]
     |> Stdlib.List.to_seq
   in
-  serve ~post_stream env root
+  serve ~post_stream ?profile ?prompt_source env root
+;;
+
+let serve_input_workflow env root =
+  let profile : Agent_server.Config.Permission_profile.t =
+    { id = "native-input.permission"
+    ; tool_default = Ask
+    ; approval_timeout_ms = Some 16_000
+    ; approval_fallback = Deny
+    ; manifest_authorization = Assume_authorized
+    }
+  in
+  let prompt_source =
+    {|<developer>Exercise a held permission request in the isolated workspace.</developer>
+<tool name="append_to_file"><write path="${workspace}"/></tool>|}
+  in
+  let issued = String.Hash_set.create () in
+  let tool_approval input =
+    List.find_map
+      [ "Hold this approval workflow.", "denied-marker.txt"
+      ; "Expire the held approval.", "expired-marker.txt"
+      ]
+      ~f:(fun (text, marker) ->
+        if String.is_substring input ~substring:text && not (Hash_set.mem issued marker)
+        then (
+          Hash_set.add issued marker;
+          Some marker)
+        else None)
+  in
+  serve_conversation ~profile ~prompt_source ~tool_approval env root
 ;;
 
 (* Acts as another store owner while the packaged app keeps its original live
@@ -1153,6 +1239,8 @@ let () =
       serve_studio env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->
       serve_conversation env root
+    | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->
+      serve_input_workflow env root
     | [ _; "--repair-approval"; home; name ] when Filename.is_absolute home ->
       repair_approval env home name
     | _ -> failwith "invalid runtime fixture invocation")

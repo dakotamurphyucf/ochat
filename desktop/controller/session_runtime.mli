@@ -107,6 +107,13 @@ val connect_studio
        , connection_failure )
        result
 
+(** An independently owned physical operator connection for the exact runtime
+    authority. The caller must check its provider feature and current grants. *)
+val connect_provider
+  :  t
+  -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
+       , connection_failure ) result
+
 val select_retained
   :  t
   -> Agent_protocol.Session_lifecycle.Expected.t

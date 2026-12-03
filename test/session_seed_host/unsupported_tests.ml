@@ -98,6 +98,7 @@ let%expect_test "custom host without seed Factory omits discovery and denies see
           ~prepare_session_start:(S.Session_factory.prepare_session_start factory)
           ~workspace_retained:(S.Session_factory.workspace_retained factory)
           ~provider_operator:None
+          ~configuration_choices:None
           ~dependency_administration:None
           ~prepare_administration:(S.Session_factory.prepare_administration factory)
       in

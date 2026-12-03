@@ -3474,6 +3474,7 @@ type t =
   | Activity_list of Activity_query.t
   | Session_work of Session_work.Query.t
   | Session_configuration_get of Session_configuration.Get_request.t
+  | Session_configuration_options of Session_configuration_options.Request.t
   | Session_configuration_update of Session_configuration.Update_request.t
   | Instructions of (Instruction_control.Request.t[@sexp.opaque])
   | Recovery_enable of (Recovery_query.Enable.t[@sexp.opaque])
@@ -8536,6 +8537,15 @@ end
 
 type t [@@deriving sexp]
 
+(** Original text segments of a canonical plain user input. Annotations, log
+    probabilities, non-text parts and moderator/runtime provenance are ineligible.
+    This inspects the payload only. The host separately checks the selected
+    occurrence, protected prompt prefix, overlays and tool-pair boundaries. *)
+val plain_user_parts
+  :  History_entry.Payload.t
+  -> provenance:History.provenance
+  -> string list option
+
 val create
   :  history_id:History.Id.t
   -> expected_content_revision:History.Content_revision.t
@@ -10575,6 +10585,7 @@ type t =
   | Activity_list of Session_activity.t Page.t
   | Session_work of Session_work.t Page.t
   | Session_configuration_get of Session_configuration.t
+  | Session_configuration_options of Session_configuration_options.t
   | Session_configuration_update of Session_configuration.t
   | Instructions of (Instruction_control.Result.t[@sexp.opaque])
   | Recovery_enable of (Recovery_window.Scope.t[@sexp.opaque])
@@ -15828,6 +15839,91 @@ module Update_request : sig
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) Result.t
 end
+```
+
+## session_configuration_options
+
+[implementation](../../lib/agent_protocol/session_configuration_options.ml) · [interface](../../lib/agent_protocol/session_configuration_options.mli)
+
+```ocaml
+open! Core
+module Error = Protocol_error
+
+val feature : string
+
+module Choice : sig
+  type effort =
+    | No_reasoning
+    | Minimal
+    | Low
+    | Medium
+    | High
+    | Extra_high
+  [@@deriving compare, equal, sexp]
+
+  type t [@@deriving compare, equal, sexp]
+
+  (** An operator-declared model and optional explicit reasoning override.
+      Omitting the override retains the selected settings. An explicit effort
+      writes the complete reasoning setting, including its optional summary. *)
+  val create : model:string -> ?effort:effort -> unit -> (t, Error.t) Result.t
+
+  val model : t -> string
+  val effort_of_string : string -> (effort, Error.t) Result.t
+  val effort : t -> effort option
+  val patch : t -> (Session_configuration.Patch.t, Error.t) Result.t
+
+  (** Preserve the existing optional reasoning summary when materializing a
+      candidate for a specific session. Unknown members cannot be projected. *)
+  val retain_reasoning
+    :  t
+    -> settings:Inference.Request.Setting.t list
+    -> (t, Error.t) Result.t
+end
+
+val maximum_choices : int
+
+module Request : sig
+  type t =
+    { session_id : Id.Session.t
+    ; attachment_id : Id.Attachment.t
+    ; generation : int
+    ; revision : int64
+    }
+  [@@deriving sexp]
+
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Error.t) Result.t
+end
+
+type readiness =
+  | Unknown
+  | Configured
+  | Action_required
+  | Unavailable
+[@@deriving equal, sexp]
+
+type t = private
+  { generation : int
+  ; revision : int64
+  ; choices : Choice.t list option
+  ; readiness : readiness
+  }
+[@@deriving sexp]
+
+(** [None] means the host has no applicable declaration or the attachment
+    cannot edit configuration. [Some []] means none of the declared choices
+    survived current host preparation. [Configured] describes credential
+    metadata only. It does not attest a successful request. *)
+val create
+  :  generation:int
+  -> revision:int64
+  -> choices:Choice.t list option
+  -> readiness:readiness
+  -> (t, Error.t) Result.t
+
+val to_json : t -> Jsonaf.t
+val of_json : Jsonaf.t -> (t, Error.t) Result.t
 ```
 
 ## session_lifecycle

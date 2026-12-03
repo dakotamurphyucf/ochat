@@ -353,6 +353,12 @@ let matches entry target =
   | Value binding -> R.Auth_binding.equal binding configuration.binding
 ;;
 
+let matches_target t target =
+  match find t (R.Target.profile target) with
+  | Ok entry -> matches entry target
+  | Error _ -> false
+;;
+
 let resolve t ~principal target =
   let open Result.Let_syntax in
   let%bind entry = admit t ~principal ~profile:(R.Target.profile target) in

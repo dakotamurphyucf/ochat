@@ -54,12 +54,17 @@ type context =
     It preserves shell Back and Forward history and ignores an obsolete
     control after the current Studio origin changes. *)
 
+type sidebar_content =
+  { sections : action Gpuio.View.t list
+  ; runtime : action Gpuio.View.t option
+  }
+
 type slots =
   { library : context -> content
   ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
   ; studio : (origin:Route.selection option -> context -> content) option
   ; runtime_hosts : (context -> content) option
-  ; sidebar : (dismiss_drawer:(unit -> action) -> action Gpuio.View.t) option
+  ; sidebar : (context -> dismiss_drawer:(unit -> action) -> sidebar_content) option
   ; status : string
   }
 

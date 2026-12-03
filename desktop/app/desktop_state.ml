@@ -35,6 +35,7 @@ type t =
   ; mutable revision : int
   ; mutable host : Local_host.t option
   ; mutable host_opening : bool
+  ; sidebar : Desktop_sidebar.t
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
   ; mutable stop_library_observer : (unit -> unit) option
@@ -50,6 +51,7 @@ type t =
   ; mutable borrowed_approval_readable : bool
   ; owned : Conversation.owned Pool.t
   ; mutable active : Conversation.t option
+  ; provider_receipts : Provider_receipts.t
   ; drafts : Drafts.t
   ; studio : Desktop_studio.t
   ; windows : Windows.t
@@ -74,6 +76,7 @@ let create ~env ~app ~local_startup =
     ; revision = 0
     ; host = None
     ; host_opening = false
+    ; sidebar = Desktop_sidebar.create ()
     ; library
     ; library_hosts = Library_hosts.create ~env
     ; stop_library_observer = None
@@ -96,6 +99,7 @@ let create ~env ~app ~local_startup =
     ; borrowed_approval_readable = true
     ; owned
     ; active = None
+    ; provider_receipts = Provider_receipts.create ()
     ; drafts
     ; studio = Desktop_studio.create app ~clock:(Eio.Stdenv.mono_clock env)
     ; windows = Windows.create ()
@@ -117,7 +121,16 @@ let active t reference =
 
 let mounted t = Option.filter t.active ~f:Conversation.current
 let local_host t = t.host
+let provider_receipts t = t.provider_receipts
 let library t = t.library
+let sidebar t = t.sidebar
+
+let toggle_sidebar_section t section =
+  Effect.of_thunk (fun () ->
+    Desktop_sidebar.toggle t.sidebar section;
+    publish t)
+;;
+
 let organizer t = Lazy.force t.organizer
 let library_hosts t = t.library_hosts
 let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile
@@ -169,6 +182,26 @@ let catalog t =
     Unavailable "Choose a local workspace and a ChatMD agent definition to open This Mac."
 ;;
 
+let mount_sidebar t selection authority =
+  Desktop_sidebar.mount
+    t.sidebar
+    ~app_scope:(App.scope t.app)
+    ~selection
+    ~authority
+    ~changed:(fun () -> publish t)
+;;
+
+let library_sidebar t =
+  match Library_browser.authority t.library, Windows.current t.windows with
+  | Some authority, Some window when Route.equal t.route Library ->
+    let current () = Route.equal t.route Library && Windows.is_current t.windows window in
+    mount_sidebar
+      t
+      (Library_hosts.selection t.library_hosts)
+      (Library_service.Scope.restrict authority ~current)
+  | _ -> Desktop_sidebar.clear t.sidebar
+;;
+
 let show_local_library t host =
   let source = Local_host.source host in
   Library_browser.select_host
@@ -184,7 +217,8 @@ let show_local_library t host =
     ~authority:(fun ~current ->
       Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
         current () && same host t.host))
-    ~changed:(fun () -> publish t)
+    ~changed:(fun () -> publish t);
+  library_sidebar t
 ;;
 
 let retire_chooser t =
@@ -201,6 +235,7 @@ let stop_library_observation t =
 ;;
 
 let fence_library t error =
+  Desktop_sidebar.clear t.sidebar;
   retire_chooser t;
   Library_organizer.hide (organizer t);
   Library_browser.deny t.library error;
@@ -245,7 +280,8 @@ let show_named_library t profile =
     ~local:false
     ~legacy_labels:None
     ~authority:(Library_hosts.authority t.library_hosts profile)
-    ~changed:(fun () -> publish t)
+    ~changed:(fun () -> publish t);
+  library_sidebar t
 ;;
 
 let observe_library_approval t profile =
@@ -297,6 +333,7 @@ let show_library t =
    | Named profile ->
      if not (Library_hosts.needs_reselection t.library_hosts)
      then observe_library_approval t profile);
+  library_sidebar t;
   refresh_library_hosts t
 ;;
 
@@ -307,6 +344,7 @@ let select_library_host t target =
       stop_library_observation t;
       retire_chooser t;
       Library_organizer.hide (organizer t);
+      Desktop_sidebar.clear t.sidebar;
       Library_hosts.use t.library_hosts target;
       (match target with
        | Library_hosts.This_mac ->
@@ -440,6 +478,7 @@ let reveal_search_target t mounted =
 ;;
 
 let retire_view t =
+  Desktop_sidebar.clear t.sidebar;
   Option.iter t.active ~f:Conversation.retire;
   t.active <- None;
   Windows.retire_observer t.windows
@@ -453,6 +492,35 @@ let session_changed () =
     ()
 ;;
 
+let conversation_sidebar t window mounted borrowed =
+  let current () =
+    Windows.is_current t.windows window
+    && current_session t mounted
+    && Option.exists (Conversation.state mounted) ~f:(fun state ->
+      match Controller.State.view state with
+      | Ready _ -> true
+      | _ -> false)
+  in
+  if not (current ())
+  then Desktop_sidebar.clear t.sidebar
+  else if Option.is_none (Library_browser.id (Desktop_sidebar.browser t.sidebar))
+  then (
+    match borrowed, t.host with
+    | Some borrowed, _ ->
+      let profile = Borrowed_host.profile borrowed in
+      mount_sidebar
+        t
+        (Named profile)
+        (Library_hosts.authority t.library_hosts profile ~current)
+    | None, Some host ->
+      mount_sidebar
+        t
+        This_mac
+        (Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
+           same host t.host && current ()))
+    | None, None -> ())
+;;
+
 let observe ?borrowed t window mounted =
   let still_selected () =
     current_session t mounted && Windows.is_current t.windows window
@@ -462,6 +530,8 @@ let observe ?borrowed t window mounted =
     then (
       Conversation.refresh_observation mounted;
       Conversation.retire_stale_history mounted;
+      Conversation.observe_input mounted;
+      conversation_sidebar t window mounted borrowed;
       reveal_search_target t mounted;
       publish t)
     else (
@@ -485,6 +555,7 @@ let observe ?borrowed t window mounted =
             ~apply:(function
             | Ok () -> changed ()
             | Error error ->
+              Desktop_sidebar.clear t.sidebar;
               Conversation.suspend_observation mounted;
               failed t ~title:"Named runtime access unavailable" error))
         ~deliver:(fun _ ->
@@ -591,7 +662,9 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
     | Ok mounted ->
       t.active <- Some mounted;
       t.notice <- None;
+      conversation_sidebar t window mounted borrowed;
       observe ?borrowed t window mounted;
+      Conversation.observe_input mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)
 ;;
@@ -736,6 +809,8 @@ let borrowed_confirmed t host =
   | Some (current, mounted)
     when phys_equal current host && Option.is_none (Conversation.state mounted) ->
     Conversation.refresh_observation mounted;
+    Option.iter (Windows.current t.windows) ~f:(fun window ->
+      conversation_sidebar t window mounted (Some host));
     t.notice <- None;
     publish t
   | _ -> ()
@@ -750,6 +825,7 @@ let borrowed_unavailable t error =
   Option.iter (shown_named t) ~f:(fun (_, mounted) ->
     if Option.is_some (Conversation.state mounted)
     then (
+      Desktop_sidebar.clear t.sidebar;
       Conversation.suspend_observation mounted;
       failed t ~title:"Named runtime access unavailable" error))
 ;;
@@ -1367,6 +1443,7 @@ let bind_window t window =
       ~unavailable:(borrowed_unavailable t)
       ~failed:(borrowed_watch_failed t));
   Windows.bind t.windows window ~on_close:(fun () ->
+    Desktop_sidebar.cancel_collection t.sidebar;
     retire_view t;
     stop_library_observation t;
     Library_organizer.hide (organizer t);
@@ -1675,6 +1752,8 @@ let visit t ~window route =
         <- Option.filter t.search_target ~f:(fun (target, _) -> Route.equal route target);
         retire_view t;
         t.route <- route;
+        if not (Route.equal route Library)
+        then Desktop_sidebar.cancel_collection t.sidebar;
         Pool.Selection.invalidate t.route_epoch;
         t.notice <- None;
         publish t);
@@ -1686,7 +1765,14 @@ let visit t ~window route =
     let%bind () = visit_studio t route in
     match route with
     | Workbench.Route.Conversation _ | Selected_conversation _ -> select_current t ~window
-    | Library -> Effect.of_thunk (fun () -> show_library t)
+    | Library ->
+      (match Desktop_sidebar.take_collection t.sidebar with
+       | None -> Effect.of_thunk (fun () -> show_library t)
+       | Some (selection, from, id) ->
+         let%bind () = select_library_host t selection in
+         Effect.of_thunk (fun () ->
+           if Windows.is_current t.windows window && Route.equal t.route Library
+           then Library_browser.open_collection t.library ~from id))
     | Runtime_hosts | Studio _ -> Effect.Ignore)
 ;;
 

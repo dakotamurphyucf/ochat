@@ -104,6 +104,10 @@ val verified : t -> verified option
 
 val verified_profile : verified -> Profile.t
 
+(** Nonsuspending route/approval retirement check for an already rendered view.
+    A fresh transport read or effect also requires [validate_verified]. *)
+val verified_current : verified -> bool
+
 (** Recheck exact durable approval and route authority before each operation
     on a previously opened connection. No network operation holds the lease. *)
 val validate_verified : verified -> (unit, P.Error.t) result

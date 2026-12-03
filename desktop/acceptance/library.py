@@ -3,6 +3,7 @@
 
 import argparse
 import ctypes
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -81,6 +82,18 @@ def in_sidebar(mac, child, label):
     if not session.enabled_button(mac, label):
         press(mac, child, "Toggle sidebar")
     press(mac, child, label)
+
+
+def open_shortcut(mac, child, label, width, capture=None):
+    if width <= 660:
+        press(mac, child, "Toggle sidebar")
+    session.wait(lambda: session.enabled_button(mac, label), f"verified {label}", child)
+    if capture:
+        capture()
+    press(mac, child, label)
+    if width <= 660:
+        session.wait(lambda: not session.find(mac, "Close", "AXButton"),
+                     "the compact navigation drawer dismisses", child)
 
 
 def add_group(mac, child, kind, name):
@@ -168,6 +181,52 @@ def qualify_lifecycle(mac, child, run_dir):
     qualify_archive(mac, child, run_dir, FIRST)
 
 
+def export_sandbox(sandbox, run_dir):
+    # The system picker may remember a directory from another run.
+    home = json.dumps(str(run_dir / "home"))
+    exports = '(regex #"/(session[.]chatmd|[.]ochat-part-[^/]+)$")'
+    return [*sandbox[:-1], sandbox[-1] +
+            f'(deny file-write* (require-all {exports} (require-not (subpath {home}))))\n']
+
+
+def save_transcript(mac, child, run_dir):
+    destination = run_dir / "home" / "session.chatmd"
+    assert not destination.exists()
+    press(mac, child, "Export text")
+    mac.release(mac.wait_find(session.TITLE, "session.chatmd", "AXTextField"))
+    mac.press(session.TITLE, "Export")
+    session.wait(lambda: session.transcript_contains(mac, "Transcript exported."),
+                 "export published under the original authority", child)
+    assert destination.is_file() and not list(destination.parent.glob(".ochat-part-*"))
+    return destination.read_text(encoding="utf-8")
+
+
+def export_transcript(mac, child, run_dir):
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    destination = run_dir / "home" / "session.chatmd"
+    assert not destination.exists()
+    press(mac, child, f"Manage {FIRST}")
+    button = mac.wait_find(session.TITLE, "Export text", "AXButton")
+    try:
+        mac.perform(button, "AXScrollToVisible")
+    finally:
+        mac.release(button)
+    screenshot(mac, run_dir / "manage-transcript.png", title=session.TITLE)
+    press(mac, child, "Export text")
+    mac.release(mac.wait_find(session.TITLE, "Export", "AXButton"))
+    panel_key(mac, session.KEY_ESCAPE)
+    session.wait(lambda: session.enabled_button(mac, "Export text"),
+                 "cancelled Save returns to the same management form", child)
+    assert not destination.exists() and not list(destination.parent.glob(".ochat-part-*"))
+    text = save_transcript(mac, child, run_dir)
+    for message in ("Hold the original session turn.", "Original partial response.", SEARCH):
+        assert text.count(message) == 1, message
+    assert FIRST_DRAFT not in text and SECOND_DRAFT not in text
+    press(mac, child, "Cancel")
+
+
 def qualify_archive(mac, child, run_dir, name):
     from test_canvas import screenshot
 
@@ -225,7 +284,7 @@ def qualify_archive(mac, child, run_dir, name):
     screenshot(mac, run_dir / "resume-eligible.png", title=session.TITLE)
 
 
-def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
+def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, export_only, history_edit_only):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
@@ -244,6 +303,8 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
            (allowed_workspaces ("Writing-workspace"))
            (permission_profile embedded.interactive))))
 ''', encoding="utf-8")
+    if export_only:
+        sandbox = export_sandbox(sandbox, run_dir)
     with (run_dir / "process.log").open("xb") as log:
         child = subprocess.Popen(
             [*sandbox, app, "--content-width", str(dimensions[0]), "--content-height",
@@ -251,6 +312,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
             cwd=run_dir, env=env, start_new_session=True, stdout=log, stderr=subprocess.STDOUT,
         )
     active = None
+    mac = None
     try:
         mac = Mac(child.pid, child)
         session.connect_local(mac, child, workspace, definition, expected="New session")
@@ -258,6 +320,33 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
             measured = element_rect(mac, window)[2:]
         assert all(abs(a - b) <= 1 for a, b in zip(measured, dimensions)), measured
         choose_session(mac, child, FIRST)
+        if history_edit_only:
+            from history_edit import qualify
+            result = qualify(mac, child, arrivals, run_dir)
+            session.dock_quit(Mac, app, child)
+            assert child.wait(timeout=20) == 0
+            return {"size": list(dimensions), "measuredWindow": measured, **result}
+        if export_only:
+            active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
+            def saved_reply(stream):
+                stream.message("Original partial response. " + SEARCH, finalize=True)
+                stream.complete()
+
+            active.perform(saved_reply)
+            active.perform(None)
+            session.wait(lambda: active.finished.is_set() and session.transcript_contains(mac, SEARCH),
+                         "the controlled saved conversation", child)
+            assert active.error is None
+            session.set_field(mac, "Message", "AXTextArea", FIRST_DRAFT)
+            enter_library(mac, child)
+            export_transcript(mac, child, run_dir)
+            press(mac, child, FIRST)
+            session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
+                         "cancel and export preserve the unsent draft", child)
+            session.set_field(mac, "Message", "AXTextArea", "")
+            session.dock_quit(Mac, app, child)
+            assert child.wait(timeout=20) == 0
+            return {"size": list(dimensions), "measuredWindow": measured, "nativeTranscriptExport": True}
         if lifecycle_only:
             qualify_lifecycle(mac, child, run_dir)
             assert arrivals.empty()
@@ -303,8 +392,24 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
                    capture=lambda: screenshot(mac, run_dir / "membership.png",
                                               title=session.TITLE))
         membership(mac, child, SECOND, "Writing project", COLLECTION)
-        in_sidebar(mac, child, COLLECTION)
-        session.wait(lambda: session.enabled_button(mac, FIRST)
+        open_shortcut(mac, child, f"Recent session: {FIRST}", dimensions[0])
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
+                     "recent session restores the first draft", child)
+        def check_recents():
+            press(mac, child, "Recent sessions")
+            session.wait(lambda: not session.enabled_button(mac, f"Recent session: {SECOND}"),
+                         "collapsed recent sessions retire their actions", child)
+            press(mac, child, "Recent sessions")
+            session.wait(lambda: session.enabled_button(mac, f"Recent session: {SECOND}"),
+                         "expanded recent sessions restore their actions", child)
+            screenshot(mac, run_dir / "recent-sessions.png", title=session.TITLE)
+
+        open_shortcut(mac, child, f"Recent session: {SECOND}", dimensions[0], capture=check_recents)
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
+                     "switching from Conversation restores the second draft", child)
+        open_shortcut(mac, child, f"Collection: {COLLECTION}", dimensions[0])
+        session.wait(lambda: session.find(mac, "Collection sessions")
+                     and session.enabled_button(mac, FIRST)
                      and session.enabled_button(mac, SECOND),
                      "both project sessions in one independent collection", child)
         qualify_organizer(mac, child, run_dir, FIRST, SECOND)
@@ -383,10 +488,14 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         session.dock_quit(Mac, app, child)
         assert child.wait(timeout=20) == 0
         return {"size": list(dimensions), "measuredWindow": measured, "crossWorkspaceCollection": True,
-                "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
+                "recentSessionDisclosure": True, "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
                 "revisionedNameAndTag": True, "backgroundQuitGuard": True,
                 "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,
                 "sheetPointerActionsAndFocus": True}
+    except Exception:
+        if mac is not None and child.poll() is None:
+            mac.dump(session.TITLE)
+        raise
     finally:
         session.stop_owned(child)
         if active:
@@ -401,7 +510,11 @@ def main():
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--size", action="append", required=True)
-    parser.add_argument("--lifecycle-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--history-edit-only", action="store_true")
+    mode.add_argument("--lifecycle-only", action="store_true")
+    mode.add_argument("--export-only", action="store_true",
+                      help="Exercise the native Save dialog and the saved transcript")
     args = parser.parse_args()
     session.check_host()
     scripts = args.gpuio_scripts.resolve(strict=True)
@@ -425,7 +538,8 @@ def main():
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
             outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox,
-                                  lifecycle_only=args.lifecycle_only))
+                                  lifecycle_only=args.lifecycle_only, export_only=args.export_only,
+                                  history_edit_only=args.history_edit_only))
     session.write_json(output / "library.json", {
         "revision": package["revision"], "artifactSha256": package["artifactSha256"],
         "journeys": outcomes,
