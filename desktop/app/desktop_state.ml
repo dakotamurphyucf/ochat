@@ -41,6 +41,7 @@ type t =
   ; mutable stop_library_observer : (unit -> unit) option
   ; organizer : Library_organizer.t Lazy.t
   ; mutable search_target : (Route.t * P.History.Window_request.anchor) option
+  ; mutable run_target : (Route.t * P.Id.Run.t) option
   ; mutable notice : (notice * session_recovery) option
   ; mutable form : Setup.t option
   ; mutable selecting : bool
@@ -113,6 +114,7 @@ let create ~env ~app ~local_startup =
                  ~authority
                  expected))
     ; search_target = None
+    ; run_target = None
     ; notice = None
     ; form = None
     ; selecting = false
@@ -744,7 +746,11 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
          later controller event. Start its observation with the existing mount. *)
       Conversation.observe_initial_read_only_configuration mounted;
       Conversation.observe_instructions mounted;
-      Conversation.observe_runs mounted;
+      (match t.run_target with
+       | Some (route, run_id) when Route.equal t.route route ->
+         t.run_target <- None;
+         Conversation.reveal_run mounted run_id
+       | Some _ | None -> Conversation.observe_runs mounted);
       Conversation.observe_context_windows mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)
@@ -1474,6 +1480,83 @@ let open_library_selection
          ~failed)
 ;;
 
+let open_fresh_run t ~window parent (receipt : P.Fresh_run.Receipt.t) ~navigate =
+  match shown_named t, receipt.phase with
+  | Some (host, mounted), Run_admitted { admission; _ } when phys_equal parent mounted ->
+    let route = t.route in
+    let still_selected () =
+      Windows.is_current t.windows window
+      && Route.equal route t.route
+      && current_session t parent
+      && t.borrowed_approval_readable
+      && Borrowed_host.current host
+      &&
+      let runs, access = Conversation.runs parent in
+      Desktop_runs.can_open_fresh_receipt runs access receipt
+    in
+    let unavailable () =
+      P.Error.invalid_request "The fresh Run’s original child could not be verified."
+    in
+    let failed error =
+      Effect.of_thunk (fun () -> failed t ~title:"Could not open fresh Run" error)
+    in
+    let profile = Borrowed_host.profile host in
+    let authority =
+      Library_hosts.authority t.library_hosts profile ~current:still_selected
+    in
+    let navigate child_route =
+      let open Effect.Let_syntax in
+      let%bind allowed =
+        Effect.of_thunk (fun () ->
+          if still_selected ()
+          then (
+            t.run_target <- Some (child_route, admission.run_id);
+            true)
+          else false)
+      in
+      if allowed then navigate child_route else Effect.Ignore
+    in
+    open_named t ~window ~still_selected ~navigate ~failed (fun ~still_selected ->
+      let open Result.Let_syntax in
+      let%bind checked =
+        Conversation.verify_fresh_run parent receipt.original ~still_selected
+      in
+      let%bind () =
+        match checked with
+        | Some { phase = Run_admitted { admission = current; _ }; child; _ }
+          when P.Session_ref.equal child receipt.child
+               && P.Run_receipt.equal admission current -> Ok ()
+        | _ -> Error (unavailable ())
+      in
+      let%bind selected =
+        Library_service.Selection.for_retained authority receipt.child
+      in
+      let%bind selected = Library_service.Selection.admission selected in
+      let%bind subject =
+        match selected.subject with
+        | Retained { expected; session }
+          when Int.equal
+                 admission.source.generation
+                 (P.Session_lifecycle.Expected.generation expected) ->
+          Ok (Borrowed_target.Retained { expected; session })
+        | _ -> Error (unavailable ())
+      in
+      let%bind target =
+        Borrowed_target.create
+          ~profile
+          ~server_id:selected.server_id
+          ~principal_id:selected.principal_id
+          ~authentication_kind:selected.authentication_kind
+          ~subject
+      in
+      Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun child_host ->
+        let%bind () =
+          Borrowed.preflight t.borrowed child_host ~reference:(Some receipt.child)
+        in
+        Borrowed.select t.borrowed child_host target ~still_selected))
+  | _ -> Effect.Ignore
+;;
+
 let reconnect_named t mounted (destination : Borrowed.destination) =
   let { Borrowed.host; reference; _ } = destination in
   let owned = Conversation.owner mounted in
@@ -1584,6 +1667,7 @@ let bind_window t window =
     Library_browser.hide t.library;
     t.form <- None;
     t.search_target <- None;
+    t.run_target <- None;
     Pool.Selection.invalidate t.route_epoch);
   match t.route with
   | Conversation _ | Selected_conversation _ ->
@@ -1884,6 +1968,8 @@ let visit t ~window route =
         retire_chooser t;
         t.search_target
         <- Option.filter t.search_target ~f:(fun (target, _) -> Route.equal route target);
+        t.run_target
+        <- Option.filter t.run_target ~f:(fun (target, _) -> Route.equal route target);
         retire_view t;
         t.route <- route;
         if not (Route.equal route Library)

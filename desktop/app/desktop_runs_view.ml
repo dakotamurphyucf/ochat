@@ -60,16 +60,22 @@ let fact ~mono label value =
     [ muted label; render ~size:12. ~tone:Secondary value ]
 ;;
 
-let digest value =
-  let prefix = String.prefix value 32 in
-  let suffix = String.drop_prefix value 32 in
+let long_code label value =
+  let length = String.length value in
   View.column
     ~style:(gap 2.)
-    [ muted "Source digest"
-    ; Theme.mono ~size:11. ~tone:Secondary prefix
-    ; Theme.mono ~size:11. ~tone:Secondary suffix
-    ]
+    (muted label
+     :: List.init
+          ((length + 31) / 32)
+          ~f:(fun index ->
+            let pos = index * 32 in
+            Theme.mono
+              ~size:11.
+              ~tone:Secondary
+              (String.sub value ~pos ~len:(Int.min 32 (length - pos)))))
 ;;
+
+let digest = long_code "Source digest"
 
 let wait_detail (run : P.Run.t) =
   match run.lifecycle with
@@ -198,7 +204,82 @@ let name mounted =
   |> Option.value ~default:"Conversation"
 ;;
 
-let rows mounted ~compact =
+let fresh_row mounted model access ~compact ~open_fresh =
+  let record (offer : P.Fresh_run.Offer.t) (receipt : P.Fresh_run.Receipt.t) =
+    let code = fact ~mono:true in
+    let id reference = P.Session_ref.session_id reference |> P.Id.Session.to_string in
+    let status, details =
+      match receipt.phase with
+      | Reserved -> "Child identity reserved", []
+      | Child_created -> "Child created", []
+      | Run_admitted { admission; terminal } ->
+        let status = if Option.is_some terminal then "Settled" else "Admitted" in
+        let details =
+          [ code "Run" (P.Id.Run.to_string admission.run_id)
+          ; fact ~mono:false "Admission committed" (time admission.committed_at)
+          ]
+          @ List.map (Option.to_list terminal) ~f:(fun value ->
+            fact ~mono:false "Terminal result committed" (time value.committed_at))
+          @ [ Theme.button
+                ~compact
+                ~label:"Open child Run"
+                ~on_press:(fun () -> open_fresh receipt)
+                ()
+            ]
+        in
+        status, details
+    in
+    [ View.row
+        ~style:(style [ Gap (px 6.); Wrap Wrap; Justify_content Space_between ])
+        [ Theme.text ~size:13. ~weight:650 (mode offer.mode)
+        ; Theme.text ~size:11. ~tone:Accent status
+        ]
+    ; muted ("Fresh session · " ^ offer.worker)
+    ; fact ~mono:false "Host" (Mounted.host_name mounted)
+    ; code "Parent session" (id receipt.original.parent.session)
+    ; code "Child session" (id receipt.child)
+    ; long_code "Capture revision" (P.Id.Prompt_revision.to_string offer.capture_revision)
+    ; long_code "Capture SHA-256" offer.capture_sha256
+    ; code "Original command" (P.Idempotency_key.to_string receipt.original.key)
+    ]
+    @ details
+  in
+  Option.map (Model.fresh_receipt model access) ~f:(fun shown ->
+    let details =
+      match shown.record with
+      | Some (offer, receipt) -> record offer receipt
+      | None -> [ Theme.text ~size:13. ~weight:650 "Original fresh Run" ]
+    in
+    let feedback =
+      List.filter_opt
+        [ Option.map shown.issue ~f:muted
+        ; Option.some_if shown.busy (muted "Checking the runtime…")
+        ; Option.some_if
+            shown.check
+            (Theme.button
+               ~compact
+               ~label:"Check fresh Run receipt"
+               ~on_press:(fun () ->
+                 Effect.of_thunk (fun () -> Model.check_fresh_receipt model access))
+               ())
+        ]
+    in
+    ( key "fresh-run-receipt"
+    , View.column
+        ~style:
+          (style
+             [ Gap (px 7.)
+             ; Padding (px 10.)
+             ; Min_width (px 0.)
+             ; Radius 7.
+             ; Border_width 1.
+             ; Border_color Theme.line
+             ; Background (Background.solid Theme.canvas)
+             ])
+        (details @ feedback) ))
+;;
+
+let rows mounted ~compact ~open_fresh =
   let model, access = Mounted.runs mounted in
   let presentation = Model.present model access in
   let button ~label ?(enabled = true) action =
@@ -239,10 +320,7 @@ let rows mounted ~compact =
       ]
     | Rows { cards = []; has_latest = false; _ } ->
       [ ( key "run-empty"
-        , muted
-            (Option.value
-               presentation.start_block
-               ~default:"Start a managed run in this session.") )
+        , muted (Option.value presentation.start_block ~default:"No managed Runs yet.") )
       ]
     | Rows { cards; has_older; has_latest } ->
       let name = name mounted in
@@ -265,5 +343,7 @@ let rows mounted ~compact =
               , button ~label:"Latest runs" (fun () -> Model.latest model access) )
           ]
   in
-  (heading :: feedback) @ rows
+  (heading :: feedback)
+  @ Option.to_list (fresh_row mounted model access ~compact ~open_fresh)
+  @ rows
 ;;

@@ -148,6 +148,14 @@ val context_windows : t -> Desktop_context_windows.t * Desktop_context_windows.a
 val observe_instructions : t -> unit
 val instructions : t -> Desktop_instructions.t * Desktop_instructions.access
 val observe_runs : t -> unit
+val reveal_run : t -> Agent_protocol.Id.Run.t -> unit
+
+val verify_fresh_run
+  :  t
+  -> Agent_protocol.Fresh_run.Receipt_query.t
+  -> still_selected:(unit -> bool)
+  -> (Agent_protocol.Fresh_run.Receipt.t option, Agent_protocol.Error.t) result
+
 val runs : t -> Desktop_runs.t * Desktop_runs.access
 val configuration : t -> Ochat_desktop_conversation.Conversation_configuration.t
 val observe_prompt_upgrade : t -> unit

@@ -13,9 +13,15 @@ type t
 module Form : sig
   module Id : Unique_id.Id
 
+  type target =
+    | Existing
+    | Fresh of P.Fresh_run.Offer.t
+  [@@deriving equal]
+
   type t
 
   val id : t -> Id.t
+  val target : t -> target
   val mode : t -> P.Run.Mode.t
   val text : t -> string
   val submitting : t -> bool
@@ -26,6 +32,7 @@ type access =
   { input : Desktop_conversation_input.access
   ; visible : unit -> bool
   ; writer : unit -> bool
+  ; authored : Desktop_fresh_runs.access option
   ; attachment : unit -> P.Id.Attachment.t option
   ; pending : unit -> Controller.Pending.t option
   ; read :
@@ -76,6 +83,7 @@ type presentation =
   }
 
 val own : reference:P.Session_ref.t -> owner
+val has_fresh_receipt_custody : owner -> bool
 val mount : owner -> t
 val hide : t -> unit
 val observe : t -> access -> unit
@@ -89,7 +97,14 @@ val show : t -> access -> unit
 val form : t -> access -> Form.t option
 val dismiss : t -> access -> Form.t -> unit
 val choose_mode : t -> access -> Form.t -> P.Run.Mode.t -> unit
+val choose_target : t -> access -> Form.t -> Form.target -> unit
+val fresh_offers : t -> access -> P.Fresh_run.Offer.t list
+val existing_block : t -> access -> string option
+val fresh_receipt : t -> access -> Desktop_fresh_runs.receipt option
+val check_fresh_receipt : t -> access -> unit
+val can_open_fresh_receipt : t -> access -> P.Fresh_run.Receipt.t -> bool
 val edit : t -> access -> Form.t -> string -> unit
 val can_submit : t -> access -> Form.t -> bool
 val submit : t -> access -> Form.t -> string -> unit
+val submit_fresh : t -> access -> Form.t -> unit
 val check_receipt : t -> access -> unit

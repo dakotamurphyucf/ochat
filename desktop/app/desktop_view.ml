@@ -409,7 +409,9 @@ let conversation
         Some
           (Desktop_runs_view.rows
              mounted
-             ~compact:(Workbench.Layout.compact context.layout))
+             ~compact:(Workbench.Layout.compact context.layout)
+             ~open_fresh:(fun receipt ->
+               State.open_fresh_run t ~window mounted receipt ~navigate:context.navigate))
       | Goals | Schedules -> None
     in
     Conversation.render

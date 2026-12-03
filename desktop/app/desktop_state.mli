@@ -49,6 +49,14 @@ val open_library_selection
   -> navigate:(Workbench.Route.t -> Workbench.action)
   -> Workbench.action
 
+val open_fresh_run
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Desktop_conversation.t
+  -> Agent_protocol.Fresh_run.Receipt.t
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Workbench.action
+
 val catalog : t -> Session_library.catalog
 val form : t -> Desktop_setup.t option
 val form_fields : t -> Desktop_setup.t -> New_session.fields

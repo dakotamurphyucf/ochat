@@ -3,11 +3,13 @@ module P = Agent_protocol
 module C = Agent_client
 module Controller = Ochat_desktop_session.Session_controller
 module Effect = Bonsai.Effect
+module Fresh = Desktop_fresh_runs
 
 type access =
   { input : Desktop_conversation_input.access
   ; visible : unit -> bool
   ; writer : unit -> bool
+  ; authored : Fresh.access option
   ; attachment : unit -> P.Id.Attachment.t option
   ; pending : unit -> Controller.Pending.t option
   ; read :
@@ -37,9 +39,15 @@ type basis =
 module Form = struct
   module Id = Unique_id.Int ()
 
+  type target =
+    | Existing
+    | Fresh of P.Fresh_run.Offer.t
+  [@@deriving equal]
+
   type t =
     { id : Id.t
     ; mutable basis : basis
+    ; mutable target : target
     ; mutable mode : P.Run.Mode.t
     ; mutable text : string
     ; mutable submitting : bool
@@ -47,6 +55,7 @@ module Form = struct
     }
 
   let id t = t.id
+  let target t = t.target
   let mode t = t.mode
   let text t = t.text
   let submitting t = t.submitting
@@ -57,6 +66,7 @@ type owner =
   { reference : P.Session_ref.t
   ; mutable manual : P.Id.Run.t list
   ; mutable reconciling : bool
+  ; fresh : Fresh.owner
   }
 
 type observation =
@@ -66,6 +76,7 @@ type observation =
 
 type t =
   { owner : owner
+  ; fresh : Fresh.t
   ; mutable page : observation option
   ; mutable cursor : P.Page.Cursor.t option
   ; mutable reading : bool
@@ -106,10 +117,12 @@ type presentation =
   ; issue : string option
   }
 
-let own ~reference = { reference; manual = []; reconciling = false }
+let own ~reference = { reference; manual = []; reconciling = false; fresh = Fresh.own () }
+let has_fresh_receipt_custody (owner : owner) = Fresh.has_receipt_custody owner.fresh
 
 let mount owner =
   { owner
+  ; fresh = Fresh.mount owner.fresh
   ; page = None
   ; cursor = None
   ; reading = false
@@ -129,6 +142,7 @@ let reset_page t =
 
 let hide t =
   reset_page t;
+  Fresh.hide t.fresh;
   t.form <- None;
   t.issue <- None
 ;;
@@ -164,10 +178,16 @@ let current_page (t : t) scope =
 ;;
 
 let rec observe t access =
+  Option.iter access.authored ~f:(Fresh.observe t.fresh);
   match snapshot t access with
   | None -> hide t
   | Some scope ->
     let _, _, basis = scope in
+    if
+      (not (access.input.can_show_draft ()))
+      || Option.exists t.form ~f:(fun (form : Form.t) ->
+        not (same_basis scope form.basis))
+    then t.form <- None;
     if Option.exists t.page ~f:(fun old -> not (same_basis scope old.basis))
     then reset_page t;
     if
@@ -240,6 +260,24 @@ let start_block t access scope =
 ;;
 
 let can_begin t access scope = Option.is_none (start_block t access scope)
+
+let fresh_offers t access =
+  Option.value_map access.authored ~default:[] ~f:(Fresh.offers t.fresh)
+;;
+
+let can_begin_fresh t access offer =
+  Option.exists access.authored ~f:(fun fresh -> Fresh.can_start t.fresh fresh offer)
+;;
+
+let fresh_receipt t access = Option.bind access.authored ~f:(Fresh.receipt t.fresh)
+
+let check_fresh_receipt t access =
+  Option.iter access.authored ~f:(Fresh.check_receipt t.fresh)
+;;
+
+let can_open_fresh_receipt t access receipt =
+  Option.exists access.authored ~f:(fun fresh -> Fresh.can_open t.fresh fresh receipt)
+;;
 
 let owns (run : P.Run.t) ~generation key =
   List.exists run.owned_work ~f:(fun work ->
@@ -350,7 +388,9 @@ let present t access =
       page, start_block t access scope, Option.is_some (access.pending ())
   in
   { page
-  ; can_start = Option.is_none start_block
+  ; can_start =
+      Option.is_none start_block
+      || List.exists (fresh_offers t access) ~f:(can_begin_fresh t access)
   ; start_block
   ; check_original
   ; reconciling = t.owner.reconciling
@@ -392,26 +432,37 @@ let act t access ~compact id action =
 ;;
 
 let form t access =
-  Option.bind (snapshot t access) ~f:(fun scope ->
-    Option.filter t.form ~f:(fun (form : Form.t) -> same_basis scope form.basis))
+  if access.input.can_show_draft ()
+  then
+    Option.bind (snapshot t access) ~f:(fun scope ->
+      Option.filter t.form ~f:(fun (form : Form.t) -> same_basis scope form.basis))
+  else None
 ;;
 
 let current t access candidate = Option.exists (form t access) ~f:(phys_equal candidate)
 
 let show t access =
   match snapshot t access with
-  | Some ((_, _, basis) as scope) when can_begin t access scope && Option.is_none t.form
-    ->
-    t.form
-    <- Some
-         { Form.id = Form.Id.create ()
-         ; basis
-         ; mode = Single_turn
-         ; text = ""
-         ; submitting = false
-         ; issue = None
-         };
-    access.input.changed ()
+  | Some ((_, _, basis) as scope) when Option.is_none t.form ->
+    let target =
+      if can_begin t access scope
+      then Some Form.Existing
+      else
+        List.find (fresh_offers t access) ~f:(can_begin_fresh t access)
+        |> Option.map ~f:(fun offer -> Form.Fresh offer)
+    in
+    Option.iter target ~f:(fun target ->
+      t.form
+      <- Some
+           { Form.id = Form.Id.create ()
+           ; basis
+           ; target
+           ; mode = Single_turn
+           ; text = ""
+           ; submitting = false
+           ; issue = None
+           };
+      access.input.changed ())
   | _ -> ()
 ;;
 
@@ -425,9 +476,30 @@ let edit t access form text =
 let choose_mode t access form mode =
   if current t access form && not form.submitting
   then (
-    form.mode <- mode;
+    (match form.target with
+     | Existing -> form.mode <- mode
+     | Fresh selected ->
+       List.find (fresh_offers t access) ~f:(fun offer ->
+         String.equal offer.worker selected.worker && P.Run.Mode.equal mode offer.mode)
+       |> Option.iter ~f:(fun offer -> form.target <- Fresh offer));
+    form.issue <- None;
     access.input.changed ())
 ;;
+
+let choose_target t access form target =
+  let offered =
+    match target with
+    | Form.Existing -> true
+    | Fresh offer -> List.mem (fresh_offers t access) offer ~equal:P.Fresh_run.Offer.equal
+  in
+  if current t access form && (not form.submitting) && offered
+  then (
+    form.target <- target;
+    form.issue <- None;
+    access.input.changed ())
+;;
+
+let existing_block t access = Option.bind (snapshot t access) ~f:(start_block t access)
 
 let dismiss t access form =
   if current t access form && not form.submitting
@@ -439,8 +511,12 @@ let dismiss t access form =
 let can_submit t access (form : Form.t) =
   current t access form
   && (not form.submitting)
-  && (not (String.is_empty (String.strip form.text)))
-  && Option.exists (snapshot t access) ~f:(can_begin t access)
+  &&
+  match form.target with
+  | Existing ->
+    (not (String.is_empty (String.strip form.text)))
+    && Option.exists (snapshot t access) ~f:(can_begin t access)
+  | Fresh offer -> can_begin_fresh t access offer
 ;;
 
 let remember (owner : owner) (receipt : P.Run_receipt.t) =
@@ -490,7 +566,10 @@ let conclude t access form result =
 ;;
 
 let submit t access (form : Form.t) text =
-  if can_submit t access form && not (String.is_empty (String.strip text))
+  if
+    Form.equal_target form.target Existing
+    && can_submit t access form
+    && not (String.is_empty (String.strip text))
   then
     Option.iter (snapshot t access) ~f:(fun (_, _, basis) ->
       if not (Int64.equal form.basis.revision basis.revision)
@@ -533,6 +612,22 @@ let submit t access (form : Form.t) text =
               remember t.owner receipt)
             ~apply:(conclude t access form)
         | Ok () -> ()))
+;;
+
+let submit_fresh t access (form : Form.t) =
+  match form.target, access.authored with
+  | Fresh offer, Some fresh when can_submit t access form ->
+    form.submitting <- true;
+    form.issue <- None;
+    Fresh.start t.fresh fresh offer ~finished:(fun issue ->
+      if current t access form
+      then (
+        match issue with
+        | None -> t.form <- None
+        | Some _ ->
+          form.submitting <- false;
+          form.issue <- issue))
+  | _ -> ()
 ;;
 
 let check_receipt t access =

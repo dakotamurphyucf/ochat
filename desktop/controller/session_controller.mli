@@ -321,6 +321,7 @@ module Selected : sig
          result
 
   val goals : t -> (Agent_client.Goal_controls.t, Agent_protocol.Error.t) result
+  val fresh_runs : t -> (Agent_client.Fresh_runs.t, Agent_protocol.Error.t) result
 
   val recurrences
     :  t

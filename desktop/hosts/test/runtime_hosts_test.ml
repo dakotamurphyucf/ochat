@@ -533,7 +533,10 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
             assert (Controller.State.can_reconnect_verified disconnected);
             assert (Option.is_none (Controller.State.session disconnected));
             assert (not (Controller.Selected.is_current selected));
-            with_controller runtime (Attach_verified observed) ~f:(fun fresh binding -> function
+            with_controller
+              runtime
+              (Attach_verified observed)
+              ~f:(fun fresh binding -> function
               | Ready { projection; mode = Read_write } ->
                 let row =
                   (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
@@ -1337,29 +1340,29 @@ let serve_conversation ?configure ?profile ?prompt_source ?tool_approval ?hold e
       ]
       |> Stdlib.List.to_seq
     | None ->
-    let text = sprintf "Borrowed host completed operation %d." operation in
-    let message : Res.Output_message.t =
-      { role = Assistant
-      ; id = sprintf "borrowed-fixture-message-%d" operation
-      ; status = "completed"
-      ; content = [ { annotations = []; text; _type = "output_text" } ]
-      ; phase = None
-      ; _type = "message"
-      }
-    in
-    let item = Res.Response_stream.Item.Output_message message in
-    [ Res.Response_stream.Output_item_added
-        { item; output_index = 0; type_ = "response.output_item.added" }
-    ; Output_text_delta
-        { item_id = message.id
-        ; output_index = 0
-        ; content_index = 0
-        ; delta = text
-        ; type_ = "response.output_text.delta"
+      let text = sprintf "Borrowed host completed operation %d." operation in
+      let message : Res.Output_message.t =
+        { role = Assistant
+        ; id = sprintf "borrowed-fixture-message-%d" operation
+        ; status = "completed"
+        ; content = [ { annotations = []; text; _type = "output_text" } ]
+        ; phase = None
+        ; _type = "message"
         }
-    ; Output_item_done { item; output_index = 0; type_ = "response.output_item.done" }
-    ]
-    |> Stdlib.List.to_seq
+      in
+      let item = Res.Response_stream.Item.Output_message message in
+      [ Res.Response_stream.Output_item_added
+          { item; output_index = 0; type_ = "response.output_item.added" }
+      ; Output_text_delta
+          { item_id = message.id
+          ; output_index = 0
+          ; content_index = 0
+          ; delta = text
+          ; type_ = "response.output_text.delta"
+          }
+      ; Output_item_done { item; output_index = 0; type_ = "response.output_item.done" }
+      ]
+      |> Stdlib.List.to_seq
   in
   serve ~post_stream ?configure ?profile ?prompt_source env root
 ;;
@@ -1453,6 +1456,49 @@ let on_event ctx state event = match (|state, event|) with
   serve_conversation ~profile ~prompt_source ~tool_approval ~hold env root
 ;;
 
+let serve_fresh_runs env root =
+  let fixture = Eio.Path.(Eio.Stdenv.fs env / root) in
+  let profile : Agent_server.Config.Permission_profile.t =
+    { id = "native-fresh-run.permission"
+    ; tool_default = Ask
+    ; approval_timeout_ms = Some 95_000
+    ; approval_fallback = Deny
+    ; manifest_authorization = Assume_authorized
+    }
+  in
+  let prompt_source =
+    {|<developer>Exercise an explicitly declared child while the parent remains busy.</developer>
+<tool name="researcher" agent="fresh-worker.chatmd" local persistence="optional"/>|}
+  in
+  save
+    Eio.Path.(fixture / "fresh-worker.chatmd")
+    {|<developer>The captured child owns its private workspace read.</developer>
+<tool name="read_file"><read id="private" path="${workspace}"/></tool>
+<script id="native_fresh_worker" language="chatml" kind="moderator" api="extensibility-v1">
+let initial_state = 0
+let on_event ctx state event = match event with
+| `Session_start ->
+  let request = `Object([
+    { key = "root"; value = `String("private") },
+    { key = "file"; value = `String("fresh-worker-value.txt") }]) in
+  let* result = Tool.call("read_file", request) in
+  (match result with
+  | `Error(code) -> Task.fail(code)
+  | `Ok(`String(text)) ->
+    (match String.find(text, "OCHAT-FRESH-NATIVE-VALUE") with
+    | `None -> Task.fail(text)
+    | `Some(_) ->
+      Task.map(Run.finish(`Object([
+        { key = "kind"; value = `String("finish") },
+        { key = "terminal"; value = `Object([{ key = "kind"; value = `String("completed") }]) },
+        { key = "relinquish"; value = `Array([]) }])), fun ignored -> state + 1))
+  | `Ok(_) -> Task.fail("private native result was not text"))
+| _ -> Task.pure(state)
+</script>|};
+  save Eio.Path.(fixture / "fresh-worker-value.txt") "OCHAT-FRESH-NATIVE-VALUE\n";
+  serve_conversation ~profile ~prompt_source ~hold:(Int.equal 2) env root
+;;
+
 (* Acts as another store owner while the packaged app keeps its original live
    client. Readback uses the normal verified daemon path before the new Pair. *)
 let repair_approval env home name =
@@ -1512,6 +1558,8 @@ let () =
       serve_input_workflow env root
     | [ _; "--serve-managed-runs"; root ] when Filename.is_absolute root ->
       serve_managed_runs env root
+    | [ _; "--serve-fresh-runs"; root ] when Filename.is_absolute root ->
+      serve_fresh_runs env root
     | [ _; "--serve-prompt-upgrade"; root ] when Filename.is_absolute root ->
       serve_prompt_upgrade env root
     | [ _; "--repair-approval"; home; name ] when Filename.is_absolute home ->

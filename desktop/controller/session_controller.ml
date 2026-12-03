@@ -1386,6 +1386,7 @@ module Selected = struct
   ;;
 
   let goals t = Client.goals t.client
+  let fresh_runs t = Client.fresh_runs t.client
   let recurrences t = Client.recurrences t.client
   let instructions t = Client.instructions t.client
   let runs t = Client.runs t.client

@@ -372,6 +372,7 @@ let may_own_work owned =
   owned.submitting
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
+  || Runs.has_fresh_receipt_custody owned.runs_owner
   || Desktop_session.may_own_work owned.local
 ;;
 
@@ -381,6 +382,7 @@ let has_receipt_custody owned =
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
   || Context_windows.has_receipt_custody owned.context_windows_owner
   || Instructions.has_receipt_custody owned.instructions_owner
+  || Runs.has_fresh_receipt_custody owned.runs_owner
   || Notes.has_receipt owned.notes_owner
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
@@ -1614,19 +1616,94 @@ let runs_access t : Runs.access =
   in
   let input = input_access t in
   let inspector = D.Entry.inspector t.draft in
+  let visible () = current t && Inspector_state.section_visible inspector Runs in
+  let attachment () =
+    Controller.Selected.acquire (controller ()) ~binding:t.binding
+    |> Result.ok
+    |> Option.map ~f:Controller.Selected.attachment_id
+  in
+  let authored =
+    match t.observation with
+    | Live -> None
+    | Borrowed _ ->
+      let module Fresh = Desktop_fresh_runs in
+      let current () =
+        let open Option.Let_syntax in
+        let%bind () = Option.some_if (visible ()) () in
+        let%bind projection = input.projection () in
+        let%bind attachment = attachment () in
+        let%bind () =
+          match C.Projection.synchronization projection with
+          | Current -> Some ()
+          | Snapshot_required _ -> None
+        in
+        let session =
+          (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
+        in
+        let%bind () =
+          Option.some_if
+            (P.Id.Session.equal session.id (P.Session_ref.session_id (reference t)))
+            ()
+        in
+        let%map parent =
+          P.Fresh_run.Parent.create ~session:(reference t) ~generation:session.generation
+          |> Result.ok
+        in
+        { Fresh.parent; attachment; revision = session.prompt_revision }
+      in
+      let dispatch ~write ~still_selected action ~record ~apply =
+        if write then t.owned.commands <- t.owned.commands + 1;
+        let select () =
+          let%bind.Result selected =
+            Controller.Selected.acquire_current
+              (controller ())
+              ~binding:t.binding
+              ~still_selected
+          in
+          Controller.Selected.fresh_runs selected
+        in
+        let finish outcome =
+          if write then t.owned.commands <- t.owned.commands - 1;
+          record outcome;
+          if still_selected ()
+          then
+            publish_read t ~apply:(fun verified ->
+              if still_selected ()
+              then apply (if Result.is_ok verified then outcome else Fresh.Interrupted))
+        in
+        run
+          t.owned
+          ~f:(fun () ->
+            match select () with
+            | Ok fresh -> Fresh.Response (action fresh)
+            | Error _ -> Fresh.Unsent)
+          ~deliver:(fun result ->
+            finish (Result.ok result |> Option.value ~default:Fresh.Interrupted);
+            Effect.Ignore)
+          ~on_refused:(fun () -> finish Fresh.Unsent)
+      in
+      Some
+        { Fresh.current
+        ; can_offer = input.can_show_draft
+        ; can_start =
+            (fun () ->
+              input.can_show_draft ()
+              && (not t.owned.submitting)
+              && Int.equal t.owned.commands 0)
+        ; changed = input.changed
+        ; dispatch
+        }
+  in
   { input
-  ; visible = (fun () -> current t && Inspector_state.section_visible inspector Runs)
+  ; visible
   ; writer =
       (fun () ->
         input.can_show_draft ()
         && (not (Desktop_session.awaiting_work (local t)))
         && (not t.owned.submitting)
         && Int.equal t.owned.commands 0)
-  ; attachment =
-      (fun () ->
-        Controller.Selected.acquire (controller ()) ~binding:t.binding
-        |> Result.ok
-        |> Option.map ~f:Controller.Selected.attachment_id)
+  ; authored
+  ; attachment
   ; pending =
       (fun () ->
         Option.bind (state t) ~f:(fun state ->
@@ -1693,6 +1770,23 @@ let runs_access t : Runs.access =
 
 let observe_runs t = Runs.observe t.runs (runs_access t)
 let runs t = t.runs, runs_access t
+
+let reveal_run t id =
+  Inspector_state.open_section (D.Entry.inspector t.draft) Runs;
+  Runs.reveal t.runs (runs_access t) id
+;;
+
+let verify_fresh_run t original ~still_selected =
+  let open Result.Let_syntax in
+  let%bind selected =
+    Controller.Selected.acquire_current
+      (Desktop_session.controller (local t))
+      ~binding:t.binding
+      ~still_selected
+  in
+  let%bind fresh = Controller.Selected.fresh_runs selected in
+  C.Fresh_runs.receipt fresh original
+;;
 
 let note_access t : Notes.access =
   let open Result.Let_syntax in
@@ -1795,16 +1889,21 @@ let context_windows_access t : Context_windows.access =
   in
   let basis () =
     Option.bind (advanced_projection t) ~f:(fun (fields, mode) ->
-      Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding:t.binding
+      Controller.Selected.acquire
+        (Desktop_session.controller (local t))
+        ~binding:t.binding
       |> Result.ok
       |> Option.filter ~f:Controller.Selected.is_current
       |> Option.map ~f:(fun selected ->
-        let writer = t.editable && P.Session.equal_attachment_mode mode Owner_read_write in
+        let writer =
+          t.editable && P.Session.equal_attachment_mode mode Owner_read_write
+        in
         let can_enable =
           writer
-          && not t.owned.submitting
-          && not (List.exists fields.permissions ~f:(fun permission ->
-            P.Permission.equal_state permission.state Pending))
+          && (not t.owned.submitting)
+          && (not
+                (List.exists fields.permissions ~f:(fun permission ->
+                   P.Permission.equal_state permission.state Pending)))
           &&
           match fields.session.observed_state with
           | Idle | Stopped -> true
@@ -1818,7 +1917,11 @@ let context_windows_access t : Context_windows.access =
         }))
   in
   let unavailable () =
-    P.Error.create Interrupted ~message:"Recovery window observation was interrupted." ~retryable:true ()
+    P.Error.create
+      Interrupted
+      ~message:"Recovery window observation was interrupted."
+      ~retryable:true
+      ()
   in
   let request ~still_selected action ~deliver =
     let invoke () =
@@ -1852,14 +1955,16 @@ let context_windows_access t : Context_windows.access =
   { visible
   ; basis
   ; changed = (fun () -> publish t)
-  ; open_history = (fun ~close_inspector ->
-      if close_inspector
-      then (
-        Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft);
-        observe_recovery_notes t))
-  ; restore_history = (fun () ->
-      Reading.restore (D.Entry.reading t.draft);
-      if can_show_draft t then t.focus_draft <- true)
+  ; open_history =
+      (fun ~close_inspector ->
+        if close_inspector
+        then (
+          Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft);
+          observe_recovery_notes t))
+  ; restore_history =
+      (fun () ->
+        Reading.restore (D.Entry.reading t.draft);
+        if can_show_draft t then t.focus_draft <- true)
   ; request
   }
 ;;
