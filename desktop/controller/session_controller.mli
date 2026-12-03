@@ -222,14 +222,34 @@ module Selected : sig
   (** Dispatch still requires this exact mounted selection. An optional
       same-controller [receipt_binding] delivers settlement to its app owner
       after view retirement. It grants no authority to send a command.
-      [on_accept] records the validated response for app custody before
+      [on_prepare] records the allocated idempotency key for correlation only.
+      It does not prove dispatch. [on_accept] records the validated response for app custody before
       presentation delivery. It must not yield or publish view state. *)
   val write
     :  t
     -> ?receipt_binding:Binding.t
+    -> ?on_prepare:(Agent_protocol.Idempotency_key.t -> unit)
     -> ?on_accept:('a -> unit)
     -> 'a Agent_client.Reconnect.Selected.write
     -> ('a Outcome.t Request.t, Agent_protocol.Error.t) result
+
+  (** Intentionally send a new message while keeping each reviewed uncertain send
+      available for reconciliation. The supplied tokens must cover exactly the
+      selected controller's outstanding sends. Recheck this set and the caller's
+      non-suspending draft/history consent at admission and after authority
+      verification, immediately before dispatch. A fresh request key is allocated. *)
+  val send_separately
+    :  t
+    -> reviewed:Pending.t list
+    -> still_confirmed:(unit -> bool)
+    -> ?on_prepare:(Agent_protocol.Idempotency_key.t -> unit)
+    -> receipt_binding:Binding.t
+    -> on_accept:(Agent_protocol.Method_result.Send_message.t -> unit)
+    -> Agent_protocol.Pending_input.Timing.t
+    -> Agent_protocol.Session.Message_content.t
+    -> ( Agent_protocol.Method_result.Send_message.t Outcome.t Request.t
+         , Agent_protocol.Error.t )
+         result
 
   val goals : t -> (Agent_client.Goal_controls.t, Agent_protocol.Error.t) result
 

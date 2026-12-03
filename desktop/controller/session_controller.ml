@@ -1033,12 +1033,13 @@ module Selected = struct
     ; client : Client.t
     }
 
-  let acquire controller ~binding =
+  let acquire_if controller ~binding ~eligible =
     let open Result.Let_syntax in
     let%bind () = check_binding controller binding in
     let%bind manager, _, _ = ready controller in
     let still_selected () =
       Binding.active binding
+      && eligible ()
       && Option.exists controller.manager ~f:(phys_equal manager)
       &&
       match current controller with
@@ -1047,6 +1048,10 @@ module Selected = struct
     in
     let%map client = C.Reconnect.select manager ~still_selected in
     { controller; binding; client }
+  ;;
+
+  let acquire controller ~binding =
+    acquire_if controller ~binding ~eligible:(fun () -> true)
   ;;
 
   let reference t = Client.reference t.client
@@ -1107,10 +1112,17 @@ module Selected = struct
     | Start_run _ -> ()
   ;;
 
-  let write t ?receipt_binding ?(on_accept = ignore) command =
+  let write_if
+        t
+        ~admitted
+        ?receipt_binding
+        ?(on_prepare = ignore)
+        ?(on_accept = ignore)
+        command
+    =
     let open Result.Let_syntax in
     let kind = mutation command in
-    if has_pending t.controller kind
+    if not (admitted ())
     then Error (unresolved ())
     else (
       let binding, still_current =
@@ -1121,9 +1133,11 @@ module Selected = struct
       let%bind () = check_binding t.controller binding in
       let%bind prepared = Client.prepare t.client command in
       let key = Client.key prepared in
+      on_prepare key;
       admit t.controller ~binding ?still_current (fun _ ->
         match verify_admission t.controller with
         | Error failure -> Outcome.Rejected failure
+        | Ok () when not (admitted ()) -> Outcome.Rejected (unresolved ())
         | Ok () ->
           let before = Client.pending_commands t.client in
           run_mutation t.controller (fun () ->
@@ -1138,6 +1152,54 @@ module Selected = struct
               ~before
               ~pending:(fun () -> Client.pending_commands t.client)
               result)))
+  ;;
+
+  let write t ?receipt_binding ?on_prepare ?on_accept command =
+    write_if
+      t
+      ~admitted:(fun () -> not (has_pending t.controller (mutation command)))
+      ?receipt_binding
+      ?on_prepare
+      ?on_accept
+      command
+  ;;
+
+  let send_separately
+        t
+        ~reviewed
+        ~still_confirmed
+        ?on_prepare
+        ~receipt_binding
+        ~on_accept
+        timing
+        content
+    =
+    let admitted () =
+      let outstanding =
+        List.filter (Session_intent.all t.controller.intents) ~f:Pending.is_send
+      in
+      (* Each token identifies one original retained command. A receipt settlement
+         or another lost reply invalidates the review of that exact set. *)
+      (not t.controller.unverified_command)
+      && (not (List.is_empty reviewed))
+      && List.for_all reviewed ~f:(List.mem outstanding ~equal:phys_equal)
+      && List.for_all outstanding ~f:(List.mem reviewed ~equal:phys_equal)
+      && still_confirmed ()
+    in
+    (* The physical connection may wait for its request lock after preparation.
+       Its selected lane rechecks this consent under that lock before writing. *)
+    let%bind.Result () = if admitted () then Ok () else Error (unresolved ()) in
+    let%bind.Result guarded =
+      acquire_if t.controller ~binding:t.binding ~eligible:(fun () ->
+        is_current t && admitted ())
+    in
+    write_if
+      guarded
+      ~admitted
+      ~receipt_binding
+      ?on_prepare
+      ~on_accept
+      (Client.Send (timing, content))
   ;;
 
   let goals t = Client.goals t.client

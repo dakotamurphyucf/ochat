@@ -344,9 +344,12 @@ let conversation t hosts window reference (context : Workbench.context) resource
                     ()
                 ] )
           ])
-      | Runs | Goals | Schedules | Skills | Recovery -> None
+      | Recovery ->
+        Option.filter (Mounted.send_receipt_rows mounted) ~f:(Fn.non List.is_empty)
+      | Runs | Goals | Schedules | Skills -> None
     in
     Conversation.render
+      ~delivery_actions:(Mounted.send_shelf_actions mounted)
       ~layout:context.layout
       ~resources
       ~identity
@@ -576,7 +579,9 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           | Conversation _ | Selected_conversation _ ->
             let stop =
               Option.bind (State.mounted t) ~f:(fun mounted ->
-                Mounted.stop_review mounted ~compact)
+                Option.first_some
+                  (Mounted.send_review mounted ~compact)
+                  (Mounted.stop_review mounted ~compact))
             in
             Option.first_some
               stop

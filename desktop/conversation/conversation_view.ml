@@ -620,6 +620,7 @@ let composer_shelf
       ~projection
       ~composer
       ~actions
+      ~delivery_actions
       ~notice
       ~configuration_shortcut
       ~(input : Conversation_input_view.t)
@@ -838,6 +839,14 @@ let composer_shelf
       (Option.to_list status
        @ List.map notices ~f:(notice_view ~resources)
        @ recovery
+       @ (match delivery_actions with
+          | [] -> []
+          | actions ->
+            [ View.row
+                ~style:(style [ Wrap Wrap; Gap (px 5.) ])
+                (List.map actions ~f:(fun (label, on_press) ->
+                   Theme.button ~compact:true ~kind:Quiet ~label ~on_press ()))
+            ])
        @ Option.to_list
            (Option.map input.review ~f:(fun on_press ->
               Theme.button
@@ -886,6 +895,7 @@ let render
       ~actions
       ~reading
       ~notice
+      ?(delivery_actions = [])
       ?stop_session
       ?edit_history
       ?continue_history
@@ -1001,6 +1011,7 @@ let render
           ~composer
           ~actions
           ~notice
+          ~delivery_actions
           ~configuration_shortcut
           ~input
       ]

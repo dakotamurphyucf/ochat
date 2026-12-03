@@ -32,11 +32,8 @@ type feedback =
   | General of notice
   | Deferred of P.Method_result.Send_message.t
 
-type submission =
-  { draft : D.Entry.t
-  ; edit : D.Entry.edit
-  ; mutable sent : bool
-  }
+module Send_recovery = Desktop_send_recovery
+module Attempt = Send_recovery.Attempt
 
 type owned =
   { mutable local : Desktop_session.t
@@ -51,7 +48,8 @@ type owned =
   ; mutable view : t option
   ; mutable notice : feedback option
   ; mutable submitting : bool
-  ; mutable uncertain_submission : submission option
+  ; recovery : Send_recovery.t
+  ; mutable last_settled : (Attempt.t * Send_recovery.settlement) option
   ; mutable commands : int
   ; mutable cancelling : bool
   ; configuration_owner : Desktop_configuration.owner
@@ -73,11 +71,13 @@ and t =
   ; draft : D.Entry.t
   ; window : App.Window.t
   ; observation : observation
+  ; mutable focus_draft : (unit -> Workbench.action) option
   ; mutable clear : clear option
-  ; mutable pending_clear : submission option
+  ; mutable pending_clear : Attempt.t option
   ; mutable history_page : C.Session_handle.history_page option
   ; mutable history_reveal : P.History.Window_request.anchor option
   ; mutable history_pending : bool
+  ; delivery : Desktop_delivery.t
   ; lifecycle : Desktop_lifecycle_control.t
   ; input_workflow : Input_workflow.t
   ; configuration : Desktop_configuration.t
@@ -97,7 +97,8 @@ let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~descri
   ; view = None
   ; notice = None
   ; submitting = false
-  ; uncertain_submission = None
+  ; recovery = Send_recovery.create ()
+  ; last_settled = None
   ; commands = 0
   ; cancelling = false
   ; configuration_owner = Desktop_configuration.own ()
@@ -126,11 +127,13 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
          | None -> Live
          | Some verify_read ->
            Borrowed { state = ref (Desktop_session.state owned.local); verify_read })
+    ; focus_draft = None
     ; clear = None
     ; pending_clear = None
     ; history_page = None
     ; history_reveal = None
     ; history_pending = false
+    ; delivery = Desktop_delivery.create ()
     ; lifecycle = Desktop_lifecycle_control.create ()
     ; input_workflow = Input_workflow.create ()
     ; configuration = Desktop_configuration.mount owned.configuration_owner
@@ -150,7 +153,9 @@ let current t =
             not (Int.equal expected shown.P.Session.generation))))
 ;;
 
-let clear_saved { draft; edit; sent = _ } =
+let clear_saved original =
+  let draft = Attempt.draft original in
+  let edit = Attempt.edit original in
   if D.Entry.matches_edit draft edit
   then Option.iter (D.Entry.stamp draft) ~f:(D.Entry.clear_if_unchanged draft)
 ;;
@@ -161,6 +166,8 @@ let retire t =
     t.owned.view <- None;
     Controller.Binding.close t.binding;
     Option.iter t.pending_clear ~f:clear_saved);
+  Desktop_delivery.suspend t.delivery;
+  t.focus_draft <- None;
   t.clear <- None;
   t.pending_clear <- None;
   t.history_page <- None;
@@ -211,6 +218,7 @@ let refresh_observation t =
 ;;
 
 let suspend_observation t =
+  Desktop_delivery.suspend t.delivery;
   Desktop_configuration.hide t.configuration;
   match t.observation with
   | Live -> ()
@@ -242,14 +250,14 @@ let close owned = Desktop_session.close owned.local
 let may_own_work owned =
   owned.submitting
   || owned.commands <> 0
-  || Option.is_some owned.uncertain_submission
+  || (not (List.is_empty (Send_recovery.originals owned.recovery)))
   || Desktop_session.may_own_work owned.local
 ;;
 
 let has_receipt_custody owned =
   owned.submitting
   || owned.commands <> 0
-  || Option.is_some owned.uncertain_submission
+  || (not (List.is_empty (Send_recovery.originals owned.recovery)))
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
 
@@ -275,18 +283,12 @@ let renew owned session =
   Desktop_session.carry_work session ~from:previous;
   owned.local <- session;
   owned.notice <- None;
-  Option.iter owned.uncertain_submission ~f:(fun original ->
-    if original.sent
+  List.iter (Send_recovery.originals owned.recovery) ~f:(fun retained ->
+    let original = Send_recovery.attempt retained in
+    if Attempt.sent original
     then (
       clear_saved original;
-      owned.uncertain_submission <- None)
-    else if
-      Option.exists (Desktop_session.state session) ~f:(fun state ->
-        let pending_send =
-          List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send
-        in
-        not (Controller.State.fenced_command state || pending_send))
-    then owned.uncertain_submission <- None);
+      Send_recovery.retire owned.recovery retained));
   previous
 ;;
 
@@ -325,7 +327,7 @@ let notice t =
          ; tone = Attention
          }
      | view ->
-       (match feedback t view, t.owned.uncertain_submission with
+       (match feedback t view, List.hd (Send_recovery.originals t.owned.recovery) with
         | None, Some _ ->
           let detail =
             if List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send
@@ -395,13 +397,25 @@ let queueing t =
     | _ -> false)
 ;;
 
+let reviewed_sends t =
+  Option.bind (state t) ~f:(fun state ->
+    match Controller.State.view state with
+    | Ready { mode = Owner_read_write | Read_write; _ } ->
+      Send_recovery.reviewed t.owned.recovery (Controller.State.pending state)
+    | _ -> None)
+;;
+
 let can_send mounted =
   mounted.editable
   && can_show_draft mounted
   && (not (is_submitting mounted))
   && Option.is_none mounted.pending_clear
-  && Option.is_none mounted.owned.uncertain_submission
-  && Desktop_session.may_send (local mounted)
+  &&
+  if List.is_empty (Send_recovery.originals mounted.owned.recovery)
+  then Desktop_session.may_send (local mounted)
+  else
+    Option.exists (reviewed_sends mounted) ~f:(fun reviewed ->
+      Desktop_session.may_send_separately (local mounted) ~reviewed)
 ;;
 
 let can_start mounted =
@@ -479,7 +493,7 @@ let clear_editor editor expected =
 let settle_pending_clear t =
   match t.pending_clear with
   | Some original when current t ->
-    let matches () = D.Entry.matches_edit t.draft original.edit in
+    let matches () = D.Entry.matches_edit t.draft (Attempt.edit original) in
     if not (matches ())
     then (
       t.pending_clear <- None;
@@ -552,11 +566,16 @@ let observe_draft t ~window ~editor event =
   settle_pending_clear t
 ;;
 
-let set_editor t editor = if current t then t.clear <- Some (clear_editor editor)
+let set_editor t editor =
+  if current t
+  then (
+    t.clear <- Some (clear_editor editor);
+    t.focus_draft <- Some (fun () -> Effect.map (Editor.focus editor) ~f:ignore))
+;;
 
-let clear_submission owned (original : submission) =
+let clear_submission owned (original : Attempt.t) =
   match owned.view with
-  | Some view when phys_equal view.draft original.draft ->
+  | Some view when phys_equal view.draft (Attempt.draft original) ->
     view.pending_clear <- Some original;
     settle_pending_clear view
   | _ ->
@@ -579,70 +598,112 @@ let submit_with_observation t submission ~window ~deferred =
       then (
         let snapshot = Input.Expert.submission_snapshot submission in
         D.Entry.update t.draft snapshot;
-        let original = { draft = t.draft; edit = D.Entry.edit t.draft; sent = false } in
+        let original = Attempt.create t.draft ~text in
         let timing =
           if queueing t
           then D.Entry.timing t.draft
           else P.Pending_input.Timing.Safe_boundary
         in
-        owned.submitting <- true;
-        owned.notice <- None;
-        publish t;
-        run
-          owned
-          ~f:(fun () ->
-            (* The native submit event is queued. A retired view has not
+        let reviewed = reviewed_sends t in
+        let history_basis () =
+          Option.bind (state t) ~f:(fun state ->
+            match Controller.State.view state with
+            | Ready { projection; mode = Owner_read_write | Read_write } ->
+              Some projection
+            | _ -> None)
+        in
+        let basis =
+          Option.bind reviewed ~f:(fun _ ->
+            Option.map (history_basis ()) ~f:C.Projection.history_basis)
+        in
+        let current_draft () =
+          current t
+          && (not (App.Window.is_closed window))
+          && D.Entry.matches_edit t.draft (Attempt.edit original)
+          && Option.equal (List.equal phys_equal) reviewed (reviewed_sends t)
+          && (Option.is_none reviewed
+              || Option.exists basis ~f:(fun basis ->
+                Option.exists (history_basis ()) ~f:(fun projection ->
+                  C.Projection.same_history_basis projection basis)))
+        in
+        let dispatch () =
+          if current_draft () && can_send t
+          then (
+            owned.submitting <- true;
+            owned.notice <- None;
+            publish t;
+            run
+              owned
+              ~f:(fun () ->
+                (* The native submit event is queued. A retired view has not
                admitted an action until this fiber starts. *)
-            if current t
-            then
-              Some
-                (Desktop_session.submit
-                   owned.local
-                   ~view:t.binding
-                   ~timing
-                   ~on_sent:(fun () -> original.sent <- true)
-                   text)
-            else None)
-          ~deliver:(fun result ->
-            owned.submitting <- false;
-            owned.changed ();
-            match result with
-            | Ok None -> Effect.Ignore
-            | Ok (Some (Submitted (Accepted receipt))) when original.sent ->
-              (match receipt.disposition with
-               | Started -> ()
-               | Deferred ->
-                 owned.notice <- Some (Deferred receipt);
-                 deferred ();
-                 owned.changed ());
-              clear_submission owned original
-            | Ok (Some Send_unverified) when original.sent ->
-              clear_submission owned original
-            | Ok (Some (Submitted (Uncertain _) | Send_unverified)) ->
-              owned.uncertain_submission <- Some original;
-              set_notice
-                owned
-                ~title:"Message outcome unknown"
-                ~tone:Attention
-                "Check the original receipt before sending again.";
-              Effect.Ignore
-            | Ok (Some (Start_uncertain _)) ->
-              set_notice
-                owned
-                ~title:"Start outcome unknown"
-                ~tone:Attention
-                "The draft remains. Check the original start receipt.";
-              Effect.Ignore
-            | Ok (Some (Submitted (Rejected error) | Start_failed error)) ->
-              failed owned ~title:"Message was not sent" error;
-              Effect.Ignore
-            | Ok (Some (Retired | Submitted _)) | Error _ ->
-              set_notice
-                owned
-                ~title:"Message outcome unavailable"
-                ~tone:Attention
-                "The draft remains. Reopen this session to check the latest history.";
-              Effect.Ignore))))
+                if current_draft ()
+                then
+                  Some
+                    (Desktop_session.submit
+                       owned.local
+                       ~view:t.binding
+                       ~timing
+                       ?separate:
+                         (Option.map reviewed ~f:(fun tokens -> tokens, current_draft))
+                       ~on_prepare:(Attempt.prepared original)
+                       ~on_sent:(fun () -> Attempt.mark_sent original)
+                       text)
+                else None)
+              ~deliver:(fun result ->
+                owned.submitting <- false;
+                owned.changed ();
+                match result with
+                | Ok None -> Effect.Ignore
+                | Ok (Some (Submitted (Accepted receipt))) when Attempt.sent original ->
+                  (match receipt.disposition with
+                   | Started -> ()
+                   | Deferred ->
+                     owned.notice <- Some (Deferred receipt);
+                     deferred ();
+                     owned.changed ());
+                  clear_submission owned original
+                | Ok (Some Send_unverified) when Attempt.sent original ->
+                  clear_submission owned original
+                | Ok (Some (Submitted (Uncertain _) | Send_unverified)) ->
+                  Send_recovery.retain owned.recovery original;
+                  set_notice
+                    owned
+                    ~title:"Message outcome unknown"
+                    ~tone:Attention
+                    "Check the original receipt before sending again.";
+                  Effect.Ignore
+                | Ok (Some (Start_uncertain _)) ->
+                  set_notice
+                    owned
+                    ~title:"Start outcome unknown"
+                    ~tone:Attention
+                    "The draft remains. Check the original start receipt.";
+                  Effect.Ignore
+                | Ok (Some (Submitted (Rejected error) | Start_failed error)) ->
+                  failed owned ~title:"Message was not sent" error;
+                  Effect.Ignore
+                | Ok (Some (Retired | Submitted _)) | Error _ ->
+                  set_notice
+                    owned
+                    ~title:"Message outcome unavailable"
+                    ~tone:Attention
+                    "The draft remains. Reopen this session to check the latest history.";
+                  Effect.Ignore))
+        in
+        if
+          Option.is_some reviewed
+          && List.exists (Send_recovery.originals owned.recovery) ~f:(fun o ->
+            String.equal
+              (String.strip (Attempt.text (Send_recovery.attempt o)))
+              (String.strip text))
+        then
+          Desktop_delivery.separate
+            t.delivery
+            ~current:current_draft
+            ~confirm:(fun () -> Effect.of_thunk dispatch)
+            ~changed:owned.changed
+        else dispatch ())))
 ;;
 
 let offer t ~retain ~request ~deliver =
@@ -767,18 +828,19 @@ let reattach t =
     ~f:Fn.id
 ;;
 
-let reconcile t =
+let reconcile_original t original =
   Effect.bind
     (Effect.of_thunk (fun () ->
        let pending =
          Option.bind (state t) ~f:(fun state ->
            let pending = general_receipts t state in
-           if Option.is_some t.owned.uncertain_submission
-           then
+           match original with
+           | Some selected ->
+             List.find pending ~f:(Attempt.matches (Send_recovery.attempt selected))
+           | None ->
              Option.first_some
                (List.find pending ~f:Controller.Pending.is_send)
-               (List.hd pending)
-           else List.hd pending)
+               (List.hd pending))
        in
        match pending with
        | Some pending when current t ->
@@ -791,25 +853,35 @@ let reconcile t =
                ~binding:(Desktop_session.binding local)
                pending)
            ~deliver:(fun result ->
+             let observe observed =
+               Option.iter
+                 (Send_recovery.find t.owned.recovery pending)
+                 ~f:(fun original -> Send_recovery.observe original observed)
+             in
              match Result.join result with
              | Error error ->
+               observe Unavailable;
                failed t.owned ~title:"Receipt unavailable" error;
                Effect.Ignore
-             | Ok (Committed (Sent_message { session_id; mutation; _ }))
+             | Ok (Committed (Sent_message { session_id; mutation; history_id; _ }))
                when P.Id.Session.equal
                       session_id
                       (P.Session_ref.session_id t.owned.reference) ->
                Desktop_session.note_mutation (local t) mutation;
-               let unresolved = t.owned.uncertain_submission in
-               t.owned.uncertain_submission <- None;
+               let unresolved = Send_recovery.find t.owned.recovery pending in
+               Option.iter unresolved ~f:(fun original ->
+                 t.owned.last_settled
+                 <- Some (Send_recovery.attempt original, Accepted history_id);
+                 Send_recovery.retire t.owned.recovery original);
                set_notice
                  t.owned
                  ~title:"Message accepted"
                  ~tone:Success
                  "The host confirmed the original message.";
                (match unresolved with
-                | Some original -> clear_submission t.owned original
-                | None -> Effect.Ignore)
+                | Some original when not (Send_recovery.is_aside original) ->
+                  clear_submission t.owned (Send_recovery.attempt original)
+                | Some _ | None -> Effect.Ignore)
              | Ok (Committed committed) ->
                (match committed with
                 | Session_mutation { session_id; mutation }
@@ -825,11 +897,18 @@ let reconcile t =
                  "The host confirmed the original request.";
                Effect.Ignore
              | Ok (Failed error) ->
-               if Controller.Pending.is_send pending
-               then t.owned.uncertain_submission <- None;
+               Option.iter
+                 (Send_recovery.find t.owned.recovery pending)
+                 ~f:(fun original ->
+                   t.owned.last_settled
+                   <- Some
+                        ( Send_recovery.attempt original
+                        , Rejected (t.owned.describe_error error) );
+                   Send_recovery.retire t.owned.recovery original);
                failed t.owned ~title:"Original request failed" error;
                Effect.Ignore
              | Ok (Pending _) ->
+               observe Processing;
                set_notice
                  t.owned
                  ~title:"Request still pending"
@@ -837,6 +916,7 @@ let reconcile t =
                  "Check this receipt again after the host settles.";
                Effect.Ignore
              | Ok Missing ->
+               observe Missing;
                set_notice
                  t.owned
                  ~title:"No receipt found"
@@ -844,6 +924,7 @@ let reconcile t =
                  "The original outcome remains unknown.";
                Effect.Ignore
              | Ok Unavailable ->
+               observe Unavailable;
                set_notice
                  t.owned
                  ~title:"Receipt unavailable"
@@ -854,7 +935,9 @@ let reconcile t =
     ~f:Fn.id
 ;;
 
-let read_history t ~position ~reveal ~failure =
+let reconcile t = reconcile_original t None
+
+let read_history ?(on_read = ignore) t ~position ~reveal ~failure =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match position () with
@@ -885,6 +968,7 @@ let read_history t ~position ~reveal ~failure =
                                  anchor.content_revision)) ->
                  t.history_page <- Some page;
                  t.history_reveal <- reveal;
+                 on_read page;
                  reconcile_history_page t;
                  publish t
                | Ok _ ->
@@ -922,6 +1006,54 @@ let latest t =
       t.history_page <- None;
       Reading.latest (D.Entry.reading t.draft)))
 ;;
+
+let receipt_writer_state t =
+  Option.filter (state t) ~f:(fun state ->
+    t.editable
+    &&
+    match Controller.State.view state with
+    | Ready { mode = Owner_read_write | Read_write; _ } -> true
+    | _ -> false)
+;;
+
+let delivery_access t : Desktop_delivery.access =
+  { state = (fun () -> receipt_writer_state t)
+  ; host = host_name t
+  ; recovery = t.owned.recovery
+  ; last_settled = (fun () -> t.owned.last_settled)
+  ; history_status = Desktop_session.history_page_status (local t)
+  ; read_latest =
+      (fun ~current ~on_read ->
+        read_history
+          t
+          ~position:(fun () ->
+            Option.some_if (current ()) P.History.Window_request.Latest)
+          ~reveal:None
+          ~failure:"Latest history unavailable"
+          ~on_read)
+  ; read_at = read_at t
+  ; reveal_latest = (fun () -> Reading.latest (D.Entry.reading t.draft))
+  ; publish_read = (fun ~apply -> publish_read t ~apply)
+  ; reconcile = (fun original -> reconcile_original t (Some original))
+  ; after_aside =
+      (fun () ->
+        Inspector_state.close (D.Entry.inspector t.draft);
+        set_notice
+          t.owned
+          ~title:"Original message set aside"
+          ~tone:Attention
+          "The original outcome is unknown. Its receipt remains available in Recovery.";
+        Option.iter t.focus_draft ~f:(fun focus -> Effect.Expert.handle (focus ())))
+  ; changed = t.owned.changed
+  }
+;;
+
+let send_review t ~compact =
+  Desktop_delivery.sheet t.delivery ~compact ~changed:t.owned.changed
+;;
+
+let send_receipt_rows t = Desktop_delivery.rows t.delivery (delivery_access t)
+let send_shelf_actions t = Desktop_delivery.shelf_actions t.delivery (delivery_access t)
 
 let input_access t : Input_workflow.access =
   let current_projection () =
