@@ -41,7 +41,13 @@ let select (state : Session_state.t) ~session ~principal_id ~goal_id ~now =
     | Ok None | Error _ -> None
   in
   let%bind () =
-    match Goal_charge_admission.prepare state ~attribution:(Some attribution) ~now ~dimension:Host_turn with
+    match
+      Goal_charge_admission.prepare
+        state
+        ~attribution:(Some attribution)
+        ~now
+        ~dimension:Host_turn
+    with
     | Ok (Ready _) -> Some ()
     | Ok (Unbound | Deferred _ | Held _) | Error _ -> None
   in

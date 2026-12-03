@@ -202,7 +202,10 @@ module Receipt_query = struct
     }
 
   let of_intent (intent : Intent.t) =
-    { selection = intent.selection; key = intent.key; request_sha256 = Intent.digest intent }
+    { selection = intent.selection
+    ; key = intent.key
+    ; request_sha256 = Intent.digest intent
+    }
   ;;
 
   let to_json t =
