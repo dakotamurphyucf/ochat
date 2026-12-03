@@ -163,8 +163,8 @@ let inspection t access =
 let confirmed owner (view : W.View.t) =
   match owner.mutation with
   | Awaiting receipt
-    when Int.equal view.generation receipt.generation
-         && Int64.(view.summary.revision >= receipt.revision) -> owner.mutation <- Clear
+    when (not (Int.equal view.generation receipt.generation))
+         || Int64.(view.summary.revision >= receipt.revision) -> owner.mutation <- Clear
   | _ -> ()
 ;;
 
@@ -525,7 +525,10 @@ type ready =
 
 type presentation =
   | Checking
-  | Unavailable of string
+  | Unavailable of
+      { message : string
+      ; can_retry : bool
+      }
   | Ready of ready
 
 let present t access =
@@ -533,7 +536,12 @@ let present t access =
   | None ->
     (match t.observation, available access with
      | Rejected (basis, error), Some current when equal_basis basis current ->
-       Unavailable (message error)
+       let can_retry =
+         match error.code with
+         | Method_not_found | Incompatible_protocol -> false
+         | _ -> true
+       in
+       Unavailable { message = message error; can_retry }
      | _ -> Checking)
   | Some (basis, view) ->
     let selected = Package.selected view in

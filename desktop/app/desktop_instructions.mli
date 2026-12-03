@@ -74,7 +74,10 @@ type ready =
 
 type presentation =
   | Checking
-  | Unavailable of string
+  | Unavailable of
+      { message : string
+      ; can_retry : bool
+      }
   | Ready of ready
 
 val present : t -> access -> presentation

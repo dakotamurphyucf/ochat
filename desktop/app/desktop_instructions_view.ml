@@ -51,7 +51,13 @@ let button ~resources ~icon ~enabled ~label action =
     Style.merge
       [ Theme.button_style ~kind:Default ~compact:false
       ; style
-          [ Min_height (px 30.); Padding_left (px 8.); Padding_right (px 8.); Radius 6. ]
+          [ Min_height (px 30.)
+          ; Padding_top (px 3.)
+          ; Padding_bottom (px 3.)
+          ; Padding_left (px 8.)
+          ; Padding_right (px 8.)
+          ; Radius 6.
+          ]
       ]
   in
   View.button_with_content
@@ -116,6 +122,7 @@ let disclosure ~key:disclosure_key ~enabled ~label ~preview action =
   View.disclosure_with_header
     ~key:disclosure_key
     ~style:(gap 2.)
+    ~header_style:(style [ Direction Row_reverse; Gap (px 0.) ])
     ~label
     ~expanded
     ~hidden:Unmount
@@ -227,7 +234,7 @@ let card t access ~resources ~show_refresh ~ready (card : Model.card) =
         | [ member ] -> " · " ^ Filename.basename (member_path member)
         | _ -> ""
       in
-      muted ("Captured " ^ short capture.capture_id ^ described)
+      muted ("Captured sha256 " ^ short capture.capture_id ^ described)
       :: disclosures
            ~enabled:ready.can_preview
            ~label:"Read captured snapshot"
@@ -302,11 +309,12 @@ let rows mounted ~resources =
   let body =
     match Model.present t access with
     | Checking -> [ key "checking-instructions", muted "Checking instruction packages…" ]
-    | Unavailable why ->
+    | Unavailable { message; can_retry } ->
       [ ( key "unavailable-instructions"
         , View.column
             ~style:(gap 8.)
-            [ text ~tone:Secondary ~size:13. why; row [ refresh ~enabled:true ] ] )
+            ([ text ~tone:Secondary ~size:13. message ]
+             @ if can_retry then [ row [ refresh ~enabled:true ] ] else []) )
       ]
     | Ready ready ->
       let single = Int.equal (List.length ready.cards) 1 in

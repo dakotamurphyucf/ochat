@@ -188,6 +188,10 @@ def drive(binary, fixture, output, dimensions, sandbox, endpoint, set_online, pr
         card_press(mac, child, REPOSITORY, ACTIVATE)
         wait(lambda: selected(REPOSITORY) and not contains(REPOSITORY_TEXT),
              "verified selection without an implicit preview", child)
+        card_press(mac, child, REPOSITORY, CAPTURE)
+        card_press(mac, child, REPOSITORY, READ)
+        wait(lambda: contains(REPOSITORY_TEXT), "the selected package and its expanded capture", child)
+        capture("skills-selected-capture")
         panel_press(mac, child, REFRESH)
         wait(lambda: card_has(mac, RELEASE, CAPTURE), "rediscovery before adding another skill", child)
         activate(RELEASE)
