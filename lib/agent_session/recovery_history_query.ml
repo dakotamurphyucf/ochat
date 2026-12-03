@@ -52,7 +52,7 @@ let action t = t.action
 let digest t = t.digest
 
 let wire_limits max_bytes =
-  P.Recovery_wire.limits ~max_bytes ~max_fields:2048 ~max_nodes:65_536
+  P.Recovery_history_request.Wire.limits ~max_bytes ~max_fields:2048 ~max_nodes:65_536
 ;;
 
 let of_request ?(include_image_parts = false) (request : P.Recovery_history_request.t) =
@@ -98,7 +98,7 @@ let of_request ?(include_image_parts = false) (request : P.Recovery_history_requ
       ]
   in
   let%map.Result _ =
-    P.Recovery_wire.measure ~limits:(wire_limits max_encoded_bytes) query
+    P.Recovery_history_request.Wire.measure ~limits:(wire_limits max_encoded_bytes) query
   in
   let digest = Digest.of_contents (Jsonaf.to_string query) ~checkpoint:(fun () -> ()) in
   { source
@@ -176,9 +176,11 @@ module Continuation = struct
 
   let of_json json =
     let open Result.Let_syntax in
-    let%bind _ = P.Recovery_wire.measure ~limits:(wire_limits max_cursor_bytes) json in
+    let%bind _ =
+      P.Recovery_history_request.Wire.measure ~limits:(wire_limits max_cursor_bytes) json
+    in
     let%bind fields =
-      P.Recovery_wire.fields
+      P.Recovery_history_request.Wire.fields
         json
         [ "query"
         ; "basis"
@@ -347,7 +349,8 @@ let render t basis page ~sign =
   in
   let limits = wire_limits t.max_reply_bytes in
   let%bind _ =
-    P.Recovery_wire.measure ~limits json |> Result.map_error ~f:(fun _ -> Reply_limit)
+    P.Recovery_history_request.Wire.measure ~limits json
+    |> Result.map_error ~f:(fun _ -> Reply_limit)
   in
   if String.length (Jsonaf.to_string json) > t.max_reply_bytes
   then Error Reply_limit
@@ -415,7 +418,7 @@ let visit t basis ~start ~checkpoint ~read =
             | Error _ as error -> error
             | Ok None -> loop advance
             | Ok (Some json) ->
-              (match P.Recovery_wire.measure ~limits json with
+              (match P.Recovery_history_request.Wire.measure ~limits json with
                | Error _ when position = start -> Error Reply_limit
                | Error _ -> Ok { page with reason = Some Reply_bytes }
                | Ok size when size > t.max_reply_bytes - page.bytes ->

@@ -51,3 +51,18 @@ val result
   :  Agent_protocol.Host_invocation.context
   -> binding:Chat_response.Tool_capability.binding
   -> result_selection option
+
+module Approval : sig
+  type t
+
+  val prepare
+    :  Agent_protocol.Invocation.t
+    -> binding:Chat_response.Tool_capability.binding
+    -> (t, Agent_protocol.Error.t) result
+
+  val identity
+    :  t
+    -> store:Agent_store.Session_store.t
+    -> profile_revision:string
+    -> (string, Agent_protocol.Error.t) result
+end

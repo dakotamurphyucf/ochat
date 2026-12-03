@@ -1921,25 +1921,18 @@ let check_extension_native actor_ref profile invocation =
   actor, state
 ;;
 
+module Protected_approval = Agent_session.Native_tool_dispatch.Protected_approval
+
 type extension_native_approval_input =
   | Ordinary of Jsonaf.t
-  | Protected of Jsonaf.t
+  | Protected of Protected_approval.t
 
 let extension_native_approval_input (invocation : Agent_protocol.Invocation.t) binding =
-  let module C = Chat_response.Tool_capability in
-  let module H = Agent_protocol.Host_invocation in
-  match C.result_contract binding with
+  match Chat_response.Tool_capability.result_contract binding with
   | Native_output | Invocation_v1 -> Ok (Ordinary invocation.context.input)
   | Protected_recovery_v1 ->
-    let open Result.Let_syntax in
-    let%bind call = H.of_conversation invocation in
-    let%map input =
-      Agent_session.Protected_native_call.input (H.context call) ~binding
-      |> Result.of_option
-           ~error:
-             (unavailable Permission_denied "protected approval input is unavailable")
-    in
-    Protected input
+    Protected_approval.prepare invocation ~binding
+    |> Result.map ~f:(fun stamp -> Protected stamp)
 ;;
 
 let extension_native_permission_identity
@@ -1949,12 +1942,12 @@ let extension_native_permission_identity
       binding
       input
   =
-  let context = invocation.context in
-  let resource_fingerprint =
-    Chat_response.Tool_capability.permission_fingerprint binding
-  in
   match input with
   | Ordinary input ->
+    let context = invocation.context in
+    let resource_fingerprint =
+      Chat_response.Tool_capability.permission_fingerprint binding
+    in
     String.concat
       ~sep:"\000"
       [ "ochat.native-permission.v2"
@@ -1966,18 +1959,11 @@ let extension_native_permission_identity
       ]
     |> Chatmd_shell_spec.Source_ref.digest
     |> Result.return
-  | Protected input ->
-    Agent_store.Session_store.protected_approval_identity
-      t.store
-      ~session_id:context.session_id
-      ~generation:context.generation
+  | Protected stamp ->
+    Protected_approval.identity
+      stamp
+      ~store:t.store
       ~profile_revision:profile.revision_digest
-      ~tool_name:context.tool_name
-      ~tool_revision:context.implementation_revision
-      ~resource_fingerprint
-      ~input
-    |> Result.map_error ~f:(fun _ ->
-      unavailable Permission_denied "protected approval identity is unavailable")
 ;;
 
 let authorize_extension_native t actor_ref profile native invocation binding =
