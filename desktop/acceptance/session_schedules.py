@@ -490,11 +490,14 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         wait(lambda: enabled("Save paused") and not seen(POLICY_GUIDANCE), "complete authored calendar replacement")
         verify_sheet_footer("Edit paused schedule")
         capture("calendar-form")
+        previous_commands = len(facts.snapshot()["commands"])
         pointer_press(mac, child, "Save paused")
-        reveal_schedule(lambda: schedule_button("Resume") and seen("America/Chicago")
-                        and seen("Fresh run · authored worker"), "paused authored calendar readback")
+        wait(lambda: len(facts.snapshot()["commands"]) > previous_commands, "host calendar edit response")
         edit = facts.snapshot()["commands"][-1]
-        assert edit["receipt"]["verb"] == "edit"
+        assert edit["receipt"] and edit["receipt"]["verb"] == "edit", edit["error"]
+        reveal_schedule(lambda: not seen("Edit paused schedule") and schedule_button("Resume")
+                        and schedule_text("America/Chicago")
+                        and schedule_text("Fresh run · authored worker"), "paused authored calendar readback")
         policy = edit["params"]["intent"]["action"]["capture"]["policy"]
         assert policy["misfire"] == {"kind": "catch_up", "limit": 2} and policy["grace_ms"] == "60000"
         assert not provider_inputs(daemon, 3)
