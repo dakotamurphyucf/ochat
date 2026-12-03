@@ -50,9 +50,9 @@ Before the first protected merge, exercise routing in the existing policy tests 
 
 ## Live agent workloads before release
 
-After the deterministic session and authoring checks pass, run two short workloads locally through the installed candidate. Use an isolated workspace, the runtime host’s OpenAI provider profile and a small ChatMD agent with a ChatML script. Give the agent a local tool that reads a newly generated value from the workspace. Keep the value out of the prompt so the result can be checked independently.
+After the deterministic session and authoring checks pass, run two short workloads locally through the installed candidate. Use an isolated multi-file project, the runtime host’s OpenAI provider profile and a ChatMD agent with a ChatML script. Provide local tools scoped to reading and editing the disposable project and running its existing checks.
 
-1. Start a conversation in the desktop app and ask the agent to use the tool. Observe the streamed turn and local tool result. Reopen the conversation and verify its saved history and terminal state against the host.
+1. Reproduce a failing project check, then ask the agent in the desktop app to fix the cause. Observe it inspect files, edit the implementation and run the check. Independently inspect the diff and rerun the same check. Verify unrelated files stayed intact. Reopen the conversation and compare its saved history and terminal state with the host.
 2. Edit the disposable project in Agent Studio and explicitly start a new run from the changed source. Have the agent use the changed tool behavior. Verify its actual output and captured source revision, then confirm the original conversation still refers to its original revision.
 
 Use the embedded runtime and a named loopback daemon across the two workloads. Keep the runs small and record the app archive digest, runtime, model, provider request count, reported token usage and observed results. Keep provider credentials on the runtime host and omit raw requests from the report. Run this check outside hosted CI on the final candidate. If a subsequent change affects a tested path or changes the release artifact, verify the affected result against the new candidate.
