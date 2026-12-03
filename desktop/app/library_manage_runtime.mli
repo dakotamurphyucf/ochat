@@ -5,34 +5,6 @@ module Authority = Library_service.Scope
 
 type t
 
-type connection =
-  | Checking
-  | Attached
-  | Read_only
-  | Detached
-  | Disconnected
-  | Unavailable
-
-type action =
-  | Attach
-  | Detach
-  | Start
-  | Stop
-  | Check_receipt
-  | Reload
-
-type presentation =
-  { row : P.Session_catalog.t
-  ; connection : connection
-  ; busy : bool
-  ; editable : bool
-  ; can_organize : bool
-  ; browse_only : bool
-  ; saved : bool
-  ; actions : action list
-  ; error : P.Error.t option
-  }
-
 val create
   :  owners:Desktop_manage_owners.t
   -> scope:Gpuio_eio.Scope.t
@@ -50,11 +22,11 @@ val observe : t -> unit
 val resume : t -> review:bool -> unit
 val suspend : t -> unit
 val retire : t -> unit
-val presentation : t -> presentation
+val presentation : t -> Library_manage_status.presentation
 val review_epoch : t -> int
 val focus_reviewed_name : t -> bool
 val reviewed : t -> P.Session_catalog.t
-val act : t -> action -> Workbench.action
+val act : t -> Library_manage_status.action -> Workbench.action
 
 val save
   :  t

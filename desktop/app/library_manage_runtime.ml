@@ -9,34 +9,7 @@ module Controller = Desktop_session.Controller
 module Selected = Controller.Selected
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
-
-type connection =
-  | Checking
-  | Attached
-  | Read_only
-  | Detached
-  | Disconnected
-  | Unavailable
-
-type action =
-  | Attach
-  | Detach
-  | Start
-  | Stop
-  | Check_receipt
-  | Reload
-
-type presentation =
-  { row : P.Session_catalog.t
-  ; connection : connection
-  ; busy : bool
-  ; editable : bool
-  ; can_organize : bool
-  ; browse_only : bool
-  ; saved : bool
-  ; actions : action list
-  ; error : P.Error.t option
-  }
+open Library_manage_status
 
 type readback =
   | Status
@@ -126,6 +99,11 @@ let reviewed t = t.reviewed
 let review_epoch t = t.review_epoch
 let focus_reviewed_name t = t.focus_reviewed_name
 let enabled t scope = Authority.has_scope t.authority scope
+
+let may_manage_organization t =
+  enabled t View_organization && enabled t Manage_organization
+;;
+
 let is_visible t = (not t.retired) && t.current () && Authority.is_current t.authority
 let authority t = Authority.restrict t.authority ~current:(fun () -> is_visible t)
 
@@ -170,23 +148,6 @@ let attached t =
   local, session, mode, state
 ;;
 
-let writable = function
-  | P.Session.Read_write | Owner_read_write -> true
-  | Read_only -> false
-;;
-
-let actionable (row : P.Session_catalog.t) =
-  (not row.archived) && L.Result.Admission.equal row.admission Automatic
-;;
-
-let idle (session : P.Session.t) =
-  Option.is_none session.active_operation
-  &&
-  match session.observed_state with
-  | Idle | Stopped -> true
-  | _ -> false
-;;
-
 let pending_types =
   [ "session.attach"
   ; "session.attach_observed"
@@ -214,80 +175,40 @@ let pending t =
 ;;
 
 let presentation t =
-  let live = attached t in
-  let row =
-    Option.value_map live ~default:t.observed ~f:(fun (_, session, _, _) ->
-      if Int64.(session.revision >= t.observed.session.revision)
-      then { t.observed with session }
-      else t.observed)
+  let live =
+    Option.map (attached t) ~f:(fun (local, session, mode, state) ->
+      { session
+      ; mode
+      ; pending = not (List.is_empty (Controller.State.pending state))
+      ; fenced = Controller.State.fenced_command state
+      ; owns_work = Desktop_session.may_own_work local
+      })
   in
-  let access = enabled t P.Scope.View_session_transcript && enabled t Send_messages in
-  let connection =
-    if (not (is_visible t)) || t.unavailable
-    then Unavailable
-    else if t.checking
-    then Checking
-    else if t.disconnected
-    then Disconnected
-    else (
-      match live with
-      | Some (_, _, mode, _) -> if writable mode then Attached else Read_only
-      | None ->
-        (match
-           Option.bind (owner t) ~f:Desktop_session.state
-           |> Option.map ~f:Controller.State.view
-         with
-         | Some (Recovering _ | Access_fenced _ | Failed _) -> Disconnected
-         | Some (Opening | Unattached _ | Created_unattached _ | Ready _ | Detached)
-         | None -> Detached))
+  let disconnected =
+    t.disconnected
+    ||
+    match Option.bind (owner t) ~f:Desktop_session.state with
+    | Some state ->
+      (match Controller.State.view state with
+       | Recovering _ | Access_fenced _ | Failed _ -> true
+       | Opening | Unattached _ | Created_unattached _ | Ready _ | Detached -> false)
+    | None -> false
   in
-  let editable =
-    (not (t.checking || t.unavailable || t.disconnected))
-    && access
-    && actionable row
-    && Option.exists live ~f:(fun (_, _, mode, state) ->
-      writable mode
-      && List.is_empty (Controller.State.pending state)
-      && not (Controller.State.fenced_command state))
-  in
-  let actions =
-    if t.checking || t.unavailable || not (is_visible t)
-    then []
-    else if Option.is_some (pending t)
-    then [ Check_receipt ]
-    else (
-      match connection, live with
-      | Attached, Some (local, session, _, _) when editable ->
-        let available = idle session && not (Desktop_session.may_own_work local) in
-        let lifecycle =
-          match session.observed_state, session.desired_state with
-          | Stopped, Stopped when available -> [ Start ]
-          | Idle, Running when available && enabled t Stop_sessions -> [ Stop ]
-          | _ -> []
-        in
-        Detach :: lifecycle
-      | Detached, None when access && actionable row -> [ Attach ]
-      | Disconnected, _ -> [ Reload ]
-      | Unavailable, _ | Checking, _ | Read_only, _ | Detached, _ | Attached, _ -> [])
-  in
-  { row
-  ; connection
-  ; busy = t.busy || t.checking
-  ; editable
-  ; can_organize = editable && enabled t Manage_organization
-  ; browse_only =
-      ((not access)
-       ||
-       match connection with
-       | Read_only -> true
-       | _ -> false)
-  ; saved = t.saved
-  ; actions =
-      (match t.error with
-       | Some { code = Conflict; _ } when editable -> List.append actions [ Reload ]
-       | _ -> actions)
-  ; error = t.error
-  }
+  Library_manage_status.show
+    ~observed:t.observed
+    ~live
+    ~unavailable:(t.unavailable || not (is_visible t))
+    ~checking:t.checking
+    ~disconnected
+    ~access:
+      { edit = enabled t View_session_transcript && enabled t Send_messages
+      ; organize = may_manage_organization t
+      ; stop = enabled t Stop_sessions
+      }
+    ~pending:(Option.is_some (pending t))
+    ~busy:t.busy
+    ~saved:t.saved
+    ~error:t.error
 ;;
 
 let run t f ~deliver =
@@ -634,7 +555,7 @@ let save t ~name ~tags ~project ~collections =
           let open Result.Let_syntax in
           let%bind metadata = Library_session_edits.metadata basis.session ~name ~tags in
           let%map organization =
-            if enabled t Manage_organization
+            if may_manage_organization t
             then
               Library_session_edits.organization
                 basis.effective_organization
