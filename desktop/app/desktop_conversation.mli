@@ -60,6 +60,10 @@ val retire : t -> unit
 val owner : t -> owned
 val session : owned -> Desktop_session.t
 val set_editor : t -> Gpuio_eio.Text_input.t -> unit
+
+(** Transfer requested focus once the receiving editor and any modal dismissal are displayed. *)
+val focus_draft_after_display : t -> Gpuio_eio.Text_input.t -> Workbench.action
+
 val local : t -> Desktop_session.t
 val generation : t -> int option
 val reference : t -> Agent_protocol.Session_ref.t
@@ -109,8 +113,13 @@ val cancel_action : t -> (unit -> Workbench.action) option
 val reattach : t -> Workbench.action
 val reconcile : t -> Workbench.action
 val send_review : t -> compact:bool -> Workbench.action Gpuio.View.t option
-val send_shelf_actions : t -> (string * (unit -> Workbench.action)) list
-val send_receipt_rows : t -> (Gpuio.Key.t * Workbench.action Gpuio.View.t) list option
+val send_shelf_actions : t -> width:float -> (string * (unit -> Workbench.action)) list
+
+val send_receipt_rows
+  :  t
+  -> width:float
+  -> (Gpuio.Key.t * Workbench.action Gpuio.View.t) list option
+
 val read_older : t -> Workbench.action
 val read_at : t -> Agent_protocol.History.Window_request.anchor -> Workbench.action
 val latest : t -> Workbench.action

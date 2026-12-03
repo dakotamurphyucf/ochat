@@ -235,6 +235,13 @@ let exact_editors state window changes graph =
       let editor =
         Input.create window ~config:(Cont.return composer_config) ~on_submit graph
       in
+      let focus =
+        let%arr _revision = changes
+        and editor = editor
+        and mounted = mounted in
+        Mounted.focus_draft_after_display mounted editor
+      in
+      Cont.Edge.after_display focus graph;
       let%arr editor = editor
       and mounted = mounted in
       Mounted.set_editor mounted editor;
@@ -319,6 +326,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
           })
     in
     let state = Mounted.state mounted in
+    let width = Workbench.Layout.content_width context.layout in
     let inspector_rows = function
       | Ochat_desktop_conversation.Conversation_inspector_state.Section.Details ->
         Option.map (State.studio_origin t mounted) ~f:(fun origin ->
@@ -345,11 +353,11 @@ let conversation t hosts window reference (context : Workbench.context) resource
                 ] )
           ])
       | Recovery ->
-        Option.filter (Mounted.send_receipt_rows mounted) ~f:(Fn.non List.is_empty)
+        Option.filter (Mounted.send_receipt_rows mounted ~width) ~f:(Fn.non List.is_empty)
       | Runs | Goals | Schedules | Skills -> None
     in
     Conversation.render
-      ~delivery_actions:(Mounted.send_shelf_actions mounted)
+      ~delivery_actions:(Mounted.send_shelf_actions mounted ~width)
       ~layout:context.layout
       ~resources
       ~identity
@@ -585,7 +593,9 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                   (Mounted.stop_review mounted ~compact))
             in
             let upgrade =
-              Option.bind (State.mounted t) ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
+              Option.bind
+                (State.mounted t)
+                ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
             in
             Option.first_some
               stop

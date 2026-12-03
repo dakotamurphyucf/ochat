@@ -72,7 +72,7 @@ and t =
   ; draft : D.Entry.t
   ; window : App.Window.t
   ; observation : observation
-  ; mutable focus_draft : (unit -> Workbench.action) option
+  ; mutable focus_draft : bool
   ; mutable clear : clear option
   ; mutable pending_clear : Attempt.t option
   ; mutable history_page : C.Session_handle.history_page option
@@ -130,7 +130,7 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
          | None -> Live
          | Some verify_read ->
            Borrowed { state = ref (Desktop_session.state owned.local); verify_read })
-    ; focus_draft = None
+    ; focus_draft = false
     ; clear = None
     ; pending_clear = None
     ; history_page = None
@@ -171,7 +171,7 @@ let retire t =
     Controller.Binding.close t.binding;
     Option.iter t.pending_clear ~f:clear_saved);
   Desktop_delivery.suspend t.delivery;
-  t.focus_draft <- None;
+  t.focus_draft <- false;
   t.clear <- None;
   t.pending_clear <- None;
   t.history_page <- None;
@@ -222,6 +222,7 @@ let refresh_observation t =
 ;;
 
 let suspend_observation t =
+  t.focus_draft <- false;
   Desktop_delivery.suspend t.delivery;
   Desktop_configuration.hide t.configuration;
   match t.observation with
@@ -570,11 +571,24 @@ let observe_draft t ~window ~editor event =
   settle_pending_clear t
 ;;
 
-let set_editor t editor =
-  if current t
-  then (
-    t.clear <- Some (clear_editor editor);
-    t.focus_draft <- Some (fun () -> Effect.map (Editor.focus editor) ~f:ignore))
+let set_editor t editor = if current t then t.clear <- Some (clear_editor editor)
+
+let focus_draft_after_display t editor =
+  if not t.focus_draft
+  then Effect.Ignore
+  else
+    Effect.bind
+      (Effect.of_thunk (fun () ->
+         if
+           t.focus_draft
+           && current t
+           && can_show_draft t
+           && Option.is_some (Editor.snapshot editor)
+         then (
+           t.focus_draft <- false;
+           Effect.map (Editor.focus editor) ~f:ignore)
+         else Effect.Ignore))
+      ~f:Fn.id
 ;;
 
 let clear_submission owned (original : Attempt.t) =
@@ -995,13 +1009,16 @@ let read_older t =
     ~failure:"Earlier history unavailable"
 ;;
 
-let read_at t anchor =
+let read_anchor ?on_read t anchor ~failure =
   read_history
+    ?on_read
     t
     ~position:(fun () -> Some (P.History.Window_request.At anchor))
     ~reveal:(Some anchor)
-    ~failure:"Search result unavailable"
+    ~failure
 ;;
+
+let read_at t anchor = read_anchor t anchor ~failure:"Search result unavailable"
 
 let latest t =
   Effect.of_thunk (fun () ->
@@ -1020,7 +1037,15 @@ let receipt_writer_state t =
     | _ -> false)
 ;;
 
-let delivery_access t : Desktop_delivery.access =
+let delivery_access t ~width : Desktop_delivery.access =
+  let reveal_track () =
+    match Inspector.placement ~width with
+    | Docked -> ()
+    | Overlay | Full_track ->
+      let inspector = D.Entry.inspector t.draft in
+      if Inspector_state.is_open inspector ~width
+      then Inspector_state.close ~restore_opener:false inspector
+  in
   { state = (fun () -> receipt_writer_state t)
   ; host = host_name t
   ; recovery = t.owned.recovery
@@ -1035,19 +1060,26 @@ let delivery_access t : Desktop_delivery.access =
           ~reveal:None
           ~failure:"Latest history unavailable"
           ~on_read)
-  ; read_at = read_at t
-  ; reveal_latest = (fun () -> Reading.latest (D.Entry.reading t.draft))
+  ; read_at =
+      (fun anchor ->
+        read_anchor t anchor ~failure:"Original message unavailable" ~on_read:(fun _ ->
+          reveal_track ()))
+  ; reveal_latest =
+      (fun () ->
+        reveal_track ();
+        t.history_page <- None;
+        Reading.latest (D.Entry.reading t.draft))
   ; publish_read = (fun ~apply -> publish_read t ~apply)
   ; reconcile = (fun original -> reconcile_original t (Some original))
   ; after_aside =
       (fun () ->
-        Inspector_state.close (D.Entry.inspector t.draft);
+        reveal_track ();
+        t.focus_draft <- true;
         set_notice
           t.owned
           ~title:"Original message set aside"
           ~tone:Attention
-          "The original outcome is unknown. Its receipt remains available in Recovery.";
-        Option.iter t.focus_draft ~f:(fun focus -> Effect.Expert.handle (focus ())))
+          "The original outcome is unknown. Its receipt remains available in Recovery.")
   ; changed = t.owned.changed
   }
 ;;
@@ -1056,8 +1088,13 @@ let send_review t ~compact =
   Desktop_delivery.sheet t.delivery ~compact ~changed:t.owned.changed
 ;;
 
-let send_receipt_rows t = Desktop_delivery.rows t.delivery (delivery_access t)
-let send_shelf_actions t = Desktop_delivery.shelf_actions t.delivery (delivery_access t)
+let send_receipt_rows t ~width =
+  Desktop_delivery.rows t.delivery (delivery_access t ~width)
+;;
+
+let send_shelf_actions t ~width =
+  Desktop_delivery.shelf_actions t.delivery (delivery_access t ~width)
+;;
 
 let input_access t : Input_workflow.access =
   let current_projection () =

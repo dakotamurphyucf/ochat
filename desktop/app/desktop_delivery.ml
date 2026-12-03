@@ -41,6 +41,7 @@ let create () =
 ;;
 
 let suspend t =
+  Desktop_send_review.dismiss t.send_review;
   t.expanded_send <- None;
   t.reviewed_history <- None
 ;;
@@ -127,22 +128,58 @@ let original_actions t access original =
   List.filter_opt [ review; check; aside ]
 ;;
 
+let confirmed_anchor state id =
+  match Controller.State.view state with
+  | Ready { projection; _ } ->
+    let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+    List.find_map fields.canonical_history.entries ~f:(fun entry ->
+      Option.some_if
+        (P.History.Id.equal entry.id id)
+        P.History.Window_request.
+          { id
+          ; content_revision = entry.content_revision
+          ; generation = fields.session.generation
+          })
+  | _ -> None
+;;
+
+let confirmed_actions access state attempt id =
+  Option.to_list
+    (Option.map (confirmed_anchor state id) ~f:(fun offered ->
+       ( "Show message"
+       , fun () ->
+           Effect.bind
+             (Effect.of_thunk (fun () ->
+                match access.last_settled (), access.state () with
+                | Some (current, Send_recovery.Accepted settled), Some state
+                  when phys_equal current attempt && P.History.Id.equal id settled ->
+                  (match confirmed_anchor state id with
+                   | Some current
+                     when Int.equal current.generation offered.generation
+                          && P.History.Content_revision.equal
+                               current.content_revision
+                               offered.content_revision -> access.read_at offered
+                   | _ -> Effect.Ignore)
+                | _ -> Effect.Ignore))
+             ~f:Fn.id )))
+;;
+
 let shelf_actions t access =
-  Option.value_map (access.state ()) ~default:[] ~f:(fun _ ->
-    Option.value_map
-      (List.hd (Send_recovery.originals access.recovery))
-      ~default:[]
-      ~f:(original_actions t access))
+  Option.value_map (access.state ()) ~default:[] ~f:(fun state ->
+    match List.hd (Send_recovery.originals access.recovery), access.last_settled () with
+    | Some original, _ -> original_actions t access original
+    | None, Some (attempt, Accepted id) -> confirmed_actions access state attempt id
+    | None, (Some (_, Rejected _) | None) -> [])
 ;;
 
 let rows t access =
   let%map.Option state = access.state () in
-  let card attempt ~title ~actions =
+  let card attempt ~status ~actions =
     let request = Option.map (Attempt.key attempt) ~f:P.Idempotency_key.to_string in
     let key = "send-recovery-" ^ Option.value request ~default:"unverified" in
     ( Gpuio.Key.of_string_exn key
     , Desktop_send_card.view
-        ~title
+        ~status
         ~host:access.host
         ~request
         ~text:(Attempt.text attempt)
@@ -160,47 +197,28 @@ let rows t access =
   in
   let outstanding =
     List.map (Send_recovery.originals access.recovery) ~f:(fun original ->
-      let title =
+      let status : Desktop_send_card.status =
         if Send_recovery.is_aside original
-        then "Original message set aside"
+        then Set_aside
         else (
           match Send_recovery.observation original with
-          | Unknown -> "Send outcome unknown"
-          | Processing -> "Host is processing the message"
-          | Missing -> "No receipt found"
-          | Unavailable -> "Receipt currently unavailable")
+          | Unknown -> Unknown
+          | Processing -> Processing
+          | Missing -> Missing
+          | Unavailable -> Unavailable)
       in
       card
         (Send_recovery.attempt original)
-        ~title
+        ~status
         ~actions:(original_actions t access original))
   in
   let confirmed =
     Option.map (access.last_settled ()) ~f:(fun (attempt, settlement) ->
       match settlement with
       | Send_recovery.Rejected message ->
-        card attempt ~title:("Message rejected · " ^ message) ~actions:[]
+        card attempt ~status:(Rejected message) ~actions:[]
       | Accepted id ->
-        let anchor =
-          match Controller.State.view state with
-          | Ready { projection; _ } ->
-            let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
-            List.find_map fields.canonical_history.entries ~f:(fun entry ->
-              Option.some_if
-                (P.History.Id.equal entry.id id)
-                P.History.Window_request.
-                  { id
-                  ; content_revision = entry.content_revision
-                  ; generation = fields.session.generation
-                  })
-          | _ -> None
-        in
-        let actions =
-          Option.to_list
-            (Option.map anchor ~f:(fun target ->
-               "Show message", fun () -> access.read_at target))
-        in
-        card attempt ~title:"Message accepted" ~actions)
+        card attempt ~status:Accepted ~actions:(confirmed_actions access state attempt id))
   in
   outstanding @ Option.to_list confirmed
 ;;

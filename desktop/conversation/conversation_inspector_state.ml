@@ -106,12 +106,12 @@ let model_target t = t.model_target
 let tab_focus t = t.tab_focus
 let pane_version t = t.pane_version
 
-let close t =
+let close ?(restore_opener = true) t =
   t.visibility <- Some false;
   t.focus_pane <- false;
   t.tab_focus <- 0;
   t.pane_version <- t.pane_version + 1;
-  t.opener_focus <- Some (t.opener, t.pane_version);
+  t.opener_focus <- Option.some_if restore_opener (t.opener, t.pane_version);
   t.model_target <- None
 ;;
 
