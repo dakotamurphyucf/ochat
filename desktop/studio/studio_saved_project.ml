@@ -136,58 +136,91 @@ let verify
     in
     match receipts, root_source with
     | [ metadata ], Some declaration when same_inventory expected members ->
-      verify_lock
-        authoring
-        context
-        metadata
-        ~root_id:(Captured.id declaration)
-        ~entrypoint
-        ~target
-        ~admitted
+      let%map () =
+        verify_lock
+          authoring
+          context
+          metadata
+          ~root_id:(Captured.id declaration)
+          ~entrypoint
+          ~target
+          ~admitted
+      in
+      members
     | _ -> Error mismatch)
 ;;
 
-let prepare service ~(root : Read.Root.t) saved =
+let prepared_request ~(root : Read.Root.t) saved =
+  let open Result.Let_syntax in
+  match Saved.selection saved with
+  | Standalone _ | Project { entry = None; _ } ->
+    error Invalid_request "Select and capture a saved Project entry."
+  | Project
+      { manifest
+      ; entry = Some (entrypoint, target)
+      ; requested_environment
+      ; effective_environment
+      } ->
+    let manifest = Source.Portable_path.to_string manifest in
+    let%bind selection =
+      Context.Selection.create
+        ~target:(Entry entrypoint)
+        ~environment:requested_environment
+    in
+    let%bind target = Developer.Target.of_string target in
+    let%map request =
+      Context.Open_request.create_host_project
+        ~root:root.id
+        ~dependency_roots:[]
+        ~project_member:manifest
+        ~selection
+    in
+    ( request
+    , target
+    , entrypoint
+    , verify
+        saved
+        ~root:root.id
+        ~manifest
+        ~selection
+        ~entrypoint
+        ~target
+        ~effective_environment )
+;;
+
+let open_for_analysis authoring ~root saved =
+  let open Result.Let_syntax in
+  let%bind request, _, _, verify = prepared_request ~root saved in
+  let%bind context = Agent_client.Authoring.open_context authoring request in
+  let retained = ref false in
+  Exn.protect
+    ~finally:(fun () ->
+      if not !retained
+      then
+        Eio.Cancel.protect (fun () ->
+          let expected = Context.Expected.of_view context in
+          ignore
+            (Agent_client.Authoring.close_context
+               authoring
+               (Context.Close_request.create ~expected)
+             : (_, _) result)))
+    ~f:(fun () ->
+      let%map members = verify authoring context in
+      retained := true;
+      context, members)
+;;
+
+let prepare service ~root saved =
   let open Result.Let_syntax in
   if not (can_prepare service)
   then error Permission_denied "The selected runtime has no authorized Developer mode."
   else (
-    match Saved.selection saved with
-    | Standalone _ | Project { entry = None; _ } ->
-      error Invalid_request "Select and capture a saved Project entry."
-    | Project
-        { manifest
-        ; entry = Some (entrypoint, target)
-        ; requested_environment
-        ; effective_environment
-        } ->
-      let manifest = Source.Portable_path.to_string manifest in
-      let%bind selection =
-        Context.Selection.create
-          ~target:(Entry entrypoint)
-          ~environment:requested_environment
-      in
-      let%bind target = Developer.Target.of_string target in
-      let%bind request =
-        Context.Open_request.create_host_project
-          ~root:root.id
-          ~dependency_roots:[]
-          ~project_member:manifest
-          ~selection
-      in
-      Testing.open_capture_checked
-        service
-        ~request
-        ~selection:Project
-        ~target
-        ~entrypoint
-        ~verify:
-          (verify
-             saved
-             ~root:root.id
-             ~manifest
-             ~selection
-             ~entrypoint
-             ~target
-             ~effective_environment))
+    let%bind request, target, entrypoint, verify = prepared_request ~root saved in
+    Testing.open_capture_checked
+      service
+      ~request
+      ~selection:Project
+      ~target
+      ~entrypoint
+      ~verify:(fun authoring context -> Result.map (verify authoring context) ~f:ignore))
 ;;

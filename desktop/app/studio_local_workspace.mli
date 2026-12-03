@@ -59,6 +59,11 @@ val select_entry : t -> string option -> unit Bonsai.Effect.t
 val select_environment : t -> string option -> unit Bonsai.Effect.t
 val can_capture : t -> bool
 val capture_saved : t -> unit Bonsai.Effect.t
+
+(** Reobserve the selected local Project from its directory capability before
+    an independent local authoring context can receive overlays. *)
+val analysis_capture : t -> project -> (Saved.t, string) result
+
 val saved_project : t -> int -> Saved.t option
 val saved_projects : t -> (string * int) list
 

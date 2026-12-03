@@ -59,7 +59,7 @@ let project =
 
 let unexpected_host () = failwith "invalid Developer policy opened a desktop host"
 
-let run_check ~clock ~workspace connection =
+let run_check ~clock ~mono ~workspace runtime connection initialized =
   let authoring = C.Authoring.create connection |> get in
   let roots = (C.Authoring.roots authoring |> get).roots in
   let root =
@@ -83,7 +83,7 @@ let run_check ~clock ~workspace connection =
   require
     (not (Testing.can_submit service Fixture_run || Testing.can_submit service Live_run))
     "a Check-only policy exposed additional Studio execution";
-  let saved =
+  let saved, declaration =
     Eio.Path.with_open_dir workspace (fun directory ->
       let files =
         Files.create directory ~max_bytes:262_144
@@ -94,9 +94,12 @@ let run_check ~clock ~workspace connection =
       let manifest =
         Source.Portable_path.create "chatml.project.json" |> Or_error.ok_exn
       in
-      let project = Saved.read_project files manifest |> Result.ok_or_failwith in
-      Saved.capture files project ~entry:(Some "main") ~environment:None
-      |> Result.ok_or_failwith)
+      let declaration = Saved.read_project files manifest |> Result.ok_or_failwith in
+      let saved =
+        Saved.capture files declaration ~entry:(Some "main") ~environment:None
+        |> Result.ok_or_failwith
+      in
+      saved, declaration)
   in
   require (List.length (Saved.members saved) = 3) "the saved Project omitted a source";
   let helper = Eio.Path.(workspace / "src/helpers.chatml") in
@@ -121,7 +124,17 @@ let run_check ~clock ~workspace connection =
         let link, receipt = Testing_fixture.await_receipt ~clock service Check in
         match Testing.Receipt_link.outcome link, P.Developer_receipt.value receipt with
         | Passed, Check Ready -> ()
-        | _ -> failwith "the actual multi-file Developer Check did not pass"))
+        | _ -> failwith "the actual multi-file Developer Check did not pass"));
+  Studio_analysis_probe.verify
+    ~clock
+    ~mono
+    runtime
+    connection
+    initialized
+    ~root
+    ~project:
+      Studio_local_workspace.{ declaration; entry = Some "main"; environment = None }
+    saved
 ;;
 
 let create_workspace_session connection ~key ~workspace_name ~prompt_name ~name =
@@ -320,7 +333,13 @@ let verify env root =
             ~prompt_name:"operations.report"
             ~name:"Quarterly operations review"
         in
-        run_check ~clock:(Eio.Stdenv.clock env) ~workspace:(file "operations") connection;
+        run_check
+          ~clock:(Eio.Stdenv.clock env)
+          ~mono:(Eio.Stdenv.mono_clock env)
+          ~workspace:(file "operations")
+          (Local_host.runtime host)
+          connection
+          proof;
         Ok session))
     |> get
   in

@@ -22,6 +22,8 @@ type t
 val create : Gpuio_eio.App.t -> env:Eio_unix.Stdenv.base -> t
 val changes : t -> int Bonsai.Cont.t
 val documents : t -> Documents.t
+val analysis : t -> Studio_analysis.t
+val analysis_request : t -> Studio_analysis.request option
 val file_edits : t -> Studio_file_edit.t
 val file_target : t -> Studio_file_edit.target option
 val can_rename : t -> bool

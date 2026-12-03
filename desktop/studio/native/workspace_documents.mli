@@ -22,6 +22,10 @@ module Tab : sig
   val local : t -> Files.Observation.t option
   val document : t -> Native.t
   val status : t -> Gpuio.Editor_document.Status.t
+
+  (** Latest bounded journal observation. No editable source bytes are retained
+      and no second observer is needed. Verify a fresh native snapshot for work. *)
+  val source_guard : t -> Gpuio.Editor_document.Guard.t option
 end
 
 val create : Gpuio_eio.App.t -> clock:_ Eio.Time.Mono.t -> t

@@ -30,6 +30,7 @@ type t =
   ; quitting : unit Eio.Promise.t
   ; verify : unit -> (unit, P.Error.t) result
   ; guarded_attachment : bool
+  ; embedded : bool
   ; open_client :
       sw:Eio.Switch.t
       -> max_inbound_event_bytes:int option
@@ -40,6 +41,7 @@ type t =
 let authority t = t.authority
 let verify t = t.verify ()
 let guarded_attachment t = t.guarded_attachment
+let is_local t = t.embedded
 
 let closing () =
   P.Error.create
@@ -49,7 +51,15 @@ let closing () =
     ()
 ;;
 
-let with_clients ~authority ~verify ~guarded_attachment ~open_client ~select_retained ~f =
+let with_clients
+      ~authority
+      ~verify
+      ~guarded_attachment
+      ~embedded
+      ~open_client
+      ~select_retained
+      ~f
+  =
   Eio.Switch.run (fun sw ->
     let quitting, quit = Eio.Promise.create () in
     let domain = Stdlib.Domain.self () in
@@ -60,6 +70,7 @@ let with_clients ~authority ~verify ~guarded_attachment ~open_client ~select_ret
       ; quitting
       ; verify
       ; guarded_attachment
+      ; embedded
       ; open_client
       ; select_retained
       }
@@ -81,6 +92,7 @@ let with_embedded_clients host ~f =
       ~authority:(Authority.of_initialized initialized)
       ~verify:(fun () -> Ok ())
       ~guarded_attachment:false
+      ~embedded:true
       ~open_client:(fun ~sw:_ ~max_inbound_event_bytes:_ ->
         Agent_server.Embedded.connect_host host)
       ~select_retained:(Some (Agent_server.Embedded.select_session host))
@@ -113,6 +125,7 @@ let with_borrowed ~authority ~connect ~f =
     ~authority
     ~verify:(fun () -> Ok ())
     ~guarded_attachment:false
+    ~embedded:false
     ~open_client:(fun ~sw:_ ~max_inbound_event_bytes:_ -> connect ())
     ~select_retained:None
     ~f
@@ -123,6 +136,7 @@ let with_borrowed_scoped ~authority ~verify ~connect ~f =
     ~authority
     ~verify
     ~guarded_attachment:true
+    ~embedded:false
     ~open_client:connect
     ~select_retained:None
     ~f
@@ -258,19 +272,14 @@ let connect_with_features t ~features ~max_inbound_event_bytes =
     ~max_inbound_event_bytes
 ;;
 
-let connect_studio t =
-  let features =
-    [ P.Authoring.Features.core
-    ; P.Authoring.Features.semantic
-    ; P.Developer_common.Features.run
-    ; P.Developer_common.Features.approvals
-    ; P.Developer_common.Features.events
-    ; P.Developer_repl_wire.Features.repl
-    ; P.Developer_repl_wire.Features.events
-    ; P.Developer_repl_wire.Features.close_observed_epoch
-    ; P.Developer_trace_wire.Features.trace
-    ]
-  in
+let authoring_features =
+  [ P.Authoring.Features.core
+  ; P.Authoring.Features.semantic
+  ; P.Authoring.Features.lexical
+  ]
+;;
+
+let connect_studio_services t ~features =
   connect_initialized
     t
     ~max_inbound_event_bytes:None
@@ -282,6 +291,34 @@ let connect_studio t =
         ~implementation_version:"dev"
         ~features)
     ~validate:(fun _ -> Ok ())
+;;
+
+let connect_studio t =
+  let features =
+    authoring_features
+    @ [ P.Developer_common.Features.run
+      ; P.Developer_common.Features.approvals
+      ; P.Developer_common.Features.events
+      ; P.Developer_repl_wire.Features.repl
+      ; P.Developer_repl_wire.Features.events
+      ; P.Developer_repl_wire.Features.close_observed_epoch
+      ; P.Developer_trace_wire.Features.trace
+      ]
+  in
+  connect_studio_services t ~features
+;;
+
+let connect_local_analysis t =
+  if is_local t
+  then connect_studio_services t ~features:authoring_features
+  else
+    Error
+      (Authority_changed
+         (P.Error.create
+            Permission_denied
+            ~message:"Local working-copy drafts are available to the embedded host only."
+            ~retryable:false
+            ()))
 ;;
 
 let connect_provider t =

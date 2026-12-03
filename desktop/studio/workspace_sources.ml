@@ -8,6 +8,7 @@ module Path = Source.Portable_path
 type t = Client.t
 
 let create = Client.create
+let authoring t = t
 
 let roots t =
   let%map.Result result = Client.roots t in
@@ -50,6 +51,7 @@ module Project = struct
     }
 
   let name t = Chatml_project.namespace t.declaration
+  let member t = t.member
 
   let entries t =
     Chatml_project.entries t.declaration |> List.map ~f:Chatml_project.Entry.name

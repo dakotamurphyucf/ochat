@@ -283,6 +283,18 @@ env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH=/usr/bin:/bin \
   "$PWD/_build/default/desktop/app/tests/local_policy_acceptance.exe" "$fixture"
 ```
 
+### Verify latest Studio analysis
+
+The local policy fixture above also uses real authoring contexts to check two
+out-of-order replies, replacement of unsent observations, the current draft's
+diagnostic digest, and rejection of a borrowed runtime before opening transport
+for a locally selected folder. To exercise the installed app, build the sealed
+app package and CLI and run `desktop/acceptance/studio_analysis.py` with the
+package directory and a fresh evidence directory. It runs the supported local
+Project edit and Problems workflow at 1440 × 900 and 390 × 780, changes the
+Project environment, closes the source tab and checks both unchanged file bytes
+and zero provider calls.
+
 ### Verify Studio local file custody
 
 The Studio acceptance uses a fresh private working copy. Build the regular app

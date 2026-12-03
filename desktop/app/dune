@@ -87,6 +87,8 @@
   studio_workspace_files
   studio_workspace_sources
   studio_saved_project
+  studio_analysis_backend
+  studio_testing_native
   studio_testing)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))

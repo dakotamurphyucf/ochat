@@ -9,6 +9,10 @@ module Read = A.Source_read
 type t
 
 val create : Agent_client.Connection.t -> (t, P.Error.t) result
+
+(** Use the same initialized physical client and its connection-local roots. *)
+val authoring : t -> Agent_client.Authoring.t
+
 val roots : t -> (Read.Root.t list, P.Error.t) result
 
 val list_members
@@ -34,6 +38,7 @@ module Project : sig
   type t
 
   val name : t -> string
+  val member : t -> string
   val entries : t -> string list
   val environments : t -> string list
   val entry_source : t -> entry:string -> string option
