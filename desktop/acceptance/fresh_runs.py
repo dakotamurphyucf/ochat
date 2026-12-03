@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive authored fresh Runs against the production named runtime on macOS."""
+"""Drive authored fresh Runs against the named and Embedded runtimes on macOS."""
 
 import argparse
 from contextlib import suppress
@@ -9,13 +9,14 @@ import sys
 from threading import Lock
 
 from borrowed_conversation import write_credential
-from inspector import press_tab, selected
+from inspector import focus_is, press_tab, selected
 from library import choose, choose_session, in_sidebar, press
 from managed_runs import provider_inputs
 from qualification import BINARY, REPO, check_host, extract, write_json
 import runtime_hosts
 from send_receipt_relay import fault_link
 import session
+from session_provider import serving
 from smoke import KEY_ESCAPE, TITLE, deny_profile, window_dimensions
 
 
@@ -32,6 +33,21 @@ START = "session.run.start_fresh"
 LOOKUP = "session.run"
 APPROVE = "permission.respond"
 SEND = "session.send_message"
+EMBEDDED_PARENT = f'''<developer>Exercise the embedded authored Run parent.</developer>
+<tool name="{WORKER}" agent="fresh-worker.chatmd" local persistence="optional"/>
+'''
+EMBEDDED_WORKER = '''<developer>Complete this isolated authored Run.</developer>
+<script id="worker_lifecycle" language="chatml" kind="moderator" api="extensibility-v1">
+let initial_state = 0
+let on_event ctx state event = match event with
+| `Session_start ->
+  Task.map(Run.finish(`Object([
+    { key = "kind"; value = `String("finish") },
+    { key = "terminal"; value = `Object([{ key = "kind"; value = `String("completed") }]) },
+    { key = "relinquish"; value = `Array([]) }])), fun ignored -> state + 1)
+| _ -> Task.pure(state)
+</script>
+'''
 
 
 class FreshFaults:
@@ -58,6 +74,12 @@ class FreshFaults:
             if method == QUERY and result["kind"] == "offers" and result["offers"]:
                 self._offers.append(exchange)
                 if len(self._offers) == 1:
+                    exchange["deliveredError"] = "interrupted"
+                    reply.pop("result")
+                    reply["error"] = {"code": "interrupted", "message": "Fixture offer read interrupted.",
+                                      "retryable": True, "data": {}}
+                    return json.dumps(reply).encode("utf-8")
+                if len(self._offers) == 2:
                     reply["result"] = dict(result, offers=[
                         dict(offer, capture_sha256=STALE) for offer in result["offers"]])
                     return json.dumps(reply).encode("utf-8")
@@ -168,7 +190,13 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             wait(lambda: provider_inputs(daemon, 1)[-1:] == [WARMUP]
                  and seen("Borrowed host completed operation 1."), "first parent turn")
             tab_runs()
-            wait(lambda: bool(faults.facts()["offers"]), "genuine worker capture list")
+            wait(lambda: seen("Could not load fresh targets.") and enabled("Refresh runs"),
+                 "an interrupted offer read exposes the refresh control")
+            assert len(faults.facts()["offers"]) == 1
+            click("Refresh runs")
+            wait(lambda: len(faults.facts()["offers"]) == 2
+                 and not seen("Could not load fresh targets."),
+                 "explicit Refresh re-reads offers on the same attachment")
             form()
             panel_key(mac, KEY_ESCAPE)
             wait(lambda: session.focused(mac, "New run", "AXButton"), "Cancel restores the native opener")
@@ -280,10 +308,126 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
     return captures
 
 
+def embedded(binary, output, size, sandbox, cli):
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+
+    with serving() as (endpoint, arrivals):
+        directory, env, workspace, definition, _, _ = session.setup_run(
+            output, endpoint, size, "embedded", cli=cli)
+        definition.write_text(EMBEDDED_PARENT)
+        (workspace / "fresh-worker.chatmd").write_text(EMBEDDED_WORKER)
+        child = session.launch(binary, directory, env, directory.name, size, sandbox)
+        mac = Mac(child.pid, child)
+
+        def wait(predicate, detail):
+            return session.wait(predicate, detail, child, timeout=35)
+
+        def shown(text):
+            return session.transcript_contains(mac, text)
+
+        def enabled(label):
+            return session.enabled_button(mac, label)
+
+        def show_runs():
+            if not enabled("Close inspector"):
+                press(mac, child, "Session inspector")
+            press_tab(mac, "Runs")
+            wait(lambda: selected(mac, "Runs"), "embedded Runs is selected")
+
+        def ids(prefix):
+            def visit(node):
+                if mac.text(node, "AXRole") == "AXStaticText":
+                    for attribute in ("AXTitle", "AXValue", "AXDescription"):
+                        label = mac.text(node, attribute) or ""
+                        if label.startswith(prefix) and all(
+                                c.isascii() and (c.isalnum() or c in "-_") for c in label):
+                            found.add(label)
+                children = mac.children(node)
+                try:
+                    for item in children:
+                        visit(item)
+                finally:
+                    for item in children:
+                        mac.release(item)
+
+            found = set()
+            with session.retained(mac, mac.window(TITLE)) as window:
+                if window:
+                    visit(window)
+            return found
+
+        try:
+            session.connect_local(mac, child, workspace, definition, expected="New session")
+            session.create_saved(mac, child, PARENT)
+            session.set_field(mac, "Message", "AXTextArea", WARMUP)
+            press(mac, child, "Send")
+            stream = session.await_request(arrivals, child)
+            assert list(stream.user_messages())[-1:] == [WARMUP]
+            stream.perform(lambda current: (
+                current.message("Embedded parent ready", finalize=True), current.complete()))
+            wait(lambda: shown("Embedded parent ready"), "the embedded parent is running")
+            session.set_field(mac, "Message", "AXTextArea", DRAFT)
+            show_runs()
+            wait(lambda: enabled("New run") and session.find(
+                mac, "Managed runs", "AXStaticText"), "embedded New run becomes available")
+            press(mac, child, "New run")
+            choose(mac, child, "Run target", f"Fresh session · {WORKER}")
+            wait(lambda: enabled("Start run") and shown("Capture SHA-256"),
+                 "the negotiated embedded worker shows its pinned source")
+            assert not session.find(mac, "Message for the existing session", "AXTextArea")
+            screenshot(mac, directory / "fresh-embedded-form.png", title=TITLE)
+            press(mac, child, "Start run")
+            wait(lambda: enabled("Open child Run") and shown("Parent session")
+                 and shown("Child session") and shown("This Mac"), "the embedded child is admitted")
+            family = ids("ses_")
+            runs = ids("run_")
+            assert len(family) == 2 and len(runs) == 1, (family, runs)
+            run_id = next(iter(runs))
+            screenshot(mac, directory / "fresh-embedded-parent-receipt.png", title=TITLE)
+
+            press(mac, child, "Open child Run")
+            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton")
+                 and shown(run_id) and shown("Terminal result committed"),
+                 "the exact embedded child terminal receipt has focus")
+            child_ids = ids("ses_") & family
+            assert len(child_ids) == 1, child_ids
+            screenshot(mac, directory / "fresh-embedded-child-receipt.png", title=TITLE)
+
+            in_sidebar(mac, child, "Sessions")
+            press(mac, child, PARENT)
+            if enabled("Close inspector"):
+                press(mac, child, "Close inspector")
+            wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
+                 "returning retains the embedded parent draft")
+            show_runs()
+            if not enabled("Open child Run"):
+                press(mac, child, "Check fresh Run receipt")
+            press(mac, child, "Open child Run")
+            wait(lambda: shown(run_id) and shown("Terminal result committed"),
+                 "re-entry restores the same embedded child Run")
+            assert (ids("ses_") & family) == child_ids
+            assert arrivals.empty(), "authored start unexpectedly submitted a provider turn"
+            session.dock_quit(Mac, binary, child)
+            wait(lambda: enabled("Quit OChat"), "safe Quit for the retained embedded parent draft")
+            press(mac, child, "Quit OChat")
+            assert child.wait(timeout=25) == 0
+            return {"parent": next(iter(family - child_ids)), "child": next(iter(child_ids)),
+                    "run": run_id, "size": list(size)}
+        except Exception:
+            if child.poll() is None:
+                with suppress(Exception):
+                    screenshot(mac, directory / "fresh-embedded-failed.png", title=TITLE)
+            raise
+        finally:
+            session.stop_owned(child)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--runtime-fixture", type=Path, required=True)
+    parser.add_argument("--embedded-cli", type=session.embedded_cli_path, required=True)
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -314,8 +458,14 @@ def main():
         with runtime_hosts.daemon(fixture, daemon, mode="--serve-fresh-runs") as (endpoint, _, _):
             cases[case] = drive(binary, output / f"named-{case}", (width, height), sandbox,
                                 endpoint, daemon)
+    local_cases = {}
+    for width, height in sizes:
+        case = f"{width}x{height}"
+        print(f"Native fresh Run: embedded {case}", flush=True)
+        local_cases[case] = embedded(binary, output, (width, height), sandbox, args.embedded_cli)
     write_json(output / "fresh-runs.json", {"outcome": "pass", "revision": manifest["revision"],
-                                          "artifactSha256": manifest["artifactSha256"], "cases": cases})
+                                          "artifactSha256": manifest["artifactSha256"], "cases": cases,
+                                          "embedded": local_cases})
 
 
 if __name__ == "__main__":

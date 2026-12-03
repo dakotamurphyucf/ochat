@@ -32,7 +32,7 @@ type access =
   { input : Desktop_conversation_input.access
   ; visible : unit -> bool
   ; writer : unit -> bool
-  ; authored : Desktop_fresh_runs.access option
+  ; authored : Desktop_fresh_runs.access
   ; attachment : unit -> P.Id.Attachment.t option
   ; pending : unit -> Controller.Pending.t option
   ; read :
@@ -105,6 +105,7 @@ val dismiss : t -> access -> Form.t -> unit
 val choose_mode : t -> access -> Form.t -> P.Run.Mode.t -> unit
 val choose_target : t -> access -> Form.t -> Form.target -> unit
 val fresh_offers : t -> access -> P.Fresh_run.Offer.t list
+val fresh_offers_unavailable : t -> access -> bool
 val existing_block : t -> access -> string option
 val fresh_receipt : t -> access -> Desktop_fresh_runs.receipt option
 val check_fresh_receipt : t -> access -> unit

@@ -1485,15 +1485,14 @@ let open_library_selection
 ;;
 
 let open_fresh_run t ~window parent (receipt : P.Fresh_run.Receipt.t) ~navigate =
-  match shown_named t, receipt.phase with
-  | Some (host, mounted), Run_admitted { admission; _ } when phys_equal parent mounted ->
+  match receipt.phase with
+  | Reserved | Child_created -> Effect.Ignore
+  | Run_admitted { admission; _ } ->
     let route = t.route in
     let still_selected () =
       Windows.is_current t.windows window
       && Route.equal route t.route
       && current_session t parent
-      && t.borrowed_approval_readable
-      && Borrowed_host.current host
       &&
       let runs, access = Conversation.runs parent in
       Desktop_runs.can_open_fresh_receipt runs access receipt
@@ -1504,11 +1503,7 @@ let open_fresh_run t ~window parent (receipt : P.Fresh_run.Receipt.t) ~navigate 
     let failed error =
       Effect.of_thunk (fun () -> failed t ~title:"Could not open fresh Run" error)
     in
-    let profile = Borrowed_host.profile host in
-    let authority =
-      Library_hosts.authority t.library_hosts profile ~current:still_selected
-    in
-    let navigate child_route =
+    let navigate ~still_selected child_route =
       let open Effect.Let_syntax in
       let%bind allowed =
         Effect.of_thunk (fun () ->
@@ -1520,45 +1515,95 @@ let open_fresh_run t ~window parent (receipt : P.Fresh_run.Receipt.t) ~navigate 
       in
       if allowed then navigate child_route else Effect.Ignore
     in
-    open_named t ~window ~still_selected ~navigate ~failed (fun ~still_selected ->
+    let verify_original ~still_selected =
       let open Result.Let_syntax in
       let%bind checked =
         Conversation.verify_fresh_run parent receipt.original ~still_selected
       in
-      let%bind () =
-        match checked with
-        | Some { phase = Run_admitted { admission = current; _ }; child; _ }
-          when P.Session_ref.equal child receipt.child
-               && P.Run_receipt.equal admission current -> Ok ()
-        | _ -> Error (unavailable ())
-      in
-      let%bind selected =
-        Library_service.Selection.for_retained authority receipt.child
-      in
-      let%bind selected = Library_service.Selection.admission selected in
-      let%bind subject =
-        match selected.subject with
-        | Retained { expected; session }
-          when Int.equal
-                 admission.source.generation
-                 (P.Session_lifecycle.Expected.generation expected) ->
-          Ok (Borrowed_target.Retained { expected; session })
-        | _ -> Error (unavailable ())
-      in
-      let%bind target =
-        Borrowed_target.create
-          ~profile
-          ~server_id:selected.server_id
-          ~principal_id:selected.principal_id
-          ~authentication_kind:selected.authentication_kind
-          ~subject
-      in
-      Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun child_host ->
-        let%bind () =
-          Borrowed.preflight t.borrowed child_host ~reference:(Some receipt.child)
-        in
-        Borrowed.select t.borrowed child_host target ~still_selected))
-  | _ -> Effect.Ignore
+      match checked with
+      | Some { phase = Run_admitted { admission = current; _ }; child; _ }
+        when P.Session_ref.equal child receipt.child
+             && P.Run_receipt.equal admission current -> Ok ()
+      | _ -> Error (unavailable ())
+    in
+    let generation = admission.source.generation in
+    let verify_generation expected =
+      if Int.equal generation (P.Session_lifecycle.Expected.generation expected)
+      then Ok ()
+      else Error (unavailable ())
+    in
+    (match shown_named t, local_selection route, t.host with
+     | Some (host, mounted), _, _ when phys_equal parent mounted ->
+       let still_selected () =
+         still_selected () && t.borrowed_approval_readable && Borrowed_host.current host
+       in
+       let profile = Borrowed_host.profile host in
+       let authority =
+         Library_hosts.authority t.library_hosts profile ~current:still_selected
+       in
+       open_named
+         t
+         ~window
+         ~still_selected
+         ~navigate:(navigate ~still_selected)
+         ~failed
+         (fun ~still_selected ->
+            let open Result.Let_syntax in
+            let%bind () = verify_original ~still_selected in
+            let%bind selected =
+              Library_service.Selection.for_retained authority receipt.child
+            in
+            let%bind selected = Library_service.Selection.admission selected in
+            let%bind subject =
+              match selected.subject with
+              | Retained { expected; session } ->
+                let%map () = verify_generation expected in
+                Borrowed_target.Retained { expected; session }
+              | _ -> Error (unavailable ())
+            in
+            let%bind target =
+              Borrowed_target.create
+                ~profile
+                ~server_id:selected.server_id
+                ~principal_id:selected.principal_id
+                ~authentication_kind:selected.authentication_kind
+                ~subject
+            in
+            Borrowed.with_selection
+              t.borrowed
+              target
+              ~still_selected
+              ~f:(fun child_host ->
+                let%bind () =
+                  Borrowed.preflight t.borrowed child_host ~reference:(Some receipt.child)
+                in
+                Borrowed.select t.borrowed child_host target ~still_selected))
+     | None, Some (reference, _), Some host
+       when P.Session_ref.equal reference (Conversation.reference parent) ->
+       let still_selected () = still_selected () && same host t.host in
+       if still_selected ()
+       then
+         run
+           t
+           ~f:(fun () ->
+             let open Result.Let_syntax in
+             let%bind () = verify_original ~still_selected in
+             let%bind child = Local_host.retained host receipt.child in
+             verify_generation child.expected)
+           ~deliver:(fun result ->
+             if not (still_selected ())
+             then Effect.Ignore
+             else (
+               match result with
+               | Ok (Ok ()) ->
+                 navigate
+                   ~still_selected
+                   (Selected_conversation
+                      { reference = receipt.child; generation; approval = None })
+               | Ok (Error error) -> failed error
+               | Error _ -> failed (unavailable ())));
+       Effect.Ignore
+     | _ -> Effect.Ignore)
 ;;
 
 let reconnect_named t mounted (destination : Borrowed.destination) =
