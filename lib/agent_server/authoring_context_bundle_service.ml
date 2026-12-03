@@ -32,11 +32,14 @@ let handle_bundle ?script_selection t ~actor ~connection request =
   else (
     let%bind upload = t.upload |> Result.of_option ~error:Service.Error.Uninstalled in
     let checkpoint () = Eio.Fiber.yield () in
-    let run ~operation f =
+    let run ?check_current ~operation f =
+      let final_check =
+        Option.value check_current ~default:(fun () ->
+          Upload.check_upload_current_now upload ~actor ~operation |> upload_error)
+      in
       Service.with_request
         ~feature:Service.Selected_feature.Bundle_upload
-        ~final_check:(fun () ->
-          Upload.check_upload_current_now upload ~actor ~operation |> upload_error)
+        ~final_check
         t
         ~actor
         ~connection
@@ -84,6 +87,25 @@ let handle_bundle ?script_selection t ~actor ~connection request =
            ~upload_operation:Upload.Upload_policy.Operation.Write
            expected
            perform)
+    | W.Request.Bundle_read_begin begin_request ->
+      let check_current () =
+        Upload.check_begin_receipt_current
+          upload
+          ~actor
+          ~parent:begin_request.parent_context
+        |> upload_error
+      in
+      run
+        ~check_current
+        ~operation:Upload.Upload_policy.Operation.Write
+        (fun ~checkpoint ->
+           let%bind response =
+             Upload.read_begin upload ~actor ~request:begin_request ~checkpoint
+             |> upload_error
+           in
+           Authoring_context_owner.checked_response
+             t
+             (W.Response.Bundle_read_begin response))
     | W.Request.Bundle_chunk chunk_request ->
       run ~operation:Upload.Upload_policy.Operation.Write (fun ~checkpoint ->
         let%bind response =

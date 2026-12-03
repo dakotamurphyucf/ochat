@@ -65,7 +65,7 @@ let repl client ~limits request =
   R.Response.of_method_and_json ~limits ~method_ result |> ok
 ;;
 
-let http_client ~sw env fixture =
+let http_client ?(on_response = fun _ response -> response) ~sw env fixture =
   let driver =
     Support.Http_driver.create
       ~sw
@@ -94,7 +94,7 @@ let http_client ~sw env fixture =
         let parsed =
           Jsonaf.parse response.body |> Or_error.ok_exn |> P.Envelope.of_json |> ok
         in
-        parsed)
+        on_response request parsed)
   ; close =
       (fun () ->
         if not !closed
@@ -1029,6 +1029,130 @@ let phase_upload_project client =
     fail "historical Check lost terminal state"
 ;;
 
+let parent_begin_lost_key = P.Idempotency_key.of_string "workflow-parent-begin-lost" |> ok
+
+let lose_parent_begin_response admitted request response =
+  match request, response with
+  | ( P.Envelope.Request { method_; params; _ }
+    , P.Envelope.Response { id; outcome = Ok result } )
+    when String.equal method_ "authoring.bundle.begin" ->
+    (match B.Begin.request_of_json params |> ok with
+     | { idempotency_key; _ }
+       when P.Idempotency_key.equal idempotency_key parent_begin_lost_key ->
+       require (Option.is_none !admitted) "original Begin was dispatched twice";
+       admitted := Some (B.Begin.response_of_json result |> ok);
+       P.Envelope.failure
+         ~id
+         (P.Error.create
+            Interrupted
+            ~message:"fixture dropped admitted Begin reply"
+            ~retryable:true
+            ())
+     | _ -> response)
+  | _ -> response
+;;
+
+let phase_parent_begin_reconnect original ~reconnect ~admitted =
+  let open P.Authoring_wire in
+  let parent = phase_open_project original |> P.Authoring.Context.Expected.of_view in
+  let manifest, members =
+    Support.Developer_workflow_project.create ~contents:saved_source ()
+  in
+  let idempotency_key = parent_begin_lost_key in
+  let request =
+    B.Begin.create_request ~parent_context:parent ~idempotency_key ~manifest ()
+  in
+  let begin_request = Request.Bundle_begin request in
+  (match
+     call_outcome
+       original
+       ~method_:(Request.method_name begin_request)
+       ~params:(Request.params begin_request)
+   with
+   | Error error when P.Error.equal_code error.code Interrupted -> ()
+   | Error _ | Ok _ -> fail "fixture did not drop the real admitted Begin response");
+  let admitted =
+    Option.value_or_thunk !admitted ~default:(fun () ->
+      fail "host never admitted the lost Begin")
+  in
+  original.close ();
+  let fresh = reconnect () in
+  Exn.protect ~finally:fresh.close ~f:(fun () ->
+    let reject request ~code =
+      match
+        call_outcome
+          fresh
+          ~method_:(Request.method_name request)
+          ~params:(Request.params request)
+      with
+      | Error error when P.Error.equal_code error.code code -> ()
+      | Error error -> raise_s [%sexp "wrong Begin outcome", (error : P.Error.t)]
+      | Ok _ -> fail "unexpected upload disclosure or admission"
+    in
+    reject (Request.Bundle_begin request) ~code:Conflict;
+    let read_request = Request.Bundle_read_begin request in
+    (match authoring fresh read_request with
+     | Bundle_read_begin response ->
+       require
+         (String.equal
+            (Jsonaf.to_string (B.Begin.response_to_json admitted))
+            (Jsonaf.to_string (B.Begin.response_to_json response)))
+         "receipt lookup changed the admitted Begin"
+     | _ -> fail "missing original Begin receipt after reconnect");
+    let different_parent =
+      phase_open_project fresh |> P.Authoring.Context.Expected.of_view
+    in
+    require
+      (not (P.Authoring.Context.Expected.equal parent different_parent))
+      "fresh context did not exercise a different parent";
+    let changed =
+      B.Begin.create_request
+        ~parent_context:different_parent
+        ~idempotency_key
+        ~manifest
+        ()
+    in
+    reject (Request.Bundle_read_begin changed) ~code:Idempotency_conflict;
+    let upload_id = B.Begin.upload_id admitted in
+    let status () =
+      match
+        authoring fresh (Request.Bundle_status (B.Status.create_request ~upload_id))
+      with
+      | Bundle_status status -> B.Status.state status
+      | _ -> fail "missing original stage after reconnect"
+    in
+    (match status () with
+     | Staging offsets ->
+       require
+         (List.for_all offsets ~f:(fun offset ->
+            Int.equal (B.Status.Progress.accepted_until_byte offset) 0))
+         "receipt lookup changed staged bytes"
+     | _ -> fail "receipt lookup changed the durable stage");
+    List.iter members ~f:(fun member ->
+      let chunk =
+        B.Chunk.create_request
+          ~upload_id
+          ~source:(Chatml_source.id member)
+          ~byte_offset:0
+          ~bytes:(Chatml_source.contents member)
+        |> ok
+      in
+      match authoring fresh (Request.Bundle_chunk chunk) with
+      | Bundle_chunk _ -> ()
+      | _ -> fail "expected original upload to accept a chunk");
+    let commit =
+      B.Commit.create_request
+        ~upload_id
+        ~idempotency_key:
+          (P.Idempotency_key.of_string "workflow-parent-commit-after-loss" |> ok)
+    in
+    reject (Request.Bundle_commit commit) ~code:Conflict;
+    match status () with
+    | Validating -> ()
+    | _ ->
+      fail "a receipt lookup changed the persisted parent or published the sealed stage")
+;;
+
 let trace_pages client locator =
   let capabilities =
     call client ~method_:(T.Request.method_name Capabilities) ~params:(`Object [])
@@ -1613,11 +1737,12 @@ let stdio_client ~sw env fixture ~policy =
 
 let run env ~case =
   (match case with
-   | None -> ()
+   | None | Some "parent-begin-reconnect" -> ()
    | Some case -> raise_s [%sexp "unknown case", (case : string)]);
   (* The same phase functions run against two independently owned hosts. Each
      transport retains the original 45 second workflow watchdog. *)
-  List.iter [ false; true ] ~f:(fun local ->
+  let transports = if Option.is_none case then [ false; true ] else [ false ] in
+  List.iter transports ~f:(fun local ->
     Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 45. (fun () ->
       Support.Temporary_environment.with_
         ~scenario:
@@ -1679,7 +1804,14 @@ let run env ~case =
                Support.Daemon_host.with_offline_inference S.Daemon.default_options
              in
              Support.Daemon_host.with_ env fixture ~options (fun sw _daemon ->
-               let client = http_client ~sw env fixture in
+               let admitted = ref None in
+               let client =
+                 http_client
+                   ~on_response:(lose_parent_begin_response admitted)
+                   ~sw
+                   env
+                   fixture
+               in
                Exn.protect ~finally:client.close ~f:(fun () ->
                  let initialized = initialize client in
                  let reconnect () =
@@ -1701,8 +1833,14 @@ let run env ~case =
                    ; workspace = S.Catalog_identity.workspace_definition "physical"
                    }
                  in
-                 qualify client ~project_path ~catalog ~reconnect:(Some reconnect)))))));
+                 if Option.is_none case
+                 then qualify client ~project_path ~catalog ~reconnect:(Some reconnect);
+                 phase_parent_begin_reconnect client ~reconnect ~admitted))))));
   Eio.Flow.copy_string
-    "Developer authored workflow passed: HTTP and local stdio\n"
+    (if Option.is_none case
+     then "Developer authored workflow passed: HTTP and local stdio\n"
+     else
+       "Parent Begin receipt: real HTTP reconnect, exact replay and changed-parent \
+        rejection\n")
     (Eio.Stdenv.stdout env)
 ;;
