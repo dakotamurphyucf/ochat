@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { artifactDigest, auditName, cacheKey, findProtected, handoffName, protectedProducer, saveVerifiedArchive } from "../scripts/darwin-cache.mjs";
 import { darwinInputs, requireDarwin, selectDarwin } from "../scripts/darwin-policy.mjs";
-import { verifyEnvironment } from "../scripts/darwin-qualification.mjs";
+import { preparedHandoff, verifyEnvironment } from "../scripts/darwin-qualification.mjs";
 import { diagnosticExcerpt, formatterInputs, normalTargets, prScenarios, remainingBudget } from "../scripts/darwin-tiers.mjs";
 import { discoverInventory, parseDune } from "../scripts/framework-inventory.mjs";
 
@@ -130,6 +130,31 @@ test("identity keys are canonical and a restored report depends on literal host,
     { source: { ...source, revision: "d".repeat(40) } },
     { source: { ...source, tree: "d".repeat(40) } },
   ]) assert.throws(() => verifyEnvironment({ ...report, ...changed }, identity, source), /does not match/);
+});
+
+test("both Darwin consumers bind the authenticated artifact to the current prepared handoff", () => {
+  const head = { revision: "c".repeat(40), tree: "d".repeat(40), attempt: "3" };
+  const context = { repository: 12, run: 56 };
+  const sameRun = {
+    CI_DARWIN_CACHE: "same-run", CI_DARWIN_KEY: key, CI_DARWIN_REVISION: head.revision,
+    CI_DARWIN_ATTEMPT: head.attempt, CI_DARWIN_ARTIFACT: "34", CI_DARWIN_PRODUCER_RUN: "56",
+    CI_DARWIN_DIGEST: digest, CI_HEAD_REPOSITORY_ID: "89",
+  };
+  const selected = preparedHandoff(head, key, context, sameRun);
+  assert.deepEqual(selected.source, head);
+  assert.equal(artifactDigest({ ...artifact, name: handoffName("3"),
+    workflow_run: { ...artifact.workflow_run, head_repository_id: 89 } }, selected.metadata), digest);
+  for (const changes of [
+    { CI_DARWIN_REVISION: revision }, { CI_DARWIN_ATTEMPT: "2" }, { CI_DARWIN_PRODUCER_RUN: "57" },
+    { CI_HEAD_REPOSITORY_ID: "" }, { CI_DARWIN_ARTIFACT: "" }, { CI_DARWIN_DIGEST: "" },
+    { CI_DARWIN_CACHE: "cold" }, { CI_DARWIN_KEY: cacheKey({ input: "different SDK" }) },
+  ]) assert.throws(() => preparedHandoff(head, key, context, { ...sameRun, ...changes }), /incompatible/);
+  const protectedMain = preparedHandoff(head, key, { ...context, run: 57 }, {
+    ...sameRun, CI_DARWIN_CACHE: "protected-main",
+    CI_DARWIN_PRODUCER_REVISION: revision, CI_DARWIN_PRODUCER_ATTEMPT: "2",
+  });
+  assert.deepEqual(protectedMain.source, { revision });
+  assert.equal(artifactDigest({ ...artifact, name: auditName(key, "2") }, protectedMain.metadata), digest);
 });
 
 function fixture(t) {

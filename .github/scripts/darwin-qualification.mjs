@@ -191,32 +191,40 @@ async function prepare(selection) {
   });
 }
 
-async function warm() {
+export function preparedHandoff(head, key, { repository, run }, env) {
+  const cache = env.CI_DARWIN_CACHE;
+  const sameRun = cache === "same-run";
+  const artifact = Number(env.CI_DARWIN_ARTIFACT);
+  const producer = Number(env.CI_DARWIN_PRODUCER_RUN);
+  const producerAttempt = sameRun ? head.attempt : env.CI_DARWIN_PRODUCER_ATTEMPT;
+  // Only this attempt's cold build can have a fork as its head repository.
+  // A protected-main producer always has the workflow repository as its head.
+  const headRepository = sameRun ? Number(env.CI_HEAD_REPOSITORY_ID) : repository;
+  if ((!sameRun && cache !== "protected-main") || key !== env.CI_DARWIN_KEY ||
+      env.CI_DARWIN_REVISION !== head.revision || env.CI_DARWIN_ATTEMPT !== head.attempt ||
+      !/^[a-f0-9]{64}$/.test(env.CI_DARWIN_DIGEST ?? "") || (sameRun && producer !== run) ||
+      ![artifact, producer, headRepository].every((value) => Number.isSafeInteger(value) && value > 0))
+    throw new Error("Darwin warm VM has incompatible identity or artifact handoff");
+  const name = sameRun ? handoffName(producerAttempt) : auditName(key, producerAttempt);
+  const source = sameRun ? head : { revision: assertCommit(env.CI_DARWIN_PRODUCER_REVISION) };
+  return { cache, artifact, producer, producerAttempt, source, metadata: {
+    id: artifact, name, run: producer, repository, headRepository,
+    expectedDigest: env.CI_DARWIN_DIGEST,
+    protectedRevision: sameRun ? undefined : source.revision,
+  } };
+}
+
+async function restorePrepared() {
   const head = candidate();
   const { identity, key } = await identify();
   report("host", { candidate: head, key, sku: identity.sku });
-  const { repository, run, get } = githubContext();
-  const cache = process.env.CI_DARWIN_CACHE;
-  const sameRun = cache === "same-run";
-  const artifact = Number(process.env.CI_DARWIN_ARTIFACT);
-  const producer = Number(process.env.CI_DARWIN_PRODUCER_RUN);
-  const producerAttempt = sameRun ? head.attempt : process.env.CI_DARWIN_PRODUCER_ATTEMPT;
-  const name = sameRun ? handoffName(producerAttempt) : auditName(key, producerAttempt);
-  // Only this attempt's cold build can have a fork as its head repository.
-  // A protected-main producer always has the workflow repository as its head.
-  const headRepository = sameRun ? Number(process.env.CI_HEAD_REPOSITORY_ID) : repository;
-  if ((!sameRun && cache !== "protected-main") || key !== process.env.CI_DARWIN_KEY ||
-      process.env.CI_DARWIN_ATTEMPT !== head.attempt || (sameRun && producer !== run) ||
-      ![artifact, producer, headRepository].every((value) => Number.isSafeInteger(value) && value > 0))
-    throw new Error("Darwin warm VM has incompatible identity or artifact handoff");
-  const source = sameRun ? head : { revision: assertCommit(process.env.CI_DARWIN_PRODUCER_REVISION) };
+  const context = githubContext();
+  const { get } = context;
+  const { cache, artifact, producer, producerAttempt, source, metadata: expected } =
+    preparedHandoff(head, key, context, process.env);
   const metadata = await get(`artifacts/${artifact}`);
   if (metadata.status !== 200) throw new Error("Selected Darwin artifact expired or disappeared");
-  const digest = artifactDigest(await metadata.json(), {
-    id: artifact, name, run: producer, repository, headRepository,
-    expectedDigest: process.env.CI_DARWIN_DIGEST ?? "",
-    protectedRevision: sameRun ? undefined : source.revision,
-  });
+  const digest = artifactDigest(await metadata.json(), expected);
   const downloaded = path.join(working, "authenticated.zip");
   const transferStarted = Date.now();
   await downloadArchive(get, artifact, digest, downloaded, () => Math.min(10 * 60_000, timeLeft()));
@@ -226,6 +234,22 @@ async function warm() {
 
   const receipt = read(path.join(directory, "environment.json"));
   verifyEnvironment(receipt, identity, source);
+  if (fs.existsSync(path.join(directory, "work-build"))) throw new Error("Warm Dune build directory is not fresh");
+  const evidence = { candidate: head, key, cache, artifact, producer, producerAttempt,
+    digest, restoredSource: source,
+    transfer: { bytes: transferred, seconds: Math.round((Date.now() - transferStarted) / 1000) } };
+  return { identity, head, key, cache, source, receipt, evidence };
+}
+
+async function restore() {
+  const { key, cache, evidence } = await restorePrepared();
+  report("desktop-restore", evidence);
+  candidate();
+  writeOutputs({ key, cache, artifactId: String(evidence.artifact), digest: evidence.digest });
+}
+
+async function warm() {
+  const { identity, head, key, cache, source, receipt, evidence } = await restorePrepared();
   const rejected = verifyRejections(receipt, identity, source);
   const nativeReceipt = path.join(directory, "native.json");
   const original = fs.readFileSync(nativeReceipt);
@@ -241,9 +265,7 @@ async function warm() {
   } finally {
     fs.writeFileSync(nativeReceipt, original);
   }
-  if (fs.existsSync(path.join(directory, "work-build"))) throw new Error("Warm Dune build directory is not fresh");
-  report("warm", { candidate: head, key, cache, artifact, producer, producerAttempt, digest, restoredSource: source,
-    transfer: { bytes: transferred, seconds: Math.round((Date.now() - transferStarted) / 1000) }, rejected });
+  report("warm", { ...evidence, rejected });
   runTests(identity, cache, head, key);
   candidate();
   writeOutputs({ ...head, key, cache, tiers: "pass", rejections: "pass" });
@@ -265,6 +287,7 @@ async function main() {
   let completed = false;
   try {
     if (mode === "warm") await warm();
+    else if (mode === "restore") await restore();
     else if (mode === "prepare" && ["pair", "audit"].includes(process.env.CI_DARWIN_SELECTION))
       await prepare(process.env.CI_DARWIN_SELECTION);
     else throw new Error("Invalid Darwin CI phase");

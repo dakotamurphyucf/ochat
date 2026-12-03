@@ -512,6 +512,7 @@ jobs:
           DARWIN_ACTIONS_TOKEN: ${{ github.token }}
           CI_DARWIN_KEY: ${{ needs.darwin-prepare.outputs.key }}
           CI_DARWIN_CACHE: ${{ needs.darwin-prepare.outputs.cache }}
+          CI_DARWIN_REVISION: ${{ needs.darwin-prepare.outputs.revision }}
           CI_DARWIN_ATTEMPT: ${{ needs.darwin-prepare.outputs.attempt }}
           CI_DARWIN_ARTIFACT: ${{ needs.darwin-prepare.outputs.artifactId }}
           CI_DARWIN_DIGEST: ${{ needs.darwin-prepare.outputs.digest }}
@@ -528,16 +529,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
   desktop-qualify:
-    needs: changes
-    if: needs.changes.outputs.desktop == 'smoke' || needs.changes.outputs.desktop == 'integrated'
+    needs: [changes, darwin-prepare]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+        (needs.changes.outputs.desktop == 'smoke' || needs.changes.outputs.desktop == 'integrated') &&
+        ((needs.changes.outputs.darwin == 'skip' && needs.darwin-prepare.result == 'skipped') ||
+         ((needs.changes.outputs.darwin == 'pair' || needs.changes.outputs.darwin == 'audit') &&
+          needs.darwin-prepare.result == 'success')) }}
     runs-on: macos-15
     timeout-minutes: 180
     permissions:
       contents: read
+      actions: read
     env:
       OCHAT_DARWIN_PROFILE: github
       OCHAT_DARWIN_JOBS: '2'
       CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CI_HEAD_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id }}
+      CI_DARWIN_SELECTION: ${{ needs.changes.outputs.darwin }}
       DESKTOP_PROFILE: ${{ needs.changes.outputs.desktop }}
     outputs:
       revision: ${{ steps.qualify.outputs.revision }}
@@ -550,6 +559,10 @@ jobs:
       authoringSha256: ${{ steps.qualify.outputs.authoringSha256 }}
       evidenceId: ${{ steps.evidence.outputs.artifact-id }}
       evidenceSha256: ${{ steps.evidence.outputs.artifact-digest }}
+      setup: ${{ steps.candidate.outputs.setup }}
+      setupKey: ${{ steps.dependencies.outputs.key }}
+      setupArtifactId: ${{ steps.dependencies.outputs.artifactId }}
+      setupDigest: ${{ steps.dependencies.outputs.digest }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -558,8 +571,25 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: website/.nvmrc
+      - id: dependencies
+        name: Restore the selected sealed Darwin dependencies
+        if: needs.changes.outputs.darwin == 'pair'
+        env:
+          DARWIN_ACTIONS_TOKEN: ${{ github.token }}
+          CI_DARWIN_KEY: ${{ needs.darwin-prepare.outputs.key }}
+          CI_DARWIN_CACHE: ${{ needs.darwin-prepare.outputs.cache }}
+          CI_DARWIN_REVISION: ${{ needs.darwin-prepare.outputs.revision }}
+          CI_DARWIN_ATTEMPT: ${{ needs.darwin-prepare.outputs.attempt }}
+          CI_DARWIN_ARTIFACT: ${{ needs.darwin-prepare.outputs.artifactId }}
+          CI_DARWIN_DIGEST: ${{ needs.darwin-prepare.outputs.digest }}
+          CI_DARWIN_PRODUCER_RUN: ${{ needs.darwin-prepare.outputs.producerRun }}
+          CI_DARWIN_PRODUCER_ATTEMPT: ${{ needs.darwin-prepare.outputs.producerAttempt }}
+          CI_DARWIN_PRODUCER_REVISION: ${{ needs.darwin-prepare.outputs.producerRevision }}
+        run: node .github/scripts/darwin-qualification.mjs restore
       - id: candidate
         name: Validate the candidate and stage the pinned dependencies
+        env:
+          DARWIN_SETUP: ${{ steps.dependencies.outputs.cache }}
         shell: bash
         run: |
           set -euo pipefail
@@ -571,13 +601,21 @@ jobs:
           fi
           work=$(mktemp -d "$RUNNER_TEMP/ochat-desktop.XXXXXXXX")
           printf 'root=%s\n' "$work" >> "$GITHUB_OUTPUT"
-          node scripts/bootstrap-darwin.mjs create "$work/bootstrap"
+          if [[ "$CI_DARWIN_SELECTION" == pair ]]; then
+            bootstrap=/private/tmp/ochat-darwin-ci-v1/bootstrap
+            cp .ci-evidence/darwin/desktop-restore.json "$work/darwin-toolchain.json"
+            printf 'setup=%s\n' "$DARWIN_SETUP" >> "$GITHUB_OUTPUT"
+          else
+            bootstrap="$work/bootstrap"
+            node scripts/bootstrap-darwin.mjs create "$bootstrap"
+            printf 'setup=cold\n' >> "$GITHUB_OUTPUT"
+          fi
           rustup=$(command -v rustup)
-          node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+          node scripts/bootstrap-darwin.mjs exec "$bootstrap" -- \
             /usr/bin/python3 -B desktop/qualification.py stage-gpuio \
             --output "$work/gpuio" --rustup "$rustup"
           bridge=$(node -p 'require(process.argv[1]).bridgeSha256' "$work/gpuio/stage.json")
-          node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+          node scripts/bootstrap-darwin.mjs exec "$bootstrap" -- \
             /usr/bin/python3 -B desktop/qualification.py package --output "$work/package" \
             --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
       - id: qualify
@@ -604,6 +642,7 @@ jobs:
           retention-days: 30
           if-no-files-found: error
           path: |
+            ${{ steps.candidate.outputs.root }}/darwin-toolchain.json
             ${{ steps.candidate.outputs.root }}/gpuio/stage.json
             ${{ steps.candidate.outputs.root }}/package/OChat.app.zip
             ${{ steps.candidate.outputs.root }}/package/package.json

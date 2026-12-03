@@ -144,15 +144,16 @@ function nativeJob(profile) {
       authoringSha256: artifactSha256,
       evidenceId: "12",
       evidenceSha256: "c".repeat(64),
+      setup: "cold",
     },
   };
 }
 
 test("the gate blocks missing or stale selected results and requires exact-artifact workflow evidence", () => {
-  const admit = (profile, job, selected = profile) =>
+  const admit = (profile, job, selected = profile, darwin = "skip") =>
     requireDesktop(
       {
-        changes: { outputs: { desktop: selected } },
+        changes: { outputs: { desktop: selected, darwin } },
         "desktop-qualify": job,
       },
       profile,
@@ -194,6 +195,9 @@ test("the gate blocks missing or stale selected results and requires exact-artif
   delete smoke.outputs.sessionSha256;
   delete smoke.outputs.authoringSha256;
   assert.match(admit("smoke", smoke), /smoke/);
+  assert.match(admit("integrated", nativeJob("integrated"), "integrated", "audit"), /integrated/);
+  smoke.outputs.setup = "same-run";
+  assert.throws(() => admit("smoke", smoke), /standalone cold setup/);
 });
 
 test("the protected gate entry point rejects an integration PR without native evidence", (context) => {
@@ -258,4 +262,18 @@ test("the protected gate entry point rejects an integration PR without native ev
   const qualified = run(combined);
   assert.equal(qualified.status, 0, qualified.stderr);
   assert.match(qualified.stdout, /Desktop qualification: integrated/);
+
+  const key = `darwin-dependencies-v1-${"d".repeat(64)}`;
+  const prepared = { ...identity, key, cache: "same-run", artifactId: "17", digest: "e".repeat(64), coldSmoke: "pass" };
+  Object.assign(needs.changes.outputs, { darwin: "pair", darwinInputs: "toolchain" });
+  needs["darwin-prepare"] = { result: "success", outputs: prepared };
+  needs["darwin-qualify"] = { result: "success", outputs: { ...prepared, tiers: "pass", rejections: "pass" } };
+  assert.match(run(combined).stderr, /selected sealed Darwin dependencies/);
+  const desktop = needs["desktop-qualify"].outputs;
+  Object.assign(desktop, { setup: prepared.cache, setupKey: key,
+    setupArtifactId: prepared.artifactId, setupDigest: prepared.digest });
+  const paired = run(combined);
+  assert.equal(paired.status, 0, paired.stderr);
+  desktop.setupArtifactId = "18";
+  assert.match(run(combined).stderr, /selected sealed Darwin dependencies/);
 });

@@ -206,6 +206,20 @@ export function requireDesktop(needs, selection, { revision, run, attempt }) {
     throw new Error(
       "Desktop evidence does not cover the current revision, run, attempt and profile",
     );
+  if (needs.changes.outputs.darwin === "pair") {
+    const prepared = needs["darwin-prepare"];
+    if (prepared?.result !== "success" ||
+        !["same-run", "protected-main"].includes(result.setup) ||
+        result.setup !== prepared.outputs?.cache ||
+        !/^darwin-dependencies-v1-[a-f0-9]{64}$/.test(result.setupKey) ||
+        result.setupKey !== prepared.outputs?.key ||
+        !positiveInteger.test(result.setupArtifactId) ||
+        result.setupArtifactId !== prepared.outputs?.artifactId ||
+        !sha256.test(result.setupDigest) || result.setupDigest !== prepared.outputs?.digest)
+      throw new Error("Desktop evidence does not use the selected sealed Darwin dependencies");
+  } else if (result.setup !== "cold" || result.setupKey || result.setupArtifactId || result.setupDigest) {
+    throw new Error("Desktop evidence lacks its standalone cold setup");
+  }
   const artifact = result.artifactSha256;
   if (
     !sha256.test(artifact) ||
