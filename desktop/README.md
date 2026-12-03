@@ -129,7 +129,11 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --output "$work/shell-fixture"
 ```
 
-CI routes desktop smoke and integrated profiles through the same producer. The integrated profile additionally requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. Draft pull requests skip native desktop qualification. On ordinary pull requests, verified prose-only edits to this README use the documentation checks. Changes to the app, its resources or its package pins select desktop smoke.
+CI routes desktop smoke and integrated profiles through the same producer. `package --profile integrated` builds `bin/main.exe` together with the app from the same clean checkout and locked toolchain. The fixture CLI is stored as `fixture/ochat` beside the app archive, and `package.json` records its source revision and SHA-256. The fixture stays outside the distributable archive and the evidence upload. Smoke and the default development package build only the app.
+
+Integrated qualification verifies the pinned SDK and helper receipt before launch. It requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. The session and authoring drivers receive `--embedded-cli` with the verified helper path and run with system Python and a system-only `PATH`. The session receipt also records the SHA-256 of the helper it used. For a direct session drive, pass `--embedded-cli "$work/package/fixture/ochat"` to use that helper, or omit the option to use the checkout's local build.
+
+Draft pull requests skip native desktop qualification. On ordinary pull requests, verified prose-only edits to this README use the documentation checks. Changes to the app, its resources or its package pins select desktop smoke.
 
 For focused Runtime hosts qualification, build the loopback fixture and run its service tests, then drive the same extracted package through the native pairing and review flow. The fixture uses synthetic credentials and an Embedded session that keeps running while a named host is inspected.
 

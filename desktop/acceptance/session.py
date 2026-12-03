@@ -16,7 +16,7 @@ from session_provider import CANCEL_TEXT, FINAL_TEXT, LATE_TEXT, serving
 from smoke import COMMAND, KEY_ESCAPE, KEY_K, KEY_Q, TITLE, deny_profile, enabled, find, verify_focus, wait
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from qualification import BINARY, REPO, check_host, extract, run, write_json
+from qualification import BINARY, REPO, check_host, digest, extract, run, write_json
 
 DEFAULT_EMBEDDED_CLI = REPO / "_build/default/bin/main.exe"
 NAME = "Review the editor changes"
@@ -382,8 +382,11 @@ def embedded_cli_path(value):
 def resolve_embedded_cli(explicit_path):
     cli = explicit_path or DEFAULT_EMBEDDED_CLI
     if explicit_path is None and not cli.is_file():
-        run("dune", "build", "--build-dir", "_build", "--no-config", "--cache=disabled",
-            "-j", "2", "bin/main.exe", cwd=REPO, timeout=600)
+        try:
+            run("dune", "build", "--build-dir", "_build", "--no-config", "--cache=disabled",
+                "-j", "2", "bin/main.exe", cwd=REPO, timeout=600)
+        except FileNotFoundError as error:
+            raise RuntimeError("The fixture needs --embedded-cli or Dune to build bin/main.exe") from error
     return cli
 
 
@@ -855,6 +858,8 @@ def main():
                         help="Capture one width x height for local review, e.g. 768x700")
     args = parser.parse_args()
     check_host()
+    cli = resolve_embedded_cli(args.embedded_cli)
+    fixture_digest = digest(cli) if args.embedded_cli is not None else None
     sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
     from test_agent_chat import Mac
 
@@ -872,7 +877,6 @@ def main():
     if any(root == Path("/") or binary.is_relative_to(root) for root in denied):
         raise ValueError("The native package must run outside the development roots")
     sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(denied)]
-    cli = resolve_embedded_cli(args.embedded_cli)
     dimensions = tuple(tuple(map(int, size.split("x"))) for size in args.size) if args.size else (
         (1440, 900), (390, 760)
     )
@@ -891,10 +895,15 @@ def main():
         with serving() as (endpoint, arrivals):
             options = {"context": True} if args.context_windows else {}
             cases.append(exercise(binary, output, endpoint, arrivals, size, sandbox, cli=cli, **options))
-    write_json(output / "session.json", {
+    receipt = {
         "outcome": "pass", "revision": manifest["revision"], "artifactSha256": manifest["artifactSha256"],
         "cases": cases,
-    })
+    }
+    if fixture_digest is not None:
+        if digest(cli) != fixture_digest:
+            raise ValueError("The supplied fixture CLI changed during the session scenario")
+        receipt["fixtureCliSha256"] = fixture_digest
+    write_json(output / "session.json", receipt)
 
 
 if __name__ == "__main__":
