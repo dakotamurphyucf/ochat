@@ -212,8 +212,8 @@ let goal_actions ~controls ~mutating (row : Q.View.row) offer =
     let can action = List.mem row.actions action ~equal:Q.Action.equal in
     let hold =
       match row.goal.state with
-      | Open (Held Operator_pause) -> false
-      | _ -> controls && can Hold
+      | Open Enabled -> controls && can Hold
+      | Open (Held _) | Abandoned _ | Achieved -> false
     in
     List.filter_opt
       [ Option.some_if hold Hold
