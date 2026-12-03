@@ -379,6 +379,14 @@ def embedded_cli_path(value):
     return path
 
 
+def resolve_embedded_cli(explicit_path):
+    cli = explicit_path or DEFAULT_EMBEDDED_CLI
+    if explicit_path is None and not cli.is_file():
+        run("dune", "build", "--build-dir", "_build", "--no-config", "--cache=disabled",
+            "-j", "2", "bin/main.exe", cwd=REPO, timeout=600)
+    return cli
+
+
 def setup_run(output, endpoint, dimensions, scenario, *, cli=None):
     width, height = dimensions
     run_dir = output / f"{scenario}-{width}x{height}"
@@ -864,10 +872,7 @@ def main():
     if any(root == Path("/") or binary.is_relative_to(root) for root in denied):
         raise ValueError("The native package must run outside the development roots")
     sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(denied)]
-    cli = args.embedded_cli or DEFAULT_EMBEDDED_CLI
-    if args.embedded_cli is None and not cli.is_file():
-        run("dune", "build", "--build-dir", "_build", "--no-config", "--cache=disabled",
-            "-j", "2", "bin/main.exe", cwd=REPO, timeout=600)
+    cli = resolve_embedded_cli(args.embedded_cli)
     dimensions = tuple(tuple(map(int, size.split("x"))) for size in args.size) if args.size else (
         (1440, 900), (390, 760)
     )

@@ -110,7 +110,7 @@ class Stream:
 
 
 @contextmanager
-def serving():
+def serving(*, expected_bearer=None):
     arrivals = queue.Queue()
     streams = []
     lock = threading.Lock()
@@ -119,6 +119,10 @@ def serving():
         def do_POST(self):
             if self.path != "/v1/responses":
                 self.send_error(404)
+                return
+            if (expected_bearer is not None
+                    and self.headers.get("Authorization") != f"Bearer {expected_bearer}"):
+                self.send_error(401)
                 return
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if not body.get("stream"):
