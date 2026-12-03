@@ -3,6 +3,7 @@
 
 import argparse
 import ctypes
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -172,8 +173,8 @@ def export_transcript(mac, child, run_dir):
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
 
-    destination = run_dir / "Transcript exports"
-    destination.mkdir(mode=0o700)
+    destination = run_dir / "home" / "session.chatmd"
+    assert not destination.exists()
     press(mac, child, f"Manage {FIRST}")
     button = mac.wait_find(session.TITLE, "Export text", "AXButton")
     try:
@@ -186,13 +187,14 @@ def export_transcript(mac, child, run_dir):
     panel_key(mac, session.KEY_ESCAPE)
     session.wait(lambda: session.enabled_button(mac, "Export text"),
                  "cancelled Save returns to the same management form", child)
-    assert not list(destination.iterdir())
-    session.choose(mac, child, destination, label="Export text", accept="Export")
+    assert not destination.exists() and not list(destination.parent.glob(".ochat-part-*"))
+    press(mac, child, "Export text")
+    mac.release(mac.wait_find(session.TITLE, "session.chatmd", "AXTextField"))
+    mac.press(session.TITLE, "Export")
     session.wait(lambda: session.transcript_contains(mac, "Transcript exported."),
                  "export published under the original authority", child)
-    exported, = destination.iterdir()
-    assert exported.name == "session.chatmd" and exported.is_file()
-    text = exported.read_text(encoding="utf-8")
+    assert destination.is_file() and not list(destination.parent.glob(".ochat-part-*"))
+    text = destination.read_text(encoding="utf-8")
     for message in ("Hold the original session turn.", "Original partial response.", SEARCH):
         assert text.count(message) == 1, message
     assert FIRST_DRAFT not in text and SECOND_DRAFT not in text
@@ -256,7 +258,7 @@ def qualify_archive(mac, child, run_dir, name):
     screenshot(mac, run_dir / "resume-eligible.png", title=session.TITLE)
 
 
-def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
+def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, export_only):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
@@ -275,6 +277,13 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
            (allowed_workspaces ("Writing-workspace"))
            (permission_profile embedded.interactive))))
 ''', encoding="utf-8")
+    if export_only:
+        # Allow publication of the fixture transcript only in this fresh home,
+        # even if the native panel restores a different remembered directory.
+        home = json.dumps(str(run_dir / "home"))
+        exports = '(regex #"/(session[.]chatmd|[.]ochat-part-[^/]+)$")'
+        sandbox = [*sandbox[:-1], sandbox[-1] +
+                   f'(deny file-write* (require-all {exports} (require-not (subpath {home}))))\n']
     with (run_dir / "process.log").open("xb") as log:
         child = subprocess.Popen(
             [*sandbox, app, "--content-width", str(dimensions[0]), "--content-height",
@@ -289,6 +298,24 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
             measured = element_rect(mac, window)[2:]
         assert all(abs(a - b) <= 1 for a, b in zip(measured, dimensions)), measured
         choose_session(mac, child, FIRST)
+        if export_only:
+            active = session.send_message(mac, child, arrivals, "Hold the original session turn.")
+            active.perform(lambda stream: (stream.message("Original partial response. " + SEARCH),
+                                           stream.complete()))
+            active.perform(None)
+            session.wait(lambda: active.finished.is_set() and session.transcript_contains(mac, SEARCH),
+                         "the controlled saved conversation", child)
+            assert active.error is None
+            session.set_field(mac, "Message", "AXTextArea", FIRST_DRAFT)
+            enter_library(mac, child)
+            export_transcript(mac, child, run_dir)
+            press(mac, child, FIRST)
+            session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
+                         "cancel and export preserve the unsent draft", child)
+            session.set_field(mac, "Message", "AXTextArea", "")
+            session.dock_quit(Mac, app, child)
+            assert child.wait(timeout=20) == 0
+            return {"size": list(dimensions), "measuredWindow": measured, "nativeTranscriptExport": True}
         if lifecycle_only:
             qualify_lifecycle(mac, child, run_dir)
             assert arrivals.empty()
@@ -387,7 +414,6 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         screenshot(mac, run_dir / "restored-search.png", title=session.TITLE)
         session.set_field(mac, "Search this runtime", "AXTextField", "")
         panel_key(mac, session.RETURN)
-        export_transcript(mac, child, run_dir)
         press(mac, child, SECOND)
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
                      "original second draft survives remount", child)
@@ -415,7 +441,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         session.dock_quit(Mac, app, child)
         assert child.wait(timeout=20) == 0
         return {"size": list(dimensions), "measuredWindow": measured, "crossWorkspaceCollection": True,
-                "restoredQueryAndDraft": True, "nativeTranscriptExport": True, "exactCanonicalHit": True, "providerCalls": 1,
+                "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
                 "revisionedNameAndTag": True, "backgroundQuitGuard": True,
                 "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,
                 "sheetPointerActionsAndFocus": True}
@@ -433,7 +459,10 @@ def main():
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--size", action="append", required=True)
-    parser.add_argument("--lifecycle-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--lifecycle-only", action="store_true")
+    mode.add_argument("--export-only", action="store_true",
+                      help="Exercise the native Save dialog and the saved transcript")
     args = parser.parse_args()
     session.check_host()
     scripts = args.gpuio_scripts.resolve(strict=True)
@@ -457,7 +486,7 @@ def main():
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
             outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox,
-                                  lifecycle_only=args.lifecycle_only))
+                                  lifecycle_only=args.lifecycle_only, export_only=args.export_only))
     session.write_json(output / "library.json", {
         "revision": package["revision"], "artifactSha256": package["artifactSha256"],
         "journeys": outcomes,
