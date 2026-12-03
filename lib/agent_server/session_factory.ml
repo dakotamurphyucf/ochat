@@ -306,6 +306,7 @@ type t =
       -> Agent_session.Recovery_history_native_service.t
   ; protected_source_authority : Inference_runtime.Protected_delivery.Lease.Authority.t
   ; recovery_asset_submissions : Recovery_asset_submission.t
+  ; mutable recovery_note_delivery : Recovery_note_delivery_service.t option
   ; generated_creation_mutex : Eio.Mutex.t
   ; idempotency_store : Agent_store.Idempotency_store.t
   ; blob_store : Agent_store.Blob_store.t
@@ -15595,6 +15596,31 @@ module Recovery_note_shares = struct
   ;;
 end
 
+module Recovery_note_delivery = struct
+  module W = Agent_protocol.Recovery_note_delivery_control
+  type 'a checked = 'a Recovery_note_delivery_service.checked
+
+  let service t =
+    match t.recovery_note_delivery with
+    | Some service -> service
+    | None ->
+      let service =
+        Recovery_note_delivery_service.create
+          ~store:t.store
+          ~registry:t.registry
+          ~now:(fun () -> now t)
+          ~check_registered_owner:(check_recovery_source_owner t)
+      in
+      t.recovery_note_delivery <- Some service;
+      service
+  ;;
+
+  let observe t = Recovery_note_delivery_service.observe (service t)
+  let deliver t = Recovery_note_delivery_service.deliver (service t)
+  let issued t = Recovery_note_delivery_service.issued (service t)
+  let received t = Recovery_note_delivery_service.received (service t)
+end
+
 let qualify_metadata_target t entry =
   let module S = Agent_store.Session_store in
   let open Result.Let_syntax in
@@ -20371,6 +20397,7 @@ let create
     ; recovery_history_service =
         (fun actor_ref -> recovery_history_native_service t actor_ref)
     ; protected_source_authority = Inference_runtime.Protected_delivery.Lease.Authority.create ()
+    ; recovery_note_delivery = None
     ; recovery_asset_submissions = Recovery_asset_submission.create ()
     ; generated_creation_mutex = Eio.Mutex.create ()
     ; idempotency_store

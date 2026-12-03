@@ -119,6 +119,15 @@ let recovery_note_share_method method_ =
   List.mem Agent_protocol.Recovery_note_share_control.Request.methods method_ ~equal:String.equal
 ;;
 
+let recovery_note_delivery_method method_ =
+  List.mem Agent_protocol.Recovery_note_delivery_control.Request.methods method_ ~equal:String.equal
+;;
+
+let recovery_note_delivery_limits =
+  query_envelope_limits ~max_depth:16 ~max_fields:4096 ~max_nodes:8192
+    Agent_protocol.Recovery_note_delivery_control.max_envelope_bytes
+;;
+
 let recovery_note_share_limits =
   query_envelope_limits ~max_depth:16 ~max_fields:48 ~max_nodes:96
     Agent_protocol.Recovery_note_share_control.max_envelope_bytes
@@ -163,6 +172,8 @@ let operator_query_limits method_ =
   then Some ("Recovery", asset_read_limits)
   else if recovery_control_method method_
   then Some ("Recovery", recovery_control_limits)
+  else if recovery_note_delivery_method method_
+  then Some ("Recovery note delivery", recovery_note_delivery_limits)
   else if recovery_note_share_method method_
   then Some ("Recovery note share", recovery_note_share_limits)
   else if recovery_method method_
@@ -570,7 +581,7 @@ end
 let dispatch_output t ?actor ~context = function
   | Agent_protocol.Envelope.Request value ->
     let%bind.Result () =
-      if recovery_method value.method_ || recovery_note_share_method value.method_
+      if recovery_method value.method_ || recovery_note_share_method value.method_ || recovery_note_delivery_method value.method_
       then bounded_request_id ~family:"recovery" value.id
       else Ok ()
     in

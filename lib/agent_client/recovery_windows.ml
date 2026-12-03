@@ -134,6 +134,27 @@ let request_rollover_on endpoint request =
   | _ -> Error (P.Error.invalid_request "unexpected recovery rollover result")
 ;;
 
+module Note_delivery_on = struct
+  module Wire = P.Recovery_note_delivery_control
+
+  let request endpoint command =
+    let open Result.Let_syntax in
+    let source = (Wire.Request.selected command).session in
+    let%bind result = send endpoint ~feature:Wire.feature source (Note_delivery command) in
+    match result with
+    | Recovery_note_delivery response ->
+      let%map () = Wire.Response.validate response ~request:command in
+      response
+    | _ -> Error (P.Error.invalid_request "unexpected recovery note delivery result")
+  ;;
+end
+
+module Note_delivery = struct
+  module Wire = Note_delivery_on.Wire
+
+  let request connection = Note_delivery_on.request (Host connection)
+end
+
 module Note_shares_on = struct
   module Wire = P.Recovery_note_share_control
   module W = Wire
@@ -218,6 +239,12 @@ module Selected = struct
   let inspect_rollover = inspect_rollover_on
   let request_rollover = request_rollover_on
   let followup = followup_on
+
+  module Note_delivery = struct
+    module Wire = Note_delivery_on.Wire
+
+    let request = Note_delivery_on.request
+  end
 
   module Note_shares = struct
     module Wire = Note_shares_on.Wire

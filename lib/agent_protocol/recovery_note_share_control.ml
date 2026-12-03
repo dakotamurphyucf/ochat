@@ -47,6 +47,7 @@ module Selection = struct
     { id : int64
     ; revision : int64
     }
+  [@@deriving equal]
 
   let create ~id ~revision =
     if Int64.(id > 0L && revision > 0L)
@@ -73,7 +74,7 @@ module Reference = struct
     ; nonce : Id.Session_incarnation.t
     ; id : int64
     }
-  [@@deriving equal]
+  [@@deriving compare, equal]
 
   let create source ~nonce ~id =
     let open Result.Let_syntax in

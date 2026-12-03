@@ -474,6 +474,10 @@ let commit_with_profile
           phys_equal
           previous.recovery_rollover
           transition.state.recovery_rollover
+        && Option.equal
+             phys_equal
+             previous.recovery_note_shares
+             transition.state.recovery_note_shares
       then t.durability
       else Store.Journal_segment.Flush
     in

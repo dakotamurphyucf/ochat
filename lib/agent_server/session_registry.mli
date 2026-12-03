@@ -261,7 +261,8 @@ val with_loaded_lifecycle
     the registry, or wait for work requiring this ID's lifecycle admission. Do not
     retain admission across heartbeat waits or execute lifecycle mutations here. *)
 val with_loaded_read
-  :  t
+  :  ?wait:bool
+  -> t
   -> Agent_protocol.Id.Session.t
   -> (entry -> ('a, Agent_protocol.Error.t) Result.t)
   -> ('a, Agent_protocol.Error.t) Result.t

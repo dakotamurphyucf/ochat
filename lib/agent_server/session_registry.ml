@@ -920,9 +920,9 @@ let qualify_loaded_reservation t reservation entry ~purpose =
         Error (lifecycle_conflict "loaded reservation owner changed")))
 ;;
 
-let with_loaded_read t session_id f =
+let with_loaded_read ?(wait = true) t session_id f =
   let open Result.Let_syntax in
-  with_lifecycle_admission t session_id ~wait:true (fun reservation ->
+  with_lifecycle_admission t session_id ~wait (fun reservation ->
     let%bind entry = load_reserved t reservation in
     let%bind () = qualify_loaded_reservation t reservation entry ~purpose:Read in
     f entry)

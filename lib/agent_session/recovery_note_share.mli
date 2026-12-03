@@ -73,6 +73,33 @@ val resolve
   -> now:Agent_protocol.Timestamp.t
   -> (Recovery_notes.Catalog.selection, Agent_protocol.Error.t) result
 
+(** Body-free predicates over the authoritative source grant. *)
+val delivered
+  :  t
+  -> source_generation:int
+  -> catalog:Recovery_notes.Catalog.t option
+  -> recipient:Incarnation.t
+  -> now:Agent_protocol.Timestamp.t
+  -> Agent_protocol.Recovery_note_delivery_control.Received.t
+  -> bool
+
+val retains_delivery
+  :  t
+  -> source_generation:int
+  -> catalog:Recovery_notes.Catalog.t option
+  -> recipient:Incarnation.t
+  -> Agent_protocol.Recovery_note_delivery_control.Received.t
+  -> bool
+
+val issued
+  :  t
+  -> source_generation:int
+  -> catalog:Recovery_notes.Catalog.t option
+  -> now:Agent_protocol.Timestamp.t
+  -> ( (Incarnation.t * Agent_protocol.Recovery_note_delivery_control.Issued.t) list
+       , Agent_protocol.Error.t )
+       result
+
 (** Validates and preserves the private carrier, including bounded unknown data. *)
 val to_json : t -> (Jsonaf.t, Agent_protocol.Error.t) result
 
@@ -94,6 +121,7 @@ module Journal : sig
 
   type mutation =
     | Create of Incarnation.t * create
+    | Deliver of Incarnation.t * create
     | Revoke of revoke
 
   val mutation_to_json : mutation -> Jsonaf.t

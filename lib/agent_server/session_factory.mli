@@ -946,6 +946,43 @@ end
 (** Source-owned durable sharing on this Factory's actual same-host Store and
     Registry. Existing source visibility/management authority and scoped recipient
     read authority enter through their distinct original access proofs. *)
+module Recovery_note_delivery : sig
+  module W = Agent_protocol.Recovery_note_delivery_control
+  type 'a checked = ('a * (unit -> (unit, Agent_protocol.Error.t) result), Agent_protocol.Error.t) result
+
+  val observe
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> principal:Agent_protocol.Principal.t
+    -> current:(unit -> bool)
+    -> Agent_protocol.Session_lifecycle.Expected.t
+    -> W.Recipient.t checked
+
+  val deliver
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> principal:Agent_protocol.Principal.t
+    -> current:(unit -> bool)
+    -> recipient:W.Recipient.t
+    -> key:Agent_protocol.Idempotency_key.t
+    -> Agent_session.Recovery_note_share.create
+    -> Agent_session.Recovery_note_share.Receipt.t checked
+
+  val issued
+    :  t
+    -> source:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> W.Issued.t list checked
+
+  val received
+    :  t
+    -> recipient:Session_registry.entry
+    -> access:Agent_session.Recovery_note_access.t
+    -> W.Received.t list checked
+end
+
 module Recovery_note_shares : sig
   val management_revision
     :  t

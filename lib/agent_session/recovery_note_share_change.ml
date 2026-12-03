@@ -23,6 +23,11 @@ let create ~source ~recipient ~principal ~key ~now request =
     { source; principal; key; observed_at = now; mutation = Create (recipient, request) }
 ;;
 
+let deliver ~source ~recipient ~principal ~key ~now request =
+  Mutate
+    { source; principal; key; observed_at = now; mutation = Deliver (recipient, request) }
+;;
+
 let revoke ~source ~principal ~key ~now request =
   Mutate { source; principal; key; observed_at = now; mutation = Revoke request }
 ;;
@@ -112,6 +117,15 @@ let shape =
     X.tagged_shape_exn
       ~discriminator:"kind"
       [ ( "create"
+        , X.shape_exn
+            [ "kind", value
+            ; "recipient", incarnation
+            ; "expected_revision", value
+            ; "expected_catalog_revision", value
+            ; "selection", X.fields_shape [ "id"; "revision" ]
+            ; "expires_at", value
+            ] )
+      ; ( "deliver"
         , X.shape_exn
             [ "kind", value
             ; "recipient", incarnation

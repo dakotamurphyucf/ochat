@@ -1,6 +1,13 @@
 open! Core
 include Recovery_note_share_value
 module D = Document_schema
+module Wire = P.Recovery_note_delivery_control
+
+type delivery =
+  | Manual
+  | Delivered
+  | Revoked
+[@@deriving equal]
 
 type grant =
   { id : Revision.t
@@ -9,6 +16,7 @@ type grant =
   ; selection : C.selection
   ; issued_at : P.Timestamp.t
   ; expires_at : P.Timestamp.t
+  ; delivery : delivery
   }
 
 type recorded_receipt =
@@ -31,21 +39,29 @@ type t = state D.Extension_carrier.t
 
 let max_grants = 128
 let max_receipts = 128
+let max_records = max_grants + Wire.max_issued
 let owner t = (D.Extension_carrier.value t).owner
 let revision t = (D.Extension_carrier.value t).revision
 
 let grant_to_json (grant : grant) =
+  let delivery =
+    match grant.delivery with
+    | Manual -> []
+    | Delivered -> [ "delivery", `String "delivered" ]
+    | Revoked -> [ "delivery", `String "revoked" ]
+  in
   `Object
-    [ "id", counter_to_json grant.id
-    ; "source_generation", `Number (Int.to_string grant.source_generation)
-    ; "recipient", Incarnation.to_json grant.recipient
-    ; "selection", selection_to_json grant.selection
-    ; "issued_at", P.Timestamp.to_json grant.issued_at
-    ; "expires_at", P.Timestamp.to_json grant.expires_at
-    ]
+    ([ "id", counter_to_json grant.id
+     ; "source_generation", `Number (Int.to_string grant.source_generation)
+     ; "recipient", Incarnation.to_json grant.recipient
+     ; "selection", selection_to_json grant.selection
+     ; "issued_at", P.Timestamp.to_json grant.issued_at
+     ; "expires_at", P.Timestamp.to_json grant.expires_at
+     ]
+     @ delivery)
 ;;
 
-let grant_of_json json =
+let grant_of_json ~delivered json =
   let open Result.Let_syntax in
   let%bind fields = J.fields json in
   let%bind id = J.required_as fields "id" (counter_of_json Revision.of_int64) in
@@ -55,8 +71,17 @@ let grant_of_json json =
   let%bind recipient = J.required_as fields "recipient" Incarnation.of_json in
   let%bind selection = J.required_as fields "selection" selection_of_json in
   let%bind issued_at = J.required_as fields "issued_at" P.Timestamp.of_json in
-  let%map expires_at = J.required_as fields "expires_at" P.Timestamp.of_json in
-  { id; source_generation; recipient; selection; issued_at; expires_at }
+  let%bind expires_at = J.required_as fields "expires_at" P.Timestamp.of_json in
+  let%map delivery =
+    if not delivered
+    then Ok Manual
+    else (
+      match J.optional fields "delivery" with
+      | Some (`String "delivered") -> Ok Delivered
+      | Some (`String "revoked") -> Ok Revoked
+      | None | Some _ -> Error (invalid "invalid recovery note grant delivery"))
+  in
+  { id; source_generation; recipient; selection; issued_at; expires_at; delivery }
 ;;
 
 let receipt_to_json (receipt : recorded_receipt) =
@@ -84,14 +109,25 @@ let receipt_of_json json =
   { principal; key; digest; grant_id; revision }
 ;;
 
+let partition_grants state =
+  List.partition_tf state.grants ~f:(fun grant -> equal_delivery grant.delivery Manual)
+;;
+
 let state_to_json state =
+  let manual, delivered = partition_grants state in
+  let deliveries =
+    if List.is_empty delivered
+    then []
+    else [ "deliveries", `Array (List.map delivered ~f:grant_to_json) ]
+  in
   `Object
-    [ "owner", P.Session_ref.to_json state.owner
-    ; "nonce", P.Id.Session_incarnation.to_json state.nonce
-    ; "revision", counter_to_json state.revision
-    ; "grants", `Array (List.map state.grants ~f:grant_to_json)
-    ; "receipts", `Array (List.map state.receipts ~f:receipt_to_json)
-    ]
+    ([ "owner", P.Session_ref.to_json state.owner
+     ; "nonce", P.Id.Session_incarnation.to_json state.nonce
+     ; "revision", counter_to_json state.revision
+     ; "grants", `Array (List.map manual ~f:grant_to_json)
+     ; "receipts", `Array (List.map state.receipts ~f:receipt_to_json)
+     ]
+     @ deliveries)
 ;;
 
 let bounded_list max_length decode = function
@@ -109,7 +145,22 @@ let state_of_json json =
     J.required_as fields "revision" (counter_of_json Revision.of_int64)
   in
   let%bind grants =
-    J.required_as fields "grants" (bounded_list max_grants grant_of_json)
+    J.required_as
+      fields
+      "grants"
+      (bounded_list max_grants (grant_of_json ~delivered:false))
+  in
+  let%bind deliveries =
+    J.optional_as
+      fields
+      "deliveries"
+      (bounded_list Wire.max_issued (grant_of_json ~delivered:true))
+  in
+  let grants =
+    match deliveries with
+    | None -> grants
+    | Some deliveries ->
+      List.sort (grants @ deliveries) ~compare:(fun a b -> Revision.compare b.id a.id)
   in
   let%map receipts =
     J.required_as fields "receipts" (bounded_list max_receipts receipt_of_json)
@@ -137,7 +188,12 @@ let validate_state state =
   in
   let%bind () =
     if
-      Stdlib.List.compare_length_with state.grants max_grants <= 0
+      Stdlib.List.compare_length_with state.grants max_records <= 0
+      && List.count state.grants ~f:(fun grant -> equal_delivery grant.delivery Manual)
+         <= max_grants
+      && List.count state.grants ~f:(fun grant ->
+           not (equal_delivery grant.delivery Manual))
+         <= Wire.max_issued
       && List.for_all state.grants ~f:valid_grant
       && not
            (List.contains_dup state.grants ~compare:(fun a b ->
@@ -191,22 +247,26 @@ let codec =
     schema_exn (D.Shape.array element ~identity_field:(Some field))
   in
   let session = fields [ "server_id"; "session_id" ] in
+  let grant_shape extras =
+    array
+      "id"
+      (obj
+         ([ "id", v
+          ; "source_generation", v
+          ; "recipient", obj [ "session", session; "nonce", v; "generation", v ]
+          ; "selection", fields [ "id"; "revision" ]
+          ; "issued_at", v
+          ; "expires_at", v
+          ]
+          @ extras))
+  in
   let shape =
     obj
       [ "owner", session
       ; "nonce", v
       ; "revision", v
-      ; ( "grants"
-        , array
-            "id"
-            (obj
-               [ "id", v
-               ; "source_generation", v
-               ; "recipient", obj [ "session", session; "nonce", v; "generation", v ]
-               ; "selection", fields [ "id"; "revision" ]
-               ; "issued_at", v
-               ; "expires_at", v
-               ]) )
+      ; "grants", grant_shape []
+      ; "deliveries", grant_shape [ "delivery", v ]
       ; ( "receipts"
         , array
             "revision"
@@ -254,24 +314,39 @@ let validate_encoded json = D.Document.inspect ~limits json |> Result.map ~f:ign
 
 let rows_by_id payload field identity =
   let open Result.Let_syntax in
-  let%bind rows = J.required_as payload field (J.list Result.return) in
+  let%bind rows = J.optional_as payload field (J.list Result.return) in
+  let rows = Option.value rows ~default:[] in
   List.fold_result rows ~init:String.Map.empty ~f:(fun map row ->
     let%bind fields = J.fields row in
     let%map id = J.required_as fields identity J.string in
     Map.set map ~key:id ~data:row)
 ;;
 
-let retain_rows new_rows previous ~identity =
+let retain_rows new_rows previous ~identity ~refresh =
   let open Result.Let_syntax in
   List.fold_result new_rows ~init:[] ~f:(fun rows row ->
     let%bind fields = J.fields row in
-    let%map id = J.required_as fields identity J.string in
-    let raw = Map.find previous id |> Option.value ~default:row in
+    let%bind id = J.required_as fields identity J.string in
+    let%map raw =
+      match Map.find previous id with
+      | None -> Ok row
+      | Some raw -> refresh raw fields
+    in
     raw :: rows)
   |> Result.map ~f:(fun rows -> `Array (List.rev rows))
 ;;
 
-(* Ledger rows are immutable. A sanctioned revocation, expiry cleanup or old
+let refresh_delivery raw fields =
+  match J.optional fields "delivery" with
+  | Some (`String "revoked" as revoked) ->
+    let%map.Result old_fields = J.fields raw in
+    `Object
+      (("delivery", revoked)
+       :: List.Assoc.remove (J.to_alist old_fields) "delivery" ~equal:String.equal)
+  | Some _ | None -> Ok raw
+;;
+
+(* Most ledger rows are immutable. A sanctioned revocation, expiry cleanup or old
    receipt eviction removes the whole row. Preserve the exact raw rows for
    surviving identities, plus all unrelated payload and envelope extensions. *)
 let retire_rows template next =
@@ -280,22 +355,42 @@ let retire_rows template next =
   let%bind envelope = J.fields (D.Document.json template) in
   let%bind previous_grants = rows_by_id payload "grants" "id" in
   let%bind previous_receipts = rows_by_id payload "receipts" "revision" in
+  let%bind previous_deliveries = rows_by_id payload "deliveries" "id" in
+  let manual, delivered = partition_grants next in
   let%bind grants =
-    retain_rows (List.map next.grants ~f:grant_to_json) previous_grants ~identity:"id"
+    retain_rows
+      (List.map manual ~f:grant_to_json)
+      previous_grants
+      ~identity:"id"
+      ~refresh:(fun raw _ -> Ok raw)
+  in
+  let%bind deliveries =
+    retain_rows
+      (List.map delivered ~f:grant_to_json)
+      previous_deliveries
+      ~identity:"id"
+      ~refresh:refresh_delivery
   in
   let%bind receipts =
     retain_rows
       (List.map next.receipts ~f:receipt_to_json)
       previous_receipts
       ~identity:"revision"
+      ~refresh:(fun raw _ -> Ok raw)
   in
   let updated =
     J.to_alist payload
     |> List.map ~f:(function
       | "grants", _ -> "grants", grants
       | "receipts", _ -> "receipts", receipts
+      | "deliveries", _ -> "deliveries", deliveries
       | "revision", _ -> "revision", counter_to_json next.revision
       | unchanged -> unchanged)
+  in
+  let updated =
+    if Option.is_some (J.optional payload "deliveries") || List.is_empty delivered
+    then updated
+    else ("deliveries", deliveries) :: updated
   in
   let envelope =
     List.map (J.to_alist envelope) ~f:(function

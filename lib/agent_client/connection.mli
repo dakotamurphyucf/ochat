@@ -100,6 +100,7 @@ type recovery_command =
   | Inspect_rollover of Agent_protocol.Recovery_rollover_control.Inspect.t
   | Request_rollover of Agent_protocol.Recovery_rollover_control.Request.t
   | Control_followup of Agent_protocol.Recovery_followup.t
+  | Note_delivery of Agent_protocol.Recovery_note_delivery_control.Request.t
   | Note_shares of Agent_protocol.Recovery_note_share_control.Request.t
 
 val request_selected_recovery

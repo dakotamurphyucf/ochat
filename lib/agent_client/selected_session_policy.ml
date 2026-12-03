@@ -225,6 +225,18 @@ let for_command ~session ~attachment_id command =
       }
       (same_reference (P.Recovery_followup.session request)
        && same_attachment request.attachment_id)
+  | Recovery_note_delivery request ->
+    let module W = P.Recovery_note_delivery_control in
+    let source = W.Request.selected request in
+    let (scopes : P.Scope.t list), attachment, writes =
+      match request with
+      | List_received _ -> [ View_session_transcript ], Attached, false
+      | Observe_recipient _ | List_issued _ -> [ Manage_grants ], Owner_writer, false
+      | Share_and_deliver _ -> [ Manage_grants ], Owner_writer, true
+    in
+    select
+      { scopes; feature = Some W.feature; attachment; writes }
+      (same_reference source.session && same_attachment source.attachment_id)
   | Recovery_note_shares request ->
     let source = P.Recovery_note_share_control.Request.source request in
     let writes =

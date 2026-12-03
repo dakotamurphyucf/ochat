@@ -4175,6 +4175,53 @@ module Recovery_note_shares : sig
     -> Recovery_note_share.create
     -> (Recovery_note_share.Receipt.t, Agent_protocol.Error.t) result
 
+  (** Stage private routing only for a freshly admitted source mutation, before
+      durable source commit. Exact receipt replay does not invoke [prepare]. *)
+  val deliver
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> target:target
+    -> key:Agent_protocol.Idempotency_key.t
+    -> prepare:(Recovery_note_share.Receipt.t -> (unit, Agent_protocol.Error.t) result)
+    -> Recovery_note_share.create
+    -> (Recovery_note_share.Receipt.t, Agent_protocol.Error.t) result
+
+  val current_target
+    : actor -> check_owner:check_owner -> (target, Agent_protocol.Error.t) result
+
+  val target_incarnation : target -> Recovery_note_share.Incarnation.t
+  val check_target : target -> (unit, Agent_protocol.Error.t) result
+  val reader_incarnation : reader -> Recovery_note_share.Incarnation.t
+  val check_reader : reader -> (unit, Agent_protocol.Error.t) result
+
+  val incarnation
+    :  actor
+    -> check_owner:check_owner
+    -> (Recovery_note_share.Incarnation.t, Agent_protocol.Error.t) result
+
+  val issued
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> ((Recovery_note_share.Incarnation.t * Agent_protocol.Recovery_note_delivery_control.Issued.t) list, Agent_protocol.Error.t) result
+
+  (** A false checked result proves the row cannot become visible. Errors
+      describe unknown custody and are never used for routing cleanup. *)
+  val retains_delivery
+    :  actor
+    -> check_owner:check_owner
+    -> recipient:Recovery_note_share.Incarnation.t
+    -> Agent_protocol.Recovery_note_delivery_control.Received.t
+    -> (bool, Agent_protocol.Error.t) result
+
+  val delivered_now
+    :  actor
+    -> check_owner:check_owner
+    -> reader:reader
+    -> Agent_protocol.Recovery_note_delivery_control.Received.t
+    -> (bool, Agent_protocol.Error.t) result
+
   val revoke
     :  actor
     -> access:Recovery_note_access.t
@@ -4190,6 +4237,18 @@ module Recovery_note_shares : sig
     -> access:Recovery_note_access.t
     -> check_owner:check_owner
     -> (reader, Agent_protocol.Error.t) result
+
+  val check_recipient
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> (unit, Agent_protocol.Error.t) result
+
+  val recipient_reader
+    :  actor
+    -> access:Recovery_note_access.t
+    -> check_owner:check_owner
+    -> (reader option, Agent_protocol.Error.t) result
 
   (** Fresh protected provider-input admission for this actual running foreground
       operation. Checks its physical current operation custody and original
