@@ -3484,6 +3484,7 @@ type t =
   | Recovery_asset_read of (Recovery_asset_read.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of (Recovery_rollover_control.Checkpoint_request.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Request.t[@sexp.opaque])
   | Goal_query of (Goal_query.Request.t[@sexp.opaque])
@@ -10627,6 +10628,7 @@ type t =
   | Recovery_asset_read of (Recovery_asset_read.Reply.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Status.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
+  | Recovery_checkpoint_rollover of (Recovery_rollover_control.Receipt.t[@sexp.opaque])
   | Recovery_followup of (Recovery_followup.Reply.t[@sexp.opaque])
   | Recovery_note_shares of (Recovery_note_share_control.Response.t[@sexp.opaque])
   | Goal_query of (Goal_query.Result.t[@sexp.opaque])
@@ -13312,6 +13314,7 @@ end
 open! Core
 
 val feature : string
+val checkpoint_feature : string
 val max_envelope_bytes : int
 
 module Basis : sig
@@ -13354,6 +13357,22 @@ module Request : sig
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
+(** Explicitly checkpoint the reviewed canonical cut and roll over without
+    adding note selections. There is no force or archive-only option. *)
+module Checkpoint_request : sig
+  val method_name : string
+
+  type t =
+    { expected : Basis.t
+    ; attachment_id : Id.Attachment.t
+    ; key : Idempotency_key.t
+    }
+
+  val session : t -> Session_ref.t
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
+end
+
 module Receipt : sig
   type failure =
     | Basis_changed
@@ -13389,6 +13408,11 @@ module Receipt : sig
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
   val validate : t -> request:Request.t -> (unit, Protocol_error.t) result
+
+  val validate_checkpoint
+    :  t
+    -> request:Checkpoint_request.t
+    -> (unit, Protocol_error.t) result
 end
 
 module Capacity : sig
@@ -13443,6 +13467,14 @@ module Capacity : sig
 end
 
 module Status : sig
+  (** Only present when the checkpoint feature was negotiated. *)
+  type checkpoint =
+    | Can_checkpoint
+    | Writer_required
+    | Settled_window_required
+    | Durable_checkpoint_unavailable
+  [@@deriving equal, sexp_of]
+
   type actions =
     { rollover : bool
     ; force : bool
@@ -13463,10 +13495,16 @@ module Status : sig
   type t = private
     { session : Session_ref.t
     ; view : view
+    ; checkpoint : checkpoint option
     }
   [@@deriving equal, sexp_of]
 
-  val create : Session_ref.t -> view -> (t, Protocol_error.t) result
+  val create
+    :  ?checkpoint:checkpoint
+    -> Session_ref.t
+    -> view
+    -> (t, Protocol_error.t) result
+
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Protocol_error.t) result
   val validate : t -> request:Inspect.t -> (unit, Protocol_error.t) result
@@ -16491,6 +16529,7 @@ val recovery_note_shares : string
 val recovery_reminders : string
 val recovery_rollover : string
 val recovery_rollover_commit : string
+val recovery_checkpoint_rollover : string
 val recovery_rollover_batch : string
 val recovery_rollover_continuation : string
 val recovery_rollover_hooks : string

@@ -4340,6 +4340,7 @@ let method_coverage =
   ; "session.recovery.query", "daemon-recovery.converter-adoption"
   ; "session.recovery.read_asset", "daemon-recovery.converter-adoption"
   ; "session.recovery.read_text", "daemon-recovery.converter-adoption"
+  ; "session.recovery.checkpoint_and_rollover", "embedded-recovery.owner-enrollment"
   ; "session.recovery.rollover", "daemon-recovery.operator-rollover"
   ; "session.recovery.followup", "daemon-recovery.connected-followup"
   ; "session.recovery.status", "daemon-recovery.operator-rollover"

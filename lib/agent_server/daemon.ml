@@ -2147,6 +2147,7 @@ let compose
       | Recovery_enable _
       | Recovery_note_shares _
       | Recovery_rollover _
+      | Recovery_checkpoint_rollover _
       | Recovery_followup _
       | Goal_control _
       | Session_send_message _

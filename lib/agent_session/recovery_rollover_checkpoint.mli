@@ -20,6 +20,7 @@ type t [@@deriving equal, sexp_of]
 
 type recipe =
   | Owner_selection of P.Id.Principal.t
+  | Canonical_only of P.Id.Principal.t
   | Authored of Recovery_authored_checkpoint.t
 
 val capture
@@ -33,6 +34,9 @@ val capture
 val expected : t -> Expected.t
 val recipe : t -> recipe
 val notes : t -> Recovery_notes.Catalog.selection list
+
+(** Check the member limit without examining or serializing the contents. *)
+val within_member_bound : P.History.entry list -> bool
 
 (** Bounded fingerprint of the ordered canonical source and its content revisions. *)
 val history_digest : P.History.entry list -> (Chatml_source.Digest.t, P.Error.t) result

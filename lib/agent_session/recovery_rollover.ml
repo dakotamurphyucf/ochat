@@ -20,6 +20,10 @@ module Requester = struct
         ; key : P.Idempotency_key.t
         ; force : bool
         }
+    | Operator_checkpoint of
+        { principal : P.Id.Principal.t
+        ; key : P.Idempotency_key.t
+        }
     | Native of
         { principal : P.Id.Principal.t
         ; operation : P.Id.Operation.t
@@ -45,7 +49,8 @@ module Requester = struct
   end
 
   let key = function
-    | Operator { principal; key; _ } -> Key.Operator (principal, key)
+    | Operator { principal; key; _ } | Operator_checkpoint { principal; key } ->
+      Key.Operator (principal, key)
     | Native { principal; operation; invocation } ->
       Key.Native (principal, operation, invocation)
     | Automatic { cut; _ } -> Key.Automatic cut.operation
@@ -62,6 +67,11 @@ module Requester = struct
          ; principal id
          ; "key", P.Idempotency_key.to_json key
          ; ("force", if force then `True else `False)
+         ]
+       | Operator_checkpoint { principal = id; key } ->
+         [ "kind", `String "operator_checkpoint"
+         ; principal id
+         ; "key", P.Idempotency_key.to_json key
          ]
        | Native { principal = id; operation; invocation } ->
          [ "kind", `String "native"
@@ -86,6 +96,9 @@ module Requester = struct
       let%bind key = J.required_as fields "key" P.Idempotency_key.of_json in
       let%map force = J.required_as fields "force" J.bool in
       Operator { principal; key; force }
+    | "operator_checkpoint" ->
+      let%map key = J.required_as fields "key" P.Idempotency_key.of_json in
+      Operator_checkpoint { principal; key }
     | "native" ->
       let%bind operation = J.required_as fields "operation" P.Id.Operation.of_json in
       let%map invocation = J.required_as fields "invocation" P.Id.Invocation.of_json in
@@ -103,11 +116,25 @@ module Intent = struct
     ; expected : Expected.t
     ; requester : Requester.t
     ; admitted_at : P.Timestamp.t
+    ; checkpoint : Checkpoint.t option
     }
   [@@deriving equal, sexp_of]
 
-  let create ~id ~expected ~requester ~admitted_at =
-    { id; expected; requester; admitted_at }
+  let create ?checkpoint ~id ~expected ~requester ~admitted_at () =
+    let valid =
+      match requester, checkpoint with
+      | Requester.Operator_checkpoint { principal; _ }, Some proof ->
+        Expected.equal expected (Checkpoint.expected proof)
+        &&
+          (match Checkpoint.recipe proof with
+          | Canonical_only owner -> P.Id.Principal.equal owner principal
+          | Owner_selection _ | Authored _ -> false)
+      | (Operator _ | Native _ | Automatic _), None -> true
+      | _ -> false
+    in
+    if valid
+    then Ok { id; expected; requester; admitted_at; checkpoint }
+    else invalid "checkpoint proof differs from its admitted rollover intent"
   ;;
 
   let public_fields t =
@@ -117,7 +144,14 @@ module Intent = struct
     ]
   ;;
 
-  let to_json t = `Object (("requester", Requester.to_json t.requester) :: public_fields t)
+  let to_json t =
+    `Object
+      (("requester", Requester.to_json t.requester)
+       :: (public_fields t
+           @ Option.to_list
+               (Option.map t.checkpoint ~f:(fun proof ->
+                  "checkpoint", Checkpoint.to_json proof))))
+  ;;
 
   let of_json json =
     let open Result.Let_syntax in
@@ -125,8 +159,9 @@ module Intent = struct
     let%bind id = J.required_as fields "id" P.Id.Operation.of_json in
     let%bind expected = J.required_as fields "expected" Expected.of_json in
     let%bind requester = J.required_as fields "requester" Requester.of_json in
-    let%map admitted_at = J.required_as fields "admitted_at" P.Timestamp.of_json in
-    create ~id ~expected ~requester ~admitted_at
+    let%bind admitted_at = J.required_as fields "admitted_at" P.Timestamp.of_json in
+    let%bind checkpoint = J.optional_as fields "checkpoint" Checkpoint.of_json in
+    create ?checkpoint ~id ~expected ~requester ~admitted_at ()
   ;;
 end
 
@@ -321,6 +356,7 @@ module Receipt = struct
       | Native { operation; _ } -> P.Id.Operation.equal operation claim.predecessor
       | Automatic { cut; _ } -> P.Id.Operation.equal cut.operation claim.predecessor
       | Operator _ -> not (P.Id.Operation.equal t.intent.id claim.predecessor)
+      | Operator_checkpoint _ -> false
     in
     let after_binds_commit (claim : H.Claim.t) (committed : committed) =
       Scope.equal claim.window committed.successor
@@ -387,17 +423,27 @@ module Receipt = struct
         | Operator _ ->
           Option.for_all predecessor ~f:(fun id ->
             not (P.Id.Operation.equal id t.intent.id))
+        | Operator_checkpoint _ -> Option.is_none predecessor
       in
       let checkpoint_binds_cut =
         match checkpoint with
         | Checkpointed checkpoint ->
           Scope.equal (Checkpoint.expected checkpoint).scope expected.scope
           && Int64.((Checkpoint.expected checkpoint).revision < cut_revision)
+          &&
+            (match t.intent.checkpoint with
+            | None ->
+              (match Checkpoint.recipe checkpoint with
+               | Canonical_only _ -> false
+               | Owner_selection _ | Authored _ -> true)
+            | Some proof ->
+              Checkpoint.equal checkpoint proof
+              && Int64.(cut_revision = succ expected.revision))
         | Archive_only _ ->
           (match t.intent.requester with
            | Operator { force; _ } -> force
            | Automatic _ -> true
-           | Native _ -> false)
+           | Native _ | Operator_checkpoint _ -> false)
       in
       if
         P.Session_ref.equal (Scope.session expected.scope) (Scope.session successor)
@@ -434,7 +480,7 @@ module Receipt = struct
         [ ( "capacity_trigger"
           , `String (Recovery_rollover_capacity.trigger_name cut.trigger) )
         ]
-      | Operator _ | Native _ -> []
+      | Operator _ | Operator_checkpoint _ | Native _ -> []
     in
     `Object
       (("status", status_to_json ~public:true t.status)
@@ -543,11 +589,17 @@ module Commit = struct
       match intent.requester, t.capacity with
       | Automatic { cut; _ }, Some verified ->
         Recovery_rollover_capacity.equal cut verified
-      | (Operator _ | Native _), None -> true
+      | (Operator _ | Operator_checkpoint _ | Native _), None -> true
       | _ -> false
+    in
+    let retain_matches_requester =
+      match intent.requester with
+      | Operator_checkpoint _ -> List.is_empty t.retain
+      | Native _ | Operator _ | Automatic _ -> true
     in
     if
       capacity_matches_requester
+      && retain_matches_requester
       && P.Id.Operation.equal t.id intent.id
       && Scope.equal t.expected.scope intent.expected.scope
       && Int64.(t.expected.revision > intent.expected.revision)
@@ -666,7 +718,7 @@ let authored_checkpoint t ~scope ~principal ~key =
     &&
     match Checkpoint.recipe candidate with
     | Authored value -> Recovery_authored_checkpoint.same_key value ~principal ~key
-    | Owner_selection _ -> false)
+    | Owner_selection _ | Canonical_only _ -> false)
 ;;
 
 let find t ~id =
@@ -696,9 +748,9 @@ let latest t ~scope =
 let find_operator t ~principal ~key =
   List.find t.receipts ~f:(fun receipt ->
     match receipt.Receipt.intent.requester with
-    | Operator requester ->
-      P.Id.Principal.equal requester.principal principal
-      && P.Idempotency_key.equal requester.key key
+    | Operator { principal = owner; key = original; _ }
+    | Operator_checkpoint { principal = owner; key = original } ->
+      P.Id.Principal.equal owner principal && P.Idempotency_key.equal original key
     | Native _ | Automatic _ -> false)
 ;;
 
@@ -724,7 +776,7 @@ let automatic_for_operation t ~operation =
     List.find ledger.receipts ~f:(fun receipt ->
       match receipt.Receipt.intent.requester with
       | Automatic { cut; _ } -> P.Id.Operation.equal cut.operation operation
-      | Native _ | Operator _ -> false))
+      | Native _ | Operator _ | Operator_checkpoint _ -> false))
 ;;
 
 let previous t ~requester ~expected =
@@ -978,11 +1030,14 @@ let apply previous_ledger ~active ~revision ~history ~catalog change =
       then conflict "expected recovery window or revision changed"
       else if Option.is_some (pending t)
       then conflict "another rollover intent is pending"
-      else
-        Ok
-          { t with
-            receipts = Receipt.{ intent; status = Pending; hooks = None } :: t.receipts
-          }
+      else (
+        let%map () =
+          Option.value_map intent.checkpoint ~default:(Ok ()) ~f:(fun proof ->
+            Checkpoint.check_contents proof ~history ~catalog)
+        in
+        { t with
+          receipts = Receipt.{ intent; status = Pending; hooks = None } :: t.receipts
+        })
     | Record_checkpoint checkpoint | Record_checkpoint_with_note { checkpoint; _ } ->
       if
         Scope.equal active (Checkpoint.expected checkpoint).scope
@@ -991,6 +1046,8 @@ let apply previous_ledger ~active ~revision ~history ~catalog change =
         let%bind () = Checkpoint.check_contents checkpoint ~history ~catalog in
         match Checkpoint.recipe checkpoint with
         | Owner_selection _ -> Ok { t with checkpoint = Some checkpoint }
+        | Canonical_only _ ->
+          invalid "canonical-only checkpoint requires its admitted rollover"
         | Authored binding ->
           let authored =
             List.filter t.authored ~f:(fun previous ->
@@ -1082,6 +1139,7 @@ let check_checkpoint
         | None ->
           conflict "authored checkpoint requires exact retained foreground evidence"
         | Some validate -> validate checkpoint)
+     | Canonical_only _ -> conflict "checkpoint belongs to its admitted rollover"
      | Owner_selection _ ->
        (match
           Checkpoint.check_contents checkpoint ~history ~catalog, checkpoint_history
@@ -1119,14 +1177,17 @@ let commit
   let%bind () =
     match change.checkpoint with
     | Checkpointed selected ->
-      check_checkpoint
-        ?checkpoint_history
-        ?validate_authored
-        t
-        selected
-        ~expected:change.expected
-        ~history
-        ~catalog
+      (match intent.checkpoint with
+       | Some _ -> Checkpoint.check_contents selected ~history ~catalog
+       | None ->
+         check_checkpoint
+           ?checkpoint_history
+           ?validate_authored
+           t
+           selected
+           ~expected:change.expected
+           ~history
+           ~catalog)
     | Archive_only _ -> Ok ()
   in
   let%bind t = settle t ~id:change.id ~terminal:(Commit.terminal change) in
@@ -1174,7 +1235,7 @@ let of_json json =
                          prior
                          ~principal:binding.principal
                          ~key:binding.key)) -> Ok (binding :: seen)
-        | Owner_selection _ | Authored _ ->
+        | Owner_selection _ | Canonical_only _ | Authored _ ->
           invalid "duplicate or foreign authored checkpoint")
     in
     let%bind () =
@@ -1183,6 +1244,8 @@ let of_json json =
         (match Checkpoint.recipe value with
          | Authored _ when not (List.mem authored value ~equal:Checkpoint.equal) ->
            invalid "active authored checkpoint has no receipt"
+         | Canonical_only _ ->
+           invalid "canonical-only checkpoint may not replace a saved checkpoint"
          | Authored _ | Owner_selection _ -> Ok ())
       | None -> Ok ()
     in
