@@ -238,6 +238,7 @@ def exercise(mac, child, path, width, working):
     wait(lambda: evidence("missing_imported_name") and evidence(f"{HELPERS} · 2:"),
          "the imported error in another open source", child)
     click(reveal_node("missing_imported_name"))
+    studio.expect_editor(mac, child, INVALID_IMPORT)
     imported = selection(INVALID_IMPORT, "missing_imported_name")
     studio_files.editor_text(mac, IMPORTED)
     wait(lambda: evidence(CHECKED_EMPTY), "the imported draft to settle", child)
