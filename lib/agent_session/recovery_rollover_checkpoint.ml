@@ -65,8 +65,12 @@ let validate_notes notes ~recipe =
   else Ok ()
 ;;
 
+let within_member_bound history =
+  Stdlib.List.compare_length_with history Recovery_window_record.max_members <= 0
+;;
+
 let history_digest history =
-  if Stdlib.List.compare_length_with history Recovery_window_record.max_members > 0
+  if not (within_member_bound history)
   then invalid "rollover checkpoint history exceeds the recovery window bound"
   else (
     let json = `Array (List.map history ~f:P.History.entry_to_json) in

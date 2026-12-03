@@ -155,7 +155,9 @@ module Capacity : sig
 end
 
 module Status : sig
-  (** Only present when the checkpoint feature was negotiated. *)
+  (** Only present when the checkpoint feature was negotiated. [Can_checkpoint]
+      permits an attempt at this observation. The explicit action validates the
+      canonical proof and durable publication limits. *)
   type checkpoint =
     | Can_checkpoint
     | Writer_required

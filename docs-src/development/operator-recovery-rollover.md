@@ -64,7 +64,9 @@ Negotiate `recovery.checkpoint_rollover` alongside `recovery.rollover_control`.
 The status response then includes `checkpoint` with one of `available`,
 `writer_required`, `settled_window_required` or
 `durable_checkpoint_unavailable`. Supply the current owner attachment to get
-the action hint. The host checks the exact window, revision and writer again
+the action hint. An `available` hint means the host can accept an attempt at
+the observed cut. The explicit action validates the canonical proof and
+durable publication limits, and rechecks the exact window, revision and writer
 at admission and publication.
 
 Send the observed `current` as `expected`, the current `attachment_id` and a

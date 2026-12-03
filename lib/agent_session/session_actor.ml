@@ -66945,8 +66945,9 @@ let inspect_context_rollover
           (if not writer then Wire.Status.Writer_required
            else if not ready then Settled_window_required
            else if
-             Result.is_error
-               (Recovery_rollover_checkpoint.history_digest state.conversation.canonical_history)
+             not
+               (Recovery_rollover_checkpoint.within_member_bound
+                  state.conversation.canonical_history)
            then Durable_checkpoint_unavailable
            else Can_checkpoint)
     in
