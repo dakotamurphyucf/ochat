@@ -47,7 +47,7 @@ let%expect_test "archived retained export survives missing workspace without act
             ()
           |> protocol_ok
         in
-        let session_id, stale_attachment =
+        let original, stale_attachment =
           Eio.Switch.run (fun sw ->
             let daemon = start sw Execute in
             let client = connection daemon (principal ()) in
@@ -77,8 +77,9 @@ let%expect_test "archived retained export survives missing workspace without act
                      })
                 |> protocol_ok
                 |> ignore;
-                session.id, attachment.id))
+                session, attachment.id))
         in
+        let session_id = original.P.Session.id in
         Eio.Path.rmtree Eio.Path.(Eio.Stdenv.fs env / workspace);
         Eio.Switch.run (fun sw ->
           let daemon = start sw On_demand in
@@ -107,14 +108,31 @@ let%expect_test "archived retained export survives missing workspace without act
                   ~history:None
               in
               let result = export client session_id |> protocol_ok in
-              let output = Buffer.create 256 in
-              C.Blob_download.download
-                ~connection:client
-                ~session_id
-                ~attachment_id:None
-                ~blob:result.blob
-                ~output:(Eio.Flow.buffer_sink output)
-              |> protocol_ok;
+              let initialized = C.Connection.initialization client |> Option.value_exn in
+              let reference =
+                P.Session_ref.create ~server_id:initialized.server_id ~session_id
+              in
+              let checked generation =
+                let expected =
+                  P.Session_lifecycle.Expected.create
+                    ~reference
+                    ~generation
+                    ~session_revision:result.session_revision
+                    ~lifecycle_revision:P.Session_lifecycle.Revision.one
+                  |> protocol_ok
+                in
+                C.Canonical_export.read_retained
+                  client
+                  ~expected
+                  ~limits:Document_schema.Limits.default
+                  ~checkpoint:Eio.Fiber.check
+              in
+              let snapshot =
+                checked original.generation
+                |> protocol_ok
+                |> C.Canonical_export.snapshot
+                |> P.Public.Snapshot.fields
+              in
               let stale =
                 C.Connection.request_without_history
                   client
@@ -128,18 +146,16 @@ let%expect_test "archived retained export survives missing workspace without act
               in
               let hidden = export foreign session_id in
               let absent = export client (P.Id.Session.create ()) in
-              let valid_json =
-                Result.try_with (fun () -> Jsonaf.of_string (Buffer.contents output))
-                |> Result.is_ok
-              in
               print_s
                 [%sexp
-                  (( valid_json
+                  (( P.Id.Session.equal snapshot.session.id session_id
+                   , status (checked (original.generation + 1))
                    , status stale
                    , status hidden
                    , status absent
                    , (Agent_server.Session_registry.stats (D.registry daemon)).loaded
                    , !calls )
-                   : bool * string * string * string * int * int)]))));
-  [%expect {| (true permission_denied permission_denied session_not_found 0 0) |}]
+                   : bool * string * string * string * string * int * int)]))));
+  [%expect
+    {| (true conflict permission_denied permission_denied session_not_found 0 0) |}]
 ;;

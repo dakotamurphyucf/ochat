@@ -93,27 +93,21 @@ let admit_snapshot snapshot metadata ~session_id =
   else Ok { snapshot; metadata }
 ;;
 
-let read handle ~revision ~limits ~checkpoint =
+let read_exact ~session_id ~export ~download ~revision ~limits ~checkpoint =
   let open Result.Let_syntax in
   let%bind () =
     if Int64.(revision < zero)
     then invalid "canonical export revision must be nonnegative"
     else Ok ()
   in
-  let%bind metadata =
-    stage ~checkpoint (fun () ->
-      Session_handle.export handle ~format:Json ~revision:(Some revision))
-  in
+  let%bind metadata = stage ~checkpoint (fun () -> export ~revision) in
   let%bind () = admit_metadata metadata ~revision ~limits in
   (* The existing downloader checks every chunk against the admitted metadata
      before writing it, then authenticates the complete digest. *)
   let output = Buffer.create (Int.min 65536 (Document_schema.Limits.max_bytes limits)) in
   let%bind () =
     stage ~checkpoint (fun () ->
-      Session_handle.download_blob
-        handle
-        ~blob:metadata.blob
-        ~output:(Eio.Flow.buffer_sink output))
+      download ~blob:metadata.blob ~output:(Eio.Flow.buffer_sink output))
   in
   let%bind json =
     stage ~checkpoint (fun () ->
@@ -124,6 +118,68 @@ let read handle ~revision ~limits ~checkpoint =
          ^ Sexp.to_string_hum (Document_schema.Error.sexp_of_t error)))
   in
   let%bind snapshot = decode_snapshot json ~checkpoint in
-  stage ~checkpoint (fun () ->
-    admit_snapshot snapshot metadata ~session_id:(Session_handle.session_id handle))
+  stage ~checkpoint (fun () -> admit_snapshot snapshot metadata ~session_id)
+;;
+
+let read handle =
+  read_exact
+    ~session_id:(Session_handle.session_id handle)
+    ~export:(fun ~revision ->
+      Session_handle.export handle ~format:Json ~revision:(Some revision))
+    ~download:(Session_handle.download_blob handle)
+;;
+
+let read_retained connection ~expected ~limits ~checkpoint =
+  let module Expected = P.Session_lifecycle.Expected in
+  let reference = Expected.reference expected in
+  let session_id = P.Session_ref.session_id reference in
+  let stale () =
+    Error
+      (P.Error.create
+         Conflict
+         ~message:"The selected session or runtime changed."
+         ~retryable:false
+         ())
+  in
+  match Connection.initialization connection with
+  | Some initial
+    when P.Id.Server.equal initial.server_id (P.Session_ref.server_id reference) ->
+    let current () =
+      Option.exists (Connection.initialization connection) ~f:(phys_equal initial)
+    in
+    let export ~revision =
+      if current ()
+      then
+        Admin.export_session
+          connection
+          ~session_id
+          ~format:Json
+          ~revision:(Some revision)
+          ~history:None
+      else stale ()
+    in
+    let download ~blob ~output =
+      if current ()
+      then
+        Blob_download.download ~connection ~session_id ~attachment_id:None ~blob ~output
+      else stale ()
+    in
+    let open Result.Let_syntax in
+    let%bind result =
+      read_exact
+        ~session_id
+        ~export
+        ~download
+        ~revision:(Expected.session_revision expected)
+        ~limits
+        ~checkpoint
+    in
+    if
+      current ()
+      && Int.equal
+           (Public.Snapshot.fields result.snapshot).session.generation
+           (Expected.generation expected)
+    then Ok result
+    else stale ()
+  | None | Some _ -> stale ()
 ;;

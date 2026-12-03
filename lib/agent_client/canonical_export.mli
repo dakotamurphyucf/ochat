@@ -25,5 +25,18 @@ val read
   -> checkpoint:(unit -> unit)
   -> (t, Agent_protocol.Error.t) Result.t
 
+(** Read the observed canonical revision of a retained catalog session without
+    attaching or starting it. Uses the same bounds and disclosure checks as
+    [read], requires the observed host and incarnation, and rejects a changed
+    initialization. The caller owns the connection and must recheck local
+    selection and authority before publishing the returned bytes. The lifecycle
+    revision does not select content. *)
+val read_retained
+  :  Connection.t
+  -> expected:Agent_protocol.Session_lifecycle.Expected.t
+  -> limits:Document_schema.Limits.t
+  -> checkpoint:(unit -> unit)
+  -> (t, Agent_protocol.Error.t) Result.t
+
 val snapshot : t -> Agent_protocol.Public.Snapshot.t
 val metadata : t -> Agent_protocol.Method_result.Export.t
