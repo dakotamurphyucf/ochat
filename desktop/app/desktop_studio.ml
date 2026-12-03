@@ -24,6 +24,7 @@ module Endpoint = struct
   ;;
 
   let name t = t.name
+  let is_borrowed t = t.borrowed
   let equal a b = phys_equal a.runtime b.runtime
 end
 

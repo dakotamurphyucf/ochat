@@ -614,6 +614,11 @@ let working_copy_footer resources (view : Studio.view) =
   Option.map
     (Option.both view.root view.endpoint)
     ~f:(fun (_, endpoint) ->
+      let label =
+        if Studio.Endpoint.is_borrowed endpoint
+        then "Copy · " ^ Studio.Endpoint.name endpoint
+        else "Local working copy"
+      in
       View.row
         ~style:
           (css
@@ -626,10 +631,14 @@ let working_copy_footer resources (view : Studio.view) =
              ; Border_color rule
              ])
         [ icon resources Workspace ~size:14. Muted
-        ; Theme.text
-            ~size:10.5
-            ~tone:Muted
-            ("Working copy · " ^ Studio.Endpoint.name endpoint)
+        ; View.text
+            ~style:
+              (css
+                 (Min_width (px 0.)
+                  :: Shrink 1.
+                  :: Text_overflow Ellipsis
+                  :: Theme.text_style ~size:10.5 ~weight:500 ~tone:Muted))
+            label
         ])
 ;;
 
@@ -783,7 +792,17 @@ let source_tabs docs resources ~compact tabs active =
   |> Or_error.ok_exn
 ;;
 
-let editor_area docs view resources editors ~compact ~tools ~diagnostic open_copy =
+let editor_area
+      docs
+      view
+      resources
+      editors
+      ~compact
+      ~leading_tool
+      ~trailing_tools
+      ~diagnostic
+      open_copy
+  =
   let tabs = if Option.is_some view.Studio.endpoint then Docs.tabs docs else [] in
   let active = Option.bind view.endpoint ~f:(fun _ -> Docs.current docs) in
   let is_active tab =
@@ -848,7 +867,7 @@ let editor_area docs view resources editors ~compact ~tools ~diagnostic open_cop
               ; Border_bottom_width 1.
               ; Border_color rule
               ])
-         ([ strip ] @ tools)
+         (Option.to_list leading_tool @ (strip :: trailing_tools))
      ]
      @ Option.to_list
          (Option.map active ~f:(fun tab ->
@@ -917,10 +936,12 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
     side resources which controls ~footer ~width ~overlaid ~close:(fun () ->
       hide panes which ~overlaid)
   in
-  let tools =
+  let explorer_tool = opener resources panes shown Explorer ~overlaid:compact in
+  let leading_tool = Option.some_if compact explorer_tool in
+  let trailing_tools =
     [ Option.some_if
-        (compact || not shown.explorer)
-        (opener resources panes shown Explorer ~overlaid:compact)
+        ((not compact) && not shown.explorer)
+        explorer_tool
     ; Option.some_if
         (inspector_overlay || not shown.inspector)
         (opener resources panes shown Inspector ~overlaid:inspector_overlay)
@@ -935,7 +956,8 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
           resources
           editors
           ~compact
-          ~tools
+          ~leading_tool
+          ~trailing_tools
           ~diagnostic:(if explorer_overlay then None else diagnostic)
           open_copy
       ]

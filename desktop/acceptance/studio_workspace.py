@@ -21,6 +21,7 @@ HELPERS = "let title = \"Studio workspace\"\n"
 ROWS = "".join(f"<!-- source line {line:03d} -->\n" for line in range(160))
 DEFINITION = "<developer>Review the exact working copy.</developer>\n" + ROWS
 SHIFT, LEFT, RIGHT, HOME, BACKSPACE, UNDO = 1 << 17, 123, 124, 115, 51, 6
+END, RETURN, SPACE = 119, 36, 49
 TAB_ROLE = "AXRadioButton"
 NAMED_HOST = "Build host"
 NAMED_SESSION = "Review the borrowed working copy"
@@ -139,7 +140,12 @@ def exercise_project_and_bounds(mac, child, workspace, output):
 
     library.press(mac, child, "Select Project chatml.project.json")
     library.choose(mac, child, "Project entry", "main")
-    library.choose(mac, child, "Project environment", "review")
+    focus(mac, child, "Project environment", "AXPopUpButton")
+    panel_key(mac, SPACE)
+    panel_key(mac, END)
+    panel_key(mac, RETURN)
+    wait(lambda: session.field_equals(mac, "Project environment", "AXPopUpButton", "review"),
+         "the explicit selected Project environment", child)
     library.press(mac, child, "Open Project")
     wait(lambda: find(mac, "Captured sources") and find(mac, "Open captured src/review.chatml", "AXButton"),
          "the authorized read-only context inventory", child)
@@ -164,6 +170,8 @@ def exercise_project_and_bounds(mac, child, workspace, output):
     assert (workspace / "src/review.chatml").read_text() == INPUT
     screenshot(mac, output / "project-and-capture.png", title=TITLE)
     library.press(mac, child, "Close Captured src/review.chatml")
+    library.activate(mac, "src/review.chatml", TAB_ROLE)
+    expect_editor(mac, child, INPUT + "(* local draft *)\n")
 
 
 def enter_studio(mac, child):
