@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import suppress
+import ctypes as C
 import json
 from pathlib import Path
 import sys
@@ -10,6 +11,7 @@ from threading import Lock
 from time import monotonic
 
 from borrowed_conversation import write_credential
+from conversation_find import FIND, open_header as open_find
 from inspector import SPACE, press_tab, selected
 from library import choose, in_sidebar, pointer_press, press, reveal_control
 from qualification import BINARY, REPO, check_host, extract, write_json
@@ -30,6 +32,7 @@ WARMUP = "Open this controller for scheduled work."
 DRAFT = "Keep this independent native composer draft."
 COMMAND = "session.recurrence.command"
 HISTORY = "session.recurrence.history"
+STATUS = "session.recurrence.status"
 LAUNCHER = "Search or run a command"
 PANEL = "Schedules panel"
 INTERVAL_GUIDANCE = "Enter a positive interval in minutes or whole milliseconds"
@@ -37,7 +40,17 @@ DATE_GUIDANCE = "Enter the date as YYYY-MM-DD."
 FIRST_DUE_GUIDANCE = "Enter the first due time as UTC, ending in Z."
 MESSAGE_GUIDANCE = "Provide a message for the existing session."
 TIME_GUIDANCE = "Enter local time as HH:MM."
+POLICY_GUIDANCE = "Enter grace from 0 to 9223372036854 milliseconds."
+GRACE_FIELD = "Grace period (ms)"
+CATCH_UP_FIELD = "Maximum catch-up slots"
+CHOOSE_LAST_DATE = "Choose last date"
+LAST_DATE_CALENDAR = "Last date calendar"
+FIND_QUERY = "Open this controller"
+DRAFT_SELECTION = (10, 11)
 REMOVAL = ("session.delete", "session.retained_delete")
+KEY_SHIFT = 1 << 17
+KEY_HOME = 115
+KEY_END = 119
 
 
 class ScheduleFacts:
@@ -51,7 +64,7 @@ class ScheduleFacts:
 
     def response(self, request, encoded):
         method = request.get("method")
-        if method not in (COMMAND, HISTORY, "session.recurrence.status", "session.run", *REMOVAL):
+        if method not in (COMMAND, HISTORY, STATUS, "session.run", *REMOVAL):
             return encoded
         envelope = json.loads(encoded)
         result = envelope.get("result")
@@ -86,6 +99,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection
 
     directory.mkdir(mode=0o700)
     home, tmp = directory / "home", directory / "tmp"
@@ -97,6 +111,16 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
     child = session.launch(binary, directory, env, "schedules", size, sandbox)
     mac = None
     dimensions = {}
+    wide = size[0] > 660
+    rule_name = "Weekday calendar" if wide else "Day of month calendar"
+    pattern = {"kind": "weekdays", "days": [0, 1, 3]} if wide else {
+        "kind": "month_days", "days": [2, 9, 31],
+    }
+    last_date = "2030-01-13" if wide else None
+    stopped_due = "2030-01-06T15:00:01Z" if wide else "2030-01-09T15:00:01Z"
+    deleted_due = "2030-01-07T15:00:01Z" if wide else "2030-01-31T15:00:01Z"
+    grace = "60001" if wide else "60007"
+    catch_up = 32 if wide else 1
 
     def wait(predicate, detail):
         return session.wait(predicate, detail, child)
@@ -171,6 +195,20 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         with session.retained(mac, schedule_node(label, "AXStaticText", contains=True)) as node:
             return bool(node)
 
+    def verify_sheet_footer(title):
+        with session.retained(mac, mac.wait_find(TITLE, title, "AXWindow")) as dialog:
+            left, top, width, height = element_rect(mac, dialog)
+            for label in ("Cancel", "Save paused"):
+                with session.retained(mac, find_under(dialog, label, "AXButton")) as button:
+                    assert button and session.enabled(mac, button), label
+                    x, y, w, h = element_rect(mac, button)
+                    assert (w >= 36 and h >= (44 if size[0] <= 660 else 36)
+                            and left <= x and x + w <= left + width
+                            and top <= y and y + h <= top + height), (
+                                title, label, (x, y, w, h), (left, top, width, height))
+                    print(f"AX_FOOTER {title} {label} {(x, y, w, h)} in {(left, top, width, height)}",
+                          flush=True)
+
     def occurrence_visible(nominal, target_session):
         with session.retained(mac, mac.find(TITLE, PANEL, "AXGroup")) as panel:
             if not panel:
@@ -235,6 +273,112 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                 mac.perform(node, "AXScrollToVisible")
         choose(mac, child, label, value)
 
+    def choose_catch_up():
+        with session.retained(mac, mac.wait_find(TITLE, CATCH_UP_FIELD, "AXPopUpButton")) as node:
+            with suppress(RuntimeError):
+                mac.perform(node, "AXScrollToVisible")
+            mac.set(node, "AXFocused", mac.true)
+        wait(lambda: session.focused(mac, CATCH_UP_FIELD, "AXPopUpButton"), "catch-up selector focused")
+        # Home and End open the virtualized popup at the actual selectable bounds.
+        panel_key(mac, KEY_END if wide else KEY_HOME)
+        wait(lambda: session.find(mac, CATCH_UP_FIELD, "AXList"), "open catch-up choices")
+        panel_key(mac, session.RETURN)
+        wait(lambda: not session.find(mac, CATCH_UP_FIELD, "AXList")
+             and session.field_equals(mac, CATCH_UP_FIELD, "AXPopUpButton", str(catch_up)),
+             f"selected catch-up bound {catch_up}")
+
+    def checkbox_value(node):
+        with session.retained(mac, mac.attr(node, "AXValue")) as raw:
+            if not raw:
+                return None
+            boolean_type = mac.cf.CFBooleanGetTypeID
+            boolean_type.restype, boolean_type.argtypes = C.c_ulong, []
+            if mac.type_id(raw) == boolean_type():
+                boolean = mac.cf.CFBooleanGetValue
+                boolean.restype, boolean.argtypes = C.c_bool, [C.c_void_p]
+                return int(boolean(raw))
+            number_type = mac.cf.CFNumberGetTypeID
+            number_type.restype, number_type.argtypes = C.c_ulong, []
+            if mac.type_id(raw) == number_type():
+                number = mac.cf.CFNumberGetValue
+                number.restype, number.argtypes = C.c_bool, [C.c_void_p, C.c_int, C.c_void_p]
+                value = C.c_longlong()
+                if number(raw, 4, C.byref(value)):
+                    return value.value
+            return None
+
+    def set_day(label, checked):
+        with session.retained(mac, mac.wait_find(TITLE, label, "AXCheckBox")) as node:
+            with suppress(RuntimeError):
+                mac.perform(node, "AXScrollToVisible")
+            prior = checkbox_value(node)
+            assert prior in (0, 1), (label, prior)
+            if prior != checked:
+                mac.perform(node, "AXPress")
+
+        def selected_day():
+            with session.retained(mac, mac.find(TITLE, label, "AXCheckBox")) as node:
+                return node and checkbox_value(node) == checked
+
+        wait(selected_day, f"{label} checked state {checked}")
+
+    def date_trigger(date):
+        return f"Last date {date}" if date else CHOOSE_LAST_DATE
+
+    def picker_day(day, *, committed, apply):
+        calendar_cell = f"January {day}, 2030"
+        click(date_trigger(committed))
+
+        def cell():
+            with session.retained(mac, mac.find(TITLE, LAST_DATE_CALENDAR, "AXGroup")) as calendar:
+                return find_under(calendar, calendar_cell, "AXCheckBox") if calendar else None
+
+        with session.retained(mac, wait(cell, calendar_cell)) as node:
+            assert checkbox_value(node) == 0, calendar_cell
+            mac.perform(node, "AXPress")
+
+        def day_selected():
+            with session.retained(mac, cell()) as node:
+                return node and checkbox_value(node) == 1
+
+        wait(day_selected, f"selected {calendar_cell} in the open date picker")
+        if apply:
+            capture("calendar-last-date")
+        click("Apply last date" if apply else "Cancel date selection")
+        result = f"2030-01-{day:02d}" if apply else committed
+        wait(lambda: enabled(date_trigger(result)) and not enabled("Cancel date selection"),
+             f"closed date picker with {date_trigger(result)}")
+
+    def find_result_retained():
+        return (session.field_equals(mac, FIND, "AXTextField", FIND_QUERY)
+                and session.find(mac, FIND_QUERY, "AXStaticText")
+                and any(session.find(mac, status, "AXStaticText") for status in (
+                    "1 matching message", "1 found · Earlier pages", "1 found · Some text unavailable",
+                )))
+
+    def expect_background():
+        wait(lambda: find_result_retained() and session.field_equals(mac, "Message", "AXTextArea", DRAFT),
+             "the open Find query, exact match and unchanged composer draft")
+        with session.retained(mac, mac.wait_find(TITLE, "Message", "AXTextArea")) as composer:
+            start, length = DRAFT_SELECTION
+            return selection.expect(composer, DRAFT[start:start + length], start, length)
+
+    def verify_policy_return_bindings(label, draft, *, can_save):
+        wait(lambda: session.focused(mac, label, "AXTextField"), f"{label} focused")
+        for name, modifiers in (("Return", 0), ("Shift+Return", KEY_SHIFT),
+                                ("Command+Return", KEY_COMMAND)):
+            panel_key(mac, session.RETURN, modifiers)
+            # The posted key is asynchronous. Sample over several UI polls
+            # before accepting that the raw native value stayed unchanged.
+            settle_at = monotonic() + 0.25
+
+            def retained():
+                assert session.field_equals(mac, label, "AXTextField", draft), (label, name, draft)
+                assert enabled("Save paused") == can_save, (label, name)
+                return monotonic() >= settle_at
+
+            wait(retained, f"{label} remains {draft} after {name}")
+
     def interval(*, validate=False):
         with session.retained(mac, mac.wait_find(TITLE, "Create schedule", "AXButton")) as opener:
             mac.set(opener, "AXFocused", mac.true)
@@ -255,25 +399,40 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         fill(EDITOR, ORIGINAL, "AXTextArea")
         wait(lambda: enabled("Save paused"), "valid interval and exact multiline input")
 
-    def refresh_when(predicate, detail):
-        reveal_schedule(lambda: schedule_button("Refresh schedules"),
-                        "Refresh schedules in its own panel", direction=1)
-        next_refresh = 0.0
+    def refresh_when(predicate, visible, detail):
+        x, y, width, height = panel_rect()
+        assert width > 30 and height > 30, (x, y, width, height)
+        point = (x + width / 2, y + height / 2)
+        next_action = 0.0
 
         def observe():
-            nonlocal next_refresh
-            if predicate():
+            nonlocal next_action
+            reading = seen("Reading host occurrence history") or seen("Reading schedules")
+            stale = seen("The schedule changed. Refresh to see its current occurrences.")
+            ready = bool(predicate()) and not stale
+            if ready and not reading and visible():
                 return True
-            if (monotonic() >= next_refresh
-                    and not schedule_text("Reading host occurrence history")
-                    and not schedule_text("Reading schedules")
-                    and press_schedule("Refresh schedules")):
-                next_refresh = monotonic() + 0.3
+            if not reading and monotonic() >= next_action:
+                if ready:
+                    session.scroll_owned(mac, point, -140)
+                elif not press_schedule("Refresh schedules"):
+                    session.scroll_owned(mac, point, 140)
+                next_action = monotonic() + 0.3
             return False
         return wait(observe, detail)
 
     def observed_history():
-        return facts.snapshot()["observations"].get(HISTORY, {}).get("value", {})
+        observations = facts.snapshot()["observations"]
+        status, history = observations.get(STATUS, {}), observations.get(HISTORY, {})
+        if status.get("kind") != "available" or history.get("kind") != "available":
+            return {}
+        # Match the native view's revision fence before trusting a terminal wire reply.
+        fields = ("definition_revision", "control_revision")
+        if (status["basis"]["catalog_revision"] != history["basis"]["catalog_revision"]
+                or any(status["value"]["entry"][field] != history["value"]["entry"][field]
+                       for field in fields)):
+            return {}
+        return history["value"]
 
     def authored_completion(controller, revision):
         for occurrence in observed_history().get("occurrences", []):
@@ -294,6 +453,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
 
     try:
         mac = Mac(child.pid, child)
+        selection = Selection(mac)
         wait(lambda: enabled("New session"), "native workbench")
         mac.set(mac.app, "AXFrontmost", mac.true)
         runtime_hosts.activate(mac, child)
@@ -339,13 +499,21 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         schedules()
         wait(lambda: enabled("Create schedule"), "selected writer and negotiated Schedules controls")
         interval(validate=True)
+        verify_sheet_footer("Create schedule")
         capture("interval-form")
+        fill(GRACE_FIELD, "60000")
+        wait(lambda: session.focused(mac, GRACE_FIELD, "AXTextField"), "grace text field focused")
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: session.focused(mac, "Create schedule", "AXButton") and not enabled("Save paused"),
              "Escape restores focus and leaves the schedule unset")
         assert not facts.snapshot()["commands"]
         interval()
-        click("Save paused")
+        pointer_press(mac, child, "Cancel")
+        wait(lambda: session.focused(mac, "Create schedule", "AXButton") and not enabled("Save paused"),
+             "pointer Cancel restores focus and leaves the schedule unset")
+        assert not facts.snapshot()["commands"]
+        interval()
+        pointer_press(mac, child, "Save paused")
         wait(lambda: len(facts.snapshot()["commands"]) == 1 and seen("Disconnected"),
              "committed paused schedule with its transport reply lost")
         if enabled("Close inspector"):
@@ -385,9 +553,8 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                         and attempt["target"].get("session") == initial["params"]["session"]
                         for occurrence in observed_history().get("occurrences", [])
                         for attempt in occurrence["attempts"]),
-            "terminal host occurrence")
-        reveal_schedule(lambda: schedule_text("Completed") and schedule_button("Occurrence details"),
-                        "completed existing occurrence in the Schedules viewport")
+            lambda: schedule_text("Completed") and schedule_button("Occurrence details"),
+            "matching host and visible completed existing occurrence")
         click_schedule("Occurrence details")
         click_schedule("View run receipt")
         wait(lambda: bool(facts.snapshot()["runs"]), "exact authorized Run read")
@@ -402,16 +569,21 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         refresh_when(
             lambda: any(item["kind"] == "skipped" and item["reason"] == "expired"
                         for item in observed_history().get("retained_ranges", [])),
-            "missed host occurrence")
-        reveal_schedule(lambda: schedule_text("Grace period expired")
-                        and schedule_button("Missed occurrence details"),
-                        "missed occurrence in the Schedules viewport")
+            lambda: schedule_text("Grace period expired") and schedule_button("Missed occurrence details"),
+            "matching host and visible missed occurrence")
         assert not provider_inputs(daemon, 3)
         click_schedule("Missed occurrence details")
         reveal_schedule(lambda: schedule_text("Definition revision"), "missed range facts disclosed")
         capture("occurrence-missed")
         click_schedule("Pause", direction=1)
         wait(lambda: enabled("Resume") and enabled("Edit"), "explicit Pause")
+        if wide:
+            with session.retained(mac, mac.wait_find(TITLE, "Message", "AXTextArea")) as composer:
+                selection.set(composer, *DRAFT_SELECTION)
+            open_find(mac, child)
+            fill(FIND, FIND_QUERY)
+            expect_background()
+            capture("find-before-calendar")
         click_schedule("Edit", direction=1)
         wait(lambda: seen("Edit paused schedule") and seen("The original target details are private."),
              "replacement target must be supplied explicitly")
@@ -419,7 +591,14 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         choose_field("Run target", "Fresh run · authored worker")
         fill("Declared worker name", "review_worker")
         choose_field("Mode", "Single turn")
-        choose_field("Rule", "Weekday calendar")
+        choose_field("Rule", rule_name)
+        if wide:
+            for day, checked in (("Monday", True), ("Tuesday", False), ("Wednesday", True),
+                                 ("Thursday", False), ("Friday", False), ("Sunday", True)):
+                set_day(day, checked)
+        else:
+            for day, checked in ((1, False), (2, True), (9, True), (31, True)):
+                set_day(f"Day {day}", checked)
         assert not seen(DATE_GUIDANCE) and not seen(TIME_GUIDANCE)
         fill("Local time", "25:30")
         wait(lambda: seen(TIME_GUIDANCE) and not enabled("Save paused"),
@@ -431,18 +610,87 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
              "corrected local time clears its guidance before the first date is entered")
         fill("First date", "2030-01-02")
         fill("Time zone", "America/Chicago")
+        wait(lambda: enabled("Save paused"), "complete calendar before setting the optional last date")
+        picker_day(13, committed=None, apply=True)
+        if wide:
+            picker_day(9, committed=last_date, apply=False)
+        else:
+            click("Clear last date")
+            wait(lambda: enabled(CHOOSE_LAST_DATE) and not enabled("Clear last date"),
+                 "the optional last date is cleared")
         choose_field("DST gap", "End of gap")
         choose_field("DST repeat", "Both")
         choose_field("Missed occurrences", "Catch up")
-        fill("Maximum catch-up slots", "2")
-        wait(lambda: enabled("Save paused"), "complete authored calendar replacement")
+        choose_catch_up()
+        if wide:
+            fill(GRACE_FIELD, "1.5")
+            wait(lambda: seen("Enter grace in milliseconds.") and not enabled("Save paused"),
+                 "fractional grace has inline guidance and cannot be saved")
+            verify_policy_return_bindings(GRACE_FIELD, "1.5", can_save=False)
+            fill(GRACE_FIELD, "9223372036855")
+            wait(lambda: seen(POLICY_GUIDANCE) and not enabled("Save paused"), "grace above exact bound")
+            fill(GRACE_FIELD, "9223372036854")
+            wait(lambda: enabled("Save paused"), "exact maximum grace is eligible")
+            fill(GRACE_FIELD, "9223372036853")
+            verify_policy_return_bindings(GRACE_FIELD, "9223372036853", can_save=True)
+        fill(GRACE_FIELD, grace)
+        verify_policy_return_bindings(GRACE_FIELD, grace, can_save=True)
+        wait(lambda: enabled("Save paused") and not seen(POLICY_GUIDANCE), "complete authored calendar replacement")
+        verify_sheet_footer("Edit paused schedule")
         capture("calendar-form")
-        click("Save paused")
-        reveal_schedule(lambda: schedule_button("Resume") and seen("America/Chicago")
-                        and seen("Fresh run · authored worker"), "paused authored calendar readback")
+        previous_commands = len(facts.snapshot()["commands"])
+        pointer_press(mac, child, "Save paused")
+        wait(lambda: len(facts.snapshot()["commands"]) > previous_commands, "host calendar edit response")
+        edit = facts.snapshot()["commands"][-1]
+        assert edit["receipt"] and edit["receipt"]["verb"] == "edit", edit["error"]
+        reveal_schedule(lambda: not seen("Edit paused schedule") and schedule_button("Resume")
+                        and schedule_text("America/Chicago")
+                        and schedule_text("Fresh run · authored worker"), "paused authored calendar readback")
+        replacement = edit["params"]["intent"]["action"]["capture"]
+        policy = replacement["policy"]
+        assert policy["misfire"] == {"kind": "catch_up", "limit": catch_up} and policy["grace_ms"] == grace
+        assert replacement["target"] == {"kind": "authored_child", "name": "review_worker", "mode": "single_turn"}
+        schedule = {"session": initial["params"]["session"], "attachment_id": None,
+                    "recurrence_id": edit["receipt"]["recurrence_id"]}
+        assert edit["params"]["session"] == edit["receipt"]["session"] == schedule["session"]
+        assert schedule["recurrence_id"] == initial["receipt"]["recurrence_id"]
+        with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
+            paused = observe(STATUS, schedule)
+        assert paused["kind"] == "available", paused
+        assert paused["basis"]["session"] == schedule["session"]
+        assert paused["basis"]["catalog_revision"] == edit["receipt"]["catalog_revision"]
+        entry = paused["value"]["entry"]
+        assert entry["controller"] == schedule["session"] and entry["id"] == schedule["recurrence_id"]
+        assert entry["control"]["kind"] == "paused" and paused["value"]["alarm_due_at"] is None
+        assert all(entry[field] == edit["receipt"][field] for field in ("definition_revision", "control_revision"))
+        assert entry["schedule"] == replacement["schedule"] and entry["policy"] == policy
+        calendar_rule = entry["schedule"]["rule"]
+        assert entry["schedule"]["kind"] == calendar_rule["kind"] == "calendar"
+        saved_pattern = calendar_rule["pattern"]
+        assert saved_pattern["kind"] == pattern["kind"] and sorted(saved_pattern["days"]) == pattern["days"]
+        assert calendar_rule["start_date"] == "2030-01-02" and calendar_rule["end_date"] == last_date
+        assert calendar_rule["zone"] == "America/Chicago" and calendar_rule["ofday"] == "09:00:00.000000000"
+        assert (calendar_rule["gap"], calendar_rule["repeat"]) == ("at_gap_end", "both")
+        write_json(directory / "paused-calendar.json", paused)
         assert not provider_inputs(daemon, 3)
         capture("calendar-paused")
-        click("Resume")
+        if wide:
+            expect_background()
+            click_schedule("Edit", direction=1)
+            wait(lambda: seen("Edit paused schedule") and enabled(date_trigger(last_date))
+                 and session.field_equals(mac, GRACE_FIELD, "AXTextField", grace),
+                 "reopened paused edit shows its saved date and grace")
+            pointer_press(mac, child, "Cancel")
+            wait(lambda: not seen("Edit paused schedule") and session.focused(mac, "Edit", "AXButton"),
+                 "pointer Cancel returns accessible focus to the exact Edit opener")
+            draft_selection = expect_background()
+            write_json(directory / "calendar-background.json", {
+                "findQuery": FIND_QUERY, "matchingMessage": WARMUP, "composerDraft": DRAFT,
+                "composerSelection": draft_selection, "restoredFocus": "Edit",
+            })
+            capture("find-after-calendar")
+            click("Close find")
+        click_schedule("Resume", direction=1)
         wait(lambda: enabled("Pause"), "calendar schedule explicitly enabled")
         advance("advance 2030-01-02T15:00:01Z")
         wait(lambda: (daemon / "provider-request-3").exists(), "authored child admitted from the calendar")
@@ -450,10 +698,13 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         def child_complete():
             return authored_completion(initial["params"]["session"], calendar["definition_revision"])
 
-        refresh_when(child_complete, "actual authored child, nominal Chicago time and terminal Run outcome")
+        def child_visible():
+            child = child_complete()
+            return child is not None and occurrence_visible(child[0], child[1])
+
+        refresh_when(child_complete, child_visible,
+                     "matching host and visible nominal Chicago time, authored child and completion")
         child_occurrence, child_id, child_run = child_complete()
-        reveal_schedule(lambda: occurrence_visible(child_occurrence, child_id),
-                        "exact slot, nominal time, authored child and completion in the same row")
         capture("authored-child")
         click("Close inspector")
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT), "unchanged independent draft")
@@ -468,12 +719,11 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         stopped_control = {"kind": "paused", "reason": "controller_stop"}
 
         def stopped_history():
-            history = facts.snapshot()["observations"].get(HISTORY, {}).get("value", {})
-            return history.get("entry", {}).get("control") == stopped_control
+            return observed_history().get("entry", {}).get("control") == stopped_control
 
-        refresh_when(stopped_history, "enabled schedule automatically paused by the host")
-        reveal_schedule(lambda: schedule_text("The controller is stopped.") and seen("Paused"),
-                        "controller-stop outcome in the Schedules viewport")
+        refresh_when(stopped_history,
+                     lambda: schedule_text("The controller is stopped.") and seen("Paused"),
+                     "matching host and visible automatic pause after controller Stop")
         assert not enabled("Pause")
         history = facts.snapshot()["observations"][HISTORY]["value"]
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
@@ -482,10 +732,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             child_occurrence, child_id, child_run,
         )
         capture("controller-stopped")
-        advance("advance 2030-01-03T15:00:01Z")
-        controller = initial["params"]["session"]
-        schedule = {"session": controller, "attachment_id": None,
-                    "recurrence_id": initial["receipt"]["recurrence_id"]}
+        # Cross real later slots of the rule that was saved in this window.
+        advance(f"advance {stopped_due}")
+        controller = schedule["session"]
         with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
             stopped = observe("session.recurrence.status", schedule)["value"]
         assert stopped["entry"]["control"] == stopped_control and stopped["alarm_due_at"] is None
@@ -499,7 +748,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         pointer_press(mac, child, "Delete session")
         wait(lambda: bool(facts.snapshot()["removals"]) and not enabled(f"Manage {NAME}"),
              "host-confirmed removal of the stopped controller that owned the schedule")
-        advance("advance 2030-01-04T15:00:01Z")
+        advance(f"advance {deleted_due}")
         with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
             removed = observe(HISTORY, schedule)
         assert removed == {"kind": "unavailable", "session": controller}
@@ -531,6 +780,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             "missedOccurrence": True, "composerDraftPreserved": True,
             "typedCommandAndLauncher": True, "namedQuitReceiptCustody": True,
             "inlineIntervalAndCalendarValidation": True, "ownedSchedulesScrolling": True,
+            "visibleSheetFooterAndPointerSave": True, "exactNumericPolicyDrafts": True,
+            "calendarPattern": pattern, "lastDate": last_date, "catchUpLimit": catch_up, "graceMs": grace,
+            "findAndComposerSelectionPreserved": wide,
             "stoppedControllerPaused": True, "stoppedControllerRemoved": True}
 
 

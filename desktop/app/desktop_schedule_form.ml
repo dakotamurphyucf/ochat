@@ -37,12 +37,8 @@ module Field = struct
       | Period
       | First_due
       | Start_date
-      | End_date
       | Time
       | Zone
-      | Weekday_names
-      | Month_dates
-      | Catch_up
       | Grace
     [@@deriving compare, equal, enumerate, sexp_of]
   end
@@ -56,7 +52,6 @@ module Validation = struct
     | Target
     | Field of Field.t
     | Calendar
-    | Policy
 
   type error =
     { scope : scope
@@ -86,9 +81,12 @@ type t =
   ; repeated_time : Calendar.repeat
   ; late : Late.t
   ; text : (Field.t, string, Field.comparator_witness) Map.t
-  ; weekdays : string
-  ; month_days : string
+  ; weekdays : Day_of_week.Set.t
+  ; month_days : Int.Set.t
+  ; end_date : Date.t option
+  ; catch_up : int
   ; edited : (Field.t, Field.comparator_witness) Set.t
+  ; calendar_edited : bool
   ; policy : Policy.t
   }
 
@@ -98,6 +96,11 @@ let mode t = t.mode
 let gap t = t.gap
 let repeated_time t = t.repeated_time
 let late t = t.late
+let weekdays t = t.weekdays
+let month_days t = t.month_days
+let end_date t = t.end_date
+let catch_up t = t.catch_up
+let catch_up_limit = 32
 let choose_target t target = { t with target = Some target }
 let choose_rule t rule = { t with rule }
 let choose_mode t mode = { t with mode }
@@ -105,18 +108,27 @@ let choose_gap t gap = { t with gap }
 let choose_repeated_time t repeated_time = { t with repeated_time }
 let choose_late t late = { t with late }
 
-let text t = function
-  | Field.Weekday_names -> t.weekdays
-  | Month_dates -> t.month_days
-  | field -> Map.find t.text field |> Option.value ~default:""
+let choose_catch_up t catch_up =
+  if Int.between catch_up ~low:1 ~high:catch_up_limit then { t with catch_up } else t
 ;;
 
-let set_text t field value =
-  match field with
-  | Field.Weekday_names -> { t with weekdays = value }
-  | Month_dates -> { t with month_days = value }
-  | field -> { t with text = Map.set t.text ~key:field ~data:value }
+let toggle set value =
+  if Set.mem set value then Set.remove set value else Set.add set value
 ;;
+
+let toggle_weekday t day =
+  { t with weekdays = toggle t.weekdays day; calendar_edited = true }
+;;
+
+let toggle_month_day t day =
+  if Int.between day ~low:1 ~high:31
+  then { t with month_days = toggle t.month_days day; calendar_edited = true }
+  else t
+;;
+
+let choose_end_date t end_date = { t with end_date; calendar_edited = true }
+let text t field = Map.find t.text field |> Option.value ~default:""
+let set_text t field value = { t with text = Map.set t.text ~key:field ~data:value }
 
 let edit_text t field value =
   if String.equal (text t field) value
@@ -130,10 +142,7 @@ let show_error t (issue : Validation.error) =
   | Target -> false
   | Field field -> edited field
   | Calendar ->
-    List.exists
-      [ Field.Start_date; End_date; Time; Zone; Weekday_names; Month_dates ]
-      ~f:edited
-  | Policy -> edited Catch_up || edited Grace
+    t.calendar_edited || List.exists [ Field.Start_date; Time; Zone ] ~f:edited
 ;;
 
 let fields t =
@@ -146,14 +155,9 @@ let fields t =
   let rule_fields =
     match t.rule with
     | Fixed_rate | Fixed_delay -> [ Field.Period; First_due ]
-    | Daily -> [ Start_date; End_date; Time; Zone ]
-    | Weekdays -> [ Weekday_names; Start_date; End_date; Time; Zone ]
-    | Month_days -> [ Month_dates; Start_date; End_date; Time; Zone ]
+    | Daily | Weekdays | Month_days -> [ Start_date; Time; Zone ]
   in
-  target_fields
-  @ rule_fields
-  @ [ Field.Grace ]
-  @ if Late.equal t.late Catch_up then [ Field.Catch_up ] else []
+  target_fields @ rule_fields @ [ Field.Grace ]
 ;;
 
 let create definition =
@@ -176,7 +180,6 @@ let create definition =
       ; Time, "09:00"
       ; Zone, "UTC"
       ; Grace, Int64.to_string (Policy.grace_ms policy)
-      ; Catch_up, Int.to_string attempts
       ]
   in
   let t =
@@ -187,9 +190,12 @@ let create definition =
     ; repeated_time = Earlier
     ; late
     ; text
-    ; weekdays = "Mon, Tue, Wed, Thu, Fri"
-    ; month_days = "1"
+    ; weekdays = Day_of_week.Set.of_list Day_of_week.weekdays
+    ; month_days = Int.Set.singleton 1
+    ; end_date = None
+    ; catch_up = attempts
     ; edited = Set.empty (module Field)
+    ; calendar_edited = false
     ; policy
     }
   in
@@ -214,28 +220,21 @@ let create definition =
     let rule, weekdays, month_days =
       match Calendar.pattern calendar with
       | Daily -> Rule.Daily, t.weekdays, t.month_days
-      | Weekdays days ->
-        ( Rule.Weekdays
-        , List.map days ~f:Day_of_week.to_string |> String.concat ~sep:", "
-        , t.month_days )
-      | Month_days days ->
-        ( Rule.Month_days
-        , t.weekdays
-        , List.map days ~f:Int.to_string |> String.concat ~sep:", " )
+      | Weekdays days -> Rule.Weekdays, Day_of_week.Set.of_list days, t.month_days
+      | Month_days days -> Rule.Month_days, t.weekdays, Int.Set.of_list days
     in
     let t =
       { t with
         rule
       ; weekdays
       ; month_days
+      ; end_date = Calendar.end_date calendar
       ; gap = Calendar.gap calendar
       ; repeated_time = Calendar.repeat calendar
       }
     in
     List.fold
       [ Field.Start_date, Date.to_string (Calendar.start_date calendar)
-      ; ( End_date
-        , Option.value_map (Calendar.end_date calendar) ~default:"" ~f:Date.to_string )
       ; Time, Time_ns.Ofday.to_string_trimmed (Calendar.ofday calendar)
       ; Zone, Calendar.zone calendar
       ]
@@ -274,32 +273,16 @@ let date text field =
 ;;
 
 let calendar_rule t =
-  let open Validation in
-  let days field = String.split (text t field) ~on:',' in
   match t.rule with
   | Daily -> Ok Calendar.Daily
   | Weekdays ->
-    let%map days =
-      List.map (days Weekday_names) ~f:(fun day ->
-        parsed
-          day
-          (Field Weekday_names)
-          "Enter comma-separated weekdays, such as Mon, Wed, Fri."
-          ~f:Day_of_week.of_string)
-      |> Result.all
-    in
-    Calendar.Weekdays days
+    (match Set.to_list t.weekdays with
+     | [] -> Error (Validation.issue Calendar "Choose at least one weekday.")
+     | days -> Ok (Calendar.Weekdays days))
   | Month_days ->
-    let%map days =
-      List.map (days Month_dates) ~f:(fun day ->
-        parsed
-          day
-          (Field Month_dates)
-          "Enter comma-separated days from 1 to 31."
-          ~f:Int.of_string)
-      |> Result.all
-    in
-    Calendar.Month_days days
+    (match Set.to_list t.month_days with
+     | [] -> Error (Validation.issue Calendar "Choose at least one day of the month.")
+     | days -> Ok (Calendar.Month_days days))
   | Fixed_rate | Fixed_delay ->
     Error (Validation.issue Calendar "Choose a calendar rule.")
 ;;
@@ -315,10 +298,6 @@ let calendar t =
       "Enter local time as HH:MM."
       ~f:Time_ns.Ofday.of_string
   and start_date = date (text t Start_date) Start_date
-  and end_date =
-    match String.strip (text t End_date) with
-    | "" -> Ok None
-    | value -> Result.map (date value End_date) ~f:Option.some
   and () =
     Recurrence_rules.Zone.validate_name zone
     |> Result.map_error ~f:(fun _ ->
@@ -328,7 +307,7 @@ let calendar t =
     Calendar.create
       ~gap:t.gap
       ~repeat:t.repeated_time
-      ?end_date
+      ?end_date:t.end_date
       ~pattern
       ~ofday
       ~zone
@@ -337,7 +316,7 @@ let calendar t =
     |> Result.map_error ~f:(fun _ ->
       Validation.issue
         Calendar
-        "Check the local time, date order and unique days in this calendar rule.")
+        "Check the local time and date order in this calendar rule.")
   in
   P.Recurrence_schedule.Calendar rule
 ;;
@@ -364,20 +343,13 @@ let schedule t =
 
 let policy t =
   let open Validation in
-  let%bind misfire =
+  let misfire =
     match t.late with
-    | Coalesce -> Ok Policy.Coalesce
-    | Skip -> Ok Skip
-    | Catch_up ->
-      let%map count =
-        parsed
-          (text t Catch_up)
-          (Field Catch_up)
-          "Enter a catch-up limit from 1 to 32."
-          ~f:Int.of_string
-      in
-      Policy.Catch_up count
-  and grace_ms =
+    | Coalesce -> Policy.Coalesce
+    | Skip -> Skip
+    | Catch_up -> Catch_up t.catch_up
+  in
+  let%bind grace_ms =
     parsed (text t Grace) (Field Grace) "Enter grace in milliseconds." ~f:Int64.of_string
   in
   Policy.create
@@ -387,9 +359,10 @@ let policy t =
     ~max_history:(Policy.max_history t.policy)
     ~max_calendar_steps:(Policy.max_calendar_steps t.policy)
   |> Result.map_error ~f:(fun _ ->
+    let max_grace_ms = Int64.(max_value / 1_000_000L) in
     Validation.issue
-      Policy
-      "Enter a nonnegative grace period and a catch-up limit from 1 to 32.")
+      (Field Grace)
+      (sprintf "Enter grace from 0 to %Ld milliseconds." max_grace_ms))
 ;;
 
 let capture t ~reference =

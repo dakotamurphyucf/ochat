@@ -5,11 +5,20 @@ module Control = P.Recurrence_control
 module Form = Desktop_schedule_form
 module Id = Unique_id.Int ()
 
+module Collection = struct
+  type t =
+    { draft : Form.t
+    ; basis : Q.Basis.t
+    ; mutable composing : bool
+    }
+end
+
 type t =
   { id : Id.t
   ; mutable basis : Q.Basis.t
   ; mutable definition : Q.Definition.t option
   ; mutable draft : Form.t
+  ; mutable collection : Collection.t option
   ; mutable busy : bool
   ; mutable needs_refresh : bool
   ; mutable error : string option
@@ -17,6 +26,7 @@ type t =
 
 type capture_error =
   | Invalid_draft
+  | Stale_collection
   | Review_unavailable of string
 
 let create ~basis definition =
@@ -24,6 +34,7 @@ let create ~basis definition =
   ; basis
   ; definition
   ; draft = Form.create definition
+  ; collection = None
   ; busy = false
   ; needs_refresh = false
   ; error = None
@@ -49,14 +60,42 @@ let can_edit (entry : Q.Definition.t) =
   | Enabled | Retired _ -> false
 ;;
 
-let eligible t = not (t.busy || t.needs_refresh)
-let can_submit t = eligible t && Option.is_some t.basis.source
+let can_refresh t = (not t.busy) && Option.is_none t.collection
+let can_submit t = can_refresh t && (not t.needs_refresh) && Option.is_some t.basis.source
 
-let capture t ~reference latest =
+let begin_collection t ~expected =
+  if can_submit t && phys_equal t.draft expected
+  then (
+    let collection = { Collection.draft = t.draft; basis = t.basis; composing = false } in
+    t.collection <- Some collection;
+    Some collection)
+  else None
+;;
+
+let mark_composing t =
+  Option.iter t.collection ~f:(fun collection -> collection.composing <- true)
+;;
+
+let capture t collection ~reference latest =
   let open Result.Let_syntax in
-  if not (eligible t)
-  then Error (Review_unavailable "Refresh the current schedule before saving.")
+  if not (Option.exists t.collection ~f:(phys_equal collection))
+  then Error Stale_collection
   else (
+    t.collection <- None;
+    let%bind latest =
+      if
+        not
+          (phys_equal t.basis collection.basis
+           && phys_equal t.draft collection.draft
+           && not collection.composing)
+      then
+        Error
+          (Review_unavailable
+             "Schedule changed while preparing to save. Review your edits and save again.")
+      else if not (can_submit t)
+      then Error (Review_unavailable "Refresh the current schedule before saving.")
+      else Result.map_error latest ~f:(fun error -> Review_unavailable error)
+    in
     t.draft <- latest;
     let%bind capture =
       Form.capture latest ~reference |> Result.map_error ~f:(fun _ -> Invalid_draft)

@@ -39,12 +39,8 @@ module Field : sig
     | Period
     | First_due
     | Start_date
-    | End_date
     | Time
     | Zone
-    | Weekday_names
-    | Month_dates
-    | Catch_up
     | Grace
   [@@deriving compare, equal, enumerate, sexp_of]
 
@@ -56,7 +52,6 @@ module Validation : sig
     | Target
     | Field of Field.t
     | Calendar
-    | Policy
 
   type error =
     { scope : scope
@@ -72,7 +67,15 @@ val mode : t -> P.Run.Mode.t
 val gap : t -> Rules.Calendar.gap
 val repeated_time : t -> Rules.Calendar.repeat
 val late : t -> Late.t
+val weekdays : t -> Day_of_week.Set.t
+val month_days : t -> Int.Set.t
+val end_date : t -> Date.t option
+val catch_up : t -> int
+val catch_up_limit : int
+
+(** The editable text fields mounted for the current target and rule. *)
 val fields : t -> Field.t list
+
 val text : t -> Field.t -> string
 
 (** Record a change to the committed native field value. Re-reading an unchanged
@@ -85,6 +88,10 @@ val choose_mode : t -> P.Run.Mode.t -> t
 val choose_gap : t -> Rules.Calendar.gap -> t
 val choose_repeated_time : t -> Rules.Calendar.repeat -> t
 val choose_late : t -> Late.t -> t
+val choose_catch_up : t -> int -> t
+val toggle_weekday : t -> Day_of_week.t -> t
+val toggle_month_day : t -> int -> t
+val choose_end_date : t -> Date.t option -> t
 
 (** Validate exact current form values. The controller target, if chosen, always
     uses [reference]. Authored worker names are case-sensitive declared names. *)
