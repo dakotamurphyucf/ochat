@@ -196,6 +196,25 @@ stays with the original invocation and its receipt.
 [Command receipts](../../lib/agent_protocol/command_receipt.mli) ·
 [Permissions and security](../agent-server/permissions-and-security.md)
 
+## Recovery notes in Conversation
+
+Open **Recovery** in the selected session inspector to see owned note revisions,
+issued shares and notes explicitly delivered to this session. The lists contain
+metadata. **Read note** and **Read shared note** retrieve the exact selected
+revision. Closing the inspector, changing sessions or losing the verified
+connection removes the open text. An open note is checked against current
+metadata so expiry or revocation removes it without another click.
+
+A session owner with the host’s grant-management permission can use
+**Share a note** to review the exact note revision, choose a host-verified
+recipient and set an expiry. **Share exact revision** delivers a private
+reference to that recipient. **Revoke share** withdraws future access.
+If the outcome is uncertain, **Check note receipt** uses the original
+request against the same verified session. On durable Embedded, the original
+authenticated local session creator can share or revoke through a live owner
+attachment. An ordinary borrowed writer or reader can use the read controls
+their host permits.
+
 ## Codex comparison and open decisions
 
 Published Codex desktop docs describe chats grouped by project, cross-chat

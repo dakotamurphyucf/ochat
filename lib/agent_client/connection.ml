@@ -1293,6 +1293,7 @@ module Selected_session = struct
   let stop = Policy.stop
   let prompt_catalog = Policy.prompt_catalog
   let prompt_upgrade = Policy.prompt_upgrade
+  let note_delivery_management = Policy.note_delivery_management ~writes:false
 
   type connection = t
 

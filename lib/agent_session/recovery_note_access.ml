@@ -174,7 +174,7 @@ let check_management t state ~owner =
     (match route.attachment_id with
      | None -> denied ()
      | Some attachment_id ->
-       let%map principal =
+       let%map _ =
          check_operator
            ~state
            ~owner
@@ -184,7 +184,7 @@ let check_management t state ~owner =
            ~generation:route.generation
            ~authorize:route.authorize
        in
-       principal, attachment_id)
+       route.actor, attachment_id)
   | Native_route _ -> denied ()
 ;;
 

@@ -62,3 +62,16 @@
  (modes exe)
  (libraries core eio gpuio gpuio.eio bonsai ochat.source ochat_desktop_app studio_workspace_native)
  (preprocess (pps ppx_jane bonsai.ppx_bonsai)))
+
+(executable
+ (name recovery_note_disclosure_acceptance)
+ (modules recovery_note_disclosure_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core mtime agent_protocol ochat_desktop_app)
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (alias desktop-recovery-notes)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (action (run %{exe:recovery_note_disclosure_acceptance.exe})))

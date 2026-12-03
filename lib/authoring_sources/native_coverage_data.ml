@@ -386,13 +386,13 @@ let features =
 
 let implementation_sources =
   [ ( "lib/agent_client/connection.ml"
-    , "e22945e796b2694f189e8a10c558e11b5d6b98966e1195f006c6aa9575e6be09" )
+    , "02b2216979c9acbb16c2e5779a0d80d7f57802270d510edcbcf06367744f7c2e" )
   ; ( "lib/agent_client/instruction_controls.ml"
     , "fdcf30e78e8ab739c9171d29bd1fe37f39afb1ae979e461f0907c968fdade5ae" )
   ; ( "lib/agent_client/instruction_controls.mli"
     , "32aec6e3990b709aa2b02544b9765be99567d2f438d2b0b97f7afd746a19014f" )
   ; ( "lib/agent_client/selected_session_policy.ml"
-    , "e27b7311ec0338b39e4fbd4e3b9b82db54677e6278bc9beae983fb1b21520087" )
+    , "32dbcaf13e9e57ac09a84addde97d99a303038a33555a53af77b3c8791cf7910" )
   ; ( "lib/agent_client/session_handle.ml"
     , "cc9413d1d125a016ac36707f9e17c2e4e0997dacfc4cfde899bce5e5798a07c7" )
   ; ( "lib/agent_client/session_handle.mli"
@@ -564,7 +564,7 @@ let implementation_sources =
   ; ( "lib/agent_session/recovery_effective_release.ml"
     , "3d599d9e734011aabf69c966d74adda9481a3be3f69b8cd25c98574373b1d401" )
   ; ( "lib/agent_session/recovery_note_access.ml"
-    , "7dfd56fb05dc260c7a9cf8651f0bda13923511f85fa71514b760cb3b4df9aba5" )
+    , "5d58cf5d8da935cf0dce77c2ff7a772e916945a082279a18c6bbd961d7137832" )
   ; ( "lib/agent_session/recovery_note_native_request.ml"
     , "78d7fe261f4d5c8d4919a3bc3c2c2c89959b33865236e1cba5aa598bbff01803" )
   ; ( "lib/agent_session/recovery_note_native_tool.ml"

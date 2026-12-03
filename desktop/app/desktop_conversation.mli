@@ -51,6 +51,8 @@ module Mount_id : Unique_id.Id
 val mount
   :  owned
   -> window:Gpuio_eio.App.Window.t
+  -> sleep:(float -> unit)
+  -> note_clock:Eio.Time.Mono.ty Eio.Time.Mono.t
   -> verify_read:verify_read option
   -> draft:Desktop_drafts.Entry.t option
   -> expected_generation:int option
@@ -178,3 +180,5 @@ val check_history_receipt : t -> Desktop_history_review.t -> Workbench.action
 val continue_history : t -> (unit -> Workbench.action) option
 val stop_action : t -> (unit -> Workbench.action) option
 val stop_review : t -> compact:bool -> Workbench.action Gpuio.View.t option
+val observe_recovery_notes : t -> unit
+val recovery_notes : t -> Desktop_recovery_notes.t * Desktop_recovery_notes.access

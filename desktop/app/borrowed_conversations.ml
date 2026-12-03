@@ -300,6 +300,10 @@ let features =
     ; P.Session_lifecycle.Observed_attach.feature
     ; P.Session_configuration_options.feature
     ; P.Session.Upgrade_prompt_request.current_catalog_feature
+    ; P.Recovery_note_read.feature
+    ; P.Recovery_note_share_control.feature
+    ; P.Recovery_note_delivery_control.feature
+    ; P.Recovery_note_shared_read.feature
     ]
 ;;
 

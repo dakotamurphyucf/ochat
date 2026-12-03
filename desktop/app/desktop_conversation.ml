@@ -16,6 +16,7 @@ module Inspector = Ochat_desktop_conversation.Conversation_inspector
 module Input_workflow = Desktop_conversation_input
 module Instructions = Desktop_instructions
 module Runs = Desktop_runs
+module Notes = Desktop_recovery_notes
 module Input_model = Ochat_desktop_conversation.Conversation_input
 module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
@@ -58,6 +59,7 @@ type owned =
   ; prompt_upgrade_owner : Desktop_prompt_upgrade.owner
   ; instructions_owner : Instructions.owner
   ; runs_owner : Runs.owner
+  ; notes_owner : Notes.owner
   }
 
 and observation =
@@ -89,6 +91,9 @@ and t =
   ; prompt_upgrade : Desktop_prompt_upgrade.t
   ; instructions : Instructions.t
   ; runs : Runs.t
+  ; notes : Notes.t
+  ; note_clock : Eio.Time.Mono.ty Eio.Time.Mono.t
+  ; sleep : float -> unit
   }
 
 let own
@@ -123,10 +128,11 @@ let own
   ; prompt_upgrade_owner = Desktop_prompt_upgrade.own ()
   ; instructions_owner = Instructions.own ~principal ~reference
   ; runs_owner = Runs.own ~reference
+  ; notes_owner = Notes.own ()
   }
 ;;
 
-let mount owned ~window ~verify_read ~draft ~expected_generation =
+let mount owned ~window ~sleep ~note_clock ~verify_read ~draft ~expected_generation =
   let open Result.Let_syntax in
   let%map binding = Controller.bind (Desktop_session.controller owned.local) in
   let editable, draft =
@@ -161,6 +167,9 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
     ; prompt_upgrade = Desktop_prompt_upgrade.mount owned.prompt_upgrade_owner
     ; instructions = Instructions.mount owned.instructions_owner
     ; runs = Runs.mount owned.runs_owner
+    ; notes = Notes.mount owned.notes_owner
+    ; note_clock
+    ; sleep
     }
   in
   owned.view <- Some view;
@@ -193,6 +202,7 @@ let retire t =
   Desktop_delivery.suspend t.delivery;
   Instructions.hide t.instructions;
   Runs.hide t.runs;
+  Notes.hide t.notes;
   t.focus_draft <- false;
   t.clear <- None;
   t.pending_clear <- None;
@@ -249,6 +259,7 @@ let suspend_observation t =
   Desktop_configuration.hide t.configuration;
   Instructions.hide t.instructions;
   Runs.hide t.runs;
+  Notes.hide t.notes;
   match t.observation with
   | Live -> ()
   | Borrowed { state; _ } -> state := None
@@ -288,6 +299,7 @@ let has_receipt_custody owned =
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
   || Instructions.has_receipt_custody owned.instructions_owner
+  || Notes.has_receipt owned.notes_owner
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
 
@@ -1597,6 +1609,101 @@ let runs_access t : Runs.access =
 let observe_runs t = Runs.observe t.runs (runs_access t)
 let runs t = t.runs, runs_access t
 
+let note_access t : Notes.access =
+  let open Result.Let_syntax in
+  let selected ~still_selected =
+    Controller.Selected.acquire_current
+      (Desktop_session.controller (local t))
+      ~binding:t.binding
+      ~still_selected
+  in
+  let selection_basis () =
+    let%bind selected =
+      Controller.Selected.acquire
+        (Desktop_session.controller (local t))
+        ~binding:t.binding
+    in
+    let%bind controls = Controller.Selected.recovery_windows selected in
+    let%map source =
+      P.Recovery_note_share_control.Source.create
+        (Controller.Selected.reference selected)
+        ~attachment_id:(Controller.Selected.attachment_id selected)
+        ~expected_generation:(Controller.Selected.generation selected)
+    in
+    { Notes.source; permissions = Notes.Client.note_access controls }
+  in
+  let invoke ~still_selected f () =
+    let%bind selected = selected ~still_selected in
+    let%bind controls = Controller.Selected.recovery_windows selected in
+    f controls
+  in
+  let interrupted () =
+    P.Error.create
+      Interrupted
+      ~message:"The recovery note request was interrupted."
+      ~retryable:true
+      ()
+  in
+  let process result =
+    Result.map_error result ~f:(fun _ -> interrupted ()) |> Result.join
+  in
+  let deliver_current ~still_selected ~apply result =
+    if still_selected ()
+    then
+      publish_read t ~apply:(fun verified ->
+        if still_selected () then apply (Result.bind verified ~f:(fun () -> result)))
+  in
+  let read ~still_selected f ~apply =
+    run
+      t.owned
+      ~f:(invoke ~still_selected f)
+      ~deliver:(fun result ->
+        deliver_current ~still_selected ~apply (process result);
+        Effect.Ignore)
+      ~on_refused:(fun () ->
+        deliver_current ~still_selected ~apply (Error (interrupted ())))
+  in
+  let write ~still_selected f ~record ~apply =
+    t.owned.commands <- t.owned.commands + 1;
+    let finish result =
+      t.owned.commands <- t.owned.commands - 1;
+      record result;
+      t.owned.changed ();
+      deliver_current ~still_selected ~apply (Result.map result ~f:ignore)
+    in
+    run
+      t.owned
+      ~f:(invoke ~still_selected f)
+      ~deliver:(fun result ->
+        finish (process result);
+        Effect.Ignore)
+      ~on_refused:(fun () -> finish (Error (interrupted ())))
+  in
+  { basis = (fun () -> selection_basis () |> Result.ok)
+  ; visible =
+      (fun () ->
+        current t && Inspector_state.section_visible (D.Entry.inspector t.draft) Recovery)
+  ; changed = (fun () -> publish t)
+  ; now = (fun () -> Eio.Time.Mono.now t.note_clock)
+  ; after =
+      (fun delay f ->
+        run
+          t.owned
+          ~f:(fun () -> Eio.Time.Mono.sleep t.note_clock delay)
+          ~deliver:(fun _ ->
+            f ();
+            Effect.Ignore)
+          ~on_refused:(fun () ->
+            Notes.hide t.notes;
+            publish t))
+  ; read
+  ; write
+  }
+;;
+
+let observe_recovery_notes t = Notes.observe t.notes (note_access t)
+let recovery_notes t = t.notes, note_access t
+
 let inspector t observation =
   let details =
     Details.observe
@@ -1616,6 +1723,7 @@ let inspector t observation =
       observe_prompt_upgrade t;
       observe_instructions t;
       observe_runs t;
+      observe_recovery_notes t;
       publish t)
 ;;
 

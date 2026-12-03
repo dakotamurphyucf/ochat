@@ -181,13 +181,29 @@ module Selected : sig
       -> (string, Agent_protocol.Error.t) result
   end
 
+  type note_access =
+    { owned : bool
+    ; received : bool
+    ; read_shared : bool
+    ; manage : bool
+    }
+
+  val note_access : t -> note_access
+
+  (** A bounded active same-host catalog page for choosing a recipient.
+      An offered row is not a recipient acknowledgment. *)
+  val recipient_candidates
+    :  t
+    -> ?cursor:Agent_protocol.Page.Cursor.t
+    -> unit
+    -> ( Agent_protocol.Session_catalog.t Agent_protocol.Page.t
+         , Agent_protocol.Error.t )
+         result
+
   module Note_delivery : sig
     module Wire = Agent_protocol.Recovery_note_delivery_control
 
-    val request
-      :  t
-      -> Wire.Request.t
-      -> (Wire.Response.t, Agent_protocol.Error.t) result
+    val request : t -> Wire.Request.t -> (Wire.Response.t, Agent_protocol.Error.t) result
   end
 
   (** Checkpoint the original canonical cut and roll over, or recover its exact

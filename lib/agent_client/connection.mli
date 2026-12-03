@@ -55,6 +55,7 @@ module Selected_session : sig
   val stop : access
   val prompt_catalog : access
   val prompt_upgrade : access
+  val note_delivery_management : access
 
   val create
     :  connection
