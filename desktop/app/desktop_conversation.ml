@@ -15,6 +15,7 @@ module Details = Ochat_desktop_conversation.Conversation_details
 module Inspector = Ochat_desktop_conversation.Conversation_inspector
 module Input_workflow = Desktop_conversation_input
 module Instructions = Desktop_instructions
+module Runs = Desktop_runs
 module Input_model = Ochat_desktop_conversation.Conversation_input
 module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
@@ -56,6 +57,7 @@ type owned =
   ; configuration_owner : Desktop_configuration.owner
   ; prompt_upgrade_owner : Desktop_prompt_upgrade.owner
   ; instructions_owner : Instructions.owner
+  ; runs_owner : Runs.owner
   }
 
 and observation =
@@ -86,6 +88,7 @@ and t =
   ; configuration : Desktop_configuration.t
   ; prompt_upgrade : Desktop_prompt_upgrade.t
   ; instructions : Instructions.t
+  ; runs : Runs.t
   }
 
 let own
@@ -119,6 +122,7 @@ let own
   ; configuration_owner = Desktop_configuration.own ()
   ; prompt_upgrade_owner = Desktop_prompt_upgrade.own ()
   ; instructions_owner = Instructions.own ~principal ~reference
+  ; runs_owner = Runs.own ~reference
   }
 ;;
 
@@ -156,6 +160,7 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
     ; configuration = Desktop_configuration.mount owned.configuration_owner
     ; prompt_upgrade = Desktop_prompt_upgrade.mount owned.prompt_upgrade_owner
     ; instructions = Instructions.mount owned.instructions_owner
+    ; runs = Runs.mount owned.runs_owner
     }
   in
   owned.view <- Some view;
@@ -187,6 +192,7 @@ let retire t =
     Option.iter t.pending_clear ~f:clear_saved);
   Desktop_delivery.suspend t.delivery;
   Instructions.hide t.instructions;
+  Runs.hide t.runs;
   t.focus_draft <- false;
   t.clear <- None;
   t.pending_clear <- None;
@@ -242,6 +248,7 @@ let suspend_observation t =
   Desktop_delivery.suspend t.delivery;
   Desktop_configuration.hide t.configuration;
   Instructions.hide t.instructions;
+  Runs.hide t.runs;
   match t.observation with
   | Live -> ()
   | Borrowed { state; _ } -> state := None
@@ -481,6 +488,7 @@ let can_reattach mounted =
 let general_receipts mounted state =
   List.filter (Controller.State.pending state) ~f:(fun token ->
     (not (Controller.Pending.is_configuration_update token))
+    && (not (Controller.Pending.is_start_run token))
     && not
          (Option.exists (D.Entry.pending_edit mounted.draft) ~f:(fun saved ->
             match saved.status with
@@ -812,38 +820,42 @@ let start t =
     ~f:Fn.id
 ;;
 
+let cancel_observed_operation t ~generation operation_id =
+  let still_current () =
+    current t
+    && can_cancel t
+    && Option.exists (active_operation t) ~f:(fun (now, id) ->
+      Int.equal now generation && P.Id.Operation.equal id operation_id)
+  in
+  Option.some_if (still_current ()) (fun () ->
+    Effect.bind
+      (Effect.of_thunk (fun () ->
+         if not (still_current ())
+         then Effect.Ignore
+         else (
+           t.owned.cancelling <- true;
+           publish t;
+           offer
+             t
+             ~retain:true
+             ~request:(fun local ~view ->
+               Desktop_session.selected
+                 local
+                 ~view
+                 (C.Reconnect.Selected.Cancel_operation { generation; operation_id }))
+             ~deliver:(fun result ->
+               t.owned.cancelling <- false;
+               handle_outcome
+                 t.owned
+                 ~title:"Cancellation outcome"
+                 ~accepted:(Desktop_session.note_session (local t))
+                 result))))
+      ~f:Fn.id)
+;;
+
 let cancel_action t =
   Option.bind (active_operation t) ~f:(fun (generation, operation_id) ->
-    let still_current () =
-      current t
-      && can_cancel t
-      && Option.exists (active_operation t) ~f:(fun (now, id) ->
-        Int.equal now generation && P.Id.Operation.equal id operation_id)
-    in
-    Option.some_if (still_current ()) (fun () ->
-      Effect.bind
-        (Effect.of_thunk (fun () ->
-           if not (still_current ())
-           then Effect.Ignore
-           else (
-             t.owned.cancelling <- true;
-             publish t;
-             offer
-               t
-               ~retain:true
-               ~request:(fun local ~view ->
-                 Desktop_session.selected
-                   local
-                   ~view
-                   (C.Reconnect.Selected.Cancel_operation { generation; operation_id }))
-               ~deliver:(fun result ->
-                 t.owned.cancelling <- false;
-                 handle_outcome
-                   t.owned
-                   ~title:"Cancellation outcome"
-                   ~accepted:(Desktop_session.note_session (local t))
-                   result))))
-        ~f:Fn.id))
+    cancel_observed_operation t ~generation operation_id)
 ;;
 
 let reattach t =
@@ -1494,6 +1506,70 @@ let instruction_access t : Instructions.access =
 let observe_instructions t = Instructions.observe t.instructions (instruction_access t)
 let instructions t = t.instructions, instruction_access t
 
+let runs_access t : Runs.access =
+  let controller () = Desktop_session.controller (local t) in
+  let retired () =
+    P.Error.create
+      Interrupted
+      ~message:"The managed runs view is no longer selected."
+      ~retryable:false
+      ()
+  in
+  let input = input_access t in
+  let inspector = D.Entry.inspector t.draft in
+  { input
+  ; visible = (fun () -> current t && Inspector_state.section_visible inspector Runs)
+  ; writer =
+      (fun () ->
+        input.can_show_draft ()
+        && (not t.owned.submitting)
+        && Int.equal t.owned.commands 0)
+  ; attachment =
+      (fun () ->
+        Controller.Selected.acquire (controller ()) ~binding:t.binding
+        |> Result.ok
+        |> Option.map ~f:Controller.Selected.attachment_id)
+  ; pending =
+      (fun () ->
+        Option.bind (state t) ~f:(fun state ->
+          List.find (Controller.State.pending state) ~f:Controller.Pending.is_start_run))
+  ; read =
+      (fun ~still_selected request ~apply ->
+        let read () =
+          let open Result.Let_syntax in
+          let%bind selected =
+            Controller.Selected.acquire_current
+              (controller ())
+              ~binding:t.binding
+              ~still_selected
+          in
+          let%bind views = Controller.Selected.runs selected in
+          C.Run_views.page views request
+        in
+        let deliver result =
+          if not (still_selected ())
+          then apply (Error (retired ()))
+          else
+            publish_read t ~apply:(fun verified ->
+              if still_selected ()
+              then apply (Result.bind verified ~f:(fun () -> Result.join result))
+              else apply (Error (retired ())));
+          Effect.Ignore
+        in
+        let deliver result = deliver (Result.map_error result ~f:(fun _ -> retired ())) in
+        run t.owned ~f:read ~deliver ~on_refused:(fun () -> apply (Error (retired ()))))
+  ; cancel = cancel_observed_operation t
+  ; reveal_approval =
+      (fun ~compact permission ->
+        if compact then Inspector_state.close ~restore_opener:false inspector;
+        input.reveal_approval permission;
+        publish t)
+  }
+;;
+
+let observe_runs t = Runs.observe t.runs (runs_access t)
+let runs t = t.runs, runs_access t
+
 let inspector t observation =
   let details =
     Details.observe
@@ -1512,6 +1588,7 @@ let inspector t observation =
       observe_configuration ~refresh_on_open:true t;
       observe_prompt_upgrade t;
       observe_instructions t;
+      observe_runs t;
       publish t)
 ;;
 

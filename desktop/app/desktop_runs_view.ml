@@ -1,0 +1,246 @@
+open! Core
+open Gpuio
+open Gpuio.Style.Property
+open Ochat_desktop_ui
+module Effect = Bonsai.Effect
+module Model = Desktop_runs
+module Mounted = Desktop_conversation
+module P = Agent_protocol
+module Theme = Desktop_theme
+
+let px = Length.px_exn
+let style = Style.create_exn
+let key = Key.of_string_exn
+let gap n = style [ Gap (px n); Min_width (px 0.) ]
+let muted text = Theme.text ~size:12. ~tone:Muted text
+
+let mode = function
+  | P.Run.Mode.Single_turn -> "Single turn"
+  | Workflow -> "Workflow"
+;;
+
+let time at = P.Timestamp.to_string at
+
+let terminal = function
+  | P.Run.Terminal.Completed _ -> "Completed", Theme.Success
+  | Failed _ -> "Failed", Danger
+  | Cancelled -> "Cancelled", Muted
+  | Limited -> "Limited", Attention
+  | Interrupted -> "Interrupted", Attention
+;;
+
+let pending_approval actions =
+  List.exists actions ~f:(function
+    | Model.Approval _ -> true
+    | Cancel_work _ -> false)
+;;
+
+let status (card : Model.card) =
+  match card.view.run.lifecycle with
+  | (Admitted | Active | Waiting _) when card.cancellation_requested ->
+    "Cancellation requested", Theme.Attention
+  | Admitted -> "Admitted", Theme.Secondary
+  | Active when pending_approval card.actions -> "Waiting for permission", Attention
+  | Active -> "Active", Accent
+  | Waiting _ when pending_approval card.actions -> "Waiting for permission", Attention
+  | Waiting wake ->
+    (match wake.occurrence with
+     | Job_completion _ -> "Waiting for job", Attention
+     | Delivered_timer _ -> "Waiting for timer", Attention
+     | Subscription_delivery _ -> "Waiting for subscription", Attention)
+  | Terminal result -> terminal result
+;;
+
+let fact ~mono label value =
+  let render = if mono then Theme.mono else Theme.text in
+  View.row
+    ~style:
+      (style [ Align_items Start; Gap (px 8.); Wrap Wrap; Justify_content Space_between ])
+    [ muted label; render ~size:12. ~tone:Secondary value ]
+;;
+
+let wait_detail (run : P.Run.t) =
+  match run.lifecycle with
+  | Waiting wake ->
+    (match wake.occurrence with
+     | Job_completion { job_id; attempt } ->
+       Some (sprintf "%s · attempt %d" (P.Id.Job.to_string job_id) attempt)
+     | Delivered_timer { schedule_id; delivery_count; _ } ->
+       Some
+         (sprintf "%s · delivery %d" (P.Id.Schedule.to_string schedule_id) delivery_count)
+     | Subscription_delivery { subscription_id; epoch; _ } ->
+       Some (sprintf "%s · epoch %d" (P.Id.Subscription.to_string subscription_id) epoch))
+  | Admitted | Active | Terminal _ -> None
+;;
+
+let receipt ~host (view : P.Run_query.View.t) =
+  let run = view.run in
+  let field label = fact ~mono:false label in
+  let code label = fact ~mono:true label in
+  let module Timestamp = P.Timestamp in
+  let receipt_time label (receipt : P.Run_receipt.t) =
+    field label (Timestamp.to_string receipt.committed_at)
+  in
+  let admission =
+    Option.map view.admission_receipt ~f:(receipt_time "Admission committed")
+  in
+  let result =
+    match run.lifecycle with
+    | Terminal value ->
+      let label, _ = terminal value in
+      [ Some (field "Outcome" label)
+      ; Option.map view.terminal_receipt ~f:(receipt_time "Terminal result committed")
+      ]
+    | Admitted | Active | Waiting _ -> []
+  in
+  View.column
+    ~style:(gap 6.)
+    (List.filter_opt
+       ([ Some (code "Run" (P.Id.Run.to_string run.id))
+        ; Some (field "Host" host)
+        ; Some
+            (code
+               "Target session"
+               (P.Session_ref.session_id run.session |> P.Id.Session.to_string))
+        ; Some (code "Pinned source" run.source.observer.script_id)
+        ; Some (code "Source digest" run.source.observer.source_sha256)
+        ; Some
+            (field "Source installation" (Int64.to_string run.source.installation_epoch))
+        ; Some (field "Run revision" (Int64.to_string run.revision))
+        ; admission
+        ; Option.map (wait_detail run) ~f:(code "Waiting on")
+        ]
+        @ result))
+;;
+
+let card mounted model access ~compact ~name (card : Model.card) =
+  let run = card.view.run in
+  let status, tone = status card in
+  let controls =
+    List.map card.actions ~f:(fun action ->
+      let label =
+        match action with
+        | Model.Approval _ -> "Go to approval"
+        | Cancel_work _ -> "Cancel work"
+      in
+      Theme.button
+        ~compact
+        ~label
+        ~on_press:(fun () -> Model.act model access ~compact run.id action)
+        ())
+  in
+  let button =
+    Theme.button
+      ~kind:Quiet
+      ~compact
+      ~label:(if card.expanded then "Hide Run receipt" else "Run receipt")
+      ~on_press:(fun () ->
+        Effect.of_thunk (fun () -> Model.toggle_receipt model access run.id))
+      ()
+  in
+  let origin = if card.manual then "Manual run · admitted " else "Admitted " in
+  let identity =
+    View.row
+      ~style:
+        (style
+           [ Gap (px 6.); Align_items Center; Wrap Wrap; Justify_content Space_between ])
+      [ Theme.text ~size:13. ~weight:650 (mode run.mode)
+      ; Theme.text ~size:11. ~tone status
+      ]
+  in
+  View.column
+    ~style:
+      (style
+         [ Gap (px 7.)
+         ; Padding (px 10.)
+         ; Min_width (px 0.)
+         ; Radius 7.
+         ; Border_width 1.
+         ; Border_color Theme.line
+         ; Background (Background.solid Theme.canvas)
+         ])
+    ([ identity
+     ; muted ("Existing session · " ^ name)
+     ; muted (origin ^ time run.created_at)
+     ]
+     @ (match run.lifecycle with
+        | Terminal _ -> [ muted ("Ended " ^ time run.updated_at) ]
+        | Admitted | Active | Waiting _ -> [])
+     @ (if List.is_empty controls
+        then []
+        else [ View.row ~style:(style [ Gap (px 6.); Wrap Wrap ]) controls ])
+     @ [ button ]
+     @
+     if card.expanded then [ receipt ~host:(Mounted.host_name mounted) card.view ] else []
+    )
+;;
+
+let name mounted =
+  Option.bind (Mounted.state mounted) ~f:(fun state ->
+    match Model.Controller.State.view state with
+    | Ready { projection; _ } ->
+      let fields = P.Public.Snapshot.fields (Model.C.Projection.snapshot projection) in
+      fields.session.spec.display_name
+    | _ -> None)
+  |> Option.value ~default:"Conversation"
+;;
+
+let rows mounted ~compact =
+  let model, access = Mounted.runs mounted in
+  let presentation = Model.present model access in
+  let button ~label ?(enabled = true) action =
+    Theme.button ~compact ~enabled ~label ~on_press:(fun () -> Effect.of_thunk action) ()
+  in
+  let heading =
+    ( key "managed-runs-heading"
+    , View.row
+        ~style:(style [ Gap (px 8.); Align_items Center; Justify_content Space_between ])
+        [ Theme.text ~size:13. ~weight:650 "Managed runs"
+        ; button ~label:"New run" ~enabled:presentation.can_start (fun () ->
+            Model.show model access)
+        ] )
+  in
+  let feedback =
+    List.filter_opt
+      [ Option.map presentation.issue ~f:(fun issue -> key "run-issue", muted issue)
+      ; Option.some_if
+          presentation.check_original
+          ( key "run-original-receipt"
+          , button
+              ~label:
+                (if presentation.reconciling then "Checking receipt…" else "Check receipt")
+              ~enabled:(not presentation.reconciling)
+              (fun () -> Model.check_receipt model access) )
+      ]
+  in
+  let rows =
+    match presentation.page with
+    | Checking -> [ key "run-loading", muted "Reading managed runs…" ]
+    | Unavailable message ->
+      [ ( key "run-unavailable"
+        , View.column
+            ~style:(gap 7.)
+            [ muted message
+            ; button ~label:"Refresh runs" (fun () -> Model.refresh model access)
+            ] )
+      ]
+    | Rows { cards = []; has_latest = false; _ } ->
+      [ key "run-empty", muted "Start a managed run in this session." ]
+    | Rows { cards; has_older; has_latest } ->
+      let name = name mounted in
+      List.map cards ~f:(fun item ->
+        ( key ("run-" ^ P.Id.Run.to_string item.view.run.id)
+        , card mounted model access ~compact ~name item ))
+      @ List.filter_opt
+          [ Option.some_if
+              has_older
+              ( key "run-older"
+              , button ~label:"Older runs" (fun () -> Model.older model access) )
+          ; Option.some_if
+              has_latest
+              ( key "run-latest"
+              , button ~label:"Latest runs" (fun () -> Model.latest model access) )
+          ]
+  in
+  (heading :: feedback) @ rows
+;;

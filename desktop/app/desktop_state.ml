@@ -570,6 +570,7 @@ let observe ?borrowed t window mounted =
       Conversation.observe_configuration mounted;
       Conversation.observe_prompt_upgrade mounted;
       Conversation.observe_instructions mounted;
+      Conversation.observe_runs mounted;
       conversation_sidebar t window mounted borrowed;
       reveal_search_target t mounted;
       publish t)
@@ -709,6 +710,7 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
          later controller event. Start its observation with the existing mount. *)
       Conversation.observe_initial_read_only_configuration mounted;
       Conversation.observe_instructions mounted;
+      Conversation.observe_runs mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)
 ;;
