@@ -97,6 +97,17 @@ class ScheduleFacts:
                     "disconnectedSubscriptions": self.disconnected}
 
 
+def run_receipts(view):
+    run = view["run"]
+    receipts = {}
+    for kind in ("admission", "terminal"):
+        receipt = view[f"{kind}_receipt"]
+        assert receipt and receipt["kind"] == kind and receipt["run_id"] == run["id"], receipt
+        assert receipt["source"] == run["source"] and receipt["principal_id"] == run["principal_id"], receipt
+        receipts[kind] = {field: receipt[field] for field in ("run_id", "run_revision", "session_revision")}
+    return receipts
+
+
 def authored_operation(view, target, run_id):
     run = view["run"]
     source = run["source"]
@@ -104,17 +115,11 @@ def authored_operation(view, target, run_id):
     assert run["mode"] == "single_turn" and source["script_id"] == "scheduled_worker", run
     lifecycle = run["lifecycle"]
     assert lifecycle["kind"] == "terminal" and lifecycle["terminal"]["kind"] == "completed", lifecycle
-    receipts = {}
-    for kind in ("admission", "terminal"):
-        receipt = view[f"{kind}_receipt"]
-        assert receipt and receipt["kind"] == kind and receipt["run_id"] == run_id, receipt
-        assert receipt["source"] == source and receipt["principal_id"] == run["principal_id"], receipt
-        receipts[kind] = {field: receipt[field] for field in ("run_id", "run_revision", "session_revision")}
     operations = [item for item in run["terminal_work"] if item["work"]["key"]["kind"] == "operation"]
     assert len(operations) == 1, f"Completed scheduled Run has no unique owned operation: {run_id}, {operations}"
     operation = operations[0]
     assert operation["outcome"] == "succeeded" and operation["work"]["generation"] == source["generation"], operation
-    return {"runId": run_id, "mode": run["mode"], "source": source, "receipts": receipts,
+    return {"runId": run_id, "mode": run["mode"], "source": source, "receipts": run_receipts(view),
             "terminalWork": operation}
 
 
@@ -141,6 +146,20 @@ def authored_inference(observation, operation):
     assert int(turns["completed"]) == 1, turns
     return {"operationId": attempt["operation_id"], "generation": attempt["generation"],
             "ordinal": attempt["ordinal"], "providerOutcome": "completed", "turns": turns}
+
+
+def assistant_reply(entry):
+    body = entry["body"]
+    if body["type"] == "full":
+        message = body["payload"]["payload"]["semantic"]
+        role = message.get("role")
+    elif body["type"] == "visible":
+        message = body["view"]
+        role = message.get("header", {}).get("role")
+    else:
+        return False
+    return (message["type"] == "message" and role == "assistant"
+            and any(part["type"] == "text" and part["text"] == WORKER_REPLY for part in message["content"]))
 
 
 def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, advance, facts):
@@ -257,59 +276,45 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                     print(f"AX_FOOTER {title} {label} {(x, y, w, h)} in {(left, top, width, height)}",
                           flush=True)
 
-    def visit_occurrence(nominal, target_session, visit, *, identity_in_viewport=False):
+    def occurrence_node(nominal, target_session, *, label=None, role="AXButton"):
         with session.retained(mac, mac.find(TITLE, PANEL, "AXGroup")) as panel:
             if not panel:
-                return False
+                return None
             viewport = element_rect(mac, panel)
             with session.retained(mac, find_under(panel, "", "AXList")) as entries:
                 if not entries:
-                    return False
+                    return None
                 rows = mac.children(entries)
                 try:
-                    labels = (f"Slot {nominal['occurrence']['slot']}", nominal["at"],
-                              target_session, "Completed")
+                    identity = (f"Slot {nominal['occurrence']['slot']}", nominal["at"], target_session, "Completed")
 
-                    def row_displays(row, label):
+                    def row_displays(row, field):
                         with session.retained(
-                            mac, find_under(row, label, "AXStaticText",
-                                            eligible=lambda node: not identity_in_viewport
-                                            or in_viewport(node, viewport)),
+                            mac, find_under(row, field, "AXStaticText",
+                                            eligible=lambda node: label is not None or in_viewport(node, viewport)),
                         ) as node:
                             return bool(node)
 
-                    return any(all(row_displays(row, label) for label in labels)
-                               and visit(row, viewport) for row in rows)
+                    for row in rows:
+                        if all(row_displays(row, field) for field in identity):
+                            if label is None:
+                                return mac.retain(row)
+                            node = find_under(row, label, role, contains=role == "AXStaticText",
+                                              eligible=lambda node: in_viewport(node, viewport)
+                                              and (role != "AXButton" or session.enabled(mac, node)))
+                            if node:
+                                return node
+                    return None
                 finally:
                     for row in rows:
                         mac.release(row)
 
-    def occurrence_visible(nominal, target_session):
-        return visit_occurrence(nominal, target_session, lambda _row, _viewport: True,
-                                identity_in_viewport=True)
+    def occurrence_visible(nominal, target_session, label=None):
+        with session.retained(mac, occurrence_node(nominal, target_session, label=label, role="AXStaticText")) as node:
+            return bool(node)
 
     def click_occurrence(nominal, target_session, label):
-        def press_in_row(row, viewport):
-            with session.retained(
-                mac, find_under(row, label, "AXButton", eligible=lambda node: (
-                    in_viewport(node, viewport) and session.enabled(mac, node))),
-            ) as node:
-                if not node:
-                    return False
-                mac.perform(node, "AXPress")
-                return True
-
-        reveal_schedule(lambda: visit_occurrence(nominal, target_session, press_in_row), label)
-
-    def reveal_occurrence_field(nominal, target_session, label):
-        def field_in_row(row, viewport):
-            with session.retained(
-                mac, find_under(row, label, "AXStaticText", contains=True,
-                                eligible=lambda node: in_viewport(node, viewport)),
-            ) as node:
-                return bool(node)
-
-        reveal_schedule(lambda: visit_occurrence(nominal, target_session, field_in_row), label)
+        reveal_schedule(lambda: press_schedule_node(occurrence_node(nominal, target_session, label=label)), label)
 
     def reveal_schedule(visible, detail, *, direction=-1):
         x, y, width, height = panel_rect()
@@ -327,12 +332,15 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
 
         wait(observe, detail)
 
-    def press_schedule(label):
-        with session.retained(mac, schedule_node(label, "AXButton")) as node:
+    def press_schedule_node(node):
+        with session.retained(mac, node) as node:
             if not node:
                 return False
             mac.perform(node, "AXPress")
             return True
+
+    def press_schedule(label):
+        return press_schedule_node(schedule_node(label, "AXButton"))
 
     def click_schedule(label, *, direction=-1):
         reveal_schedule(lambda: press_schedule(label), label, direction=direction)
@@ -648,8 +656,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         reveal_schedule(lambda: schedule_text("Terminal result committed"), "terminal Run receipt in Schedules")
         completed = facts.snapshot()["runs"][-1]
         assert completed["run"]["session"] == initial["params"]["session"]
-        assert completed["admission_receipt"]["run_id"] == completed["run"]["id"]
-        assert completed["terminal_receipt"]["run_id"] == completed["run"]["id"]
+        run_receipts(completed)
         capture("occurrence-receipt")
         advance("advance 2030-01-01T02:10:00Z")
         refresh_when(
@@ -806,8 +813,8 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                          if view["run"]["id"] == child_run), None)
 
         operation = authored_operation(wait(child_run_view, "the selected child Run receipt"), target, child_run)
-        reveal_occurrence_field(child_occurrence, child_id, child_run)
-        reveal_occurrence_field(child_occurrence, child_id, "Terminal result committed")
+        for field in (child_run, "Terminal result committed"):
+            reveal_schedule(lambda: occurrence_visible(child_occurrence, child_id, field), field)
         capture("authored-child-receipt")
 
         with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
@@ -829,7 +836,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             })
         assert snapshot["session"]["id"] == child_id and not snapshot.get("failure"), snapshot["session"]
         replies = [entry["id"] for entry in snapshot["canonical_history"]["entries"]
-                   if entry["role"] == "assistant" and json.dumps(WORKER_REPLY) in json.dumps(entry["payload"])]
+                   if assistant_reply(entry)]
         assistant_message, = replies
         write_json(directory / "authored-child-settlement.json", {
             "nominal": child_occurrence, "attempt": 0, "target": target, "run": operation, "inference": inference,
