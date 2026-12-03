@@ -52,7 +52,6 @@ module Validation : sig
     | Target
     | Field of Field.t
     | Calendar
-    | Policy
 
   type error =
     { scope : scope

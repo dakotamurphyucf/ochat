@@ -75,7 +75,7 @@ let input model access review editors ~compact ~issues field =
       ([ label name; view ]
        @ feedback issues ~for_scope:(function
          | Field input -> Field.equal input field
-         | Target | Calendar | Policy -> false)))
+         | Target | Calendar -> false)))
 ;;
 
 let choice model access review ~compact name ~choices ~selected ~equal ~choose =
@@ -143,6 +143,11 @@ let day_checks model access review ~compact name ~count choices ~selected ~toggl
     (label name
      :: List.map (List.chunks_of choices ~length:count) ~f:(fun days ->
        View.row ~style:(style [ Gap (px 8.); Wrap Wrap ]) (List.map days ~f:check)))
+  |> fun view ->
+  let accessibility =
+    Accessibility.create ~role:Group ~label:name () |> Or_error.ok_exn
+  in
+  View.with_accessibility view accessibility |> Or_error.ok_exn
 ;;
 
 let catch_up_choices =
@@ -239,7 +244,8 @@ let last_date_picker window item ~changes graph =
       let date =
         Option.first_some
           (Form.end_date draft)
-          (Option.try_with (fun () -> Date.of_string (Form.text draft Start_date)))
+          (Option.try_with (fun () ->
+             Date.of_string (String.strip (Form.text draft Start_date))))
       in
       (match
          Option.bind date ~f:(fun date -> Gpuio.Calendar.Month.of_date date |> Result.ok)
@@ -495,7 +501,7 @@ let render mounted model access review editors last_date ~layout ~resources =
     @ timing
     @ feedback availability.issues ~for_scope:(function
       | Calendar -> true
-      | Target | Field _ | Policy -> false)
+      | Target | Field _ -> false)
     @ [ choice
           "Missed occurrences"
           ~choices:
@@ -518,9 +524,6 @@ let render mounted model access review editors last_date ~layout ~resources =
          ]
        else [])
     @ List.filter_map [ Field.Message; Grace ] ~f:input
-    @ feedback availability.issues ~for_scope:(function
-      | Policy -> true
-      | Target | Field _ | Calendar -> false)
     @ Option.to_list
         (Option.map (Review.error review) ~f:(fun issue ->
            View.column

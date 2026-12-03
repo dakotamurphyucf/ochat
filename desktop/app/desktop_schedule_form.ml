@@ -52,7 +52,6 @@ module Validation = struct
     | Target
     | Field of Field.t
     | Calendar
-    | Policy
 
   type error =
     { scope : scope
@@ -144,7 +143,6 @@ let show_error t (issue : Validation.error) =
   | Field field -> edited field
   | Calendar ->
     t.calendar_edited || List.exists [ Field.Start_date; Time; Zone ] ~f:edited
-  | Policy -> edited Grace
 ;;
 
 let fields t =
@@ -361,7 +359,10 @@ let policy t =
     ~max_history:(Policy.max_history t.policy)
     ~max_calendar_steps:(Policy.max_calendar_steps t.policy)
   |> Result.map_error ~f:(fun _ ->
-    Validation.issue Policy "Enter a nonnegative grace period within the supported range.")
+    let max_grace_ms = Int64.(max_value / 1_000_000L) in
+    Validation.issue
+      (Field Grace)
+      (sprintf "Enter grace from 0 to %Ld milliseconds." max_grace_ms))
 ;;
 
 let capture t ~reference =
