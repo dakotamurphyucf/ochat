@@ -23,6 +23,8 @@ BINARY = f"{BUNDLE}/Contents/MacOS/ochat-desktop"
 TARGET = "desktop/app/ochat_desktop.exe"
 FIXTURE_TARGET = "bin/main.exe"
 FIXTURE_CLI = "fixture/ochat"
+SESSION_FIXTURE_TARGET = "desktop/hosts/test/runtime_hosts_test.exe"
+SESSION_FIXTURE = "fixture/runtime-hosts"
 BRIDGE = "lib/gpuio/native/default/libgpuio_native.a"
 
 
@@ -159,7 +161,7 @@ def package(output, prefix, expected_bridge, build_dir, jobs=2, *, profile="smok
         resolved = Path(run("ocamlfind", "query", library, env=env, capture=True).strip())
         if not resolved.resolve().is_relative_to(prefix):
             raise ValueError(f"{library} must resolve inside the exact GPUIO prefix")
-    targets = (TARGET, FIXTURE_TARGET) if integrated else (TARGET,)
+    targets = (TARGET, FIXTURE_TARGET, SESSION_FIXTURE_TARGET) if integrated else (TARGET,)
     run("dune", "build", "--build-dir", build_dir, "--no-config", "--cache=disabled", "-j", str(jobs),
         *targets, cwd=REPO, env=env, timeout=3600)
     executable = build_dir / "default" / TARGET
@@ -191,12 +193,14 @@ def package(output, prefix, expected_bridge, build_dir, jobs=2, *, profile="smok
         "nativeDependencies": run("/usr/bin/otool", "-L", target, capture=True).splitlines()[1:],
     }
     if integrated:
-        fixture = build_dir / "default" / FIXTURE_TARGET
-        check_arm64_executable(fixture)
-        installed = output / FIXTURE_CLI
-        installed.parent.mkdir()
-        shutil.copy2(fixture, installed)
-        receipt["fixtureCli"] = {"revision": candidate[0], "sha256": digest(installed)}
+        (output / FIXTURE_CLI).parent.mkdir()
+        for key, target, path in (("fixtureCli", FIXTURE_TARGET, FIXTURE_CLI),
+                                  ("sessionFixture", SESSION_FIXTURE_TARGET, SESSION_FIXTURE)):
+            fixture = build_dir / "default" / target
+            check_arm64_executable(fixture)
+            installed = output / path
+            shutil.copy2(fixture, installed)
+            receipt[key] = {"revision": candidate[0], "sha256": digest(installed)}
     revision, clean = source_identity()
     if integrated and (revision, clean) != candidate:
         raise ValueError("Integrated package source changed during the build")
@@ -233,16 +237,16 @@ def extract(package_dir, destination):
     return manifest
 
 
-def verified_fixture_cli(package_dir, receipt):
+def verified_fixture(package_dir, receipt, key, path):
     revision = receipt["revision"]
-    fixture = receipt.get("fixtureCli")
+    fixture = receipt.get(key)
     if not isinstance(fixture, dict) or fixture.get("revision") != revision:
-        raise ValueError("Integrated package lacks a fixture CLI for its source revision")
-    file = package_dir / FIXTURE_CLI
+        raise ValueError(f"Integrated package lacks {path} for its source revision")
+    file = package_dir / path
     if file.parent.is_symlink() or file.is_symlink() or not file.is_file() or not os.access(file, os.X_OK):
-        raise ValueError("Integrated package lacks its executable fixture CLI")
+        raise ValueError(f"Integrated package lacks executable {path}")
     if digest(file) != fixture.get("sha256"):
-        raise ValueError("Integrated fixture CLI digest mismatch")
+        raise ValueError(f"Integrated {path} digest mismatch")
     return file
 
 
@@ -253,12 +257,14 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
     revision = package_receipt["revision"]
     artifact = package_receipt["artifactSha256"]
     cli = None
+    session_fixture = None
     if profile == "integrated":
         if package_receipt.get("sourceClean") is not True:
             raise ValueError("Integrated qualification requires a clean worktree candidate")
         if source_identity() != (revision, True):
             raise ValueError("Integrated qualification requires the package's clean source revision")
-        cli = verified_fixture_cli(package_dir, package_receipt)
+        cli = verified_fixture(package_dir, package_receipt, "fixtureCli", FIXTURE_CLI)
+        session_fixture = verified_fixture(package_dir, package_receipt, "sessionFixture", SESSION_FIXTURE)
         bridge = digest(prefix / BRIDGE)
         sdk = verified_sdk(prefix, bridge)
         if (sdk is None or package_receipt.get("sdkSha256") != sdk
@@ -275,9 +281,12 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
         fixture = []
         environment = None
         if cli is not None and scenario != "smoke":
-            verified_fixture_cli(package_dir, package_receipt)
+            verified_fixture(package_dir, package_receipt, "fixtureCli", FIXTURE_CLI)
             fixture = ["--embedded-cli", cli]
             environment = {**os.environ, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+        if session_fixture is not None and scenario == "session":
+            verified_fixture(package_dir, package_receipt, "sessionFixture", SESSION_FIXTURE)
+            fixture.extend(["--command-center", "--runtime-fixture", session_fixture])
         run(sys.executable, "-B", script, "--package", package_dir,
             "--gpuio-scripts", gpuio_source / "scripts", "--gpuio-prefix", prefix,
             "--output", evidence, *fixture, env=environment, timeout=900)
@@ -288,12 +297,17 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
         if (cli is not None and scenario == "session"
                 and receipt.get("fixtureCliSha256") != package_receipt["fixtureCli"]["sha256"]):
             raise ValueError("The session fixture did not use the packaged helper")
+        if (session_fixture is not None and scenario == "session"
+                and (receipt.get("workflow"), receipt.get("runtimeFixtureSha256"))
+                != ("command-center", package_receipt["sessionFixture"]["sha256"])):
+            raise ValueError("The session receipt did not qualify the packaged command center and runtime fixture")
     if digest(package_dir / "OChat.app.zip") != artifact:
         raise ValueError("Native candidate archive changed after qualification")
     outputs = {"profile": profile, "revision": revision, "artifactSha256": artifact,
                **{f"{scenario}Sha256": artifact for scenario in scenarios}}
     if cli is not None:
-        verified_fixture_cli(package_dir, package_receipt)
+        verified_fixture(package_dir, package_receipt, "fixtureCli", FIXTURE_CLI)
+        verified_fixture(package_dir, package_receipt, "sessionFixture", SESSION_FIXTURE)
         if source_identity() != (revision, True):
             raise ValueError("Integrated qualification source changed during the native scenarios")
         outputs["fixtureCliSha256"] = package_receipt["fixtureCli"]["sha256"]

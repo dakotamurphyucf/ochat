@@ -1422,7 +1422,9 @@ let serve_conversation
       ?prompt_source
       ?tool_approval
       ?hold
+      ?(history_receipts = fun _ -> [])
       ?control
+      ?before_listening
       ?daemon_env
       ?daemon_options
       env
@@ -1487,28 +1489,38 @@ let serve_conversation
       ]
       |> Stdlib.List.to_seq
     | None ->
-      let text = sprintf "Borrowed host completed operation %d." operation in
-      let message : Res.Output_message.t =
-        { role = Assistant
-        ; id = sprintf "borrowed-fixture-message-%d" operation
-        ; status = "completed"
-        ; content = [ { annotations = []; text; _type = "output_text" } ]
-        ; phase = None
-        ; _type = "message"
-        }
+      let texts =
+        match history_receipts operation with
+        | [] -> [ sprintf "Borrowed host completed operation %d." operation ]
+        | receipts -> receipts
       in
-      let item = Res.Response_stream.Item.Output_message message in
-      [ Res.Response_stream.Output_item_added
-          { item; output_index = 0; type_ = "response.output_item.added" }
-      ; Output_text_delta
-          { item_id = message.id
-          ; output_index = 0
-          ; content_index = 0
-          ; delta = text
-          ; type_ = "response.output_text.delta"
+      List.concat_mapi texts ~f:(fun output_index text ->
+        let id =
+          if Int.equal output_index 0
+          then sprintf "borrowed-fixture-message-%d" operation
+          else sprintf "borrowed-fixture-message-%d-%d" operation output_index
+        in
+        let message : Res.Output_message.t =
+          { role = Assistant
+          ; id
+          ; status = "completed"
+          ; content = [ { annotations = []; text; _type = "output_text" } ]
+          ; phase = None
+          ; _type = "message"
           }
-      ; Output_item_done { item; output_index = 0; type_ = "response.output_item.done" }
-      ]
+        in
+        let item = Res.Response_stream.Item.Output_message message in
+        [ Res.Response_stream.Output_item_added
+            { item; output_index; type_ = "response.output_item.added" }
+        ; Output_text_delta
+            { item_id = id
+            ; output_index
+            ; content_index = 0
+            ; delta = text
+            ; type_ = "response.output_text.delta"
+            }
+        ; Output_item_done { item; output_index; type_ = "response.output_item.done" }
+        ])
       |> Stdlib.List.to_seq
   in
   serve
@@ -1517,8 +1529,97 @@ let serve_conversation
     ?profile
     ?prompt_source
     ?control
+    ?before_listening
     ?daemon_env
     ?daemon_options
+    env
+    root
+;;
+
+let serve_command_center env root =
+  let module Events = Agent_session.Durable_event_log in
+  let module State = Agent_session.Session_state in
+  let module Event = P.Event.Durable in
+  let file name = Eio.Path.(Eio.Stdenv.fs env / root / name) in
+  let profile : Agent_server.Config.Permission_profile.t =
+    { id = "native-command-center.permission"
+    ; tool_default = Ask
+    ; approval_timeout_ms = Some 45_000
+    ; approval_fallback = Deny
+    ; manifest_authorization = Assume_authorized
+    }
+  in
+  let prompt_source =
+    {|<developer>Qualify the isolated command-center session.</developer>
+<tool name="append_to_file"><write path="${workspace}"/></tool>|}
+  in
+  let issued = ref false in
+  let marker = "command-center-denied.txt" in
+  let tool_approval input =
+    if
+      (not !issued) && String.is_substring input ~substring:"Review one exact tool offer."
+    then (
+      issued := true;
+      Some marker)
+    else None
+  in
+  let registry = ref None in
+  let before_listening ~sw:_ daemon = registry := Some (Daemon.registry daemon) in
+  let control = function
+    | "read-terminal" ->
+      let entries = Agent_server.Session_registry.entries (Option.value_exn !registry) in
+      let rows =
+        List.map entries ~f:(fun entry ->
+          let state = Agent_session.Session_actor.state entry.actor |> ok in
+          let summary = State.summary state in
+          let log = entry.durable_events in
+          let events =
+            match Events.latest_sequence log with
+            | None -> []
+            | Some through_sequence ->
+              (match Events.replay log ~after_sequence:0L ~through_sequence with
+               | Available events -> events
+               | Snapshot_required ->
+                 failwith "Command-center replay window was truncated")
+          in
+          let receipt =
+            List.filter_map events ~f:(fun event ->
+              match Event.Payload.of_json ~kind:event.kind event.payload |> ok with
+              | Operation_started _
+              | Operation_cancelled _
+              | Operation_completed _
+              | Permission_requested _
+              | Permission_resolved _ -> Some (Event.to_json event)
+              | _ -> None)
+          in
+          `Object [ "session", P.Session.to_json summary; "events", `Array receipt ])
+      in
+      let receipt =
+        `Object
+          [ "sessions", `Array rows
+          ; "deniedToolExecuted", `Bool (Eio.Path.is_file (file marker))
+          ]
+      in
+      let staging = file "terminal.next" in
+      save staging (Jsonaf.to_string receipt);
+      Eio.Path.rename staging (file "terminal.json")
+    | _ -> failwith "Invalid command-center witness request"
+  in
+  let history_receipts operation =
+    if Int.equal operation 1
+    then
+      List.init 33 ~f:(fun index ->
+        sprintf "Command center history receipt %02d." (index + 1))
+    else []
+  in
+  serve_conversation
+    ~profile
+    ~prompt_source
+    ~tool_approval
+    ~hold:(Int.equal 2)
+    ~history_receipts
+    ~before_listening
+    ~control
     env
     root
 ;;
@@ -1747,6 +1848,8 @@ let () =
       serve_skills env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->
       serve_conversation env root
+    | [ _; "--serve-command-center"; root ] when Filename.is_absolute root ->
+      serve_command_center env root
     | [ _; "--serve-recovery-chooser"; root ] when Filename.is_absolute root ->
       serve_recovery_chooser env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->
