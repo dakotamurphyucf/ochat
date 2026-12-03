@@ -1567,7 +1567,11 @@ let serve_schedules env root =
     ~before_listening:(fun ~sw daemon ->
       controller := Some (Fixture.prepare env ~sw daemon))
     (fun ~server_id:_ _ -> ());
-  let configure = Fixture.configure env root (Option.value_exn !controller) in
+  let controller = Option.value_exn !controller in
+  save
+    Eio.Path.(env#fs / root / "schedule-controller-id")
+    (P.Id.Session.to_string controller);
+  let configure = Fixture.configure env root controller in
   let control command =
     match String.chop_prefix command ~prefix:"advance " with
     | Some instant -> advance instant
