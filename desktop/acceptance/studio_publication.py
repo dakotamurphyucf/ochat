@@ -25,9 +25,9 @@ PACKAGE = "Review Project"
 PROJECT = "publication.project.json"
 ROOT = "src/main.chatml"
 UTILITY = "packages/utility/src/util.chatml"
-ROOT_BYTES = b"let main input = Task.pure(Imported.value)\n"
+ROOT_BYTES = b"let main input = Task.pure(`String(Imported.value))\n"
 UTILITY_BYTES = b'let value = "Original utility"\n'
-EDITED_ROOT = "let marker = 42\nlet main input = Task.pure(Imported.value)\n"
+EDITED_ROOT = "let marker = 42\n" + ROOT_BYTES.decode("utf-8")
 EDITED_UTILITY = 'let value = "Saved dependency π"\n'
 NEWER = EDITED_ROOT + "(* newer local draft *)\n"
 BEGIN = "authoring.bundle.begin"
