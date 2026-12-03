@@ -39,6 +39,24 @@ let offset t binding = function
      | Error _ -> Error (invalid ()))
 ;;
 
+module Authoring_navigation = struct
+  let binding t principal request =
+    let open Result.Let_syntax in
+    let%map query =
+      Agent_protocol.Authoring.Analysis.Query.Request.navigation_scope request
+      |> Result.of_option ~error:(invalid ())
+    in
+    binding t principal (`Array [ `String "authoring.binding_navigation.v1"; query ]) []
+  ;;
+
+  let prepare t principal request ~after =
+    let open Result.Let_syntax in
+    let%bind binding = binding t principal request in
+    let%map start = offset t binding after in
+    start, cursor t binding
+  ;;
+end
+
 let query command =
   let params =
     match Agent_protocol.Command.params command with

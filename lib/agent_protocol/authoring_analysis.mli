@@ -487,6 +487,16 @@ module Query : sig
     | Type_parameter
   [@@deriving compare, equal, sexp_of]
 
+  type navigation_purpose =
+    | Declaration
+    | Binding_references
+  [@@deriving compare, equal, sexp_of]
+
+  type navigation_coordinates =
+    | Compiled_source
+    | Authored_document
+  [@@deriving compare, equal, sexp_of]
+
   type kind =
     | References
     | Definitions
@@ -494,6 +504,11 @@ module Query : sig
     | Candidates of namespace
     | Configured_modules
     | Syntax_at
+    | Navigate of
+        { purpose : navigation_purpose
+        ; coordinates : navigation_coordinates
+        ; after : Page.Cursor.t option
+        }
   [@@deriving compare, equal, sexp_of]
 
   module Request : sig
@@ -512,6 +527,7 @@ module Query : sig
     val byte_offset : t -> int
     val kind : t -> kind
     val max_items : t -> int
+    val navigation_scope : t -> Jsonaf.t option
     val equal : t -> t -> bool
     val sexp_of_t : t -> Core.Sexp.t
     val to_json : t -> Jsonaf.t
@@ -684,6 +700,16 @@ module Query : sig
     val configured_module_of_json : Jsonaf.t -> (configured_module, Error.t) result
   end
 
+  (** Sites report the checked declaration or checked references in the admitted
+      closure. The cursor continues the same certified query and grants no rights. *)
+  type navigation =
+    | Navigation_page of Site.t Page.t
+    | No_binding
+    | Ambiguous_binding
+    | Unlocated_binding
+    | Unchecked_source
+    | No_exact_document_point
+
   type payload =
     | References_result of Item.reference page found
     | Definitions_result of Item.symbol page found
@@ -691,6 +717,7 @@ module Query : sig
     | Candidates_result of Item.binding page selected
     | Configured_modules_result of Item.configured_module page selected
     | Syntax_result of Syntax_site.t page found
+    | Navigation_result of navigation
 
   type t
 

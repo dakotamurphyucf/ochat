@@ -84,6 +84,7 @@ module Selected_feature = struct
     | Core_authoring
     | Bundle_upload
     | Semantic
+    | Binding_navigation
     | Lexical
     | Assistance
 end
@@ -455,20 +456,22 @@ let with_request
       | None -> Error Error.Stale_negotiation
       | Some entry ->
         let%bind () = check_entry t entry in
-        let selected_feature =
+        let selected_features =
           match feature with
-          | Selected_feature.Core_authoring -> P.Authoring.Features.core
-          | Bundle_upload -> P.Authoring.Features.bundle
-          | Semantic -> P.Authoring.Features.semantic
-          | Lexical -> P.Authoring.Features.lexical
-          | Assistance -> P.Authoring.Features.assistance
+          | Selected_feature.Core_authoring -> [ P.Authoring.Features.core ]
+          | Bundle_upload -> [ P.Authoring.Features.bundle ]
+          | Semantic -> [ P.Authoring.Features.semantic ]
+          | Binding_navigation ->
+            [ P.Authoring.Features.semantic; P.Authoring.Features.binding_navigation ]
+          | Lexical -> [ P.Authoring.Features.lexical ]
+          | Assistance -> [ P.Authoring.Features.assistance ]
         in
         if
           not
             (Option.exists entry.negotiation ~f:(fun negotiation ->
-               Connection_context.Authoring_negotiation.selected
-                 negotiation
-                 selected_feature))
+               List.for_all
+                 selected_features
+                 ~f:(Connection_context.Authoring_negotiation.selected negotiation)))
         then Error Error.Unselected_feature
         else Ok (entry, Option.value_exn entry.negotiation))
   in

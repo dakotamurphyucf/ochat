@@ -17,6 +17,13 @@ type failure =
   | Stale_source
   | Source_unavailable
 
+val certified
+  :  Semantics.Snapshot.t
+  -> Wire.Capture.t
+  -> source:Wire.Source.t
+  -> budget:Authoring_query_budget.t
+  -> (Semantics.Snapshot.t * Captured.t, failure) Result.t
+
 (** Comparison-only admission; host owns actor, context, selected graph and
     Snapshot_id authority. The returned source is from the actual immutable
     semantic inventory, never manufactured from a wire Source label. *)

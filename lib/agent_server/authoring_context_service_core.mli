@@ -76,6 +76,7 @@ module Selected_feature : sig
     | Core_authoring
     | Bundle_upload
     | Semantic
+    | Binding_navigation
     | Lexical
     | Assistance
 end

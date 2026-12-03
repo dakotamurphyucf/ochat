@@ -15,6 +15,14 @@ let enum ~name choices = Json_codec.enum ~name choices
 module Query = struct
   include Authoring_analysis_query_facts.Query
 
+  type navigation =
+    | Navigation_page of A.Site.t Page.t
+    | No_binding
+    | Ambiguous_binding
+    | Unlocated_binding
+    | Unchecked_source
+    | No_exact_document_point
+
   type payload =
     | References_result of Item.reference page found
     | Definitions_result of Item.symbol page found
@@ -22,11 +30,48 @@ module Query = struct
     | Candidates_result of Item.binding page selected
     | Configured_modules_result of Item.configured_module page selected
     | Syntax_result of A.Syntax_site.t page found
+    | Navigation_result of navigation
 
   type t =
     { request : Request.t
     ; payload : payload
     }
+
+  let navigation_to_json = function
+    | Navigation_page page ->
+      obj [ "status", str "available"; "page", Page.to_json A.Site.to_json page ]
+    | No_binding -> obj [ "status", str "no_binding" ]
+    | Ambiguous_binding -> obj [ "status", str "ambiguous_binding" ]
+    | Unlocated_binding -> obj [ "status", str "unlocated_binding" ]
+    | Unchecked_source -> obj [ "status", str "unchecked_source" ]
+    | No_exact_document_point -> obj [ "status", str "no_exact_document_point" ]
+  ;;
+
+  let navigation_of_json json =
+    let* fields = C.fields ~allowed:[ "status"; "page" ] json in
+    let* status = field fields "status" (C.string ~max_bytes:32) in
+    if String.equal status "available"
+    then (
+      let decode_page json =
+        let* fields = C.fields ~allowed:[ "items"; "next_cursor" ] json in
+        let* items =
+          field fields "items" (list ~max:A.Limits.max_query_items A.Site.of_json)
+        in
+        let* next_cursor = opt fields "next_cursor" Page.Cursor.of_json in
+        Ok Page.{ items; next_cursor }
+      in
+      let* page = field fields "page" decode_page in
+      Ok (Navigation_page page))
+    else
+      let* _ = C.fields ~allowed:[ "status" ] json in
+      match status with
+      | "no_binding" -> Ok No_binding
+      | "ambiguous_binding" -> Ok Ambiguous_binding
+      | "unlocated_binding" -> Ok Unlocated_binding
+      | "unchecked_source" -> Ok Unchecked_source
+      | "no_exact_document_point" -> Ok No_exact_document_point
+      | _ -> C.invalid "unknown binding navigation status"
+  ;;
 
   let payload_to_json = function
     | References_result value ->
@@ -56,6 +101,8 @@ module Query = struct
         [ "kind", str "syntax_at"
         ; "result", found_to_json (page_to_json A.Syntax_site.to_json) value
         ]
+    | Navigation_result value ->
+      obj [ "kind", str "navigate"; "result", navigation_to_json value ]
   ;;
 
   let payload_of_json json =
@@ -116,6 +163,9 @@ module Query = struct
              (page_of_json ~max:A.Limits.max_query_items A.Syntax_site.of_json))
       in
       Ok (Syntax_result value)
+    | "navigate" ->
+      let* value = field fields "result" navigation_of_json in
+      Ok (Navigation_result value)
     | _ -> C.invalid "unknown query payload kind"
   ;;
 
@@ -190,6 +240,7 @@ module Query = struct
     | References_result value -> found Item.reference_to_json value
     | Definitions_result value -> found Item.symbol_to_json value
     | Syntax_result value -> found A.Syntax_site.to_json value
+    | Navigation_result value -> charge_json (navigation_to_json value)
     | Type_result value -> selected Display.to_json value
     | Candidates_result value ->
       (match value with
@@ -232,6 +283,24 @@ module Query = struct
       | References, References_result value -> found_count ~max_items value
       | Definitions, Definitions_result value -> found_count ~max_items value
       | Syntax_at, Syntax_result value -> found_count ~max_items value
+      | Navigate { purpose; coordinates; _ }, Navigation_result value ->
+        (match purpose, coordinates, value with
+         | _, Compiled_source, No_exact_document_point ->
+           C.invalid "compiled source query cannot report document projection"
+         | Declaration, _, Navigation_page { items = [ _ ]; next_cursor = None } -> Ok ()
+         | Declaration, _, Navigation_page _ ->
+           C.invalid "a declaration result requires a single site"
+         | Binding_references, _, Navigation_page { items = []; next_cursor = Some _ } ->
+           C.invalid "a continued page requires sites"
+         | Binding_references, _, Navigation_page { items; _ } ->
+           A.Analyze.bounded_list ~max:max_items items
+         | ( _
+           , _
+           , ( No_binding
+             | Ambiguous_binding
+             | Unlocated_binding
+             | Unchecked_source
+             | No_exact_document_point ) ) -> Ok ())
       | Type_at, Type_result value -> selected_count ~max_items value
       | Candidates _, Candidates_result value ->
         check_nested_selected

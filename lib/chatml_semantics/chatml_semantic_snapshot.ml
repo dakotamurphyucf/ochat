@@ -249,6 +249,7 @@ type t =
   ; contexts : context_row array
   ; aliases : Alias.t list
   ; references : Reference.t list
+  ; binding_sites : Captured.Location.t array array
   ; regions : region list
   ; exports : (Prepared.Module_id.t * Exports.t) list
   ; host_requirements : Host_requirement.t list
@@ -398,6 +399,85 @@ let definitions_at t point ~limits ~checkpoint =
         |> reverse ~checkpoint
       in
       Available (page limits items ~checkpoint)))
+;;
+
+module Binding_at = struct
+  type t =
+    | Resolved of Symbol.t
+    | Absent
+    | Ambiguous
+    | Unlocated
+    | Unchecked
+end
+
+let binding_at t point ~limits ~checkpoint =
+  Query.run limits ~checkpoint ~f:(fun ~checkpoint ->
+    check_point t point;
+    if not (checked t point ~checkpoint)
+    then Binding_at.Unchecked
+    else (
+      let consider best location finding =
+        checkpoint ();
+        if not (selected_at point location ~checkpoint)
+        then best
+        else (
+          let span = Captured.Location.span location in
+          let length = span.right.offset - span.left.offset in
+          match best with
+          | None -> Some (length, finding)
+          | Some (previous, _) when length < previous -> Some (length, finding)
+          | Some (previous, _) when length > previous -> best
+          | Some (_, Binding_at.Resolved prior) ->
+            (match finding with
+             | Binding_at.Resolved candidate
+               when Symbol_id.equal (Symbol.id prior) (Symbol.id candidate) -> best
+             | _ -> Some (length, Binding_at.Ambiguous))
+          | Some (_, Binding_at.Unlocated) ->
+            (match finding with
+             | Binding_at.Unlocated -> best
+             | _ -> Some (length, Binding_at.Ambiguous))
+          | Some _ -> best)
+      in
+      let definitions =
+        Array.fold t.symbols ~init:None ~f:(fun best symbol ->
+          checkpoint ();
+          match Symbol.origin symbol with
+          | Host _ -> best
+          | Authored location | Implicit_specification_parameter location ->
+            consider best location (Binding_at.Resolved symbol))
+      in
+      let best =
+        List.fold t.references ~init:definitions ~f:(fun best reference ->
+          let finding =
+            match Reference.target reference with
+            | Symbol id -> Binding_at.Resolved t.symbols.(Symbol_id.index id)
+            | Configured_module _
+            | Structural_label
+            | Unlocated_module_member
+            | Language_type _ -> Binding_at.Unlocated
+          in
+          consider best (Reference.selection reference) finding)
+      in
+      match best with
+      | Some (_, finding) -> finding
+      | None -> Binding_at.Absent))
+;;
+
+let binding_references t id ~start ~limits ~checkpoint =
+  Result.bind (symbol t id) ~f:(fun _ ->
+    Query.run limits ~checkpoint ~f:(fun ~checkpoint ->
+      let sites = t.binding_sites.(Symbol_id.index id) in
+      let length = Array.length sites in
+      if start < 0 || start > length then Query.reject Invalid_reference_start;
+      let count = Int.min (length - start) (Query_limits.max_results limits) in
+      let rec collect remaining items =
+        if remaining = 0
+        then items
+        else (
+          checkpoint ();
+          collect (remaining - 1) (sites.(start + remaining - 1) :: items))
+      in
+      { items = collect count []; truncated = start + count < length }))
 ;;
 
 let selection limits values ~equal ~missing ~checkpoint =
@@ -651,7 +731,37 @@ module Private = struct
         ~exports
         ~host_requirements
         ~checked_sources
+        ~checkpoint
     =
+    let groups = Array.create ~len:(Array.length symbols) [] in
+    List.iter references ~f:(fun reference ->
+      checkpoint ();
+      match Reference.target reference with
+      | Symbol id ->
+        let index = Symbol_id.index id in
+        groups.(index) <- Reference.selection reference :: groups.(index)
+      | Configured_module _ | Structural_label | Unlocated_module_member | Language_type _
+        -> ());
+    let compare_locations left right =
+      checkpoint ();
+      match
+        Captured.Id.compare
+          (Captured.Location.source left)
+          (Captured.Location.source right)
+      with
+      | 0 ->
+        let a = Captured.Location.span left in
+        let b = Captured.Location.span right in
+        (match Int.compare a.left.offset b.left.offset with
+         | 0 -> Int.compare a.right.offset b.right.offset
+         | order -> order)
+      | order -> order
+    in
+    let binding_sites =
+      Array.map groups ~f:(fun sites ->
+        checkpoint ();
+        List.dedup_and_sort sites ~compare:compare_locations |> Array.of_list)
+    in
     { owner
     ; identity
     ; prepared
@@ -662,6 +772,7 @@ module Private = struct
     ; contexts
     ; aliases
     ; references
+    ; binding_sites
     ; regions
     ; exports
     ; host_requirements

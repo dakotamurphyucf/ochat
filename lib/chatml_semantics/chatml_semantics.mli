@@ -172,6 +172,7 @@ module Snapshot : sig
       | Invalid_location
       | Nonzero_point_range
       | Query_work_limit
+      | Invalid_reference_start
     [@@deriving sexp_of]
   end
 
@@ -253,6 +254,34 @@ module Snapshot : sig
     -> limits:Query_limits.t
     -> checkpoint:(unit -> unit)
     -> (Symbol.t page fact, Error.t) Result.t
+
+  module Binding_at : sig
+    type t =
+      | Resolved of Symbol.t
+      | Absent
+      | Ambiguous
+      | Unlocated
+      | Unchecked
+  end
+
+  (** Resolve actual checked selections. Distinct, equally specific bindings
+      remain ambiguous. *)
+  val binding_at
+    :  t
+    -> Point.t
+    -> limits:Query_limits.t
+    -> checkpoint:(unit -> unit)
+    -> (Binding_at.t, Error.t) Result.t
+
+  (** List unique recorded uses of one snapshot-affine binding in capture-source
+      and byte order. [start] is a site index for that same immutable snapshot. *)
+  val binding_references
+    :  t
+    -> Symbol_id.t
+    -> start:int
+    -> limits:Query_limits.t
+    -> checkpoint:(unit -> unit)
+    -> (Captured.Location.t page, Error.t) Result.t
 
   val type_at
     :  t

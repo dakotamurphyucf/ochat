@@ -56,6 +56,7 @@ val prepare
   -> project_build_limits:Chatml_project_build.Limits.t
   -> max_document_body_bytes:int
   -> limits:Limits.t
+  -> navigation_pages:Pagination.t
   -> P.Authoring.Analysis.Query.Request.t
   -> checkpoint:(unit -> unit)
   -> (prepared, Owner.Error.t) result

@@ -243,7 +243,7 @@ recipient.
 | `authoring.document.close` | `Authoring.Document.Close_request` | `authoring.core.v1` selected | Revert an overlay with retained editor revision. |
 | `authoring.analysis` | `Authoring.Analysis.Analyze.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | Current project or selected ChatMD script analysis; Complete, Failed, or typed Unavailable result. |
 | `authoring.prefix` | `Authoring.Analysis.Prefix.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | The semantic service prepares current, source-bound provisional evidence for Project or selected ChatMD script input. Selected scripts echo the exact authored request while retaining the distinct compiled source/cursor internally. Edits reuse only previously captured imports until explicit analysis or recapture. |
-| `authoring.query` | `Authoring.Analysis.Query.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | Bounded hover, completion, signature, syntax and source navigation over exact Complete, same-run Failed or Provisional evidence. |
+| `authoring.query` | `Authoring.Analysis.Query.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected. `navigate` additionally requires `authoring.binding_navigation.v1`. | Bounded point queries over Complete, same-run Failed or Provisional evidence. Checked binding navigation follows a declaration or its recorded uses in the certified snapshot. |
 | `authoring.lexical` | `Authoring.Assistance.Lexical.Request` | `authoring.core.v1` and `authoring.lexical.v1` selected | Byte-exact ChatML or authored/effective ChatMD roles, open constructs, and scanned-prefix status, including malformed UTF-8 source bytes. |
 | `authoring.assistance` | `Authoring.Assistance.Assistance.Request` | `authoring.core.v1` and `authoring.assistance.v1` selected | Bounded local markup, reference, path, template and environment suggestions with exact authored replacements and explicit evidence. |
 | `authoring.bundle.begin` | `Authoring.Bundle.Begin.request` | `authoring.bundle.v1` selected; installed upload policy; with a parent, `authoring.core.v1` and current context authority | Qualified immutable manifest, optional physically checked parent and explicit begin idempotency. |
@@ -271,6 +271,31 @@ never imply native read. A parent-bearing begin additionally requires
 current actor/source authority. Its wire context label alone cannot attach a
 parent. A same-key terminal commit retry rechecks that persisted parent;
 refresh or revocation can deny the retry without changing the durable upload.
+
+### Checked binding navigation
+
+Use `authoring.query` with `kind.kind` set to `navigate` and the `certified`
+evidence from a current Complete analysis. Choose `kind.purpose` as
+`declaration` or `binding_references`. Set `kind.coordinates` to
+`compiled_source` for a captured ChatML point or `authored_document` for an
+authored byte point in an admitted selected-script input. The latter requires
+an exact point through the retained extraction map. Legacy `references` and
+`definitions` continue to describe facts at the supplied point.
+
+A declaration returns the checked binding's owned authored site. References
+return unique recorded uses in captured source and byte order. Present the
+native range and its authored exact, approximate or external projection when
+supplied. An empty references page describes a resolved binding with no recorded
+uses. Separate statuses describe a missing or ambiguous binding, an unlocated
+binding, an unchecked source or an authored point with no exact projection.
+
+Continue references by copying the returned `next_cursor` into `kind.after`
+and repeating the same source, point, evidence, purpose and page size. Pages
+stay within the caller's checked closure and current source admission. The
+server signs the continuation for this authenticated request and revalidates
+the capture, selected script or Project, and authority on each page. An edit,
+changed snapshot or stale authority requires a fresh checked lookup. A result
+or cursor grants no source or edit access.
 
 Read-only attachments cannot authorize writer operations or permission answers.
 Ingress has separate authority: it needs its dedicated scope and matching

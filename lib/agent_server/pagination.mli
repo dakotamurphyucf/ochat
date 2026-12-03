@@ -8,6 +8,20 @@ type t
 
 val create : unit -> t
 
+(** Signed stateless continuation for one authenticated authoring navigation
+    query, including its sealed capture, source and parameters. The caller
+    checks current source access again before using the offset. *)
+module Authoring_navigation : sig
+  val prepare
+    :  t
+    -> Agent_protocol.Principal.t
+    -> Agent_protocol.Authoring.Analysis.Query.Request.t
+    -> after:Agent_protocol.Page.Cursor.t option
+    -> ( int * (int -> (Agent_protocol.Page.Cursor.t, Agent_protocol.Error.t) result)
+         , Agent_protocol.Error.t )
+         result
+end
+
 val lists
   :  t
   -> Agent_protocol.Principal.t

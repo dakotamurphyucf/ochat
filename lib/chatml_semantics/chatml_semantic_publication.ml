@@ -407,6 +407,7 @@ let publish_facts input ~facts ~parsed ~graph ~identity ~limits ~budget ~checkpo
     ~exports
     ~host_requirements
     ~checked_sources
+    ~checkpoint
 ;;
 
 let publish input checked ~identity ~limits ~budget ~checkpoint =

@@ -56,7 +56,8 @@ let lower_error = function
       | Unknown_source
       | Unknown_module
       | Invalid_location
-      | Nonzero_point_range )
+      | Nonzero_point_range
+      | Invalid_reference_start )
   | Display Chatml_type_display.Error.Invalid_max_bytes -> Owner.Error.Invalid_request
   | Evidence_mismatch | Invalid_site_projection
   | Display Chatml_type_display.Error.Foreign_root -> Owner.Error.Analysis_unavailable
@@ -649,6 +650,42 @@ let resolve_document
            (Some origin)))
 ;;
 
+let authored_point ~contexts ~identity script input_sources request ~checkpoint =
+  let open Result.Let_syntax in
+  let source = Q.Request.source request in
+  let authored_byte = Q.Request.byte_offset request in
+  let rec collect admitted found = function
+    | [] when not admitted -> Error Owner.Error.Stale_source
+    | [] -> Ok found
+    | (input, captured_source) :: remaining ->
+      checkpoint ();
+      let%bind observed =
+        Wire.source ~contexts ~identity captured_source
+        |> Result.map_error ~f:Authoring_semantic_error.wire
+      in
+      if not (P.Authoring.Source.equal source observed)
+      then collect admitted found remaining
+      else (
+        match Document.Script.authored_point script ~input ~authored_byte ~checkpoint with
+        | Error _ -> Error Owner.Error.Invalid_request
+        | Ok (Unavailable _) -> collect true found remaining
+        | Ok (Exact_compiled_byte point) ->
+          (match found with
+           | None -> collect true (Some point) remaining
+           | Some prior when Int.equal prior point -> collect true found remaining
+           | Some _ -> Ok None))
+  in
+  let%bind point = collect false None input_sources in
+  match point with
+  | None -> Ok None
+  | Some point ->
+    let%map selected =
+      Wire.source ~contexts ~identity (Document.Script.selected_source script)
+      |> Result.map_error ~f:Authoring_semantic_error.wire
+    in
+    Some (selected, point)
+;;
+
 let prepare
       owner
       (current : Owner.Current.t)
@@ -658,6 +695,7 @@ let prepare
       ~project_build_limits
       ~max_document_body_bytes
       ~limits
+      ~navigation_pages
       request
       ~checkpoint
   =
@@ -713,14 +751,6 @@ let prepare
       | Owner.Current.Document, A.Target.Project_input ->
         Error Owner.Error.Invalid_request
     in
-    let%bind _ =
-      current_source
-        ~contexts
-        ~identity
-        (Q.Request.source request)
-        resolved.inventory
-        ~checkpoint:charge
-    in
     let site_callback =
       sites
         ~contexts
@@ -731,23 +761,66 @@ let prepare
         ~prefix_origin:resolved.prefix_origin
         ~checkpoint:charge
     in
+    let compiled_point () =
+      let source = Q.Request.source request in
+      let%map _ =
+        current_source ~contexts ~identity source resolved.inventory ~checkpoint:charge
+      in
+      source, Q.Request.byte_offset request
+    in
     let%bind payload =
-      (match resolved.facts with
-       | Semantic evidence ->
-         Query.project
-           evidence
-           ~request
-           ~sites:site_callback
-           ~limits:limits.projection
-           ~checkpoint:charge
-       | Syntax partial ->
-         Query.syntax_at
-           partial
-           ~request
-           ~sites:site_callback
-           ~limits:limits.projection
-           ~checkpoint:charge)
-      |> Result.map_error ~f:lower_error
+      match Q.Request.kind request, resolved.facts with
+      | Navigate { coordinates; after; _ }, Semantic (Query.Evidence.Complete snapshot) ->
+        let%bind start, next_cursor =
+          Pagination.Authoring_navigation.prepare
+            navigation_pages
+            (Operator_authorization.principal actor)
+            request
+            ~after
+          |> Result.map_error ~f:(fun _ -> Owner.Error.Invalid_request)
+        in
+        let%bind compiled_point =
+          match coordinates, resolved.script with
+          | Compiled_source, _ -> Result.map (compiled_point ()) ~f:Option.some
+          | Authored_document, Some script ->
+            authored_point
+              ~contexts
+              ~identity
+              script
+              resolved.input_sources
+              request
+              ~checkpoint:charge
+          | Authored_document, None -> Error Owner.Error.Invalid_request
+        in
+        Query.navigate
+          snapshot
+          ~request
+          ~compiled_point
+          ~start
+          ~next_cursor
+          ~sites:site_callback
+          ~limits:limits.projection
+          ~checkpoint:charge
+        |> Result.map_error ~f:lower_error
+      | Navigate _, _ -> Error Owner.Error.Invalid_request
+      | _, Semantic evidence ->
+        let%bind _ = compiled_point () in
+        Query.project
+          evidence
+          ~request
+          ~sites:site_callback
+          ~limits:limits.projection
+          ~checkpoint:charge
+        |> Result.map_error ~f:lower_error
+      | _, Syntax partial ->
+        let%bind _ = compiled_point () in
+        Query.syntax_at
+          partial
+          ~request
+          ~sites:site_callback
+          ~limits:limits.projection
+          ~checkpoint:charge
+        |> Result.map_error ~f:lower_error
     in
     let%bind response =
       Q.create ~request ~payload

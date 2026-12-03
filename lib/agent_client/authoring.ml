@@ -480,6 +480,12 @@ let query_semantics t (request : P.Analysis.Query.Request.t) =
     let evidence = P.Analysis.Query.Request.evidence request in
     let expected = query_context evidence in
     let%bind () = require_semantic t in
+    let%bind () =
+      match P.Analysis.Query.Request.kind request with
+      | Navigate _ ->
+        Authoring_connection.require_feature t.endpoint P.Features.binding_navigation
+      | _ -> Ok ()
+    in
     let%bind () = require_current t expected in
     if not (current_target t expected (query_target evidence))
     then incompatible "query evidence is not current for this context"
