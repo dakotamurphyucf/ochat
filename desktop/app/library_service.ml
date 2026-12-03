@@ -278,15 +278,8 @@ module Selection = struct
       Error
         (P.Error.invalid_request "Restore or allow resume before opening this session.")
     else (
-      let reference =
-        P.Session_ref.create ~server_id:(Scope.server_id scope) ~session_id:row.session.id
-      in
       let%map expected =
-        P.Session_lifecycle.Expected.create
-          ~reference
-          ~generation:row.session.generation
-          ~session_revision:row.session.revision
-          ~lifecycle_revision:row.lifecycle_revision
+        P.Session_catalog.lifecycle_expected row ~server_id:(Scope.server_id scope)
       in
       { scope; subject = Retained { expected; session = row.session } })
   ;;

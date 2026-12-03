@@ -81,9 +81,16 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 
 The borrowed Conversation drive uses the same loopback daemon and an
 independent Embedded provider fixture. It opens local and named conversations
-through Sessions, sends real requests, replaces a named approval while its
-original connection remains open, and verifies that the daemon completed its
-held operation after OChat quit by reopening the retained conversation.
+through Sessions and sends real requests. It follows Back and Forward between
+two approvals for the same session to check that each keeps its own draft.
+It drops the physical connection and verifies that Reconnect rechecks the
+original approval before restoring the conversation. Manage connection opens
+the original saved approval in Runtime hosts and Back returns to the same
+disconnected conversation. It replaces a named
+approval while its connection is open and again while only Library search is
+visible. It also reopens the retained read-only conversation to check that its
+daemon operation completed after OChat quit. The output contains window
+captures and `borrowed-conversation.json` for the regular and compact sizes.
 
 ```sh
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
@@ -220,7 +227,13 @@ Select a runtime to browse its authorized sessions and catalog. **New session**
 uses a workspace and agent definition admitted by that runtime. Projects group
 sessions independently of their execution workspace. A session can also belong
 to multiple collections. **Organize** manages the groups, and a session's row
-menu edits its name, tags and membership.
+menu edits its name, tags and membership. The chooser shows the catalog's
+captured agent definition revision when one is available.
+
+Back and Forward restore the approved runtime and incarnation used to open a
+conversation. If that saved approval changes, select the current pairing in
+Library. OChat hides the former runtime's rows and previews as soon as it learns
+that the approval has changed.
 
 Use **Archive session** on an eligible stopped session. **Archived** keeps the
 session available for **Restore session**. Restoring keeps the session stopped

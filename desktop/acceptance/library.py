@@ -90,13 +90,15 @@ def add_group(mac, child, kind, name):
     session.wait(lambda: not session.find(mac, "Name", "AXTextField"), f"create {kind}", child)
 
 
-def choose_session(mac, child, name, workspace=None, definition=None):
+def choose_session(mac, child, name, workspace=None, definition=None, *, capture=None):
     press(mac, child, "New session")
     session.set_field(mac, "Session name", "AXTextField", name)
     if workspace:
         choose(mac, child, "Workspace", workspace)
     if definition:
         choose(mac, child, "Agent definition", definition)
+    if capture:
+        capture()
     press(mac, child, "Create session")
     session.wait(lambda: session.transcript_contains(mac, name)
                  and session.find(mac, "Message", "AXTextArea"),
@@ -226,6 +228,7 @@ def qualify_archive(mac, child, run_dir, name):
 def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
     from test_agent_chat import Mac
     from test_canvas import screenshot
+    from test_gallery import element_rect
     from test_gallery_desktop_macos import panel_key
 
     run_dir, env, workspace, definition, other_workspace, other_definition = session.setup_run(
@@ -251,13 +254,11 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
     try:
         mac = Mac(child.pid, child)
         session.connect_local(mac, child, workspace, definition, expected="New session")
+        with session.retained(mac, mac.window(session.TITLE)) as window:
+            measured = element_rect(mac, window)[2:]
+        assert all(abs(a - b) <= 1 for a, b in zip(measured, dimensions)), measured
         choose_session(mac, child, FIRST)
         if lifecycle_only:
-            from test_gallery import element_rect
-
-            with session.retained(mac, mac.window(session.TITLE)) as window:
-                measured = element_rect(mac, window)[2:]
-            assert all(abs(a - b) <= 1 for a, b in zip(measured, dimensions)), measured
             qualify_lifecycle(mac, child, run_dir)
             assert arrivals.empty()
             session.dock_quit(Mac, app, child)
@@ -275,7 +276,10 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", FIRST_DRAFT),
                      "original conversation draft while its turn is active", child)
         enter_library(mac, child)
-        choose_session(mac, child, SECOND, "Writing-workspace", "Writing-agent")
+        choose_session(
+            mac, child, SECOND, "Writing-workspace", "Writing-agent",
+            capture=lambda: screenshot(mac, run_dir / "second-chooser.png", title=session.TITLE),
+        )
         if not session.enabled_button(mac, "Close inspector"):
             press(mac, child, "Session inspector")
         session.wait(lambda: session.transcript_contains(mac, "Writing-workspace")
@@ -378,7 +382,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         assert arrivals.empty()
         session.dock_quit(Mac, app, child)
         assert child.wait(timeout=20) == 0
-        return {"size": list(dimensions), "crossWorkspaceCollection": True,
+        return {"size": list(dimensions), "measuredWindow": measured, "crossWorkspaceCollection": True,
                 "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
                 "revisionedNameAndTag": True, "backgroundQuitGuard": True,
                 "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,

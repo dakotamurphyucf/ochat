@@ -58,6 +58,7 @@
   gpuio.eio
   gpuio.protocol
   bonsai
+  mirage-crypto-rng.unix
   agent_client
   agent_protocol
   ochat_desktop_session

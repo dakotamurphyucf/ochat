@@ -449,7 +449,8 @@ let view t =
 
 let change t action =
   Effect.of_thunk (fun () ->
-    Option.iter t.scope ~f:(fun s -> if s.visible && s.presented then action s))
+    Option.iter t.scope ~f:(fun s ->
+      if !(s.live) && s.visible && s.presented then action s))
 ;;
 
 let restart s =

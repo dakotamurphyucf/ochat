@@ -2,11 +2,13 @@
 """Qualify borrowed Conversation with an isolated Embedded app and loopback daemon."""
 
 import argparse
+from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import sys
 
 import runtime_hosts
+from loopback_link import interruptible_link
 from qualification import BINARY, REPO, check_host, extract, run, write_json
 import session
 from session_provider import serving
@@ -14,10 +16,12 @@ from smoke import TITLE, deny_profile, window_dimensions
 
 
 HOST = "Build host"
+ALTERNATE = "Build host alternate"
 LOCAL = "Local editor review"
 REMOTE = "Review the daemon workspace"
 LOCAL_DRAFT = "Keep this draft on This Mac."
 REMOTE_DRAFT = "Keep this draft with the original Build host approval."
+ALTERNATE_DRAFT = "Keep this draft with the alternate approval only."
 TOKEN_WRITER = "fixture-daemon-conversation"
 TOKEN_READER = runtime_hosts.CREDENTIALS["read"]
 
@@ -29,11 +33,12 @@ def write_credential(file, value):
     next_file.replace(file)
 
 
-def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
+def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
           provider_endpoint, arrivals):
-    from library import choose, choose_session, in_sidebar, press
+    from library import activate, choose, choose_session, in_sidebar, press
     from test_agent_chat import Mac
     from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
 
     wait = session.wait
     contains = session.transcript_contains
@@ -45,6 +50,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
     write_credential(credential, TOKEN_WRITER)
     child = session.launch(binary, run_dir, env, "borrowed", size, sandbox)
     dimensions = {}
+    pairing = False
 
     def capture(name):
         bounds = window_dimensions(mac)
@@ -52,12 +58,32 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
             dimensions[name] = list(bounds)
         screenshot(mac, run_dir / f"{name}.png", title=TITLE)
 
-    def host(name):
-        in_sidebar(mac, child, "Sessions")
+    def host(name, *, in_library=False):
+        if not in_library:
+            in_sidebar(mac, child, "Sessions")
         wait(lambda: session.find(mac, "Runtime host", "AXPopUpButton"),
-             "the current Library host chooser", child)
-        choose(mac, child, "Runtime host", name)
-        wait(lambda: session.find(mac, "Search this runtime", "AXTextField"),
+             "the saved runtime choices in Library", child)
+        activate(mac, "Runtime host", "AXPopUpButton")
+
+        def choose_current_option():
+            with session.retained(mac, mac.find(TITLE, "Runtime host", "AXList")) as options:
+                if not options:
+                    return False
+                children = mac.children(options)
+                try:
+                    for option in children:
+                        if mac.text(option, "AXTitle") == name:
+                            mac.perform(option, "AXPress")
+                            return True
+                    return False
+                finally:
+                    for option in children:
+                        mac.release(option)
+
+        wait(choose_current_option, f"the named option {name} in the host chooser", child)
+        wait(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", name)
+             and not session.find(mac, "Runtime host", "AXList")
+             and session.find(mac, "Search this runtime", "AXTextField"),
              f"authorized Library on {name}", child)
 
     def verify_named_identity():
@@ -69,16 +95,46 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
         else:
             wait(lambda: contains(mac, HOST), "the native Conversation runtime host", child)
 
-    def open_named_session(*, readonly=False):
-        host(HOST)
+    def open_named_session(name=HOST, *, readonly=False, in_library=False):
+        host(name, in_library=in_library)
         press(mac, child, REMOTE)
-        wait(lambda: contains(mac, REMOTE), "the exact named conversation", child)
+        wait(lambda: contains(mac, REMOTE) and enabled(mac, "Session inspector"),
+             "the exact named conversation", child)
         if readonly:
             wait(lambda: not session.find(mac, "Message", "AXTextArea")
                  and not enabled(mac, "Send"), "read-only composition", child)
         else:
             wait(lambda: session.find(mac, "Message", "AXTextArea"),
                  "the verified named composer", child)
+
+    def pair(name):
+        nonlocal pairing
+        runtime_hosts.activate(mac, child)
+        pairing = True
+        runtime_hosts.pair_form(mac, child, credential, daemon_endpoint)
+        session.set_field(mac, "Profile name", "AXTextField", name)
+        press(mac, child, "Review pairing")
+        wait(lambda: session.focused(mac, "Cancel", "AXButton"), "verified Pair review", child)
+        press(mac, child, "Confirm pairing")
+        wait(lambda: contains(mac, f"{name} paired"), "paired authority", child)
+        pairing = False
+
+    def draft(text):
+        return session.field_equals(mac, "Message", "AXTextArea", text)
+
+    def history_way(direction, expected_draft):
+        in_sidebar(mac, child, direction)
+        wait(lambda: session.find(mac, "Search this runtime", "AXTextField")
+             and not session.find(mac, "Message", "AXTextArea"),
+             "the intervening Library route", child)
+        in_sidebar(mac, child, direction)
+        wait(lambda: contains(mac, REMOTE) and draft(expected_draft),
+             "the exact approval's Conversation history and draft", child)
+
+    def replace_approval():
+        replacement = run(fixture, "--repair-approval", env["HOME"], HOST,
+                          cwd=run_dir, env=env, timeout=10, capture=True)
+        assert "approved replacement verified de novo" in replacement
 
     def send_remote(index, text):
         session.set_field(mac, "Message", "AXTextArea", text)
@@ -105,13 +161,8 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
         wait(lambda: contains(mac, "Local turn is still running."), "streaming Embedded work", child)
         session.set_field(mac, "Message", "AXTextArea", LOCAL_DRAFT)
 
-        runtime_hosts.activate(mac, child)
-        runtime_hosts.pair_form(mac, child, credential, daemon_endpoint)
-        session.set_field(mac, "Profile name", "AXTextField", HOST)
-        press(mac, child, "Review pairing")
-        wait(lambda: session.focused(mac, "Cancel", "AXButton"), "verified Pair review", child)
-        press(mac, child, "Confirm pairing")
-        wait(lambda: contains(mac, f"{HOST} paired"), "paired authority", child)
+        pair(HOST)
+        pair(ALTERNATE)
         host(HOST)
         press(mac, child, "New session")
         session.set_field(mac, "Session name", "AXTextField", REMOTE)
@@ -123,13 +174,26 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
         wait(lambda: contains(mac, REMOTE)
              and session.find(mac, "Message", "AXTextArea"), "verified borrowed create", child)
         verify_named_identity()
+        capture("named-ready")
         assert not (daemon_dir / "provider-request-1").exists()
-        send_remote(1, "Send exactly this borrowed message.")
+        send_remote(1, "Send exactly this borrowed message from cafés 🧪.")
         release_remote(1)
         wait(lambda: contains(mac, "Borrowed host completed operation 1."),
              "authoritative borrowed transcript", child)
         session.set_field(mac, "Message", "AXTextArea", REMOTE_DRAFT)
         capture("named-conversation")
+
+        # Both pairings address the same initialized principal and session.
+        # The route and draft still belong to their particular saved approval.
+        open_named_session(ALTERNATE)
+        wait(lambda: draft("") and contains(mac, "Borrowed host completed operation 1."),
+             "a second approval reads the same session but has its own draft", child)
+        session.set_field(mac, "Message", "AXTextArea", ALTERNATE_DRAFT)
+        capture("alternate-approval-conversation")
+        history_way("Go back", REMOTE_DRAFT)
+        history_way("Go forward", ALTERNATE_DRAFT)
+        session.set_field(mac, "Message", "AXTextArea", "")
+        history_way("Go back", REMOTE_DRAFT)
 
         host("This Mac")
         press(mac, child, LOCAL)
@@ -137,23 +201,54 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
              and contains(mac, "Local turn is still running."), "local text and working operation", child)
         capture("local-conversation")
         session.set_field(mac, "Message", "AXTextArea", "")
-        local_output.perform(lambda stream: stream.message("Local turn finished independently."))
+        local_output.perform(
+            lambda stream: stream.append_text(" Local turn finished independently.", finalize=True)
+        )
+        local_output.perform(lambda stream: stream.complete())
+        local_output.perform(None)
+        if not local_output.finished.wait(timeout=5) or local_output.error:
+            raise RuntimeError("The independently held local operation did not finish")
         wait(lambda: contains(mac, "Local turn finished independently."), "exact local result", child)
 
         open_named_session()
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", REMOTE_DRAFT),
              "the original named approval retains its draft", child)
+
+        set_online(False)
+        wait(lambda: enabled(mac, "Reconnect") and not session.find(mac, "Message", "AXTextArea")
+             and contains(mac, f"Reconnect to {HOST} to view this conversation.")
+             and not contains(mac, "Borrowed host completed operation 1."),
+             "a physical link failure withholds the conversation", child, timeout=30)
+        capture("disconnected-conversation")
+        press(mac, child, "Manage connection")
+        wait(lambda: contains(mac, HOST) and enabled(mac, "Forget profile")
+             and contains(mac, "Reconnect to verify access to this saved runtime."),
+             "the original saved profile's native connection details", child)
+        capture("managed-original-runtime")
+        in_sidebar(mac, child, "Go back")
+        wait(lambda: enabled(mac, "Reconnect")
+             and contains(mac, f"Reconnect to {HOST} to view this conversation.")
+             and not session.find(mac, "Message", "AXTextArea")
+             and not contains(mac, "Borrowed host completed operation 1."),
+             "Back returns to the same disconnected and fenced conversation", child)
+        set_online(True)
+        assert not session.find(mac, "Message", "AXTextArea")
+        press(mac, child, "Reconnect")
+        wait(lambda: session.field_equals(mac, "Message", "AXTextArea", REMOTE_DRAFT)
+             and contains(mac, "Borrowed host completed operation 1."),
+             "explicit reattachment restores the exact approval's draft and transcript", child)
+        capture("reconnected-conversation")
+
         send_remote(2, "Keep this remote operation running when OChat closes.")
         session.set_field(mac, "Message", "AXTextArea", REMOTE_DRAFT)
 
         # Another process uses the normal durable store, while this app and its
         # previously admitted HTTP connection remain open and receive no events.
-        replacement = run(fixture, "--repair-approval", env["HOME"], HOST,
-                          cwd=run_dir, env=env, timeout=10, capture=True)
-        assert "approved replacement verified de novo" in replacement
+        replace_approval()
         wait(lambda: contains(mac, "This saved approval changed")
              and not session.find(mac, "Message", "AXTextArea")
-             and not contains(mac, "Borrowed host completed operation 1."),
+             and not contains(mac, "Borrowed host completed operation 1.")
+             and not enabled(mac, "Reconnect"),
              "quiet old view fenced before republishing new data", child, timeout=5)
         capture("revoked-conversation")
 
@@ -165,24 +260,44 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
         capture("read-only-conversation")
 
         session.dock_quit(Mac, binary, child)
-        wait(lambda: contains(mac, "Quit with unsent drafts?"),
+        wait(lambda: contains(mac, "Quit with unsent drafts?")
+             and session.focused(mac, "Keep OChat open", "AXButton"),
              "Quit custody is the previous private draft alone", child)
-        press(mac, child, "Quit")
+        press(mac, child, "Quit OChat")
         assert child.wait(timeout=20) == 0
         release_remote(2)
 
         child = session.launch(binary, run_dir, env, "reopen", size, sandbox)
         mac = Mac(child.pid, child)
-        open_named_session(readonly=True)
+        # This fresh process has no borrowed Conversation. Only the visible
+        # Library owns this read access and must stop displaying it when idle.
+        host(HOST, in_library=True)
+        query = "Borrowed host completed operation 1"
+        session.set_field(mac, "Search this runtime", "AXTextField", query)
+        panel_key(mac, session.RETURN)
+        with session.retained(mac, mac.wait_find(TITLE, "Preview match:", "AXButton", contains=True)) as match:
+            mac.perform(match, "AXPress")
+        wait(lambda: enabled(mac, "Open in conversation"), "verified cold Library search preview", child)
+        capture("library-before-revocation")
+        replace_approval()
+        wait(lambda: contains(mac, "This saved approval changed")
+             and not enabled(mac, "Open in conversation")
+             and not contains(mac, "Borrowed host completed operation 1."),
+             "a quiet Library-only revocation retires search results and preview", child, timeout=5)
+        capture("library-after-revocation")
+        open_named_session(readonly=True, in_library=True)
         wait(lambda: contains(mac, "Borrowed host completed operation 2."),
              "the independently owned remote turn completed after app Quit", child, timeout=25)
         capture("retained-after-quit")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
     except Exception as error:
-        if child.poll() is None:
+        if child.poll() is None and not pairing:
             try:
                 capture("failed-drive")
+                with (run_dir / "failed-accessibility.txt").open("w") as report:
+                    with redirect_stdout(report):
+                        mac.dump(TITLE)
             except Exception as capture_error:
                 error.add_note(f"Could not capture failed drive: {capture_error}")
         raise
@@ -192,7 +307,10 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir,
     return {
         "requestedContentSize": list(size), "windowDimensions": dimensions,
         "guardedBorrowedCreateAndOpen": True, "localTurnAndDraft": True,
-        "liveRevocationAndFreshReader": True, "borrowedOperationSurvivedQuit": True,
+        "physicalLinkLossAndExplicitReconnect": True, "liveRevocationAndFreshReader": True,
+        "manageOriginalProfileAndReturn": True,
+        "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
+        "borrowedOperationSurvivedQuit": True,
     }
 
 
@@ -227,9 +345,11 @@ def main():
     for size in sizes:
         daemon_dir = output / f"daemon-{size[0]}x{size[1]}"
         with (runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-conversation") as
-              (endpoint, _server_id, _shutdown), serving() as (provider_endpoint, arrivals)):
+              (daemon_endpoint, _server_id, _shutdown),
+              interruptible_link(daemon_endpoint) as (endpoint, set_online),
+              serving() as (provider_endpoint, arrivals)):
             cases.append(drive(binary, fixture, output, size, sandbox, endpoint, daemon_dir,
-                               provider_endpoint, arrivals))
+                               set_online, provider_endpoint, arrivals))
     write_json(output / "borrowed-conversation.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

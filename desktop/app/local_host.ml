@@ -205,16 +205,9 @@ let sessions t =
     in
     let%bind read = C.Admin.list_sessions_page connection query in
     let%map items =
-      List.map read.items ~f:(fun { P.Session_catalog.session; lifecycle_revision; _ } ->
-        let reference = P.Session_ref.create ~server_id ~session_id:session.id in
-        let%map expected =
-          P.Session_lifecycle.Expected.create
-            ~reference
-            ~generation:session.generation
-            ~session_revision:session.revision
-            ~lifecycle_revision
-        in
-        { Retained.expected; session })
+      List.map read.items ~f:(fun row ->
+        let%map expected = P.Session_catalog.lifecycle_expected row ~server_id in
+        { Retained.expected; session = row.P.Session_catalog.session })
       |> Result.all
     in
     { P.Page.items; next_cursor = read.next_cursor })

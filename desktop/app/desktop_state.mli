@@ -25,6 +25,8 @@ val organizer : t -> Library_organizer.t
 val library_hosts : t -> Library_hosts.t
 val select_library_host : t -> Library_hosts.selection -> Workbench.action
 
+val named_profile : t -> Desktop_conversation.t -> Borrowed_host.Profile.t option
+
 val open_library_selection
   :  t
   -> window:Gpuio_eio.App.Window.t

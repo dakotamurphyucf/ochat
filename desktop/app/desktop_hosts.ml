@@ -68,6 +68,8 @@ type t =
   ; mutable next_modal : int
   ; mutable profiles : Profile.t list
   ; mutable selection : selection
+  ; mutable requested_review : Profile.t option
+  ; mutable reviewing : Profile.t option
   ; mutable modal : modal option
   ; mutable notice : (string * Desktop_theme.tone) option
   ; mutable requested_focus : (int * focus_target) option
@@ -91,6 +93,8 @@ let create ~env ~app ~window ~approval_changed =
   ; next_modal = 0
   ; profiles = []
   ; selection = This_mac
+  ; requested_review = None
+  ; reviewing = None
   ; modal = None
   ; notice = None
   ; requested_focus = None
@@ -240,9 +244,16 @@ let check_current t profile =
 let refresh_profiles t profiles =
   t.profiles <- profiles;
   t.loaded <- true;
-  match t.selection with
-  | This_mac -> ()
-  | Named (profile, _) ->
+  match t.reviewing, t.selection with
+  | Some profile, _ ->
+    (match Profile_delivery.resolve profiles ~still_current:true profile with
+     | Current exact -> t.selection <- Named (exact, Saved)
+     | Replaced _ | Forgotten | Retired ->
+       t.selection <- This_mac;
+       t.notice
+       <- Some ("The saved approval changed. Select a current pairing.", Attention))
+  | None, This_mac -> ()
+  | None, Named (profile, _) ->
     t.selection
     <- (match Profile_delivery.resolve profiles ~still_current:true profile with
         | Current exact | Replaced exact -> Named (exact, Saved)
@@ -358,6 +369,7 @@ let display_error (error : P.Error.t) =
 let reset t =
   invalidate t;
   t.selection <- This_mac;
+  t.reviewing <- None;
   t.modal <- None;
   t.notice <- None;
   t.requested_focus <- None
@@ -366,14 +378,27 @@ let reset t =
 let visit t route =
   Effect.of_thunk (fun () ->
     let visible = Workbench.Route.equal route Runtime_hosts in
+    let review = t.requested_review in
+    t.requested_review <- None;
     if not (Bool.equal t.visible visible)
     then (
       reset t;
       t.visible <- visible;
+      if visible then t.reviewing <- review;
       t.loaded <- false;
       t.profiles <- [];
       if visible && not t.writing then refresh t;
       publish t))
+;;
+
+let review_saved t profile ~navigate =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       let available = Scope.is_active t.scope && not t.visible in
+       if available then t.requested_review <- Some profile;
+       available))
+    ~f:(fun available ->
+      if available then navigate Workbench.Route.Runtime_hosts else Effect.Ignore)
 ;;
 
 let select t profile =

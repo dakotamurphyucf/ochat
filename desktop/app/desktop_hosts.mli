@@ -40,6 +40,16 @@ val create
 
 val changes : t -> int Bonsai.Cont.t
 val visit : t -> Ochat_desktop_ui.Workbench.Route.t -> Ochat_desktop_ui.Workbench.action
+
+(** Enter Hosts and select the original saved approval after current readback.
+    If it changed, the operator can make a new explicit selection. *)
+val review_saved
+  :  t
+  -> Profile.t
+  -> navigate:
+       (Ochat_desktop_ui.Workbench.Route.t -> Ochat_desktop_ui.Workbench.action)
+  -> Ochat_desktop_ui.Workbench.action
+
 val selection : t -> selection
 val profiles : t -> Profile.t list
 val notice : t -> (string * Ochat_desktop_ui.Desktop_theme.tone) option

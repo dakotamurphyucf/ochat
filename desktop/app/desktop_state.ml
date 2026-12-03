@@ -420,15 +420,35 @@ let reveal_search_target t mounted =
   | _ -> ()
 ;;
 
+let retire_view t =
+  Option.iter t.active ~f:Conversation.retire;
+  t.active <- None;
+  Windows.retire_observer t.windows
+;;
+
+let session_changed () =
+  P.Error.create
+    Conflict
+    ~message:"This conversation has changed. Select its current row in Library."
+    ~retryable:false
+    ()
+;;
+
 let observe ?borrowed t window mounted =
   let still_selected () =
     current_session t mounted && Windows.is_current t.windows window
   in
   let changed () =
-    Conversation.refresh_observation mounted;
-    Conversation.retire_stale_history mounted;
-    reveal_search_target t mounted;
-    publish t
+    if Conversation.current mounted
+    then (
+      Conversation.refresh_observation mounted;
+      Conversation.retire_stale_history mounted;
+      reveal_search_target t mounted;
+      publish t)
+    else (
+      retire_view t;
+      t.search_target <- None;
+      failed t ~title:"Session unavailable" (session_changed ()))
   in
   let checking = ref false in
   let dirty = ref false in
@@ -465,12 +485,6 @@ let observe ?borrowed t window mounted =
         dirty := true;
         check host)
     ~failed:(failed t ~title:"Session view unavailable")
-;;
-
-let retire_view t =
-  Option.iter t.active ~f:Conversation.retire;
-  t.active <- None;
-  Windows.retire_observer t.windows
 ;;
 
 let draft_pressure =
@@ -546,8 +560,14 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
               ~apply)
           ~deliver:(fun _ -> Effect.Ignore))
     in
+    let expected_generation =
+      match t.route with
+      | Selected_conversation { reference = selected; generation; _ }
+        when P.Session_ref.equal selected reference -> Some generation
+      | _ -> None
+    in
     retire_view t;
-    match Conversation.mount owned ~window ~verify_read ~draft with
+    match Conversation.mount owned ~window ~verify_read ~draft ~expected_generation with
     | Error error -> failed t ~title:"Session view unavailable" error
     | Ok mounted ->
       t.active <- Some mounted;
@@ -574,6 +594,12 @@ let named_destination t =
   | Selected_conversation { approval = Some approval; reference; generation } ->
     Borrowed.find t.borrowed ~approval ~reference ~generation
   | Library | Runtime_hosts | Studio _ | Conversation _ | Selected_conversation _ -> None
+;;
+
+let named_profile t mounted =
+  Option.filter (named_destination t) ~f:(fun target ->
+    current_session t mounted && Borrowed.is_current t.borrowed target)
+  |> Option.map ~f:(fun target -> Borrowed_host.profile target.host)
 ;;
 
 let shown_named t =
@@ -639,14 +665,6 @@ let borrowed_revoked t host =
   | Some _ | None -> ()
 ;;
 
-let session_changed () =
-  P.Error.create
-    Conflict
-    ~message:"This conversation has changed. Select its current row in Library."
-    ~retryable:false
-    ()
-;;
-
 let verify_generation expected session =
   match expected with
   | None -> Ok ()
@@ -656,6 +674,17 @@ let verify_generation expected session =
         Int.equal session.P.Session.generation expected)
     then Ok ()
     else Error (session_changed ())
+;;
+
+let named_generation_matches session generation =
+  Result.is_ok (verify_generation (Some generation) session)
+  || (Option.exists
+        (Desktop_session.state session)
+        ~f:Controller.State.can_reconnect_verified
+      && Option.exists
+           (Controller.observed_incarnation (Desktop_session.controller session))
+           ~f:(fun observed ->
+             Int.equal generation (P.Session_lifecycle.Expected.generation observed)))
 ;;
 
 let mount_named t ~window (destination : Borrowed.destination) =
@@ -682,9 +711,7 @@ let mount_named t ~window (destination : Borrowed.destination) =
                    ~title:"Named session unavailable"
                    (P.Error.invalid_request "Select this session again in Library.")
                | Some owned
-                 when Result.is_ok
-                        (verify_generation (Some generation) (Conversation.session owned))
-                 ->
+                 when named_generation_matches (Conversation.session owned) generation ->
                  mount_owner
                    ~borrowed:host
                    t
