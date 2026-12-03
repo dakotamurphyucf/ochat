@@ -1012,34 +1012,10 @@ let configuration_access t : Desktop_configuration.access =
     P.Error.invalid_request "Configuration observation is no longer current."
   in
   let read ~apply =
-    let binding = t.binding in
     let f () =
-      let open Result.Let_syntax in
-      let%bind selected =
-        Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding
-      in
-      let generation = Controller.Selected.generation selected in
-      let query : type a. a C.Reconnect.Selected.read -> (a, P.Error.t) result =
-        fun command ->
-        let%bind request = Controller.Selected.read selected command in
-        Option.value
-          (Controller.Request.await request ~for_binding:binding)
-          ~default:(Error (fail ()))
-      in
-      let rec observe retries =
-        let%bind configuration = query Configuration in
-        match
-          query (Configuration_options { generation; revision = configuration.revision })
-        with
-        | Ok options ->
-          Ok { Desktop_configuration.generation; configuration; options = Some options }
-        | Error { code = Incompatible_protocol; _ } ->
-          Ok { Desktop_configuration.generation; configuration; options = None }
-        | Error { code = Conflict; _ } when retries > 0 -> observe (retries - 1)
-        | Error error -> Error error
-      in
-      let%map observed = observe 1 in
-      selected, observed
+      Desktop_configuration.read_selected
+        (Desktop_session.controller (local t))
+        ~binding:t.binding
     in
     let deliver = function
       | Ok (Ok (selected, observed)) ->

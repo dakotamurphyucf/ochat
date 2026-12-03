@@ -19,6 +19,13 @@ type observation =
   ; options : P.Session_configuration_options.t option
   }
 
+(** Read both values through one verified physical selection. The caller
+    rechecks this selection and approval again at native delivery. *)
+val read_selected
+  :  Controller.t
+  -> binding:Controller.Binding.t
+  -> (Controller.Selected.t * observation, P.Error.t) result
+
 type access =
   { projection : unit -> C.Projection.t option
   ; visible : unit -> bool

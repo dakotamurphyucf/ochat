@@ -14,6 +14,33 @@ type observation =
   ; options : P.Session_configuration_options.t option
   }
 
+let read_selected controller ~binding =
+  let open Result.Let_syntax in
+  let%bind selected = Controller.Selected.acquire controller ~binding in
+  let generation = Controller.Selected.generation selected in
+  let query : type a. a C.Reconnect.Selected.read -> (a, P.Error.t) result =
+    fun command ->
+    let%bind request = Controller.Selected.read selected command in
+    Result.of_option
+      (Controller.Request.await request ~for_binding:binding)
+      ~error:(P.Error.invalid_request "Configuration observation is no longer current.")
+    |> Result.join
+  in
+  let rec observe retries =
+    let%bind configuration = query Configuration in
+    match
+      query (Configuration_options { generation; revision = configuration.revision })
+    with
+    | Ok options -> Ok { generation; configuration; options = Some options }
+    | Error { code = Incompatible_protocol; _ } ->
+      Ok { generation; configuration; options = None }
+    | Error { code = Conflict; _ } when retries > 0 -> observe (retries - 1)
+    | Error error -> Error error
+  in
+  let%map observed = observe 1 in
+  selected, observed
+;;
+
 type access =
   { projection : unit -> C.Projection.t option
   ; visible : unit -> bool
@@ -351,6 +378,11 @@ let present t access : View.t =
     let choices =
       Option.bind observed.options ~f:(fun options -> options.choices)
       |> Option.value ~default:[]
+      |> List.stable_dedup ~compare:(fun left right ->
+        match String.compare (Choice.model left) (Choice.model right) with
+        | 0 ->
+          Option.compare Choice.compare_effort (Choice.effort left) (Choice.effort right)
+        | order -> order)
     in
     let enabled = not (is_in_flight t access || Option.is_some (access.pending ())) in
     let can_change choice = Option.exists (request observed choice) ~f:access.can_write in
