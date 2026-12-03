@@ -35,6 +35,7 @@
   ../../.github/scripts/desktop-policy.mjs
   ../../.github/scripts/release-gate.mjs
   ../../desktop/README.md
+  ../../desktop/pins.json
   ../../desktop/controller/session_controller.mli
   ../../desktop/controller/session_runtime.mli
   ../../desktop/studio/trace_service.mli
