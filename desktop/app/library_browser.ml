@@ -41,6 +41,11 @@ type group_list =
   | Collections
   | Workspaces
 
+type legacy_labels =
+  { workspace_name : string
+  ; agent_name : string
+  }
+
 type presentation =
   { filter : filter
   ; group : group
@@ -63,6 +68,7 @@ type presentation =
   ; workspaces : P.Workspace.t Service.Offered.t Pages.state
   ; prompts : P.Prompt.t Service.Offered.t Pages.state
   ; workspace : (P.Id.Workspace_definition.t * string) option
+  ; legacy_labels : legacy_labels option
   }
 
 type view_scope =
@@ -72,6 +78,7 @@ type view_scope =
   ; app_scope : Scope.t
   ; label : string
   ; local : bool
+  ; legacy_labels : legacy_labels option
   ; changed : unit -> unit
   ; mutable filter : filter
   ; mutable group : group
@@ -276,7 +283,7 @@ let load_prompt_names s direction =
     Service.prompts s.authority { P.Page.Request.limit = 24; cursor })
 ;;
 
-let select_host t ~app_scope ~label ~local ~authority ~changed =
+let select_host t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
   clear t;
   let live = ref true in
   let authority = authority ~current:(fun () -> !live) in
@@ -287,6 +294,7 @@ let select_host t ~app_scope ~label ~local ~authority ~changed =
     ; app_scope
     ; label
     ; local
+    ; legacy_labels
     ; changed
     ; filter = All
     ; group = Sessions
@@ -435,6 +443,7 @@ let view t =
     ; workspaces = page s.workspaces
     ; prompts = page s.prompts
     ; workspace = exposed s.workspace None
+    ; legacy_labels = exposed s.legacy_labels None
     })
 ;;
 

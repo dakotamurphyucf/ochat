@@ -14,6 +14,8 @@ type fields =
   ; runtime : runtime
   ; workspace_name : string option
   ; agent_name : string option
+  ; agent_detail : string option
+  ; legacy : Library_browser.legacy_labels option
   ; locked : bool
   ; busy : bool
   ; checking_creation : bool

@@ -60,13 +60,23 @@ let fields form ~selected ~selecting ~checking_creation =
     | Some { profile; _ } -> Named (Profile.name profile)
   in
   let chosen get field = Option.first_some (Option.map selected ~f:get) field in
-  let workspace_name, agent_name =
+  let legacy =
+    Option.map selected ~f:(fun source ->
+      { Library_browser.workspace_name = Local_host.Source.workspace_name source
+      ; agent_name = Local_host.Source.agent_name source
+      })
+  in
+  let workspace_name, agent_name, agent_detail =
     match form.chooser with
     | None ->
+      let agent =
+        chosen Local_host.Source.agent_name (Option.map form.agent ~f:Filename.basename)
+      in
       ( chosen
           Local_host.Source.workspace_name
           (Option.map form.workspace ~f:Filename.basename)
-      , chosen Local_host.Source.agent_name (Option.map form.agent ~f:Filename.basename) )
+      , agent
+      , agent )
     | Some chooser ->
       let workspace =
         Option.bind
@@ -78,25 +88,17 @@ let fields form ~selected ~selecting ~checking_creation =
           (Library_chooser.agents chooser).selected
           ~f:Library_service.Offered.row
       in
-      ( Option.map workspace ~f:(fun row ->
-          if String.equal row.name "embedded.workspace"
-          then
-            Option.value
-              (Option.map selected ~f:Local_host.Source.workspace_name)
-              ~default:row.name
-          else row.name)
-      , Option.map agent ~f:(fun row ->
-          if String.equal row.name "embedded.prompt"
-          then
-            Option.value
-              (Option.map selected ~f:Local_host.Source.agent_name)
-              ~default:row.name
-          else row.name) )
+      ( Option.map workspace ~f:(Library_labels.workspace_name ~legacy)
+      , Option.map agent ~f:(Library_labels.agent_name ~legacy)
+      , Option.bind agent ~f:(fun row ->
+          Option.map row.P.Prompt.current_revision ~f:Library_labels.revision) )
   in
   { New_session.intent = form.intent
   ; runtime
   ; workspace_name
   ; agent_name
+  ; agent_detail
+  ; legacy
   ; locked = Option.is_some selected && Option.is_none form.chooser
   ; busy = form.busy || selecting
   ; checking_creation

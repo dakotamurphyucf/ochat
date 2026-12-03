@@ -39,6 +39,11 @@ type group_list =
   | Collections
   | Workspaces
 
+type legacy_labels =
+  { workspace_name : string
+  ; agent_name : string
+  }
+
 type presentation =
   { filter : filter
   ; group : group
@@ -61,6 +66,7 @@ type presentation =
   ; workspaces : P.Workspace.t Library_service.Offered.t Library_pages.state
   ; prompts : P.Prompt.t Library_service.Offered.t Library_pages.state
   ; workspace : (P.Id.Workspace_definition.t * string) option
+  ; legacy_labels : legacy_labels option
   }
 
 val create : unit -> t
@@ -70,6 +76,7 @@ val select_host
   -> app_scope:Gpuio_eio.Scope.t
   -> label:string
   -> local:bool
+  -> legacy_labels:legacy_labels option
   -> authority:(current:(unit -> bool) -> Library_service.Scope.t)
   -> changed:(unit -> unit)
   -> unit

@@ -160,11 +160,17 @@ let catalog t =
 ;;
 
 let show_local_library t host =
+  let source = Local_host.source host in
   Library_browser.select_host
     t.library
     ~app_scope:(App.scope t.app)
     ~label:"This Mac"
     ~local:true
+    ~legacy_labels:
+      (Some
+         { workspace_name = Local_host.Source.workspace_name source
+         ; agent_name = Local_host.Source.agent_name source
+         })
     ~authority:(fun ~current ->
       Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
         current () && same host t.host))
@@ -218,6 +224,7 @@ let show_named_library t profile =
     ~app_scope:(App.scope t.app)
     ~label:(Library_hosts.Profile.name profile)
     ~local:false
+    ~legacy_labels:None
     ~authority:(Library_hosts.authority t.library_hosts profile)
     ~changed:(fun () -> publish t)
 ;;

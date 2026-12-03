@@ -866,8 +866,9 @@ let sidebar t ~resources ~organize =
       let workspaces =
         List.filter_map (page_items state.workspaces) ~f:(fun offered ->
           Option.map (Library_service.Offered.row offered) ~f:(fun row ->
-            button ~kind:Quiet ~label:row.P.Workspace.name (fun () ->
-              leave_drawer (Browser.workspace t ~authority (Some (row.id, row.name))))))
+            let label = Library_labels.workspace_name ~legacy:state.legacy_labels row in
+            button ~kind:Quiet ~label (fun () ->
+              leave_drawer (Browser.workspace t ~authority (Some (row.id, label))))))
       in
       let group kind label rows move =
         let restart, before, after = Browser.group_paging t kind in

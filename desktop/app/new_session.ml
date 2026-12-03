@@ -17,6 +17,8 @@ type fields =
   ; runtime : runtime
   ; workspace_name : string option
   ; agent_name : string option
+  ; agent_detail : string option
+  ; legacy : Library_browser.legacy_labels option
   ; locked : bool
   ; busy : bool
   ; checking_creation : bool
@@ -290,7 +292,9 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
             | Available -> None
             | Unavailable { reason } -> Some reason
           in
-          P.Id.Workspace_definition.to_string row.id, row.name, problem)
+          ( P.Id.Workspace_definition.to_string row.id
+          , Library_labels.workspace_name ~legacy:fields.legacy row
+          , problem ))
         ~select:(Library_chooser.select_workspace catalog)
         ~move:(Library_chooser.move_workspaces catalog)
   in
@@ -309,7 +313,7 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
         ~choices:(Library_chooser.agents catalog)
         ~describe:(fun row ->
           ( P.Id.Prompt_definition.to_string row.P.Prompt.id
-          , row.name
+          , Library_labels.agent_name ~legacy:fields.legacy row
           , Library_chooser.agent_problem catalog row ))
         ~select:(Library_chooser.select_agent catalog)
         ~move:(Library_chooser.move_agents catalog)
@@ -367,7 +371,7 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
       ; View.column
           ~style:(style [ Gap (px 5.); Grow 1.; Min_width (px 0.) ])
           [ label "Agent definition" agent_control
-          ; (match fields.agent_name with
+          ; (match fields.agent_detail with
              | None -> View.row []
              | Some source -> Theme.mono ~size:12. ~tone:Secondary source)
           ]
