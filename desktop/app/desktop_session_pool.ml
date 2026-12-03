@@ -57,8 +57,9 @@ let take t ~origin ~principal reference =
   Option.map (List.hd found) ~f:snd
 ;;
 
-let exists t ~origin ~f =
-  List.exists t.recent ~f:(fun (key, owner) -> Origin.equal key.origin origin && f owner)
+let exists t ?origin ~f =
+  List.exists t.recent ~f:(fun (key, owner) ->
+    Option.for_all origin ~f:(Origin.equal key.origin) && f owner)
 ;;
 
 let retire_origin t ~origin ~retain =
