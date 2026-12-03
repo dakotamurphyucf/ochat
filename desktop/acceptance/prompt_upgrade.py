@@ -76,7 +76,8 @@ def drive(binary, directory, size, sandbox, endpoint, revisions):
         session.set_field(mac, "Message", "AXTextArea", DRAFT)
         press(mac, child, "Session inspector")
         session.wait(lambda: session.enabled_button(mac, REVIEW)
-                     and exact("Pinned revision " + revisions["installed"], "AXGroup"),
+                     and exact("Pinned revision " + revisions["installed"], "AXGroup")
+                     and seen("Next request"),
                      "stopped owner and verified original pin", child)
         capture("review-available")
 
@@ -164,11 +165,12 @@ def main():
             case = drive(binary, output / f"upgrade-{width}x{height}", size, sandbox, endpoint, revisions)
         case["host"] = json.loads((daemon_dir / "verified-upgrade.json").read_text())
         cases.append(case)
-        write_json(output / "prompt-upgrade.json", {
-            "outcome": "pass" if len(sizes) == len(cases) else "partial",
-            "revision": manifest["revision"], "artifactSha256": manifest["artifactSha256"],
-            "cases": cases,
-        })
+        write_json(output / f"prompt-upgrade-{width}x{height}.json", case)
+    write_json(output / "prompt-upgrade.json", {
+        "outcome": "pass",
+        "revision": manifest["revision"], "artifactSha256": manifest["artifactSha256"],
+        "cases": cases,
+    })
 
 
 if __name__ == "__main__":

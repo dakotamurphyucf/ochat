@@ -88,15 +88,29 @@ let sheet ~compact mounted =
       | Check_original -> "Check receipt", true
       | Rejected _ -> "Upgrade prompt", false
     in
+    let catalog_identity = P.Id.Prompt_definition.to_string info.identity in
+    let catalog =
+      match info.name with
+      | None -> Theme.mono ~size:12. catalog_identity
+      | Some name ->
+        let accessibility =
+          Accessibility.create
+            ~role:Group
+            ~label:("Catalog definition " ^ catalog_identity)
+            ()
+          |> Or_error.ok_exn
+        in
+        View.with_accessibility
+          (View.row [ text ~size:13. ~weight:620 name ])
+          accessibility
+        |> Or_error.ok_exn
+    in
     let fields =
-      [ text ~size:12. ~tone:Muted "Verified catalog source"
-      ; text
-          ~size:14.
-          ~weight:620
-          (Option.value
-             info.name
-             ~default:(P.Id.Prompt_definition.to_string info.identity))
-      ; text ~size:12. ~tone:Secondary (P.Id.Prompt_definition.to_string info.identity)
+      [ text
+          ~size:12.
+          ~tone:Muted
+          ("Verified catalog source · " ^ Mounted.host_name mounted)
+      ; catalog
       ]
       @ Option.to_list (Option.map info.installed ~f:(revision "Current pin"))
       @ [ revision "Reviewed target" info.target ]
@@ -104,17 +118,13 @@ let sheet ~compact mounted =
     let confirmation =
       match info.decision with
       | Moderator_consent approved ->
-        [ text
-            ~size:13.
-            ~tone:Attention
-            "This replaces the current moderator state. The new prompt supplies any \
-             replacement moderator."
-        ; View.checkbox
+        [ View.checkbox
             ~key:(key "allow-moderator-migration")
             ~style:(style (Theme.text_style ~size:13. ~weight:560 ~tone:Primary))
             ~state:(if approved then Checked else Unchecked)
             ~on_toggle:(fun () -> Mounted.consent_prompt_upgrade mounted form)
             "Approve moderator replacement"
+        ; text ~size:12. ~tone:Attention "This resets the current moderator state."
         ]
       | Check_original ->
         [ text
@@ -129,8 +139,8 @@ let sheet ~compact mounted =
       ~key:(key ("prompt-upgrade-" ^ Model.id form))
       ~standard:true
       ~title:"Upgrade pinned prompt"
-      ~consequence:"The session keeps its identity, generation and conversation history."
-      ~subtitle:"The session stays stopped. Resume it when you’re ready."
+      ~subtitle:
+        "The session stays stopped and keeps its identity, generation and history."
       ~width:510.
       ~body_max_height:(if compact then 290. else 390.)
       ~content:
