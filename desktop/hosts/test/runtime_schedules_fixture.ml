@@ -6,7 +6,6 @@ module Daemon = Server.Daemon
 
 let token = "fixture-daemon-schedules"
 let name = "Review scheduled work"
-let worker = "review_worker"
 
 let scopes =
   [ P.Scope.List_prompts

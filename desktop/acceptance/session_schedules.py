@@ -11,7 +11,7 @@ from time import monotonic
 
 from borrowed_conversation import write_credential
 from inspector import SPACE, press_tab, selected
-from library import choose, choose_session, in_sidebar, pointer_press, press, reveal_control
+from library import choose, in_sidebar, pointer_press, press, reveal_control
 from qualification import BINARY, REPO, check_host, extract, write_json
 import runtime_hosts
 from send_receipt_relay import fault_link
@@ -76,7 +76,7 @@ class ScheduleFacts:
                     "disconnectedSubscriptions": self.disconnected}
 
 
-def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, facts):
+def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, advance, facts):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -186,7 +186,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, fa
         wait(lambda: seen(f"{HOST} paired"), "named daemon paired")
         in_sidebar(mac, child, "Sessions")
         choose(mac, child, "Runtime host", HOST)
-        choose_session(mac, child, NAME, "restart.workspace", "restart.prompt")
+        click(NAME)
         wait(lambda: seen(NAME) and session.find(mac, "Message", "AXTextArea"), "exact retained controller")
         fill("Message", WARMUP, "AXTextArea")
         click("Send")
@@ -247,7 +247,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, fa
         wait(lambda: enabled("Resume") and seen("Schedule saved paused."), "exact original paused receipt")
         initial, replay = facts.snapshot()["commands"][:2]
         assert initial["receipt"] == replay["receipt"]
-        assert initial["params"]["session"] == replay["params"]["session"]
+        assert initial["params"]["session"] == replay["params"]["session"] == {
+            "server_id": server_id, "session_id": (daemon / "schedule-controller-id").read_text(),
+        }
         assert initial["params"]["intent"] == replay["params"]["intent"]
         assert initial["params"]["attachment_id"] != replay["params"]["attachment_id"]
         assert not provider_inputs(daemon, 2)
@@ -413,9 +415,10 @@ def main():
         name = f"{size[0]}x{size[1]}"
         daemon = output / f"daemon-{name}"
         facts = ScheduleFacts()
-        with runtime_hosts.daemon(fixture, daemon, mode="--serve-schedules") as (endpoint, _, advance):
+        with runtime_hosts.daemon(fixture, daemon, mode="--serve-schedules") as (endpoint, server_id, advance):
             with fault_link(endpoint, faults=facts, disconnect_subscription=facts.sever) as (relay, _):
-                cases.append(drive(binary, output / name, size, sandbox, relay, endpoint, daemon, advance, facts))
+                cases.append(drive(binary, output / name, size, sandbox, relay, endpoint, daemon,
+                                   server_id, advance, facts))
     write_json(output / "session-schedules.json", {"outcome": "pass", "revision": manifest["revision"],
                                                   "artifactSha256": manifest["artifactSha256"], "cases": cases})
 
