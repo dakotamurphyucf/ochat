@@ -84,6 +84,8 @@ and t =
   ; window : App.Window.t
   ; observation : observation
   ; mutable focus_draft : bool
+  ; inline_commands : Desktop_inline_commands.t
+  ; command_epoch : C.Session_commands.Epoch.t
   ; mutable clear : clear option
   ; mutable pending_clear : Attempt.t option
   ; mutable history_page : C.Session_handle.history_page option
@@ -165,6 +167,8 @@ let mount owned ~window ~sleep ~note_clock ~verify_read ~draft ~expected_generat
          | Some verify_read ->
            Borrowed { state = ref (Desktop_session.state owned.local); verify_read })
     ; focus_draft = false
+    ; inline_commands = Desktop_inline_commands.create ~changed:owned.changed
+    ; command_epoch = C.Session_commands.Epoch.create ()
     ; clear = None
     ; pending_clear = None
     ; history_page = None
@@ -354,6 +358,7 @@ let find_access t : Find.access =
   ; begin_reading_find = (fun () -> Reading.begin_find reading)
   ; restore_reading = (fun () -> Reading.restore reading)
   ; end_reading_find = (fun () -> Reading.end_find reading)
+  ; focus_composer = (fun () -> t.focus_draft <- true)
   ; changed = (fun () -> publish t)
   }
 ;;
@@ -680,6 +685,11 @@ let observe_draft t ~window ~editor event =
                 not (D.Stamp.same_editor prior (D.Stamp.of_snapshot snapshot))))
           in
           D.Entry.update t.draft snapshot;
+          if Option.is_none (Input.Snapshot.composition snapshot)
+          then
+            Desktop_inline_commands.changed
+              t.inline_commands
+              ~text:(Input.Snapshot.text snapshot);
           publish t;
           Option.map restore ~f:(fun selection -> snapshot, selection)
         | Submitted _ | Search_changed _ -> None)
@@ -704,18 +714,20 @@ let observe_draft t ~window ~editor event =
 let set_editor t editor = if current t then t.clear <- Some (clear_editor editor)
 
 let focus_draft_after_display t editor =
-  if not t.focus_draft
+  let composer_focus = Inspector_state.composer_focus (D.Entry.inspector t.draft) in
+  if not (t.focus_draft || composer_focus)
   then Effect.Ignore
   else
     Effect.bind
       (Effect.of_thunk (fun () ->
          if
-           t.focus_draft
+           (t.focus_draft || Inspector_state.composer_focus (D.Entry.inspector t.draft))
            && current t
            && can_show_draft t
            && Option.is_some (Editor.snapshot editor)
          then (
            t.focus_draft <- false;
+           Inspector_state.clear_composer_focus (D.Entry.inspector t.draft);
            Effect.map (Editor.focus editor) ~f:ignore)
          else Effect.Ignore))
       ~f:Fn.id
@@ -1997,7 +2009,7 @@ let observe_context_windows t =
 
 let context_windows t = t.context_windows, context_windows_access t
 
-let open_find t ~close_inspector =
+let open_find ?return_to_composer t ~close_inspector =
   let open Effect.Let_syntax in
   let access = find_access t in
   let%bind () =
@@ -2008,7 +2020,7 @@ let open_find t ~close_inspector =
         observe_recovery_notes t;
         observe_context_windows t))
   in
-  Find.open_ t.find access
+  Find.open_ t.find access ?return_to_composer ()
 ;;
 
 let inspector t observation =
@@ -2034,6 +2046,161 @@ let inspector t observation =
       observe_recovery_notes t;
       observe_context_windows t;
       publish t)
+;;
+
+module Commands = C.Session_commands
+
+let commands t = t.inline_commands
+
+let has_saved_user_history fields =
+  List.exists fields.P.Public.Snapshot.Fields.canonical_history.entries ~f:(fun entry ->
+    match P.Public.History.full_payload entry with
+    | Some payload ->
+      Option.is_some
+        (P.History_edit.plain_user_parts payload ~provenance:entry.provenance)
+    | None -> false)
+;;
+
+let command_context t =
+  let controller = Desktop_session.controller (local t) in
+  let observation =
+    let open Option.Let_syntax in
+    let%bind state = state t in
+    let%bind projection =
+      match Controller.State.view state with
+      | Ready { projection; _ } -> Some projection
+      | _ -> None
+    in
+    let%map command = Controller.command_observation controller ~binding:t.binding in
+    let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+    let sections = Commands.Section.Set.of_list [ Details; Runs; Skills; Recovery ] in
+    let has_saved_user_history = has_saved_user_history fields in
+    let provider_ready =
+      P.Session_configuration_options.equal_readiness
+        (Desktop_configuration.readiness t.configuration (configuration_access t))
+        Configured
+    in
+    let admission_resolved =
+      List.is_empty fields.deferred_entries
+      && List.is_empty (Controller.State.pending state)
+      && (not (Controller.State.fenced_command state))
+      && Desktop_session.observed_accepted_work (local t) projection
+    in
+    ( command.initialized_as
+    , { Commands.Selection.session_ref = reference t
+      ; session = fields.session
+      ; attachment = Some command.attachment
+      ; sections
+      ; source = None
+      ; has_saved_user_history
+      ; provider_ready
+      ; admission_resolved
+      } )
+  in
+  Commands.Context.create
+    ~epoch:t.command_epoch
+    ~initialized_as:(Option.map observation ~f:fst)
+    ~selection:(Option.map observation ~f:snd)
+;;
+
+type command_result =
+  | Navigation of Commands.Navigation.t
+  | Control of Commands.Control.Outcome.t Controller.Outcome.t
+
+let run_session_command t invocation ~apply =
+  Effect.of_thunk (fun () ->
+    if current t
+    then (
+      let local = local t in
+      let controller = Desktop_session.controller local in
+      let current_context () = command_context t in
+      let run_action = function
+        | Commands.Action.Navigate navigation ->
+          let%map.Result () =
+            Controller.verify_command_navigation controller ~binding:t.binding
+          in
+          Navigation navigation
+        | Control control ->
+          let open Result.Let_syntax in
+          let receipt_binding = Desktop_session.binding local in
+          let%bind request =
+            Controller.dispatch_desktop_control
+              controller
+              ~view:t.binding
+              ~receipt_binding
+              control
+          in
+          let%map outcome =
+            Result.of_option
+              (Controller.Request.await request ~for_binding:receipt_binding)
+              ~error:
+                (P.Error.create
+                   Interrupted
+                   ~message:"Check the original command receipt."
+                   ~retryable:true
+                   ())
+          in
+          (match outcome with
+           | Accepted (Continued result) ->
+             Desktop_session.note_mutation local result.mutation
+           | Accepted (Cancellation_requested session | Compacted session) ->
+             Desktop_session.note_session local session
+           | Uncertain _ | Rejected _ -> ());
+          Control outcome
+      in
+      let f () = Commands.dispatch invocation ~current:current_context ~run:run_action in
+      let retain = Commands.Invocation.is_control invocation in
+      if retain then t.owned.commands <- t.owned.commands + 1;
+      let finished () = if retain then t.owned.commands <- t.owned.commands - 1 in
+      let deliver outcome =
+        finished ();
+        match outcome with
+        | Ok (Ok (Commands.Delivery.Current result))
+          when Commands.Invocation.is_current invocation (current_context ()) ->
+          apply (Ok result)
+        | Ok (Error Commands.Error.Context_changed) when current t ->
+          apply (Error (Commands.Error.message Context_changed))
+        | Ok (Error error)
+          when Commands.Invocation.is_current invocation (current_context ()) ->
+          apply (Error (Commands.Error.message error))
+        | Error _ when current t ->
+          apply (Error "The original command outcome is unavailable.")
+        | _ -> Effect.Ignore
+      in
+      run t.owned ~f ~deliver ~on_refused:finished))
+;;
+
+let open_command_section t section ~from_draft =
+  Effect.of_thunk (fun () ->
+    if current t
+    then (
+      Inspector_state.open_section (D.Entry.inspector t.draft) section ~from_draft;
+      observe_configuration ~refresh_on_open:true t;
+      observe_prompt_upgrade t;
+      observe_instructions t;
+      observe_runs t;
+      observe_recovery_notes t;
+      observe_context_windows t;
+      publish t))
+;;
+
+let command_notice t message =
+  Effect.of_thunk (fun () ->
+    if current t
+    then set_notice t.owned ~title:"Command unavailable" ~tone:Attention message)
+;;
+
+let clear_command_text t editor snapshot =
+  let open Effect.Let_syntax in
+  let%map result =
+    Editor.replace_if_unchanged editor snapshot ~selection:Start ~undo:Record ""
+  in
+  match result with
+  | Ok cleared when current t ->
+    D.Entry.update t.draft cleared;
+    Desktop_inline_commands.changed t.inline_commands ~text:(Input.Snapshot.text cleared);
+    publish t
+  | Ok _ | Error _ -> ()
 ;;
 
 let pending_form t = Input_workflow.form t.input_workflow (input_access t)

@@ -105,7 +105,40 @@ val retire_stale_history : t -> unit
 val find : t -> Desktop_conversation_find.t * Desktop_conversation_find.access
 
 (** Operate only while this exact mount can still read its selected history. *)
-val open_find : t -> close_inspector:bool -> unit Bonsai.Effect.t
+val open_find
+  :  ?return_to_composer:bool
+  -> t
+  -> close_inspector:bool
+  -> unit Bonsai.Effect.t
+
+val commands : t -> Desktop_inline_commands.t
+val command_context : t -> Agent_client.Session_commands.Context.t
+
+type command_result =
+  | Navigation of Agent_client.Session_commands.Navigation.t
+  | Control of Agent_client.Session_commands.Control.Outcome.t Controller.Outcome.t
+
+(** Scope admission to this mount; record a settled control in the retained
+    owner before delivering it only to the same verified view. *)
+val run_session_command
+  :  t
+  -> Agent_client.Session_commands.Invocation.t
+  -> apply:((command_result, string) result -> Workbench.action)
+  -> Workbench.action
+
+val open_command_section
+  :  t
+  -> Ochat_desktop_conversation.Conversation_inspector_state.Section.t
+  -> from_draft:bool
+  -> Workbench.action
+
+val command_notice : t -> string -> Workbench.action
+
+val clear_command_text
+  :  t
+  -> Gpuio_eio.Text_input.t
+  -> Input.Snapshot.t
+  -> Workbench.action
 
 val observe_draft
   :  t

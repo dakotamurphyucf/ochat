@@ -75,6 +75,8 @@ type t =
   | Session_cancel_operation of Session.Cancel_operation_request.t
   | Session_runs of Run_query.Request.t
   | Session_run of Run_query.Lookup_request.t
+  | Session_run_fresh_query of (Fresh_run.Query.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Start_request.t[@sexp.opaque])
   | Session_run_start of Run_start.t
   | Session_send_message of Session.Send_message_request.t
   | Session_pending_inputs of Pending_query.Request.t

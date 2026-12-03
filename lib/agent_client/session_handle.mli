@@ -84,6 +84,18 @@ val seed
   -> (Agent_protocol.Session_seed.Result.t, Agent_protocol.Error.t) result
 
 val session_id : t -> Agent_protocol.Id.Session.t
+
+module Command_observation : sig
+  type t =
+    { initialized_as : Agent_protocol.Initialize.Response.t
+    ; attachment : Agent_protocol.Session.Attachment.t
+    }
+end
+
+(** A non-suspending observation of the attached physical initialization.
+    Reinitializing or closing its connection withdraws the observation. *)
+val command_observation : t -> Command_observation.t option
+
 val attachment : t -> Agent_protocol.Session.Attachment.t
 
 (** [reclaim_token t] returns the one-time owner credential issued for the
@@ -346,6 +358,8 @@ val instructions : t -> Instruction_controls.t
     Take a fresh Goal view after attaching before constructing a new control. *)
 val goals : t -> (Goal_controls.t, Agent_protocol.Error.t) result
 
+val fresh_runs : t -> (Fresh_runs.t, Agent_protocol.Error.t) result
+
 val recurrences : t -> (Recurrence_controls.t, Agent_protocol.Error.t) result
 
 val update_configuration
@@ -521,6 +535,8 @@ module Selected : sig
   (** A family is available when any of its features was negotiated. Each
       operation independently checks its own feature and authority. *)
   val goals : t -> (Goal_controls.t, Agent_protocol.Error.t) result
+
+val fresh_runs : t -> (Fresh_runs.t, Agent_protocol.Error.t) result
 
   val recurrences : t -> (Recurrence_controls.t, Agent_protocol.Error.t) result
   val instructions : t -> (Instruction_controls.t, Agent_protocol.Error.t) result

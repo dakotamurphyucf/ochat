@@ -188,6 +188,8 @@ end
 module Control : sig
   type t
 
+  val id : t -> Id.t
+
   module Outcome = Session_handle.Selected_control.Outcome
 
   (** Execute only on the caller's already-owned session handle. Admission uses
@@ -207,6 +209,9 @@ end
 
 module Invocation : sig
   type t
+
+  (** A control can leave an original operation receipt. *)
+  val is_control : t -> bool
 
   (** Check before applying a deferred UI result. Normal revisions/operation
       progress may change after dispatch. Identity, route, session generation and
@@ -248,6 +253,15 @@ val select
   -> Id.t
   -> ?argument:string
   -> unit
+  -> (Invocation.t, Error.t) Result.t
+
+(** Activate a visible composer or terminal completion. A partial command
+    word may select the row, and the original argument bytes are retained. *)
+val select_completion
+  :  Context.t
+  -> surface:Surface.t
+  -> query:string
+  -> Id.t
   -> (Invocation.t, Error.t) Result.t
 
 module Delivery : sig

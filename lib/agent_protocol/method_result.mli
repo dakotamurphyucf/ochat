@@ -204,6 +204,8 @@ type t =
   | Session_send_message of Send_message.t
   | Session_runs of Run_query.View.t Page.t
   | Session_run of Run_query.Outcome.t
+  | Session_run_fresh_query of (Fresh_run.Observation.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Outcome.t[@sexp.opaque])
   | Session_pending_inputs of Pending_query.View.t
   | Session_pending_input of Pending_query.Outcome.t
   | Session_cancel_pending_input of Pending_control.Result.t
