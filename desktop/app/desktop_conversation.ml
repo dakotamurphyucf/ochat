@@ -17,6 +17,7 @@ module Input_workflow = Desktop_conversation_input
 module Context_windows = Desktop_context_windows
 module Instructions = Desktop_instructions
 module Runs = Desktop_runs
+module Schedules = Desktop_schedules
 module Notes = Desktop_recovery_notes
 module Find = Desktop_conversation_find
 module Input_model = Ochat_desktop_conversation.Conversation_input
@@ -62,6 +63,7 @@ type owned =
   ; context_windows_owner : Context_windows.owner
   ; instructions_owner : Instructions.owner
   ; runs_owner : Runs.owner
+  ; schedules_owner : Schedules.owner
   ; notes_owner : Notes.owner
   }
 
@@ -98,6 +100,7 @@ and t =
   ; context_windows : Context_windows.t
   ; instructions : Instructions.t
   ; runs : Runs.t
+  ; schedules : Schedules.t
   ; notes : Notes.t
   ; note_clock : Eio.Time.Mono.ty Eio.Time.Mono.t
   ; sleep : float -> unit
@@ -136,6 +139,7 @@ let own
   ; context_windows_owner = Context_windows.own ~reference
   ; instructions_owner = Instructions.own ~principal ~reference
   ; runs_owner = Runs.own ~reference
+  ; schedules_owner = Schedules.own ~reference
   ; notes_owner = Notes.own ()
   }
 ;;
@@ -179,6 +183,7 @@ let mount owned ~window ~sleep ~note_clock ~verify_read ~draft ~expected_generat
     ; context_windows = Context_windows.mount owned.context_windows_owner
     ; instructions = Instructions.mount owned.instructions_owner
     ; runs = Runs.mount owned.runs_owner
+    ; schedules = Schedules.mount owned.schedules_owner
     ; notes = Notes.mount owned.notes_owner
     ; note_clock
     ; sleep
@@ -215,6 +220,7 @@ let retire t =
   Context_windows.hide t.context_windows;
   Instructions.hide t.instructions;
   Runs.hide t.runs;
+  Schedules.hide t.schedules;
   Notes.hide t.notes;
   Find.discard t.find;
   Reading.end_find (D.Entry.reading t.draft);
@@ -275,6 +281,7 @@ let suspend_observation t =
   Context_windows.hide t.context_windows;
   Instructions.hide t.instructions;
   Runs.hide t.runs;
+  Schedules.hide t.schedules;
   Notes.hide t.notes;
   Find.discard t.find;
   Reading.end_find (D.Entry.reading t.draft);
@@ -377,6 +384,7 @@ let may_own_work owned =
   owned.submitting
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
+  || Schedules.has_receipt owned.schedules_owner
   || Desktop_session.may_own_work owned.local
 ;;
 
@@ -387,6 +395,7 @@ let has_receipt_custody owned =
   || Context_windows.has_receipt_custody owned.context_windows_owner
   || Instructions.has_receipt_custody owned.instructions_owner
   || Notes.has_receipt owned.notes_owner
+  || Schedules.has_receipt owned.schedules_owner
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
 
@@ -1706,6 +1715,106 @@ let runs_access t : Runs.access =
 let observe_runs t = Runs.observe t.runs (runs_access t)
 let runs t = t.runs, runs_access t
 
+let schedules_access t : Schedules.access =
+  let controller () = Desktop_session.controller (local t) in
+  let selection () =
+    let open Option.Let_syntax in
+    let%bind _ = advanced_projection t in
+    let%map selected =
+      Controller.Selected.acquire (controller ()) ~binding:t.binding |> Result.ok
+    in
+    let control =
+      Controller.Selected.recurrences selected
+      |> Result.ok
+      |> Option.exists ~f:Schedules.Client.supports_recoverable_control
+    in
+    { Schedules.generation = Controller.Selected.generation selected
+    ; attachment = Controller.Selected.attachment_id selected
+    ; control
+    }
+  in
+  let invoke ~still_selected f () =
+    let open Result.Let_syntax in
+    let%bind selected =
+      Controller.Selected.acquire_current
+        (controller ())
+        ~binding:t.binding
+        ~still_selected
+    in
+    let%bind controls = Controller.Selected.recurrences selected in
+    f controls
+  in
+  let interrupted () =
+    P.Error.create
+      Interrupted
+      ~message:"The schedule request was interrupted."
+      ~retryable:true
+      ()
+  in
+  let process result =
+    Result.map_error result ~f:(fun _ -> interrupted ()) |> Result.join
+  in
+  let deliver_current ~still_selected ~apply result =
+    if still_selected ()
+    then
+      publish_read t ~apply:(fun authorized ->
+        if still_selected () then apply (Result.bind authorized ~f:(fun () -> result)))
+  in
+  let read ~still_selected f ~apply =
+    run
+      t.owned
+      ~f:(invoke ~still_selected f)
+      ~deliver:(fun result ->
+        deliver_current ~still_selected ~apply (process result);
+        Effect.Ignore)
+      ~on_refused:(fun () ->
+        deliver_current ~still_selected ~apply (Error (interrupted ())))
+  in
+  let write ~still_selected intent ~record ~apply =
+    t.owned.commands <- t.owned.commands + 1;
+    let finish result =
+      t.owned.commands <- t.owned.commands - 1;
+      record result;
+      publish t;
+      deliver_current ~still_selected ~apply result
+    in
+    run
+      t.owned
+      ~f:(invoke ~still_selected (fun client -> Schedules.Client.command client intent))
+      ~deliver:(fun result ->
+        finish (process result);
+        Effect.Ignore)
+      ~on_refused:(fun () -> finish (Error (interrupted ())))
+  in
+  { selection
+  ; visible =
+      (fun () ->
+        current t && Inspector_state.section_visible (D.Entry.inspector t.draft) Schedules)
+  ; writer =
+      (fun () ->
+        t.editable
+        && can_show_draft t
+        && (not (Desktop_session.awaiting_work (local t)))
+        && (not t.owned.submitting)
+        && Int.equal t.owned.commands 0)
+  ; changed = (fun () -> publish t)
+  ; read
+  ; write
+  }
+;;
+
+let observe_schedules t = Schedules.observe t.schedules (schedules_access t)
+let schedules t = t.schedules, schedules_access t
+
+let can_inspect_schedules t =
+  match
+    Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding:t.binding
+    |> Result.bind ~f:Controller.Selected.recurrences
+  with
+  | Ok controls -> Schedules.Client.supports_inspection controls
+  | Error _ -> false
+;;
+
 let note_access t : Notes.access =
   let open Result.Let_syntax in
   let selected ~still_selected =
@@ -1915,6 +2024,7 @@ let inspector t observation =
       observe_prompt_upgrade t;
       observe_instructions t;
       observe_runs t;
+      observe_schedules t;
       observe_recovery_notes t;
       observe_context_windows t;
       publish t)
@@ -1946,6 +2056,7 @@ let command_context t =
     let%map command = Controller.command_observation controller ~binding:t.binding in
     let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
     let sections = Commands.Section.Set.of_list [ Details; Runs; Skills; Recovery ] in
+    let sections = if can_inspect_schedules t then Set.add sections Schedules else sections in
     let has_saved_user_history = has_saved_user_history fields in
     let provider_ready =
       P.Session_configuration_options.equal_readiness
@@ -2051,6 +2162,7 @@ let open_command_section t section ~from_draft =
       observe_prompt_upgrade t;
       observe_instructions t;
       observe_runs t;
+      observe_schedules t;
       observe_recovery_notes t;
       observe_context_windows t;
       publish t))

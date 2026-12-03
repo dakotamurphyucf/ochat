@@ -1,3 +1,5 @@
+val receipt : host:string -> Agent_protocol.Run_query.View.t -> 'action Gpuio.View.t
+
 val rows
   :  Desktop_conversation.t
   -> compact:bool

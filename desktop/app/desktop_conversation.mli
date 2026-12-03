@@ -181,6 +181,8 @@ val context_windows : t -> Desktop_context_windows.t * Desktop_context_windows.a
 val observe_instructions : t -> unit
 val instructions : t -> Desktop_instructions.t * Desktop_instructions.access
 val observe_runs : t -> unit
+val observe_schedules : t -> unit
+val schedules : t -> Desktop_schedules.t * Desktop_schedules.access
 val runs : t -> Desktop_runs.t * Desktop_runs.access
 val configuration : t -> Ochat_desktop_conversation.Conversation_configuration.t
 val observe_prompt_upgrade : t -> unit

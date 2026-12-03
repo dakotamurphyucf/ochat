@@ -390,7 +390,13 @@ let conversation
           (Desktop_runs_view.rows
              mounted
              ~compact:(Workbench.Layout.compact context.layout))
-      | Goals | Schedules -> None
+      | Schedules ->
+        Some
+          (Desktop_schedules_view.rows
+             mounted
+             ~compact:(Workbench.Layout.compact context.layout)
+             ~named:(Option.is_some (State.named_profile t mounted)))
+      | Goals -> None
     in
     Conversation.render
       ~delivery_actions:(Mounted.send_shelf_actions mounted ~width ~new_session)
@@ -450,6 +456,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let history_sheet = Desktop_history_sheet.component t ~window ~changes graph in
   let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let run_sheet = Desktop_run_sheet.component t ~window ~changes graph in
+  let schedule_sheet = Desktop_schedule_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
   let studio = State.studio t in
@@ -588,6 +595,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and history_sheet = history_sheet
     and pending_sheet = pending_sheet
     and run_sheet = run_sheet
+    and schedule_sheet = schedule_sheet
     and studio_files = studio_files
     and organize = organize in
     fun ~layout ~resources ->
@@ -671,7 +679,9 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                     (pending_sheet ~compact)
                     (Option.first_some
                        (run_sheet ~compact)
-                       (Option.first_some upgrade (Option.first_some notes rollover)))))
+                       (Option.first_some
+                          (schedule_sheet ~layout ~resources)
+                          (Option.first_some upgrade (Option.first_some notes rollover))))))
           | Library | Runtime_hosts -> None
         in
         (match route_sheet with

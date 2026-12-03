@@ -14708,6 +14708,8 @@ module Occurrence_id : sig
     { definition : Definition_id.t
     ; slot : int64
     }
+
+  val equal : t -> t -> bool
 end
 
 module Nominal : sig
