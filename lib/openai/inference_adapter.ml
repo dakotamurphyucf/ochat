@@ -403,3 +403,10 @@ let create
     ~open_session
     ()
 ;;
+
+module For_testing = struct
+  let request_inputs profile request =
+    let%map.Result prepared = Inference_input.prepare profile request in
+    D.Prepared.request prepared |> Responses_codec.Request.input
+  ;;
+end

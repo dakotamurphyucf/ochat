@@ -129,7 +129,7 @@ let request_inputs ~request_guidance request =
         ~defaults:[]
       |> Or_error.ok_exn
     in
-    Openai.Inference_input.prepare profile request
+    Openai.Inference_adapter.For_testing.request_inputs profile request
     |> Result.map_error ~f:(fun error ->
       Sexp.to_string_hum
         [%sexp
@@ -139,8 +139,6 @@ let request_inputs ~request_guidance request =
         , (List.length (R.history request) : int)
         , (List.length (R.tools request) : int)])
     |> Result.ok_or_failwith
-    |> D.Prepared.request
-    |> Openai.Responses_codec.Request.input
     |> List.map ~f:Res.Item.t_of_jsonaf
 ;;
 
