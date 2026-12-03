@@ -241,13 +241,17 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             receipt = admitted["result"]["receipt"]
             child_id = receipt["child"]["session_id"]
             parent_id = offered["parent"]["session"]["session_id"]
-            run_id = receipt["phase"]["admission"]["run_id"]
+            child_admission = receipt["phase"]["admission"]
+            run_id = child_admission["run_id"]
             assert child_id != parent_id
+            assert child_admission["source"]["script_id"] == "worker_lifecycle"
+            assert receipt["original"]["key"] == admitted["params"]["intent"]["key"]
             assert receipt["child"]["server_id"] == offered["parent"]["session"]["server_id"]
             restored = facts["receipts"][-1]
             assert restored["params"]["original"] == receipt["original"]
             assert restored["result"]["receipt"] == receipt
             assert seen(parent_id) and seen(child_id) and seen(run_id)
+            assert seen(actual[:32]) and seen(actual[32:])
             capture("receipt")
 
             click("Open child Run")
