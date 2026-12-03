@@ -23,6 +23,7 @@ REMOTE = "Review the daemon workspace"
 LOCAL_DRAFT = "Keep this draft on This Mac."
 REMOTE_DRAFT = "Keep this draft with the original Build host approval."
 ALTERNATE_DRAFT = "Keep this draft with the alternate approval only."
+HOLD_REMOTE = "Keep this remote operation running when OChat closes."
 TOKEN_WRITER = "fixture-daemon-conversation"
 TOKEN_READER = runtime_hosts.CREDENTIALS["read"]
 
@@ -55,6 +56,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
     child = session.launch(binary, run_dir, env, "borrowed", size, sandbox)
     dimensions = {}
     pairing = False
+    busy_send_retried = False
 
     def capture(name):
         bounds = window_dimensions(mac)
@@ -162,17 +164,36 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         assert "approved replacement verified de novo" in replacement
 
     def send_remote(index, text):
+        nonlocal busy_send_retried
         session.set_field(mac, "Message", "AXTextArea", text)
-        press(mac, child, "Send")
         admission = daemon_dir / f"provider-request-{index}"
+        assert not admission.exists(), "Unexpected provider call before pressing Send"
+        press(mac, child, "Send")
+        if index == 2:
+            def initial_outcome():
+                if admission.is_file():
+                    return "admitted"
+                if (contains(mac, "Message was not sent")
+                        and contains(mac, "session lifecycle is already reserved")
+                        and enabled(mac, "Send") and draft(text)):
+                    return "busy"
+                return None
+
+            # This exact host Conflict occurs before the command claims an
+            # idempotency key. An unknown outcome must go through Check receipt.
+            if wait(initial_outcome, "the first reconnect Send outcome", child, timeout=25) == "busy":
+                capture("send-busy-draft-retained")
+                assert not admission.exists(), "Rejected Send reached the provider"
+                press(mac, child, "Send")
+                busy_send_retried = True
         wait(admission.is_file, f"the exact remote provider call {index}", child, timeout=25)
         items = json.loads(admission.read_text())
-        user = [item["content"] for item in items if item.get("role") == "user"][-1]
-        received = user if isinstance(user, str) else "".join(
-            part.get("text", "") for part in user
-        )
-        if received != text:
-            raise RuntimeError("The borrowed runtime received different composer bytes")
+        user_inputs = [
+            content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
+            for content in (item["content"] for item in items if item.get("role") == "user")
+        ]
+        if not user_inputs or user_inputs[-1] != text or user_inputs.count(text) != 1:
+            raise RuntimeError("The borrowed runtime did not receive exactly one matching message")
 
     def release_remote(index):
         (daemon_dir / f"release-{index}").touch()
@@ -270,7 +291,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              "explicit reattachment restores the exact approval's draft and transcript", child)
         capture("reconnected-conversation")
 
-        send_remote(2, "Keep this remote operation running when OChat closes.")
+        send_remote(2, HOLD_REMOTE)
         session.set_field(mac, "Message", "AXTextArea", REMOTE_DRAFT)
 
         # Another process uses the normal durable store, while this app and its
@@ -332,6 +353,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         reveal_control(mac, child, "Export text")
         text = save_transcript(mac, child, run_dir)
         assert "Borrowed host completed operation 1." in text
+        assert text.count(HOLD_REMOTE) == 1, "Expected one committed message after reconnect"
         assert all(draft not in text for draft in (LOCAL_DRAFT, REMOTE_DRAFT, ALTERNATE_DRAFT))
         replace_approval()
         wait(lambda: contains(mac, "Session unavailable")
@@ -371,6 +393,9 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         open_named_session(readonly=True, in_library=True)
         wait(lambda: contains(mac, "Borrowed host completed operation 2."),
              "the independently owned remote turn completed after app Quit", child, timeout=25)
+        assert {path.name for path in daemon_dir.glob("provider-request-*")} == {
+            "provider-request-1", "provider-request-2",
+        }, "Unexpected additional remote operation"
         capture("retained-after-quit")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
@@ -398,6 +423,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "authorizedReadOnlyModelConfiguration": True,
         "openedDetailsAutomatically": size[0] >= 1280,
         "busyPairingRetainedReviewAndRetry": contended_pairing,
+        "busySendRetriedAfterReconnect": busy_send_retried,
     }
 
 
