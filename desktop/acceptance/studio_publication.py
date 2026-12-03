@@ -170,6 +170,18 @@ def local_root(mac, child, compact):
     library.press(mac, child, f"Open {ROOT}")
 
 
+def verify_compact_editor(mac, child):
+    from test_gallery import element_rect
+
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        _, _, _, height = element_rect(mac, editor)
+    assert height >= 310, ("compact Studio editing area", height)
+    assert not find(mac, "Open working copy…", "AXButton")
+    wait(lambda: find(mac, f"Back to {SESSION}", "AXButton")
+         or find(mac, "Return to session", "AXButton"), "the original return action", child)
+    return height
+
+
 def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
     if not find(mac, "Capture saved sources", "AXButton"):
         library.press(mac, child, "Toggle agent definition")
@@ -306,18 +318,27 @@ def drive(binary, path, size, endpoint, daemon_root, fixture_binary, faults, all
         assert (local / ROOT).read_text() == EDITED_ROOT, "publishing wrote a newer draft to disk"
         assert (local / UTILITY).read_text() == EDITED_UTILITY
         assert (remote / ROOT).read_bytes() == ROOT_BYTES and (remote / UTILITY).read_bytes() == UTILITY_BYTES
+        editor_height = verify_compact_editor(mac, child) if compact else None
         if compact and not find(mac, "Check published bundle", "AXButton"):
             library.press(mac, child, "Toggle agent definition")
+            wait(lambda: session.transcript_contains(mac, f"Working copy “{PACKAGE}” on Local folder."),
+                 "the actual working-copy provenance in the compact inspector", child)
         library.press(mac, child, "Check published bundle")
         wait(lambda: session.transcript_contains(mac, "Check passed"), "real Check on rebound Project", child)
         screenshot(mac, path / "published-check.png", title=TITLE)
         if compact and find(mac, "Hide Agent definition", "AXButton"):
-            library.press(mac, child, "Hide Agent definition")
+            studio_files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
+            studio_files.action(mac, child, "Open working copy…")
+            wait(lambda: session.focused(mac, "Cancel", "AXButton"),
+                 "the working-copy chooser remains in File actions", child)
+            library.press(mac, child, "Cancel")
+            studio.expect_editor(mac, child, NEWER)
 
         return {"size": list(size), "members": sorted(exact_members), "wire": faults.events,
                 "sourceUnchanged": True, "newerDraftPreserved": True,
                 "collisionPreserved": True, "oldApprovalRetired": compact,
-                "rebindDeniedThenAuthorized": allow_rebind is not None}
+                "rebindDeniedThenAuthorized": allow_rebind is not None,
+                "compactEditorHeight": editor_height}
     except Exception:
         if mac and child.poll() is None:
             try:
