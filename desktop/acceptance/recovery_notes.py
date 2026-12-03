@@ -3,7 +3,9 @@
 
 import argparse
 from contextlib import redirect_stdout
+import json
 from pathlib import Path
+import queue
 import sys
 import time
 
@@ -78,6 +80,31 @@ def close_if_open(mac, child):
         library.press(mac, child, "Close inspector")
 
 
+def await_written(mac, child, arrivals, original):
+    approved = False
+
+    def continued():
+        nonlocal approved
+        try:
+            return arrivals.get_nowait()
+        except queue.Empty:
+            if (not approved and session.enabled_button(mac, "Allow once")
+                    and session.transcript_contains(mac, "recovery_note_write")):
+                library.press(mac, child, "Allow once")
+                approved = True
+            return None
+
+    reply = session.wait(continued, "the exact recovery note write result", child, timeout=30)
+    for item in reply.body["input"]:
+        if item.get("type") == "function_call_output" and item["call_id"] == (
+            f"fixture-tool-call-{original.number}-0"
+        ):
+            outcome = json.loads(item["output"])
+            assert outcome == {"type": "complete", "value": None}, list(outcome)
+            return reply
+    raise AssertionError("No exact provider tool receipt")
+
+
 def drive_local(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli):
     from test_agent_chat import Mac
 
@@ -92,8 +119,10 @@ def drive_local(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli)
     try:
         mac = Mac(child.pid, child)
         session.connect_local(mac, child, workspace, definition, expected="New session")
-        for name in (RECIPIENT, OTHER, SOURCE):
+        session.create_saved(mac, child, RECIPIENT)
+        for name in (OTHER, SOURCE):
             close_if_open(mac, child)
+            session.open_library(mac, child)
             session.create_saved(mac, child, name)
         first = session.send_message(mac, child, arrivals, "Write the private recovery note.")
         assert any(tool.get("name") == "recovery_note_write" for tool in first.body["tools"])
@@ -104,7 +133,7 @@ def drive_local(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli)
             }),
             stream.complete(),
         ))
-        continued = session.await_request(arrivals, child)
+        continued = await_written(mac, child, arrivals, first)
         continued.perform(lambda stream: (stream.message(WRITTEN, finalize=True), stream.complete()))
         session.wait(lambda: contains(WRITTEN), "the completed real provider turn", child)
 
@@ -198,8 +227,82 @@ def drive_local(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli)
             "noInferenceDuringOperatorActions": True}
 
 
+def drive_named(binary, output, dimensions, sandbox, endpoint, set_online, *, cli):
+    from test_agent_chat import Mac
+    import runtime_hosts
+
+    recipient = "Borrowed recovery note recipient"
+    text = "Only this selected borrowed conversation can read the fixture note."
+    host = "Recovery fixture host"
+    root, environment, *_ = session.setup_run(
+        output, "http://127.0.0.1:1", dimensions, "borrowed-notes", cli=cli)
+    credential = root / "recovery-runtime.token"
+    runtime_hosts.replace_credential(credential, "read")
+    child = session.launch(binary, root, environment, "borrowed", dimensions, sandbox)
+    try:
+        mac = Mac(child.pid, child)
+        contains = lambda label: session.transcript_contains(mac, label)
+        runtime_hosts.activate(mac, child)
+        runtime_hosts.pair_form(mac, child, credential, endpoint)
+        session.set_field(mac, "Profile name", "AXTextField", host)
+        library.press(mac, child, "Review pairing")
+        session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
+                     "the explicit credential review", child)
+        library.press(mac, child, "Confirm pairing")
+        session.wait(lambda: contains(f"{host} paired")
+                     and not session.find(mac, "Profile name", "AXTextField"),
+                     "the saved runtime approval", child)
+        library.enter_library(mac, child)
+        library.choose(mac, child, "Runtime host", host)
+        library.press(mac, child, recipient)
+        session.wait(lambda: contains(recipient) and contains(host)
+                     and session.enabled_button(mac, "Session inspector"),
+                     "the verified borrowed recipient is mounted", child)
+        recovery(mac, child)
+        visible(mac, child, "Shared with this session")
+        assert not contains(text)
+        assert not session.enabled_button(mac, "Share a note")
+        assert not session.enabled_button(mac, "Revoke share")
+        press(mac, child, "Read shared note")
+        visible(mac, child, text)
+        capture(mac, root, "borrowed-received", dimensions)
+        set_online(False)
+        session.wait(lambda: contains("Disconnected") and not contains(text)
+                     and not contains("Shared with this session"),
+                     "physical link loss clears the note and its metadata", child, timeout=30)
+        close_if_open(mac, child)
+        set_online(True)
+        library.press(mac, child, "Reconnect")
+        session.wait(lambda: contains(recipient) and not contains("Disconnected")
+                     and session.enabled_button(mac, "Session inspector"),
+                     "the same named approval is verified again", child, timeout=30)
+        recovery(mac, child)
+        visible(mac, child, "Shared with this session")
+        assert not contains(text), "Reconnect must not reopen private note contents"
+        press(mac, child, "Read shared note")
+        visible(mac, child, text)
+        capture(mac, root, "borrowed-reconnected-read", dimensions)
+        close_if_open(mac, child)
+        session.wait(lambda: not contains(text), "borrowed disclosure closed", child)
+        session.dock_quit(Mac, binary, child)
+        assert child.wait(timeout=20) == 0
+    except Exception:
+        if child.poll() is None:
+            diagnostics(mac, root, "borrowed", dimensions)
+        raise
+    finally:
+        set_online(True)
+        session.stop_owned(child)
+    return {"dimensions": dimensions, "borrowedReader": True,
+            "linkLossClearsPrivateContent": True,
+            "explicitReadAfterExactReconnect": True,
+            "borrowedMutationUnavailable": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime-fixture", type=Path)
+    parser.add_argument("--named-only", action="store_true")
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--embedded-cli", type=session.embedded_cli_path, required=True)
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
@@ -207,6 +310,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--size", action="append")
     args = parser.parse_args()
+    if args.named_only and not args.runtime_fixture:
+        parser.error("--named-only needs --runtime-fixture")
     check_host()
     package = args.package.resolve(strict=True)
     scripts = args.gpuio_scripts.resolve(strict=True)
@@ -221,12 +326,22 @@ def main():
     manifest = extract(package, extracted)
     sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile([REPO, package, scripts.parent, prefix])]
     cases = []
+    if args.runtime_fixture:
+        from loopback_link import interruptible_link
+        import runtime_hosts
     for size in args.size or ["1280x800", "390x760"]:
         dimensions = tuple(map(int, size.split("x")))
-        with serving() as (endpoint, arrivals):
-            results = drive_local(extracted / BINARY, output, endpoint, arrivals, dimensions,
-                                  sandbox, cli=args.embedded_cli)
-            cases.append(results)
+        if not args.named_only:
+            with serving() as (endpoint, arrivals):
+                cases.append(drive_local(extracted / BINARY, output, endpoint, arrivals, dimensions,
+                                         sandbox, cli=args.embedded_cli))
+        if args.runtime_fixture:
+            daemon_dir = output / f"named-{dimensions[0]}x{dimensions[1]}"
+            with (runtime_hosts.daemon(args.runtime_fixture.resolve(strict=True), daemon_dir,
+                                       mode="--serve-recovery-notes") as (endpoint, _, _),
+                  interruptible_link(endpoint) as (relay, set_online)):
+                cases.append(drive_named(extracted / BINARY, output, dimensions, sandbox,
+                                         relay, set_online, cli=args.embedded_cli))
     write_json(output / "recovery-notes.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

@@ -153,6 +153,7 @@ let provider_fixture ~sw:_ ~server_id =
 
 let with_http
       ?(post_stream = fun ~sw:_ ~inputs:_ -> failwith "unexpected provider network")
+      ?(request_guidance = false)
       ?(configure = Fn.id)
       ?profile
       ?config
@@ -168,7 +169,10 @@ let with_http
       { Daemon.default_options with
         provider_operator_factory = Some provider_fixture
       ; inference_policy =
-          Support.inference_policy ~default_model:"synthetic" ~post_stream
+          (if request_guidance
+           then
+             Support.guidance_inference_policy ~default_model:"synthetic" ~post_stream ()
+           else Support.inference_policy ~default_model:"synthetic" ~post_stream)
       }
     in
     let daemon =
@@ -1106,8 +1110,10 @@ let verify env =
 
 let serve
       ?post_stream
+      ?request_guidance
       ?configure
       ?profile
+      ?before_listening
       ?(prompt_source = "<developer>Named runtime acceptance.</developer>")
       env
       root
@@ -1116,8 +1122,10 @@ let serve
   save Eio.Path.(Eio.Stdenv.fs env / prompt) prompt_source;
   with_http
     ?post_stream
+    ?request_guidance
     ?configure
     ?profile
+    ?before_listening
     env
     ~root
     ~prompt
@@ -1162,6 +1170,18 @@ let serve_authorized_sources env root ~prepare =
   Eio.Path.mkdir ~perm:0o700 copy;
   prepare copy;
   serve ~configure env root
+;;
+
+let serve_recovery_notes env root =
+  let module Fixture = Runtime_recovery_notes_fixture in
+  let written, confirm_written = Eio.Promise.create () in
+  serve
+    ~post_stream:(Fixture.post_stream ~confirm_written)
+    ~request_guidance:true
+    ~prompt_source:Fixture.prompt
+    ~before_listening:(fun ~sw daemon -> Fixture.prepare ~sw env daemon ~written)
+    env
+    root
 ;;
 
 let serve_studio env root =
@@ -1406,6 +1426,8 @@ let () =
     match Array.to_list (Sys.get_argv ()) with
     | [ _ ] -> verify env
     | [ _; "--serve"; root ] when Filename.is_absolute root -> serve env root
+    | [ _; "--serve-recovery-notes"; root ] when Filename.is_absolute root ->
+      serve_recovery_notes env root
     | [ _; "--serve-studio"; root ] when Filename.is_absolute root ->
       serve_studio env root
     | [ _; "--serve-skills"; root ] when Filename.is_absolute root ->

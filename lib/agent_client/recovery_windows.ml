@@ -296,7 +296,10 @@ module Selected = struct
     { owned = can_read P.Recovery_note_read.feature
     ; received = can_read P.Recovery_note_delivery_control.feature
     ; read_shared = can_read P.Recovery_note_shared_read.feature
-    ; manage = can_read P.Recovery_note_read.feature && can S.note_delivery_management
+    ; manage =
+        can_read P.Recovery_note_read.feature
+        && can_read P.Recovery_note_share_control.feature
+        && can S.note_delivery_management
     }
   ;;
 

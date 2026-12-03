@@ -79,19 +79,54 @@ let formatted_expiry expires_at = P.Timestamp.to_string expires_at
 let session_identity session = P.Session_ref.session_id session |> P.Id.Session.to_string
 
 let display_disclosure controller access body disclosure ~label ~enabled =
-  match body with
-  | Model.Open (current, contents) when Model.equal_disclosure current disclosure ->
-    [ button "Close note" (fun () -> Model.close_body controller access)
-    ; snippet contents
-    ]
-  | Opening current when Model.equal_disclosure current disclosure ->
-    [ actions
-        [ text ~tone:Muted "Reading…"
-        ; button "Close note" (fun () -> Model.close_body controller access)
-        ]
-    ]
-  | Closed | Opening _ | Open _ ->
-    [ button ~enabled label (fun () -> Model.disclose controller access disclosure) ]
+  let is_current = Model.equal_disclosure disclosure in
+  let expanded, contents =
+    match body with
+    | Model.Open (current, contents) when is_current current -> true, [ snippet contents ]
+    | Opening current when is_current current -> true, [ text ~tone:Muted "Reading…" ]
+    | Closed | Opening _ | Open _ -> false, []
+  in
+  let trigger_style =
+    style
+      [ Padding (px 2.)
+      ; Min_height (px 26.)
+      ; Justify_content Start
+      ; Border_width 1.
+      ; Border_color (Color.with_opacity Theme.line 0. |> Or_error.ok_exn)
+      ; Radius 4.
+      ]
+    |> fun base ->
+    Style.with_state_exn base Focused [ fill Theme.panel; Border_color Theme.focus ]
+  in
+  let action () =
+    if expanded
+    then Model.close_body controller access
+    else Model.disclose controller access disclosure
+  in
+  let trigger =
+    View.button_with_content
+      ~key:(key "note-trigger")
+      ~style:trigger_style
+      ~disabled:(not enabled)
+      ~accessible_name:(if expanded then "Close note" else label)
+      ~on_click:action
+      (View.row
+         ~style:(style [ Gap (px 5.); Align_items Center ])
+         [ text ~tone:Muted (if expanded then "▾" else "▸"); text ~tone:Muted label ])
+    |> Or_error.ok_exn
+  in
+  [ View.disclosure_with_header
+      ~key:(key "note-disclosure")
+      ~style:(style [ Gap (px 1.) ])
+      ~header_style:(style [ Direction Row_reverse; Gap (px 0.) ])
+      ~label
+      ~expanded
+      ~hidden:Unmount
+      ~header:[]
+      ~trigger
+      contents
+    |> Or_error.ok_exn
+  ]
 ;;
 
 let owned controller access (state : Model.notes) =
@@ -171,7 +206,13 @@ let received controller access (state : Model.notes) =
 
 let rows mounted =
   let controller, access = Mounted.recovery_notes mounted in
-  let heading = key "recovery-notes-heading", title "Recovery notes" in
+  let heading =
+    ( key "recovery-notes-heading"
+    , View.column
+        ~style:
+          (style [ Border_top_width 1.; Border_color Theme.line; Padding_top (px 9.) ])
+        [ title "Recovery notes" ] )
+  in
   heading
   ::
   (match Model.present controller access with
@@ -197,7 +238,7 @@ let rows mounted =
              (not state.management_available)
              (text
                 ~tone:Muted
-                "Share and Revoke require the session’s authorized owner attachment.")
+                "Sharing requires host support and an authorized owner attachment.")
          ; (if state.uncertain
             then
               Some
@@ -375,7 +416,7 @@ let sheet mounted ~resources ~compact =
     Confirmation_sheet.create_with_content
       ~key:(key (sprintf "recovery-note-form-%d" (Model.form_id form)))
       ~title
-      ~standard:true
+      ~standard:(not destructive)
       ?subtitle
       ~width:468.
       ~body_max_height:(if compact then 310. else 420.)
