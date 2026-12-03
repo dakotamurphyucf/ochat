@@ -1326,13 +1326,14 @@ let serve_managed_runs env root =
     {|<developer>Exercise managed runs within the isolated fixture workspace.</developer>
 <tool name="append_to_file"><write path="${workspace}"/></tool>
 <script id="native_runs" language="chatml" kind="moderator" api="extensibility-v1">
-let initial_state = false
+let initial_state = 0
 let completed = `Object([
   {key = "kind"; value = `String("finish")},
   {key = "terminal"; value = `Object([{key = "kind"; value = `String("completed")}])},
   {key = "relinquish"; value = `Array([])}])
 let on_event ctx state event = match (|state, event|) with
-  | (|false, `Turn_end|) -> Task.map(Run.finish(completed), fun ignored -> true)
+  | (|0, `Turn_end|) -> Task.pure(1)
+  | (|1, `Turn_end|) -> Task.map(Run.finish(completed), fun ignored -> 2)
   | _ -> Task.pure(state)
 </script>|}
   in
@@ -1344,7 +1345,7 @@ let on_event ctx state event = match (|state, event|) with
       Some "never-approved-run.txt")
     else None
   in
-  let hold operation = Int.equal operation 1 || Int.equal operation 3 in
+  let hold operation = Int.equal operation 2 || Int.equal operation 4 in
   serve_conversation ~profile ~prompt_source ~tool_approval ~hold env root
 ;;
 

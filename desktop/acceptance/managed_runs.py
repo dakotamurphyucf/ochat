@@ -23,6 +23,7 @@ NAME = "Audit the session"
 WORKFLOW = "Review the managed run.\nCheck the notes from cafés."
 SINGLE = "Verify the separately admitted single turn."
 DRAFT = "Keep this independent conversation draft."
+WARMUP = "Begin this existing session before starting managed work."
 EDITOR = "Message for the existing session"
 START = "session.run.start"
 RECEIPT = "command.receipt"
@@ -170,8 +171,11 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         in_sidebar(mac, child, "Sessions")
         choose(mac, child, "Runtime host", HOST)
         choose_session(mac, child, NAME, "restart.workspace", "restart.prompt")
-        if enabled("Start"):
-            click("Start")
+        session.set_field(mac, "Message", "AXTextArea", WARMUP)
+        click("Send")
+        wait(lambda: provider_inputs(daemon, 1)[-1:] == [WARMUP]
+             and seen("Borrowed host completed operation 1."),
+             "the existing session entered its normal running lifecycle")
         session.set_field(mac, "Message", "AXTextArea", DRAFT)
         open_runs()
         open_form()
@@ -184,7 +188,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: not enabled("Start run") and current("New run", "AXButton"),
              "Escape abandons the form and restores its invoker")
-        assert not faults.facts()["admissions"] and not provider_inputs(daemon, 1)
+        assert not faults.facts()["admissions"] and not provider_inputs(daemon, 2)
 
         open_form()
         choose(mac, child, "Mode", "Workflow")
@@ -192,7 +196,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         click("Start run")
         wait(lambda: len(faults.facts()["admissions"]) == 1 and enabled("Check receipt"),
              "genuinely admitted Run with its original reply lost")
-        wait(lambda: provider_inputs(daemon, 1)[-1:] == [WORKFLOW],
+        wait(lambda: provider_inputs(daemon, 2)[-1:] == [WORKFLOW],
              "the exact original multiline input at the controlled provider")
         capture("run-receipt-unknown")
         click("Check receipt")
@@ -200,7 +204,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         wait(lambda: bool(faults.facts()["receipts"]) and seen(first)
              and seen("native_runs"), "the recovered Run ID and exact compiled-source receipt")
         capture("run-receipt-admitted")
-        (daemon / "release-1").touch()
+        (daemon / "release-2").touch()
         wait(lambda: enabled("Go to approval") and seen("Waiting for permission"),
              "the actual permission owned by this Run")
         capture("run-waiting-approval")
@@ -216,7 +220,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         open_form()
         session.set_field(mac, EDITOR, "AXTextArea", SINGLE)
         click("Start run")
-        wait(lambda: provider_inputs(daemon, 3)[-1:] == [SINGLE] and enabled("Cancel work"),
+        wait(lambda: provider_inputs(daemon, 4)[-1:] == [SINGLE] and enabled("Cancel work"),
              "independent Single turn holds actual work")
         capture("run-cancellable")
         click("Cancel work")
@@ -238,7 +242,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         assert cancellation["session_id"] == second["params"]["session_id"]
         assert any(entry["work"]["key"] == {"kind": "operation", "id": cancellation["operation_id"]}
                    for entry in second_run["terminal_work"])
-        assert len(list(daemon.glob("provider-request-*"))) == 3
+        assert len(list(daemon.glob("provider-request-*"))) == 4
         session.dock_quit(Mac, binary, child)
         wait(lambda: current("Keep OChat open", "AXButton"), "safe Quit with private draft")
         click("Quit OChat")
