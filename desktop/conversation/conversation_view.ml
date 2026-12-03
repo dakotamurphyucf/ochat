@@ -620,12 +620,12 @@ let composer_shelf
     let enabled = Option.is_some action in
     let primary = Theme.button_style ~kind:Primary_button ~compact:false in
     let height = px (if compact then 36. else 32.) in
-    let style =
+    let button_style =
       Style.merge
         [ primary; style [ Height height; Min_height height; Max_height height ] ]
-      |> fun button_style ->
+      |> fun merged ->
       Style.with_state_exn
-        button_style
+        merged
         Disabled
         [ Opacity 1.
         ; fill (rgb 0x35384b)
@@ -633,13 +633,24 @@ let composer_shelf
         ; Foreground (Theme.color Secondary)
         ]
     in
-    View.button
+    let ink = if enabled then rgb 0x231a3c else Theme.color Secondary in
+    View.button_with_content
       ~key:(key "conversation-send")
-      ~style
+      ~style:button_style
       ~disabled:(not enabled)
       ~accessible_name:send_label
       ~on_click:(Option.value action ~default:(fun () -> Effect.Ignore))
-      (send_label ^ if queueing then "" else "  ↑")
+      (View.row
+         ~style:(style [ Gap (px 5.); Align_items Center; Justify_content Center ])
+         ([ View.text
+              ~style:(style [ Font_size 13.; Font_weight 650; Foreground ink ])
+              (send_label ^ if queueing then "" else "  ↑")
+          ]
+          @
+          if queueing
+          then [ Resources.icon resources List_end ~size:14. ~color:ink () ]
+          else []))
+    |> Or_error.ok_exn
   in
   let available label callback =
     Option.map callback ~f:(fun on_press -> Theme.button ~label ~on_press ())

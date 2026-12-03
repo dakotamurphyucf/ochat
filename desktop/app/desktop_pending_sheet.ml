@@ -62,7 +62,12 @@ let render ~compact mounted form editor =
     | Edit -> None
     | Remove ->
       Option.map (Form.original form) ~f:(fun text ->
-        Desktop_theme.text ~tone:Secondary text)
+        let subject = View.column [ Desktop_theme.text ~tone:Secondary text ] in
+        let accessibility =
+          Accessibility.create ~role:Group ~label:"Queued message to remove" ()
+          |> Or_error.ok_exn
+        in
+        View.with_accessibility subject accessibility |> Or_error.ok_exn)
   in
   let confirm_label, confirm, enabled =
     if working

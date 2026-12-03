@@ -371,13 +371,12 @@ let retire_stale_history = reconcile_history_page
 
 let queueing t =
   can_show_draft t
-  && Option.exists
-       (Desktop_session.current (local t))
-       ~f:(fun (session, mode) ->
-         match mode with
-         | P.Session.Owner_read_write | Read_write ->
-           Input_model.Timing.for_session session
-         | Read_only -> false)
+  && Option.exists (state t) ~f:(fun state ->
+    match Controller.State.view state with
+    | Ready { projection; mode = Owner_read_write | Read_write } ->
+      let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+      Input_model.Timing.for_session fields.session
+    | _ -> false)
 ;;
 
 let can_send mounted =

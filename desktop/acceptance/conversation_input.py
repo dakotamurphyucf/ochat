@@ -78,28 +78,15 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
              and session.field_equals(mac, "Message", "AXTextArea", ""),
              "deferred receipt and exact queued item with cleared composer", child)
 
-    def action_for(item, label):
-        def find_control():
-            def visit(node, depth):
-                if depth > 36:
-                    return False
-                values, children = mac.node_values(node)
-                try:
-                    if values[0] == "AXButton" and label in values[1:]:
-                        with session.retained(mac, mac.attr(node, "AXParent")) as parent:
-                            if parent and contains_descendant(mac, parent, item):
-                                mac.set(node, "AXFocused", mac.true)
-                                mac.perform(node, "AXPress")
-                                return True
-                    return any(visit(child, depth + 1) for child in children)
-                finally:
-                    for child in children:
-                        mac.release(child)
+    def open_queued_row(label):
+        wait(lambda: session.enabled_button(mac, label), label, child)
+        with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as button:
+            mac.set(button, "AXFocused", mac.true)
+            mac.perform(button, "AXPress")
 
-            with session.retained(mac, mac.window(TITLE)) as window:
-                return bool(window and visit(window, 0))
-
-        wait(find_control, f"{label} on the exact queued item", child)
+    def removal_subject():
+        with session.retained(mac, mac.find(TITLE, "Queued message to remove", "AXGroup")) as group:
+            return bool(group and contains_descendant(mac, group, REMOVED))
 
     def arm():
         wait(lambda: contains("Tool permission requested") and contains("append_to_file")
@@ -138,11 +125,13 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
         session.set_field(mac, "Message", "AXTextArea", DRAFT)
         capture("queued")
 
-        action_for(QUEUED, "Edit queued message")
+        open_queued_row("Edit pending input 1")
         wait(lambda: focused("Queued message", "AXTextArea")
              and session.field_equals(mac, "Queued message", "AXTextArea", QUEUED),
              "native edit initial focus and exact original text", child)
         session.set_field(mac, "Queued message", "AXTextArea", EDITED)
+        wait(lambda: session.field_equals(mac, "Queued message", "AXTextArea", EDITED),
+             "amended native editor content", child)
         capture("edit")
         press(mac, child, "Save queued message")
         wait(lambda: not session.find(mac, "Queued message", "AXTextArea")
@@ -150,15 +139,18 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
              and session.field_equals(mac, "Message", "AXTextArea", DRAFT),
              "real edit readback without overwriting composer draft", child)
 
-        action_for(REMOVED, "Remove queued message")
-        wait(lambda: focused("Cancel"), "safe Cancel on irreversible removal", child)
+        open_queued_row("Remove pending input 2")
+        wait(lambda: focused("Cancel") and removal_subject(),
+             "safe Cancel and the exact message to withdraw", child)
         capture("remove")
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: not session.enabled_button(mac, "Remove message") and contains(REMOVED)
-             and focused("Remove queued message"), "Escape restores the exact remove control", child)
-        action_for(REMOVED, "Remove queued message")
+             and focused("Remove pending input 2"), "Escape restores the exact remove control", child)
+        open_queued_row("Remove pending input 2")
+        wait(removal_subject, "the same exact message is still selected for withdrawal", child)
         press(mac, child, "Remove message")
-        wait(lambda: not contains(REMOVED) and not session.enabled_button(mac, "Remove message"),
+        wait(lambda: not contains(REMOVED) and not session.enabled_button(mac, "Remove message")
+             and contains("Review the previews from cafés 🧪."),
              "host removed exact deferred item", child)
 
         (daemon_dir / "release-1").touch()

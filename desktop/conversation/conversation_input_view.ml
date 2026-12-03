@@ -111,7 +111,7 @@ let timing t =
     ()
 ;;
 
-let icon_button ~resources ~compact ~label ~icon ~fallback action =
+let icon_button ~resources ~compact ~label ~icon ~key action =
   let side = if compact then 40. else 28. in
   let button_style =
     Style.merge
@@ -121,21 +121,24 @@ let icon_button ~resources ~compact ~label ~icon ~fallback action =
       ]
   in
   View.button_with_content
+    ~key
     ~style:button_style
     ~accessible_name:label
     ~on_click:(Option.value action ~default:(fun () -> Effect.Ignore))
     ~disabled:(Option.is_none action)
-    (Resources.toolbar_glyph resources icon ~fallback)
+    (Resources.icon resources icon ~size:15. ~color:(Theme.color Secondary) ())
   |> Or_error.ok_exn
 ;;
 
 let pending_card ~resources ~compact ~multiple ~position { item; edit; remove } =
   let timing = Model.Timing.pending_label item.binding in
+  let item_id = P.History.Id.to_string item.history.id in
+  let subject = if multiple then sprintf "pending input %d" position else "queued message" in
   let title =
     if multiple then sprintf "Pending input %d · %s" position timing else timing
   in
   View.row
-    ~key:(key ("queued-" ^ P.History.Id.to_string item.history.id))
+    ~key:(key ("queued-" ^ item_id))
     ~style:
       (style
          [ Padding (px 9.)
@@ -154,16 +157,16 @@ let pending_card ~resources ~compact ~multiple ~position { item; edit; remove } 
     ; icon_button
         ~resources
         ~compact
-        ~label:"Edit queued message"
+        ~key:(key ("edit-queued-" ^ item_id))
+        ~label:("Edit " ^ subject)
         ~icon:Pencil
-        ~fallback:"✎"
         edit
     ; icon_button
         ~resources
         ~compact
-        ~label:"Remove queued message"
+        ~key:(key ("remove-queued-" ^ item_id))
+        ~label:("Remove " ^ subject)
         ~icon:Close
-        ~fallback:"×"
         remove
     ]
 ;;
