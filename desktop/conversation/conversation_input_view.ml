@@ -212,6 +212,15 @@ let approval_details (request : P.Permission.t) =
     | Operation id -> "Operation " ^ P.Id.Operation.to_string id
     | Invocation id -> "Invocation " ^ P.Id.Invocation.to_string id
   in
+  let resolution =
+    Option.value_map request.resolution ~default:[] ~f:(fun resolution ->
+      [ (if Option.is_none resolution.principal_id
+         then "Resolved without an operator"
+         else "Resolved by an operator")
+      ; "Resolved " ^ P.Timestamp.to_string resolution.resolved_at
+      ]
+      @ Option.to_list resolution.reason)
+  in
   let fields =
     [ sprintf
         "Request %s · generation %d"
@@ -225,10 +234,10 @@ let approval_details (request : P.Permission.t) =
            "Expires " ^ P.Timestamp.to_string at))
     @ Option.to_list request.rationale
     @ request.effects
-    @
-    if Model.Approval.offers request Approve_once
-    then [ "Allow once applies to this invocation." ]
-    else []
+    @ resolution
+    @ (if Model.Approval.offers request Approve_once
+       then [ "Allow once applies to this invocation." ]
+       else [])
   in
   View.column
     ~style:(style [ Gap (px 3.); Min_width (px 0.) ])
@@ -253,7 +262,7 @@ let approval ~resources ~compact ~agent ~host t =
     let approved = P.Permission.equal_state request.state Approved in
     let tone = if approved then Theme.Success else Attention in
     outer
-      [ View.row
+      ([ View.row
           ~style:(style [ Align_items Center; Gap (px 8.) ])
           [ Resources.icon
               resources
@@ -263,7 +272,8 @@ let approval ~resources ~compact ~agent ~host t =
               ()
           ; text ~size:12. ~tone label
           ]
-      ]
+       ]
+       @ if t.open_details then [ approval_details request ] else [])
   | None ->
     let action_row choices =
       View.row

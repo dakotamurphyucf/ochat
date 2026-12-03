@@ -14,6 +14,7 @@ type access =
   { projection : unit -> C.Projection.t option
   ; changed : unit -> unit
   ; draft : D.t
+  ; can_show_draft : unit -> bool
   ; has_permission_receipt : P.Id.Permission.t -> bool
   ; can_write : 'a. 'a C.Reconnect.Selected.write -> bool
   ; read :
@@ -167,7 +168,8 @@ let observe t access =
 
 let form t access =
   Option.filter t.form ~f:(fun form ->
-    Option.exists (observed access) ~f:(fun shown ->
+    access.can_show_draft ()
+    && Option.exists (observed access) ~f:(fun shown ->
       Int.equal shown.fields.session.generation form.target.expected_generation))
 ;;
 
@@ -215,7 +217,9 @@ let dismiss t access form =
 let open_form t access basis view item kind =
   Effect.of_thunk (fun () ->
     if
-      Option.exists (observed access) ~f:(same_observation basis) && Option.is_none t.form
+      access.can_show_draft ()
+      && Option.exists (observed access) ~f:(same_observation basis)
+      && Option.is_none t.form
     then (
       let target = Model.Pending.target view item in
       let original =
@@ -442,7 +446,8 @@ let check_item t access form =
 let resume t access basis form =
   Effect.of_thunk (fun () ->
     if
-      Option.exists (observed access) ~f:(same_incarnation basis)
+      access.can_show_draft ()
+      && Option.exists (observed access) ~f:(same_incarnation basis)
       && Option.is_none t.form
       && Option.exists (D.pending_edit access.draft) ~f:(phys_equal form)
     then (
@@ -475,18 +480,20 @@ let present t access ~timing =
         if List.is_empty page.view.page.items
         then None
         else (
+          let can_edit_draft = access.can_show_draft () in
           let rows =
             List.map page.view.page.items ~f:(fun item ->
               let target = Model.Pending.target page.view item in
               let edit =
                 Option.bind (Model.Pending.editable_text item) ~f:(fun text ->
                   Option.some_if
-                    (access.can_write (Replace_pending (target, text)))
+                    (can_edit_draft && access.can_write (Replace_pending (target, text)))
                     (fun () -> open_form t access basis page.view item Edit))
               in
               let remove =
-                Option.some_if (access.can_write (Cancel_pending target)) (fun () ->
-                  open_form t access basis page.view item Remove)
+                Option.some_if
+                  (can_edit_draft && access.can_write (Cancel_pending target))
+                  (fun () -> open_form t access basis page.view item Remove)
               in
               { UI.item; edit; remove })
           in
@@ -507,7 +514,8 @@ let present t access ~timing =
     let review =
       Option.bind (D.pending_edit access.draft) ~f:(fun review ->
         Option.some_if
-          (Int.equal review.target.expected_generation basis.fields.session.generation)
+          (access.can_show_draft ()
+           && Int.equal review.target.expected_generation basis.fields.session.generation)
           (fun () -> resume t access basis review))
     in
     let approval = approval_access access in

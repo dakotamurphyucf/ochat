@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import redirect_stdout
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -87,6 +88,13 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
     def removal_subject():
         with session.retained(mac, mac.find(TITLE, "Queued message to remove", "AXGroup")) as group:
             return bool(group and contains_descendant(mac, group, REMOVED))
+
+    def host_timestamp(prefix):
+        with session.retained(mac, mac.find(TITLE, prefix, "AXStaticText", contains=True)) as node:
+            if node:
+                text = mac.text(node, "AXValue") or mac.text(node, "AXTitle")
+                if text and text.startswith(prefix):
+                    return datetime.fromisoformat(text.partition(" ")[2])
 
     def arm():
         wait(lambda: contains("Tool permission requested") and contains("append_to_file")
@@ -180,10 +188,18 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
              "same approved session restores only its own composer draft", child)
         send("Send", EXPIRE)
         arm()
-        wait(lambda: contains("Tool permission expired")
+        press(mac, child, "Scope and request details")
+        deadline = wait(lambda: host_timestamp("Expires 20"),
+                        "the second offer's host deadline", child)
+        wait(lambda: contains("Tool permission denied")
+             and contains("Resolved without an operator")
+             and contains("no permission responder is available")
              and not session.enabled_button(mac, "Deny"),
-             "actual host expiry removes authority to answer", child, timeout=25)
-        capture("approval-expired")
+             "host deadline fallback denies and removes authority to answer", child, timeout=25)
+        settled = wait(lambda: host_timestamp("Resolved 20"),
+                       "the second offer's authoritative resolution time", child)
+        assert settled >= deadline, "The unattended decision predates the offered host deadline"
+        capture("approval-timeout-fallback")
         assert not (daemon_dir / "expired-marker.txt").exists()
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
@@ -202,7 +218,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
 
     return {
         "requestedContentSize": list(size), "windowDimensions": dimensions,
-        "offeredDenialAndExpiry": True, "scopedSheetFocus": True,
+        "offeredDenialAndHostDeadlineFallback": True, "scopedSheetFocus": True,
         "actualBothTimingChoicesAndDeferredReceipts": True,
         "exactEditedTextAdoptedAndRemovedTextAbsent": True,
         "sameOriginComposerDraft": True,

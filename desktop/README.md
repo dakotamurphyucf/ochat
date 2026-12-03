@@ -104,9 +104,10 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 The Conversation input drive qualifies the real host approval and pending
 input paths on this same extracted package. An isolated loopback daemon
 offers an actual tool permission. Native controls deny one request and
-observe host expiry of another. The drive sends both queue timings, edits an
-exact deferred message, checks that the host adopts the updated bytes and
-verifies a separately removed message stays out of inference. It checks
+observe the host's deadline fallback denying another. The drive sends both
+queue timings, edits an exact deferred message, checks that the host adopts
+the updated bytes and verifies a separately removed message stays out of
+inference. It checks
 native sheet focus and preserves the original composer draft when returning
 from Sessions. The daemon only uses synthetic provider output and temporary
 workspaces.

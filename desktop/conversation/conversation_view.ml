@@ -557,19 +557,30 @@ let operation_status view projection composer : (string * Theme.tone) option =
   | _ -> None
 ;;
 
-let notice_view (notice : notice) =
+let notice_view ~resources (notice : notice) =
   let detail, _ = Conversation_rows.preview notice.detail ~bytes:512 in
+  let border, background, icon =
+    match notice.tone with
+    | Theme.Secondary -> Theme.line, Theme.panel, Resources.Icon.List_end
+    | Success -> Theme.line, Theme.panel, Circle_check
+    | Primary | Muted | Accent | Attention | Danger ->
+      rgb 0x72635d, rgb 0x2c2a32, Circle_alert
+  in
   View.column
     ~style:
       (style
          [ Padding (px 9.)
          ; Gap (px 3.)
          ; Border_width 1.
-         ; Border_color (rgb 0x72635d)
-         ; Radius 7.
-         ; fill (rgb 0x2c2a32)
+         ; Border_color border
+         ; Radius 10.
+         ; fill background
          ])
-    [ Theme.text ~size:12.5 ~weight:650 ~tone:notice.tone notice.title
+    [ View.row
+        ~style:(style [ Align_items Center; Gap (px 9.) ])
+        [ Resources.icon resources icon ~size:17. ~color:(Theme.color notice.tone) ()
+        ; Theme.text ~size:13. ~weight:650 ~tone:notice.tone notice.title
+        ]
     ; Theme.text ~size:12. ~tone:Secondary detail
     ]
 ;;
@@ -759,7 +770,7 @@ let composer_shelf
       ~style:
         (style [ Width (pc 100.); Max_width (px 725.); Gap (px 7.); Min_width (px 0.) ])
       (Option.to_list status
-       @ List.map notices ~f:notice_view
+       @ List.map notices ~f:(notice_view ~resources)
        @ recovery
        @ Option.to_list
            (Option.map input.review ~f:(fun on_press ->

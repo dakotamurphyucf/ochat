@@ -104,9 +104,15 @@ let present t access fields =
   let terminal =
     List.filter terminal ~f:(fun offer ->
       List.mem t.observed_pending offer.id ~equal:P.Id.Permission.equal)
+    |> List.max_elt ~compare:(fun first second ->
+      let resolved_at (offer : P.Permission.t) =
+        Option.value_map offer.resolution ~default:offer.created_at ~f:(fun resolution ->
+          resolution.resolved_at)
+      in
+      P.Timestamp.compare (resolved_at first) (resolved_at second))
   in
   List.map
-    (List.take pending 8 @ List.take terminal 1)
+    (List.take pending 8 @ Option.to_list terminal)
     ~f:(fun request ->
       let is_open () = Option.exists t.expanded ~f:(P.Id.Permission.equal request.id) in
       { UI.request

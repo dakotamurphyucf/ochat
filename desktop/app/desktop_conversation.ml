@@ -28,6 +28,10 @@ type notice =
   ; tone : Desktop_theme.tone
   }
 
+type feedback =
+  | General of notice
+  | Deferred of P.Method_result.Send_message.t
+
 type submission =
   { draft : D.Entry.t
   ; edit : D.Entry.edit
@@ -45,7 +49,7 @@ type owned =
   ; changed : unit -> unit
   ; describe_error : P.Error.t -> string
   ; mutable view : t option
-  ; mutable notice : notice option
+  ; mutable notice : feedback option
   ; mutable submitting : bool
   ; mutable uncertain_submission : submission option
   ; mutable commands : int
@@ -161,7 +165,7 @@ let publish t = t.owned.changed ()
 let id t = t.id
 
 let set_notice owned ~title ~tone detail =
-  owned.notice <- Some { title; detail; tone };
+  owned.notice <- Some (General { title; detail; tone });
   owned.changed ()
 ;;
 
@@ -295,6 +299,24 @@ let renew owned session =
   previous
 ;;
 
+let feedback t view =
+  match t.owned.notice, view with
+  | Some (General notice), _ -> Some notice
+  | Some (Deferred receipt), Controller.State.Ready { projection; _ } ->
+    let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+    let pending =
+      List.exists fields.deferred_entries ~f:(fun entry ->
+        P.History.Id.equal entry.id receipt.history_id)
+    in
+    Option.some_if
+      (pending || Int64.(fields.latest_event_sequence < receipt.mutation.latest_event_sequence))
+      { title = "Message queued"
+      ; detail = "The host accepted this message into its queue."
+      ; tone = Secondary
+      }
+  | Some (Deferred _), _ | None, _ -> None
+;;
+
 let notice t =
   match state t with
   | None -> None
@@ -308,8 +330,8 @@ let notice t =
              "To write here, send or clear an unsent draft in another conversation."
          ; tone = Attention
          }
-     | _ ->
-       (match t.owned.notice, t.owned.uncertain_submission with
+     | view ->
+       (match feedback t view, t.owned.uncertain_submission with
         | None, Some _ ->
           let detail =
             if List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send
@@ -595,12 +617,9 @@ let submit_with_observation t submission ~window ~deferred =
               (match receipt.disposition with
                | Started -> ()
                | Deferred ->
+                 owned.notice <- Some (Deferred receipt);
                  deferred ();
-                 set_notice
-                   owned
-                   ~title:"Message queued"
-                   ~tone:Secondary
-                   "The host accepted this message into its queue.");
+                 owned.changed ());
               clear_submission owned original
             | Ok (Some Send_unverified) when original.sent ->
               clear_submission owned original
@@ -935,6 +954,7 @@ let input_access t : Input_workflow.access =
   { projection = current_projection
   ; changed = (fun () -> publish t)
   ; draft = t.draft
+  ; can_show_draft = (fun () -> can_show_draft t)
   ; has_permission_receipt =
       (fun id ->
         Option.exists (state t) ~f:(fun observed ->
