@@ -1864,8 +1864,7 @@ let goals_access t : Goals.access =
   ; reveal_run =
       (fun id ->
         Goals.hide t.goals;
-        Inspector_state.open_section inspector Runs ~from_draft:false;
-        Runs.reveal t.runs (runs_access t) id)
+        reveal_run t id)
   ; read =
       (fun ~still_selected action ~apply ->
         let invoke () = Result.bind (select ~still_selected) ~f:action in
