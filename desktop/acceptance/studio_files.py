@@ -166,18 +166,42 @@ def exercise_files(mac, child, folder, output, width):
 
 
 def exercise_capture(mac, child, project, width):
+    from test_gallery_desktop_macos import panel_key
+
     narrow = width <= 510
     open_local(mac, child, project)
     studio.reopen_explorer(mac, child, compact=narrow)
     library.press(mac, child, "Select Project chatml.project.json")
     if narrow:
-        from test_gallery_desktop_macos import panel_key
         panel_key(mac, KEY_ESCAPE)
-    action(mac, child, "Capture saved sources")
-    if narrow:
-        library.press(mac, child, "Toggle Agent definition")
+        library.press(mac, child, "Toggle agent definition")
+    library.choose(mac, child, "Project entry", "main")
+    library.press(mac, child, "Capture saved sources")
     wait(lambda: session.transcript_contains(mac, "3 saved sources"),
          "the complete saved declaration, entry and helper", child)
+    if narrow:
+        panel_key(mac, KEY_ESCAPE)
+    studio.choose_boundary(mac, child, "Studio runtime", studio.HOME, "This Mac")
+    studio.reopen_explorer(mac, child, compact=narrow)
+    library.choose(mac, child, "Source root", "Root 1")
+    if narrow:
+        panel_key(mac, KEY_ESCAPE)
+        library.press(mac, child, "Toggle agent definition")
+
+    # A change to a non-entry source must prevent preparation for the host.
+    helper = project / "src/helpers.chatml"
+    saved_helper = helper.read_bytes()
+    helper.write_bytes(saved_helper + b"let changed = 1\n")
+    try:
+        label = f"Verify saved Project · {project.name}"
+        library.press(mac, child, label)
+        wait(lambda: session.transcript_contains(mac, "differs from the saved working copy"),
+             "the runtime refusal of a different member inventory", child)
+        assert not find(mac, "Verified for Developer")
+    finally:
+        helper.write_bytes(saved_helper)
+    library.press(mac, child, label)
+    wait(lambda: find(mac, "Verified for Developer"), "the exact runtime capture", child)
 
 
 def drive(binary, path, dimensions, endpoint, arrivals):
@@ -223,7 +247,7 @@ def drive(binary, path, dimensions, endpoint, arrivals):
         assert child.wait(timeout=20) == 0
         assert arrivals.empty()
         return {"requested": dimensions, "actual": measured, **result,
-                "saved_capture_member_count": 3, "provider_calls": 0}
+                "saved_capture_member_count": 3, "authorized_run_capture": True, "provider_calls": 0}
     except Exception:
         if mac and child.poll() is None:
             screenshot(mac, path / "failure.png", title=TITLE)

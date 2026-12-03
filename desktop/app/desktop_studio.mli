@@ -72,6 +72,8 @@ type view = private
   ; local : (string * int) option
   ; local_project : local_project option
   ; saved : Saved.t option
+  ; saved_projects : (string * int) list
+  ; prepared : Studio_testing.Run_capture.Summary.t option
   ; roots : Read.Root.t list
   ; root : Read.Root.t option
   ; directory : string option
@@ -105,6 +107,7 @@ val select_entry : t -> string option -> unit Bonsai.Effect.t
 val select_environment : t -> string option -> unit Bonsai.Effect.t
 val can_capture : t -> bool
 val capture_saved : t -> unit Bonsai.Effect.t
+val prepare_saved : t -> int -> unit Bonsai.Effect.t
 val open_project : t -> unit Bonsai.Effect.t
 
 val open_captured

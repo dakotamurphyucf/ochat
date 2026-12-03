@@ -191,9 +191,13 @@ writing that inode. Studio cannot recover later writes to it once the verified
 displaced object is removed.
 
 **Capture saved sources** reobserves the complete bounded saved member set,
-including the selected Project declaration, target and environment. Compare
-that selection before running it through an authorized host. Editor drafts are
-separate from the saved capture.
+including the selected Project declaration, target and environment. To prepare
+one saved Project entry for Developer work, choose an authorized **Studio
+runtime** and **Source root**, then select **Verify saved Project** in Agent
+definition. Studio checks that the runtime has captured the same manifest and
+every saved source, along with the selected entry and environment. A mismatch
+requires fresh review. Editor drafts are separate from the saved capture.
+Developer commands still require the runtime's authorization for that operation.
 
 For a remote source closure, use the bundle methods:
 

@@ -13,17 +13,24 @@ type selection =
   | Standalone of Path.t
   | Project of
       { manifest : Path.t
-      ; entry : string option
+      ; entry : (string * string) option
       ; requested_environment : string option
       ; effective_environment : string
       }
 
+(** A selected entry pairs its exact declared name and compiler target. *)
 val selection : t -> selection
+
 val read_project : Files.t -> Path.t -> (project, string) Result.t
 val project_name : project -> string
 val entries : project -> string list
 val environments : project -> string list
 val declaration : project -> Path.t
+
+(** Re-read the bounded working-copy root's declarations before renaming a
+    root member. Unreadable declarations cannot certify a non-entry. *)
+val check_rename : Files.t -> Path.t -> (unit, string) Result.t
+
 val standalone : Files.t -> Files.Observation.t -> (t, string) Result.t
 
 (** Reacquire complete bounded inventory twice, comparing exact source IDs,

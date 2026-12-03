@@ -10,6 +10,8 @@ module Cont = Bonsai.Cont
 module Var = Cont.Expert.Var
 module Effect = Bonsai.Effect
 module P = Agent_protocol
+module Testing = Studio_testing.Testing_service
+module Run = Studio_testing.Run_capture
 
 module Endpoint = struct
   type t =
@@ -55,11 +57,12 @@ type copy =
   ; mutable directory : string option
   ; mutable members : string list
   ; mutable project : project option
+  ; mutable prepared : (int * Studio_local_workspace.Saved.t * Run.t) option
   }
 
 type connection =
   | Connecting
-  | Ready of Sources.t * Read.Root.t list
+  | Ready of Sources.t * Read.Root.t list * Testing.t option
   | Unavailable of string
 
 type host =
@@ -204,11 +207,12 @@ let start_host t endpoint =
             ~f:(fun () ->
               let%bind client = Sources.create connection in
               let%bind roots = Sources.roots client in
+              let testing = Testing.create connection |> Result.ok in
               let%bind () = Runtime.verify endpoint.runtime in
               Scope.Expert.enqueue scope (fun () ->
                 if endpoint.current ()
                 then (
-                  host.connection <- Ready (client, roots);
+                  host.connection <- Ready (client, roots, testing);
                   publish t));
               let stop, _ = Eio.Promise.create () in
               Eio.Promise.await stop))
@@ -324,6 +328,8 @@ type view =
   ; local : (string * int) option
   ; local_project : local_project option
   ; saved : Saved.t option
+  ; saved_projects : (string * int) list
+  ; prepared : Run.Summary.t option
   ; roots : Read.Root.t list
   ; root : Read.Root.t option
   ; directory : string option
@@ -356,7 +362,8 @@ let view t =
       | None -> [], false, Some "Connect a runtime with Studio source access."
       | Some { connection = Connecting; _ } -> [], true, Some "Checking source access…"
       | Some { connection = Unavailable message; _ } -> [], false, Some message
-      | Some { connection = Ready (_, roots); busy; message; _ } -> roots, busy, message)
+      | Some { connection = Ready (_, roots, _); busy; message; _ } ->
+        roots, busy, message)
   in
   { revision = Var.get t.changes
   ; endpoints = t.available
@@ -365,6 +372,17 @@ let view t =
   ; local = local.active
   ; local_project = local.project
   ; saved = local.saved
+  ; saved_projects =
+      (match host, copy with
+       | Some { connection = Ready (_, _, Some testing); _ }, Some _
+         when Studio_saved_project.can_prepare testing -> Local.saved_projects t.local
+       | _ -> [])
+  ; prepared =
+      Option.bind copy ~f:(fun copy ->
+        Option.bind copy.prepared ~f:(fun (id, saved, capture) ->
+          Option.some_if
+            (Option.exists (Local.saved_project t.local id) ~f:(phys_equal saved))
+            (Run.summary capture)))
   ; roots
   ; root = Option.map copy ~f:(fun copy -> copy.root)
   ; directory =
@@ -420,7 +438,7 @@ let with_selected t f =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match selected t with
-       | Some ({ busy = false; connection = Ready (client, roots); _ } as host) ->
+       | Some ({ busy = false; connection = Ready (client, roots, _); _ } as host) ->
          Some (host, client, roots)
        | Some _ | None -> None))
     ~f:(function
@@ -530,7 +548,13 @@ let open_root t root =
           ~on_ok:(fun members ->
             Effect.of_thunk (fun () ->
               let copy =
-                { id = t.next_id (); root; directory = None; members; project = None }
+                { id = t.next_id ()
+                ; root
+                ; directory = None
+                ; members
+                ; project = None
+                ; prepared = None
+                }
               in
               host.copies <- copy :: host.copies;
               host.copy <- Some copy;
@@ -682,6 +706,40 @@ let open_project t =
             retire_project host client (Some project);
             copy.project <- Some { project with capture = Some capture };
             publish t)))
+;;
+
+let prepare_saved t id =
+  with_copy t (fun host _ copy ->
+    match host.connection, Local.saved_project t.local id with
+    | Ready (_, _, Some testing), Some saved when Studio_saved_project.has_entry saved ->
+      let retire capture = ignore (Run.close capture : (unit, P.Error.t) result) in
+      let still_selected () =
+        is_copy t host copy
+        && Option.exists (Local.saved_project t.local id) ~f:(phys_equal saved)
+      in
+      run
+        ~describe_error:(fun error ->
+          match error.P.Error.code with
+          | Conflict ->
+            "The host capture differs from the saved working copy. Review both versions."
+          | _ -> read_failed error)
+        ~discard:retire
+        t
+        host
+        ~f:(fun () ->
+          if still_selected ()
+          then Studio_saved_project.prepare testing ~root:copy.root saved
+          else Error (studio_unavailable "The selected saved capture changed."))
+        ~on_ok:(fun capture ->
+          Effect.of_thunk (fun () ->
+            if still_selected ()
+            then (
+              Option.iter copy.prepared ~f:(fun (_, _, previous) ->
+                retire_later host (fun () -> retire previous));
+              copy.prepared <- Some (id, saved, capture);
+              publish t)
+            else retire_later host (fun () -> retire capture)))
+    | _ -> Effect.Ignore)
 ;;
 
 let open_captured t source_id ~on_selected =

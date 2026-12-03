@@ -85,7 +85,9 @@
   ochat_desktop_ui
   studio_workspace_native
   studio_workspace_files
-  studio_workspace_sources)
+  studio_workspace_sources
+  studio_saved_project
+  studio_testing)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))
 

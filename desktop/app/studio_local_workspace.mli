@@ -59,6 +59,8 @@ val select_entry : t -> string option -> unit Bonsai.Effect.t
 val select_environment : t -> string option -> unit Bonsai.Effect.t
 val can_capture : t -> bool
 val capture_saved : t -> unit Bonsai.Effect.t
+val saved_project : t -> int -> Saved.t option
+val saved_projects : t -> (string * int) list
 
 type view = private
   { copies : (string * int) list

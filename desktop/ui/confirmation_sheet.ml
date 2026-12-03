@@ -50,6 +50,7 @@ let create_with_content
       ~content
       ?(cancel_label = "Cancel")
       ?(promote_cancel = false)
+      ?(focus_cancel = false)
       ~cancel
       ~confirm_label
       ~confirm
@@ -174,7 +175,7 @@ let create_with_content
   (* The first native focus candidate stays the safe action, including when
      it is drawn at the trailing edge. *)
   let cancel_config =
-    if host_access && not standard
+    if (host_access || promote_cancel || focus_cancel) && not standard
     then (
       let order = Tab_order.create ~index:(-1) () |> Or_error.ok_exn in
       Some (Button.Config.create ~focus:(Focusable order) ()))

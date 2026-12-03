@@ -582,8 +582,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           match State.last_route t with
           | Studio _ ->
             Option.first_some
-              (studio_files.sheet ~compact)
-              (Studio_editor_view.close_sheet (State.studio t) ~compact)
+              (studio_files.sheet ~resources ~compact)
+              (Studio_editor_view.close_sheet (State.studio t) ~resources ~compact)
           | Conversation _ | Selected_conversation _ ->
             Option.first_some (history_sheet ~compact) (pending_sheet ~compact)
           | Library | Runtime_hosts -> None

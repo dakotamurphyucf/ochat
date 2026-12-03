@@ -182,6 +182,10 @@ let%expect_test
              | Error error -> failwith error
            in
            let project = Saved.read_project files (member project) |> string_result in
+           printf
+             "%B %B\n"
+             (Result.is_ok (Saved.check_rename files (member "New.chatmd")))
+             (Result.is_error (Saved.check_rename files (member "main.chatml")));
            let capture () =
              Saved.capture files project ~entry:(Some "main") ~environment:None
            in
@@ -229,6 +233,7 @@ let%expect_test
     (Unsupported_kind Unchanged)
     (Unsupported_kind Unchanged)
     (Unsupported_kind Unchanged)
+    true true
     chatml.project.json, helper.chatml, main.chatml true
     true
     true true

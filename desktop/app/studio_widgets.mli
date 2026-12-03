@@ -4,7 +4,6 @@
 val base : Gpuio.Color.t
 val toolbar : Gpuio.Color.t
 val rule : Gpuio.Color.t
-
 val heading : ?size:float -> string -> 'action Gpuio.View.t
 val choice_id : string -> Gpuio.Choice.Id.t
 
@@ -32,6 +31,11 @@ val icon
   -> Ochat_desktop_ui.Desktop_theme.tone
   -> 'action Gpuio.View.t
 
+val sheet_glyph
+  :  Ochat_desktop_ui.Resources.registered
+  -> Ochat_desktop_ui.Resources.Icon.t
+  -> 'action Gpuio.View.t
+
 val identity_key : string -> Gpuio.Key.t
 
 val glyph_button
@@ -42,7 +46,4 @@ val glyph_button
   -> (unit -> 'action)
   -> 'action Gpuio.View.t
 
-val file_icon
-  :  Ochat_desktop_ui.Resources.registered
-  -> string
-  -> 'action Gpuio.View.t
+val file_icon : Ochat_desktop_ui.Resources.registered -> string -> 'action Gpuio.View.t

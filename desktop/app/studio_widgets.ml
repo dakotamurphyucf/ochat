@@ -66,6 +66,23 @@ let icon resources glyph ~size tone =
   Resources.icon resources glyph ~size ~color:(Theme.color tone) ()
 ;;
 
+let sheet_glyph resources glyph =
+  View.row
+    ~style:
+      (css
+         [ Width (px 34.)
+         ; Height (px 34.)
+         ; Shrink 0.
+         ; Radius 8.
+         ; Align_items Center
+         ; Justify_content Center
+         ; fill (rgb 0x343147)
+         ; Border_width 1.
+         ; Border_color (rgb 0x575376)
+         ])
+    [ icon resources glyph ~size:17. Accent ]
+;;
+
 let identity_key value =
   Chatml_source.Digest.of_contents value ~checkpoint:(fun () -> ())
   |> Chatml_source.Digest.to_hex

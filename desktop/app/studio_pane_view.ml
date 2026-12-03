@@ -311,7 +311,28 @@ let inspected studio (view : Studio.view) resources =
         ])
     |> Option.to_list
   in
-  tab_rows @ source_controls @ saved_evidence
+  let runtime_capture =
+    List.map view.saved_projects ~f:(fun (name, id) ->
+      button ~enabled:(not view.busy) ("Verify saved Project · " ^ name) (fun () ->
+        Studio.act studio view (fun () -> Studio.prepare_saved studio id)))
+  in
+  let prepared =
+    Option.map view.prepared ~f:(fun summary ->
+      View.column
+        ~style:(css [ Padding (px 8.); Gap (px 6.) ])
+        [ heading "Verified for Developer"
+        ; Theme.text
+            ~size:11.
+            ~tone:Muted
+            (summary.entrypoint ^ " · " ^ summary.environment)
+        ; Theme.mono
+            ~size:10.
+            ~tone:Muted
+            (String.prefix (Chatml_source.Digest.to_hex summary.basis) 12)
+        ])
+    |> Option.to_list
+  in
+  tab_rows @ source_controls @ saved_evidence @ runtime_capture @ prepared
 ;;
 
 let close_command on_invoke =

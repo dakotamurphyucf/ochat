@@ -112,6 +112,20 @@ val open_capture
   -> entrypoint:string
   -> (Run_capture.t, Protocol.Error.t) result
 
+(** Verify the original admitted context on its exact client before retaining
+    the capture. A failure or cancellation releases the tentative context. *)
+val open_capture_checked
+  :  t
+  -> request:Protocol.Authoring.Context.Open_request.t
+  -> selection:Run_capture.Selection.t
+  -> target:Developer.Target.t
+  -> entrypoint:string
+  -> verify:
+       (Agent_client.Authoring.t
+        -> Protocol.Authoring.Context.t
+        -> (unit, Protocol.Error.t) result)
+  -> (Run_capture.t, Protocol.Error.t) result
+
 val snapshot : t -> Snapshot.t
 
 (** Logical receipt-owner identity. Disclosure still requires a new host read. *)

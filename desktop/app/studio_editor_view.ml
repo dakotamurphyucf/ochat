@@ -320,7 +320,7 @@ let component studio ~window graph =
   editors
 ;;
 
-let close_sheet studio ~compact =
+let close_sheet studio ~resources ~compact =
   let docs = Studio.documents studio in
   let projection = Studio.view studio in
   if Option.is_none projection.endpoint && Option.is_none projection.local
@@ -339,20 +339,19 @@ let close_sheet studio ~compact =
       in
       Confirmation_sheet.create_with_content
         ~key:(key (sprintf "studio-close-%d-%b" (Tab.id tab) discard))
-        ~title:(if discard then "Discard source draft?" else "Close source tab?")
+        ~title:
+          (if discard then "Discard source draft?" else "Close " ^ Tab.label tab ^ "?")
+        ~leading:(sheet_glyph resources File_text)
+        ~subtitle:description
         ~width:416.
         ~content:
           (View.column
-             ~style:(css [ Gap (px 9.) ])
-             (Theme.text ~tone:Secondary description
-              ::
-              (if discard
-               then []
-               else
-                 [ button "Discard draft…" (fun () -> Docs.review_discard docs request) ])
-             ))
+             (if discard
+              then []
+              else
+                [ button "Discard draft…" (fun () -> Docs.review_discard docs request) ]))
         ~cancel_label:"Keep editing"
-        ~promote_cancel:true
+        ~focus_cancel:true
         ~cancel:(fun () -> Docs.cancel_close docs request)
         ~confirm_label:(if discard then "Discard draft" else "Keep draft and close")
         ~confirm:(fun () ->

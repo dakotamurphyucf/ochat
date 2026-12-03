@@ -16,7 +16,7 @@ type selection =
   | Standalone of Path.t
   | Project of
       { manifest : Path.t
-      ; entry : string option
+      ; entry : (string * string) option
       ; requested_environment : string option
       ; effective_environment : string
       }
@@ -89,6 +89,23 @@ let read_project files member =
   { observed; declaration; environments }
 ;;
 
+let check_rename files member =
+  let open Result.Let_syntax in
+  let%bind root =
+    Files.list_members files ~directory:None |> Result.map_error ~f:file_error
+  in
+  List.fold_result root ~init:() ~f:(fun () candidate ->
+    if not (String.is_suffix (Path.to_string candidate) ~suffix:".project.json")
+    then Ok ()
+    else (
+      let%bind project = read_project files candidate in
+      if
+        List.exists (Project.entries project.declaration) ~f:(fun entry ->
+          Path.equal member (Project.Entry.source entry))
+      then Error "This file is a declared Project entry and cannot be renamed here."
+      else Ok ()))
+;;
+
 let make members ~selection =
   let report = Buffer.create 256 in
   let append text =
@@ -101,7 +118,12 @@ let make members ~selection =
    | Project { manifest; entry; requested_environment; effective_environment } ->
      append "project";
      append (Path.to_string manifest);
-     append (Option.value_map entry ~default:"library" ~f:(fun name -> "entry:" ^ name));
+     (match entry with
+      | None -> append "library"
+      | Some (name, target) ->
+        append "entry";
+        append name;
+        append target);
      append
        (Option.value_map requested_environment ~default:"default" ~f:(fun name ->
           "environment:" ^ name));
@@ -199,7 +221,9 @@ let capture files project ~entry ~environment =
         ~selection:
           (Project
              { manifest = declaration project
-             ; entry
+             ; entry =
+                 Option.map (Project.Selection.entry selection) ~f:(fun entry ->
+                   Project.Entry.name entry, Project.Entry.target_name entry)
              ; requested_environment = environment
              ; effective_environment =
                  Project.Selection.environment selection |> Project.Scope_spec.name

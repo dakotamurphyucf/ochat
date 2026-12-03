@@ -2,7 +2,10 @@ type action = Ochat_desktop_ui.Workbench.action
 
 type t =
   { controls : unit -> action Gpuio.View.t * action Gpuio.Command.Registry.t
-  ; sheet : compact:bool -> action Gpuio.View.t option
+  ; sheet :
+      resources:Ochat_desktop_ui.Resources.registered
+      -> compact:bool
+      -> action Gpuio.View.t option
   }
 
 val component

@@ -292,16 +292,10 @@ let open_member t member ~on_selected =
      | Ok _ | Error _ -> Effect.Ignore)
 ;;
 
-let has_declared_project (copy : local_copy) =
-  List.exists copy.members ~f:(fun member ->
-    String.is_suffix (Member.to_string member) ~suffix:".project.json")
-;;
-
 let can_rename t =
   match selected_local t, Documents.current t.documents with
   | Some copy, Some tab ->
     Option.is_none copy.directory
-    && (not (has_declared_project copy))
     && Option.exists (Documents.Tab.local tab) ~f:(fun observation ->
       let member = Files.Observation.member observation |> Member.to_string in
       Result.is_ok (Files.Name.create member))
@@ -352,19 +346,24 @@ let rename_chatmd t ~tab name ~on_result =
     let previous =
       Documents.Tab.local tab |> Option.value_exn |> Files.Observation.member
     in
-    Studio_file_edit.rename t.file_edits target name ~on_result:(fun result ->
-      let open Effect.Let_syntax in
-      let%bind () =
-        Effect.of_thunk (fun () ->
-          if Result.is_ok result
-          then (
-            let renamed =
-              Documents.Tab.local tab |> Option.value_exn |> Files.Observation.member
-            in
-            update_root_members copy ~remove:(Some previous) renamed;
-            publish t))
-      in
-      on_result result)
+    Studio_file_edit.rename
+      t.file_edits
+      target
+      name
+      ~check:Saved.check_rename
+      ~on_result:(fun result ->
+        let open Effect.Let_syntax in
+        let%bind () =
+          Effect.of_thunk (fun () ->
+            if Result.is_ok result
+            then (
+              let renamed =
+                Documents.Tab.local tab |> Option.value_exn |> Files.Observation.member
+              in
+              update_root_members copy ~remove:(Some previous) renamed;
+              publish t))
+        in
+        on_result result)
   | _ -> on_result (Error "Select a standalone ChatMD file in the working-copy root.")
 ;;
 
@@ -467,6 +466,19 @@ let capture_saved t =
     local_project_request t copy ~f:prepare ~on_ok:(fun captured ->
       copy.saved <- Some captured)
   | Some _ | None -> Effect.Ignore
+;;
+
+let saved_project t id =
+  List.find t.local_copies ~f:(fun copy -> Int.equal copy.id id)
+  |> Option.bind ~f:(fun copy -> copy.saved)
+;;
+
+let saved_projects t =
+  List.filter_map t.local_copies ~f:(fun copy ->
+    Option.bind copy.saved ~f:(fun saved ->
+      Option.some_if
+        (Studio_saved_project.has_entry saved)
+        (Studio_local_copy.name copy.folder, copy.id)))
 ;;
 
 type view =

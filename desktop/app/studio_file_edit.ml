@@ -183,9 +183,16 @@ let show_comparison t target ~problem =
   let open Effect.Let_syntax in
   let%bind read = Native.read (document target) in
   match read with
-  | Error _ -> failure t target "The current draft could not be read."
+  | Error _ ->
+    failure
+      t
+      target
+      (Option.value problem ~default:"The current draft could not be read.")
   | Ok snapshot when Value.Status.equal (status snapshot) Composing ->
-    failure t target "Finish composing text before reloading the file."
+    failure
+      t
+      target
+      (Option.value problem ~default:"Finish composing text before reloading the file.")
   | Ok snapshot ->
     job
       target
@@ -207,7 +214,7 @@ let compare_disk t target =
   use t target (fun () -> show_comparison t target ~problem:None)
 ;;
 
-let save t target =
+let save_using t target ~replace =
   use t target (fun () ->
     let open Effect.Let_syntax in
     let doc = document target in
@@ -266,10 +273,15 @@ let save t target =
         let bytes = Native.Save.contents prepared |> Value.Contents.text in
         job
           target
-          ~f:(fun () ->
-            Files.replace target.files ~expected:target.expected ~contents:bytes)
+          ~f:(fun () -> replace target.files ~expected:target.expected ~contents:bytes)
           ~received:saved))
 ;;
+
+let save t target = save_using t target ~replace:Files.replace
+
+module For_testing = struct
+  let save_using = save_using
+end
 
 let matching_backup (target : target) (backup : backup) =
   Int.equal target.copy backup.copy && Path.equal (member target) backup.member
@@ -296,6 +308,50 @@ let save_backup t target snapshot =
     true
 ;;
 
+let install_reload t (request : Review.t) observed =
+  let open Effect.Let_syntax in
+  let target = request.target in
+  let changed () =
+    failure t target "The editor changed while reloading. Review the file again."
+  in
+  let%bind latest = Native.read (document target) in
+  match latest with
+  | Ok snapshot
+    when current t target
+         && (not (Value.Status.equal (status snapshot) Composing))
+         && Value.Guard.equal
+              (Value.Snapshot.guard (value request.snapshot))
+              (Value.Snapshot.guard (value snapshot)) ->
+    let dirty = Review.dirty request in
+    if dirty && not (save_backup t target snapshot)
+    then
+      failure
+        t
+        target
+        "The draft was kept. Restore an existing backup before replacing it."
+    else (
+      let%bind result =
+        Native.reload
+          (document target)
+          ~if_unchanged:(Native.Snapshot.guard snapshot)
+          ~policy:(if dirty then Discard_local else If_clean)
+          ~contents:
+            (Value.Contents.of_string (Observed.contents observed) |> Or_error.ok_exn)
+          ~backing:(Documents.backing observed)
+      in
+      match result with
+      | Error _ -> changed ()
+      | Ok snapshot ->
+        Effect.of_thunk (fun () ->
+          ignore
+            (Documents.update_local t.documents target.tab ~from:target.expected observed
+             : bool);
+          Documents.update_status t.documents target.tab snapshot;
+          set_notice t target "Reloaded from disk.";
+          Documents.finish_local t.documents))
+  | _ -> changed ()
+;;
+
 let reload t (request : Review.t) =
   let target = request.target in
   if not (Option.exists (review t) ~f:(phys_equal request))
@@ -311,47 +367,7 @@ let reload t (request : Review.t) =
           | Error cause -> failure t target (failure_message cause)
           | Ok observed when not (same_disk observed request.disk) ->
             failure t target "The file changed again. Review the current disk version."
-          | Ok observed ->
-            let%bind admitted =
-              Effect.of_thunk (fun () ->
-                current t target
-                && ((not (Review.dirty request)) || save_backup t target request.snapshot))
-            in
-            if not admitted
-            then
-              failure
-                t
-                target
-                "The draft was kept. Restore an existing backup before replacing it."
-            else (
-              let%bind result =
-                Native.reload
-                  (document target)
-                  ~if_unchanged:(Native.Snapshot.guard request.snapshot)
-                  ~policy:(if Review.dirty request then Discard_local else If_clean)
-                  ~contents:
-                    (Value.Contents.of_string (Observed.contents observed)
-                     |> Or_error.ok_exn)
-                  ~backing:(Documents.backing observed)
-              in
-              match result with
-              | Error _ ->
-                failure
-                  t
-                  target
-                  "The editor changed while reloading. Review the file again."
-              | Ok snapshot ->
-                Effect.of_thunk (fun () ->
-                  ignore
-                    (Documents.update_local
-                       t.documents
-                       target.tab
-                       ~from:target.expected
-                       observed
-                     : bool);
-                  Documents.update_status t.documents target.tab snapshot;
-                  set_notice t target "Reloaded from disk.";
-                  Documents.finish_local t.documents))))
+          | Ok observed -> install_reload t request observed))
 ;;
 
 let restore t target =
@@ -411,7 +427,7 @@ let restore t target =
            "Save or back up the current edits before restoring another draft."))
 ;;
 
-let rename t target name ~on_result =
+let rename t target name ~check ~on_result =
   let on_rejected () =
     on_result (Error "Select the original file again before renaming.")
   in
@@ -419,13 +435,18 @@ let rename t target name ~on_result =
     let open Effect.Let_syntax in
     job
       target
-      ~f:(fun () -> Files.rename_chatmd target.files ~expected:target.expected name)
+      ~f:(fun () ->
+        match check target.files (member target) with
+        | Error message -> Ok (Error message)
+        | Ok () ->
+          Files.rename_chatmd target.files ~expected:target.expected name
+          |> Result.map ~f:Result.return)
       ~received:(fun result ->
         let%bind () =
           Effect.of_thunk (fun () ->
             (match result with
-             | Error _ -> ()
-             | Ok observed ->
+             | Error _ | Ok (Error _) -> ()
+             | Ok (Ok observed) ->
                ignore
                  (Documents.update_local
                     t.documents
@@ -440,5 +461,8 @@ let rename t target name ~on_result =
                     else backup));
             Documents.finish_local t.documents)
         in
-        on_result (Result.map result ~f:ignore |> Result.map_error ~f:failure_message)))
+        on_result
+          (Result.map_error result ~f:failure_message
+           |> Result.join
+           |> Result.map ~f:ignore)))
 ;;

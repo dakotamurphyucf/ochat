@@ -28,6 +28,7 @@ val rename
   :  t
   -> target
   -> Files.Name.t
+  -> check:(Files.t -> Source.Portable_path.t -> (unit, string) result)
   -> on_result:((unit, string) result -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
@@ -46,3 +47,17 @@ val review : t -> Review.t option
 val dismiss : t -> Review.t -> unit Bonsai.Effect.t
 val reload : t -> Review.t -> unit Bonsai.Effect.t
 val describe : Files.Error.t -> string
+
+module For_testing : sig
+  (** Keep the production preparation, dispatch and acknowledgement, with
+      control over when the actual filesystem write starts. *)
+  val save_using
+    :  t
+    -> target
+    -> replace:
+         (Files.t
+          -> expected:Files.Observation.t
+          -> contents:string
+          -> (Files.Observation.t, Files.Error.t) result)
+    -> unit Bonsai.Effect.t
+end

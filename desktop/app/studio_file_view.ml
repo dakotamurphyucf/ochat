@@ -18,7 +18,7 @@ type action = Workbench.action
 
 type t =
   { controls : unit -> action View.t * action Command.Registry.t
-  ; sheet : compact:bool -> action View.t option
+  ; sheet : resources:Resources.registered -> compact:bool -> action View.t option
   }
 
 type operation =
@@ -216,7 +216,7 @@ let changed_line before after =
   first 0 (String.split_lines before) (String.split_lines after)
 ;;
 
-let comparison edit review ~compact =
+let comparison edit review ~resources ~compact =
   let draft = Review.draft review in
   let disk = Review.on_disk review in
   let line = changed_line draft disk in
@@ -246,16 +246,18 @@ let comparison edit review ~compact =
   in
   let dirty = Review.dirty review in
   let title = if Review.conflict review then "File changed on disk" else "Reload file?" in
-  let consequences =
-    Option.value
-      (Review.notice review)
-      ~default:(Review.member review ^ " will load the version shown from disk.")
+  let description =
+    if dirty
+    then Review.member review ^ " has unsaved edits. Reload keeps a draft backup."
+    else Review.member review ^ " will load the version shown from disk."
   in
   Confirmation_sheet.create_with_content
     ~key:(key "studio-file-comparison")
     ~title
     ~width:416.
-    ~subtitle:consequences
+    ~leading:(Studio_widgets.sheet_glyph resources File_text)
+    ~subtitle:description
+    ?consequence:(Review.notice review)
     ~body_max_height:(if compact then 262. else 320.)
     ~content:
       ((if compact then View.column else View.row)
@@ -264,12 +266,12 @@ let comparison edit review ~compact =
          ; example "On disk" disk
          ])
     ~cancel_label:"Keep editing"
-    ~promote_cancel:true
+    ~focus_cancel:true
     ~cancel:(fun () -> Edits.dismiss edit review)
     ~confirm_label:(if dirty then "Back up and reload" else "Reload file")
     ~confirm:(fun () -> Edits.reload edit review)
     ~confirm_enabled:true
-    ~destructive:dirty
+    ~destructive:false
     ~compact
     ()
 ;;
@@ -420,7 +422,7 @@ let component studio ~window ~open_copy graph =
   and _documents = Docs.changes (Studio.documents studio) in
   { controls = (fun () -> controls studio forms serial ~open_copy)
   ; sheet =
-      (fun ~compact ->
+      (fun ~resources ~compact ->
         match current with
         | Some form ->
           Option.map (Map.find inputs form.id) ~f:(fun input ->
@@ -428,6 +430,6 @@ let component studio ~window ~open_copy graph =
         | None ->
           let edit = Studio.file_edits studio in
           Option.map (Edits.review edit) ~f:(fun review ->
-            comparison edit review ~compact))
+            comparison edit review ~resources ~compact))
   }
 ;;
