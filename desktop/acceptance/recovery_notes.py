@@ -271,6 +271,11 @@ def drive_named(binary, output, dimensions, sandbox, endpoint, set_online, *, cl
     try:
         mac = Mac(child.pid, child)
         contains = lambda label: session.transcript_contains(mac, label)
+        session.wait(lambda: contains("No runtime connected"),
+                     "the initial unconnected workbench", child)
+        if dimensions[0] > 660:
+            session.wait(lambda: session.enabled_button(mac, "Runtime hosts"),
+                         "the initial docked Workbench sidebar", child)
         runtime_hosts.activate(mac, child)
         runtime_hosts.pair_form(mac, child, credential, endpoint, name=host)
         library.press(mac, child, "Review pairing")
@@ -365,6 +370,7 @@ def main():
             with serving() as (endpoint, arrivals):
                 cases.append(drive_local(extracted / BINARY, output, endpoint, arrivals, dimensions,
                                          sandbox, cli=args.embedded_cli))
+            print(f"PASS Embedded recovery notes {size}", flush=True)
         if args.runtime_fixture:
             daemon_dir = output / f"named-{dimensions[0]}x{dimensions[1]}"
             with (runtime_hosts.daemon(args.runtime_fixture.resolve(strict=True), daemon_dir,
@@ -372,6 +378,7 @@ def main():
                   interruptible_link(endpoint) as (relay, set_online)):
                 cases.append(drive_named(extracted / BINARY, output, dimensions, sandbox,
                                          relay, set_online, cli=args.embedded_cli))
+                print(f"PASS borrowed recovery notes {size}", flush=True)
     write_json(output / "recovery-notes.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,
