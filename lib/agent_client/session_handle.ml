@@ -65,6 +65,7 @@ let initialize_with_features
 
 let initialize
       ?(bounded_history = false)
+      ?(observed_attachment = false)
       ?max_inbound_event_bytes
       connection
       ~implementation_name
@@ -92,7 +93,11 @@ let initialize
          ; Agent_protocol.Recurrence_control.Features.control
          ]
        @ List.filter_opt
-           [ Option.some_if bounded_history Agent_protocol.History_budget.feature ])
+           [ Option.some_if bounded_history Agent_protocol.History_budget.feature
+           ; Option.some_if
+               observed_attachment
+               Agent_protocol.Session_lifecycle.Observed_attach.feature
+           ])
 ;;
 
 let history_unavailable () =

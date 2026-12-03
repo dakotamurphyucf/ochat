@@ -51,6 +51,13 @@ let find t identity reference =
   Option.map (owner t identity reference) ~f:Conversation.session
 ;;
 
+let is_current_writer session ~generation =
+  match Desktop_session.current session with
+  | Some (current, (P.Session.Owner_read_write | Read_write)) ->
+    Int.equal current.generation generation
+  | Some (_, Read_only) | None -> false
+;;
+
 let busy owned = Conversation.may_own_work owned || Conversation.has_receipt_custody owned
 let failure message = P.Error.create Conflict ~message ~retryable:true ()
 
@@ -60,7 +67,7 @@ let pressure () =
 
 let describe_error (error : P.Error.t) = error.message
 
-let install_local t host reference ~agent ~workspace session =
+let install_local t host reference ~generation ~agent ~workspace session =
   let principal = Local_host.principal host in
   let add owned =
     Pool.add t.pool ~origin:Pool.Origin.embedded ~principal reference owned;
@@ -71,6 +78,9 @@ let install_local t host reference ~agent ~workspace session =
     Error error
   in
   match local_owner t host reference with
+  | Some owned when is_current_writer (Conversation.session owned) ~generation ->
+    Desktop_session.close session;
+    Ok (Conversation.session owned)
   | Some owned when busy owned -> rejected (pressure ())
   | Some owned ->
     t.before_renew owned;
@@ -128,8 +138,8 @@ let attach_local t scope identity host expected ~still_selected =
       Creation.select
         (Local_host.runtime host)
         ~clock:(Eio.Stdenv.clock t.clock)
-        ~selection:(Select_retained expected)
-        ~mode:Owner_read_write
+        ~selection:(Select_retained_writer expected)
+        ~mode:Read_write
         ~can_dispatch:(fun () ->
           if still_selected () && Option.exists (local t identity) ~f:(phys_equal host)
           then Authority.check scope
@@ -139,14 +149,16 @@ let attach_local t scope identity host expected ~still_selected =
     match outcome with
     | Selected (session, opened)
       when P.Session_ref.equal reference opened
-           && Option.exists (Desktop_session.current session) ~f:(function
-             | current, (P.Session.Owner_read_write | Read_write) ->
-               Int.equal current.generation (Lifecycle.Expected.generation expected)
-             | _, Read_only -> false) ->
+           && (is_current_writer
+                 session
+                 ~generation:(Lifecycle.Expected.generation expected)
+               || Desktop_session.Controller.has_receipt_custody
+                    (Desktop_session.controller session)) ->
       install_local
         t
         host
         reference
+        ~generation:(Lifecycle.Expected.generation expected)
         ~agent:retained.agent
         ~workspace:retained.workspace
         session
@@ -205,11 +217,16 @@ let attach t scope row ~still_selected =
       ~finally:(fun () -> t.admitting <- false)
       ~f:(fun () ->
         let%bind () = Authority.check scope in
-        let%bind () = can_attach t identity reference in
-        match identity.approval with
-        | Embedded ->
-          (match local t identity with
-           | None -> Error (failure "The selected local runtime is disconnected.")
-           | Some host -> attach_local t scope identity host expected ~still_selected)
-        | Named profile -> attach_named t profile identity row expected ~still_selected))
+        let generation = Lifecycle.Expected.generation expected in
+        match find t identity reference with
+        | Some session when still_selected () && is_current_writer session ~generation ->
+          Ok session
+        | _ ->
+          let%bind () = can_attach t identity reference in
+          (match identity.approval with
+           | Embedded ->
+             (match local t identity with
+              | None -> Error (failure "The selected local runtime is disconnected.")
+              | Some host -> attach_local t scope identity host expected ~still_selected)
+           | Named profile -> attach_named t profile identity row expected ~still_selected)))
 ;;

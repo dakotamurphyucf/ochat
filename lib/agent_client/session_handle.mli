@@ -10,6 +10,7 @@ type t
 
 val initialize
   :  ?bounded_history:bool
+  -> ?observed_attachment:bool
   -> ?max_inbound_event_bytes:int
   -> Connection.t
   -> implementation_name:string

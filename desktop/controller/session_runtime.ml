@@ -204,7 +204,12 @@ let connect_initialized
         connection, initialized))
 ;;
 
-let connect_with_initializer t ~initialize ~max_inbound_event_bytes =
+let connect_with_initializer
+      ?(require_observed_attachment = false)
+      t
+      ~initialize
+      ~max_inbound_event_bytes
+  =
   let validate (initialized : P.Initialize.Response.t) =
     let incompatible message =
       Error
@@ -218,7 +223,7 @@ let connect_with_initializer t ~initialize ~max_inbound_event_bytes =
            ~equal:String.equal)
     then incompatible "the host did not negotiate bounded session history"
     else if
-      t.guarded_attachment
+      (t.guarded_attachment || require_observed_attachment)
       && not
            (List.mem
               initialized.enabled_features
@@ -244,10 +249,11 @@ let connect_with_initializer t ~initialize ~max_inbound_event_bytes =
     ~validate
 ;;
 
-let connect t ~max_inbound_event_bytes =
+let connect ?(observed_attachment = false) t ~max_inbound_event_bytes =
   connect_with_initializer
     t
-    ~initialize:(C.Session_handle.initialize ~bounded_history:true)
+    ~require_observed_attachment:observed_attachment
+    ~initialize:(C.Session_handle.initialize ~bounded_history:true ~observed_attachment)
     ~max_inbound_event_bytes
 ;;
 

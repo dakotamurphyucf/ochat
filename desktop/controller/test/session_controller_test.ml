@@ -1809,10 +1809,18 @@ let reopen_owned_host () =
     in
     Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
       let controller =
-        start_controller env runtime (Select_retained expected) Read_write
+        start_controller env runtime (Select_retained_writer expected) Read_write
       in
       let binding = Controller.bind controller |> ok in
-      let state, (projection, _) = ready binding in
+      let state, (projection, mode) = ready binding in
+      assert (P.Session.equal_attachment_mode mode Read_write);
+      let admitted =
+        (fields projection).lifecycle
+        |> Option.value_exn
+        |> P.Session_lifecycle.Observation.expected
+      in
+      let module Expected = P.Session_lifecycle.Expected in
+      [%test_eq: int] (Expected.generation admitted) (Expected.generation expected);
       [%test_eq: P.Session_ref.t] (State.session state |> Option.value_exn) target;
       (match (fields projection).session.observed_state with
        | Stopped -> ()
