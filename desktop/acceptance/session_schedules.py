@@ -18,10 +18,12 @@ import runtime_hosts
 from send_receipt_relay import fault_link
 import session
 from managed_runs import provider_inputs
+from session_removal import independent_client
 from smoke import COMMAND as KEY_COMMAND, KEY_ESCAPE, KEY_K, KEY_Q, TITLE, deny_profile, window_dimensions
 
 
 HOST = "Build host"
+TOKEN = "fixture-daemon-schedules"
 NAME = "Review scheduled work"
 EDITOR = "Message for the existing session"
 ORIGINAL = "Review the exact scheduled change.\nThe cafés report is attached to the conversation."
@@ -73,7 +75,7 @@ class ScheduleFacts:
                     "disconnectedSubscriptions": self.disconnected}
 
 
-def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
+def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, facts):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -83,7 +85,7 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
     home.mkdir(mode=0o700)
     tmp.mkdir(mode=0o700)
     credential = directory / "runtime.token"
-    write_credential(credential, "fixture-daemon-schedules")
+    write_credential(credential, TOKEN)
     env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     child = session.launch(binary, directory, env, "schedules", size, sandbox)
     dimensions = {}
@@ -318,6 +320,7 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
                    for occurrence in history["occurrences"] for attempt in occurrence["attempts"])
         assert authored_completion(initial["params"]["session"], calendar["definition_revision"])
+        capture("controller-stopped")
         advance("advance 2030-01-03T15:00:01Z")
         click("Refresh schedules")
         wait(lambda: seen("The controller is stopped."), "stopped definition across the next due slot")
@@ -331,6 +334,13 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         pointer_press(mac, child, "Delete session")
         wait(lambda: bool(facts.snapshot()["removals"]) and not enabled(f"Manage {NAME}"),
              "host-confirmed removal of the stopped controller that owned the schedule")
+        advance("advance 2030-01-04T15:00:01Z")
+        controller = initial["params"]["session"]
+        with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
+            removed = observe(HISTORY, {"session": controller, "attachment_id": None,
+                                        "recurrence_id": initial["receipt"]["recurrence_id"]})
+        assert removed == {"kind": "unavailable", "session": controller}
+        write_json(directory / "removed-recurrence.json", removed)
 
         proof = facts.snapshot()
         removal, = proof["removals"]
@@ -392,7 +402,7 @@ def main():
         facts = ScheduleFacts()
         with runtime_hosts.daemon(fixture, daemon, mode="--serve-schedules") as (endpoint, _, advance):
             with fault_link(endpoint, faults=facts, disconnect_subscription=facts.sever) as (relay, _):
-                cases.append(drive(binary, output / name, size, sandbox, relay, daemon, advance, facts))
+                cases.append(drive(binary, output / name, size, sandbox, relay, endpoint, daemon, advance, facts))
     write_json(output / "session-schedules.json", {"outcome": "pass", "revision": manifest["revision"],
                                                   "artifactSha256": manifest["artifactSha256"], "cases": cases})
 

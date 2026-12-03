@@ -96,11 +96,11 @@ class RemovalWitness:
 
 
 @contextmanager
-def independent_client(endpoint):
+def independent_client(endpoint, *, token=TOKEN, features=("sessions.retained_lifecycle.v1",)):
     target = urlsplit(endpoint)
     if (target.scheme, target.hostname, target.path) != ("http", "127.0.0.1", ""):
         raise ValueError("A literal isolated fixture endpoint is required")
-    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json",
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                "ochat-protocol-version": "2.0"}
     version = {"major": 2, "minor": 0}
 
@@ -122,7 +122,7 @@ def independent_client(endpoint):
     request("protocol.initialize", {
         "implementation": {"name": "isolated-removal-witness", "version": "1"},
         "protocol_min": version, "protocol_max": version,
-        "features": ["sessions.retained_lifecycle.v1"],
+        "features": list(features),
         "event_encodings": ["json"], "max_inbound_event_bytes": 1048576,
     })
     try:
