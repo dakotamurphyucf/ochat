@@ -318,6 +318,9 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, named_acc
             write_credential(credential, WRITER_TOKEN)
             set_online(True)
             click("Reconnect")
+            wait(lambda: session.field_equals(mac, "Message", "AXTextArea", "")
+                 and enabled("Session inspector") and not seen("Disconnected"),
+                 "the new verified writer attachment mounts its independent composer")
             tab("Goals")
             wait(lambda: enabled("Check original Goal input receipt"),
                  "the original exact decision remains recoverable after physical reconnection")
