@@ -20,6 +20,7 @@ let key = Key.of_string_exn
 let rgb = Color.rgb_exn
 let fill color = Style.Property.Background (Background.solid color)
 let base = rgb 0x181a24
+let source_surface = rgb 0x161820
 let toolbar = rgb 0x20212c
 let rule = rgb 0x363849
 
@@ -752,8 +753,12 @@ let editor_area docs view resources editors ~compact ~tools open_copy =
                          (Width (pc 100.)
                           :: Grow 1.
                           :: Min_height (px 105.)
-                          :: fill base
-                          :: Theme.mono_style ~size:13. ~weight:400 ~tone:Primary))
+                          :: fill source_surface
+                          :: List.map
+                               (Theme.mono_style ~size:13.5 ~weight:400 ~tone:Primary)
+                               ~f:(function
+                               | Foreground _ -> Foreground (rgb 0xe2e4ed)
+                               | property -> property)))
                     editor
                 ])
          | Some (Error _) | None -> None))

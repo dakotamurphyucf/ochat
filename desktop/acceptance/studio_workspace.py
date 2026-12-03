@@ -40,7 +40,7 @@ def fixture(path):
     (workspace / "broken.chatml").write_bytes(b"\xff")
     (workspace / "binary.chatml").write_bytes(b"let x = 1\x00")
     (workspace / "oversized.chatml").write_bytes(b"x" * (256 * 1024 + 1))
-    for index in range(1, 7):
+    for index in range(1, 5):
         (workspace / f"extra-{index}.chatml").write_text(f"let extra = {index}\n")
     (outside / "secret.chatml").write_text("This ungranted source stays private.\n")
     (workspace / "outside.chatml").symlink_to(outside / "secret.chatml")
@@ -112,21 +112,21 @@ def exercise_project_and_bounds(mac, child, workspace, output):
          "the real outside-root refusal", child)
     expect_editor(mac, child, INPUT)
 
-    for index in range(1, 6):
+    for index in range(1, 4):
         library.press(mac, child, f"Open extra-{index}.chatml")
         expect_editor(mac, child, f"let extra = {index}\n")
-    library.press(mac, child, "Open extra-6.chatml")
+    library.press(mac, child, "Open extra-4.chatml")
     wait(lambda: session.transcript_contains(mac, "Close an unused source tab"),
-         "the eight-document aggregate limit", child)
-    expect_editor(mac, child, "let extra = 5\n")
-    focus(mac, child, "extra-5.chatml", TAB_ROLE)
+         "the six-document aggregate limit", child)
+    expect_editor(mac, child, "let extra = 3\n")
+    focus(mac, child, "extra-3.chatml", TAB_ROLE)
     panel_key(mac, HOME)
     expect_editor(mac, child, DEFINITION)
     library.press(mac, child, "Close review.chatmd")
     wait(lambda: not find(mac, "Close review.chatmd", "AXButton"), "the clean tab to detach", child)
-    library.press(mac, child, "Open extra-6.chatml")
-    expect_editor(mac, child, "let extra = 6\n")
-    focus(mac, child, "extra-6.chatml", TAB_ROLE)
+    library.press(mac, child, "Open extra-4.chatml")
+    expect_editor(mac, child, "let extra = 4\n")
+    focus(mac, child, "extra-4.chatml", TAB_ROLE)
     panel_key(mac, HOME)
     expect_editor(mac, child, INPUT)
     panel_key(mac, RIGHT)

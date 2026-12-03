@@ -37,7 +37,8 @@ an independent working copy. Return uses the original session incarnation and,
 for a named runtime, the original saved approval. The conversation keeps its
 captured prompt and script revisions.
 
-Studio retains up to eight native source documents across working copies. An
+Studio retains up to six native source documents across working copies. The
+remaining window budget accommodates workbench chrome and a secondary input. An
 open tab preserves native selection, scroll and undo while it stays mounted.
 A clean close releases its document. The dirty-close confirmation retains the
 exact draft in memory and lets the user reopen it from its original source.
@@ -47,9 +48,8 @@ exceed its limit or the runtime denies a read.
 
 Project member reads and range reveals use the exact captured context, source
 identity and digest. A reveal also requires the active native document's
-observed revision and attachment. The current GPUIO source editor paints
-native line numbers with its own gutter palette, which the desktop's view
-colors cannot change.
+observed revision and attachment. Native line numbers and editor selection
+stay in the same retained source view.
 
 | Component | Geometry and appearance | Behavior, states and focus |
 | --- | --- | --- |

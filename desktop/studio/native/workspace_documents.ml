@@ -71,7 +71,10 @@ let create app ~clock =
   }
 ;;
 
-let capacity = Int.min Value.Limits.max_open_documents 8
+(* A mounted source reserves 8 MiB in GPUIO's 64 MiB window tree, in
+   addition to other native controls and view payloads. Leave room for
+   both the workbench and one auxiliary editor. *)
+let capacity = Int.min Value.Limits.max_open_documents 6
 let changes t = Var.value t.changes
 let error t = t.error
 let publish t = Var.set t.changes (Var.get t.changes + 1)
