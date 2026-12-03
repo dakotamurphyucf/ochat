@@ -9,7 +9,7 @@ import sys
 from threading import Lock
 
 from borrowed_conversation import write_credential
-from inspector import RIGHT, focus_is, press_tab, rect, selected
+from inspector import LEFT, RIGHT, focus_is, press_tab, rect, selected
 from library import choose, choose_session, in_sidebar, press
 from loopback_link import interruptible_link
 from managed_runs import provider_inputs
@@ -390,18 +390,24 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential, *
         press_tab(mac, "Goals")
         wait(lambda: selected(mac, "Goals")
              and session.transcript_contains(mac, OBJECTIVE)
-             and session.enabled_button(mac, "View goal run"), "reader sees authorized Goal and Run")
+             and (session.transcript_contains(mac, "Associated Run unavailable") if limited
+                  else session.enabled_button(mac, "View goal run")),
+             "the reader sees only its authorized Goal facts")
         for control in ("Create goal", "Hold goal", "Start goal work", "Resume goal",
                         "Resume goal work", "Check original Goal input receipt"):
             assert not session.enabled_button(mac, control), control
         screenshot(mac, directory / f"goals-{case}.png", title=TITLE)
-        runtime_hosts.invoke_from_focus(mac, child, "View goal run")
-        wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton"),
-             "the linked Runs tab receives keyboard focus")
         if limited:
+            assert not session.enabled_button(mac, "View goal run")
+            with session.retained(mac, mac.wait_find(TITLE, "Goals", "AXRadioButton")) as tab:
+                mac.set(tab, "AXFocused", mac.true)
+            wait(lambda: focus_is(mac, "Goals", "AXRadioButton"), "the limited reader focuses Goals")
+            panel_key(mac, LEFT)
+            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton"),
+                 "the keyboard reaches Runs from the authorized Goals tab")
             wait(lambda: session.transcript_contains(
                 mac, "This account cannot inspect managed runs."),
-                "the host refuses exact Run inspection with the limited grant")
+                "the host refuses Run inspection with the limited grant")
             assert not session.transcript_contains(mac, "Terminal result committed")
             assert not session.transcript_contains(mac, "Source installation")
             assert not session.enabled_button(mac, "New run")
@@ -412,6 +418,9 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential, *
                  and session.transcript_contains(mac, OBJECTIVE),
                  "the keyboard returns to the authorized Goal")
         else:
+            runtime_hosts.invoke_from_focus(mac, child, "View goal run")
+            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton"),
+                 "the linked Runs tab receives keyboard focus")
             wait(lambda: session.transcript_contains(mac, "Terminal result committed"),
                  "authorized reader can inspect the linked terminal receipt")
         session.dock_quit(Mac, binary, child)
