@@ -18,6 +18,7 @@ from send_receipt_relay import fault_link
 from smoke import COMMAND, TITLE, find, wait
 
 HOST = "Build host"
+REVIEW_HOST = "Copy review host"
 SESSION = "Publish a reviewed working copy"
 TOKEN = "fixture-daemon-publication"
 PACKAGE = "Review Project"
@@ -72,17 +73,17 @@ class PublicationFault:
                     for method in (BEGIN, COMMIT, READ_BEGIN, STATUS)}
 
 
-def pair(mac, child, credential, endpoint):
+def pair(mac, child, credential, endpoint, *, host=HOST, name=SESSION):
     runtime_hosts.activate(mac, child)
-    runtime_hosts.pair_form(mac, child, credential, endpoint, name=HOST)
+    runtime_hosts.pair_form(mac, child, credential, endpoint, name=host)
     library.press(mac, child, "Review pairing")
     wait(lambda: session.focused(mac, "Cancel", "AXButton"), "safe pairing review", child)
     library.press(mac, child, "Confirm pairing")
-    wait(lambda: session.transcript_contains(mac, f"{HOST} paired"), "named runtime approval", child)
+    wait(lambda: session.transcript_contains(mac, f"{host} paired"), "named runtime approval", child)
     library.in_sidebar(mac, child, "Sessions")
-    library.choose(mac, child, "Runtime host", HOST)
-    library.choose_session(mac, child, SESSION, "restart.workspace", "restart.prompt")
-    studio.enter_studio(mac, child, SESSION)
+    library.choose(mac, child, "Runtime host", host)
+    library.choose_session(mac, child, name, "restart.workspace", "restart.prompt")
+    studio.enter_studio(mac, child, name)
 
 
 def open_capture(mac, child, compact):
@@ -213,6 +214,20 @@ def drive(binary, path, size, endpoint, daemon_root, fixture_binary, faults, all
         mac = Mac(child.pid, child)
         wait(lambda: session.enabled_button(mac, "New session"), "the initial workbench", child)
         mac.set(mac.app, "AXFrontmost", mac.true)
+        if compact:
+            pair(mac, child, credential, endpoint, host=REVIEW_HOST, name="Review an approved Project")
+            open_capture(mac, child, compact)
+            copy_review(mac, child)
+            replaced = run(fixture_binary, "--repair-approval", env["HOME"], REVIEW_HOST,
+                           cwd=path, env=env, timeout=10, capture=True)
+            assert "approved replacement verified de novo" in replaced
+            wait(lambda: session.transcript_contains(mac, "original runtime approval or Project capture changed")
+                 and not session.enabled_button(mac, "Create local copy and open")
+                 and not find(mac, "Open member", "AXPopUpButton"),
+                 "the open remote inventory retired after external approval replacement", child)
+            assert not list((path / "parent").iterdir())
+            screenshot(mac, path / "copy-approval-replaced.png", title=TITLE)
+            library.press(mac, child, "Cancel")
         pair(mac, child, credential, endpoint)
         with session.retained(mac, mac.window(TITLE)) as window:
             assert all(abs(a - b) <= 2 for a, b in zip(element_rect(mac, window)[2:], size))
@@ -250,16 +265,6 @@ def drive(binary, path, size, endpoint, daemon_root, fixture_binary, faults, all
         if compact and find(mac, "Hide Agent definition", "AXButton"):
             library.press(mac, child, "Hide Agent definition")
 
-        if compact:
-            library.choose(mac, child, "Studio runtime", HOST)
-            studio.expect_editor(mac, child, ROOT_BYTES.decode())
-            copy_review(mac, child)
-            replaced = run(fixture_binary, "--repair-approval", env["HOME"], HOST,
-                           cwd=path, env=env, timeout=10, capture=True)
-            assert "approved replacement verified de novo" in replaced
-            wait(lambda: not session.enabled_button(mac, "Create local copy and open"),
-                 "old reviewed capture retired after external approval replacement", child)
-            screenshot(mac, path / "copy-approval-replaced.png", title=TITLE)
         return {"size": list(size), "members": sorted(exact_members), "wire": faults.events,
                 "sourceUnchanged": True, "newerDraftPreserved": True,
                 "collisionPreserved": True, "oldApprovalRetired": compact,
