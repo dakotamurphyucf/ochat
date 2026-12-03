@@ -33,7 +33,7 @@ view closes, expires or loses access.
 
 ## Build and open
 
-Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO preview alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256, builds the OCaml libraries and Rust bridge, and records the installed SDK digest in `stage.json`. Packaging reads this receipt alongside `prefix/`. The package records the verified GPUIO revision. A local prefix without a complete staging receipt can still produce a development build with an unverified SDK. Integrated qualification requires the pinned SDK receipt.
+Use a native arm64 Node.js from `website/.nvmrc`, the Apple Command Line Tools in `tooling/darwin-arm64/inputs.json`, and `rustup` on `PATH`. From the repository root, create an isolated Darwin bootstrap and stage the reviewed GPUIO revision from `desktop/pins.json` alongside it. The bootstrap uses the locked OCaml switch and OChat’s Darwin Eio patches. The staging command verifies the GPUIO source archive SHA-256, builds the OCaml libraries and Rust bridge, and records the installed SDK digest in `stage.json`. Packaging reads this receipt alongside `prefix/`. The package records the verified GPUIO revision. A local prefix without a complete staging receipt can still produce a development build with an unverified SDK. Integrated qualification requires the pinned SDK receipt.
 
 ```sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/ochat-desktop.XXXXXXXX")

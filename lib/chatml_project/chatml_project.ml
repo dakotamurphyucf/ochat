@@ -41,6 +41,7 @@ let source_dirs = Chatml_project_declaration.source_dirs
 let exclusions = Chatml_project_declaration.exclusions
 let module_overrides = Chatml_project_declaration.module_overrides
 let dependencies = Chatml_project_declaration.dependencies
+let entries (t : t) = Core.List.map (Core.Map.data t.entries) ~f:fst
 let required_tools = Chatml_project_declaration.required_tools
 let select = Chatml_project_declaration.select
 let decode = Chatml_project_decode.decode

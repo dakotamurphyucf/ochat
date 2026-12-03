@@ -45,3 +45,20 @@
   studio_testing)
  (preprocess
   (pps ppx_jane)))
+
+(library
+ (name studio_workspace_sources)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (modules workspace_sources)
+ (libraries
+  core
+  eio
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_project
+  ochat.chatml_source
+  ochat.document_schema
+  ochat.source)
+ (preprocess
+  (pps ppx_jane)))

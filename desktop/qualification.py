@@ -84,7 +84,7 @@ def stage(output, archive, rustup):
         run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
             "--proto", "=https", "--retry", "3", "--output", archive, pin["source"], timeout=240)
     if digest(archive) != pin["sha256"]:
-        raise ValueError("GPUIO source archive digest does not match the reviewed preview")
+        raise ValueError("GPUIO source archive digest does not match the reviewed pin")
     run("/usr/bin/tar", "-xzf", archive, "-C", output, timeout=120)
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Missing GPUIO source directory")
@@ -103,8 +103,8 @@ def stage(output, archive, rustup):
         # Rustup dispatches on argv[0]; these private links cannot change host defaults.
         (bin_dir / name).symlink_to(rustup.resolve(strict=True))
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    run(rustup, "toolchain", "install", pin["rust"], "--profile", "minimal", cwd=output,
-        env=env, timeout=300)
+    run(rustup, "toolchain", "install", pin["rust"], "--profile", "minimal", "--no-self-update",
+        cwd=output, env=env, timeout=300)
     version = run(bin_dir / "rustc", "--version", cwd=source, env=env, capture=True).strip()
     if not version.startswith(f'rustc {pin["rust"]} '):
         raise ValueError("Unexpected Rust compiler version")

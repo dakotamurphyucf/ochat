@@ -81,7 +81,9 @@
   ochat_desktop_session_pool
   ochat_desktop_local_host
   ochat_desktop_library_pages
-  ochat_desktop_ui)
+  ochat_desktop_ui
+  studio_workspace_native
+  studio_workspace_sources)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))
 

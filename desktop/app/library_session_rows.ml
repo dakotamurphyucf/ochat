@@ -113,11 +113,16 @@ let session_row ~metadata ~compact ~resources ~host_name ~open_session ~manage r
               ]))
       ]
   in
+  let primary =
+    match row.archived, row.admission with
+    | false, Automatic -> Option.map open_session ~f:(fun open_ -> name, open_)
+    | false, Explicit_resume_required ->
+      Option.map manage ~f:(fun review -> "Review resume eligibility for " ^ name, review)
+    | true, _ -> None
+  in
   let main =
-    match open_session with
-    | Some open_session
-      when (not row.archived)
-           && P.Session_lifecycle.Result.Admission.equal row.admission Automatic ->
+    match primary with
+    | Some (accessible_name, action) ->
       let base =
         style
           [ Display Flex
@@ -140,9 +145,9 @@ let session_row ~metadata ~compact ~resources ~host_name ~open_session ~manage r
       in
       View.button_with_content
         ~key:(key ("open-session-" ^ id))
-        ~accessible_name:name
+        ~accessible_name
         ~style:base
-        ~on_click:(fun () -> open_session row)
+        ~on_click:(fun () -> action row)
         body
       |> Or_error.ok_exn
     | _ -> View.row ~style:(style [ Grow 1.; Min_width (px 0.) ]) [ body ]

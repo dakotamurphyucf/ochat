@@ -780,13 +780,11 @@ let composer_shelf
   let operation_notice =
     match view, projection with
     | Some (Controller.State.Ready _), Some projection ->
-      Option.bind (Projection.terminal_operation projection) ~f:(fun operation ->
-        match operation.state with
-        | Failed error ->
-          Some { title = "Turn failure"; detail = error.message; tone = Danger }
-        | Interrupted { reason; _ } ->
-          Some { title = "Turn interruption"; detail = reason; tone = Attention }
-        | Starting | Running | Cancelling | Completed | Cancelled -> None)
+      Option.bind
+        (Projection.terminal_operation projection)
+        ~f:Operation_outcome.of_operation
+      |> Option.map ~f:(fun outcome ->
+        { title = outcome.title; detail = outcome.detail; tone = outcome.tone })
     | _ -> None
   in
   let notices =
@@ -888,6 +886,7 @@ let render
       ~actions
       ~reading
       ~notice
+      ?stop_session
       ?edit_history
       ?continue_history
       ?(input = Conversation_input_view.empty)
@@ -1015,6 +1014,15 @@ let render
         ~resources
         ~activity:(fst status)
         ?section_rows:inspector_rows
+        ~controls:
+          (match view, projection with
+           | Some (Controller.State.Ready _), Some projection ->
+             Conversation_lifecycle_view.controls
+               projection
+               ~stop:stop_session
+               ~start:actions.start
+               ~cancel:actions.cancel
+           | _ -> [])
         ?configuration
         ?prompt_upgrade
         ())

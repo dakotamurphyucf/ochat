@@ -10,10 +10,27 @@ val profile : t -> Profile.t
 val origin : t -> Desktop_session_pool.Origin.t
 val approval_id : t -> Ochat_desktop_ui.Workbench.Route.Approval_id.t
 val runtime : t -> Runtime.t
+
+(** The watch and lifetime fence. Use [check_approval] for a durable read. *)
+val current : t -> bool
+
 val retire : t -> unit
 val watch_unavailable : unit -> Agent_protocol.Error.t
 val changed : unit -> Agent_protocol.Error.t
 val check_approval : t -> (unit, Agent_protocol.Error.t) result
+
+type approval_check =
+  | Confirmed
+  | Approval_changed
+  | Unavailable of Agent_protocol.Error.t
+
+(** Keep durable replacement or removal distinct from a read or watch failure.
+    The callback runs within the same non-suspending publication boundary. *)
+val reconcile_approval
+  :  t
+  -> still_selecting:(unit -> bool)
+  -> apply:(approval_check -> unit)
+  -> unit
 
 (** Confirm exact approval and still-current selection while installing an
     admitted model update. Called in Eio after the mailbox delivery. The apply

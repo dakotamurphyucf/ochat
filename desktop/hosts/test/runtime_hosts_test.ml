@@ -153,6 +153,7 @@ let provider_fixture ~sw:_ ~server_id =
 
 let with_http
       ?(post_stream = fun ~sw:_ ~inputs:_ -> failwith "unexpected provider network")
+      ?(configure = Fn.id)
       ?profile
       ?config
       ?(before_listening = fun ~sw:_ _ -> ())
@@ -175,8 +176,9 @@ let with_http
         ~sw
         ~env
         ~config:
-          (Option.value_or_thunk config ~default:(fun () ->
-             Support.config ?profile root root prompt))
+          (configure
+             (Option.value_or_thunk config ~default:(fun () ->
+                Support.config ?profile root root prompt)))
         ~tool_dir:root
         ~home:root
         ~process_start_identity:None
@@ -1044,6 +1046,7 @@ let verify env =
 
 let serve
       ?post_stream
+      ?configure
       ?profile
       ?(prompt_source = "<developer>Named runtime acceptance.</developer>")
       env
@@ -1053,6 +1056,7 @@ let serve
   save Eio.Path.(Eio.Stdenv.fs env / prompt) prompt_source;
   with_http
     ?post_stream
+    ?configure
     ?profile
     env
     ~root
@@ -1066,6 +1070,38 @@ let serve
        | "stop" -> ()
        | _ -> failwith "invalid fixture control"
        | exception End_of_file -> ())
+;;
+
+let serve_studio env root =
+  let working_copy = Filename.concat root "working-copy" in
+  let project_sources =
+    { Agent_server.Project_source_configuration.local_only with
+      external_roots = [ working_copy ]
+    }
+  in
+  let authoring_project_access : Agent_server.Authoring_project_access_configuration.t =
+    { read_grants =
+        [ { root = working_copy
+          ; principal_id = P.Id.Principal.of_string "pri_named_fixture" |> ok
+          ; authentication_kind = "synthetic.bearer"
+          }
+        ]
+    ; selections = []
+    }
+  in
+  let configure (config : Agent_server.Config.t) =
+    { config with
+      server =
+        { config.server with
+          project_sources = Some project_sources
+        ; authoring_project_access = Some authoring_project_access
+        }
+    }
+  in
+  let copy = Eio.Path.(Eio.Stdenv.fs env / working_copy) in
+  Eio.Path.mkdir ~perm:0o700 copy;
+  save Eio.Path.(copy / "review.chatml") "let source = \"Borrowed Studio document\"\n";
+  serve ~configure env root
 ;;
 
 let serve_prompt_upgrade env root =
@@ -1254,6 +1290,8 @@ let () =
     match Array.to_list (Sys.get_argv ()) with
     | [ _ ] -> verify env
     | [ _; "--serve"; root ] when Filename.is_absolute root -> serve env root
+    | [ _; "--serve-studio"; root ] when Filename.is_absolute root ->
+      serve_studio env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->
       serve_conversation env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->

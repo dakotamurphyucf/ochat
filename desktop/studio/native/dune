@@ -43,3 +43,20 @@
   ochat.chatml_source)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))
+
+(library
+ (name studio_workspace_native)
+ (modules workspace_documents)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries
+  bonsai
+  core
+  eio
+  gpuio
+  gpuio.eio
+  ochat.agent_protocol
+  ochat.chatml_source
+  studio_workspace_sources)
+ (preprocess
+  (pps ppx_jane bonsai.ppx_bonsai)))

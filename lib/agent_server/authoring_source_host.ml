@@ -1746,7 +1746,10 @@ let read_root_member ?max_bytes host ~actor ~root ~member ~checkpoint =
       let open Result.Let_syntax in
       let%bind contents =
         Local.read owner ~member ~max_bytes:maximum ~checkpoint:poll
-        |> Result.map_error ~f:(fun error -> Error.Local error)
+        |> Result.map_error ~f:(fun error ->
+          match Local.Error.code error with
+          | Too_large -> Error.Result_limit
+          | _ -> Error.Local error)
       in
       let%bind id = Document_context.mint_source_id member in
       let%map source =

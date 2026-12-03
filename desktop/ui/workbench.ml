@@ -57,7 +57,7 @@ module Route = struct
     | Library
     | Conversation of Agent_protocol.Session_ref.t
     | Selected_conversation of selection
-    | Studio of { origin : Agent_protocol.Session_ref.t option }
+    | Studio of { origin : selection option }
     | Runtime_hosts
   [@@deriving equal]
 
@@ -89,7 +89,7 @@ module Route = struct
     match route with
     | Library | Runtime_hosts | Studio { origin = None } -> id route
     | Conversation session -> id route ^ "/" ^ reference session
-    | Selected_conversation selected ->
+    | Selected_conversation selected | Studio { origin = Some selected } ->
       let approval =
         Option.value_map selected.approval ~default:"embedded" ~f:Approval_id.to_string
       in
@@ -100,7 +100,6 @@ module Route = struct
         ; approval
         ; Int.to_string selected.generation
         ]
-    | Studio { origin = Some session } -> id route ^ "/" ^ reference session
   ;;
 end
 
@@ -115,6 +114,7 @@ type context =
   { layout : Layout.t
   ; route : Route.t
   ; navigate : Route.t -> action
+  ; return_to_origin : (unit -> action) option
   }
 
 type sidebar_content =
@@ -125,7 +125,7 @@ type sidebar_content =
 type slots =
   { library : context -> content
   ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
-  ; studio : (origin:Agent_protocol.Session_ref.t option -> context -> content) option
+  ; studio : (origin:Route.selection option -> context -> content) option
   ; runtime_hosts : (context -> content) option
   ; sidebar : (context -> dismiss_drawer:(unit -> action) -> sidebar_content) option
   ; status : string
@@ -148,6 +148,7 @@ module Model = struct
 
   type intent =
     | Navigate of Route.t
+    | Return_to_origin of Route.selection
     | Back
     | Forward
     | Toggle_sidebar of { compact : bool }
@@ -164,8 +165,16 @@ module Model = struct
     }
   ;;
 
-  let apply t intent =
+  let rec apply t intent =
     match intent, t.back, t.ahead with
+    | Return_to_origin selected, back, _ ->
+      (match t.destination with
+       | Studio { origin = Some origin } when Route.equal_selection selected origin ->
+         let destination = Route.Selected_conversation selected in
+         (match back with
+          | previous :: _ when Route.equal previous destination -> apply t Back
+          | _ -> apply t (Navigate destination))
+       | _ -> t)
     | Navigate destination, _, _ ->
       if Route.equal destination t.destination
       then { t with overlay = None_open }
@@ -496,7 +505,9 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
     let dismiss_drawer = if drawer then close else fun () -> Effect.Ignore in
     match slots.sidebar, destination with
     | Some show, (Route.Library | Conversation _ | Selected_conversation _) ->
-      show { layout; route = destination; navigate = nav } ~dismiss_drawer
+      show
+        { layout; route = destination; navigate = nav; return_to_origin = None }
+        ~dismiss_drawer
     | _ -> { sections = []; runtime = None }
   in
   View.column
@@ -600,9 +611,19 @@ let render
     | Library | Conversation _ | Selected_conversation _ | Runtime_hosts -> true
   in
   let rail_docked = sidebar_available && (not compact) && model.sidebar_visible in
+  let return_to_origin =
+    match destination with
+    | Route.Studio { origin = Some selected } when Option.is_some slots.conversation ->
+      Some (fun () -> dispatch (Model.Return_to_origin selected))
+    | _ -> None
+  in
   let content =
     render_route
-      { layout = Layout.for_route layout ~rail_docked; route = destination; navigate }
+      { layout = Layout.for_route layout ~rail_docked
+      ; route = destination
+      ; navigate
+      ; return_to_origin
+      }
   in
   let toggle () = dispatch (Model.Toggle_sidebar { compact }) in
   let close_overlay () = dispatch Model.Close_overlay in
@@ -701,44 +722,24 @@ let render
       ~history
   in
   let bars = if rail_docked then [ rail ~drawer:false ] else [] in
-  let return_to_session =
-    match destination with
-    | Route.Studio { origin = Some session } when Option.is_some slots.conversation ->
-      [ Theme.button
-          ~kind:Quiet
-          ~compact
-          ~label:"Return to session"
-          ~on_press:(fun () ->
-            match model.back with
-            | previous :: _
-              when Option.exists
-                     (Route.reference previous)
-                     ~f:(Agent_protocol.Session_ref.equal session) -> go_back ()
-            | _ -> navigate (Conversation session))
-          ()
-      ]
-    | _ -> []
-  in
   let main =
     View.column
       ~key:(key "main-content")
       ~style:(style [ Grow 1.; Min_width (px 0.); Min_height (px 0.) ])
-      (return_to_session
-       @ [ View.focus_scope
-             ~key:(key (Route.mount_key destination))
-             ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:true ())
-             ~style:
-               (style
-                  [ Direction Column; Grow 1.; Min_width (px 0.); Min_height (px 0.) ])
-             [ View.row
+      [ View.focus_scope
+          ~key:(key (Route.mount_key destination))
+          ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:true ())
+          ~style:
+            (style [ Direction Column; Grow 1.; Min_width (px 0.); Min_height (px 0.) ])
+          [ View.row
+              ~style:(style [ Grow 1.; Min_width (px 0.); Min_height (px 0.) ])
+              (View.column
                  ~style:(style [ Grow 1.; Min_width (px 0.); Min_height (px 0.) ])
-                 (View.column
-                    ~style:(style [ Grow 1.; Min_width (px 0.); Min_height (px 0.) ])
-                    [ content.body ]
-                  :: Option.to_list content.inspector)
-             ; View.column (Option.to_list content.developer_dock)
-             ]
-         ])
+                 [ content.body ]
+               :: Option.to_list content.inspector)
+          ; View.column (Option.to_list content.developer_dock)
+          ]
+      ]
   in
   let status =
     View.row

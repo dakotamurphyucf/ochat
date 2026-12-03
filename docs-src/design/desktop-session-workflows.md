@@ -253,3 +253,15 @@ Saving alone makes no provider request. A history conflict keeps the proposal
 in the sheet for review. If the save reply is lost, **Check receipt** checks
 the original request. Editing requires write access and a complete plain-text
 user message that fits the native editor.
+
+### Stop, cancel, start and resume
+
+In the Conversation inspector, open **Details** and choose **Stop session** to
+review the consequences. Confirming closes admission to new work and pauses
+enabled schedules. An active turn can still finish. Choose **Cancel current
+operation** to interrupt that particular turn. The composer keeps its draft.
+
+Once the runtime is stopped, **Start stopped session** makes it available again.
+Starting alone sends no message. After restoring an archived session, use the
+Library’s **Review resume eligibility** action and choose **Allow resume** to
+permit attachment again. A paused schedule has its own resume control.

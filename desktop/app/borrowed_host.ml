@@ -13,6 +13,7 @@ type t =
   ; approval_id : Ochat_desktop_ui.Workbench.Route.Approval_id.t
   ; runtime : Runtime.t
   ; watching : unit -> bool
+  ; current : unit -> bool
   ; retire : unit -> unit
   }
 
@@ -20,6 +21,7 @@ let profile t = t.profile
 let origin t = t.origin
 let approval_id t = t.approval_id
 let runtime t = t.runtime
+let current t = t.current ()
 let retire t = t.retire ()
 
 let watch_unavailable () =
@@ -56,7 +58,12 @@ let changed () =
     ()
 ;;
 
-let publish_current t ~still_selecting ~apply =
+type approval_check =
+  | Confirmed
+  | Approval_changed
+  | Unavailable of P.Error.t
+
+let reconcile_approval t ~still_selecting ~apply =
   let module Delivery = Ochat_desktop_hosts.Profile_delivery in
   let store = if t.watching () then Ok t.store else Error (watch_unavailable ()) in
   Delivery.reconcile store ~env:t.env ~allowed:still_selecting ~apply:(fun profiles ->
@@ -64,13 +71,22 @@ let publish_current t ~still_selecting ~apply =
       let%bind.Result () =
         if t.watching () then Ok () else Error (watch_unavailable ())
       in
-      let%bind.Result profiles = profiles in
-      match Delivery.resolve profiles ~still_current:(still_selecting ()) t.profile with
-      | Current _ -> Ok ()
-      | Replaced _ | Forgotten -> Error (changed ())
-      | Retired -> Error (closing ())
+      let%map.Result profiles = profiles in
+      Delivery.resolve profiles ~still_current:(still_selecting ()) t.profile
     in
-    apply result)
+    apply
+      (match result with
+       | Ok (Current _) -> Confirmed
+       | Ok (Replaced _ | Forgotten) -> Approval_changed
+       | Ok Retired -> Unavailable (closing ())
+       | Error error -> Unavailable error))
+;;
+
+let publish_current t ~still_selecting ~apply =
+  reconcile_approval t ~still_selecting ~apply:(function
+    | Confirmed -> apply (Ok ())
+    | Approval_changed -> apply (Error (changed ()))
+    | Unavailable error -> apply (Error error))
 ;;
 
 let run_scoped ~scope ~env ~store profile ~features ~watching ~still_selecting ~on_open =
@@ -136,7 +152,16 @@ let run_scoped ~scope ~env ~store profile ~features ~watching ~still_selecting ~
           let origin = Desktop_session_pool.Origin.named_approval () in
           let approval_id = Ochat_desktop_ui.Workbench.Route.Approval_id.create () in
           let owner =
-            { env; store; profile; origin; approval_id; runtime; watching; retire }
+            { env
+            ; store
+            ; profile
+            ; origin
+            ; approval_id
+            ; runtime
+            ; watching
+            ; current = (fun () -> still_running () && watching ())
+            ; retire
+            }
           in
           Scope.Expert.enqueue scope (fun () ->
             if still_opening () then on_open owner else retire ());

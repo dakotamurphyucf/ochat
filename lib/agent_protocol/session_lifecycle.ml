@@ -479,27 +479,35 @@ module Result = struct
       ~completed_at
   ;;
 
-  let matches_retained_delete result (request : Retained_delete.t) =
-    let expected = request.expected in
+  let matches_transition result expected ~action ~allow_unchanged =
     let actual = result.expected in
     let previous = Expected.lifecycle_revision expected in
     let current = Expected.lifecycle_revision actual in
-    let action =
-      match request.policy with
-      | Archive -> Action.Archive
-      | Remove -> Remove
-    in
     Session_ref.equal (Expected.reference actual) (Expected.reference expected)
     && Int.equal (Expected.generation actual) (Expected.generation expected)
     && Int64.equal (Expected.session_revision actual) (Expected.session_revision expected)
     && Action.equal result.action action
     &&
     match result.disposition with
-    | Already_current ->
-      Session.Delete_request.equal_policy request.policy Archive
-      && Revision.equal current previous
+    | Already_current -> allow_unchanged && Revision.equal current previous
     | Applied ->
       Result.ok (Revision.succ previous) |> Option.exists ~f:(Revision.equal current)
+  ;;
+
+  let matches_retained_delete result (request : Retained_delete.t) =
+    match request.policy with
+    | Archive ->
+      matches_transition result request.expected ~action:Archive ~allow_unchanged:true
+    | Remove ->
+      matches_transition result request.expected ~action:Remove ~allow_unchanged:false
+  ;;
+
+  let matches_resume result request =
+    matches_transition
+      result
+      (Request.expected request)
+      ~action:Resume
+      ~allow_unchanged:true
   ;;
 end
 

@@ -29,7 +29,7 @@ module Route : sig
     | Library
     | Conversation of Agent_protocol.Session_ref.t
     | Selected_conversation of selection
-    | Studio of { origin : Agent_protocol.Session_ref.t option }
+    | Studio of { origin : selection option }
     | Runtime_hosts
   [@@deriving equal]
 
@@ -47,7 +47,12 @@ type context =
   { layout : Layout.t
   ; route : Route.t
   ; navigate : Route.t -> action
+  ; return_to_origin : (unit -> action) option
   }
+
+(** [return_to_origin] is available to the originating Studio's own chrome.
+    It preserves shell Back and Forward history and ignores an obsolete
+    control after the current Studio origin changes. *)
 
 type sidebar_content =
   { sections : action Gpuio.View.t list
@@ -57,7 +62,7 @@ type sidebar_content =
 type slots =
   { library : context -> content
   ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
-  ; studio : (origin:Agent_protocol.Session_ref.t option -> context -> content) option
+  ; studio : (origin:Route.selection option -> context -> content) option
   ; runtime_hosts : (context -> content) option
   ; sidebar : (context -> dismiss_drawer:(unit -> action) -> sidebar_content) option
   ; status : string
@@ -65,7 +70,8 @@ type slots =
 
 (** Mount the workbench for one exact window. A slot navigates by sending a route
     through its context. Conversation and originating Studio preserve the exact
-    host-qualified reference. A destination rechecks authorization before any
+    host-qualified reference, observed incarnation and process-local approval.
+    A destination rechecks authorization before any
     operation, including on Back or return to the originating session. Library
     and conversation controllers keep their saved query, drafts and scroll state
     outside the view. Shell route entry focuses the first eligible native control

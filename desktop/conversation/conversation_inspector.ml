@@ -291,7 +291,7 @@ let model_shortcut t ~resources ~model =
         State.open_model state ~row:Conversation_configuration.row_key))
 ;;
 
-let panel t ~resources ~activity ~section_rows ~configuration ~prompt_upgrade =
+let panel t ~resources ~activity ~section_rows ~controls ~configuration ~prompt_upgrade =
   let selected = State.selected t.state in
   let label = Section.label selected in
   let rows =
@@ -300,6 +300,7 @@ let panel t ~resources ~activity ~section_rows ~configuration ~prompt_upgrade =
       Conversation_inspector_cards.detail_rows
         ~resources
         ~activity
+        ~controls
         ~configuration
         ~prompt_upgrade
         t.details
@@ -308,6 +309,7 @@ let panel t ~resources ~activity ~section_rows ~configuration ~prompt_upgrade =
       Conversation_inspector_cards.detail_rows
         ~resources
         ~activity
+        ~controls:[]
         ~configuration:None
         ~prompt_upgrade:None
         details
@@ -381,6 +383,7 @@ let pane
       ~resources
       ~activity
       ?(section_rows = fun _ -> None)
+      ?(controls = [])
       ?configuration
       ?prompt_upgrade
       ()
@@ -473,7 +476,7 @@ let pane
         ~style:
           (style [ Direction Column; Grow 1.; Min_height (px 0.); Padding_top (px 46.) ])
         [ tabs t ~width ~resources
-        ; panel t ~resources ~activity ~section_rows ~configuration ~prompt_upgrade
+        ; panel t ~resources ~activity ~section_rows ~controls ~configuration ~prompt_upgrade
         ; header
         ]
     ]

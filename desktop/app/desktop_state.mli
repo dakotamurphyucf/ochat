@@ -9,6 +9,10 @@ type notice = Desktop_conversation.notice =
   ; tone : Desktop_theme.tone
   }
 
+type session_recovery =
+  | Retry_selection
+  | Reselect_in_library
+
 val create
   :  env:Eio_unix.Stdenv.base
   -> app:Gpuio_eio.App.t
@@ -16,11 +20,18 @@ val create
   -> t
 
 val changes : t -> int Bonsai.Cont.t
+val studio : t -> Desktop_studio.t
+val studio_origin : t -> Desktop_conversation.t -> Workbench.Route.selection option
+
+(** Display name from the retained owner for this exact origin, when its
+    current snapshot and approval still permit disclosure. *)
+val studio_origin_name : t -> Workbench.Route.selection -> string option
 val status : t -> string
 val workspace : t -> string option
 val local_host : t -> Local_host.t option
 val provider_receipts : t -> Provider_receipts.t
 val notice : t -> notice option
+val session_unavailable : t -> (notice * session_recovery) option
 val library : t -> Library_browser.t
 val sidebar : t -> Desktop_sidebar.t
 val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action

@@ -32,6 +32,13 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
   in
   let host_a = host 'a' in
   let host_b = host 'b' in
+  let selection reference : Workbench.Route.selection =
+    { reference; generation = 1; approval = Some (Workbench.Route.Approval_id.create ()) }
+  in
+  let selection_a = selection host_a in
+  let selection_b = selection host_b in
+  let other_profile = selection host_a in
+  let other_incarnation = { selection_a with generation = selection_a.generation + 1 } in
   let label session = if Session_ref.equal session host_a then "Host A" else "Host B" in
   let slots =
     let%arr selected = selected
@@ -43,11 +50,16 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
     in
     let button label on_press = Desktop_theme.button ~label ~on_press () in
     let library (context : Workbench.context) =
+      let open_session label selection =
+        button label (fun () -> context.navigate (Selected_conversation selection))
+      in
       let controls =
-        [ button "Open Host A session" (fun () -> context.navigate (Conversation host_a))
-        ; button "Open Host B session" (fun () -> context.navigate (Conversation host_b))
+        [ open_session "Open Host A session" selection_a
+        ; open_session "Open Host B session" selection_b
         ; button "Show save confirmation" (fun () -> select (Some Save))
         ; button "Show delete confirmation" (fun () -> select (Some Delete))
+        ; open_session "Open other profile" other_profile
+        ; open_session "Open other incarnation" other_incarnation
         ; View.text result
         ]
       in
@@ -73,19 +85,37 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
       content "Sessions" (View.column (controls @ Option.to_list alert))
     in
     let conversation session (context : Workbench.context) =
-      let title = label session ^ " conversation" in
-      content
-        title
-        (button
-           ("Open Agent Studio from " ^ label session)
-           (fun () -> context.navigate (Studio { origin = Some session })))
+      match context.route with
+      | Selected_conversation selected ->
+        let name =
+          if Workbench.Route.equal_selection selected other_profile
+          then "Other profile"
+          else if Workbench.Route.equal_selection selected other_incarnation
+          then "Other incarnation"
+          else label session
+        in
+        content
+          (name ^ " conversation")
+          (View.column
+             [ button ("Open Agent Studio from " ^ name) (fun () ->
+                 context.navigate (Studio { origin = Some selected }))
+             ; button "Reopen Host A workspace" (fun () ->
+                 context.navigate (Studio { origin = Some selection_a }))
+             ])
+      | _ -> content "Unqualified conversation" (View.text "No observed selection")
     in
-    let studio ~origin (_ : Workbench.context) =
+    let studio ~origin (context : Workbench.context) =
       let title =
-        Option.value_map origin ~default:"Agent Studio" ~f:(fun session ->
-          "Agent Studio from " ^ label session)
+        Option.value_map
+          origin
+          ~default:"Agent Studio"
+          ~f:(fun (selected : Workbench.Route.selection) ->
+            "Agent Studio from " ^ label selected.reference)
       in
-      content title (View.text title)
+      let back =
+        Option.map context.return_to_origin ~f:(button "Return to session")
+      in
+      content title (View.column (View.text title :: Option.to_list back))
     in
     fun ~layout:_ ~resources:_ ->
       { Workbench.library

@@ -68,6 +68,17 @@ def check_routes(mac, child):
         mac.key(KEY_LEFT_BRACKET, COMMAND)
         breadcrumb("Sessions")
 
+    for other in ("other profile", "other incarnation"):
+        mac.press(TITLE, f"Open {other}")
+        breadcrumb(f"{other.capitalize()} conversation")
+        mac.press(TITLE, "Reopen Host A workspace")
+        breadcrumb("Agent Studio from Host A")
+        mac.press(TITLE, "Return to session")
+        breadcrumb("Host A conversation")
+        for destination in ("Agent Studio from Host A", f"{other.capitalize()} conversation", "Sessions"):
+            mac.key(KEY_LEFT_BRACKET, COMMAND)
+            breadcrumb(destination)
+
 
 def check_compact_routes(mac, child, width, output):
     from test_canvas import screenshot

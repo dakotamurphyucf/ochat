@@ -18,6 +18,7 @@ module Mutation = struct
     | Attach
     | Guarded_attach
     | Start
+    | Stop
     | Send
     | Cancel
     | Detach
@@ -42,6 +43,7 @@ module Mutation = struct
     | Attach -> "session.attach"
     | Guarded_attach -> "session.attach_observed"
     | Start -> "session.start"
+    | Stop -> "session.stop"
     | Send -> "session.send_message"
     | Cancel -> "session.cancel_operation"
     | Detach -> "session.detach"
@@ -172,6 +174,7 @@ let accept t (token : Pending.t) ~reference (receipt : P.Command_receipt.t) =
   | Detach, Committed (Session_mutation { session_id; _ }) ->
     for_session session_id Recovered_detach
   | ( ( Start
+      | Stop
       | Cancel
       | Cancel_pending
       | Replace_pending

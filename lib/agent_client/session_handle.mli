@@ -397,6 +397,7 @@ module Selected : sig
 
   type _ write =
     | Start : { queue_if_limited : bool } -> Agent_protocol.Session.t write
+    | Stop_gracefully : { generation : int } -> Agent_protocol.Session.t write
     | Cancel_operation :
         { generation : int
         ; operation_id : Agent_protocol.Id.Operation.t

@@ -23,6 +23,10 @@ type notice = Conversation.notice =
   ; tone : Desktop_theme.tone
   }
 
+type session_recovery =
+  | Retry_selection
+  | Reselect_in_library
+
 type t =
   { env : Eio_unix.Stdenv.base
   ; app : App.t
@@ -37,17 +41,19 @@ type t =
   ; mutable stop_library_observer : (unit -> unit) option
   ; organizer : Library_organizer.t Lazy.t
   ; mutable search_target : (Route.t * P.History.Window_request.anchor) option
-  ; mutable notice : notice option
+  ; mutable notice : (notice * session_recovery) option
   ; mutable form : Setup.t option
   ; mutable selecting : bool
   ; mutable pending_creation : Creation.t option
   ; borrowed : Borrowed.t
   ; mutable borrowing : bool
   ; mutable watching_approvals : bool
+  ; mutable borrowed_approval_readable : bool
   ; owned : Conversation.owned Pool.t
   ; mutable active : Conversation.t option
   ; provider_receipts : Provider_receipts.t
   ; drafts : Drafts.t
+  ; studio : Desktop_studio.t
   ; windows : Windows.t
   ; mutable route : Workbench.Route.t
   ; route_epoch : Pool.Selection.t
@@ -90,10 +96,12 @@ let create ~env ~app ~local_startup =
     ; borrowed = Borrowed.create ~env ~scope:(App.scope app) ~pool:owned ~drafts
     ; borrowing = false
     ; watching_approvals = false
+    ; borrowed_approval_readable = true
     ; owned
     ; active = None
     ; provider_receipts = Provider_receipts.create ()
     ; drafts
+    ; studio = Desktop_studio.create app ~clock:(Eio.Stdenv.mono_clock env)
     ; windows = Windows.create ()
     ; route = Library
     ; route_epoch = Pool.Selection.create ()
@@ -103,6 +111,7 @@ let create ~env ~app ~local_startup =
 ;;
 
 let changes t = Cont.Expert.Var.value t.changes
+let studio t = t.studio
 
 let active t reference =
   Option.filter t.active ~f:(fun mounted ->
@@ -126,7 +135,8 @@ let organizer t = Lazy.force t.organizer
 let library_hosts t = t.library_hosts
 let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile
 let form t = t.form
-let notice t = t.notice
+let notice t = Option.map t.notice ~f:fst
+let session_unavailable t = t.notice
 let last_route t = t.route
 let same x = Option.exists ~f:(phys_equal x)
 let current_form t form = same form t.form
@@ -146,8 +156,8 @@ let format_error (error : P.Error.t) =
   | _ -> error.message
 ;;
 
-let set_notice t ~title ~tone detail =
-  t.notice <- Some { title; detail; tone };
+let set_notice t ?(recovery = Retry_selection) ~title ~tone detail =
+  t.notice <- Some ({ title; detail; tone }, recovery);
   publish t
 ;;
 
@@ -238,6 +248,15 @@ let pairing_changed () =
     ~message:"This saved approval changed. Select the current pairing in Library."
     ~retryable:false
     ()
+;;
+
+let require_current_pairing t =
+  set_notice
+    t
+    ~recovery:Reselect_in_library
+    ~title:"Named runtime access unavailable"
+    ~tone:Attention
+    (pairing_changed ()).message
 ;;
 
 let refresh_library_hosts t =
@@ -677,6 +696,86 @@ let named_profile t mounted =
   |> Option.map ~f:(fun target -> Borrowed_host.profile target.host)
 ;;
 
+let studio_origin t mounted =
+  let open Option.Let_syntax in
+  let%bind generation = Conversation.generation mounted in
+  if not (current_session t mounted && Conversation.current mounted)
+  then None
+  else (
+    let reference = Conversation.reference mounted in
+    match t.route with
+    | Selected_conversation selected
+      when P.Session_ref.equal selected.reference reference
+           && Int.equal selected.generation generation -> Some selected
+    | Conversation expected when P.Session_ref.equal expected reference ->
+      Some { Route.reference; generation; approval = None }
+    | Library | Runtime_hosts | Studio _ | Conversation _ | Selected_conversation _ ->
+      None)
+;;
+
+let studio_origin_name t (origin : Route.selection) =
+  let open Option.Let_syntax in
+  let { Route.reference; generation; approval } = origin in
+  let%bind owned =
+    match approval with
+    | None ->
+      let%bind host = t.host in
+      Pool.find
+        t.owned
+        ~origin:local_origin
+        ~principal:(Local_host.principal host)
+        reference
+    | Some approval ->
+      let%bind () = Option.some_if t.borrowed_approval_readable () in
+      let%bind destination = Borrowed.find t.borrowed ~approval ~reference ~generation in
+      let host = destination.host in
+      if Borrowed_host.current host
+      then Borrowed.find_owner t.borrowed host reference
+      else None
+  in
+  let%bind session, _ = Desktop_session.current (Conversation.session owned) in
+  if
+    Int.equal session.generation generation
+    && P.Id.Session.equal session.id (P.Session_ref.session_id reference)
+  then session.spec.display_name
+  else None
+;;
+
+let visit_studio t route =
+  let local =
+    Option.map t.host ~f:(fun host ->
+      Desktop_studio.Endpoint.create
+        ~name:"This Mac"
+        (Local_host.runtime host)
+        ~current:(fun () -> Option.exists t.host ~f:(phys_equal host)))
+  in
+  let preferred =
+    match route with
+    | Route.Studio { origin = Some { approval = Some approval; reference; generation } }
+      ->
+      Borrowed.find t.borrowed ~approval ~reference ~generation
+      |> Option.map ~f:(fun destination ->
+        let host = destination.Borrowed.host in
+        Desktop_studio.Endpoint.create
+          ~borrowed:true
+          ~name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
+          (Borrowed_host.runtime host)
+          ~current:(fun () ->
+            Borrowed_host.current host && Borrowed.is_current t.borrowed destination))
+    | Studio { origin = Some { approval = None; _ } } -> local
+    | Library | Runtime_hosts
+    | Studio { origin = None }
+    | Conversation _ | Selected_conversation _ -> None
+  in
+  let endpoints =
+    match local, preferred with
+    | Some local, Some other when not (Desktop_studio.Endpoint.equal local other) ->
+      [ local; other ]
+    | _ -> Option.to_list (Option.first_some local preferred)
+  in
+  Desktop_studio.visit t.studio route ~endpoints ~preferred
+;;
+
 let shown_named t =
   Option.bind (named_destination t) ~f:(fun target ->
     Option.map (active t target.reference) ~f:(fun mounted -> target.host, mounted))
@@ -703,6 +802,11 @@ let status t =
 ;;
 
 let borrowed_confirmed t host =
+  if not t.borrowed_approval_readable
+  then (
+    t.borrowed_approval_readable <- true;
+    publish t);
+  Desktop_studio.confirm_borrowed t.studio (Borrowed_host.runtime host);
   match shown_named t with
   | Some (current, mounted)
     when phys_equal current host && Option.is_none (Conversation.state mounted) ->
@@ -715,6 +819,11 @@ let borrowed_confirmed t host =
 ;;
 
 let borrowed_unavailable t error =
+  if t.borrowed_approval_readable
+  then (
+    t.borrowed_approval_readable <- false;
+    publish t);
+  Desktop_studio.suspend_borrowed t.studio;
   Option.iter (shown_named t) ~f:(fun (_, mounted) ->
     if Option.is_some (Conversation.state mounted)
     then (
@@ -724,23 +833,21 @@ let borrowed_unavailable t error =
 ;;
 
 let borrowed_watch_failed t host error =
+  Desktop_studio.refresh_authority t.studio;
   match shown_named t with
   | Some (current, _) when phys_equal current host ->
     retire_view t;
     failed t ~title:"Named runtime access unavailable" error
-  | _ -> ()
+  | _ -> publish t
 ;;
 
 let borrowed_revoked t host =
+  Desktop_studio.refresh_authority t.studio;
   match named_destination t with
   | Some selected when phys_equal host selected.host ->
     retire_view t;
-    set_notice
-      t
-      ~title:"Named runtime access unavailable"
-      ~tone:Attention
-      "This saved approval changed. Select the current pairing in Library."
-  | Some _ | None -> ()
+    require_current_pairing t
+  | Some _ | None -> publish t
 ;;
 
 let verify_generation expected session =
@@ -779,9 +886,10 @@ let mount_named t ~window (destination : Borrowed.destination) =
       run
         t
         ~f:(fun () ->
-          Borrowed_host.publish_current host ~still_selecting ~apply:(function
-            | Error error -> failed t ~title:"Named runtime access unavailable" error
-            | Ok () ->
+          Borrowed_host.reconcile_approval host ~still_selecting ~apply:(function
+            | Approval_changed -> require_current_pairing t
+            | Unavailable error -> failed t ~title:"Named runtime access unavailable" error
+            | Confirmed ->
               (match Borrowed.find_owner t.borrowed host reference with
                | None ->
                  failed
@@ -1064,6 +1172,7 @@ and select_current t ~window =
       then
         set_notice
           t
+          ~recovery:Reselect_in_library
           ~title:"Named session unavailable"
           ~tone:Attention
           "Select this session again under a current pairing in Library.")
@@ -1499,10 +1608,11 @@ let connect_and_create t form ~name source =
              Setup.set_busy form false);
            t.notice
            <- Some
-                { title = "Local runtime unavailable"
-                ; detail = format_error error
-                ; tone = Danger
-                });
+                ( { title = "Local runtime unavailable"
+                  ; detail = format_error error
+                  ; tone = Danger
+                  }
+                , Retry_selection ));
         publish t;
         Effect.Ignore);
     Effect.Ignore)
@@ -1654,6 +1764,7 @@ let visit t ~window route =
   if not current
   then Effect.Ignore
   else (
+    let%bind () = visit_studio t route in
     match route with
     | Workbench.Route.Conversation _ | Selected_conversation _ -> select_current t ~window
     | Library ->
@@ -1678,7 +1789,11 @@ let quit_confirmation t =
   if Windows.confirming_quit t.windows
   then (
     let title, detail =
-      match has_owned_work t, Drafts.has_unsent t.drafts with
+      match
+        ( has_owned_work t
+        , Drafts.has_unsent t.drafts
+          || Desktop_studio.Documents.has_dirty (Desktop_studio.documents t.studio) )
+      with
       | true, true ->
         ( "Quit with local work and unsent drafts?"
         , "Quitting ends the runtime owned by this Mac app. Local work can be \
@@ -1709,9 +1824,14 @@ let confirm_quit t = Windows.confirm_quit t.windows
 let close_window t = Windows.close_window t.windows
 
 let request_quit t ~reveal =
+  let open Effect.Let_syntax in
+  let%bind source_drafts =
+    Desktop_studio.Documents.confirm_quit (Desktop_studio.documents t.studio)
+  in
   let needs_confirmation =
     has_owned_work t
     || Drafts.has_unsent t.drafts
+    || source_drafts
     || Library_organizer.in_flight (organizer t)
   in
   Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->

@@ -31,6 +31,10 @@ let organize =
   }
 ;;
 
+let stop =
+  { scopes = [ Stop_sessions ]; feature = None; attachment = Writer; writes = true }
+;;
+
 let permission =
   { scopes = [ Answer_approvals ]; feature = None; attachment = Writer; writes = true }
 ;;
@@ -122,6 +126,8 @@ let for_command ~session ~attachment_id command =
   | Session_update_metadata { session_id; attachment_id; _ }
   | Session_run_start { session_id; attachment_id; _ } ->
     attachment_write ~session_id ~attachment_id
+  | Session_stop request ->
+    select stop (same_session request.session_id && same_attachment request.attachment_id)
   | Session_update_organization request ->
     select
       organize

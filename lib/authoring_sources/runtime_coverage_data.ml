@@ -1190,7 +1190,7 @@ let implementation_sources =
   ; ( "lib/agent_client/developer_trace_connection.ml"
     , "a737c2bc921e42546ae3ae8165eae078a409861563acbb61782db870dcf4adf6" )
   ; ( "lib/agent_client/connection.ml"
-    , "ba6158257ed26b76f33d4f1e158e19687b9bed97a28b13d2b2c50fc92d3f9908" )
+    , "6a5184402b0779114cdb3747486284035ec94fc95bf45c88c3443c22e76aeda5" )
   ; ( "lib/agent_client/transport.ml"
     , "d39a1097e48c06192980ded2c44f4d268d7f93d333a3fe2227f30fb8ac0c6ab6" )
   ; ( "lib/agent_client/in_memory.ml"
@@ -1442,7 +1442,7 @@ let implementation_sources =
   ; ( "lib/agent_store/developer_command_row.ml"
     , "c7fe85fb222c80450fdc512732c9ad9fc2fd8ab8e12e65eeb64302e4904a5809" )
   ; ( "lib/agent_server/authoring_source_host.ml"
-    , "52567ed5c8b6cdb56119581f8bebb943dffcc28475cf54d86376edbad9ab0f41" )
+    , "feb59ee91ea49f2ab9ef90db9a801fb6b0d5afba4f30502ef290b878fe1b9d3e" )
   ; ( "lib/agent_server/authoring_context_owner.ml"
     , "ddd01bf4bbeb53c562bce7f6935acaf990ca1031c62818d277c9282a674e0df7" )
   ; ( "lib/agent_server/developer_capture_host.ml"

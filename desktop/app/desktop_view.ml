@@ -132,25 +132,28 @@ let context_button state ~window (context : Workbench.context) =
   let layout = context.layout in
   let unavailable =
     if Workbench.Route.equal context.route (State.last_route state)
-    then State.notice state
+    then State.session_unavailable state
     else None
   in
   let title, explanation =
     Option.value_map
       unavailable
       ~default:("Opening session", "Checking the selected session.")
-      ~f:(fun message -> message.title, message.detail)
+      ~f:(fun (message, _) -> message.title, message.detail)
   in
   let children =
     [ Desktop_theme.text ~size:21. ~weight:680 title
     ; Desktop_theme.text ~tone:Secondary explanation
     ]
-    @ List.map (Option.to_list unavailable) ~f:(fun _ ->
-      Desktop_theme.button
-        ~compact:(Workbench.Layout.compact layout)
-        ~label:"Try again"
-        ~on_press:(fun () -> State.select_current state ~window)
-        ())
+    @ List.map (Option.to_list unavailable) ~f:(fun (_, recovery) ->
+      let label, on_press =
+        match recovery with
+        | State.Retry_selection ->
+          "Try again", fun () -> State.select_current state ~window
+        | State.Reselect_in_library ->
+          "Select in Library", fun () -> context.navigate Library
+      in
+      Desktop_theme.button ~compact:(Workbench.Layout.compact layout) ~label ~on_press ())
   in
   { Workbench.title = "Conversation"
   ; body =
@@ -274,7 +277,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
            then
              Option.map editor ~f:(fun editor () -> ignore_result (Input.submit editor))
            else None)
-      ; cancel = action Mounted.can_cancel Mounted.cancel
+      ; cancel = Mounted.cancel_action mounted
       ; start = action Mounted.can_start Mounted.start
       ; reconnect =
           action
@@ -316,17 +319,46 @@ let conversation t hosts window reference (context : Workbench.context) resource
           })
     in
     let state = Mounted.state mounted in
+    let inspector_rows = function
+      | Ochat_desktop_conversation.Conversation_inspector_state.Section.Details ->
+        Option.map (State.studio_origin t mounted) ~f:(fun origin ->
+          [ ( key "studio-source"
+            , Gpuio.View.column
+                ~style:(style [ Gap (px 8.) ])
+                [ Desktop_theme.text
+                    ~size:12.
+                    ~tone:Muted
+                    "Pinned source is unavailable. Choose an authorized working copy in \
+                     Studio."
+                ; Desktop_theme.button
+                    ~kind:Quiet
+                    ~label:"Open Agent Studio"
+                    ~on_press:(fun () ->
+                      Effect.bind
+                        (Effect.of_thunk (fun () -> State.studio_origin t mounted))
+                        ~f:(function
+                          | Some current
+                            when Workbench.Route.equal_selection origin current ->
+                            context.navigate (Studio { origin = Some origin })
+                          | Some _ | None -> Effect.Ignore))
+                    ()
+                ] )
+          ])
+      | Runs | Goals | Schedules | Skills | Recovery -> None
+    in
     Conversation.render
       ~layout:context.layout
       ~resources
       ~identity
       ~state
       ~inspector:(Mounted.inspector mounted state)
+      ~inspector_rows
       ~configuration:(Mounted.configuration mounted)
       ?prompt_upgrade:(Desktop_prompt_upgrade_view.row mounted)
       ~composer
       ~input:(Mounted.input_presentation mounted)
       ~actions
+      ?stop_session:(Mounted.stop_action mounted)
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
       ~edit_history:(Mounted.history_edit_action mounted)
@@ -362,6 +394,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
+  let studio = Desktop_studio_view.component (State.studio t) ~window graph in
   let organizer = State.organizer t in
   let organize =
     Library_organizer_view.component
@@ -375,6 +408,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     let%arr _revision = changes
     and runtime_content = runtimes.content
     and editors = editors
+    and studio = studio
     and search = search in
     fun ~layout ~resources ->
       let library (context : Workbench.context) =
@@ -457,7 +491,19 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           Some
             (fun reference context ->
               conversation t hosts window reference context resources editors)
-      ; studio = None
+      ; studio =
+          Some
+            (fun ~origin context ->
+              let origin =
+                Option.map2
+                  origin
+                  context.return_to_origin
+                  ~f:(fun origin return_to_session ->
+                    { Studio_header.session_name = State.studio_origin_name t origin
+                    ; return_to_session
+                    })
+              in
+              studio ~origin context resources)
       ; runtime_hosts =
           Some
             (fun context ->
@@ -472,6 +518,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   in
   let overlay =
     let%arr _revision = changes
+    and _studio_documents =
+      Desktop_studio.Documents.changes (Desktop_studio.documents (State.studio t))
     and name = name
     and runtime_overlay = runtimes.overlay
     and history_sheet = history_sheet
@@ -523,13 +571,28 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
-        let prompt_upgrade =
-          Option.bind (State.mounted t) ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
+        let route_sheet =
+          match State.last_route t with
+          | Studio _ -> Studio_editor_view.close_sheet (State.studio t) ~compact
+          | Conversation _ | Selected_conversation _ ->
+            let stop =
+              Option.bind (State.mounted t) ~f:(fun mounted ->
+                Mounted.stop_review mounted ~compact)
+            in
+            let upgrade =
+              Option.bind (State.mounted t) ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
+            in
+            Option.first_some
+              stop
+              (Option.first_some
+                 (history_sheet ~compact)
+                 (Option.first_some (pending_sheet ~compact) upgrade))
+          | Library | Runtime_hosts -> None
         in
-        (match Option.first_some (history_sheet ~compact) (pending_sheet ~compact) with
+        (match route_sheet with
          | Some _ as overlay -> overlay
          | None ->
-           (match Option.first_some prompt_upgrade (organize layout resources) with
+           (match organize layout resources with
             | Some _ as overlay -> overlay
             | None -> runtime_overlay ~layout ~resources))
   in

@@ -330,9 +330,10 @@ def exercise_alternate_create_rejection(mac, child, run_dir):
     mac.press(TITLE, "New session")
     wait(lambda: focused(mac, "Session name", "AXTextField"), "the alternate creation form", child)
     set_field(mac, "Session name", "AXTextField", attempted)
-    mac.press(TITLE, "Create session")
-    wait(lambda: transcript_contains(mac, "This runtime could not admit the selected agent definition."),
-         "the actual alternate source admission failure", child)
+    wait(lambda: transcript_contains(mac, "Choose a ChatMD agent definition for this workspace.")
+         and field_equals(mac, "Agent definition", "AXPopUpButton", "")
+         and not enabled_button(mac, "Create session"),
+         "the catalog prevents submission without an authorized definition", child)
     from test_canvas import screenshot
     screenshot(mac, run_dir / "new-session-source-unavailable.png", title=TITLE)
     mac.press(TITLE, "Close new session")
@@ -340,7 +341,7 @@ def exercise_alternate_create_rejection(mac, child, run_dir):
     if find(mac, attempted, "AXButton"):
         raise RuntimeError("The host catalog admitted the unavailable alternate definition")
     mac.press(TITLE, NAME)
-    wait(lambda: transcript_contains(mac, "Pinned agent definition") and transcript_contains(mac, "workspace-ok"),
+    wait(lambda: transcript_contains(mac, "Pinned agent definition") and transcript_contains(mac, HELD_MESSAGE),
          "the original session after the alternate source rejection", child)
 
 
@@ -491,6 +492,9 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         wait(lambda: find(mac, "Turn failed"), "the actual provider failure in the status shelf", child)
         wait(lambda: field_equals(mac, "Message", "AXTextArea", FAIL_DRAFT),
              "the later draft to survive the failed stream", child)
+        wait(lambda: transcript_contains(mac, "The host could not complete the operation."),
+             "operator-facing explanation for an opaque worker failure", child)
+        assert not transcript_contains(mac, "Inference_failed") and not transcript_contains(mac, "foreground worker failed")
         screenshot(mac, run_dir / "conversation-failed.png", title=TITLE)
 
         second = send_message(mac, child, arrivals, TOOL_MESSAGE)
@@ -531,7 +535,26 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: not find(mac, "Keep OChat open"), "Escape to keep the app open", child)
         wait(lambda: enabled_button(mac, "Cancel operation"), "Escape preserved the original operation", child)
-        mac.press(TITLE, "Cancel operation")
+        if not find(mac, "Close inspector", "AXButton"):
+            mac.press(TITLE, "Session inspector")
+        wait(lambda: enabled_button(mac, "Stop session"), "graceful stop for the held operation", child)
+        mac.press(TITLE, "Stop session")
+        wait(lambda: focused(mac, "Cancel", "AXButton"), "safe default for the stop confirmation", child)
+        mac.press(TITLE, "Cancel")
+        wait(lambda: enabled_button(mac, "Stop session"), "dismissal leaves the session running", child)
+        mac.press(TITLE, "Stop session")
+        wait(lambda: enabled_button(mac, "Confirm stop"), "explicit stop confirmation", child)
+        mac.press(TITLE, "Confirm stop")
+        wait(lambda: not find(mac, "Confirm stop") and not find(mac, "Stop session")
+             and enabled_button(mac, "Cancel current operation"),
+             "stopping admission preserves the original running operation", child)
+        screenshot(mac, run_dir / "stopped-with-active-operation.png", title=TITLE)
+        mac.press(TITLE, "Cancel current operation")
+        wait(lambda: enabled_button(mac, "Start stopped session"), "stopped runtime after cancellation", child)
+        mac.press(TITLE, "Start stopped session")
+        wait(lambda: enabled_button(mac, "Stop session"), "explicit start restored admission", child)
+        assert arrivals.empty(), "Starting a stopped session unexpectedly invoked the provider"
+        mac.press(TITLE, "Close inspector")
         wait(lambda: find(mac, "Turn cancelled"), "the host's authoritative cancel terminal", child)
         wait(lambda: field_equals(mac, "Message", "AXTextArea", LATER_DRAFT),
              "later input to survive cancellation", child)
@@ -570,7 +593,9 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         connect_local(mac, restored, restore_workspace, restore_definition)
         mac.press(TITLE, NAME)
         wait(lambda: find(mac, "Message", "AXTextArea"), "the reattached retained session", restored)
-        wait(lambda: transcript_contains(mac, "workspace-ok"), "the restored same-session transcript", restored)
+        # Native transcript rows outside the restored viewport need not be mounted.
+        # This original authored message is in the visible, retained tail.
+        wait(lambda: transcript_contains(mac, HELD_MESSAGE), "the restored same-session transcript", restored)
         wait(lambda: transcript_contains(mac, "Pinned agent definition"), "the retained definition identity", restored)
         if pressure:
             wait(lambda: transcript_contains(mac, "Workspace wsi_"), "the exact retained workspace identity", restored)
@@ -618,7 +643,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         finally:
             stop_owned(catalog_check)
     return {"contentSize": list(dimensions), "unicodeSubmit": True, "ownedWindowReopen": True,
-            "streamFailurePreservesDraft": True,
+            "streamFailurePreservesDraft": True, "gracefulStopPreservesActive": True,
+            "explicitRestartWithoutInference": True,
             "scopedTool": True, "exactCancel": True, "lateCompletionRejected": True,
             "draftRetained": True, "windowlessSafeQuit": True, "unsentDraftQuit": True, "confirmedActiveQuit": True,
             "durableReattach": True, "distinctRuntimeSelection": not pressure,
