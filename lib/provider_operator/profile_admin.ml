@@ -83,6 +83,18 @@ module Template = struct
           | Some account -> `String account )
       ]
   ;;
+
+  let binding_revision t ~incarnation =
+    let open Result.Let_syntax in
+    let%bind encoded =
+      P.Json_codec.canonical_string
+        (`Array [ `String (M.Id.to_string incarnation); descriptor t ])
+      |> Result.map_error ~f:(fun _ -> Error.Invalid_template)
+    in
+    Digestif.SHA256.(digest_string encoded |> to_hex)
+    |> DTO.Binding_revision.of_string
+    |> Result.map_error ~f:(fun _ -> Error.Invalid_template)
+  ;;
 end
 
 let name value =

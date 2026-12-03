@@ -11,6 +11,7 @@ module Error = struct
     | Missing_secret
     | Binding_unavailable
     | Authorization_denied
+    | Observation_changed
     | Busy
     | Timed_out
     | Closed
@@ -708,11 +709,66 @@ let maintain_before_renewal t ~binding ~clock ~maximum_wait =
     acquire_until t ~sw ~clock ~started ~maximum_wait ~binding ~suffix ~mode:Exclusive)
 ;;
 
-let begin_candidate t ~binding ~operation ~expectation =
+type credential_observation =
+  | Absent
+  | Present of
+      { auth_epoch : int64
+      ; credential_revision : string option
+      }
+
+let observed_revision snapshot =
+  Option.bind (M.Snapshot.active snapshot) ~f:(fun active ->
+    match M.Active.source active with
+    | Protected_revision revision -> Some (M.Id.to_string revision)
+    | Environment_reference { configuration_revision; _ } ->
+      Option.map configuration_revision ~f:M.Id.to_string)
+;;
+
+let check_observation snapshot = function
+  | None -> Ok ()
+  | Some Absent ->
+    if Option.is_none snapshot then Ok () else Error Error.Observation_changed
+  | Some (Present { auth_epoch; credential_revision }) ->
+    if
+      Option.exists snapshot ~f:(fun snapshot ->
+        Int64.equal auth_epoch (M.Epoch.to_int64 (M.Snapshot.epoch snapshot))
+        && Option.equal String.equal credential_revision (observed_revision snapshot))
+    then Ok ()
+    else Error Error.Observation_changed
+;;
+
+let check_candidate registry ~binding = function
+  | None -> Ok ()
+  | Some _ as observed ->
+    (match M.find registry ~binding with
+     | Ok snapshot -> check_observation (Some snapshot) observed
+     | Error M.Error.Not_active -> check_observation None observed
+     | Error error -> Error (Error.Model error))
+;;
+
+let begin_candidate
+      ?(authorize_begin = fun () -> true)
+      ?observed
+      t
+      ~binding
+      ~operation
+      ~expectation
+  =
   let open Result.Let_syntax in
+  let authorize_observation registry =
+    if authorize_begin ()
+    then check_candidate registry ~binding observed
+    else Error Error.Authorization_denied
+  in
+  let%bind () =
+    match observed with
+    | None -> Ok ()
+    | Some _ -> with_metadata t authorize_observation
+  in
   let%bind () = maintain_opportunistically t ~binding in
   with_metadata t (fun registry ->
     let open Result.Let_syntax in
+    let%bind () = authorize_observation registry in
     let%bind registry, expected =
       M.begin_candidate registry ~binding ~operation ~expectation |> model
     in
@@ -1235,6 +1291,38 @@ let admit t ~sw ~clock ~maximum_wait ~binding ~expected_owner ~expected_epoch ~r
      | `Renew _ -> Error Error.Renewal_rejected)
 ;;
 
+let secret_cleanup retired =
+  if
+    List.exists retired ~f:(fun item ->
+      match M.Cleanup.deletion item with
+      | Quarantined -> true
+      | _ -> false)
+  then Status.Cleanup_quarantined
+  else if
+    List.exists retired ~f:(fun item ->
+      match M.Cleanup.deletion item with
+      | Removed_durability_unknown -> true
+      | _ -> false)
+  then Status.Cleanup_durability_unknown
+  else if List.is_empty retired
+  then Status.Clean
+  else Status.Cleanup_pending
+;;
+
+let removal_status removal =
+  match removal with
+  | None -> Status.Drained, Status.Not_requested
+  | Some removal ->
+    ( (match M.Removal.drain removal with
+       | Pending -> Status.Drain_pending
+       | Drained -> Status.Drained)
+    , (match M.Removal.revocation removal with
+       | Not_requested -> Status.Not_requested
+       | Unavailable -> Status.Revocation_unavailable
+       | Possibly_sent -> Status.Revocation_pending
+       | Revoked -> Status.Revoked) )
+;;
+
 let status_of_registry t registry ~binding =
   let open Result.Let_syntax in
   let%bind snapshot = M.find registry ~binding |> model in
@@ -1244,36 +1332,8 @@ let status_of_registry t registry ~binding =
   let%bind pending_candidate_operation =
     M.pending_candidate_operation registry ~binding |> model
   in
-  let secrets =
-    if
-      List.exists retired ~f:(fun item ->
-        match M.Cleanup.deletion item with
-        | Quarantined -> true
-        | _ -> false)
-    then Status.Cleanup_quarantined
-    else if
-      List.exists retired ~f:(fun item ->
-        match M.Cleanup.deletion item with
-        | Removed_durability_unknown -> true
-        | _ -> false)
-    then Status.Cleanup_durability_unknown
-    else if List.is_empty retired
-    then Status.Clean
-    else Status.Cleanup_pending
-  in
-  let drain, revocation =
-    match removal with
-    | None -> Status.Drained, Status.Not_requested
-    | Some removal ->
-      ( (match M.Removal.drain removal with
-         | Pending -> Status.Drain_pending
-         | Drained -> Status.Drained)
-      , (match M.Removal.revocation removal with
-         | Not_requested -> Status.Not_requested
-         | Unavailable -> Status.Revocation_unavailable
-         | Possibly_sent -> Status.Revocation_pending
-         | Revoked -> Status.Revoked) )
-  in
+  let secrets = secret_cleanup retired in
+  let drain, revocation = removal_status removal in
   let%bind history = M.revocation_history registry ~binding |> model in
   let revocation =
     if List.is_empty history then revocation else Status.Revocation_pending
@@ -1385,13 +1445,7 @@ let synchronize t =
                else Host_snapshot.Ready))
       in
       let active = M.Snapshot.active snapshot in
-      let credential_revision =
-        Option.bind active ~f:(fun active ->
-          match M.Active.source active with
-          | Protected_revision revision -> Some (M.Id.to_string revision)
-          | Environment_reference { configuration_revision; _ } ->
-            Option.map configuration_revision ~f:M.Id.to_string)
-      in
+      let credential_revision = observed_revision snapshot in
       { Host_snapshot.id = binding
       ; owner = owner registry binding
       ; epoch = M.Epoch.to_int64 (M.Snapshot.epoch snapshot)
@@ -1509,8 +1563,62 @@ let revoke_removed t ~sw ~binding ~operation ~active revocation =
 type removal =
   { disabled : bool
   ; cleanup : Status.cleanup
+  ; auth_epoch : int64
+  ; retired_candidate : M.Id.t option
   }
 [@@deriving sexp_of]
+
+(* Guarded commands project the original tombstone's drain and exact retired
+   revisions. The legacy registry API reports binding-wide cleanup, including
+   older quarantined material. Both return the authoritative original epoch. *)
+let removal_readback t ~binding ~proof ~auth_epoch ~scoped =
+  let open Result.Let_syntax in
+  with_metadata t (fun registry ->
+    let%bind current = M.removal registry ~binding |> model in
+    let admission = M.Removal.admission proof in
+    let%bind retired = M.retired registry ~binding |> model in
+    let%map cleanup =
+      if scoped
+      then (
+        let current =
+          Option.filter current ~f:(fun current ->
+            M.Id.equal (M.Removal.operation proof) (M.Removal.operation current))
+          |> Option.value ~default:proof
+        in
+        let retired =
+          match admission with
+          | None -> retired
+          | Some admission ->
+            List.filter retired ~f:(fun revision ->
+              List.mem
+                admission.retired_revisions
+                (M.Cleanup.revision revision)
+                ~equal:M.Id.equal)
+        in
+        let drain, revocation = removal_status (Some current) in
+        Ok { Status.drain; secrets = secret_cleanup retired; revocation })
+      else (
+        let%map history = M.revocation_history registry ~binding |> model in
+        let drain, revocation = removal_status current in
+        let revocation =
+          if List.is_empty history then revocation else Status.Revocation_pending
+        in
+        { Status.drain; secrets = secret_cleanup retired; revocation })
+    in
+    { disabled = true
+    ; cleanup
+    ; auth_epoch
+    ; retired_candidate = Option.bind admission ~f:(fun proof -> proof.retired_candidate)
+    })
+;;
+
+let epoch_of_removal snapshot proof =
+  Option.value_map
+    (M.Removal.admission proof)
+    ~default:(M.Snapshot.epoch snapshot)
+    ~f:(fun proof -> proof.epoch)
+  |> M.Epoch.to_int64
+;;
 
 type operation_mode =
   | Fresh
@@ -1519,6 +1627,7 @@ type operation_mode =
 
 let disable_with_operation
       ?(authorize_disable = fun () -> true)
+      ?observed
       t
       ~sw:_
       ~clock
@@ -1530,6 +1639,7 @@ let disable_with_operation
       ~reason
   =
   let open Result.Let_syntax in
+  let scoped = Option.is_some observed in
   let%bind admission =
     with_metadata t (fun registry ->
       match M.operation registry ~binding ~operation with
@@ -1538,13 +1648,13 @@ let disable_with_operation
          | Committed ->
            let%bind snapshot = M.find registry ~binding |> model in
            let%bind removal = M.removal registry ~binding |> model in
-           if
-             Option.is_none (M.Snapshot.active snapshot)
-             && Option.is_some (M.Snapshot.disabled snapshot)
-             && Option.exists removal ~f:(fun removal ->
-               M.Id.equal (M.Removal.operation removal) operation)
-           then Ok `Replay
-           else Error Error.Binding_unavailable
+           (match removal with
+            | Some proof when M.Id.equal (M.Removal.operation proof) operation ->
+              let disabled = Option.is_some (M.Snapshot.disabled snapshot) in
+              if disabled || (scoped && Option.is_some (M.Removal.admission proof))
+              then Ok (`Replay (proof, epoch_of_removal snapshot proof, disabled))
+              else Error Error.Binding_unavailable
+            | _ -> Error Error.Binding_unavailable)
          | Pending | Rejected | Unavailable -> Error Error.Binding_unavailable)
       | Error M.Error.Stale_operation ->
         (match mode with
@@ -1554,23 +1664,37 @@ let disable_with_operation
            let%bind () =
              if authorize_disable () then Ok () else Error Error.Authorization_denied
            in
+           let%bind () = check_observation (Some snapshot) observed in
            let%bind next = M.disable registry ~binding ~operation ~reason |> model in
+           let%bind proof = M.removal next ~binding |> model in
+           let%bind proof = Result.of_option proof ~error:Error.Binding_unavailable in
+           let%bind disabled = M.find next ~binding |> model in
            let%map () = publish t next in
-           `Fresh (M.Snapshot.active snapshot))
+           `Fresh (proof, epoch_of_removal disabled proof, M.Snapshot.active snapshot))
+      | Error Not_active ->
+        (match mode, observed with
+         | Fresh, Some (Present _) ->
+           if authorize_disable ()
+           then Error Error.Observation_changed
+           else Error Error.Authorization_denied
+         | _ -> Error (Error.Model Not_active))
       | Error error -> Error (Error.Model error))
   in
   match admission with
-  | `Replay ->
-    (* Finish only the original tombstone's local drain/owned cleanup. The
-       exact binding is rechecked under G/R and M before mutation; no revocation
-       callback or fresh disable is invoked, and a later active login refuses. *)
-    let%map current =
-      match reconcile_owned t ~binding ~expected_operation:(Some operation) with
-      | Ok current -> Ok current
-      | Error error -> Error error
+  | `Replay (proof, auth_epoch, disabled) ->
+    (* A still-current tombstone may finish its original cleanup. If another
+       login has already committed, only read back the older tombstone. *)
+    let%bind () =
+      if not disabled
+      then Ok ()
+      else (
+        match reconcile_owned t ~binding ~expected_operation:(Some operation) with
+        | Ok _ -> Ok ()
+        | Error (Busy | Timed_out | Binding_unavailable) when scoped -> Ok ()
+        | Error error -> Error error)
     in
-    { disabled = true; cleanup = Status.cleanup current }
-  | `Fresh active ->
+    removal_readback t ~binding ~proof ~auth_epoch ~scoped
+  | `Fresh (proof, auth_epoch, active) ->
     Eio.Switch.run (fun sw ->
       let locks =
         let%bind g =
@@ -1616,9 +1740,10 @@ let disable_with_operation
                 cleanup_owned t ~binding))
       in
       match locks with
-      | Ok () | Error Timed_out | Error Busy ->
-        let%map current = status t ~binding in
-        { disabled = true; cleanup = Status.cleanup current }
+      | Ok () | Error (Timed_out | Busy) ->
+        removal_readback t ~binding ~proof ~auth_epoch ~scoped
+      | Error (Model Stale_operation) when scoped ->
+        removal_readback t ~binding ~proof ~auth_epoch ~scoped
       | Error error -> Error error)
 ;;
 
@@ -1645,8 +1770,9 @@ let synchronize_impl = synchronize
 let synchronize t = with_call t (fun () -> synchronize_impl t)
 let begin_candidate_impl = begin_candidate
 
-let begin_candidate t ~binding ~operation ~expectation =
-  with_call t (fun () -> begin_candidate_impl t ~binding ~operation ~expectation)
+let begin_candidate ?authorize_begin ?observed t ~binding ~operation ~expectation =
+  with_call t (fun () ->
+    begin_candidate_impl ?authorize_begin ?observed t ~binding ~operation ~expectation)
 ;;
 
 let cancel_candidate_impl = cancel_candidate
@@ -1706,6 +1832,7 @@ let disable_with_operation_impl = disable_with_operation
 
 let disable_with_operation
       ?authorize_disable
+      ?observed
       t
       ~sw
       ~clock
@@ -1719,6 +1846,7 @@ let disable_with_operation
   with_call t (fun () ->
     disable_with_operation_impl
       ?authorize_disable
+      ?observed
       t
       ~sw
       ~clock

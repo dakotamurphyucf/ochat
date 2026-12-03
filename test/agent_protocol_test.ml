@@ -1391,6 +1391,7 @@ let%expect_test
           ; last_failure = None
           ; auth_epoch = None
           ; credential_revision = None
+          ; access = None
           }
         ]
     ; flows = []
@@ -1421,6 +1422,56 @@ let%expect_test
     |> ok_or_fail
   in
   assert (Jsonaf.exactly_equal (Command.params command) (Command.params decoded));
+  let binding_revision =
+    DTO.Binding_revision.of_string (String.make 64 'a') |> ok_or_fail
+  in
+  let observation =
+    DTO.Observation.create
+      ~server_id
+      ~profile
+      ~binding_revision
+      ~auth_epoch:None
+      ~credential_revision:None
+    |> ok_or_fail
+  in
+  let observed =
+    DTO.Observed_request.login observation ~mode:Device ~idempotency_key:key |> ok_or_fail
+  in
+  let observed = Command.Provider_observed observed in
+  let of_params = Command.of_method_and_params ~method_:(Command.method_name observed) in
+  let params = Command.params observed in
+  let decoded = of_params ~params |> ok_or_fail in
+  assert (Jsonaf.exactly_equal params (Command.params decoded));
+  let invalid =
+    match params with
+    | `Object members ->
+      `Object
+        (List.map members ~f:(function
+           | "observed", `Object fields ->
+             ( "observed"
+             , `Object
+                 (List.Assoc.add
+                    fields
+                    "credential_revision"
+                    (`String "unexpected")
+                    ~equal:String.equal) )
+           | field -> field))
+    | _ -> assert false
+  in
+  assert (Result.is_error (of_params ~params:invalid));
+  let malformed =
+    match DTO.Observation.sexp_of_t observation with
+    | Sexp.List fields ->
+      Sexp.List
+        (List.map fields ~f:(function
+           | Sexp.List [ Atom "auth_epoch"; _ ] ->
+             Sexp.List [ Atom "auth_epoch"; List [ Atom "-1" ] ]
+           | field -> field))
+    | _ -> assert false
+  in
+  assert (
+    Exn.does_raise (fun () ->
+      ignore (DTO.Observation.t_of_sexp malformed : DTO.Observation.t)));
   print_endline
     "login receipts contain references only; status and validated identifiers roundtrip";
   [%expect

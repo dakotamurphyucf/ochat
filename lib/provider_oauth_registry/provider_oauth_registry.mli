@@ -34,7 +34,9 @@ module Acquisition : sig
   type t
 
   val start
-    :  adapter
+    :  ?authorize_begin:(unit -> bool)
+    -> ?observed:Credential_registry.credential_observation
+    -> adapter
     -> registry:Credential_registry.t
     -> sw:Eio.Switch.t
     -> host:Credential_registry_model.Id.t

@@ -11,6 +11,7 @@ type t =
   | Provider_logout of Provider_operator.Logout_request.t
   | Provider_select of Provider_operator.Select_request.t
   | Provider_configure_environment of Provider_operator.Environment_request.t
+  | Provider_observed of Provider_operator.Observed_request.t
   | Protocol_ping of Ping.Request.t
   | Server_info
   | Server_health of Health.Request.t
@@ -112,6 +113,7 @@ let requests_bounded_history = function
 let method_name = function
   | Protocol_initialize _ -> "protocol.initialize"
   | Command_receipt _ -> "command.receipt"
+  | Provider_observed request -> Provider_operator.Observed_request.method_name request
   | Provider_setup _ -> "provider.setup"
   | Provider_status _ -> "provider.status"
   | Provider_login_begin _ -> "provider.login.begin"
@@ -214,6 +216,7 @@ let method_name = function
 let params = function
   | Protocol_initialize request -> Initialize.Request.to_json request
   | Command_receipt request -> Command_receipt.Request.to_json request
+  | Provider_observed request -> Provider_operator.Observed_request.to_json request
   | Provider_setup request -> Provider_operator.Setup_request.to_json request
   | Provider_status request -> Provider_operator.Status_request.to_json request
   | Provider_login_begin request -> Provider_operator.Login_request.to_json request
@@ -335,22 +338,40 @@ let decode_server_info params =
 
 let map decode wrap params = Result.map (decode params) ~f:wrap
 
+let decode_provider method_ legacy params =
+  let open Result.Let_syntax in
+  let%bind fields = Json_codec.fields params in
+  match Json_codec.optional fields "observed" with
+  | None -> legacy params
+  | Some _ ->
+    map
+      (Provider_operator.Observed_request.of_json ~method_)
+      (fun request -> Provider_observed request)
+      params
+;;
+
 let decoders =
   [ "protocol.initialize", map Initialize.Request.of_json (fun x -> Protocol_initialize x)
   ; "command.receipt", map Command_receipt.Request.of_json (fun x -> Command_receipt x)
   ; ( "provider.setup"
     , map Provider_operator.Setup_request.of_json (fun x -> Provider_setup x) )
   ; ( "provider.status"
-    , map Provider_operator.Status_request.of_json (fun x -> Provider_status x) )
+    , decode_provider
+        "provider.status"
+        (map Provider_operator.Status_request.of_json (fun x -> Provider_status x)) )
   ; ( "provider.login.begin"
-    , map Provider_operator.Login_request.of_json (fun x -> Provider_login_begin x) )
+    , decode_provider
+        "provider.login.begin"
+        (map Provider_operator.Login_request.of_json (fun x -> Provider_login_begin x)) )
   ; ( "provider.login.challenge"
     , map Provider_operator.Challenge_request.of_json (fun x ->
         Provider_login_challenge x) )
   ; ( "provider.login.cancel"
     , map Provider_operator.Cancel_request.of_json (fun x -> Provider_login_cancel x) )
   ; ( "provider.logout"
-    , map Provider_operator.Logout_request.of_json (fun x -> Provider_logout x) )
+    , decode_provider
+        "provider.logout"
+        (map Provider_operator.Logout_request.of_json (fun x -> Provider_logout x)) )
   ; ( "provider.select"
     , map Provider_operator.Select_request.of_json (fun x -> Provider_select x) )
   ; ( "provider.configure_environment"

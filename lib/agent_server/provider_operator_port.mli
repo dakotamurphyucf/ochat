@@ -22,6 +22,31 @@ val create
   -> close:(unit -> unit)
   -> t
 
+type observed_dispatch =
+  actor:Operator_authorization.t
+  -> admit:(unit -> bool)
+  -> DTO.Observed_request.t
+  -> (P.Method_result.t, DTO.Error.t) Result.t
+
+(** An installed implementation of the negotiated forms, not an authorization
+    grant. The trusted callback must check [admit] at fresh effect admission. *)
+val create_with_observed
+  :  observed_dispatch:observed_dispatch
+  -> dispatch:
+       (actor:Operator_authorization.t
+        -> P.Command.t
+        -> (P.Method_result.t, DTO.Error.t) Result.t)
+  -> receipt:
+       (actor:Operator_authorization.t
+        -> P.Command.t
+        -> (P.Command_receipt.t, DTO.Error.t) Result.t)
+  -> current_model_bridge:
+       (unit -> (Inference_host.Credential_bridge.t, DTO.Error.t) Result.t)
+  -> close:(unit -> unit)
+  -> t
+
+val supports_observed : t -> bool
+
 module Model_selection : sig
   type t
 
@@ -68,6 +93,13 @@ val dispatch
   :  t option
   -> actor:Operator_authorization.t
   -> P.Command.t
+  -> (P.Method_result.t, P.Error.t) Result.t
+
+val dispatch_observed
+  :  t option
+  -> actor:Operator_authorization.t
+  -> admit:(unit -> bool)
+  -> DTO.Observed_request.t
   -> (P.Method_result.t, P.Error.t) Result.t
 
 val receipt

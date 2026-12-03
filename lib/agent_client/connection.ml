@@ -70,6 +70,7 @@ let has_command_receipt = function
   | Job_cancel _
   | Schedule_create _
   | Provider_setup _
+  | Provider_observed (Login _ | Logout _)
   | Provider_login_begin _
   | Provider_login_cancel _
   | Provider_logout _
@@ -113,6 +114,7 @@ let has_command_receipt = function
   | Schedule_list _
   | Schedule_get _
   | Provider_status _
+  | Provider_observed (Status _)
   | Provider_login_challenge _
   | Ingress_submit _
   | Instructions _
@@ -290,6 +292,65 @@ let retained_lifecycle_admission initialized request =
          ())
 ;;
 
+let provider_observed_admission initialized request =
+  let module Operator = P.Provider_operator in
+  match initialized with
+  | Some (current : P.Initialize.Response.t)
+    when List.mem current.enabled_features Operator.observed_feature ~equal:String.equal
+    ->
+    (match request with
+     | Operator.Observed_request.Status _ -> Ok ()
+     | Login { observation; _ } | Logout { observation; _ } ->
+       if P.Id.Server.equal current.server_id observation.server_id
+       then Ok ()
+       else Error (P.Error.invalid_request "provider observation belongs to another host"))
+  | Some _ | None ->
+    Error
+      (P.Error.create
+         Incompatible_protocol
+         ~message:"observed provider operations were not negotiated"
+         ~retryable:false
+         ())
+;;
+
+let provider_flow_matches
+      (observation : P.Provider_operator.Observation.t)
+      (flow : P.Provider_operator.Flow_ref.t)
+  =
+  P.Id.Server.equal observation.server_id flow.server_id
+  && P.Provider_operator.Profile_id.equal observation.profile flow.profile
+;;
+
+let provider_logout_matches
+      (observation : P.Provider_operator.Observation.t)
+      (result : P.Provider_operator.Logout_result.t)
+  =
+  P.Provider_operator.Profile_id.equal observation.profile result.profile
+  && Option.exists observation.auth_epoch ~f:(fun epoch ->
+    (not (Int64.equal epoch Int64.max_value))
+    && Int64.equal result.auth_epoch (Int64.succ epoch))
+;;
+
+let observed_provider_response_matches ~initialized request value =
+  let module Operator = P.Provider_operator in
+  match value with
+  | P.Public.Result.Non_history public ->
+    (match request, P.Public.Result.Non_history.value public with
+     | ( Operator.Observed_request.Status { profile }
+       , P.Method_result.Provider_status status ) ->
+       Option.exists initialized ~f:(fun (identity : P.Initialize.Response.t) ->
+         P.Id.Server.equal identity.server_id status.server_id)
+       && List.for_all status.profiles ~f:(fun (row : Operator.Status_result.profile) ->
+         Option.is_some row.access
+         && Option.for_all profile ~f:(Operator.Profile_id.equal row.profile))
+     | Login { observation; _ }, Provider_login_begin result ->
+       provider_flow_matches observation result
+     | Logout { observation; _ }, Provider_logout result ->
+       provider_logout_matches observation result
+     | _, _ -> false)
+  | _ -> false
+;;
+
 let request_locked t command =
   let open Result.Let_syntax in
   if Atomic.get t.closed
@@ -311,6 +372,8 @@ let request_locked t command =
       match command with
       | P.Command.Session_retained_delete request ->
         retained_lifecycle_admission (Atomic.get t.initialization) request
+      | Provider_observed request ->
+        provider_observed_admission (Atomic.get t.initialization) request
       | _ -> Ok ()
     in
     let%bind intent =
@@ -371,6 +434,15 @@ let request_locked t command =
           | P.Command.Session_retained_delete _, _ -> false
           | _, _ -> true
         in
+        let provider_affinity =
+          match command with
+          | P.Command.Provider_observed request ->
+            observed_provider_response_matches
+              ~initialized:(Atomic.get t.initialization)
+              request
+              value
+          | _ -> true
+        in
         if not dependency_affinity
         then
           Error
@@ -385,6 +457,14 @@ let request_locked t command =
             (P.Error.create
                Interrupted
                ~message:"retained lifecycle response does not match its original request"
+               ~retryable:false
+               ())
+        else if not provider_affinity
+        then
+          Error
+            (P.Error.create
+               Interrupted
+               ~message:"provider response does not match its original observation"
                ~retryable:false
                ())
         else if
@@ -1356,6 +1436,19 @@ let delete_retained_session t ~initialized_as request =
       | Error _ as failure -> failure))
 ;;
 
+let request_provider_observed t ~initialized_as request =
+  with_request_lock t (fun () ->
+    if Option.exists (initialization t) ~f:(phys_equal initialized_as)
+    then non_history_response (request_locked t (Provider_observed request))
+    else
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"connection initialization changed before provider admission"
+           ~retryable:false
+           ()))
+;;
+
 let pending_identity pending = pending.recovery_identity
 let pending_commands t = Eio.Mutex.use_ro t.mutex (fun () -> t.pending)
 
@@ -1366,7 +1459,7 @@ let same_pending_authority item current =
     && P.Id.Principal.equal original.principal.id current.principal.id
     &&
       (match item.command with
-      | Session_retained_delete _ ->
+      | Session_retained_delete _ | Provider_observed _ ->
         String.equal
           original.principal.authentication_kind
           current.principal.authentication_kind
@@ -1448,6 +1541,7 @@ let reconcile t pending =
     let%bind () =
       match pending.command with
       | Session_retained_delete request -> retained_lifecycle_admission current request
+      | Provider_observed request -> provider_observed_admission current request
       | _ -> Ok ()
     in
     let query =
@@ -1487,6 +1581,24 @@ let reconcile t pending =
               (P.Error.create
                  Interrupted
                  ~message:"retained lifecycle receipt does not match its original request"
+                 ~retryable:false
+                 ())
+        | Provider_observed request, Committed outcome ->
+          let matches =
+            match request, outcome with
+            | ( P.Provider_operator.Observed_request.Login { observation; _ }
+              , Provider_login flow ) -> provider_flow_matches observation flow
+            | Logout { observation; _ }, Provider_logout result ->
+              provider_logout_matches observation result
+            | _, _ -> false
+          in
+          if matches
+          then Ok ()
+          else
+            Error
+              (P.Error.create
+                 Interrupted
+                 ~message:"provider receipt does not match its original observation"
                  ~retryable:false
                  ())
         | _, _ -> Ok ()

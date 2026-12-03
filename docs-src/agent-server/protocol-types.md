@@ -3455,6 +3455,7 @@ type t =
   | Provider_logout of Provider_operator.Logout_request.t
   | Provider_select of Provider_operator.Select_request.t
   | Provider_configure_environment of Provider_operator.Environment_request.t
+  | Provider_observed of Provider_operator.Observed_request.t
   | Protocol_ping of Ping.Request.t
   | Server_info
   | Server_health of Health.Request.t
@@ -12003,6 +12004,7 @@ module Error : sig
     | Flow_expired
     | Flow_interrupted
     | Challenge_unavailable
+    | Observation_changed
     | Submission_uncertain
     | Network
     | Account_denied
@@ -12023,6 +12025,54 @@ module Login_mode : sig
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, protocol_error) result
+end
+
+(** Qualified provider status and observed forms of the existing status, login,
+    and logout methods. A feature selection does not authorize any operation. *)
+val observed_feature : string
+
+(** Nonsecret identity of a configured profile binding in one registry incarnation. *)
+module Binding_revision : sig
+  type t [@@deriving equal, sexp]
+
+  val of_string : string -> (t, protocol_error) result
+end
+
+(** A nonsecret credential anchor. An absent binding has neither an epoch nor
+    a revision; a known binding can have an epoch without active credentials.
+    This value conveys no authority. *)
+module Observation : sig
+  type t = private
+    { server_id : Id.Server.t
+    ; profile : Profile_id.t
+    ; binding_revision : Binding_revision.t
+    ; auth_epoch : int64 option
+    ; credential_revision : Revision.t option
+    }
+  [@@deriving sexp]
+
+  val create
+    :  server_id:Id.Server.t
+    -> profile:Profile_id.t
+    -> binding_revision:Binding_revision.t
+    -> auth_epoch:int64 option
+    -> credential_revision:Revision.t option
+    -> (t, protocol_error) result
+
+  val changed_error : protocol_error
+  val is_changed_error : protocol_error -> bool
+end
+
+module Access : sig
+  type t =
+    { binding_revision : Binding_revision.t
+    ; login_modes : Login_mode.t list
+    ; challenge : bool
+    ; cancel : bool
+    ; logout : bool
+    ; select : bool
+    }
+  [@@deriving sexp]
 end
 
 module Flow_ref : sig
@@ -12143,6 +12193,7 @@ module Status_result : sig
     ; last_failure : failure option
     ; auth_epoch : int64 option
     ; credential_revision : Revision.t option
+    ; access : Access.t option
     }
   [@@deriving sexp]
 
@@ -12154,6 +12205,9 @@ module Status_result : sig
     ; selection : Selection_result.t option
     }
   [@@deriving sexp]
+
+  (** Returns an anchor only for a visible row of observed status. *)
+  val observation : t -> profile:Profile_id.t -> Observation.t option
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, protocol_error) result
@@ -12198,6 +12252,40 @@ module Logout_request : sig
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, protocol_error) result
+end
+
+(** Explicit negotiated forms share the legacy wire method names and result
+    shapes. Strict legacy decoders reject the observed parameter shape. *)
+module Observed_request : sig
+  type t = private
+    | Status of Status_request.t
+    | Login of
+        { observation : Observation.t
+        ; mode : Login_mode.t
+        ; idempotency_key : Idempotency_key.t
+        }
+    | Logout of
+        { observation : Observation.t
+        ; idempotency_key : Idempotency_key.t
+        }
+  [@@deriving sexp]
+
+  val status : Status_request.t -> t
+
+  val login
+    :  Observation.t
+    -> mode:Login_mode.t
+    -> idempotency_key:Idempotency_key.t
+    -> (t, protocol_error) result
+
+  val logout
+    :  Observation.t
+    -> idempotency_key:Idempotency_key.t
+    -> (t, protocol_error) result
+
+  val method_name : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : method_:string -> Jsonaf.t -> (t, protocol_error) result
 end
 
 module Logout_result : sig

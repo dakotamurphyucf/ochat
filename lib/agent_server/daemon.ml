@@ -2117,6 +2117,7 @@ let compose
       | Command_receipt _
       | Provider_setup _
       | Provider_status _
+      | Provider_observed _
       | Provider_login_begin _
       | Provider_login_challenge _
       | Provider_login_cancel _

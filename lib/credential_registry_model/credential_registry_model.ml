@@ -427,16 +427,24 @@ module Removal = struct
     | Revoked
   [@@deriving sexp_of]
 
+  type admission =
+    { epoch : Epoch.t
+    ; retired_candidate : Id.t option
+    ; retired_revisions : Id.t list
+    }
+
   type t =
     { operation : Id.t
     ; drain : drain
     ; revocation : revocation
+    ; admission : admission option
     ; raw : Jsonaf.t
     }
 
   let operation t = t.operation
   let drain t = t.drain
   let revocation t = t.revocation
+  let admission t = t.admission
 end
 
 module Cleanup = struct
@@ -1067,6 +1075,31 @@ let refresh_of_json json =
   | _ -> Error Error.Invalid_document
 ;;
 
+let removal_admission_to_json raw (admission : Removal.admission) =
+  overlay
+    raw
+    [ "epoch", number admission.epoch
+    ; "retired_candidate", optional string admission.retired_candidate
+    ; "retired_revisions", `Array (List.map admission.retired_revisions ~f:string)
+    ]
+;;
+
+let removal_admission_of_json json =
+  let open Result.Let_syntax in
+  let%bind f = fields json in
+  let%bind epoch =
+    decode_field f "epoch" (fun json -> Result.bind (as_int64 json) ~f:Epoch.of_int64)
+  in
+  let%bind retired_candidate = decode_optional f "retired_candidate" as_id in
+  let%bind retired_revisions = decode_field f "retired_revisions" (decode_list as_id) in
+  if
+    Int64.(Epoch.to_int64 epoch > 0L)
+    && List.length retired_revisions <= 3
+    && not (Option.is_some (List.find_a_dup retired_revisions ~compare:Id.compare))
+  then Ok { Removal.epoch; retired_candidate; retired_revisions }
+  else Error Error.Invalid_document
+;;
+
 let removal_to_json (t : Removal.t) =
   overlay
     t.raw
@@ -1084,6 +1117,13 @@ let removal_to_json (t : Removal.t) =
            | Possibly_sent -> "possibly_sent"
            | Revoked -> "revoked") )
     ]
+  |> fun json ->
+  match t.admission with
+  | None -> json
+  | Some admission ->
+    overlay
+      json
+      [ "admission", removal_admission_to_json (raw_field t.raw "admission") admission ]
 ;;
 
 let removal_of_json json =
@@ -1097,7 +1137,7 @@ let removal_of_json json =
         | "drained" -> Ok Removal.Drained
         | _ -> Error Error.Invalid_document))
   in
-  let%map revocation =
+  let%bind revocation =
     decode_field f "revocation" (fun v ->
       Result.bind (as_string v) ~f:(function
         | "not_requested" -> Ok Removal.Not_requested
@@ -1106,7 +1146,12 @@ let removal_of_json json =
         | "revoked" -> Ok Removal.Revoked
         | _ -> Error Error.Invalid_document))
   in
-  { Removal.operation; drain; revocation; raw = json }
+  let%bind admission = decode_optional f "admission" removal_admission_of_json in
+  if
+    Option.exists admission ~f:(fun admission ->
+      Option.exists admission.retired_candidate ~f:(Id.equal operation))
+  then Error Error.Invalid_document
+  else Ok { Removal.operation; drain; revocation; admission; raw = json }
 ;;
 
 let binding_to_json (binding : binding) =
@@ -1226,6 +1271,11 @@ let binding_of_json json =
       match record.Removal.revocation with
       | Possibly_sent -> false
       | _ -> true)
+    || List.exists
+         (Option.to_list removal @ revocation_history)
+         ~f:(fun record ->
+           Option.exists (Removal.admission record) ~f:(fun admission ->
+             Int64.(Epoch.to_int64 admission.epoch > Epoch.to_int64 epoch)))
     || Option.exists removal ~f:(fun removal ->
       (Option.is_none disabled
        &&
@@ -1770,6 +1820,14 @@ let disable t ~binding:id ~operation ~reason =
              { Removal.operation
              ; drain = Pending
              ; revocation = Not_requested
+             ; admission =
+                 Some
+                   { epoch
+                   ; retired_candidate =
+                       Option.map current.candidate ~f:(fun candidate ->
+                         candidate.expected.operation)
+                   ; retired_revisions = revisions
+                   }
              ; raw = `Object []
              }
        }

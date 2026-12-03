@@ -143,6 +143,15 @@ val create_session_with_identity
        , Agent_protocol.Error.t )
        result
 
+(** Use the exact physical initialization on the serialized request lane.
+    Negotiation, target host and response affinity are checked with ordinary
+    provider receipt custody. *)
+val request_provider_observed
+  :  t
+  -> initialized_as:Agent_protocol.Initialize.Response.t
+  -> Agent_protocol.Provider_operator.Observed_request.t
+  -> (Agent_protocol.Method_result.t, Agent_protocol.Error.t) result
+
 (** Fixed-bound bootstrap for the actual installed Developer handler inventory.
     A successful Initialize selecting developer.run is required; no peer-supplied
     limits govern decoding of this first response. *)

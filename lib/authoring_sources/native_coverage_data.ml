@@ -386,7 +386,7 @@ let features =
 
 let implementation_sources =
   [ ( "lib/agent_client/connection.ml"
-    , "a1a28efe87ef933ce0f0be0f7e1f40c4d5d9b9bf078e56e48eacb89160a78022" )
+    , "961cb30c17e9f1a09371d3e8983b244af3345b35cc8343d23af99f61887b3290" )
   ; ( "lib/agent_client/instruction_controls.ml"
     , "49a9d83196be1ca181654650aea20a10f7eaea6dbb6d386dfb42f86585384533" )
   ; ( "lib/agent_client/instruction_controls.mli"
@@ -398,9 +398,9 @@ let implementation_sources =
   ; ( "lib/agent_client/session_handle.mli"
     , "cf841e445dd49ea6711d0ec82cca69d18802fadacb686883cfc48ebf8399a0a3" )
   ; ( "lib/agent_protocol/command.ml"
-    , "02fc7f39bb8fb6800c450960ddee74d4505d0f5c2f2b462702ea2b2d3974fc7f" )
+    , "e95264714f3e4c79f37b8bd0aeb30f13d36d0243269856846c9b9a5a50794c61" )
   ; ( "lib/agent_protocol/command.mli"
-    , "9e7edc24a55d6c6a2debc3a542bd9f35b273d2eead6196abeb57804844efc5b1" )
+    , "9cae3b17c1612563b90dabf1f6aa6282019ea0ce89f5b2e118a456dab1c3abeb" )
   ; ( "lib/agent_protocol/instruction_control.ml"
     , "171128dbfd1dc2f62e9b966ddd5c7ce0e9748ef67923ad1b5abf863f4b4383dc" )
   ; ( "lib/agent_protocol/instruction_control.mli"
@@ -412,11 +412,11 @@ let implementation_sources =
   ; ( "lib/agent_protocol/public_result.ml"
     , "79eb873066a027808189dcc09c0a50f574cbd186b035f01c859d879c5fbe401a" )
   ; ( "lib/agent_server/authorization.ml"
-    , "9955f39e1d507c6079208d4d60c7c17a358892c5cd7c402a14c235fea9046e99" )
+    , "6d4aef566141dbb7f611d144e473b5c2fb7c38f9c15547e6c1be3803797cd896" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "bd640ecfe8c70fe6e5852308d568e431330864d6e7b4350a904501bf053c84f5" )
+    , "9860d8b4aec59872c5464e0f5c4f5ca78b6445182c4e913cb8b1cae32fdb273d" )
   ; ( "lib/agent_server/daemon.ml"
-    , "f5f3ab61ed62dadacdb7d2faefcb20370d3ed751be4b4231faff08891a44ea6f" )
+    , "f9771a017b610e2ada6ed52494b37a469ee4c7b43beb131b44599630f5e99b70" )
   ; ( "lib/agent_server/instruction_operator_service.ml"
     , "7bcfd6d6f88f311b50c50af7a300b9b94bbcf32641b54aeef9900f902a2d0bc8" )
   ; ( "lib/agent_server/instruction_operator_service.mli"
