@@ -57,7 +57,7 @@ module Route = struct
     | Library
     | Conversation of Agent_protocol.Session_ref.t
     | Selected_conversation of selection
-    | Studio of { origin : Agent_protocol.Session_ref.t option }
+    | Studio of { origin : selection option }
     | Runtime_hosts
   [@@deriving equal]
 
@@ -89,7 +89,7 @@ module Route = struct
     match route with
     | Library | Runtime_hosts | Studio { origin = None } -> id route
     | Conversation session -> id route ^ "/" ^ reference session
-    | Selected_conversation selected ->
+    | Selected_conversation selected | Studio { origin = Some selected } ->
       let approval =
         Option.value_map selected.approval ~default:"embedded" ~f:Approval_id.to_string
       in
@@ -100,7 +100,6 @@ module Route = struct
         ; approval
         ; Int.to_string selected.generation
         ]
-    | Studio { origin = Some session } -> id route ^ "/" ^ reference session
   ;;
 end
 
@@ -120,7 +119,7 @@ type context =
 type slots =
   { library : context -> content
   ; conversation : (Agent_protocol.Session_ref.t -> context -> content) option
-  ; studio : (origin:Agent_protocol.Session_ref.t option -> context -> content) option
+  ; studio : (origin:Route.selection option -> context -> content) option
   ; runtime_hosts : (context -> content) option
   ; sidebar : (dismiss_drawer:(unit -> action) -> action View.t) option
   ; status : string
@@ -688,18 +687,16 @@ let render
   let bars = if rail_docked then [ rail ~drawer:false ] else [] in
   let return_to_session =
     match destination with
-    | Route.Studio { origin = Some session } when Option.is_some slots.conversation ->
+    | Route.Studio { origin = Some selected } when Option.is_some slots.conversation ->
+      let target = Route.Selected_conversation selected in
       [ Theme.button
           ~kind:Quiet
           ~compact
           ~label:"Return to session"
           ~on_press:(fun () ->
             match model.back with
-            | previous :: _
-              when Option.exists
-                     (Route.reference previous)
-                     ~f:(Agent_protocol.Session_ref.equal session) -> go_back ()
-            | _ -> navigate (Conversation session))
+            | previous :: _ when Route.equal previous target -> go_back ()
+            | _ -> navigate target)
           ()
       ]
     | _ -> []

@@ -32,6 +32,11 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
   in
   let host_a = host 'a' in
   let host_b = host 'b' in
+  let selection reference : Workbench.Route.selection =
+    { reference; generation = 1; approval = Some (Workbench.Route.Approval_id.create ()) }
+  in
+  let selection_a = selection host_a in
+  let selection_b = selection host_b in
   let label session = if Session_ref.equal session host_a then "Host A" else "Host B" in
   let slots =
     let%arr selected = selected
@@ -44,8 +49,8 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
     let button label on_press = Desktop_theme.button ~label ~on_press () in
     let library (context : Workbench.context) =
       let controls =
-        [ button "Open Host A session" (fun () -> context.navigate (Conversation host_a))
-        ; button "Open Host B session" (fun () -> context.navigate (Conversation host_b))
+        [ button "Open Host A session" (fun () -> context.navigate (Selected_conversation selection_a))
+        ; button "Open Host B session" (fun () -> context.navigate (Selected_conversation selection_b))
         ; button "Show save confirmation" (fun () -> select (Some Save))
         ; button "Show delete confirmation" (fun () -> select (Some Delete))
         ; View.text result
@@ -74,16 +79,19 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
     in
     let conversation session (context : Workbench.context) =
       let title = label session ^ " conversation" in
-      content
-        title
-        (button
-           ("Open Agent Studio from " ^ label session)
-           (fun () -> context.navigate (Studio { origin = Some session })))
+      let body =
+        match context.route with
+        | Selected_conversation selected ->
+          button ("Open Agent Studio from " ^ label session) (fun () ->
+            context.navigate (Studio { origin = Some selected }))
+        | _ -> View.text title
+      in
+      content title body
     in
     let studio ~origin (_ : Workbench.context) =
       let title =
-        Option.value_map origin ~default:"Agent Studio" ~f:(fun session ->
-          "Agent Studio from " ^ label session)
+        Option.value_map origin ~default:"Agent Studio" ~f:(fun (selected : Workbench.Route.selection) ->
+          "Agent Studio from " ^ label selected.reference)
       in
       content title (View.text title)
     in
