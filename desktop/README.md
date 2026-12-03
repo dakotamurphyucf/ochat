@@ -12,6 +12,21 @@ If the reply to **Send** is interrupted, open **Recovery** in the session inspec
 
 Choose **Review latest history** to read the current conversation. After reviewing it, a writer can choose **Set original aside…**. The original remains in Recovery and can still be checked. You can now draft an independent message. Sending equivalent text asks **Send a separate message?** because the host might already have processed the first one. A later receipt applies only to the original request. **Show message** is available when the accepted occurrence is visible in the authorized history.
 
+### Review session instruction packages
+
+Open **Skills** in the session inspector and choose **Refresh discovery**
+to see the instruction sources granted by that runtime. Open **Inspect
+source instructions** to read a member. **Capture snapshot** records the
+selected source and verifies its digest. **Read captured snapshot**
+opens that member for review. If the source changes before it can be
+read or applied, refresh and capture again.
+
+A writer can activate or remove a selection while the session is idle.
+Adding a skill preserves the other selected skills. Project guidance is
+selected separately. The runtime supplies the active revision and digest.
+Instruction packages change guidance. The runtime still grants tool access
+through its normal policy.
+
 ## Runtime hosts
 
 Open **Runtime hosts** to inspect **This Mac** or pair a named daemon. **Pair runtime** takes the host’s address and, for HTTP, an optional local daemon credential file. Use HTTPS for remote HTTP endpoints. Plain HTTP accepts literal loopback addresses such as `127.0.0.1` and `[::1]`. A Unix socket is also supported. Review the host identity and authenticated account before confirming.

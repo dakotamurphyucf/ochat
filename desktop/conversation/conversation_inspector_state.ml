@@ -86,9 +86,11 @@ let is_open t ~width =
 let selected t = t.selected
 let focus_pane t = t.focus_pane
 
-let details_visible t =
-  Option.value t.visibility ~default:false && Section.equal t.selected Details
+let section_visible t section =
+  Option.value t.visibility ~default:false && Section.equal t.selected section
 ;;
+
+let details_visible t = section_visible t Details
 
 let opener_focus ?(model_available = false) t =
   Option.bind t.opener_focus ~f:(function
