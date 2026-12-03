@@ -89,6 +89,7 @@ let input model access review editors ~compact ~issues field =
       else input_style
     in
     View.column
+      ~key:(key ("schedule-field-" ^ name))
       ~style:(gap 5.)
       ([ label name
        ; Input.view
@@ -129,6 +130,7 @@ let choice model access review ~compact name ~choices ~selected ~equal ~choose =
     |> Or_error.ok_exn
   in
   View.column
+    ~key:(key ("schedule-choice-field-" ^ name))
     ~style:(gap 5.)
     [ label name
     ; View.select
@@ -248,11 +250,13 @@ let render mounted model access review editors ~layout ~resources =
         ]
   in
   let window_width = Workbench.Layout.width layout in
-  let paired_fields children =
+  let paired_fields name children =
+    let key = key name in
     if Float.(window_width <= 440.)
-    then View.column ~style:(gap 14.) children
+    then View.column ~key ~style:(gap 14.) children
     else
       View.row
+        ~key
         ~style:(gap 9.)
         (List.map children ~f:(fun child ->
            View.column
@@ -261,7 +265,7 @@ let render mounted model access review editors ~layout ~resources =
   in
   let date_and_time =
     match input Start_date, input Time with
-    | Some date, Some time -> [ paired_fields [ date; time ] ]
+    | Some date, Some time -> [ paired_fields "schedule-date-time" [ date; time ] ]
     | _ -> []
   in
   let timing =
@@ -276,6 +280,7 @@ let render mounted model access review editors ~layout ~resources =
     if show_calendar
     then
       [ paired_fields
+          "schedule-daylight-saving"
           [ choice
               "DST gap"
               ~choices:[ "skip", "Skip", Calendar.Skip; "end", "End of gap", At_gap_end ]

@@ -161,7 +161,9 @@ let create_with_content
        ; Overflow_y (if fixed_actions then Hidden else Scroll)
        ]
        @
-       if host_access || fixed_actions || compact_decision
+       if fixed_actions
+       then [ Display Flex; Direction Column; Padding (px 0.) ]
+       else if host_access || compact_decision
        then [ Padding (px 0.) ]
        else [])
   in
@@ -251,7 +253,7 @@ let create_with_content
       View.column
         ~style:
           (Style.create_exn
-             [ Min_height (px 0.); Max_height (px height); Overflow_y Scroll ])
+             [ Min_height (px 0.); Max_height (px height); Shrink 1.; Overflow_y Scroll ])
         [ content ]
   in
   (* The first native focus candidate stays the safe action, including when
@@ -310,7 +312,14 @@ let create_with_content
          ])
   in
   let backdrop = Color.rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 |> Or_error.ok_exn in
-  let content = Some (View.column [ header; body; footer ]) in
+  let content_style =
+    if fixed_actions
+    then Some (Style.create_exn [ Min_height (px 0.); Shrink 1. ])
+    else None
+  in
+  (* Propagate the dialog's height limit through the wrapper. The scroll body, rather
+     than either measured action row, takes the remaining height. *)
+  let content = Some (View.column ?style:content_style [ header; body; footer ]) in
   let on_dismiss _ = cancel () in
   if standard
   then (

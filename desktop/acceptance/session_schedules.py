@@ -30,6 +30,7 @@ WARMUP = "Open this controller for scheduled work."
 DRAFT = "Keep this independent native composer draft."
 COMMAND = "session.recurrence.command"
 HISTORY = "session.recurrence.history"
+STATUS = "session.recurrence.status"
 LAUNCHER = "Search or run a command"
 PANEL = "Schedules panel"
 INTERVAL_GUIDANCE = "Enter a positive interval in minutes or whole milliseconds"
@@ -51,7 +52,7 @@ class ScheduleFacts:
 
     def response(self, request, encoded):
         method = request.get("method")
-        if method not in (COMMAND, HISTORY, "session.recurrence.status", "session.run", *REMOVAL):
+        if method not in (COMMAND, HISTORY, STATUS, "session.run", *REMOVAL):
             return encoded
         envelope = json.loads(encoded)
         result = envelope.get("result")
@@ -171,6 +172,20 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         with session.retained(mac, schedule_node(label, "AXStaticText", contains=True)) as node:
             return bool(node)
 
+    def verify_sheet_footer(title):
+        with session.retained(mac, mac.wait_find(TITLE, title, "AXWindow")) as dialog:
+            left, top, width, height = element_rect(mac, dialog)
+            for label in ("Cancel", "Save paused"):
+                with session.retained(mac, find_under(dialog, label, "AXButton")) as button:
+                    assert button and session.enabled(mac, button), label
+                    x, y, w, h = element_rect(mac, button)
+                    assert (w >= 36 and h >= (44 if size[0] <= 660 else 36)
+                            and left <= x and x + w <= left + width
+                            and top <= y and y + h <= top + height), (
+                                title, label, (x, y, w, h), (left, top, width, height))
+                    print(f"AX_FOOTER {title} {label} {(x, y, w, h)} in {(left, top, width, height)}",
+                          flush=True)
+
     def occurrence_visible(nominal, target_session):
         with session.retained(mac, mac.find(TITLE, PANEL, "AXGroup")) as panel:
             if not panel:
@@ -255,25 +270,40 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         fill(EDITOR, ORIGINAL, "AXTextArea")
         wait(lambda: enabled("Save paused"), "valid interval and exact multiline input")
 
-    def refresh_when(predicate, detail):
-        reveal_schedule(lambda: schedule_button("Refresh schedules"),
-                        "Refresh schedules in its own panel", direction=1)
-        next_refresh = 0.0
+    def refresh_when(predicate, visible, detail):
+        x, y, width, height = panel_rect()
+        assert width > 30 and height > 30, (x, y, width, height)
+        point = (x + width / 2, y + height / 2)
+        next_action = 0.0
 
         def observe():
-            nonlocal next_refresh
-            if predicate():
+            nonlocal next_action
+            reading = seen("Reading host occurrence history") or seen("Reading schedules")
+            stale = seen("The schedule changed. Refresh to see its current occurrences.")
+            ready = bool(predicate()) and not stale
+            if ready and not reading and visible():
                 return True
-            if (monotonic() >= next_refresh
-                    and not schedule_text("Reading host occurrence history")
-                    and not schedule_text("Reading schedules")
-                    and press_schedule("Refresh schedules")):
-                next_refresh = monotonic() + 0.3
+            if not reading and monotonic() >= next_action:
+                if ready:
+                    session.scroll_owned(mac, point, -140)
+                elif not press_schedule("Refresh schedules"):
+                    session.scroll_owned(mac, point, 140)
+                next_action = monotonic() + 0.3
             return False
         return wait(observe, detail)
 
     def observed_history():
-        return facts.snapshot()["observations"].get(HISTORY, {}).get("value", {})
+        observations = facts.snapshot()["observations"]
+        status, history = observations.get(STATUS, {}), observations.get(HISTORY, {})
+        if status.get("kind") != "available" or history.get("kind") != "available":
+            return {}
+        # Match the native view's revision fence before trusting a terminal wire reply.
+        fields = ("definition_revision", "control_revision")
+        if (status["basis"]["catalog_revision"] != history["basis"]["catalog_revision"]
+                or any(status["value"]["entry"][field] != history["value"]["entry"][field]
+                       for field in fields)):
+            return {}
+        return history["value"]
 
     def authored_completion(controller, revision):
         for occurrence in observed_history().get("occurrences", []):
@@ -339,13 +369,19 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         schedules()
         wait(lambda: enabled("Create schedule"), "selected writer and negotiated Schedules controls")
         interval(validate=True)
+        verify_sheet_footer("Create schedule")
         capture("interval-form")
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: session.focused(mac, "Create schedule", "AXButton") and not enabled("Save paused"),
              "Escape restores focus and leaves the schedule unset")
         assert not facts.snapshot()["commands"]
         interval()
-        click("Save paused")
+        pointer_press(mac, child, "Cancel")
+        wait(lambda: session.focused(mac, "Create schedule", "AXButton") and not enabled("Save paused"),
+             "pointer Cancel restores focus and leaves the schedule unset")
+        assert not facts.snapshot()["commands"]
+        interval()
+        pointer_press(mac, child, "Save paused")
         wait(lambda: len(facts.snapshot()["commands"]) == 1 and seen("Disconnected"),
              "committed paused schedule with its transport reply lost")
         if enabled("Close inspector"):
@@ -385,9 +421,8 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                         and attempt["target"].get("session") == initial["params"]["session"]
                         for occurrence in observed_history().get("occurrences", [])
                         for attempt in occurrence["attempts"]),
-            "terminal host occurrence")
-        reveal_schedule(lambda: schedule_text("Completed") and schedule_button("Occurrence details"),
-                        "completed existing occurrence in the Schedules viewport")
+            lambda: schedule_text("Completed") and schedule_button("Occurrence details"),
+            "matching host and visible completed existing occurrence")
         click_schedule("Occurrence details")
         click_schedule("View run receipt")
         wait(lambda: bool(facts.snapshot()["runs"]), "exact authorized Run read")
@@ -402,10 +437,8 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         refresh_when(
             lambda: any(item["kind"] == "skipped" and item["reason"] == "expired"
                         for item in observed_history().get("retained_ranges", [])),
-            "missed host occurrence")
-        reveal_schedule(lambda: schedule_text("Grace period expired")
-                        and schedule_button("Missed occurrence details"),
-                        "missed occurrence in the Schedules viewport")
+            lambda: schedule_text("Grace period expired") and schedule_button("Missed occurrence details"),
+            "matching host and visible missed occurrence")
         assert not provider_inputs(daemon, 3)
         click_schedule("Missed occurrence details")
         reveal_schedule(lambda: schedule_text("Definition revision"), "missed range facts disclosed")
@@ -436,8 +469,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         choose_field("Missed occurrences", "Catch up")
         fill("Maximum catch-up slots", "2")
         wait(lambda: enabled("Save paused"), "complete authored calendar replacement")
+        verify_sheet_footer("Edit paused schedule")
         capture("calendar-form")
-        click("Save paused")
+        pointer_press(mac, child, "Save paused")
         reveal_schedule(lambda: schedule_button("Resume") and seen("America/Chicago")
                         and seen("Fresh run · authored worker"), "paused authored calendar readback")
         assert not provider_inputs(daemon, 3)
@@ -450,10 +484,13 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         def child_complete():
             return authored_completion(initial["params"]["session"], calendar["definition_revision"])
 
-        refresh_when(child_complete, "actual authored child, nominal Chicago time and terminal Run outcome")
+        def child_visible():
+            child = child_complete()
+            return child is not None and occurrence_visible(child[0], child[1])
+
+        refresh_when(child_complete, child_visible,
+                     "matching host and visible nominal Chicago time, authored child and completion")
         child_occurrence, child_id, child_run = child_complete()
-        reveal_schedule(lambda: occurrence_visible(child_occurrence, child_id),
-                        "exact slot, nominal time, authored child and completion in the same row")
         capture("authored-child")
         click("Close inspector")
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT), "unchanged independent draft")
@@ -468,12 +505,11 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         stopped_control = {"kind": "paused", "reason": "controller_stop"}
 
         def stopped_history():
-            history = facts.snapshot()["observations"].get(HISTORY, {}).get("value", {})
-            return history.get("entry", {}).get("control") == stopped_control
+            return observed_history().get("entry", {}).get("control") == stopped_control
 
-        refresh_when(stopped_history, "enabled schedule automatically paused by the host")
-        reveal_schedule(lambda: schedule_text("The controller is stopped.") and seen("Paused"),
-                        "controller-stop outcome in the Schedules viewport")
+        refresh_when(stopped_history,
+                     lambda: schedule_text("The controller is stopped.") and seen("Paused"),
+                     "matching host and visible automatic pause after controller Stop")
         assert not enabled("Pause")
         history = facts.snapshot()["observations"][HISTORY]["value"]
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
@@ -531,6 +567,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             "missedOccurrence": True, "composerDraftPreserved": True,
             "typedCommandAndLauncher": True, "namedQuitReceiptCustody": True,
             "inlineIntervalAndCalendarValidation": True, "ownedSchedulesScrolling": True,
+            "visibleSheetFooterAndPointerSave": True,
             "stoppedControllerPaused": True, "stoppedControllerRemoved": True}
 
 
