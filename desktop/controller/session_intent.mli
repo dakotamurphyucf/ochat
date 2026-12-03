@@ -20,7 +20,7 @@ module Mutation : sig
     | Stop
     | Send
     | Cancel
-    | Archive
+    | Delete of Agent_protocol.Session.Delete_request.policy
     | Detach
     | Cancel_pending
     | Replace_pending
@@ -45,6 +45,7 @@ module Pending : sig
   val original : t -> Agent_client.Connection.pending_command
   val is_send : t -> bool
   val is_start_run : t -> bool
+  val is_delete : t -> policy:Agent_protocol.Session.Delete_request.policy -> bool
   val is_configuration_update : t -> bool
   val prompt_upgrade : t -> Prompt_upgrade.t option
   val is_permission_response : t -> id:Agent_protocol.Id.Permission.t -> bool

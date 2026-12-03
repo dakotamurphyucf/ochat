@@ -1,11 +1,12 @@
 """Lose one real send reply and mask its next two receipt reads on loopback."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
 from threading import Lock, Thread
+from time import sleep
 from urllib.parse import urlsplit
 
 
@@ -107,7 +108,7 @@ class ReceiptFaults:
 
 
 @contextmanager
-def fault_link(endpoint, *, faults=None):
+def fault_link(endpoint, *, faults=None, disconnect_subscription=None):
     target = urlsplit(endpoint)
     if (target.scheme, target.hostname, target.path) != ("http", "127.0.0.1", ""):
         raise ValueError("The receipt fault requires an isolated loopback daemon")
@@ -116,6 +117,7 @@ def fault_link(endpoint, *, faults=None):
     hop_headers = {"connection", "host", "keep-alive", "transfer-encoding", "content-length",
                    "proxy-authenticate", "proxy-authorization", "trailer", "upgrade"}
     upstreams = set()
+    events = {}
     lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -141,6 +143,7 @@ def fault_link(endpoint, *, faults=None):
             headers["Connection"] = "close"
             upstream = HTTPConnection("127.0.0.1", target.port, timeout=60)
             connection = None
+            lease_id = self.headers.get("ochat-connection-id")
             try:
                 upstream.connect()
                 connection = upstream.sock
@@ -149,21 +152,45 @@ def fault_link(endpoint, *, faults=None):
                 upstream.request(self.command, self.path, body=body, headers=headers)
                 with upstream.getresponse() as response:
                     if self.command == "POST" and address.path == "/v1/rpc":
-                        returned = faults.response(json.loads(body), response.read())
+                        request = json.loads(body)
+                        returned = faults.response(request, response.read())
                         if returned is None:
+                            if disconnect_subscription is not None:
+                                def disconnect():
+                                    with lock:
+                                        affected = tuple(events.get(lease_id, ()))
+                                    disconnected = 0
+                                    for stream in affected:
+                                        with suppress(OSError):
+                                            stream.shutdown(socket.SHUT_RDWR)
+                                            disconnected += 1
+                                    if disconnected:
+                                        # Let the attachment observe EOF while the RPC is still in flight.
+                                        sleep(.2)
+                                    return disconnected
+                                disconnect_subscription(request, disconnect)
                             self.connection.shutdown(socket.SHUT_RDWR)
                             return
                         self.reply(response, length=len(returned))
                         self.wfile.write(returned)
                     elif address.path == "/v1/events" and response.status == 200:
-                        self.reply(response)
+                        with lock:
+                            events.setdefault(lease_id, set()).add(self.connection)
                         try:
-                            while chunk := response.read1(65536):
-                                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
-                        except IncompleteRead:
-                            # Abrupt host stream shutdown must also look interrupted to the app.
-                            return
-                        self.wfile.write(b"0\r\n\r\n")
+                            self.reply(response)
+                            try:
+                                while chunk := response.read1(65536):
+                                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                            except IncompleteRead:
+                                # Abrupt host stream shutdown must also look interrupted to the app.
+                                return
+                            self.wfile.write(b"0\r\n\r\n")
+                        finally:
+                            with lock:
+                                streams = events[lease_id]
+                                streams.discard(self.connection)
+                                if not streams:
+                                    del events[lease_id]
                     else:
                         content = response.read()
                         self.reply(response, length=len(content))
@@ -191,7 +218,11 @@ def fault_link(endpoint, *, faults=None):
         do_POST = relay
         do_DELETE = relay
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    class RelayServer(ThreadingHTTPServer):
+        # A Library refresh opens several scoped connections in parallel.
+        request_queue_size = 64
+
+    with RelayServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05},
                         name="native-send-receipt-relay")
         thread.start()

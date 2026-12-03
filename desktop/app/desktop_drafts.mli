@@ -44,6 +44,13 @@ val create : unit -> t
 val capacity : int
 val has_unsent : t -> bool
 
+val forget
+  :  t
+  -> origin:Desktop_session_pool.Origin.t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> Agent_protocol.Session_ref.t
+  -> unit
+
 val can_open
   :  t
   -> origin:Desktop_session_pool.Origin.t

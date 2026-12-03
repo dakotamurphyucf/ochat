@@ -15,11 +15,13 @@ type page =
   | Rename_group of M.group
   | Verify_delete of M.group
   | Confirm_archive of P.Session_catalog.t
+  | Confirm_remove of Runtime.removal
   | Confirm_restore of P.Session_catalog.t
   | Confirm_resume of P.Session_catalog.t
 
 type retention_action =
   | Archive
+  | Remove
   | Restore
   | Resume
 [@@deriving equal]
@@ -50,6 +52,7 @@ type t =
   ; clock : Eio_unix.Stdenv.base
   ; current : unit -> bool
   ; changed : unit -> unit
+  ; on_removed : authority:Authority.t -> P.Session_lifecycle.Expected.t -> unit
   ; mutable form : form option
   ; mutable panel_open : bool
   ; mutable fenced : bool
@@ -58,13 +61,14 @@ type t =
   ; mutable row_focus : (Authority.t * P.Id.Session.t) option
   }
 
-let create ~browser ~owners ~scope ~clock ~current ~changed =
+let create ~browser ~owners ~scope ~clock ~current ~changed ~on_removed =
   { browser
   ; owners
   ; scope
   ; clock
   ; current
   ; changed
+  ; on_removed
   ; form = None
   ; panel_open = false
   ; fenced = false
@@ -96,12 +100,38 @@ let attached_archive f =
 
 let pending f =
   Option.is_some f.pending
+  || (match f.page with
+      | Confirm_remove review -> Runtime.removal_pending review
+      | _ -> false)
   || Option.exists (attached_archive f) ~f:(fun (runtime, _) ->
     Runtime.archive_pending runtime)
 ;;
 
 let working f =
   f.working || Option.exists f.runtime ~f:(fun r -> (Runtime.presentation r).busy)
+;;
+
+let removal f =
+  match f.page, f.return_to with
+  | Confirm_remove review, Some parent ->
+    Option.map parent.runtime ~f:(fun runtime -> runtime, review)
+  | _ -> None
+;;
+
+let can_confirm_removal f review =
+  pending f
+  || ((not
+         (Option.exists f.error ~f:(fun error ->
+            match error.P.Error.code with
+            | Conflict
+            | Invalid_state
+            | Session_not_found
+            | Permission_denied
+            | Unauthenticated -> true
+            | _ -> false)))
+      && Option.exists f.return_to ~f:(fun parent ->
+        Option.exists parent.runtime ~f:(fun runtime ->
+          Runtime.removal_current runtime review)))
 ;;
 
 let edit_epoch f = Option.value_map f.runtime ~default:0 ~f:Runtime.review_epoch
@@ -382,7 +412,9 @@ let advance t form page =
   let return_to =
     match form.page, page with
     | Organize _, (Create_group _ | Rename_group _ | Verify_delete _)
-    | Manage _, (Confirm_archive _ | Confirm_restore _ | Confirm_resume _) -> Some form
+    | ( Manage _
+      , (Confirm_archive _ | Confirm_remove _ | Confirm_restore _ | Confirm_resume _) ) ->
+      Some form
     | _ -> None
   in
   activate_on
@@ -391,6 +423,21 @@ let advance t form page =
     ~still_selected:(fun () -> same_form t form && shown t form)
     ~return_to
     page
+;;
+
+let review_removal t form =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       if same_form t form && shown t form && not (in_flight t)
+       then
+         Option.value_map form.runtime ~default:Effect.Ignore ~f:(fun runtime ->
+           match Runtime.review_removal runtime with
+           | Ok review -> advance t form (Confirm_remove review)
+           | Error _ ->
+             Runtime.resume runtime ~review:false;
+             Effect.Ignore)
+       else Effect.Ignore))
+    ~f:Fn.id
 ;;
 
 let hide t =
@@ -427,6 +474,7 @@ let dismiss t =
             parent.return_to_retention
             <- (match form.page with
                 | Confirm_archive _ -> Some Archive
+                | Confirm_remove _ -> Some Remove
                 | Confirm_restore _ -> Some Restore
                 | Confirm_resume _ -> Some Resume
                 | _ -> None);
@@ -479,7 +527,7 @@ let request f ~name ~tags =
   let open Result.Let_syntax in
   let group_name () = P.Organization_group.Name.create (String.strip name) in
   match f.page with
-  | Manage _ | Organize _ -> Ok None
+  | Manage _ | Organize _ | Confirm_remove _ -> Ok None
   | Create_group kind ->
     let%map name = group_name () in
     Some (M.Create_group (kind, name))
@@ -494,6 +542,25 @@ let request f ~name ~tags =
 
 let failure message = P.Error.create Interrupted ~message ~retryable:true ()
 
+let focus_surviving_row t form review =
+  let removed = (Runtime.removal_row review).session.id in
+  let open Option.Let_syntax in
+  let%bind authority = visible_authority t form in
+  let%bind library = Library_browser.view t.browser in
+  let page =
+    match library.sessions with
+    | Ready page -> Some page
+    | Loading page | Failed { last_authorized = page; _ } -> page
+    | Unloaded -> None
+  in
+  let%bind page = page in
+  let%map row =
+    List.find page.items ~f:(fun (row : P.Session_catalog.t) ->
+      not (P.Id.Session.equal removed row.session.id))
+  in
+  authority, row.session.id
+;;
+
 let deliver t form result =
   if same_form t form
   then (
@@ -503,14 +570,23 @@ let deliver t form result =
      | Ok (Authority.Settled (Ok ())) ->
        Option.iter form.return_to ~f:(fun parent ->
          Option.iter parent.runtime ~f:Runtime.retire);
-       t.form <- None;
-       let deleted =
-         match form.page with
-         | Verify_delete (Project_row row) -> Some (Library_browser.Project row.id)
-         | Verify_delete (Collection_row row) -> Some (Library_browser.Collection row.id)
-         | _ -> None
-       in
-       Library_browser.organizer_committed t.browser ~authority:form.authority ~deleted
+       (match removal form with
+        | Some (runtime, review) ->
+          t.row_focus <- focus_surviving_row t form review;
+          Runtime.retire_removed runtime review;
+          let expected = Runtime.removal_expected review in
+          Library_browser.session_removed t.browser ~authority:form.authority expected;
+          t.on_removed ~authority:form.authority expected
+        | None ->
+          let deleted =
+            match form.page with
+            | Verify_delete (Project_row row) -> Some (Library_browser.Project row.id)
+            | Verify_delete (Collection_row row) ->
+              Some (Library_browser.Collection row.id)
+            | _ -> None
+          in
+          Library_browser.organizer_committed t.browser ~authority:form.authority ~deleted);
+       t.form <- None
      | Ok (Settled (Error error)) ->
        form.pending <- None;
        form.error <- Some error
@@ -562,14 +638,19 @@ let submit t form ~name ~tags =
              | Ok (Failed error) -> Settled (Error error)
              | Ok (Missing | Unavailable | Pending _) | Error _ -> Uncertain pending))
       | None, None ->
-        (match request form ~name ~tags with
-         | Error error ->
+        (match removal form, request form ~name ~tags with
+         | Some (runtime, review), _ when can_confirm_removal form review ->
+           run t form (fun () ->
+             Runtime.remove runtime review ~current:(fun () ->
+               same_form t form && shown t form))
+         | Some _, _ -> ()
+         | None, Error error ->
            form.error <- Some error;
            t.changed ()
-         | Ok None ->
+         | None, Ok None ->
            t.form <- None;
            t.changed ()
-         | Ok (Some request) ->
+         | None, Ok (Some request) ->
            let token = t.view_token in
            let current () =
              phys_equal token t.view_token && same_form t form && shown t form
@@ -606,8 +687,14 @@ let export t form ~window =
   let open Effect.Let_syntax in
   let%bind selected =
     Effect.of_thunk (fun () ->
-      match form.page with
-      | Manage row
+      let target =
+        match form.page with
+        | Manage row -> Some row
+        | Confirm_remove review -> Some (Runtime.removal_row review)
+        | _ -> None
+      in
+      match target with
+      | Some row
         when same_form t form
              && shown t form
              && (not (in_flight t))

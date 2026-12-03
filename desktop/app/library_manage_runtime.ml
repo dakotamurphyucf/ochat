@@ -420,10 +420,8 @@ let archive t row ~current =
   then Error (retired ())
   else (
     match pending t with
-    | Some (local, original)
-      when String.equal
-             (Controller.Pending.identity original).method_name
-             "session.delete" -> reconcile local original
+    | Some (local, original) when Controller.Pending.is_delete original ~policy:Archive ->
+      reconcile local original
     | Some _ ->
       Error (failure Conflict ~retryable:true "Check the original session receipt first.")
     | None ->
@@ -448,10 +446,11 @@ let archive t row ~current =
       else (
         let%bind selected = acquire t local ~still_selected in
         let%bind request =
-          Selected.archive
+          Selected.delete
             selected
             ~receipt_binding:(Desktop_session.binding local)
             ~expected_revision:row.session.revision
+            ~policy:Archive
         in
         let%map _ = await local request in
         ()))
@@ -459,7 +458,169 @@ let archive t row ~current =
 
 let archive_pending t =
   Option.exists (pending t) ~f:(fun (_, original) ->
-    String.equal (Controller.Pending.identity original).method_name "session.delete")
+    Controller.Pending.is_delete original ~policy:Archive)
+;;
+
+type writer =
+  { local : Desktop_session.t
+  ; attachment_id : P.Id.Attachment.t
+  }
+
+type removal =
+  { row : P.Session_catalog.t
+  ; expected : L.Expected.t
+  ; writer : writer option
+  ; mutable original : Controller.Pending.t option
+  }
+
+let removal_row review = review.row
+let removal_expected review = review.expected
+let removal_pending review = Option.is_some review.original
+
+let available_remove t =
+  let state = presentation t in
+  let authority_ready =
+    Authority.is_verified t.authority
+    && enabled t Delete_sessions
+    && enabled t View_session_transcript
+    && (not state.busy)
+    && Option.is_none (pending t)
+  in
+  if not authority_ready
+  then None
+  else (
+    match Library_mutations.archive_path state.row, state.connection with
+    | Some Retained, Detached
+      when Authority.has_feature t.authority L.Retained_delete.feature ->
+      Some (state.row, None)
+    | Some Attached, Attached ->
+      Option.bind (attached t) ~f:(fun (local, session, mode, controller) ->
+        Option.some_if
+          (writable mode
+           && Option.is_none session.active_operation
+           && (not (Desktop_session.may_own_work local))
+           && (not (Controller.State.fenced_command controller))
+           && List.is_empty (Controller.State.pending controller))
+          (state.row, Some local))
+    | _ -> None)
+;;
+
+let can_remove t = Option.is_some (available_remove t)
+
+let stale_removal () =
+  failure
+    Conflict
+    ~retryable:true
+    "Session state or access changed. Refresh before trying again."
+;;
+
+let review_removal t =
+  let open Result.Let_syntax in
+  let%bind row, local = Result.of_option (available_remove t) ~error:(stale_removal ()) in
+  let%bind expected =
+    P.Session_catalog.lifecycle_expected row ~server_id:t.identity.server_id
+  in
+  let%map writer =
+    Option.value_map local ~default:(Ok None) ~f:(fun local ->
+      let%bind view = binding t local in
+      let%map selected =
+        Selected.acquire (Desktop_session.controller local) ~binding:view
+      in
+      Some { local; attachment_id = Selected.attachment_id selected })
+  in
+  { row; expected; writer; original = None }
+;;
+
+let removal_current t review =
+  Option.exists (available_remove t) ~f:(fun (row, local) ->
+    Option.equal
+      phys_equal
+      local
+      (Option.map review.writer ~f:(fun writer -> writer.local))
+    && Option.exists
+         (P.Session_catalog.lifecycle_expected row ~server_id:t.identity.server_id
+          |> Result.ok)
+         ~f:(L.Expected.equal review.expected))
+;;
+
+let remove_loaded t review writer ~current =
+  let open Result.Let_syntax in
+  let local = writer.local in
+  match review.original with
+  | Some original ->
+    let%bind () = Authority.check (Authority.restrict t.authority ~current) in
+    (match
+       Controller.reconcile_removal
+         (Desktop_session.controller local)
+         ~binding:(Desktop_session.binding local)
+         original
+     with
+     | Ok (Committed _) ->
+       review.original <- None;
+       Ok ()
+     | Ok (Failed error) ->
+       review.original <- None;
+       Error error
+     | Ok (Missing | Unavailable | Pending _) -> Error (unknown ())
+     | Error _ as failure -> failure)
+  | None ->
+    let still_selected () = current () && removal_current t review in
+    let authority = Authority.restrict t.authority ~current:still_selected in
+    let%bind session, observed = Library_service.session_status authority t.reference in
+    let%bind () =
+      if
+        L.Expected.equal review.expected (L.Observation.expected observed)
+        && Option.is_none session.active_operation
+        &&
+        match session.observed_state with
+        | Stopped -> true
+        | _ -> false
+      then Ok ()
+      else Error (stale_removal ())
+    in
+    let%bind selected = acquire t local ~still_selected in
+    let%bind () =
+      if P.Id.Attachment.equal writer.attachment_id (Selected.attachment_id selected)
+      then Ok ()
+      else Error (stale_removal ())
+    in
+    let receipt_binding = Desktop_session.binding local in
+    let%bind request =
+      Selected.delete
+        selected
+        ~receipt_binding
+        ~expected_revision:(L.Expected.session_revision review.expected)
+        ~policy:Remove
+    in
+    (match Selected.await_delete request ~for_binding:receipt_binding with
+     | Some (Accepted _) -> Ok ()
+     | Some (Rejected error) -> Error error
+     | Some (Uncertain original) ->
+       review.original <- Some original;
+       Error (unknown ())
+     | None -> Error (unknown ()))
+;;
+
+let remove t review ~current =
+  if not (current () && (removal_pending review || removal_current t review))
+  then Authority.Settled (Error (stale_removal ()))
+  else (
+    match review.writer with
+    | Some writer -> Settled (remove_loaded t review writer ~current)
+    | None ->
+      let authority =
+        Authority.restrict t.authority ~current:(fun () ->
+          current () && removal_current t review)
+      in
+      Library_mutations.delete_retained authority review.expected ~policy:Remove)
+;;
+
+let retire_removed t review =
+  Owners.remove_committed
+    t.owners
+    t.identity
+    review.expected
+    ~writer:(Option.map review.writer ~f:(fun writer -> writer.local))
 ;;
 
 let act t action =

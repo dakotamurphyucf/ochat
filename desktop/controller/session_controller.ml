@@ -184,14 +184,18 @@ let note_message t (result : P.Method_result.Send_message.t) =
   note_accepted t ~revision:mutation.revision ~sequence:mutation.latest_event_sequence
 ;;
 
-let check_binding t (binding : Binding.t) =
+let check_owner_binding t (binding : Binding.t) =
   Session_view.check_domain t.view;
-  if not (Binding.belongs_to binding t.view && Binding.active binding)
-  then Error (closed ())
-  else (
-    match current t with
-    | Access_fenced failure -> Error failure
-    | _ -> Ok ())
+  if Binding.belongs_to binding t.view && Binding.active binding
+  then Ok ()
+  else Error (closed ())
+;;
+
+let check_binding t binding =
+  let%bind.Result () = check_owner_binding t binding in
+  match current t with
+  | Access_fenced failure -> Error failure
+  | _ -> Ok ()
 ;;
 
 let bind t =
@@ -992,14 +996,17 @@ let retry_selected_attachment t ~view ~receipt_binding =
     check_binding t view)
 ;;
 
+let read_receipt_fresh t token =
+  with_connection t (fun connection _ ->
+    let open Result.Let_syntax in
+    let original = Pending.original token in
+    let%bind () = C.Connection.adopt_pending connection [ original ] in
+    C.Connection.reconcile connection original)
+;;
+
 let read_receipt t (token : Pending.t) =
   let%bind.Result () = verify_admission t in
-  let fresh () =
-    with_connection t (fun connection _ ->
-      let open Result.Let_syntax in
-      let%bind () = C.Connection.adopt_pending connection [ Pending.original token ] in
-      C.Connection.reconcile connection (Pending.original token))
-  in
+  let fresh () = read_receipt_fresh t token in
   match t.manager with
   | Some manager ->
     (match C.Reconnect.status manager with
@@ -1085,6 +1092,27 @@ let reconcile t ~binding token =
                 accept_receipt t token receipt))))
 ;;
 
+let reconcile_removal t ~binding original =
+  let open Result.Let_syntax in
+  let%bind () = check_owner_binding t binding in
+  if
+    not
+      (Pending.is_delete original ~policy:Remove
+       && Session_intent.contains t.intents original)
+  then Error (P.Error.invalid_request "the original removal is no longer pending here")
+  else (
+    let%bind request =
+      admit t ~binding (fun _ ->
+        let%bind () = verify_admission t in
+        let%bind receipt = read_receipt_fresh t original in
+        accept_receipt t original receipt)
+    in
+    Result.of_option
+      (Request.await_custody request ~for_binding:binding)
+      ~error:(closed ())
+    |> Result.join)
+;;
+
 module Selected = struct
   module Client = C.Reconnect.Selected
 
@@ -1152,7 +1180,8 @@ module Selected = struct
         ~still_current
         ~kind:Selected_observation
         run
-    else admit t.controller ~binding:t.binding ~still_current (run ~is_current:still_current)
+    else
+      admit t.controller ~binding:t.binding ~still_current (run ~is_current:still_current)
   ;;
 
   let read t command = read_using t ~wait:false command
@@ -1275,12 +1304,14 @@ module Selected = struct
             outcome))
   ;;
 
-  let archive t ~receipt_binding ~expected_revision =
+  let await_delete request ~for_binding = Request.await_custody request ~for_binding
+
+  let delete t ~receipt_binding ~expected_revision ~policy =
     let open Result.Let_syntax in
     let controller = t.controller in
     let%bind () = check_binding controller receipt_binding in
     let%bind _ = writable controller in
-    if has_pending controller Archive
+    if has_pending controller (Delete Archive) || has_pending controller (Delete Remove)
     then Error (unresolved ())
     else
       admit controller ~binding:receipt_binding (fun _ ->
@@ -1289,11 +1320,11 @@ module Selected = struct
         | Ok () ->
           let before = Client.pending_commands t.client in
           run_mutation controller (fun () ->
-            let result = Client.archive t.client ~expected_revision in
+            let result = Client.delete t.client ~expected_revision ~policy in
             let outcome =
               settle_command
                 controller
-                Archive
+                (Delete policy)
                 ~before
                 ~pending:(fun () -> Client.pending_commands t.client)
                 result

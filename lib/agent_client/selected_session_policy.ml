@@ -140,7 +140,7 @@ let for_command ~session ~attachment_id command =
   | Session_update_metadata { session_id; attachment_id; _ }
   | Session_run_start { session_id; attachment_id; _ } ->
     attachment_write ~session_id ~attachment_id
-  | Session_delete ({ policy = Archive; _ } as request) ->
+  | Session_delete request ->
     select
       { scopes = [ Delete_sessions ]; feature = None; attachment = Writer; writes = true }
       (same_session request.session_id && same_attachment request.attachment_id)

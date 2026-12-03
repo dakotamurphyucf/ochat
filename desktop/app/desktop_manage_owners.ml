@@ -14,13 +14,23 @@ type t =
   ; local : unit -> Local_host.t option
   ; borrowed : Borrowed.t
   ; pool : Conversation.owned Pool.t
+  ; drafts : Desktop_drafts.t
   ; before_renew : Conversation.owned -> unit
   ; changed : unit -> unit
   ; mutable admitting : bool
   }
 
-let create ~scope ~clock ~local ~borrowed ~pool ~before_renew ~changed =
-  { scope; clock; local; borrowed; pool; before_renew; changed; admitting = false }
+let create ~scope ~clock ~local ~borrowed ~pool ~drafts ~before_renew ~changed =
+  { scope
+  ; clock
+  ; local
+  ; borrowed
+  ; pool
+  ; drafts
+  ; before_renew
+  ; changed
+  ; admitting = false
+  }
 ;;
 
 let local t (identity : Authority.identity) =
@@ -49,6 +59,38 @@ let owner t (identity : Authority.identity) reference =
 
 let find t identity reference =
   Option.map (owner t identity reference) ~f:Conversation.session
+;;
+
+let remove_committed t (identity : Authority.identity) expected ~writer =
+  let reference = Lifecycle.Expected.reference expected in
+  let original_generation = Lifecycle.Expected.generation expected in
+  let principal = identity.principal_id in
+  let matches_original owned =
+    let session = Conversation.session owned in
+    Option.exists writer ~f:(phys_equal session)
+    || Desktop_session.controller session
+       |> Desktop_session.Controller.observed_incarnation
+       |> Option.exists ~f:(fun observed ->
+         Int.equal original_generation (Lifecycle.Expected.generation observed))
+  in
+  if Option.for_all (owner t identity reference) ~f:matches_original
+  then (
+    let origin =
+      match identity.approval with
+      | Embedded -> Option.map (local t identity) ~f:(fun _ -> Pool.Origin.embedded)
+      | Named profile -> Borrowed.forget_removed t.borrowed profile expected
+    in
+    Option.iter origin ~f:(fun origin ->
+      Desktop_drafts.forget t.drafts ~origin ~principal reference;
+      Option.iter (Pool.take t.pool ~origin ~principal reference) ~f:(fun owned ->
+        t.before_renew owned;
+        match
+          Gpuio_eio.Scope.start
+            t.scope
+            ~f:(fun () -> Conversation.close owned)
+            ~on_result:(fun _ -> Bonsai.Effect.Ignore)
+        with
+        | Ok _ | Error _ -> ())))
 ;;
 
 let is_current_writer session ~generation =

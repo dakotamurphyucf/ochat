@@ -48,6 +48,15 @@ let find t ~origin ~principal reference =
     Option.some_if (Key.equal current key) owner)
 ;;
 
+let take t ~origin ~principal reference =
+  let key = Key.create ~origin ~principal ~reference in
+  let found, rest =
+    List.partition_tf t.recent ~f:(fun (stored, _) -> Key.equal stored key)
+  in
+  t.recent <- rest;
+  Option.map (List.hd found) ~f:snd
+;;
+
 let exists t ~origin ~f =
   List.exists t.recent ~f:(fun (key, owner) -> Origin.equal key.origin origin && f owner)
 ;;

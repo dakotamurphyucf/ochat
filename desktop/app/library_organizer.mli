@@ -13,6 +13,7 @@ type page =
   | Rename_group of M.group
   | Verify_delete of M.group
   | Confirm_archive of P.Session_catalog.t
+  | Confirm_remove of Library_manage_runtime.removal
   | Confirm_restore of P.Session_catalog.t
   | Confirm_resume of P.Session_catalog.t
 
@@ -25,10 +26,13 @@ val create
   -> clock:Eio_unix.Stdenv.base
   -> current:(unit -> bool)
   -> changed:(unit -> unit)
+  -> on_removed:
+       (authority:Library_service.Scope.t -> P.Session_lifecycle.Expected.t -> unit)
   -> t
 
 val activate : t -> authority:Library_service.Scope.t -> page -> Workbench.action
 val advance : t -> form -> page -> Workbench.action
+val review_removal : t -> form -> Workbench.action
 val dismiss : t -> Workbench.action
 val hide : t -> unit
 val fence : t -> unit
@@ -43,6 +47,7 @@ val focus_row : t -> Library_service.Scope.t -> P.Id.Session.t option
 
 type retention_action =
   | Archive
+  | Remove
   | Restore
   | Resume
 [@@deriving equal]
@@ -50,6 +55,7 @@ type retention_action =
 val return_to_retention : form -> retention_action option
 val runtime : form -> Library_manage_runtime.t option
 val pending : form -> bool
+val can_confirm_removal : form -> Library_manage_runtime.removal -> bool
 val working : form -> bool
 val allows : form -> P.Scope.t -> bool
 val supports : form -> string -> bool

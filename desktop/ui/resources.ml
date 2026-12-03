@@ -29,6 +29,7 @@ module Icon = struct
     | History
     | File_text
     | Download
+    | Trash
     | Power
     | Arrow_right
     | Shield_alert
@@ -71,6 +72,7 @@ module Icon = struct
     | Key_round -> "key-round.svg"
     | File_text -> "file-text.svg"
     | Download -> "download.svg"
+    | Trash -> "trash-2.svg"
     | History -> "history.svg"
     | Power -> "power.svg"
     | Arrow_right -> "arrow-right.svg"

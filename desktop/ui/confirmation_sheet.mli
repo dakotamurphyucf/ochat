@@ -24,13 +24,15 @@ type appearance =
   | Standard
   | Host_access
   | Compact_decision
+  | Permanent_removal of Resources.registered
 
 (** The same native modal with a structured body and optional decorative
     leading view. The caller supplies the desired panel width in points.
     [standard] uses an ordinary dialog for entry forms with an initial field.
     [Host_access] applies the shared treatment for Runtime hosts and provider forms.
     [Compact_decision] keeps a short action’s title and consequence together above
-    a single footer divider.
+    a single footer divider. [Permanent_removal] uses the destructive
+    Library decision's themed header and the same Cancel-first controls.
     [body_max_height] limits scrolling to the body and keeps the actions visible.
     [promote_cancel] highlights the safe action at the trailing edge and keeps
     it first in native focus order. [focus_cancel] keeps standard action styling
@@ -43,10 +45,12 @@ val create_with_content
   -> ?leading:'action Gpuio.View.t
   -> ?consequence:string
   -> ?subtitle:string
+  -> ?identity:'action Gpuio.View.t
   -> ?close:Resources.registered * string
   -> ?body_max_height:float
   -> width:float
   -> content:'action Gpuio.View.t
+  -> ?secondary_action:'action Gpuio.View.t
   -> ?cancel_label:string
   -> ?promote_cancel:bool
   -> ?focus_cancel:bool

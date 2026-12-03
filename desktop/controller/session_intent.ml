@@ -21,7 +21,7 @@ module Mutation = struct
     | Stop
     | Send
     | Cancel
-    | Archive
+    | Delete of P.Session.Delete_request.policy
     | Detach
     | Cancel_pending
     | Replace_pending
@@ -47,7 +47,7 @@ module Mutation = struct
     | Stop -> "session.stop"
     | Send -> "session.send_message"
     | Cancel -> "session.cancel_operation"
-    | Archive -> "session.delete"
+    | Delete _ -> "session.delete"
     | Detach -> "session.detach"
     | Cancel_pending -> "session.cancel_pending_input"
     | Replace_pending -> "session.replace_pending_input"
@@ -72,6 +72,7 @@ module Pending = struct
   let original t = t.command
   let is_send t = Mutation.equal t.mutation Send
   let is_start_run t = Mutation.equal t.mutation Start_run
+  let is_delete t ~policy = Mutation.equal t.mutation (Delete policy)
 
   let is_configuration_update t =
     match t.mutation with
@@ -174,7 +175,7 @@ let accept t (token : Pending.t) ~reference (receipt : P.Command_receipt.t) =
   | Create, Committed (Created_session session_id) -> retire (Recovered_create session_id)
   | (Attach | Guarded_attach), Committed (Attached_session session_id) ->
     for_session session_id Recovered_attach
-  | Archive, Committed (Deleted_session session_id)
+  | Delete _, Committed (Deleted_session session_id)
   | Detach, Committed (Session_mutation { session_id; _ }) ->
     for_session session_id Recovered_detach
   | ( ( Start

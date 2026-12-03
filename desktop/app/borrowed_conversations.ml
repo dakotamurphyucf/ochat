@@ -169,6 +169,19 @@ let find_profile_owner t profile reference =
     find_owner t host reference)
 ;;
 
+let forget_removed t profile expected =
+  let module Expected = P.Session_lifecycle.Expected in
+  Option.map (Borrowed_runtimes.current t.runtimes profile) ~f:(fun host ->
+    let origin = Borrowed_host.origin host in
+    t.destinations
+    <- List.filter t.destinations ~f:(fun (item : destination) ->
+         not
+           (Origin.equal origin (Borrowed_host.origin item.host)
+            && P.Session_ref.equal item.reference (Expected.reference expected)
+            && Int.equal item.generation (Expected.generation expected)));
+    origin)
+;;
+
 let editable owned =
   match Desktop_session.current (Conversation.session owned) with
   | Some (_, Read_write) | None -> true

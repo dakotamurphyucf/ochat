@@ -123,6 +123,20 @@ let retire t =
   | Unloaded | Ready _ | Failed _ -> ()
 ;;
 
+let remove_committed t ~matches =
+  retire t;
+  let remove (page : _ P.Page.t) =
+    { page with items = List.filter page.items ~f:(fun row -> not (matches row)) }
+  in
+  t.state
+  <- (match t.state with
+      | Ready page -> Ready (remove page)
+      | Failed failure ->
+        Failed
+          { failure with last_authorized = Option.map failure.last_authorized ~f:remove }
+      | Unloaded | Loading _ -> Unloaded)
+;;
+
 let%expect_test "bound the cursor trail without conflating Previous and First" =
   let t = create () in
   let next number =
@@ -139,7 +153,7 @@ let%expect_test "bound the cursor trail without conflating Previous and First" =
       finish
         t
         pending
-        (Ok { P.Page.items = [ number ]; next_cursor = Some (next number) }));
+        (Ok { P.Page.items = [ number; 99 ]; next_cursor = Some (next number) }));
     assert (Int.equal (number : int) (t.position.number : int))
   in
   show First 1;
@@ -154,6 +168,18 @@ let%expect_test "bound the cursor trail without conflating Previous and First" =
   assert (Option.is_none (open_page t Previous));
   assert (can_restart t);
   let obsolete = open_page t Next |> Option.value_exn in
+  remove_committed t ~matches:(Int.equal 9);
+  let refresh = open_page t Refresh |> Option.value_exn in
+  let stale = { P.Page.items = [ 9; 10 ]; next_cursor = None } in
+  assert (not (finish t obsolete (Ok stale)));
+  let unavailable =
+    P.Error.create Interrupted ~message:"unavailable" ~retryable:true ()
+  in
+  assert (finish t refresh (Error unavailable));
+  assert (
+    Option.exists
+      (current_page (state t))
+      ~f:(fun page -> List.equal Int.equal page.items [ 99 ]));
   show First 1;
   assert (not (finish t obsolete (Ok { P.Page.items = [ 10 ]; next_cursor = None })));
   assert (Int.equal 1 (number t));

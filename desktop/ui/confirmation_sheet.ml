@@ -8,6 +8,7 @@ type appearance =
   | Standard
   | Host_access
   | Compact_decision
+  | Permanent_removal of Resources.registered
 
 let close_control ?(focus = Button.Focus.Preserve) resources ~label ~on_press =
   let transparent = Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:0 |> Or_error.ok_exn in
@@ -45,10 +46,12 @@ let create_with_content
       ?leading
       ?consequence
       ?subtitle
+      ?identity
       ?close
       ?body_max_height
       ~width
       ~content
+      ?secondary_action
       ?(cancel_label = "Cancel")
       ?(promote_cancel = false)
       ?(focus_cancel = false)
@@ -63,18 +66,23 @@ let create_with_content
   let host_access =
     match appearance with
     | Host_access -> true
-    | Standard | Compact_decision -> false
+    | Standard | Compact_decision | Permanent_removal _ -> false
   in
   let compact_decision =
     match appearance with
-    | Compact_decision -> true
+    | Compact_decision | Permanent_removal _ -> true
     | Standard | Host_access -> false
   in
   let measure ~ordinary ~quit ~host ~decision =
     match appearance with
     | Host_access -> host
-    | Compact_decision -> decision
+    | Compact_decision | Permanent_removal _ -> decision
     | Standard -> if promote_cancel then quit else ordinary
+  in
+  let removal_header =
+    match appearance with
+    | Permanent_removal resources -> Some resources
+    | Standard | Host_access | Compact_decision -> None
   in
   let title_view =
     let formatted text ~size ~weight ~tone =
@@ -85,7 +93,11 @@ let create_with_content
               @ [ Min_width (px 0.); Shrink 1.; White_space Normal ]))
         text
     in
-    if Option.is_some close || Option.is_some consequence || Option.is_some subtitle
+    if
+      Option.is_some close
+      || Option.is_some consequence
+      || Option.is_some subtitle
+      || Option.is_some identity
     then
       View.column
         ~style:(Style.create_exn [ Grow 1.; Min_width (px 0.); Gap (px 3.) ])
@@ -95,7 +107,8 @@ let create_with_content
                ~f:(formatted ~size:13. ~weight:500 ~tone:Attention)
              @ List.map
                  (Option.to_list subtitle)
-                 ~f:(formatted ~size:12. ~weight:500 ~tone:Secondary)))
+                 ~f:(formatted ~size:12. ~weight:500 ~tone:Secondary)
+             @ Option.to_list identity))
     else if compact_decision
     then
       View.text
@@ -128,7 +141,10 @@ let create_with_content
   let keep_visible = if fixed_actions then [ Style.Property.Shrink 0. ] else [] in
   let style =
     Style.create_exn
-      ([ Style.Property.Background (Desktop_theme.gradient ~angle:145. 0x292a3a 0x20212e)
+      ([ Style.Property.Background
+           (if Option.is_some removal_header
+            then Background.solid (rgb 0x1d1e28)
+            else Desktop_theme.gradient ~angle:145. 0x292a3a 0x20212e)
        ; Border_color (rgb 0x515064)
        ; Border_width 1.
        ; Radius (if compact_decision then 14. else 18.)
@@ -157,6 +173,20 @@ let create_with_content
          ~host:24.
          ~decision:(if compact then 15. else 21.))
   in
+  let artwork =
+    Option.bind removal_header ~f:(fun resources ->
+      Resources.manage_header_dots
+        resources
+        ~style:
+          (Style.create_exn
+             [ Position Absolute
+             ; Right (px 0.)
+             ; Top (px 0.)
+             ; Width (px (if compact then 116. else 193.))
+             ; Height (Length.percent_exn 100.)
+             ; Pointer_events false
+             ]))
+  in
   let header =
     View.row
       ~style:
@@ -165,23 +195,38 @@ let create_with_content
             ; Gap (px (if host_access then 12. else 13.))
             ; Padding_top
                 (px
-                   (if compact_decision
+                   (if Option.is_some removal_header
+                    then 21.
+                    else if compact_decision
                     then 19.
                     else if Option.is_some close && compact
                     then 16.
                     else if host_access
                     then 24.
                     else 23.))
-            ; Padding_bottom (px (measure ~ordinary:19. ~quit:11. ~host:0. ~decision:0.))
+            ; Padding_bottom
+                (px
+                   (if Option.is_some removal_header
+                    then 21.
+                    else measure ~ordinary:19. ~quit:11. ~host:0. ~decision:0.))
             ; Padding_left inset
             ; Padding_right inset
             ]
             @ keep_visible
             @
-            if host_access || promote_cancel || compact_decision
+            if Option.is_some removal_header
+            then
+              [ Background (Desktop_theme.gradient ~angle:110. 0x38303a 0x20212c)
+              ; Border_bottom_width 1.
+              ; Border_color Desktop_theme.line
+              ; Overflow_x Hidden
+              ; Overflow_y Hidden
+              ]
+            else if host_access || promote_cancel || compact_decision
             then []
             else [ Border_bottom_width 1.; Border_color Desktop_theme.line ]))
-      (Option.to_list leading
+      (Option.to_list artwork
+       @ Option.to_list leading
        @ [ title_view ]
        @ List.map (Option.to_list close) ~f:(fun (resources, label) ->
          close_control resources ~label ~on_press:cancel))
@@ -236,32 +281,33 @@ let create_with_content
                then [ Style.Property.Wrap Wrap ]
                else [])
             @
-            if host_access || promote_cancel
+            if host_access || promote_cancel || Option.is_some removal_header
             then []
             else [ Border_top_width 1.; Border_color Desktop_theme.line ]))
-      [ View.button
-          ~key:(Key.of_string_exn "cancel")
-          ~style:
-            (Desktop_theme.button_style
-               ~kind:(if promote_cancel then Primary_button else Default)
-               ~compact)
-          ?config:cancel_config
-          ~on_click:cancel
-          cancel_label
-      ; Desktop_theme.button
-          ~key:(Key.of_string_exn "confirm")
-          ~kind:
-            (if promote_cancel
-             then Quiet
-             else if destructive
-             then Danger_button
-             else Primary_button)
-          ~label:confirm_label
-          ~on_press:confirm
-          ~compact
-          ~enabled:confirm_enabled
-          ()
-      ]
+      (Option.to_list secondary_action
+       @ [ View.button
+             ~key:(Key.of_string_exn "cancel")
+             ~style:
+               (Desktop_theme.button_style
+                  ~kind:(if promote_cancel then Primary_button else Default)
+                  ~compact)
+             ?config:cancel_config
+             ~on_click:cancel
+             cancel_label
+         ; Desktop_theme.button
+             ~key:(Key.of_string_exn "confirm")
+             ~kind:
+               (if promote_cancel
+                then Quiet
+                else if destructive
+                then Danger_button
+                else Primary_button)
+             ~label:confirm_label
+             ~on_press:confirm
+             ~compact
+             ~enabled:confirm_enabled
+             ()
+         ])
   in
   let backdrop = Color.rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 |> Or_error.ok_exn in
   let content = Some (View.column [ header; body; footer ]) in

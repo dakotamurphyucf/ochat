@@ -71,6 +71,13 @@ val find_profile_owner
   -> P.Session_ref.t
   -> Desktop_conversation.owned option
 
+(** Retire the exact remembered route and return the approved pool origin. *)
+val forget_removed
+  :  t
+  -> Borrowed_host.Profile.t
+  -> Agent_protocol.Session_lifecycle.Expected.t
+  -> Desktop_session_pool.Origin.t option
+
 val editable : Desktop_conversation.owned -> bool
 
 (** Check pressure without evicting the previous exact owner. *)

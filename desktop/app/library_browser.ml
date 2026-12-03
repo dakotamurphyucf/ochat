@@ -495,6 +495,26 @@ let organizer_committed t ~authority ~deleted =
       refresh t))
 ;;
 
+let session_removed t ~authority expected =
+  let module E = P.Session_lifecycle.Expected in
+  let reference = E.reference expected in
+  let id = P.Session_ref.session_id reference in
+  Option.iter t.scope ~f:(fun s ->
+    if
+      Service.Scope.same_approval authority s.authority
+      && P.Id.Server.equal
+           (Service.Scope.server_id s.authority)
+           (P.Session_ref.server_id reference)
+    then (
+      Pages.remove_committed s.sessions ~matches:(fun (row : P.Session_catalog.t) ->
+        P.Id.Session.equal id row.session.id
+        && Int.equal row.session.generation (E.generation expected));
+      Pages.remove_committed s.hits ~matches:(fun hit ->
+        P.Session_ref.equal reference (P.Search_hit.session hit));
+      load_results s Refresh;
+      if Option.is_some s.search then load_sessions s Refresh))
+;;
+
 let filter t filter =
   change t (fun s ->
     if not (equal_filter s.filter filter)

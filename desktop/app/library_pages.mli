@@ -43,5 +43,9 @@ val finish : 'a t -> request -> ('a P.Page.t, P.Error.t) Result.t -> bool
 (** Retire the outstanding delivery while retaining the last completed page. *)
 val retire : 'a t -> unit
 
+(** Remove a host-confirmed item from the current projection, including a
+    failed refresh's prior page. Older in-flight reads can no longer publish. *)
+val remove_committed : 'a t -> matches:('a -> bool) -> unit
+
 (** Deny the current view immediately and retire all in-flight reads. *)
 val fence : 'a t -> P.Error.t -> unit

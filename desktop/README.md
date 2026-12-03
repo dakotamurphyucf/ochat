@@ -400,6 +400,14 @@ and requires **Allow resume** before it can be opened again. The runtime checks
 the revision shown in the original confirmation. If the session changes,
 refresh its row and review the new state before confirming again.
 
+Use **Delete…** in Manage to permanently remove an eligible stopped session.
+Check the session and runtime shown in the confirmation. If the host permits
+it, **Export transcript** can save a copy before deletion. Cancel returns to
+the original action. If the runtime reports a changed revision or eligibility,
+return to Manage and review its current state. If the response was lost,
+**Check original receipt** checks the request that was already sent. Library
+removes the row once the runtime confirms permanent removal.
+
 Submit a query in **Find a session…** to search the selected runtime. Select a
 conversation match to preview its saved context. **Open in conversation** checks
 the saved entry again and opens that exact position if it is still available.
@@ -424,6 +432,24 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --size 1280x800 --size 390x760
 ```
 
+
+### Isolated session removal check
+
+Use the sealed app package, matching GPUIO scripts and prefix, and the isolated
+`desktop/hosts/test/runtime_hosts_test.exe` from the same revision. The
+acceptance driver starts its own loopback daemon and app stores. It checks the
+safe initial and return focus, exact loaded and retained requests, a lifecycle
+change on a second connection, and recovery of the original committed receipt.
+The compact case also closes the loaded writer’s subscription before losing its
+reply. The fixture uses synthetic credentials and never makes a model request.
+
+```sh
+/usr/bin/python3 -B desktop/acceptance/session_removal.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" \
+  --gpuio-prefix "$work/gpuio/prefix" --output "$work/removal" \
+  --runtime-fixture "$PWD/_build/default/desktop/hosts/test/runtime_hosts_test.exe" \
+  --size 1280x800 --size 390x760
+```
 
 ### Isolated Provider access check
 
