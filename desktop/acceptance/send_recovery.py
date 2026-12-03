@@ -83,8 +83,8 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
         return None
 
     def receipt_identity(original):
-        return (session.find(mac, "Request · " + original["key"], "AXStaticText")
-                and session.find(mac, "Host · " + HOST, "AXStaticText"))
+        return all(session.find(mac, label, "AXStaticText")
+                   for label in ("Host", HOST, "Request", original["key"]))
 
     def draft(text):
         return session.field_equals(mac, "Message", "AXTextArea", text)

@@ -5,6 +5,7 @@ open Ochat_desktop_ui
 type t
 
 val create : unit -> t
+val dismiss : t -> unit
 
 val set_aside
   :  t

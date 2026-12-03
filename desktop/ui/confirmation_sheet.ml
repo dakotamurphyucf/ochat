@@ -7,6 +7,7 @@ let rgb = Color.rgb_exn
 type appearance =
   | Standard
   | Host_access
+  | Compact_decision
 
 let close_control resources ~label ~on_press =
   let transparent = Color.rgba ~red:0 ~green:0 ~blue:0 ~alpha:0 |> Or_error.ok_exn in
@@ -61,11 +62,17 @@ let create_with_content
   let host_access =
     match appearance with
     | Host_access -> true
-    | Standard -> false
+    | Standard | Compact_decision -> false
   in
-  let measure ~ordinary ~quit ~host =
+  let compact_decision =
+    match appearance with
+    | Compact_decision -> true
+    | Standard | Host_access -> false
+  in
+  let measure ~ordinary ~quit ~host ~decision =
     match appearance with
     | Host_access -> host
+    | Compact_decision -> decision
     | Standard -> if promote_cancel then quit else ordinary
   in
   let title_view =
@@ -88,6 +95,20 @@ let create_with_content
              @ List.map
                  (Option.to_list subtitle)
                  ~f:(formatted ~size:12. ~weight:500 ~tone:Secondary)))
+    else if compact_decision
+    then
+      View.text
+        ~style:
+          (Style.create_exn
+             [ Font_size 19.
+             ; Font_weight 680
+             ; Foreground (Desktop_theme.color Primary)
+             ; Line_height (Length.percent_exn 125.)
+             ; Min_width (px 0.)
+             ; Shrink 1.
+             ; White_space Normal
+             ])
+        title
     else if promote_cancel
     then formatted title ~size:19. ~weight:680 ~tone:Primary
     else Desktop_theme.text ~size:(if host_access then 21. else 25.) ~weight:680 title
@@ -109,7 +130,7 @@ let create_with_content
       ([ Style.Property.Background (Desktop_theme.gradient ~angle:145. 0x292a3a 0x20212e)
        ; Border_color (rgb 0x515064)
        ; Border_width 1.
-       ; Radius 18.
+       ; Radius (if compact_decision then 14. else 18.)
        ; Shadows [ shadow ]
        ; Max_width
            (Length.percent_exn
@@ -119,9 +140,19 @@ let create_with_content
        ; Max_height (Length.percent_exn (if compact && not host_access then 95. else 85.))
        ; Overflow_y (if fixed_actions then Hidden else Scroll)
        ]
-       @ if host_access || fixed_actions then [ Padding (px 0.) ] else [])
+       @
+       if host_access || fixed_actions || compact_decision
+       then [ Padding (px 0.) ]
+       else [])
   in
-  let inset = px (measure ~ordinary:(if compact then 17. else 25.) ~quit:22. ~host:24.) in
+  let inset =
+    px
+      (measure
+         ~ordinary:(if compact then 17. else 25.)
+         ~quit:22.
+         ~host:24.
+         ~decision:(if compact then 15. else 21.))
+  in
   let header =
     View.row
       ~style:
@@ -130,18 +161,20 @@ let create_with_content
             ; Gap (px (if host_access then 12. else 13.))
             ; Padding_top
                 (px
-                   (if Option.is_some close && compact
+                   (if compact_decision
+                    then 19.
+                    else if Option.is_some close && compact
                     then 16.
                     else if host_access
                     then 24.
                     else 23.))
-            ; Padding_bottom (px (measure ~ordinary:19. ~quit:11. ~host:0.))
+            ; Padding_bottom (px (measure ~ordinary:19. ~quit:11. ~host:0. ~decision:0.))
             ; Padding_left inset
             ; Padding_right inset
             ]
             @ keep_visible
             @
-            if host_access || promote_cancel
+            if host_access || promote_cancel || compact_decision
             then []
             else [ Border_bottom_width 1.; Border_color Desktop_theme.line ]))
       (Option.to_list leading
@@ -154,7 +187,8 @@ let create_with_content
       View.column
         ~style:
           (Style.create_exn
-             ([ Style.Property.Padding_top (px (measure ~ordinary:19. ~quit:0. ~host:9.))
+             ([ Style.Property.Padding_top
+                  (px (measure ~ordinary:19. ~quit:0. ~host:9. ~decision:8.))
               ; Padding_bottom (px (if host_access then 0. else 16.))
               ; Padding_left inset
               ; Padding_right inset
@@ -187,13 +221,16 @@ let create_with_content
            ([ Style.Property.Direction (if promote_cancel then Row_reverse else Row)
             ; Justify_content End
             ; Gap (px 8.)
-            ; Padding_top (px (measure ~ordinary:13. ~quit:1. ~host:18.))
-            ; Padding_bottom (px (measure ~ordinary:17. ~quit:21. ~host:24.))
+            ; Padding_top (px (measure ~ordinary:13. ~quit:1. ~host:18. ~decision:11.))
+            ; Padding_bottom
+                (px (measure ~ordinary:17. ~quit:21. ~host:24. ~decision:11.))
             ; Padding_left inset
             ; Padding_right inset
             ]
             @ keep_visible
-            @ (if host_access || fixed_actions then [ Style.Property.Wrap Wrap ] else [])
+            @ (if host_access || fixed_actions || compact_decision
+               then [ Style.Property.Wrap Wrap ]
+               else [])
             @
             if host_access || promote_cancel
             then []

@@ -15,6 +15,7 @@ type offer =
 type t = { mutable offer : offer option }
 
 let create () = { offer = None }
+let dismiss t = t.offer <- None
 
 let open_ t decision ~current ~confirm ~changed =
   if current ()
@@ -30,7 +31,7 @@ let sheet t ~changed ~compact =
   Option.bind t.offer ~f:(fun offer ->
     if not (offer.current ())
     then (
-      t.offer <- None;
+      dismiss t;
       None)
     else (
       let title, detail, label =
@@ -53,7 +54,7 @@ let sheet t ~changed ~compact =
              if not (Option.exists t.offer ~f:(phys_equal offer))
              then Effect.Ignore
              else (
-               t.offer <- None;
+               dismiss t;
                changed ();
                if accept && offer.current () then offer.confirm () else Effect.Ignore)))
           ~f:Fn.id
@@ -62,8 +63,15 @@ let sheet t ~changed ~compact =
         (Confirmation_sheet.create_with_content
            ~key:(Gpuio.Key.of_string_exn "review-original-send")
            ~title
-           ~width:460.
-           ~content:(Desktop_theme.text ~tone:Secondary detail)
+           ~appearance:Compact_decision
+           ~width:510.
+           ~content:
+             (Gpuio.View.text
+                ~style:
+                  (Gpuio.Style.create_exn
+                     (Desktop_theme.text_style ~size:13. ~weight:500 ~tone:Secondary
+                      @ [ Min_width (Gpuio.Length.px_exn 0.); White_space Normal ]))
+                detail)
            ~cancel:(finish false)
            ~confirm_label:label
            ~confirm:(finish true)

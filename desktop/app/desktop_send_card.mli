@@ -1,9 +1,18 @@
 open Ochat_desktop_ui
 
+type status =
+  | Unknown
+  | Processing
+  | Missing
+  | Unavailable
+  | Set_aside
+  | Accepted
+  | Rejected of string
+
 (** One verified delivery receipt in the Recovery inspector. Each action belongs
     to this specific request. Attempted content is kept verbatim. *)
 val view
-  :  title:string
+  :  status:status
   -> host:string
   -> request:string option
   -> text:string
