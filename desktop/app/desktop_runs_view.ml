@@ -38,7 +38,7 @@ let pending_approval actions =
 let status (card : Model.card) =
   match card.view.run.lifecycle with
   | (Admitted | Active | Waiting _) when card.cancellation_requested ->
-    "Cancellation requested", Theme.Attention
+    "Cancelling", Theme.Attention
   | Admitted -> "Admitted", Theme.Secondary
   | Active when pending_approval card.actions -> "Waiting for permission", Attention
   | Active -> "Active", Accent

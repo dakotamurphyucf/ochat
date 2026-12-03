@@ -53,7 +53,7 @@ type owned =
   ; recovery : Send_recovery.t
   ; mutable last_settled : (Attempt.t * Send_recovery.settlement) option
   ; mutable commands : int
-  ; mutable cancelling : bool
+  ; mutable cancelling : (int * P.Id.Operation.t) option
   ; configuration_owner : Desktop_configuration.owner
   ; prompt_upgrade_owner : Desktop_prompt_upgrade.owner
   ; instructions_owner : Instructions.owner
@@ -118,7 +118,7 @@ let own
   ; recovery = Send_recovery.create ()
   ; last_settled = None
   ; commands = 0
-  ; cancelling = false
+  ; cancelling = None
   ; configuration_owner = Desktop_configuration.own ()
   ; prompt_upgrade_owner = Desktop_prompt_upgrade.own ()
   ; instructions_owner = Instructions.own ~principal ~reference
@@ -390,7 +390,7 @@ let draft t = if can_show_draft t then D.Entry.text t.draft else ""
 let reading_presentation t = Reading.current (D.Entry.reading t.draft)
 let has_draft t = not (String.is_empty (String.strip (draft t)))
 let is_submitting mounted = mounted.owned.submitting
-let is_cancelling mounted = mounted.owned.cancelling
+let is_cancelling mounted = Option.is_some mounted.owned.cancelling
 
 let history_page mounted =
   if Option.is_some (state mounted)
@@ -833,7 +833,7 @@ let cancel_observed_operation t ~generation operation_id =
          if not (still_current ())
          then Effect.Ignore
          else (
-           t.owned.cancelling <- true;
+           t.owned.cancelling <- Some (generation, operation_id);
            publish t;
            offer
              t
@@ -844,7 +844,7 @@ let cancel_observed_operation t ~generation operation_id =
                  ~view
                  (C.Reconnect.Selected.Cancel_operation { generation; operation_id }))
              ~deliver:(fun result ->
-               t.owned.cancelling <- false;
+               t.owned.cancelling <- None;
                handle_outcome
                  t.owned
                  ~title:"Cancellation outcome"
@@ -1522,6 +1522,7 @@ let runs_access t : Runs.access =
   ; writer =
       (fun () ->
         input.can_show_draft ()
+        && (not (Desktop_session.awaiting_work (local t)))
         && (not t.owned.submitting)
         && Int.equal t.owned.commands 0)
   ; attachment =
@@ -1579,6 +1580,11 @@ let runs_access t : Runs.access =
                if current t then apply (Result.bind allowed ~f:(fun () -> result)));
              Effect.Ignore)))
   ; note_admission = Desktop_session.note_run_admission (local t)
+  ; cancellation_pending =
+      (fun ~generation operation ->
+        Option.exists t.owned.cancelling ~f:(fun (requested_generation, requested_id) ->
+          Int.equal generation requested_generation
+          && P.Id.Operation.equal operation requested_id))
   ; cancel = cancel_observed_operation t
   ; reveal_approval =
       (fun ~compact permission ->

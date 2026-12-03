@@ -22,6 +22,7 @@ type access =
       -> apply:((P.Run_receipt.t Controller.Outcome.t, P.Error.t) result -> unit)
       -> unit
   ; note_admission : P.Run_receipt.t -> unit
+  ; cancellation_pending : generation:int -> P.Id.Operation.t -> bool
   ; cancel : generation:int -> P.Id.Operation.t -> (unit -> unit Effect.t) option
   ; reveal_approval : compact:bool -> P.Id.Permission.t -> unit
   }
@@ -258,11 +259,13 @@ let owned_operation (_, fields, basis) run =
       && owns run ~generation:basis.generation (Operation operation.id))
 ;;
 
-let cancellation_requested scope run =
+let cancellation_requested access ((_, _, basis) as scope) run =
   Option.exists (owned_operation scope run) ~f:(fun operation ->
     match operation.state with
     | Cancelling -> true
-    | Starting | Running | Completed | Failed _ | Cancelled | Interrupted _ -> false)
+    | Starting | Running ->
+      access.cancellation_pending ~generation:basis.generation operation.id
+    | Completed | Failed _ | Cancelled | Interrupted _ -> false)
 ;;
 
 let allowed_actions access ((_, fields, basis) as scope) (run : P.Run.t) =
@@ -321,7 +324,7 @@ let present t access =
               { view
               ; manual = List.mem t.owner.manual view.run.id ~equal:P.Id.Run.equal
               ; expanded = Option.exists t.expanded ~f:(P.Id.Run.equal view.run.id)
-              ; cancellation_requested = cancellation_requested scope view.run
+              ; cancellation_requested = cancellation_requested access scope view.run
               ; actions = allowed_actions access scope view.run
               })
           in

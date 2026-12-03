@@ -40,6 +40,7 @@ type access =
       -> apply:((P.Run_receipt.t Controller.Outcome.t, P.Error.t) result -> unit)
       -> unit
   ; note_admission : P.Run_receipt.t -> unit
+  ; cancellation_pending : generation:int -> P.Id.Operation.t -> bool
   ; cancel : generation:int -> P.Id.Operation.t -> (unit -> unit Bonsai.Effect.t) option
   ; reveal_approval : compact:bool -> P.Id.Permission.t -> unit
   }
