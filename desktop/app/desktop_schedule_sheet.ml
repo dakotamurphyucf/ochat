@@ -9,6 +9,7 @@ module Form = Desktop_schedule_form
 module Model = Desktop_schedules
 module Review = Model.Review
 module Field = Form.Field
+module Validation = Form.Validation
 module P = Agent_protocol
 module Calendar = Form.Rules.Calendar
 module Theme = Desktop_theme
@@ -49,7 +50,36 @@ let config field ~read_only =
   |> Or_error.ok_exn
 ;;
 
-let input model access review editors ~compact field =
+let warning message =
+  View.column
+    ~style:
+      (style
+         [ Min_width (px 0.)
+         ; Padding (px 8.)
+         ; Background (Background.solid (Color.rgb_exn 0x3a2f31))
+         ; Border_left_width 2.
+         ; Border_color (Color.rgb_exn 0xe7aa77)
+         ])
+    [ View.text
+        ~style:
+          (style
+             [ Font_size 12.
+             ; Font_weight 500
+             ; Foreground (Color.rgb_exn 0xffdcbd)
+             ; Line_height (Length.percent_exn 148.)
+             ; Min_width (px 0.)
+             ; White_space Normal
+             ])
+        message
+    ]
+;;
+
+let feedback issues ~for_scope =
+  List.filter_map issues ~f:(fun (issue : Validation.error) ->
+    if for_scope issue.scope then Some (warning issue.message) else None)
+;;
+
+let input model access review editors ~compact ~issues field =
   let name, _ = prompt field in
   Option.map (Map.find editors field) ~f:(fun editor ->
     let input_style = New_session.input_style ~compact in
@@ -60,19 +90,22 @@ let input model access review editors ~compact field =
     in
     View.column
       ~style:(gap 5.)
-      [ label name
-      ; Input.view
-          editor
-          ~initial_text:(Form.text (Review.draft review) field)
-          ~style:input_style
-          ~on_event:(function
-            | Text_input.Event.Changed snapshot
-              when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-              Effect.of_thunk (fun () ->
-                Model.update model access review (fun draft ->
-                  Form.set_text draft field (Text_input.Snapshot.text snapshot)))
-            | Changed _ | Submitted _ | Search_changed _ -> Effect.Ignore)
-      ])
+      ([ label name
+       ; Input.view
+           editor
+           ~initial_text:(Form.text (Review.draft review) field)
+           ~style:input_style
+           ~on_event:(function
+             | Text_input.Event.Changed snapshot
+               when Option.is_none (Text_input.Snapshot.composition snapshot) ->
+               Effect.of_thunk (fun () ->
+                 Model.update model access review (fun draft ->
+                   Form.edit_text draft field (Text_input.Snapshot.text snapshot)))
+             | Changed _ | Submitted _ | Search_changed _ -> Effect.Ignore)
+       ]
+       @ feedback issues ~for_scope:(function
+         | Field input -> Field.equal input field
+         | Target | Calendar | Policy -> false)))
 ;;
 
 let choice model access review ~compact name ~choices ~selected ~equal ~choose =
@@ -124,7 +157,13 @@ let summary text =
          ; Border_color Theme.line
          ; Background (Background.solid Theme.canvas)
          ])
-    [ Theme.mono ~size:11. ~tone:Secondary text ]
+    [ View.text
+        ~style:
+          (style
+             (Theme.mono_style ~size:11. ~weight:500 ~tone:Secondary
+              @ [ User_select true; Min_width (px 0.); White_space Normal ]))
+        text
+    ]
 ;;
 
 let source_summary mounted review =
@@ -161,7 +200,9 @@ let collect editors draft =
          let%bind snapshot = Input.read_snapshot editor in
          (match snapshot with
           | Ok snapshot when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-            read (Form.set_text draft field (Text_input.Snapshot.text snapshot)) remaining
+            read
+              (Form.edit_text draft field (Text_input.Snapshot.text snapshot))
+              remaining
           | Ok _ ->
             Effect.return (Error "Finish composing text before saving the schedule.")
           | Error _ ->
@@ -173,7 +214,10 @@ let collect editors draft =
 let render mounted model access review editors ~layout ~resources =
   let compact = Workbench.Layout.compact layout in
   let draft = Review.draft review in
-  let input field = input model access review editors ~compact field in
+  let availability = Model.save_availability model access review in
+  let input field =
+    input model access review editors ~compact ~issues:availability.issues field
+  in
   let choice name = choice model access review ~compact name in
   let dismiss () = Effect.of_thunk (fun () -> Model.dismiss model access review) in
   let rule = Form.rule draft in
@@ -274,24 +318,6 @@ let render mounted model access review editors ~layout ~resources =
   in
   let content =
     Option.to_list replacement
-    @ Option.to_list
-        (Option.map (Review.error review) ~f:(fun issue ->
-           View.column
-             ~style:(gap 5.)
-             ([ Theme.text ~size:12. ~tone:Attention issue ]
-              @
-              if Review.needs_refresh review
-              then
-                [ Theme.button
-                    ~kind:Quiet
-                    ~compact
-                    ~label:"Refresh schedule basis"
-                    ~enabled:(not (Review.busy review))
-                    ~on_press:(fun () ->
-                      Effect.of_thunk (fun () -> Model.refresh_review model access review))
-                    ()
-                ]
-              else [])))
     @ [ choice
           "Run target"
           ~choices:
@@ -321,6 +347,9 @@ let render mounted model access review editors ~layout ~resources =
       ]
     @ daylight_saving
     @ timing
+    @ feedback availability.issues ~for_scope:(function
+      | Calendar -> true
+      | Target | Field _ | Policy -> false)
     @ [ choice
           "Missed occurrences"
           ~choices:
@@ -335,6 +364,27 @@ let render mounted model access review editors ~layout ~resources =
     @ List.filter_map (Form.fields draft) ~f:(function
       | (Message | Catch_up | Grace) as field -> input field
       | _ -> None)
+    @ feedback availability.issues ~for_scope:(function
+      | Policy -> true
+      | Target | Field _ | Calendar -> false)
+    @ Option.to_list
+        (Option.map (Review.error review) ~f:(fun issue ->
+           View.column
+             ~style:(gap 5.)
+             ([ warning issue ]
+              @
+              if Review.needs_refresh review
+              then
+                [ Theme.button
+                    ~kind:Quiet
+                    ~compact
+                    ~label:"Refresh schedule basis"
+                    ~enabled:(not (Review.busy review))
+                    ~on_press:(fun () ->
+                      Effect.of_thunk (fun () -> Model.refresh_review model access review))
+                    ()
+                ]
+              else [])))
   in
   let confirm () =
     let open Effect.Let_syntax in
@@ -359,7 +409,7 @@ let render mounted model access review editors ~layout ~resources =
     ~cancel:dismiss
     ~confirm_label:(if Review.busy review then "Saving…" else "Save paused")
     ~confirm
-    ~confirm_enabled:(Model.can_save model access review draft)
+    ~confirm_enabled:availability.enabled
     ~destructive:false
     ~compact
     ()

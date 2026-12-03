@@ -477,10 +477,22 @@ let show t access id =
   | _ -> ()
 ;;
 
-let can_save t access form draft =
-  is_review t access form
-  && writable t access
-  && Review.can_submit form ~reference:t.owner.reference draft
+type save_availability =
+  { enabled : bool
+  ; issues : Desktop_schedule_form.Validation.error list
+  }
+
+let save_availability t access form =
+  let module Form = Desktop_schedule_form in
+  let draft = Review.draft form in
+  let current = is_review t access form in
+  if not current
+  then { enabled = false; issues = [] }
+  else (
+    match Form.capture draft ~reference:t.owner.reference with
+    | Ok _ -> { enabled = writable t access && Review.can_submit form; issues = [] }
+    | Error issues ->
+      { enabled = false; issues = List.filter issues ~f:(Form.show_error draft) })
 ;;
 
 let create t access = show t access None
@@ -511,7 +523,8 @@ let save t access form latest =
   if is_review t access form && (not (Review.busy form)) && writable t access
   then (
     match Review.capture form ~reference:t.owner.reference latest with
-    | Error error -> form_error t access form error
+    | Error Invalid_draft -> access.changed ()
+    | Error (Review_unavailable error) -> form_error t access form error
     | Ok (basis, action) ->
       Review.start form;
       send

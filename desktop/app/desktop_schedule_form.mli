@@ -51,6 +51,20 @@ module Field : sig
   include Comparator.S with type t := t
 end
 
+module Validation : sig
+  type scope =
+    | Target
+    | Field of Field.t
+    | Calendar
+    | Policy
+
+  type error =
+    { scope : scope
+    ; message : string
+    }
+end
+
+val show_error : t -> Validation.error -> bool
 val create : P.Recurrence_query.Definition.t option -> t
 val target : t -> Target.t option
 val rule : t -> Rule.t
@@ -60,7 +74,11 @@ val repeated_time : t -> Rules.Calendar.repeat
 val late : t -> Late.t
 val fields : t -> Field.t list
 val text : t -> Field.t -> string
-val set_text : t -> Field.t -> string -> t
+
+(** Record a change to the committed native field value. Re-reading an unchanged
+    field does not mark it as edited. *)
+val edit_text : t -> Field.t -> string -> t
+
 val choose_target : t -> Target.t -> t
 val choose_rule : t -> Rule.t -> t
 val choose_mode : t -> P.Run.Mode.t -> t
@@ -73,4 +91,4 @@ val choose_late : t -> Late.t -> t
 val capture
   :  t
   -> reference:P.Session_ref.t
-  -> (P.Recurrence_control.Capture.t, string) result
+  -> (P.Recurrence_control.Capture.t, Validation.error list) result

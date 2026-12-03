@@ -15,6 +15,10 @@ type t =
   ; mutable error : string option
   }
 
+type capture_error =
+  | Invalid_draft
+  | Review_unavailable of string
+
 let create ~basis definition =
   { id = Id.create ()
   ; basis
@@ -46,24 +50,23 @@ let can_edit (entry : Q.Definition.t) =
 ;;
 
 let eligible t = not (t.busy || t.needs_refresh)
-
-let can_submit t ~reference draft =
-  eligible t
-  && Option.is_some t.basis.source
-  && Result.is_ok (Form.capture draft ~reference)
-;;
+let can_submit t = eligible t && Option.is_some t.basis.source
 
 let capture t ~reference latest =
   let open Result.Let_syntax in
   if not (eligible t)
-  then Error "Refresh the current schedule before saving."
+  then Error (Review_unavailable "Refresh the current schedule before saving.")
   else (
     t.draft <- latest;
-    let%bind capture = Form.capture latest ~reference in
+    let%bind capture =
+      Form.capture latest ~reference |> Result.map_error ~f:(fun _ -> Invalid_draft)
+    in
     let%map source =
       Result.of_option
         t.basis.source
-        ~error:"The current controller has no authorized source. Refresh to review it."
+        ~error:
+          (Review_unavailable
+             "The current controller has no authorized source. Refresh to review it.")
     in
     let basis =
       Control.Source_basis.

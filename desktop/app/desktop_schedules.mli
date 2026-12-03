@@ -111,7 +111,12 @@ val update
   -> (Desktop_schedule_form.t -> Desktop_schedule_form.t)
   -> unit
 
-val can_save : t -> access -> Review.t -> Desktop_schedule_form.t -> bool
+type save_availability =
+  { enabled : bool
+  ; issues : Desktop_schedule_form.Validation.error list
+  }
+
+val save_availability : t -> access -> Review.t -> save_availability
 val save : t -> access -> Review.t -> Desktop_schedule_form.t -> unit
 val refresh_review : t -> access -> Review.t -> unit
 val form_error : t -> access -> Review.t -> string -> unit
