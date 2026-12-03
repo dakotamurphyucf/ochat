@@ -141,13 +141,10 @@ let interrupted =
 
 let refusal_or_uncertain (failure : P.Error.t) =
   match failure.code with
-  | Conflict
-  | Invalid_state
-  | Resource_limit
-  | Permission_denied
-  | Unauthenticated
-  | Method_not_found
-  | Incompatible_protocol -> Refused failure
+  | Conflict | Invalid_state | Resource_limit | Method_not_found | Incompatible_protocol ->
+    Refused failure
+  (* The host can withhold a committed Goal response after publishing its
+     audit. An outer authority error carries no evidence about admission. *)
   | _ -> Uncertain interrupted
 ;;
 
