@@ -3,7 +3,7 @@
 module P = Agent_protocol
 
 module Q = P.Recurrence_query
-module Id : Unique_id.Id
+module Id : Core.Unique_id.Id
 
 type t
 

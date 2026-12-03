@@ -158,6 +158,7 @@ let with_http
       ?profile
       ?config
       ?daemon_env
+      ?(daemon_options = Daemon.default_options)
       ?(before_listening = fun ~sw:_ _ -> ())
       env
       ~root
@@ -167,7 +168,7 @@ let with_http
   =
   Eio.Switch.run (fun sw ->
     let options =
-      { Daemon.default_options with
+      { daemon_options with
         provider_operator_factory = Some provider_fixture
       ; inference_policy =
           (if request_guidance
@@ -1160,6 +1161,7 @@ let serve
       ?profile
       ?before_listening
       ?daemon_env
+      ?daemon_options
       ?(prompt_source = "<developer>Named runtime acceptance.</developer>")
       ?(control = fun _ -> failwith "invalid fixture control")
       env
@@ -1174,6 +1176,7 @@ let serve
     ?profile
     ?before_listening
     ?daemon_env
+    ?daemon_options
     env
     ~root
     ~prompt
@@ -1315,6 +1318,7 @@ let serve_conversation
       ?hold
       ?control
       ?daemon_env
+      ?daemon_options
       env
       root
   =
@@ -1401,7 +1405,16 @@ let serve_conversation
       ]
       |> Stdlib.List.to_seq
   in
-  serve ~post_stream ?configure ?profile ?prompt_source ?control ?daemon_env env root
+  serve
+    ~post_stream
+    ?configure
+    ?profile
+    ?prompt_source
+    ?control
+    ?daemon_env
+    ?daemon_options
+    env
+    root
 ;;
 
 let serve_recovery_chooser env root =
@@ -1523,6 +1536,7 @@ let serve_schedules env root =
     ~prompt_source:Fixture.prompt
     ~hold:(fun _ -> false)
     ~daemon_env:clocked
+    ~daemon_options:Fixture.daemon_options
     env
     root
 ;;

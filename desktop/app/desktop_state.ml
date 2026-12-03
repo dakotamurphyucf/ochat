@@ -1922,7 +1922,7 @@ let has_owned_work t =
 ;;
 
 let has_unresolved_operator_request t =
-  Pool.exists t.owned ~f:Conversation.has_unresolved_operator_request
+  Pool.exists_any t.owned ~f:Conversation.has_unresolved_operator_request
 ;;
 
 let quit_confirmation t =

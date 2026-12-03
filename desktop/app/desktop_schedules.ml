@@ -120,7 +120,7 @@ let scope_checked t access scope =
   && Option.exists t.scope ~f:(equal_selection scope)
 ;;
 
-let observed_attempts t id =
+let observed_attempts (t : t) id =
   match t.details with
   | Observed (status, history) ->
     List.find_map
@@ -132,7 +132,7 @@ let observed_attempts t id =
 
 let row_expanded t access row = current t access && Occurrences.expanded t.occurrences row
 
-let toggle_row t access row =
+let toggle_row (t : t) access row =
   match t.details with
   | Observed (status, history)
     when current t access && Occurrences.contains status history row ->
