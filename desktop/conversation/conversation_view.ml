@@ -148,6 +148,24 @@ let status_capsule ~compact ~show_host identity (label, tone) =
     | Attention | Danger -> rgb 0x615757, rgb 0x282730
     | Primary | Secondary | Muted | Accent -> rgb 0x555768, rgb 0x252733
   in
+  let host =
+    Option.some_if
+      show_host
+      (View.text
+         ~style:
+           (style
+              (Theme.text_style ~size:11.5 ~weight:500 ~tone:Muted
+               @ [ Min_width (px 0.); White_space No_wrap; Text_overflow Ellipsis ]))
+         identity.host)
+  in
+  let activity =
+    View.text
+      ~style:
+        (style
+           (Theme.text_style ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone
+            @ [ Shrink 0.; White_space No_wrap ]))
+      label
+  in
   View.row
     ~style:
       (style
@@ -161,11 +179,15 @@ let status_capsule ~compact ~show_host identity (label, tone) =
          ; Border_width 1.
          ; Border_color border
          ; Radius 7.
+         ; Overflow_x Hidden
          ; fill background
          ])
-    ([ View.row ~style:(style [ Width (px 6.); Height (px 6.); Radius 3.; fill ink ]) [] ]
-     @ (if show_host then [ Theme.text ~size:11.5 ~tone:Muted identity.host ] else [])
-     @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone label ])
+    ([ View.row
+         ~style:(style [ Width (px 6.); Height (px 6.); Shrink 0.; Radius 3.; fill ink ])
+         []
+     ]
+     @ Option.to_list host
+     @ [ activity ])
 ;;
 
 let header
