@@ -74,7 +74,7 @@ let render selected ~return =
           else []
       in
       ( P.History.Id.to_string (Citation.occurrence selected.citation)
-      , Printf.sprintf "%s · archived cut r%Ld" role selected.cut_revision
+      , Printf.sprintf "Last included message · %s · archived cut r%Ld" role selected.cut_revision
       , contents )
   in
   let return =

@@ -150,7 +150,7 @@ def checkpoint_window(mac, child, run_dir, arrivals, *, docked):
     assert not find(mac, start, "AXButton"), "rollover action entered before opt-in"
     screenshot(mac, run_dir / "context-opt-in.png", title=TITLE)
     mac.press(TITLE, enable)
-    wait(lambda: find(mac, start, "AXButton") and find(mac, "Current window · Window 1"),
+    wait(lambda: find(mac, start, "AXButton") and find(mac, "Current window 1"),
          "the initial committed recovery window", child)
     mac.press(TITLE, CLOSE)
     wait(lambda: not find(mac, CLOSE, "AXButton"), "uncovered composer for a real turn", child)
@@ -173,15 +173,17 @@ def checkpoint_window(mac, child, run_dir, arrivals, *, docked):
     screenshot(mac, run_dir / "context-review.png", title=TITLE)
     panel_key(mac, KEY_ESCAPE)
     wait(lambda: not find(mac, confirm, "AXButton") and enabled_button(mac, start)
-         and find(mac, "Current window · Window 1") and not find(mac, reveal, "AXButton"),
+         and find(mac, "Current window 1") and not find(mac, reveal, "AXButton"),
          "Escape kept the original active window", child)
     mac.press(TITLE, start)
     wait(lambda: enabled_button(mac, confirm), "renewed review of the exact same cut", child)
     mac.press(TITLE, confirm)
-    wait(lambda: find(mac, "Current window · Window 2") and enabled_button(mac, reveal),
+    wait(lambda: find(mac, "Current window 2") and find(mac, "Previous window 1", "AXButton"),
          "the committed cut and its exact history action", child, timeout=25)
-    with retained(mac, mac.wait_find(TITLE, "Previous window · Window 1", "AXButton")) as window:
+    with retained(mac, mac.wait_find(TITLE, "Previous window 1", "AXButton")) as window:
         mac.perform(window, "AXPress")
+    wait(lambda: enabled_button(mac, reveal) and find(mac, "2 messages"),
+         "the expanded sealed window and its exact checkpoint action", child)
     screenshot(mac, run_dir / "context-committed.png", title=TITLE)
     mac.press(TITLE, reveal)
     wait(lambda: find(mac, "Checkpoint in history") and find(mac, checkpoint_text)
@@ -197,7 +199,7 @@ def checkpoint_window(mac, child, run_dir, arrivals, *, docked):
          "the live reading track with its original draft", child)
     if not docked:
         mac.press(TITLE, TRIGGER)
-        wait(lambda: selected(mac, "Recovery") and enabled_button(mac, reveal),
+        wait(lambda: selected(mac, "Recovery") and find(mac, "Current window 2"),
              "the current inspector placement after returning from the archive", child)
 
 

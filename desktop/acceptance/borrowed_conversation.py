@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 
 import runtime_hosts
+from inspector import press_tab, selected
 from loopback_link import interruptible_link
 from qualification import BINARY, REPO, check_host, extract, run, write_json
 import session
@@ -35,7 +36,7 @@ def write_credential(file, value):
 
 
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
-          provider_endpoint, arrivals, *, cli=None, contended_pairing=False):
+          provider_endpoint, arrivals, *, cli=None, contended_pairing=False, context_access=False):
     from library import (activate, choose, choose_session, export_sandbox, in_sidebar,
                          open_shortcut, press, reveal_control, save_transcript)
     from test_agent_chat import Mac
@@ -94,6 +95,12 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         if not enabled(mac, "Close inspector"):
             press(mac, child, "Session inspector")
         wait(lambda: enabled(mac, "Close inspector"), "the mounted Session inspector", child)
+
+    def show_context():
+        show_inspector()
+        press_tab(mac, "Recovery")
+        wait(lambda: selected(mac, "Recovery") and contains(mac, "Recovery windows are off"),
+             "the exact connected session's Recovery status", child)
 
     def verify_named_identity():
         if size[0] <= 440:
@@ -245,12 +252,20 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", REMOTE_DRAFT),
              "the original named approval retains its draft", child)
 
+        if context_access:
+            show_context()
+            capture("context-connected")
+
         set_online(False)
         wait(lambda: enabled(mac, "Reconnect") and not session.find(mac, "Message", "AXTextArea")
              and contains(mac, f"Reconnect to {HOST} to view this conversation.")
              and not contains(mac, "Borrowed host completed operation 1."),
              "a physical link failure withholds the conversation", child, timeout=30)
         capture("disconnected-conversation")
+        if context_access:
+            assert not contains(mac, "Recovery windows are off")
+            assert not enabled(mac, "Enable recovery windows")
+            assert not enabled(mac, "Show checkpoint in history")
         press(mac, child, "Manage connection")
         wait(lambda: contains(mac, HOST) and enabled(mac, "Forget profile")
              and contains(mac, "Reconnect to verify access to this saved runtime."),
@@ -265,6 +280,12 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         set_online(True)
         assert not session.find(mac, "Message", "AXTextArea")
         press(mac, child, "Reconnect")
+        if context_access:
+            wait(lambda: enabled(mac, "Session inspector"),
+                 "the inspector after explicit authenticated reconnect", child, timeout=25)
+            show_context()
+            capture("context-reconnected")
+            press(mac, child, "Close inspector")
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", REMOTE_DRAFT)
              and contains(mac, "Borrowed host completed operation 1."),
              "explicit reattachment restores the exact approval's draft and transcript", child)
@@ -398,6 +419,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "authorizedReadOnlyModelConfiguration": True,
         "openedDetailsAutomatically": size[0] >= 1280,
         "busyPairingRetainedReviewAndRetry": contended_pairing,
+        "recoveryWithheldUntilExplicitReconnect": context_access,
     }
 
 
@@ -413,6 +435,8 @@ def main():
     parser.add_argument("--size", action="append")
     parser.add_argument("--contended-pairing", action="store_true",
                         help="Hold the real profile read lease through the first alternate confirmation")
+    parser.add_argument("--context-access", action="store_true",
+                        help="Check named Recovery status before link loss and after reconnect")
     args = parser.parse_args()
     check_host()
     sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
@@ -441,7 +465,7 @@ def main():
               serving() as (provider_endpoint, arrivals)):
             cases.append(drive(binary, fixture, output, size, sandbox, endpoint, daemon_dir,
                                set_online, provider_endpoint, arrivals, cli=args.embedded_cli,
-                               contended_pairing=args.contended_pairing))
+                               contended_pairing=args.contended_pairing, context_access=args.context_access))
     write_json(output / "borrowed-conversation.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

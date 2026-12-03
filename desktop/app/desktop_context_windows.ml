@@ -482,6 +482,12 @@ let enable t access =
 
 let reviewed_cut (review : review) = review.cut
 
+let reviewed_window_index t access (review : review) =
+  match display_status t access with
+  | Available { current; index; _ } when W.Basis.equal current review.cut -> index
+  | Available _ | Checking | Disabled _ | Unavailable _ -> None
+;;
+
 let review t access =
   Option.filter t.review ~f:(fun review ->
     Option.exists (reviewable t access) ~f:(fun (basis, cut) ->
@@ -592,7 +598,8 @@ let show_checkpoint (t : t) access ~close_inspector =
         (match commit.receipt.outcome, commit.target with
          | Committed { cut_revision; _ }, Some target ->
            t.revealing <- true;
-           let still_selected () = matches access basis in
+           let serial = t.serial in
+           let still_selected () = Int.equal t.serial serial && matches access basis in
            access.request ~still_selected (fun controls ->
              Desktop_checkpoint_history.read controls ~cut_revision target)
              ~deliver:(fun result ->

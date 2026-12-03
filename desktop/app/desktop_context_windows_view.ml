@@ -77,9 +77,9 @@ let committed_detail ~label (commit : Context.Facts.commit) =
   | Pending | Failed _ -> None
 ;;
 
-let previous t access ({ index; summary; expanded; facts; commit } : Context.window) =
+let previous t access ~checkpoint ({ index; summary; expanded; facts; commit } : Context.window) =
   let scope = summary.scope in
-  let label = Printf.sprintf "Previous window · Window %d" index in
+  let label = Printf.sprintf "Previous window %d" index in
   let count =
     match summary.state with
     | Expired -> "This recovery window has expired."
@@ -87,20 +87,20 @@ let previous t access ({ index; summary; expanded; facts; commit } : Context.win
       message_count (Option.bind facts ~f:(fun previous -> previous.message_count))
   in
   let details =
-    information count
-    :: (Option.bind commit ~f:(committed_detail ~label:"Committed cut")
-         |> Option.to_list)
+    [ information count ]
+    @ Option.to_list (Option.bind commit ~f:(committed_detail ~label:"Checkpoint"))
+    @ if Option.is_some commit then checkpoint else []
   in
   let trigger_style =
-    style
-      [ Border_width 0.
-      ; Min_height (px 24.)
-      ; Radius 5.
-      ; Padding_left (px 2.)
-      ; Justify_content Start
+    Style.merge
+      [ Theme.button_style ~kind:Quiet ~compact:false
+      ; style
+          [ Min_height (px 26.)
+          ; Radius 5.
+          ; Padding_left (px 2.)
+          ; Justify_content Start
+          ]
       ]
-    |> fun base ->
-    Style.with_state_exn base Focused [ Border_width 1.; Border_color Theme.focus ]
   in
   let trigger =
     View.button_with_content
@@ -173,26 +173,32 @@ let attempt_details t access ?commit (presentation : Context.presentation) =
   outcome @ notices
 ;;
 
-let checkpoint_actions t access ~close_inspector (available : Context.available) =
+let checkpoint_action t access ~close_inspector (available : Context.available) =
   match available.commit with
-  | None -> []
-  | Some commit ->
-    let detail =
-      committed_detail ~label:"Last rollover committed" commit |> Option.to_list
-    in
-    let action =
-      match commit.target with
-      | Some _ ->
-        [ actions
-            [ control
-                ~enabled:(not available.revealing)
-                ~label:"Show checkpoint in history"
-                (Context.show_checkpoint t access ~close_inspector)
-            ]
+  | Some { target = Some _; _ } ->
+    [ actions
+        [ control
+            ~enabled:(not available.revealing)
+            ~label:"Show checkpoint in history"
+            (Context.show_checkpoint t access ~close_inspector)
         ]
-      | None -> [ information "No verified history target is available for this cut." ]
-    in
-    detail @ action
+    ]
+  | Some { target = None; _ } ->
+    [ information "No verified history target is available for this cut." ]
+  | None -> []
+;;
+
+let committed_details t access ~close_inspector (available : Context.available) =
+  let checkpoint = checkpoint_action t access ~close_inspector available in
+  let latest =
+    Option.bind available.commit ~f:(committed_detail ~label:"Last rollover committed")
+    |> Option.to_list
+  in
+  let has_predecessor =
+    List.exists available.previous ~f:(fun window -> Option.is_some window.Context.commit)
+  in
+  let predecessor_action = if has_predecessor then [] else checkpoint in
+  latest, predecessor_action, List.map available.previous ~f:(previous t access ~checkpoint)
 ;;
 
 let checkpoint_availability : W.Status.checkpoint option -> _ = function
@@ -223,13 +229,14 @@ let rows t access ~close_inspector =
           ]
       ]
     | Available available ->
+      let committed, checkpoint, previous = committed_details t access ~close_inspector available in
       [ View.row
           ~style:
             (style [ Align_items Center; Justify_content Space_between; Gap (px 5.) ])
           [ heading
               (match available.index with
                | None -> "Current window"
-               | Some index -> Printf.sprintf "Current window · Window %d" index)
+               | Some index -> Printf.sprintf "Current window %d" index)
           ; active_badge
           ]
       ; information
@@ -245,9 +252,10 @@ let rows t access ~close_inspector =
           ]
       ]
       @ checkpoint_availability available.checkpoint
-      @ checkpoint_actions t access ~close_inspector available
+      @ committed
+      @ checkpoint
       @ attempt_details t access ?commit:available.commit presentation
-      @ List.map available.previous ~f:(previous t access)
+      @ previous
       @ [ actions [ control ~kind:Quiet ~label:"Refresh context" (Context.refresh t access) ] ]
       @
       if available.can_load_more
@@ -293,6 +301,11 @@ let rows t access ~close_inspector =
 let sheet t access ~compact =
   Option.map (Context.review t access) ~f:(fun review ->
     let cut = Context.reviewed_cut review in
+    let window =
+      match Context.reviewed_window_index t access review with
+      | None -> "the current window"
+      | Some index -> Printf.sprintf "Window %d" index
+    in
     Confirmation_sheet.create_with_content
       ~key:(key "review-recovery-rollover")
       ~title:"Start a new recovery window"
@@ -303,8 +316,9 @@ let sheet t access ~compact =
            ~size:13.
            ~tone:Secondary
            (Printf.sprintf
-              "Checkpoint the current window at revision r%Ld. A new window becomes active \
-               after the host commits the cut."
+              "Checkpoint %s, reviewed at revision r%Ld. A new window becomes active after \
+               the host commits the cut."
+              window
               cut.revision))
       ~focus_cancel:true
       ~cancel:(fun () -> Context.dismiss t access review)

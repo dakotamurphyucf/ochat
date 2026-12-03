@@ -88,6 +88,7 @@ type review
 val review : t -> access -> review option
 val open_review : t -> access -> unit Bonsai.Effect.t
 val reviewed_cut : review -> W.Basis.t
+val reviewed_window_index : t -> access -> review -> int option
 val dismiss : t -> access -> review -> unit Bonsai.Effect.t
 val confirm : t -> access -> review -> unit Bonsai.Effect.t
 val retry : t -> access -> unit Bonsai.Effect.t
