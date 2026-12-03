@@ -903,7 +903,8 @@ let history_page t ~binding ~position =
     Ok ticket
   | (Running | Checking _), Some previous when previous.is_current () ->
     Error (conflict "another history read is already waiting")
-  | (Running | Checking _), _ ->
+  | (Running | Checking _), previous ->
+    Option.iter previous ~f:(fun read -> read.dispatch_or_retire ());
     t.deferred_history <- Some { is_current = current; dispatch_or_retire = dispatch };
     Ok ticket
 ;;
