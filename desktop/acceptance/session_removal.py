@@ -303,9 +303,6 @@ def drive(binary, directory, size, sandbox, relay, daemon, server_id, witness):
         wait(lambda: seen(INDEPENDENT) and session.find(mac, "Message", "AXTextArea"),
              "the unaffected session is still accessible")
         session.dock_quit(Mac, binary, child)
-        session.wait(lambda: child.poll() is not None or focus("Keep OChat open"), "native Quit")
-        if child.poll() is None:
-            click("Quit OChat")
         assert child.wait(timeout=20) == 0
     except BaseException:
         if mac is not None and child.poll() is None:
