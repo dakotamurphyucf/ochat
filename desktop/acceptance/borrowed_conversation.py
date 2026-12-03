@@ -89,9 +89,14 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              and session.find(mac, "Search this runtime", "AXTextField"),
              f"authorized Library on {name}", child)
 
+    def show_inspector():
+        if not enabled(mac, "Close inspector"):
+            press(mac, child, "Session inspector")
+        wait(lambda: enabled(mac, "Close inspector"), "the mounted Session inspector", child)
+
     def verify_named_identity():
         if size[0] <= 440:
-            press(mac, child, "Session inspector")
+            show_inspector()
             wait(lambda: contains(mac, HOST), "the native Details runtime host", child)
             capture("named-runtime-details")
             press(mac, child, "Close inspector")
@@ -273,7 +278,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              "the new reader verifies the retained transcript independently", child)
         assert not contains(mac, REMOTE_DRAFT)
         capture("read-only-conversation")
-        press(mac, child, "Session inspector")
+        show_inspector()
         wait(lambda: contains(mac, "Model configuration") and contains(mac, "synthetic"),
              "the named reader's authorized configuration read", child)
         assert not session.find(mac, "Next request model", "AXPopUpButton")
