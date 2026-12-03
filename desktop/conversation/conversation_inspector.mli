@@ -48,6 +48,7 @@ val pane
   -> resources:Ochat_desktop_ui.Resources.registered
   -> activity:string
   -> ?section_rows:section_rows
+  -> ?controls:Ochat_desktop_ui.Workbench.action Gpuio.View.t list
   -> ?configuration:Conversation_configuration.t
   -> unit
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t

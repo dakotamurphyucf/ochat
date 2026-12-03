@@ -2,7 +2,7 @@ open! Core
 open Gpuio
 module Theme = Ochat_desktop_ui.Desktop_theme
 
-let rows projection ~stop ~start ~cancel =
+let controls projection ~stop ~start ~cancel =
   let controls =
     List.filter_map
       [ "Stop session", stop
@@ -25,10 +25,5 @@ let rows projection ~stop ~start ~cancel =
       (not (List.is_empty controls))
       (View.row ~style:(Style.create_exn [ Wrap Wrap; Gap (Length.px_exn 5.) ]) controls)
   in
-  match List.filter_opt [ status; buttons ] with
-  | [] -> []
-  | entries ->
-    [ ( Key.of_string_exn "session-lifecycle-actions"
-      , View.column ~style:(Style.create_exn [ Gap (Length.px_exn 6.) ]) entries )
-    ]
+  List.filter_opt [ buttons; status ]
 ;;

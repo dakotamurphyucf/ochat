@@ -1012,19 +1012,16 @@ let render
         ~width:content_width
         ~resources
         ~activity:(fst status)
-        ~section_rows:(fun section ->
-          let existing = Option.bind inspector_rows ~f:(fun rows -> rows section) in
-          match section, view, projection with
-          | Details, Some (Controller.State.Ready _), Some projection ->
-            let controls =
-              Conversation_lifecycle_view.rows
-                projection
-                ~stop:stop_session
-                ~start:actions.start
-                ~cancel:actions.cancel
-            in
-            Some (Option.value existing ~default:[] @ controls)
-          | _ -> existing)
+        ?section_rows:inspector_rows
+        ~controls:
+          (match view, projection with
+           | Some (Controller.State.Ready _), Some projection ->
+             Conversation_lifecycle_view.controls
+               projection
+               ~stop:stop_session
+               ~start:actions.start
+               ~cancel:actions.cancel
+           | _ -> [])
         ?configuration
         ())
   in
