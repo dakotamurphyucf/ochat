@@ -174,14 +174,20 @@ let rows mounted ~compact =
          | Idle -> None
          | Submitting ->
            Some (key "goal-command", muted "Waiting for the host’s Goal response…")
-         | Original { receipt_only } ->
+         | Original { receipt_only; action; original_text } ->
            Some
              ( key "goal-reconcile"
-             , button
-                 (if receipt_only
-                  then "Check original Goal input receipt"
-                  else "Retry original Goal decision")
-                 (fun () -> Model.reconcile model access) ))
+             , View.column
+                 ~style:(style [ Gap (px 7.); Min_width (px 0.) ])
+                 ([ Theme.text ~size:13. ~weight:650 ("Original decision · " ^ action) ]
+                  @ List.map (Option.to_list original_text) ~f:(fun text ->
+                    Theme.text ~size:12. ~tone:Secondary text)
+                  @ [ button
+                        (if receipt_only
+                         then "Check original Goal input receipt"
+                         else "Retry original Goal decision")
+                        (fun () -> Model.reconcile model access)
+                    ]) ))
       ]
   in
   let content =

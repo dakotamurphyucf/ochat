@@ -67,6 +67,7 @@ type access =
   ; attachment : unit -> P.Id.Attachment.t option
   ; visible : unit -> bool
   ; writer : unit -> bool
+  ; can_review_original : unit -> bool
   ; changed : unit -> unit
   ; reveal_run : P.Id.Run.t -> unit
   ; read :
@@ -108,7 +109,11 @@ type page =
 type pending =
   | Idle
   | Submitting
-  | Original of { receipt_only : bool }
+  | Original of
+      { receipt_only : bool
+      ; action : string
+      ; original_text : string option
+      }
 
 type presentation =
   { page : page
@@ -325,14 +330,18 @@ let choose_offer observation (row : Q.View.row) =
 let present t access =
   let pending =
     match t.owner.original with
+    | _ when not (access.can_review_original ()) -> Idle
     | None -> Idle
     | Some { issuing = true; _ } -> Submitting
     | Some { intent; issuing = false } ->
+      let action, original_text = Intent.describe intent in
       Original
         { receipt_only =
             (match intent with
              | Input _ -> true
              | _ -> false)
+        ; action
+        ; original_text
         }
   in
   match snapshot t access with
@@ -622,7 +631,19 @@ let form_basis_current t access (item : Form.t) =
 let current_basis = form_basis_current
 
 let can_submit t access (item : Form.t) =
-  (not item.submitting) && can_mutate t access && form_basis_current t access item
+  let supplied text = not (String.is_empty (String.strip text)) in
+  let fields_ready =
+    match item.fields with
+    | Create { objective; criteria; turns } ->
+      supplied objective && supplied criteria && supplied turns
+    | Start { input } -> supplied input
+    | Resume -> true
+    | Input { text; _ } -> supplied text
+  in
+  (not item.submitting)
+  && fields_ready
+  && can_mutate t access
+  && form_basis_current t access item
 ;;
 
 let submit t access (item : Form.t) =

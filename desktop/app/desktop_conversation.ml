@@ -1752,6 +1752,7 @@ let goals_access t : Goals.access =
         input.can_show_draft ()
         && (not t.owned.submitting)
         && Int.equal t.owned.commands 0)
+  ; can_review_original = input.can_show_draft
   ; changed = input.changed
   ; reveal_run =
       (fun id ->

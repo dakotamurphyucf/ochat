@@ -38,3 +38,6 @@ val resume : P.Goal_query.View.t -> P.Goal_query.View.row -> (t, P.Error.t) resu
 val input : P.Goal_operator_input.Offer.t -> string -> (t, P.Error.t) result
 val execute : t -> Agent_client.Goal_controls.t -> outcome
 val reconcile : t -> Agent_client.Goal_controls.t -> outcome
+
+(** Display metadata for an original order under the same verified writer. *)
+val describe : t -> string * string option

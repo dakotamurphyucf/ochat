@@ -45,6 +45,7 @@ type access =
   ; attachment : unit -> P.Id.Attachment.t option
   ; visible : unit -> bool
   ; writer : unit -> bool
+  ; can_review_original : unit -> bool
   ; changed : unit -> unit
   ; reveal_run : P.Id.Run.t -> unit
   ; read :
@@ -85,7 +86,11 @@ type page =
 type pending =
   | Idle
   | Submitting
-  | Original of { receipt_only : bool }
+  | Original of
+      { receipt_only : bool
+      ; action : string
+      ; original_text : string option
+      }
 
 type presentation =
   { page : page

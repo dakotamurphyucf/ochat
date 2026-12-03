@@ -208,3 +208,26 @@ let reconcile t controls =
      | Refused _ -> Uncertain interrupted
      | (Committed _ | Uncertain _) as outcome -> outcome)
 ;;
+
+let describe = function
+  | Metadata intent ->
+    (match intent.mutation with
+     | Create { objective; _ } ->
+       "Create session goal", Some (P.Goal.Objective.to_string objective)
+     | Hold _ -> "Hold goal", None
+     | Revise_objective _
+     | Record_progress _
+     | Change_budget _
+     | Adopt_source _
+     | Abandon _ -> "Change goal", None)
+  | Start intent ->
+    let text =
+      match intent.input with
+      | P.Run_input.User_submission { text; _ } -> Some text
+      | Authored_start -> None
+    in
+    "Start goal work", text
+  | Resume _ -> "Resume goal", None
+  | Input intent ->
+    "Resume goal work", Some (P.Goal_text.Operator_input.to_string intent.input)
+;;
