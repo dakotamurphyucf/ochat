@@ -22,7 +22,7 @@ let require_basis (request : Options.Request.t) (state : State.t) =
   else Error (conflict ())
 ;;
 
-let compatible_choices ~policy ~target ~history choices =
+let compatible_choices ~policy ~target ~history ~may_append choices =
   List.filter_map choices ~f:(fun choice ->
     let open Result.Let_syntax in
     (let%bind choice =
@@ -33,7 +33,12 @@ let compatible_choices ~policy ~target ~history choices =
        S.Configuration_transition.apply target ~patch ~profile_target:None
      in
      let%map context =
-       S.Configuration_policy.validate policy ~current:target ~proposed ~history
+       S.Configuration_policy.validate
+         policy
+         ~current:target
+         ~proposed
+         ~history
+         ~may_append
      in
      choice, proposed, context)
     |> Result.ok)
@@ -51,6 +56,7 @@ let observe
   let open Result.Let_syntax in
   let%bind () = require_basis request state in
   let target = S.Configuration_transition.target state |> Result.ok in
+  let may_append = S.Configuration_policy.may_append_history state in
   let candidates =
     if can_edit state
     then
@@ -73,7 +79,7 @@ let observe
             ~retryable:false
             ())
       in
-      Some (compatible_choices ~policy ~target ~history choices)
+      Some (compatible_choices ~policy ~target ~history ~may_append choices)
   in
   let status, readiness_current =
     Option.value_map target ~default:(Options.Unknown, fun () -> true) ~f:readiness
@@ -87,6 +93,7 @@ let observe
     let choices_current =
       Option.for_all compatible ~f:(fun choices ->
         can_edit current
+        && Bool.equal may_append (S.Configuration_policy.may_append_history current)
         (* Accepted state owns these immutable lists; a change can alter the
            adapter's preflight even without a new configuration revision. *)
         && phys_equal

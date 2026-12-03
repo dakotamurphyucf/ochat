@@ -166,6 +166,12 @@ let%expect_test "active A capture remains immutable while the next root capture 
       ~default_model:"A"
       ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
   in
+  let origin_bound =
+    Inference_fixture.create_origin_bound
+      ~namespace:"configuration-origin-bound"
+      ~default_model:"A"
+      ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+  in
   let selected =
     Inference_fixture.capture_config fixture Chat_response.Config.default |> runtime_ok
   in
@@ -185,7 +191,12 @@ let%expect_test "active A capture remains immutable while the next root capture 
            ; approve = (fun ~current:_ ~proposed:_ -> Ok ())
            ; resolve =
                (fun target ->
-                 Inference_fixture.resolve fixture target
+                 let provider =
+                   if String.equal (R.Target.model target) "requires-settled-history"
+                   then origin_bound
+                   else fixture
+                 in
+                 Inference_fixture.resolve provider target
                  |> Result.map_error ~f:(fun _ ->
                    Agent_protocol.Error.invalid_request "unavailable"))
            }
@@ -267,6 +278,22 @@ let%expect_test "active A capture remains immutable while the next root capture 
                Agent_protocol.Idempotency_key.of_string "configuration-B" |> protocol_ok
            }
        in
+       let requires_settled revision key =
+         { request with
+           patch = patch "requires-settled-history"
+         ; expected_revision = revision
+         ; idempotency_key = Agent_protocol.Idempotency_key.of_string key |> protocol_ok
+         }
+       in
+       let refusal =
+         A.update_configuration actor (requires_settled 0L "configuration-active")
+         |> Result.error
+         |> Option.value_exn
+       in
+       assert (Agent_protocol.Error.equal_code refusal.code Conflict);
+       let still_active = A.configuration actor |> protocol_ok in
+       [%test_eq: int64] before.revision still_active.revision;
+       assert (not still_active.pending);
        let changed = A.update_configuration actor request |> protocol_ok in
        assert changed.pending;
        [%test_eq: int64] 1L changed.revision;
@@ -281,8 +308,12 @@ let%expect_test "active A capture remains immutable while the next root capture 
        let final = A.configuration actor |> protocol_ok in
        assert (not final.pending);
        [%test_eq: int64] 1L (Option.value_exn final.capture).revision;
-       print_endline "A dispatched unchanged; B captured next; stale update rejected");
-  [%expect {| A dispatched unchanged; B captured next; stale update rejected |}]
+       A.update_configuration actor (requires_settled 1L "configuration-idle")
+       |> protocol_ok
+       |> ignore;
+       print_endline
+         "Origin-bound edit waits for settled output; portable B captured next");
+  [%expect {| Origin-bound edit waits for settled output; portable B captured next |}]
 ;;
 
 let%expect_test "resolution failures and cancellation release preparing ownership" =
