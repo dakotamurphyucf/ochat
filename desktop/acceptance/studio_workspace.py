@@ -182,13 +182,22 @@ def exercise_project_and_bounds(mac, child, workspace, output):
     expect_editor(mac, child, LOCAL_DRAFT)
 
 
-def enter_studio(mac, child):
+def enter_studio(mac, child, name=NAME):
+    from test_gallery import element_rect
+
     if not session.enabled_button(mac, "Close inspector"):
         library.press(mac, child, "Session inspector")
     library.press(mac, child, "Open Agent Studio")
-    wait(lambda: session.enabled_button(mac, "Return to session"), "the exact Studio origin", child)
+    label = f"Back to {name}"
+    wait(lambda: session.enabled_button(mac, label), "the exact Studio origin", child)
     wait(lambda: session.transcript_contains(mac, "Pinned source unavailable"),
          "the pinned-source fallback", child)
+    assert not find(mac, "Return to session", "AXButton"), "Studio shows a second Return control"
+    with session.retained(mac, mac.wait_find(TITLE, "Studio")) as title:
+        _, heading_y, _, heading_height = element_rect(mac, title)
+    with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as link:
+        _, link_y, _, link_height = element_rect(mac, link)
+    assert link_height >= 24 and link_y >= heading_y + heading_height, (label, link_y, heading_y)
 
 
 def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
@@ -211,7 +220,7 @@ def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
     library.choose(mac, child, "Runtime host", NAMED_HOST)
     library.choose_session(mac, child, NAMED_SESSION, "restart.workspace", "restart.prompt")
     session.set_field(mac, "Message", "AXTextArea", NAMED_DRAFT)
-    enter_studio(mac, child)
+    enter_studio(mac, child, NAMED_SESSION)
     library.choose(mac, child, "Source root", "Root 1")
     library.press(mac, child, "Open review.chatml")
     expect_editor(mac, child, NAMED_SOURCE)
@@ -220,10 +229,10 @@ def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
     wait(lambda: not find(mac, "review.chatml", TAB_ROLE)
          and find(mac, "src/review.chatml", TAB_ROLE),
          "the independent local source tabs after switching runtime", child)
-    library.press(mac, child, "Return to session")
+    library.pointer_press(mac, child, f"Back to {NAMED_SESSION}")
     wait(lambda: session.field_equals(mac, "Message", "AXTextArea", NAMED_DRAFT),
          "the same named origin after browsing This Mac", child)
-    enter_studio(mac, child)
+    enter_studio(mac, child, NAMED_SESSION)
     expect_editor(mac, child, NAMED_SOURCE)
     choose_boundary(mac, child, "Studio runtime", HOME, "This Mac")
     expect_editor(mac, child, LOCAL_DRAFT)
@@ -239,7 +248,9 @@ def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
                  cwd=output, env=env, timeout=10, capture=True)
     assert "approved replacement verified de novo" in result
     wait(lambda: not find(mac, EDITOR, ROLE)
-         and not find(mac, "Open review.chatml", "AXButton"),
+         and not find(mac, "Open review.chatml", "AXButton")
+         and not session.transcript_contains(mac, NAMED_SESSION)
+         and session.enabled_button(mac, "Return to session"),
          "the old named source to be withheld after approval replacement", child)
     screenshot(mac, output / "named-approval-replaced.png", title=TITLE)
     choose_boundary(mac, child, "Studio runtime", HOME, "This Mac")
@@ -363,16 +374,23 @@ def drive(binary, output, dimensions, endpoint, arrivals, named):
             reopen_explorer(mac, child, compact=True)
             screenshot(mac, path / "explorer.png", title=TITLE)
             panel_key(mac, KEY_ESCAPE)
-        library.press(mac, child, "Return to session")
-        if compact:
+            wait(lambda: not find(mac, "Hide Explorer", "AXButton")
+                 and session.focused(mac, "Toggle Explorer", "AXButton"),
+                 "Explorer dismissed and focus returned to the tab strip", child)
+            focus(mac, child, f"Back to {NAME}", "AXButton")
+            panel_key(mac, SPACE)
             wait(lambda: session.enabled_button(mac, "Close inspector"),
                  "the originating Conversation with its retained Details section", child)
             library.press(mac, child, "Close inspector")
+        else:
+            library.pointer_press(mac, child, f"Back to {NAME}")
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", "Keep this exact Conversation draft."),
              "the originating Conversation draft", child)
         library.in_sidebar(mac, child, "Agent Studio")
-        assert not session.enabled_button(mac, "Return to session"), "Direct entry claims a Conversation origin"
         expect_editor(mac, child, INPUT)
+        assert not find(mac, "Return to session", "AXButton")
+        assert not find(mac, f"Back to {NAME}", "AXButton")
+        assert not session.transcript_contains(mac, "Pinned source unavailable")
         screenshot(mac, path / "direct-chatml.png", title=TITLE)
         if not compact:
             exercise_project_and_bounds(mac, child, workspace, path)
@@ -386,7 +404,8 @@ def drive(binary, output, dimensions, endpoint, arrivals, named):
         assert child.wait(timeout=20) == 0
         assert arrivals.empty(), "Opening a working copy unexpectedly called a provider"
         return {"requested": dimensions, "actual": measured, "sources": 3,
-                "exact_origin_and_direct_entry": True, "native_undo": True,
+                "exact_origin_and_direct_entry": True,
+                "single_origin_below_title": True, "native_undo": True,
                 "retained_scroll_and_directed_selection": True,
                 "original_source_unchanged": True, "explorer_focus": compact, "provider_calls": 0,
                 "authorized_project_and_bounds": not compact,

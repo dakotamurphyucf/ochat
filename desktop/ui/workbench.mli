@@ -47,7 +47,12 @@ type context =
   { layout : Layout.t
   ; route : Route.t
   ; navigate : Route.t -> action
+  ; return_to_origin : (unit -> action) option
   }
+
+(** [return_to_origin] is available to the originating Studio's own chrome.
+    It preserves shell Back and Forward history and ignores an obsolete
+    control after the current Studio origin changes. *)
 
 type slots =
   { library : context -> content

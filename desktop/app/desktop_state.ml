@@ -47,6 +47,7 @@ type t =
   ; borrowed : Borrowed.t
   ; mutable borrowing : bool
   ; mutable watching_approvals : bool
+  ; mutable borrowed_approval_readable : bool
   ; owned : Conversation.owned Pool.t
   ; mutable active : Conversation.t option
   ; drafts : Drafts.t
@@ -92,6 +93,7 @@ let create ~env ~app ~local_startup =
     ; borrowed = Borrowed.create ~env ~scope:(App.scope app) ~pool:owned ~drafts
     ; borrowing = false
     ; watching_approvals = false
+    ; borrowed_approval_readable = true
     ; owned
     ; active = None
     ; drafts
@@ -636,6 +638,34 @@ let studio_origin t mounted =
       None)
 ;;
 
+let studio_origin_name t (origin : Route.selection) =
+  let open Option.Let_syntax in
+  let { Route.reference; generation; approval } = origin in
+  let%bind owned =
+    match approval with
+    | None ->
+      let%bind host = t.host in
+      Pool.find
+        t.owned
+        ~origin:local_origin
+        ~principal:(Local_host.principal host)
+        reference
+    | Some approval ->
+      let%bind () = Option.some_if t.borrowed_approval_readable () in
+      let%bind destination = Borrowed.find t.borrowed ~approval ~reference ~generation in
+      let host = destination.host in
+      if Borrowed_host.current host
+      then Borrowed.find_owner t.borrowed host reference
+      else None
+  in
+  let%bind session, _ = Desktop_session.current (Conversation.session owned) in
+  if
+    Int.equal session.generation generation
+    && P.Id.Session.equal session.id (P.Session_ref.session_id reference)
+  then session.spec.display_name
+  else None
+;;
+
 let visit_studio t route =
   let local =
     Option.map t.host ~f:(fun host ->
@@ -697,6 +727,10 @@ let status t =
 ;;
 
 let borrowed_confirmed t host =
+  if not t.borrowed_approval_readable
+  then (
+    t.borrowed_approval_readable <- true;
+    publish t);
   Desktop_studio.confirm_borrowed t.studio (Borrowed_host.runtime host);
   match shown_named t with
   | Some (current, mounted)
@@ -708,6 +742,10 @@ let borrowed_confirmed t host =
 ;;
 
 let borrowed_unavailable t error =
+  if t.borrowed_approval_readable
+  then (
+    t.borrowed_approval_readable <- false;
+    publish t);
   Desktop_studio.suspend_borrowed t.studio;
   Option.iter (shown_named t) ~f:(fun (_, mounted) ->
     if Option.is_some (Conversation.state mounted)
@@ -722,7 +760,7 @@ let borrowed_watch_failed t host error =
   | Some (current, _) when phys_equal current host ->
     retire_view t;
     failed t ~title:"Named runtime access unavailable" error
-  | _ -> ()
+  | _ -> publish t
 ;;
 
 let borrowed_revoked t host =
@@ -731,7 +769,7 @@ let borrowed_revoked t host =
   | Some selected when phys_equal host selected.host ->
     retire_view t;
     require_current_pairing t
-  | Some _ | None -> ()
+  | Some _ | None -> publish t
 ;;
 
 let verify_generation expected session =

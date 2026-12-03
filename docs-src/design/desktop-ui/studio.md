@@ -52,6 +52,13 @@ identity and digest. A reveal also requires the active native document's
 observed revision and attachment. Native line numbers and editor selection
 stay in the same retained source view.
 
+Studio shows one origin strip below the title after entry from a conversation.
+The return action names the session while its exact observed identity is
+available and uses a generic label if that identity is withdrawn. It returns
+through the shell's original selection and authorization checks. When the
+pinned source is unavailable, the strip identifies the working copy currently
+shown, or offers authorized working copies. Direct Studio entry omits the strip.
+
 | Component | Geometry and appearance | Behavior, states and focus |
 | --- | --- | --- |
 | Studio route | The shell supplies a 54 top bar and 28 bottom status at the 1440 × 900 reference. With the 232-point app sidebar open, Studio occupies x232–1440 and y54–872. | The sidebar's **Agent Studio** and the command palette's **Agent Studio**, **Open Testing** and **Open ChatML REPL** enter directly. The latter two select their tool. A conversation's **Open Agent Studio** action and `/source` command preserve the host-qualified origin. **Browse Agent Studio** uses the direct entry when source access is unavailable. The origin is navigation state and survives file/pane changes. Revalidate authority on reads and on origin return. |

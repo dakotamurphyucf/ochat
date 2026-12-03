@@ -104,7 +104,7 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
              ])
       | _ -> content "Unqualified conversation" (View.text "No observed selection")
     in
-    let studio ~origin (_ : Workbench.context) =
+    let studio ~origin (context : Workbench.context) =
       let title =
         Option.value_map
           origin
@@ -112,7 +112,10 @@ let shell_fixture ~app ~resources ~window ~width ~height graph =
           ~f:(fun (selected : Workbench.Route.selection) ->
             "Agent Studio from " ^ label selected.reference)
       in
-      content title (View.text title)
+      let back =
+        Option.map context.return_to_origin ~f:(button "Return to session")
+      in
+      content title (View.column (View.text title :: Option.to_list back))
     in
     fun ~layout:_ ~resources:_ ->
       { Workbench.library

@@ -470,7 +470,19 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           Some
             (fun reference context ->
               conversation t hosts window reference context resources editors)
-      ; studio = Some (fun ~origin context -> studio ~origin context resources)
+      ; studio =
+          Some
+            (fun ~origin context ->
+              let origin =
+                Option.map2
+                  origin
+                  context.return_to_origin
+                  ~f:(fun origin return_to_session ->
+                    { Studio_header.session_name = State.studio_origin_name t origin
+                    ; return_to_session
+                    })
+              in
+              studio ~origin context resources)
       ; runtime_hosts =
           Some
             (fun context ->

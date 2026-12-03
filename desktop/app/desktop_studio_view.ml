@@ -137,68 +137,15 @@ let selected_index values wanted same =
     List.find_mapi values ~f:(fun index value -> Option.some_if (same wanted value) index))
 ;;
 
-let title studio (view : Studio.view) resources ~compact ~open_explorer =
-  let endpoints = view.endpoints in
-  let hosts =
-    if List.is_empty endpoints
-    then []
-    else
-      [ choice
-          ~label:"Studio runtime"
-          ~values:
-            (List.map endpoints ~f:(fun endpoint ->
-               Studio.Endpoint.name endpoint, endpoint))
-          ~selected:(selected_index endpoints view.endpoint Studio.Endpoint.equal)
-          ~changed:(fun endpoint ->
-            Studio.act studio view (fun () -> Studio.select_endpoint studio endpoint))
-      ]
-  in
-  let name =
-    match view.project, view.root with
-    | Some project, _ -> Sources.Project.name project.declaration
-    | None, Some root -> root.display_name
-    | None, None -> "No working copy selected"
-  in
-  View.row
-    ~style:
-      (css
-         [ Width (pc 100.)
-         ; Min_height (px 68.)
-         ; Padding_top (px 11.)
-         ; Padding_bottom (px 11.)
-         ; Padding_left (px (if compact then 14. else 22.))
-         ; Padding_right (px (if compact then 14. else 22.))
-         ; Align_items Center
-         ; Justify_content Space_between
-         ; Wrap Wrap
-         ; Gap (px 9.)
-         ; Border_bottom_width 1.
-         ; Border_color rule
-         ; fill toolbar
-         ])
-    [ View.row
-        ~style:(css [ Align_items Center; Gap (px 11.); Min_width (px 0.) ])
-        [ View.row
-            ~style:
-              (css
-                 [ Width (px 34.)
-                 ; Height (px 34.)
-                 ; Radius 8.
-                 ; Justify_content Center
-                 ; Align_items Center
-                 ; Border_width 1.
-                 ; Border_color (rgb 0x565071)
-                 ; fill (rgb 0x353149)
-                 ; Shrink 0.
-                 ])
-            [ icon resources Terminal ~size:19. Accent ]
-        ; View.column
-            [ heading ~size:19. "Studio"; Theme.text ~size:12. ~tone:Muted name ]
-        ]
-    ; View.row
-        ~style:(css [ Wrap Wrap; Gap (px 7.); Align_items Center ])
-        (hosts @ [ button ~compact "Open working copy…" open_explorer ])
-    ]
+let runtime_selector studio (view : Studio.view) =
+  Option.some_if (not (List.is_empty view.endpoints)) view.endpoints
+  |> Option.map ~f:(fun endpoints ->
+    choice
+      ~label:"Studio runtime"
+      ~values:(List.map endpoints ~f:(fun endpoint -> Studio.Endpoint.name endpoint, endpoint))
+      ~selected:(selected_index endpoints view.endpoint Studio.Endpoint.equal)
+      ~changed:(fun endpoint ->
+        Studio.act studio view (fun () -> Studio.select_endpoint studio endpoint)))
 ;;
 
 let visible_suffix member =
@@ -980,40 +927,40 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
     | Some Inspector when inspector_overlay -> [ pane Inspector ~overlaid:true ]
     | Some _ | None -> []
   in
-  let origin_notice =
-    Option.to_list
-      (Option.map origin ~f:(fun _ ->
-         View.row
-           ~style:
-             (css
-                [ Padding_left (px 14.)
-                ; Padding_right (px 14.)
-                ; Min_height (px 27.)
-                ; Width (pc 100.)
-                ; Align_items Center
-                ; fill toolbar
-                ; Border_bottom_width 1.
-                ; Border_color rule
-                ])
-           [ Theme.text
-               ~size:11.
-               ~tone:Muted
-               "Pinned source unavailable. The conversation keeps its original source."
-           ]))
+  let title_detail =
+    match view.project, view.root with
+    | Some project, _ -> Sources.Project.name project.declaration
+    | None, Some root -> root.display_name
+    | None, None -> "No working copy selected"
+  in
+  let working_copy =
+    Option.map2 view.root view.endpoint ~f:(fun root endpoint ->
+      { Studio_header.name = root.display_name
+      ; runtime_name = Studio.Endpoint.name endpoint
+      })
+  in
+  let header =
+    Studio_header.render
+      resources
+      ~width
+      ~title_detail
+      ~runtime_selector:(runtime_selector studio view)
+      ~open_working_copy:open_copy
+      ~origin
+      ~working_copy
   in
   { Workbench.title = "Agent Studio"
   ; body =
       View.column
         ~key:(key "studio-workspace")
         ~style:(css [ Width (pc 100.); Grow 1.; Min_height (px 0.); fill base ])
-        ([ title studio view resources ~compact ~open_explorer:open_copy ]
-         @ origin_notice
-         @ [ View.row
-               ~key:(key "studio-workspace-split")
-               ~style:
-                 (css [ Width (pc 100.); Grow 1.; Min_height (px 0.); Position Relative ])
-               (inline @ overlays)
-           ])
+        [ header
+        ; View.row
+            ~key:(key "studio-workspace-split")
+            ~style:
+              (css [ Width (pc 100.); Grow 1.; Min_height (px 0.); Position Relative ])
+            (inline @ overlays)
+        ]
   ; inspector = None
   ; developer_dock = None
   }
