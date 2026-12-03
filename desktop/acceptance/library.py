@@ -168,6 +168,37 @@ def qualify_lifecycle(mac, child, run_dir):
     qualify_archive(mac, child, run_dir, FIRST)
 
 
+def export_transcript(mac, child, run_dir):
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    destination = run_dir / "Transcript exports"
+    destination.mkdir(mode=0o700)
+    press(mac, child, f"Manage {FIRST}")
+    button = mac.wait_find(session.TITLE, "Export text", "AXButton")
+    try:
+        mac.perform(button, "AXScrollToVisible")
+    finally:
+        mac.release(button)
+    screenshot(mac, run_dir / "manage-transcript.png", title=session.TITLE)
+    press(mac, child, "Export text")
+    mac.release(mac.wait_find(session.TITLE, "Export", "AXButton"))
+    panel_key(mac, session.KEY_ESCAPE)
+    session.wait(lambda: session.enabled_button(mac, "Export text"),
+                 "cancelled Save returns to the same management form", child)
+    assert not list(destination.iterdir())
+    session.choose(mac, child, destination, label="Export text", accept="Export")
+    session.wait(lambda: session.transcript_contains(mac, "Transcript exported."),
+                 "export published under the original authority", child)
+    exported, = destination.iterdir()
+    assert exported.name == "session.chatmd" and exported.is_file()
+    text = exported.read_text(encoding="utf-8")
+    for message in ("Hold the original session turn.", "Original partial response.", SEARCH):
+        assert text.count(message) == 1, message
+    assert FIRST_DRAFT not in text and SECOND_DRAFT not in text
+    press(mac, child, "Cancel")
+
+
 def qualify_archive(mac, child, run_dir, name):
     from test_canvas import screenshot
 
@@ -356,6 +387,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         screenshot(mac, run_dir / "restored-search.png", title=session.TITLE)
         session.set_field(mac, "Search this runtime", "AXTextField", "")
         panel_key(mac, session.RETURN)
+        export_transcript(mac, child, run_dir)
         press(mac, child, SECOND)
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
                      "original second draft survives remount", child)
@@ -383,7 +415,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only):
         session.dock_quit(Mac, app, child)
         assert child.wait(timeout=20) == 0
         return {"size": list(dimensions), "measuredWindow": measured, "crossWorkspaceCollection": True,
-                "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
+                "restoredQueryAndDraft": True, "nativeTranscriptExport": True, "exactCanonicalHit": True, "providerCalls": 1,
                 "revisionedNameAndTag": True, "backgroundQuitGuard": True,
                 "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,
                 "sheetPointerActionsAndFocus": True}

@@ -223,6 +223,13 @@ env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH=/usr/bin:/bin \
 
 ## Organize and search the Sessions library
 
+Open a session’s **Manage** sheet and choose **Export text** to save its
+authorized conversation as a ChatMD transcript. Choose the destination in
+the macOS Save dialog. The export uses the saved revision and preserves the
+runtime’s disclosure for each message. Unsent drafts stay in their session.
+If the selected host or session changes, reopen its Manage sheet before
+exporting again.
+
 Select a runtime to browse its authorized sessions and catalog. **New session**
 uses a workspace and agent definition admitted by that runtime. Projects group
 sessions independently of their execution workspace. A session can also belong

@@ -15,7 +15,7 @@ let style = Style.create_exn
 
 open Library_organizer_content
 
-let render organizer library form ~layout ~resources ~name ~tags =
+let render organizer library form ~window ~layout ~resources ~name ~tags =
   let busy = Form.working form in
   let pending = Form.pending form in
   let compact = Workbench.Layout.compact layout in
@@ -79,10 +79,22 @@ let render organizer library form ~layout ~resources ~name ~tags =
         then []
         else [ action "Rename and tag" (Rename_and_tag row) ]
       in
+      let transcript =
+        Library_transcript_card.view
+          ~resources
+          ~compact
+          ~enabled:((not busy) && granted [ View_session_transcript ])
+          ~permitted:(granted [ View_session_transcript ])
+          ~exported:(Form.exported form)
+          ~on_export:(fun () -> Form.export organizer form ~window)
+      in
       ( "Manage session"
       , (if membership then "Edit membership" else "Done")
       , false
-      , [ Theme.text ~size:16. ~weight:660 (session_name row) ] @ edit @ lifecycle
+      , [ Theme.text ~size:16. ~weight:660 (session_name row) ]
+        @ edit
+        @ [ transcript ]
+        @ lifecycle
       , fun () ->
           if membership
           then Form.advance organizer form (Membership row)
@@ -224,7 +236,7 @@ let render organizer library form ~layout ~resources ~name ~tags =
     let narrow = Float.(Workbench.Layout.width layout <= 360.) in
     let fixed_actions =
       match Form.page form with
-      | Organize _ | Membership _ -> true
+      | Organize _ | Membership _ | Manage _ -> true
       | Confirm_archive _ | Confirm_restore _ | Confirm_resume _ | Verify_delete _ ->
         narrow
       | _ -> false
@@ -293,7 +305,7 @@ let component organizer ~library ~window ~changes graph =
         and form = form
         and _revision = changes in
         fun layout resources ->
-          render organizer library form ~layout ~resources ~name ~tags)
+          render organizer library form ~window ~layout ~resources ~name ~tags)
       graph
   in
   let%arr views = exact in

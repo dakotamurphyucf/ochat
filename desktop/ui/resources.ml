@@ -26,6 +26,8 @@ module Icon = struct
     | Link
     | Key_round
     | History
+    | File_text
+    | Download
     | Power
     | Arrow_right
     | Shield_alert
@@ -62,6 +64,8 @@ module Icon = struct
     | App_window -> "app-window.svg"
     | Link -> "link.svg"
     | Key_round -> "key-round.svg"
+    | File_text -> "file-text.svg"
+    | Download -> "download.svg"
     | History -> "history.svg"
     | Power -> "power.svg"
     | Arrow_right -> "arrow-right.svg"
