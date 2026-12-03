@@ -7,8 +7,8 @@ let px = Length.px_exn
 let style = Style.create_exn
 
 let view ~resources ~compact ~enabled ~permitted ~exported ~on_export =
-  let icon name size =
-    Resources.icon resources name ~size ~color:(Theme.color Secondary) ()
+  let icon name size tone =
+    Resources.icon resources name ~size ~color:(Theme.color tone) ()
   in
   let text =
     if exported
@@ -21,8 +21,8 @@ let view ~resources ~compact ~enabled ~permitted ~exported ~on_export =
     View.column
       ~style:(style [ Grow 1.; Min_width (px 85.); Gap (px 4.) ])
       [ View.row
-          ~style:(style [ Gap (px 6.); Align_items Center ])
-          [ icon File_text 16.; Theme.text ~size:13. ~weight:620 "Transcript" ]
+          ~style:(style [ Gap (px 7.); Align_items Center ])
+          [ icon File_text 16. Accent; Theme.text ~size:14. ~weight:650 "Transcript" ]
       ; Theme.text ~size:12. ~tone:Secondary text
       ]
   in
@@ -34,7 +34,7 @@ let view ~resources ~compact ~enabled ~permitted ~exported ~on_export =
       ~on_click:on_export
       (View.row
          ~style:(style [ Gap (px 6.); Align_items Center ])
-         [ icon Download 15.; Theme.text ~size:12. "Export text" ])
+         [ icon Download 15. Secondary; Theme.text ~size:12. "Export text" ])
     |> Or_error.ok_exn
   in
   Library_style.panel
