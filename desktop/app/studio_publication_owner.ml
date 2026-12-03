@@ -52,7 +52,7 @@ type t =
   ; original : C.t
   ; parent : P.Authoring.Context.Expected.t
   ; changed : unit -> unit
-  ; mutable review_revision : Chatml_source.Digest.t option
+  ; mutable reviewing : Chatml_source.Digest.t option
   ; mutable attempt : Publication.t option
   ; mutable original_interrupted : bool
   ; mutable previous_uncommitted : P.Idempotency_key.t option
@@ -69,7 +69,7 @@ let create ~runtime ~scope ~clock ~original ~parent ~changed =
   ; original
   ; parent
   ; changed
-  ; review_revision = None
+  ; reviewing = None
   ; attempt = None
   ; original_interrupted = false
   ; previous_uncommitted = None
@@ -145,20 +145,24 @@ let stage t (attempt : Publication.t) : View.stage =
 let view t =
   if not t.show_stage
   then None
-  else
-    Option.map t.review_revision ~f:(fun revision ->
-      { View.stage =
-          Option.value_map
-            t.attempt
-            ~f:(stage t)
-            ~default:(if t.busy then View.Dispatching else View.Rejected)
+  else (
+    let observed =
+      match t.reviewing with
+      | Some revision ->
+        Some ((if t.busy then View.Dispatching else View.Rejected), revision, None)
+      | None ->
+        Option.map t.attempt ~f:(fun attempt ->
+          stage t attempt, Publication.revision attempt, Some (Publication.key attempt))
+    in
+    Option.map observed ~f:(fun (stage, revision, original_key) ->
+      { View.stage
       ; revision
-      ; original_key = Option.map t.attempt ~f:Publication.key
+      ; original_key
       ; message = Option.map t.error ~f:error_label
       ; busy = t.busy
       ; has_ready = Option.is_some t.ready
       ; can_review_independent = can_review t ~independent:true
-      })
+      }))
 ;;
 
 let authorize t current () =
@@ -213,6 +217,7 @@ let request_key () =
 let publish t saved ~independent ~current ~verify_saved =
   start
     ~eligible:(fun () -> can_review t ~independent)
+    ~admit:(fun () -> t.reviewing <- Some (Saved.fingerprint saved))
     t
     ~current
     ~f:(fun authorize ->
@@ -230,6 +235,7 @@ let publish t saved ~independent ~current ~verify_saved =
         if independent
         then t.previous_uncommitted <- Option.map t.attempt ~f:Publication.key;
         t.attempt <- Some attempt;
+        t.reviewing <- None;
         Scope.Expert.enqueue t.scope t.changed;
         Publication.publish attempt ~connection ~authorize
       in
@@ -442,8 +448,16 @@ let check_verified t ~current =
 
 let dismiss t =
   Effect.of_thunk (fun () ->
-    if can_review t ~independent:false && t.show_stage
+    if (not t.busy) && t.show_stage
     then (
-      t.show_stage <- false;
-      t.changed ()))
+      match t.reviewing with
+      | Some _ ->
+        t.reviewing <- None;
+        t.show_stage <- Option.is_some t.attempt;
+        t.error <- None;
+        t.changed ()
+      | None when can_review t ~independent:false ->
+        t.show_stage <- false;
+        t.changed ()
+      | None -> ()))
 ;;

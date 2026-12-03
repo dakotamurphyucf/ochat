@@ -29,6 +29,7 @@ val prepare
   -> (t, P.Error.t) result
 
 val fingerprint : t -> Chatml_source.Digest.t
+val revision : t -> Chatml_source.Digest.t
 val key : t -> P.Idempotency_key.t
 val state : t -> State.t
 
