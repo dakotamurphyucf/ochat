@@ -93,13 +93,35 @@ let with_profile_file t ~env f =
     f directory file sw)
 ;;
 
-let with_lock t ~env ~mode f =
+let superseded () = error Interrupted ~retryable:false "the selected runtime changed"
+
+let acquire_lease directory lock ~env ~sw ~mode ?still_current () =
+  let acquire () = Files.Lock.acquire directory lock ~sw ~mode in
+  match still_current with
+  | None -> acquire () |> Result.map_error ~f:storage_error
+  | Some still_current ->
+    let clock = Eio.Stdenv.mono_clock env in
+    (* Each wait follows a failed nonblocking acquisition. The writer can
+       back off for up to half a second before reading or admitting any rows. *)
+    let rec attempt delays =
+      if not (still_current ())
+      then Error (superseded ())
+      else (
+        match acquire (), delays with
+        | Error failure, delay :: remaining
+          when Files.Error.equal_code (Files.Error.code failure) Busy ->
+          Eio.Time.Mono.sleep clock delay;
+          attempt remaining
+        | result, _ -> Result.map_error result ~f:storage_error)
+    in
+    attempt [ 0.025; 0.050; 0.100; 0.125; 0.200 ]
+;;
+
+let with_lock t ~env ~mode ?still_current f =
   with_profile_file t ~env (fun directory file sw ->
     let open Result.Let_syntax in
     let%bind lock = name "runtime-hosts.lock" in
-    let%bind _lease =
-      Files.Lock.acquire directory lock ~sw ~mode |> Result.map_error ~f:storage_error
-    in
+    let%bind _lease = acquire_lease directory lock ~env ~sw ~mode ?still_current () in
     let%bind profiles = read t directory file in
     f directory file profiles)
 ;;
@@ -231,14 +253,14 @@ let replace_and_read t directory file ~replace ~planned ~encoded ~paired =
   { profiles; result }
 ;;
 
-let update_with t ~env ~admit ~replace update =
-  with_lock t ~env ~mode:Exclusive (fun directory file profiles ->
+let update_with t ~env ?still_current ~admit ~replace update =
+  with_lock t ~env ~mode:Exclusive ?still_current (fun directory file profiles ->
     match apply profiles ~env update with
     | Error error -> Ok { profiles; result = Error error }
     | Ok (planned, paired) ->
       let%bind.Result encoded = encode planned in
       if not (admit ())
-      then Error (error Interrupted ~retryable:false "the selected runtime changed")
+      then Error (superseded ())
       else
         (* The intentional operation has been admitted. Cancellation cannot
            separate publication from its exact locked readback. *)
@@ -246,8 +268,14 @@ let update_with t ~env ~admit ~replace update =
           replace_and_read t directory file ~replace ~planned ~encoded ~paired))
 ;;
 
-let update t ~env ~admit change =
-  update_with t ~env ~admit ~replace:Files.Directory.replace_metadata change
+let update t ~env ?still_current ~admit change =
+  update_with
+    t
+    ~env
+    ?still_current
+    ~admit
+    ~replace:Files.Directory.replace_metadata
+    change
 ;;
 
 module For_testing = struct

@@ -241,7 +241,7 @@ let check_current t profile =
     Runtime_profiles.check_current store ~env:t.env profile)
 ;;
 
-let refresh_profiles t profiles =
+let refresh_profiles t ?(preserve_verified = false) profiles =
   t.profiles <- profiles;
   t.loaded <- true;
   match t.reviewing, t.selection with
@@ -253,10 +253,15 @@ let refresh_profiles t profiles =
        t.notice
        <- Some ("The saved approval changed. Select a current pairing.", Attention))
   | None, This_mac -> ()
-  | None, Named (profile, _) ->
+  | None, Named (profile, state) ->
     t.selection
     <- (match Profile_delivery.resolve profiles ~still_current:true profile with
-        | Current exact | Replaced exact -> Named (exact, Saved)
+        | Current exact ->
+          (match state with
+           | Verified _ when preserve_verified -> Named (exact, state)
+           | Saved | Checking | Verified _ | Identity_changed _ | Offline _ ->
+             Named (exact, Saved))
+        | Replaced exact -> Named (exact, Saved)
         | Forgotten | Retired -> This_mac)
 ;;
 
@@ -363,7 +368,8 @@ let display_error (error : P.Error.t) =
   | Invalid_request -> "Check the daemon address and credential file."
   | Unauthenticated | Permission_denied -> "The runtime did not accept this account."
   | Conflict -> "The saved profiles changed. Reopen Runtime hosts before trying again."
-  | Persistence_error | Store_locked -> "Saved profiles are unavailable."
+  | Store_locked -> "Saved profiles are being updated. Try again."
+  | Persistence_error -> "Saved profiles are unavailable."
   | _ -> "Could not verify the runtime. Check the endpoint and try again."
 ;;
 
@@ -629,9 +635,11 @@ let edit_pairing t modal ~step_revision =
       | Draft | Inspect_change _ | Forgetting _ | Reviewed _ -> ()))
 ;;
 
-let write t ~admit change =
+let write t ~current ~admit change =
   Result.bind t.store ~f:(fun store ->
-    let result = Runtime_profiles.update store ~env:t.env ~admit change in
+    let result =
+      Runtime_profiles.update store ~env:t.env ~still_current:current ~admit change
+    in
     t.approval_changed ();
     result)
 ;;
@@ -651,9 +659,15 @@ let retire_obsolete_forget t modal profiles ~current =
 
 let settle t modal ~current ~admitted ~profiles result =
   let rows = Result.ok profiles in
+  let preserve_verified =
+    match result with
+    | Error (error : P.Error.t) ->
+      (not admitted) && P.Error.equal_code error.code Store_locked
+    | Ok _ -> false
+  in
   (match profiles with
    | Ok profiles ->
-     refresh_profiles t profiles;
+     refresh_profiles t ~preserve_verified profiles;
      retire_obsolete_forget t modal profiles ~current
    | Error _ ->
      refresh_profiles t [];
@@ -741,8 +755,8 @@ let confirm t modal ~step_revision =
       | Inspect_change (profile, _) ->
         check t modal (Profile.descriptor profile) (Some profile)
       | Forgetting profile ->
-        start_publication t modal ~f:(fun ~current:_ ~admit ->
-          let%map.Result settlement = write t ~admit (Forget profile) in
+        start_publication t modal ~f:(fun ~current ~admit ->
+          let%map.Result settlement = write t ~current ~admit (Forget profile) in
           Settled (settlement, None))
       | Reviewed { descriptor; proposed; previous } ->
         start_publication t modal ~f:(fun ~current ~admit ->
@@ -757,6 +771,6 @@ let confirm t modal ~step_revision =
                 descriptor
                 ~authority:(Profile.Authority.of_initialize initialized)
             in
-            let%map settlement = write t ~admit (Pair { previous; paired }) in
+            let%map settlement = write t ~current ~admit (Pair { previous; paired }) in
             Settled (settlement, Some initialized))))
 ;;

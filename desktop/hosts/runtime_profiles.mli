@@ -54,10 +54,16 @@ type settlement =
 (** Reread the exact old approval under an exclusive lease. [admit] executes
     once when an intentional publication is ready. It must not suspend. An
     admitted write stays owned through exact authoritative readback, including
-    a possible durability failure. A conflict also returns the current rows. *)
+    a possible durability failure. A conflict also returns the current rows.
+
+    [still_current] opts a live review into a short, cancellable wait for a
+    contended exclusive lease. It is checked on every attempt and must not
+    suspend. Callers must also check it at [admit]. The wait ends before
+    reading, changing or publishing any rows. *)
 val update
   :  t
   -> env:Eio_unix.Stdenv.base
+  -> ?still_current:(unit -> bool)
   -> admit:(unit -> bool)
   -> update
   -> (settlement, Agent_protocol.Error.t) result

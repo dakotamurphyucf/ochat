@@ -639,6 +639,60 @@ let check_library_observation ~previous ~replacement =
     failwith "a failed monitor regained the visible Library's approval"
 ;;
 
+let publish_after_shared_lease env ~root store pair =
+  let module Storage = Private_storage in
+  let storage_ok = function
+    | Ok value -> value
+    | Error error -> raise_s (Storage.Error.sexp_of_t error)
+  in
+  Eio.Switch.run (fun sw ->
+    let name value = Storage.Name.create value |> storage_ok in
+    let directory =
+      Storage.Directory.open_or_create
+        ~sw
+        ~anchor:Eio.Path.(Eio.Stdenv.fs env / root)
+        ~components:[ name ".ochat"; name "desktop" ]
+      |> storage_ok
+    in
+    let lease =
+      Storage.Lock.acquire directory (name "runtime-hosts.lock") ~sw ~mode:Shared
+      |> storage_ok
+    in
+    let admissions = ref 0 in
+    let admit () =
+      Int.incr admissions;
+      true
+    in
+    let publish ~still_current =
+      Runtime_profiles.update store ~env ~still_current ~admit pair
+    in
+    ignore (publish ~still_current:live |> require_error Store_locked : P.Error.t);
+    let wait_until_contended ~still_current =
+      let check_count = ref 0 in
+      let waited, see_wait = Eio.Promise.create () in
+      let outcome =
+        Eio.Fiber.fork_promise ~sw (fun () ->
+          publish ~still_current:(fun () ->
+            Int.incr check_count;
+            if Int.equal !check_count 2 then Eio.Promise.resolve see_wait ();
+            still_current ()))
+      in
+      Eio.Promise.await waited;
+      assert (Int.equal !admissions 0);
+      outcome
+    in
+    let current = ref true in
+    let retired = wait_until_contended ~still_current:(fun () -> !current) in
+    current := false;
+    ignore (Eio.Promise.await_exn retired |> require_error Interrupted : P.Error.t);
+    assert (List.is_empty (Runtime_profiles.load store ~env |> ok));
+    let confirmed = wait_until_contended ~still_current:live in
+    Storage.Lock.release lease;
+    let settlement = Eio.Promise.await_exn confirmed |> ok in
+    assert (Int.equal !admissions 1);
+    settlement)
+;;
+
 let check_http env ~root ~prompt ~sw ~runtime =
   let gate = ref None in
   let admissions = ref 0
@@ -714,7 +768,8 @@ let check_http env ~root ~prompt ~sw ~runtime =
       (publish store ~admit:(fun () -> false) pair |> require_error Interrupted
        : P.Error.t);
     assert (List.is_empty (restart_read ()));
-    ignore (publish store pair |> publication : Runtime_profiles.publication);
+    let settlement = publish_after_shared_lease env ~root store pair in
+    ignore (publication (Ok settlement) : Runtime_profiles.publication);
     let metadata = Eio.Path.load (path ".ochat/desktop/runtime-hosts.json") in
     assert (not (String.is_substring metadata ~substring:"fixture-daemon-viewer"));
     assert (not (String.is_substring metadata ~substring:"synthetic-provider-secret"));

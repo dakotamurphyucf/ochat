@@ -15,6 +15,7 @@
   ochat.document_schema
   ochat.operator_authorization
   ochat.openai
+  ochat.private_storage
   ochat_desktop_hosts
   ochat_desktop_session)
  (preprocess

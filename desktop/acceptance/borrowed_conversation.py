@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import redirect_stdout
+import fcntl
 import json
 from pathlib import Path
 import sys
@@ -34,7 +35,7 @@ def write_credential(file, value):
 
 
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
-          provider_endpoint, arrivals, *, cli=None):
+          provider_endpoint, arrivals, *, cli=None, contended_pairing=False):
     from library import (activate, choose, choose_session, export_sandbox, in_sidebar,
                          open_shortcut, press, reveal_control, save_transcript)
     from test_agent_chat import Mac
@@ -125,6 +126,19 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         wait(lambda: session.find(mac, f"Pair {name}")
              and session.focused(mac, "Cancel", "AXButton"),
              f"verified Pair review for {name}", child)
+        if name == ALTERNATE and contended_pairing:
+            lease = Path(env["HOME"]) / ".ochat" / "desktop" / "runtime-hosts.lock"
+            with lease.open("rb") as reader:
+                fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                saved = lease.with_suffix(".json")
+                original = saved.read_bytes()
+                press(mac, child, "Confirm pairing")
+                wait(lambda: contains(mac, "Saved profiles are being updated. Try again.")
+                     and enabled(mac, "Confirm pairing")
+                     and session.find(mac, f"Pair {name}"),
+                     "a contended profile save preserves the exact reviewed pairing", child)
+                if saved.read_bytes() != original:
+                    raise RuntimeError("Pairing modified the profiles while the read lease was held")
         press(mac, child, "Confirm pairing")
         wait(lambda: contains(mac, f"{name} paired") and session.focused(mac, name, "AXButton"),
              f"paired authority and focus for {name}", child)
@@ -383,6 +397,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "readOnlyManageAndQuietApprovalFence": True,
         "authorizedReadOnlyModelConfiguration": True,
         "openedDetailsAutomatically": size[0] >= 1280,
+        "busyPairingRetainedReviewAndRetry": contended_pairing,
     }
 
 
@@ -396,6 +411,8 @@ def main():
     parser.add_argument("--embedded-cli", type=session.embedded_cli_path,
                         help="Use this already-built local OChat CLI to initialize the fixture")
     parser.add_argument("--size", action="append")
+    parser.add_argument("--contended-pairing", action="store_true",
+                        help="Hold the real profile read lease through the first alternate confirmation")
     args = parser.parse_args()
     check_host()
     sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
@@ -423,7 +440,8 @@ def main():
               interruptible_link(daemon_endpoint) as (endpoint, set_online),
               serving() as (provider_endpoint, arrivals)):
             cases.append(drive(binary, fixture, output, size, sandbox, endpoint, daemon_dir,
-                               set_online, provider_endpoint, arrivals, cli=args.embedded_cli))
+                               set_online, provider_endpoint, arrivals, cli=args.embedded_cli,
+                               contended_pairing=args.contended_pairing))
     write_json(output / "borrowed-conversation.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,
