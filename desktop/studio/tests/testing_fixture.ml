@@ -72,7 +72,17 @@ let policy ~project_root ~live ~repl =
     scopes
 ;;
 
-let with_host ?(repl = false) ?(source = source) ~sw ~env ~root ~live f =
+let with_host
+      ?(repl = false)
+      ?(source = source)
+      ?(project_declaration = project)
+      ?(additional_sources = [])
+      ~sw
+      ~env
+      ~root
+      ~live
+      f
+  =
   let fs = Eio.Stdenv.fs env in
   let directory name = Filename.concat root name in
   let project_root = directory "project" in
@@ -85,8 +95,12 @@ let with_host ?(repl = false) ?(source = source) ~sw ~env ~root ~live f =
   List.iter
     [ project_root; Filename.concat project_root "src"; workspace ]
     ~f:(fun path -> Eio.Path.mkdir ~perm:0o700 Eio.Path.(fs / path));
-  save (Filename.concat project_root "testing.project.json") project;
+  save (Filename.concat project_root "testing.project.json") project_declaration;
   save (Filename.concat project_root "src/main.chatml") source;
+  List.iter additional_sources ~f:(fun (member, contents) ->
+    let path = Filename.concat project_root member in
+    Eio.Path.mkdirs ~exists_ok:true ~perm:0o700 Eio.Path.(fs / Filename.dirname path);
+    save path contents);
   save prompt_file "<developer>Use only the offline Testing fixture.</developer>";
   save policy_path (policy ~project_root ~live ~repl);
   let local_policy =

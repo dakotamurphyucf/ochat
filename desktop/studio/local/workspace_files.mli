@@ -120,6 +120,38 @@ val rename_chatmd
   -> Name.t
   -> (Observation.t, Error.t) Result.t
 
+module Copy_name : sig
+  (** A fresh single-component local folder name. *)
+  type t
+
+  val create : string -> t Or_error.t
+  val to_string : t -> string
+end
+
+type copy_member =
+  { path : Source.Portable_path.t
+  ; contents : string
+  }
+
+(** Install a bounded, complete text inventory as one new child directory.
+    Only the explicitly retained parent is used. Stage privately and commit
+    without replacing an existing file, directory or link. [still_current]
+    is a non-suspending caller selection check around that boundary. The
+    caller may suspend in [authorize_publish] to revalidate the original
+    authority immediately before admission.
+    Verify the installed file identities and bytes. The returned owner
+    borrows the caller's switch and supports ordinary observe/replace.
+    After a committed directory cannot be reverified, [Error.recovery] names
+    that exact destination for user review. *)
+val materialize
+  :  t
+  -> sw:Eio.Switch.t
+  -> name:Copy_name.t
+  -> members:copy_member list
+  -> still_current:(unit -> bool)
+  -> authorize_publish:(unit -> bool)
+  -> (t, Error.t) Result.t
+
 module For_testing : sig
   (** Calls hooks in the exact external-writer gap and after rename but before
       reobservation. Hooks run in the caller's Eio fiber. *)

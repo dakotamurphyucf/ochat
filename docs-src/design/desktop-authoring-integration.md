@@ -23,6 +23,24 @@ Developer commands unauthorized. [Desktop launch policy](../../desktop/README.md
 - **Remote authoring.** Read an allowed host closure into an explicit local working copy. Save there and publish a complete immutable bundle through the shared client. Treat upload authorization, commit admission, publication and rebind as distinct stages. Reconcile an uncertain write with the same request/key and Status. Verify the published receipt and rebind under fresh authorization before Check or execution. A denied or interrupted upload preserves the local draft. Host paths stay host-owned and bundles leave the daemon checkout intact. [Bundle client](../../lib/agent_client/authoring_bundle.mli) · [Save and upload workflow](../guide/chatml-development-services.md#5-save-locally-or-publish-an-immutable-bundle-revision)
 - **Runtime selection.** An analysis overlay, a saved working copy, a published bundle and the capture selected by a running agent have separate identities. Select a saved/reobserved or published/rebound capture explicitly for execution. A running agent changes source through its authorized lifecycle, such as `session.upgrade_prompt`. [Session command](../../lib/agent_protocol/command.ml) · [Selection policy](chatml-authoring-services.md#local-save-and-remote-upload)
 
+The remote working-copy installer derives portable local members from the
+selected Project's immutable source inventory and verified build receipt. It
+excludes the generated receipt, which is build evidence. The bounded reader
+requires the original connection-local context and checks the selected runtime
+again just before admitting installation. The user selects an open local parent
+directory and a fresh child folder. Studio stages and verifies every member
+under that parent, then installs the directory with an atomic no-replace rename.
+An existing file, directory or link stays intact. If verification after rename
+fails, the result identifies the exact created folder for review. The installed
+directory uses the ordinary Studio observe and Save path. The original Project,
+its published history and any conversation source pin remain independent.
+
+The initial installer handles one self-contained local catalog with no external
+mounts. A host dependency locator is meaningful only on its authorized host;
+it cannot be interpreted as a workstation path. A multi-catalog copy needs
+verified portable dependency routes and the same closure on local recapture.
+See the [working-copy service contract](../../desktop/studio/remote_working_copy.mli).
+
 ## Text, ranges and asynchronous assistance
 
 Bind each request and response to the source ID/digest, native document incarnation and committed revision, and current host, connection, context generation and environment. An Eio-owned document scope tracks one native revision cursor, resnapshots on overflow and submits bounded latest-only work. Debounce and coalesce unsent requests. Reject stale results after typing, tab close, environment change or reconnect, then repeat the native revision and placement guard when applying an accepted edit. A cancelled admitted HTTP request retires the connection and the authoring client clears its contexts. Keep the shared session connection usable during typing by discarding stale in-flight results, and reopen authorized contexts and reapply the latest overlay set on reconnect. [Native revision journal](https://github.com/dakotamurphyucf/gpuio/blob/7d06cb4f3ec99a329092c7e8aedfddc2ca45b02b/docs/design/editor-documents.md#asynchronous-source-revision-notifications) · [HTTP cancellation](../../lib/agent_transport_http/client.mli) · [Authoring client state](../../lib/agent_client/authoring.ml)

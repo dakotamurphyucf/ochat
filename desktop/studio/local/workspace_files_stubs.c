@@ -2,6 +2,7 @@
 #include <caml/memory.h>
 #include <caml/mlvalues.h>
 #include <caml/unixsupport.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -97,6 +98,36 @@ CAMLprim value ochat_workspace_file_rename_exclusive(value parent, value from, v
 #endif
   if (result < 0) caml_uerror("rename without replacement", Nothing);
   CAMLreturn(Val_unit);
+}
+
+/* Open a new directory stream on the anchored inode. Stop after the first
+   surplus entry so untrusted directory contents cannot grow memory or work. */
+CAMLprim value ochat_workspace_directory_has_entry_count(value directory, value count) {
+  CAMLparam2(directory, count);
+  int fd = openat(Int_val(directory), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) caml_uerror("openat working-copy directory", Nothing);
+  DIR *stream = fdopendir(fd);
+  if (stream == NULL) {
+    int error = errno;
+    close(fd);
+    errno = error;
+    caml_uerror("fdopendir working copy", Nothing);
+  }
+  intnat remaining = Long_val(count);
+  errno = 0;
+  struct dirent *entry;
+  while ((entry = readdir(stream)) != NULL) {
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+      continue;
+    if (--remaining < 0) break;
+  }
+  int error = errno;
+  if (closedir(stream) < 0 && error == 0) error = errno;
+  if (error != 0) {
+    errno = error;
+    caml_uerror("readdir working copy", Nothing);
+  }
+  CAMLreturn(Val_bool(remaining == 0));
 }
 
 CAMLprim value ochat_workspace_file_can_exchange(value parent) {
