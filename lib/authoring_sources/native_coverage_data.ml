@@ -386,7 +386,7 @@ let features =
 
 let implementation_sources =
   [ ( "lib/agent_client/connection.ml"
-    , "58390ed6df94c1688301ba5b769a2dafe34e5129317b4527db74faf98516ee08" )
+    , "39a7c0e0f20345f013f1337a3aa539a7027e01d0966496651e28592060c3cbc6" )
   ; ( "lib/agent_client/instruction_controls.ml"
     , "fdcf30e78e8ab739c9171d29bd1fe37f39afb1ae979e461f0907c968fdade5ae" )
   ; ( "lib/agent_client/instruction_controls.mli"
@@ -394,7 +394,7 @@ let implementation_sources =
   ; ( "lib/agent_client/selected_session_policy.ml"
     , "b5bec7fd9380dccb185db16d9906163412e31db340f3c1edb45ad3bdf09ac4f4" )
   ; ( "lib/agent_client/session_handle.ml"
-    , "265330ebb9aa7da12d538d3624ec622e3896eb3a7512289e07c2d0cc6013a677" )
+    , "80e64a4faeca4f0d5d4dcd47ebcc1a7d37234f25eb129ad2686f61d212139ba6" )
   ; ( "lib/agent_client/session_handle.mli"
     , "2fe8c5ef781d93878be12903335f970ac16d9a739068ea778c5c2c9e644715cd" )
   ; ( "lib/agent_protocol/command.ml"
@@ -414,7 +414,7 @@ let implementation_sources =
   ; ( "lib/agent_server/authorization.ml"
     , "f68c3fa570e1800b6fd94f2feb9b412da09ceb0e63ec1dbc266fd0d080b89486" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "15f5d5fee50a69a6b337cc5b0132f93f36b748e28bbf5d8bbaffe6129e8a8b1e" )
+    , "682bb00abac6980b0b02f0e434d81a6d072585a21a6d20928ba77fb088406c5f" )
   ; ( "lib/agent_server/daemon.ml"
     , "013002721b4eeaf32fa2e5705f1a3edbfd21be576382642f634224e7696a09cf" )
   ; ( "lib/agent_server/instruction_operator_service.ml"
@@ -743,16 +743,16 @@ let topic_contracts =
     , "1cc2b63d172178c6d22bdeee69376def6c26e8e3e4ee56a9a54671e168b49de9" )
   ; ( "one_off_v1"
     , "runtime.recurrence"
-    , "3ec1bae20eb9312ec86f282e96b505cadbbfbd9a8eada03326c9c1f5a926e1aa" )
+    , "ec77cac40de66cfa6fc6ff08c49ea7e6b565ba3b9b3ff5093332e9688e0bb472" )
   ; ( "tool_v1"
     , "runtime.recurrence"
-    , "f4a39986db916b6891bfbf8d2fc1e1e89ae61b51ee783b5b22d9285e5c2f9a8d" )
+    , "a4816c5e90d31dcc58724c485ed47d4fca92584da9fd7f1eff689ec1448868e9" )
   ; ( "moderator_v1"
     , "runtime.recurrence"
-    , "04fb3591cde63f3c53252282812b8dcfb83c164417b5b6a3f6e73e8b0ab7c057" )
+    , "289546bbbc9237ee5036d8bda0207ac8c24d1119c00674fad9e88e6df3723575" )
   ; ( "delegated_moderator_v1"
     , "runtime.recurrence"
-    , "9caa6c7750073640259235210b396ff8ed629382d3f07dadab45e6716bdf0fed" )
+    , "154ac6128b2b4840fd3caf8eeb2c8a19a488775e212e53af78ec86d8b03a61fa" )
   ; ( "one_off_v1"
     , "runtime.goal_metadata"
     , "44ad5546e7c97ff0a76627d5fc911a181a460f279a94fd41722793a35c7f9a06" )
