@@ -103,8 +103,8 @@ def stage(output, archive, rustup):
         # Rustup dispatches on argv[0]; these private links cannot change host defaults.
         (bin_dir / name).symlink_to(rustup.resolve(strict=True))
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    run(rustup, "toolchain", "install", pin["rust"], "--profile", "minimal", cwd=output,
-        env=env, timeout=300)
+    run(rustup, "toolchain", "install", pin["rust"], "--profile", "minimal", "--no-self-update",
+        cwd=output, env=env, timeout=300)
     version = run(bin_dir / "rustc", "--version", cwd=source, env=env, capture=True).strip()
     if not version.startswith(f'rustc {pin["rust"]} '):
         raise ValueError("Unexpected Rust compiler version")
