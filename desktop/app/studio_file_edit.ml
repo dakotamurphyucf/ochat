@@ -52,11 +52,15 @@ type backup =
   ; selection : Gpuio.Text_input.Selection.t
   }
 
+type notice =
+  | Saved
+  | Message of string
+
 type t =
   { documents : Documents.t
   ; changed : unit -> unit
   ; mutable review : Review.t option
-  ; mutable notice : (Tab.t * string) option
+  ; mutable notice : (Tab.t * notice) option
   ; mutable backups : backup list
   }
 
@@ -70,15 +74,24 @@ let current t target =
   && Option.exists (Tab.local target.tab) ~f:(phys_equal target.expected)
 ;;
 
+let saved_earlier = "Saved the earlier revision. Newer edits remain unsaved."
+
 let notice t target =
-  Option.bind t.notice ~f:(fun (tab, message) ->
-    Option.some_if (phys_equal tab target.tab) message)
+  Option.filter t.notice ~f:(fun (tab, _) -> phys_equal tab target.tab)
+  |> Option.map ~f:(function
+    | _, Message message -> message
+    | tab, Saved ->
+      (match Tab.status tab with
+       | Clean -> "Saved to disk."
+       | Dirty | Composing -> saved_earlier))
 ;;
 
-let set_notice t target message =
-  t.notice <- Some (target.tab, message);
+let store_notice t target notice =
+  t.notice <- Some (target.tab, notice);
   t.changed ()
 ;;
+
+let set_notice t target message = store_notice t target (Message message)
 
 let review t = Option.filter t.review ~f:(fun review -> current t review.target)
 
@@ -278,15 +291,15 @@ let save_using t target ~replace =
             let%bind read = Native.read doc in
             Effect.of_thunk (fun () ->
               Result.iter read ~f:(Documents.update_status t.documents target.tab);
-              let message =
+              let notice =
                 match acknowledged with
-                | Ok Saved_current -> "Saved to disk."
-                | Ok Saved_earlier ->
-                  "Saved the earlier revision. Newer edits remain unsaved."
+                | Ok Saved_earlier when Result.is_error read -> Message saved_earlier
+                | Ok (Saved_current | Saved_earlier) -> Saved
                 | Ok (Failure_recorded | Conflict_recorded) | Error _ ->
-                  "The file was saved. The editor could not confirm its checkpoint."
+                  Message
+                    "The file was saved. The editor could not confirm its checkpoint."
               in
-              set_notice t target message;
+              store_notice t target notice;
               Documents.finish_local t.documents)
         in
         let bytes = Native.Save.contents prepared |> Value.Contents.text in

@@ -77,10 +77,10 @@ def select_paired_host(mac, child, host):
     from test_gallery_desktop_macos import panel_key
 
     def select():
-        menu = find(mac, "Runtime host", "AXList")
+        menu = mac.find(TITLE, "Runtime host", "AXList")
         if not menu:
             library.activate(mac, "Runtime host", "AXPopUpButton")
-            menu = wait(lambda: find(mac, "Runtime host", "AXList"),
+            menu = wait(lambda: mac.find(TITLE, "Runtime host", "AXList"),
                         "the Library host picker", child)
         with session.retained(mac, menu):
             options = mac.children(menu)
@@ -159,6 +159,7 @@ def save(mac, child, file, contents):
     studio.expect_editor(mac, child, contents)
     panel_key(mac, 1, COMMAND)
     wait(lambda: file.read_bytes() == contents.encode(), f"exact Save of {file.name}", child)
+    wait(lambda: find(mac, "Saved to disk.", "AXStaticText"), "the clean Save acknowledgement", child)
 
 
 def local_root(mac, child, compact):
@@ -216,6 +217,9 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
     screenshot(mac, path / "publication-verified.png", title=TITLE)
     session.set_field(mac, studio.EDITOR, studio.ROLE, NEWER)
     studio.expect_editor(mac, child, NEWER)
+    wait(lambda: find(mac, "Saved the earlier revision. Newer edits remain unsaved.", "AXStaticText")
+         and not find(mac, "Saved to disk.", "AXStaticText"),
+         "the edited file identifies its earlier disk save", child)
     library.press(mac, child, "Open published bundle")
     if allow_rebind is not None:
         wait(lambda: session.transcript_contains(mac, "did not authorize this publication step"),
@@ -227,6 +231,7 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
     wait(lambda: session.transcript_contains(mac, "Bundle ready"), "the checked runtime rebind", child)
     wait(lambda: find(mac, HOST, "AXGroup"), "the rebound Studio host footer", child)
     studio.expect_editor(mac, child, NEWER)
+    assert find(mac, "Saved the earlier revision. Newer edits remain unsaved.", "AXStaticText")
     screenshot(mac, path / "bundle-ready.png", title=TITLE)
 
 
