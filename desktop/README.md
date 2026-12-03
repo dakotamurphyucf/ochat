@@ -8,7 +8,7 @@ While OChat is open, it remembers drafts and reading positions for up to eight w
 
 ### Run a command in the selected conversation
 
-Use **⌘K** for the launcher or open **Session commands** next to the message field. You can also type a one-line slash command. For example, `/find Review` opens Find in the selected conversation with `Review` as its query. Command names ignore case, and arguments keep the text you entered. Use the arrow keys and Return to choose a suggested command. Escape closes the list and leaves your draft and selection intact.
+Use **⌘K** for the launcher or open **Session commands** next to the message field. You can also type a one-line slash command. For example, `/find Review` opens Find in the selected conversation with `Review` as its query. Command names ignore case, and arguments keep the text you entered. Use the arrow keys and Return to choose an available command. To get back to your message, press Escape or click **Close** beside the launcher’s search field. Both restore your draft and its text selection. You can also reach **Close** with Tab from the search field.
 
 The list describes why a command is unavailable. Writer commands depend on the selected attachment and the host's current authorization. **Cancel** targets the current foreground operation. **Continue** uses saved user history on an idle session with a configured provider. Multiline drafts and paths with another slash in the first word remain messages.
 
