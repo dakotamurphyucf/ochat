@@ -330,9 +330,10 @@ def exercise_alternate_create_rejection(mac, child, run_dir):
     mac.press(TITLE, "New session")
     wait(lambda: focused(mac, "Session name", "AXTextField"), "the alternate creation form", child)
     set_field(mac, "Session name", "AXTextField", attempted)
-    mac.press(TITLE, "Create session")
-    wait(lambda: transcript_contains(mac, "This runtime could not admit the selected agent definition."),
-         "the actual alternate source admission failure", child)
+    wait(lambda: transcript_contains(mac, "Choose a ChatMD agent definition for this workspace.")
+         and field_equals(mac, "Agent definition", "AXPopUpButton", "")
+         and not enabled_button(mac, "Create session"),
+         "the catalog prevents submission without an authorized definition", child)
     from test_canvas import screenshot
     screenshot(mac, run_dir / "new-session-source-unavailable.png", title=TITLE)
     mac.press(TITLE, "Close new session")
