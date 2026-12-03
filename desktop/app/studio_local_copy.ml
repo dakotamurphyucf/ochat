@@ -53,48 +53,78 @@ let selected_directory ~sw env components =
   Eio.Path.with_open_dir Eio.Path.(env#fs / "/") (fun parent -> descend parent components)
 ;;
 
-let start ~parent ~env path ~admit ~failed =
-  let components =
+let start_owned ~parent ~load ~admit ~failed =
+  match Scope.child parent ~name:"studio local directory" with
+  | Error _ -> failed "The working-copy directory could not be retained."
+  | Ok scope ->
+    let report message =
+      Scope.cancel scope;
+      failed message
+    in
+    let launch =
+      Scope.start
+        scope
+        ~f:(fun () ->
+          Eio.Switch.run (fun sw ->
+            match load sw with
+            | Error _ as refused -> refused
+            | Ok (name, files) ->
+              let copy = { name; files; scope } in
+              if
+                Scope.Expert.try_enqueue scope (fun () ->
+                  if not (admit copy) then retire copy)
+              then Eio.Fiber.await_cancel ()
+              else Ok ()))
+        ~on_result:(fun result ->
+          Effect.of_thunk (fun () ->
+            match result with
+            | Ok (Error message) -> report message
+            | Ok (Ok ()) | Error _ -> report "The working-copy request was interrupted."))
+    in
+    if Result.is_error launch then report "The working-copy request could not start."
+;;
+
+let components path =
+  let items =
     Gpuio.File_path.to_string path
     |> String.split ~on:'/'
     |> List.filter ~f:(Fn.non String.is_empty)
   in
-  let label = Filename.basename (Gpuio.File_path.to_string path) in
-  let label = if String.Utf8.is_valid label then label else "Local working copy" in
   if
-    List.length components > 32
-    || List.exists components ~f:(fun component ->
+    List.length items > 32
+    || List.exists items ~f:(fun component ->
       String.equal component "." || String.equal component "..")
-  then failed ()
-  else (
-    match Scope.child parent ~name:"studio local directory" with
-    | Error _ -> failed ()
-    | Ok scope ->
-      let launched =
-        Scope.start
-          scope
-          ~f:(fun () ->
-            Eio.Switch.run (fun sw ->
-              let directory = selected_directory ~sw env components in
-              match
-                Files.create
-                  directory
-                  ~max_bytes:Gpuio.Editor_document.Limits.max_source_bytes
-              with
-              | Error _ -> raise Directory_changed
-              | Ok files ->
-                let copy = { name = label; files; scope } in
-                if
-                  Scope.Expert.try_enqueue scope (fun () ->
-                    if not (admit copy) then retire copy)
-                then Eio.Fiber.await_cancel ()))
-          ~on_result:(fun _ ->
-            Effect.of_thunk (fun () ->
-              Scope.cancel scope;
-              failed ()))
-      in
-      if Result.is_error launched
-      then (
-        Scope.cancel scope;
-        failed ()))
+  then None
+  else Some items
+;;
+
+let open_folder ~sw ~env path =
+  let unavailable = "The selected folder could not be opened." in
+  match components path with
+  | None -> Error unavailable
+  | Some components ->
+    (match selected_directory ~sw env components with
+     | directory ->
+       Files.create directory ~max_bytes:Gpuio.Editor_document.Limits.max_source_bytes
+       |> Result.map_error ~f:(Fn.const unavailable)
+     | exception (Directory_changed | Eio.Io _) -> Error unavailable)
+;;
+
+let start ~parent ~env path ~admit ~failed =
+  let label = Filename.basename (Gpuio.File_path.to_string path) in
+  let name = if String.Utf8.is_valid label then label else "Local working copy" in
+  start_owned
+    ~parent
+    ~admit
+    ~failed:(fun _ -> failed ())
+    ~load:(fun sw ->
+      open_folder ~sw ~env path |> Result.map ~f:(fun files -> name, files))
+;;
+
+let start_copy ~parent ~env path ~name ~install ~admit ~failed =
+  start_owned ~parent ~admit ~failed ~load:(fun sw ->
+    let open Result.Let_syntax in
+    let%bind destination = open_folder ~sw ~env path in
+    let%map files = install ~sw ~destination in
+    Files.Copy_name.to_string name, files)
 ;;

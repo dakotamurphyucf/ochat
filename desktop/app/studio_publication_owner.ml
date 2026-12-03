@@ -1,0 +1,449 @@
+open! Core
+module P = Agent_protocol
+module B = P.Authoring_bundle.Bundle
+module C = Agent_client.Connection
+module Runtime = Ochat_desktop_session.Session_runtime
+module Scope = Gpuio_eio.Scope
+module Effect = Bonsai.Effect
+module Publication = Studio_publication
+module Testing = Studio_testing.Testing_service
+module Run = Studio_testing.Run_capture
+
+module View = struct
+  type stage =
+    | Dispatching
+    | Outcome_unknown
+    | Staging
+    | Validating
+    | Published of P.Id.Authoring_bundle.t
+    | Ready of P.Id.Authoring_bundle.t
+    | Rejected
+    | Expired
+
+  type t =
+    { stage : stage
+    ; revision : Chatml_source.Digest.t
+    ; original_key : P.Idempotency_key.t option
+    ; message : string option
+    ; busy : bool
+    ; has_ready : bool
+    ; can_review_independent : bool
+    }
+end
+
+type binding =
+  { receipt : B.Receipt.t
+  ; connection : C.t
+  ; testing : Testing.t option
+  ; run : Run.t
+  ; retire : unit Eio.Promise.u
+  }
+
+type verified =
+  { summary : Run.Summary.t
+  ; can_check : bool
+  ; label : string
+  }
+
+type t =
+  { runtime : Runtime.t
+  ; scope : Scope.t
+  ; clock : float Eio.Time.clock_ty Eio.Time.clock
+  ; original : C.t
+  ; parent : P.Authoring.Context.Expected.t
+  ; changed : unit -> unit
+  ; mutable review_revision : Chatml_source.Digest.t option
+  ; mutable attempt : Publication.t option
+  ; mutable original_interrupted : bool
+  ; mutable previous_uncommitted : P.Idempotency_key.t option
+  ; mutable ready : binding option
+  ; mutable error : P.Error.t option
+  ; mutable busy : bool
+  ; mutable show_stage : bool
+  }
+
+let create ~runtime ~scope ~clock ~original ~parent ~changed =
+  { runtime
+  ; scope
+  ; clock
+  ; original
+  ; parent
+  ; changed
+  ; review_revision = None
+  ; attempt = None
+  ; original_interrupted = false
+  ; previous_uncommitted = None
+  ; ready = None
+  ; error = None
+  ; busy = false
+  ; show_stage = false
+  }
+;;
+
+let error code message = P.Error.create code ~message ~retryable:false ()
+let interrupted = error Interrupted "The publication request was interrupted."
+let changed = error Conflict "The selected working copy or runtime changed."
+
+let error_label (error : P.Error.t) =
+  match error.code with
+  | Permission_denied | Unauthenticated ->
+    "The runtime did not authorize this publication step. Review its connection and \
+     grants."
+  | Lease_stale ->
+    "The original context expired. Check the original status before reviewing new \
+     authority."
+  | Interrupted | Server_shutting_down ->
+    "The runtime connection was interrupted. Check the original request after \
+     reconnecting."
+  | Invalid_request | Conflict -> error.message
+  | _ -> "The runtime could not complete this publication step."
+;;
+
+let ready t receipt =
+  Option.exists t.ready ~f:(fun current ->
+    Option.is_some (C.initialization current.connection)
+    && B.Receipt.equal receipt current.receipt)
+;;
+
+let independent_available t attempt =
+  Option.is_none t.previous_uncommitted
+  &&
+  match Publication.state attempt with
+  | Observed (Staging _) ->
+    t.original_interrupted
+    || Option.exists t.error ~f:(fun error -> P.Error.equal_code error.code Lease_stale)
+  | _ -> false
+;;
+
+let can_review t ~independent =
+  (not t.busy)
+  &&
+  if independent
+  then Option.exists t.attempt ~f:(independent_available t)
+  else
+    Option.for_all t.attempt ~f:(fun attempt ->
+      match Publication.state attempt with
+      | Refused _ | Observed (Rejected _ | Expired) -> true
+      | Observed (Published receipt) -> ready t receipt
+      | Not_started -> true
+      | Outcome_unknown _ | Observed (Staging _ | Validating) -> false)
+;;
+
+let stage t (attempt : Publication.t) : View.stage =
+  match Publication.state attempt with
+  | Not_started -> if t.busy then View.Dispatching else View.Rejected
+  | Outcome_unknown _ -> Outcome_unknown
+  | Refused _ | Observed (Rejected _) -> Rejected
+  | Observed (Staging _) -> Staging
+  | Observed Validating -> Validating
+  | Observed Expired -> Expired
+  | Observed (Published receipt) ->
+    let id = B.Receipt.bundle_id receipt in
+    if ready t receipt then Ready id else Published id
+;;
+
+let view t =
+  if not t.show_stage
+  then None
+  else
+    Option.map t.review_revision ~f:(fun revision ->
+      { View.stage =
+          Option.value_map
+            t.attempt
+            ~f:(stage t)
+            ~default:(if t.busy then View.Dispatching else View.Rejected)
+      ; revision
+      ; original_key = Option.map t.attempt ~f:Publication.key
+      ; message = Option.map t.error ~f:error_label
+      ; busy = t.busy
+      ; has_ready = Option.is_some t.ready
+      ; can_review_independent = can_review t ~independent:true
+      })
+;;
+
+let authorize t current () =
+  let open Result.Let_syntax in
+  let%bind () = if current () then Ok () else Error changed in
+  let%bind () = Runtime.verify t.runtime in
+  if current () then Ok () else Error changed
+;;
+
+let finish t result =
+  t.busy <- false;
+  t.error <- Result.error result;
+  t.changed ()
+;;
+
+let start ?(eligible = fun () -> true) ?(admit = ignore) t ~current ~f =
+  Effect.of_thunk (fun () ->
+    if (not t.busy) && eligible () && current ()
+    then (
+      admit ();
+      t.busy <- true;
+      t.show_stage <- true;
+      t.error <- None;
+      t.changed ();
+      match
+        Scope.start
+          t.scope
+          ~f:(fun () -> f (authorize t current))
+          ~on_result:(fun result ->
+            Effect.of_thunk (fun () ->
+              finish t (Result.map_error result ~f:(fun _ -> interrupted) |> Result.join)))
+      with
+      | Ok _ -> ()
+      | Error _ -> finish t (Error interrupted)))
+;;
+
+let fresh t ~f =
+  let open Result.Let_syntax in
+  let%bind connection, _ =
+    Runtime.connect_studio t.runtime
+    |> Result.map_error ~f:(function Unavailable error | Authority_changed error -> error)
+  in
+  Exn.protect
+    ~finally:(fun () -> Eio.Cancel.protect (fun () -> C.close connection))
+    ~f:(fun () -> f connection)
+;;
+
+let request_key () =
+  P.Id.Transaction.create () |> P.Id.Transaction.to_string |> P.Idempotency_key.of_string
+;;
+
+let publish t saved ~independent ~current ~verify_saved =
+  start
+    ~eligible:(fun () -> can_review t ~independent)
+    t
+    ~current
+    ~f:(fun authorize ->
+      let open Result.Let_syntax in
+      let%bind () = authorize () in
+      let%bind () = verify_saved () |> Result.map_error ~f:(error Conflict) in
+      let%bind () = authorize () in
+      let%bind begin_key = request_key () in
+      let%bind commit_key = request_key () in
+      let start connection parent =
+        let%bind attempt =
+          Publication.prepare saved ~connection ~parent ~begin_key ~commit_key
+        in
+        let%bind () = authorize () in
+        if independent
+        then t.previous_uncommitted <- Option.map t.attempt ~f:Publication.key;
+        t.attempt <- Some attempt;
+        Scope.Expert.enqueue t.scope t.changed;
+        Publication.publish attempt ~connection ~authorize
+      in
+      if independent
+      then fresh t ~f:(fun connection -> start connection Independent)
+      else (
+        let result = start t.original (Original t.parent) in
+        if
+          Option.exists (Result.error result) ~f:(fun failure ->
+            P.Error.equal_code failure.code Interrupted)
+        then t.original_interrupted <- true;
+        result))
+;;
+
+let on_original t ~f =
+  if Option.is_some (C.initialization t.original) then f t.original else fresh t ~f
+;;
+
+let with_attempt t ~current ~f =
+  match t.attempt with
+  | None -> Effect.Ignore
+  | Some attempt ->
+    let current () = current () && Option.exists t.attempt ~f:(phys_equal attempt) in
+    start t ~current ~f:(fun authorize ->
+      let open Result.Let_syntax in
+      let%bind () = authorize () in
+      f attempt ~authorize)
+;;
+
+let check t ~current =
+  with_attempt t ~current ~f:(fun attempt ~authorize ->
+    fresh t ~f:(fun connection -> Publication.check attempt ~connection ~authorize))
+;;
+
+let resume t ~current =
+  with_attempt t ~current ~f:(fun attempt ~authorize ->
+    if t.original_interrupted && Option.is_none t.previous_uncommitted
+    then
+      Error (error Lease_stale "The original connection and publication context ended.")
+    else
+      on_original t ~f:(fun connection ->
+        let result = Publication.resume attempt ~connection ~authorize in
+        if
+          Option.is_none t.previous_uncommitted
+          && Option.exists (Result.error result) ~f:(fun failure ->
+            P.Error.equal_code failure.code Interrupted)
+        then t.original_interrupted <- true;
+        result))
+;;
+
+let observe_binding t binding testing lease retirement =
+  let module S = Testing in
+  let receive () =
+    let rec loop () =
+      match C.next_owned_notification lease with
+      | Ok (Some envelope) ->
+        (match S.notify testing ~connection:binding.connection envelope with
+         | Ok () -> loop ()
+         | Error _ -> ())
+      | Ok None | Error _ -> ()
+    in
+    Exn.protect
+      ~finally:(fun () ->
+        C.release_notifications lease;
+        S.disconnected testing ~connection:binding.connection)
+      ~f:loop
+  in
+  Eio.Switch.run (fun sw ->
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+      receive ();
+      `Stop_daemon);
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+      S.run_observer testing ~clock:t.clock;
+      `Stop_daemon);
+    Eio.Fiber.fork_daemon ~sw (fun () ->
+      let rec consume snapshot =
+        S.await_after testing snapshot;
+        Scope.Expert.enqueue t.scope t.changed;
+        consume (S.snapshot testing)
+      in
+      consume (S.snapshot testing));
+    Eio.Promise.await retirement);
+  Ok ()
+;;
+
+let open_published t ~current =
+  match t.attempt with
+  | Some attempt ->
+    (match Publication.state attempt with
+     | Observed (Published receipt) when not (ready t receipt) ->
+       Effect.of_thunk (fun () ->
+         let current () = current () && Option.exists t.attempt ~f:(phys_equal attempt) in
+         if (not t.busy) && current ()
+         then (
+           t.busy <- true;
+           t.changed ();
+           let committed = ref false in
+           match
+             Scope.start
+               t.scope
+               ~f:(fun () ->
+                 let open Result.Let_syntax in
+                 let authorize = authorize t current in
+                 let%bind () = authorize () in
+                 fresh t ~f:(fun connection ->
+                   let%bind run =
+                     Publication.open_published
+                       attempt
+                       ~connection
+                       ~expected:receipt
+                       ~authorize
+                   in
+                   Exn.protect
+                     ~finally:(fun () ->
+                       Eio.Cancel.protect (fun () ->
+                         ignore (Run.close run : (unit, P.Error.t) result)))
+                     ~f:(fun () ->
+                       let testing = Result.ok (Testing.create connection) in
+                       let%bind () = authorize () in
+                       let%bind lease =
+                         Option.value_map testing ~default:(Ok None) ~f:(fun _ ->
+                           Result.map (C.claim_notifications connection) ~f:Option.some)
+                       in
+                       let retirement, retire = Eio.Promise.create () in
+                       let binding = { receipt; connection; testing; run; retire } in
+                       let queued =
+                         Scope.Expert.try_enqueue t.scope (fun () ->
+                           if current ()
+                           then (
+                             Option.iter t.ready ~f:(fun previous ->
+                               Eio.Promise.resolve previous.retire ());
+                             t.ready <- Some binding;
+                             committed := true;
+                             finish t (Ok ()))
+                           else Eio.Promise.resolve retire ())
+                       in
+                       if queued
+                       then (
+                         match testing, lease with
+                         | Some testing, Some lease ->
+                           observe_binding t binding testing lease retirement
+                         | _ ->
+                           Eio.Promise.await retirement;
+                           Ok ())
+                       else (
+                         Option.iter lease ~f:C.release_notifications;
+                         Error interrupted))))
+               ~on_result:(fun result ->
+                 Effect.of_thunk (fun () ->
+                   if not !committed
+                   then
+                     finish
+                       t
+                       (Result.map_error result ~f:(fun _ -> interrupted) |> Result.join)))
+           with
+           | Ok _ -> ()
+           | Error _ -> finish t (Error interrupted)))
+     | _ -> Effect.Ignore)
+  | None -> Effect.Ignore
+;;
+
+let check_label snapshot =
+  match Testing.Snapshot.activity snapshot with
+  | _ when not (Testing.Snapshot.online snapshot) -> "Connection unavailable"
+  | Submitting _ -> "Submitting Check…"
+  | Rejected _ -> "Check was refused"
+  | Submission_unknown _ -> "Check receipt is unavailable"
+  | Tracked { observation = Observation_unavailable _; _ } ->
+    "Checking status is unavailable"
+  | Tracked { view; _ } ->
+    (match P.Developer_common.View.phase view with
+     | Terminal _ ->
+       (match Testing.Snapshot.last_receipt snapshot with
+        | Some (receipt, _) ->
+          (match Testing.Receipt_link.outcome receipt with
+           | Passed -> "Check passed"
+           | Failed -> "Check failed"
+           | Cancelled -> "Check cancelled"
+           | Interrupted -> "Check interrupted")
+        | None -> "Check receipt is unavailable")
+     | _ -> "Checking bundle…")
+  | Idle -> "Ready for Check"
+;;
+
+let verified t =
+  Option.map t.ready ~f:(fun binding ->
+    let label, can_check =
+      Option.value_map
+        binding.testing
+        ~default:("Check is unavailable on this runtime", false)
+        ~f:(fun testing ->
+          check_label (Testing.snapshot testing), Testing.can_submit testing Check)
+    in
+    { summary = Run.summary binding.run; can_check = (not t.busy) && can_check; label })
+;;
+
+let check_verified t ~current =
+  match t.ready with
+  | None | Some { testing = None; _ } -> Effect.Ignore
+  | Some ({ testing = Some testing; _ } as binding) ->
+    let current () = current () && Option.exists t.ready ~f:(phys_equal binding) in
+    start
+      t
+      ~current
+      ~eligible:(fun () -> Testing.can_submit testing Check)
+      ~f:(fun authorize ->
+        Result.bind (authorize ()) ~f:(fun () ->
+          Testing.submit testing ~capture:binding.run Check))
+;;
+
+let dismiss t =
+  Effect.of_thunk (fun () ->
+    if can_review t ~independent:false && t.show_stage
+    then (
+      t.show_stage <- false;
+      t.changed ()))
+;;

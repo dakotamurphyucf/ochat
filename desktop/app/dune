@@ -87,6 +87,9 @@
   studio_workspace_files
   studio_workspace_sources
   studio_saved_project
+  studio_remote_working_copy
+  studio_portable_project
+  studio_publication
   studio_analysis_backend
   studio_testing_native
   studio_testing)

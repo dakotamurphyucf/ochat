@@ -33,6 +33,7 @@ module Icon : sig
     | History
     | File_text
     | Download
+    | Cloud_upload
     | Power
     | Arrow_right
     | Shield_alert

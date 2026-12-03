@@ -108,9 +108,13 @@ class ReceiptFaults:
 
 @contextmanager
 def fault_link(endpoint, *, faults=None):
-    target = urlsplit(endpoint)
-    if (target.scheme, target.hostname, target.path) != ("http", "127.0.0.1", ""):
-        raise ValueError("The receipt fault requires an isolated loopback daemon")
+    def target_port():
+        target = urlsplit(endpoint() if callable(endpoint) else endpoint)
+        if (target.scheme, target.hostname, target.path) != ("http", "127.0.0.1", ""):
+            raise ValueError("The receipt fault requires an isolated loopback daemon")
+        return target.port
+
+    target_port()
     if faults is None:
         faults = ReceiptFaults()
     hop_headers = {"connection", "host", "keep-alive", "transfer-encoding", "content-length",
@@ -139,7 +143,7 @@ def fault_link(endpoint, *, faults=None):
             headers = {name: value for name, value in self.headers.items()
                        if name.lower() not in hop_headers}
             headers["Connection"] = "close"
-            upstream = HTTPConnection("127.0.0.1", target.port, timeout=60)
+            upstream = HTTPConnection("127.0.0.1", target_port(), timeout=60)
             connection = None
             try:
                 upstream.connect()

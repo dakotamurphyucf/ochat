@@ -22,6 +22,7 @@ type t
 val create : Gpuio_eio.App.t -> env:Eio_unix.Stdenv.base -> t
 val changes : t -> int Bonsai.Cont.t
 val documents : t -> Documents.t
+val visit_generation : t -> int
 val analysis : t -> Studio_analysis.t
 val analysis_request : t -> Studio_analysis.request option
 val file_edits : t -> Studio_file_edit.t
@@ -111,6 +112,55 @@ val can_capture : t -> bool
 val capture_saved : t -> unit Bonsai.Effect.t
 val prepare_saved : t -> int -> unit Bonsai.Effect.t
 val open_project : t -> unit Bonsai.Effect.t
+
+module Remote_copy : sig
+  type t
+
+  val current : t -> bool
+  val members : t -> Source.Portable_path.t list
+  val entry : t -> Source.Portable_path.t
+  val host_name : t -> string
+end
+
+val can_review_copy : t -> bool
+
+val review_copy
+  :  t
+  -> visible:(unit -> bool)
+  -> on_result:((Remote_copy.t, Agent_protocol.Error.t) result -> unit Bonsai.Effect.t)
+  -> unit Bonsai.Effect.t
+
+val install_copy
+  :  t
+  -> Remote_copy.t
+  -> Gpuio.File_path.t
+  -> name:Documents.Files.Copy_name.t
+  -> initial:Source.Portable_path.t
+  -> visible:(unit -> bool)
+  -> on_committed:(unit -> unit)
+  -> on_error:(string -> unit)
+  -> unit Bonsai.Effect.t
+
+module Publication_review : sig
+  type t
+
+  val destination : t -> string
+  val revision : t -> Chatml_source.Digest.t
+  val member_count : t -> int
+  val independent : t -> bool
+end
+
+val review_publication : t -> independent:bool -> Publication_review.t option
+val publication_review_current : t -> Publication_review.t -> bool
+val publish_review : t -> Publication_review.t -> unit Bonsai.Effect.t
+val publication_view : t -> Studio_publication_owner.View.t option
+val publication_unavailable : t -> bool
+val check_publication : t -> unit Bonsai.Effect.t
+val resume_publication : t -> unit Bonsai.Effect.t
+val open_published : t -> unit Bonsai.Effect.t
+val dismiss_publication : t -> unit Bonsai.Effect.t
+val verified_bundle : t -> Studio_publication_owner.verified option
+val check_verified_bundle : t -> unit Bonsai.Effect.t
 
 val open_captured
   :  t

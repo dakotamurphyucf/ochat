@@ -7,6 +7,8 @@ module Files = Studio_local_copy.Files
 module Name_error = Studio_file_edit.Name_error
 module Member = Source.Portable_path
 module Saved = Studio_workspace_files.Workspace_saved_capture
+module Copy = Studio_remote_working_copy.Remote_working_copy
+module P = Agent_protocol
 
 type project =
   { declaration : Saved.project
@@ -17,6 +19,7 @@ type project =
 type local_copy =
   { id : int
   ; folder : Studio_local_copy.t
+  ; imported : Copy.Provenance.t option
   ; mutable directory : Member.t option
   ; mutable members : Member.t list
   ; mutable busy : bool
@@ -219,6 +222,7 @@ let pick_local t window =
                   let copy =
                     { id = t.next_id ()
                     ; folder
+                    ; imported = None
                     ; directory = None
                     ; members = []
                     ; busy = false
@@ -291,6 +295,122 @@ let open_member t member ~on_selected =
      | Ok member when List.mem copy.members member ~equal:Member.equal ->
        open_local_member t copy member ~on_selected
      | Ok _ | Error _ -> Effect.Ignore)
+;;
+
+let can_install t = t.visible && List.length t.local_copies < 8 && Option.is_none t.picker
+
+let install_copy
+      t
+      path
+      plan
+      ~name
+      ~initial
+      ~still_reviewed
+      ~on_admitted
+      ~on_selected
+      ~on_error
+  =
+  Effect.of_thunk (fun () ->
+    if not (can_install t && still_reviewed ())
+    then on_error "Select the original capture and make room for the local copy."
+    else (
+      let token = ref () in
+      t.picker <- Some token;
+      let owns_picker () = Option.exists t.picker ~f:(phys_equal token) in
+      let current () = t.visible && still_reviewed () && owns_picker () in
+      let provenance = Copy.provenance plan in
+      let folder_name = Files.Copy_name.to_string name in
+      let install ~sw ~destination =
+        Copy.install plan ~sw ~destination ~name ~still_reviewed:current
+        |> Result.map_error ~f:(function
+          | Remote { code = Permission_denied | Unauthenticated; _ } ->
+            "The current account cannot read the original Project capture."
+          | Remote _ -> "The original Project capture is unavailable. Select it again."
+          | Local problem ->
+            (match Files.Error.progress problem, Files.Error.code problem with
+             | Commit_unverified, _ ->
+               "The copy folder “"
+               ^ folder_name
+               ^ "” was created but could not be verified. Review it in the chosen \
+                  folder."
+             | Unchanged, Exists ->
+               "A file or folder already has that name. Choose a new name."
+             | Unchanged, _ ->
+               "The selected destination could not hold the complete working copy."))
+      in
+      Studio_local_copy.start_copy
+        ~parent:(App.scope t.app)
+        ~env:t.env
+        path
+        ~name
+        ~install
+        ~failed:(fun issue ->
+          let admitted = current () in
+          if owns_picker () then t.picker <- None;
+          if admitted then on_error issue)
+        ~admit:(fun folder ->
+          if not (current ())
+          then (
+            if owns_picker () then t.picker <- None;
+            false)
+          else (
+            let directory =
+              Member.to_string initial
+              |> String.rsplit2 ~on:'/'
+              |> Option.bind ~f:(fun (directory, _) ->
+                Member.create directory |> Result.ok)
+            in
+            let copy =
+              { id = t.next_id ()
+              ; folder
+              ; imported = Some provenance
+              ; directory
+              ; members = []
+              ; busy = false
+              ; message = None
+              ; project = None
+              ; saved = None
+              }
+            in
+            t.local_copies <- copy :: t.local_copies;
+            on_admitted copy.id;
+            activate_local t copy;
+            Effect.Expert.handle
+              (run_local
+                 t
+                 copy
+                 ~f:(fun files ->
+                   let open Result.Let_syntax in
+                   let%bind project =
+                     Saved.read_project files (Copy.Provenance.declaration provenance)
+                     |> Result.map_error ~f:(fun _ -> `Capture)
+                   in
+                   let%map members =
+                     Files.list_members files ~directory
+                     |> Result.map_error ~f:(fun _ -> `Inventory)
+                   in
+                   project, members)
+                 ~on_result:(function
+                   | Ok (Ok (declaration, members)) when local_current t copy ->
+                     let { P.Authoring.Context.Selection.target; environment } =
+                       Copy.Provenance.selection provenance
+                     in
+                     let entry =
+                       match target with
+                       | Entry entry -> Some entry
+                       | Library -> None
+                     in
+                     copy.project <- Some { declaration; entry; environment };
+                     copy.members <- members;
+                     publish t;
+                     open_local_member t copy initial ~on_selected
+                   | Ok (Ok _) -> Effect.Ignore
+                   | Ok (Error _) | Error _ ->
+                     Effect.of_thunk (fun () ->
+                       copy.message
+                       <- Some "The copy is saved. Reopen its Project from Explorer.";
+                       publish t)));
+            true))))
 ;;
 
 let can_rename t =
@@ -452,11 +572,25 @@ let can_capture t =
         || String.is_suffix member ~suffix:".chatml"))
 ;;
 
+let portable_capture t files (project : project) =
+  match project.entry with
+  | Some entry ->
+    Studio_portable_project.capture
+      files
+      project.declaration
+      ~entry
+      ~environment:project.environment
+      ~clock:t.env#mono_clock
+  | None -> Error "Select a saved Project entry before capturing it."
+;;
+
 let capture_saved t =
   match selected_local t with
   | Some copy when can_capture t ->
     let prepare =
       match copy.project with
+      | Some ({ entry = Some _; _ } as project) when Option.is_some copy.imported ->
+        fun files -> portable_capture t files project
       | Some { declaration; entry; environment } ->
         fun files -> Saved.capture files declaration ~entry ~environment
       | None ->
@@ -471,6 +605,23 @@ let capture_saved t =
     local_project_request t copy ~f:prepare ~on_ok:(fun captured ->
       copy.saved <- Some captured)
   | Some _ | None -> Effect.Ignore
+;;
+
+let verify_saved t ~id ~expected =
+  match selected_local t with
+  | Some copy
+    when Int.equal copy.id id
+         && Option.is_some copy.imported
+         && Option.exists copy.saved ~f:(phys_equal expected) ->
+    let open Result.Let_syntax in
+    let%bind project =
+      Result.of_option copy.project ~error:"The selected working-copy Project changed."
+    in
+    let%bind current = portable_capture t (Studio_local_copy.files copy.folder) project in
+    if Chatml_source.Digest.equal (Saved.fingerprint expected) (Saved.fingerprint current)
+    then Ok ()
+    else Error "Saved files changed. Capture and review the current saved revision."
+  | _ -> Error "Select and review the current saved Project before publishing."
 ;;
 
 let analysis_capture t project =

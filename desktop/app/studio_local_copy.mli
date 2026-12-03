@@ -19,3 +19,15 @@ val start
   -> admit:(t -> bool)
   -> failed:(unit -> unit)
   -> unit
+
+(** Install inside the one verified selected parent and retain the returned
+    owner in the same switch. Never reopen the delivered directory by name. *)
+val start_copy
+  :  parent:Gpuio_eio.Scope.t
+  -> env:Eio_unix.Stdenv.base
+  -> Gpuio.File_path.t
+  -> name:Files.Copy_name.t
+  -> install:(sw:Eio.Switch.t -> destination:Files.t -> (Files.t, string) result)
+  -> admit:(t -> bool)
+  -> failed:(string -> unit)
+  -> unit

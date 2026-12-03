@@ -87,7 +87,7 @@ let render
   let diagnostic =
     Option.first_some (if source_visible then Docs.error docs else None) view.message
   in
-  let open_copy () = open_pane panes Pane.Explorer ~overlaid:compact in
+  let open_copy = files.Studio_file_view.open_copy in
   let on_selected () =
     Effect.of_thunk (fun () ->
       let current = Var.get panes in
@@ -198,13 +198,14 @@ let render
         ~style:
           (css
              [ Direction Column; Width (pc 100.); Grow 1.; Min_height (px 0.); fill base ])
-        [ header
-        ; View.row
-            ~key:(key "studio-workspace-split")
-            ~style:
-              (css [ Width (pc 100.); Grow 1.; Min_height (px 0.); Position Relative ])
-            (inline @ overlays)
-        ]
+        ([ header ]
+         @ Option.to_list (files.publication_banner ~compact)
+         @ [ View.row
+               ~key:(key "studio-workspace-split")
+               ~style:
+                 (css [ Width (pc 100.); Grow 1.; Min_height (px 0.); Position Relative ])
+               (inline @ overlays)
+           ])
   ; inspector = None
   ; developer_dock = problems ~width resources
   }

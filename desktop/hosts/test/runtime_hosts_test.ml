@@ -304,6 +304,17 @@ let authenticate_fixture _ token =
       Runtime_prompt_upgrade_fixture.principal_id
       "synthetic.bearer"
       Runtime_prompt_upgrade_fixture.scopes
+  | Some "fixture-daemon-publication" ->
+    actor
+      "pri_named_fixture"
+      "synthetic.bearer"
+      [ List_prompts
+      ; List_workspaces
+      ; Create_sessions
+      ; View_session_transcript
+      ; Send_messages
+      ; Developer_check
+      ]
   | Some "fixture-daemon-inputs" ->
     actor
       "pri_named_fixture"
@@ -1169,6 +1180,12 @@ let serve_studio env root =
     save Eio.Path.(copy / "review.chatml") "let source = \"Borrowed Studio document\"\n")
 ;;
 
+let serve_studio_publication env root ~rebind =
+  let project_root = Runtime_studio_publication_fixture.prepare env root in
+  let configure = Runtime_studio_publication_fixture.configure ~project_root ~rebind in
+  serve ~configure env root
+;;
+
 let serve_skills env root =
   serve_authorized_sources env root ~prepare:(fun copy ->
     let skill slug description contents =
@@ -1447,6 +1464,10 @@ let () =
     | [ _; "--serve"; root ] when Filename.is_absolute root -> serve env root
     | [ _; "--serve-studio"; root ] when Filename.is_absolute root ->
       serve_studio env root
+    | [ _; "--serve-studio-publication"; root ] when Filename.is_absolute root ->
+      serve_studio_publication env root ~rebind:true
+    | [ _; "--serve-studio-publication-denied-rebind"; root ]
+      when Filename.is_absolute root -> serve_studio_publication env root ~rebind:false
     | [ _; "--serve-skills"; root ] when Filename.is_absolute root ->
       serve_skills env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->

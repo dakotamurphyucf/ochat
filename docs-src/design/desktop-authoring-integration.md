@@ -48,6 +48,33 @@ environment and owner-local associations. Publication still needs the selected
 runtime's current grant. See the [working-copy service contract](../../desktop/studio/remote_working_copy.mli)
 and the [saved Project upload contract](../../desktop/studio/studio_portable_project.mli).
 
+### Publish and reopen a verified Project
+
+In Agent Studio, open a named runtime's authorized Project and select its entry.
+Use **File actions → Open working copy**, choose **Remote Project capture**, choose
+the first member to open, and choose the parent of a new local folder. The
+folder is owned by the local Studio workspace. Saving its members updates only
+that folder.
+
+After Save, use **Capture saved sources**, then **File actions → Publish**. The
+review shows the saved revision, complete member count and original authorized
+runtime. Studio reobserves the saved Project before beginning the upload. The
+publication retains the same manifest, parent and idempotency key until the
+outcome is known. Unsaved edits remain in their local tabs.
+
+If the response is missing, use **Check status**. This reads the original Begin
+receipt or the already-known upload token and sends no source bytes. **Resume
+publication** can continue only the same reviewed bytes while the original
+parent is still authorized. A newly reviewed standalone publication requires an
+explicit decision and a fresh admission. It never replaces or disguises a
+possibly committed request.
+
+A verified receipt exposes **Open published bundle**. Studio rechecks the exact
+receipt and opens the immutable bundle under fresh runtime authorization. The
+Agent definition inspector then offers **Check published bundle** when the host
+grants Check. Opening a bundle leaves the local editor, its newer drafts and
+existing conversation or execution captures unchanged.
+
 ## Text, ranges and asynchronous assistance
 
 Bind each request and response to the source ID/digest, native document incarnation and committed revision, and current host, connection, context generation and environment. An Eio-owned document scope tracks one native revision cursor, resnapshots on overflow and submits bounded latest-only work. Debounce and coalesce unsent requests. Reject stale results after typing, tab close, environment change or reconnect, then repeat the native revision and placement guard when applying an accepted edit. A cancelled admitted HTTP request retires the connection and the authoring client clears its contexts. Keep the shared session connection usable during typing by discarding stale in-flight results, and reopen authorized contexts and reapply the latest overlay set on reconnect. [Native revision journal](https://github.com/dakotamurphyucf/gpuio/blob/7d06cb4f3ec99a329092c7e8aedfddc2ca45b02b/docs/design/editor-documents.md#asynchronous-source-revision-notifications) · [HTTP cancellation](../../lib/agent_transport_http/client.mli) · [Authoring client state](../../lib/agent_client/authoring.ml)

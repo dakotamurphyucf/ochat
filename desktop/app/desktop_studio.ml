@@ -12,6 +12,8 @@ module Effect = Bonsai.Effect
 module P = Agent_protocol
 module Testing = Studio_testing.Testing_service
 module Run = Studio_testing.Run_capture
+module Copy = Studio_remote_working_copy.Remote_working_copy
+module Publication = Studio_publication_owner
 
 module Endpoint = struct
   type t =
@@ -69,7 +71,7 @@ type copy =
 
 type connection =
   | Connecting
-  | Ready of Sources.t * Read.Root.t list * Testing.t option
+  | Ready of Agent_client.Connection.t * Sources.t * Read.Root.t list * Testing.t option
   | Unavailable of string
 
 type host =
@@ -93,13 +95,21 @@ type local_project = Local.project =
   ; environment : string option
   }
 
+type imported =
+  { host : host
+  ; publication : Publication.t
+  }
+
 type t =
   { app : App.t
+  ; clock : float Eio.Time.clock_ty Eio.Time.clock
   ; documents : Documents.t
   ; analysis : Studio_analysis.t
   ; local : Local.t
   ; changes : int Var.t
   ; mutable route : Route.t
+  ; mutable visit_generation : int
+  ; imports : (int, imported) Hashtbl.t
   ; mutable available : Endpoint.t list
   ; mutable hosts : host list
   ; mutable active : host option
@@ -117,11 +127,14 @@ let create app ~env =
   in
   let local = Local.create app ~env ~documents ~next_id ~changed in
   { app
+  ; clock = env#clock
   ; documents
   ; analysis = Studio_analysis.create app ~clock:env#mono_clock
   ; local
   ; changes
   ; route = Library
+  ; visit_generation = 0
+  ; imports = Int.Table.create ()
   ; available = []
   ; hosts = []
   ; active = None
@@ -130,6 +143,7 @@ let create app ~env =
 ;;
 
 let documents t = t.documents
+let visit_generation t = t.visit_generation
 let file_edits t = Local.file_edits t.local
 let file_target t = Local.file_target t.local
 let pick_local t = Local.pick_local t.local
@@ -187,7 +201,7 @@ let analysis_scope t =
     let%bind copy = host.copy in
     match host.connection with
     | Connecting | Unavailable _ -> None
-    | Ready (sources, _, _) ->
+    | Ready (_, sources, _, _) ->
       let project =
         Option.map copy.project ~f:(fun project ->
           project.declaration, project_target project, project.environment)
@@ -276,7 +290,7 @@ let start_host t endpoint =
               Scope.Expert.enqueue scope (fun () ->
                 if endpoint.current ()
                 then (
-                  host.connection <- Ready (client, roots, testing);
+                  host.connection <- Ready (connection, client, roots, testing);
                   publish t));
               let stop, _ = Eio.Promise.create () in
               Eio.Promise.await stop))
@@ -359,6 +373,7 @@ let visit t route ~endpoints ~preferred =
     in
     let still_available endpoint = List.exists endpoints ~f:(Endpoint.equal endpoint) in
     let route_changed = not (Route.equal t.route route) in
+    if route_changed then t.visit_generation <- t.visit_generation + 1;
     t.route <- route;
     t.available <- endpoints;
     Local.set_visible t.local ~visible:(route_active route) ~changed_route:route_changed;
@@ -426,7 +441,7 @@ let view t =
       | None -> [], false, Some "Connect a runtime with Studio source access."
       | Some { connection = Connecting; _ } -> [], true, Some "Checking source access…"
       | Some { connection = Unavailable message; _ } -> [], false, Some message
-      | Some { connection = Ready (_, roots, _); busy; message; _ } ->
+      | Some { connection = Ready (_, _, roots, _); busy; message; _ } ->
         roots, busy, message)
   in
   { revision = Var.get t.changes
@@ -438,7 +453,7 @@ let view t =
   ; saved = local.saved
   ; saved_projects =
       (match host, copy with
-       | Some { connection = Ready (_, _, Some testing); _ }, Some _
+       | Some { connection = Ready (_, _, _, Some testing); _ }, Some _
          when Studio_saved_project.can_prepare testing -> Local.saved_projects t.local
        | _ -> [])
   ; prepared =
@@ -505,7 +520,7 @@ let with_selected t f =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match selected t with
-       | Some ({ busy = false; connection = Ready (client, roots, _); _ } as host) ->
+       | Some ({ busy = false; connection = Ready (_, client, roots, _); _ } as host) ->
          Some (host, client, roots)
        | Some _ | None -> None))
     ~f:(function
@@ -775,10 +790,212 @@ let open_project t =
             publish t)))
 ;;
 
+module Remote_copy = struct
+  type t =
+    { host : host
+    ; connection : Agent_client.Connection.t
+    ; plan : Copy.plan
+    ; still_selected : unit -> bool
+    }
+
+  let current t = t.still_selected ()
+  let members t = Copy.members t.plan
+  let entry t = Copy.Provenance.entry (Copy.provenance t.plan)
+  let host_name t = Endpoint.name t.host.endpoint
+end
+
+let can_review_copy (t : t) =
+  Local.can_install t.local
+  && Option.exists (selected t) ~f:(fun host ->
+    host.endpoint.borrowed
+    && (not host.busy)
+    && Option.exists host.copy ~f:(fun copy ->
+      Option.is_some (Option.bind copy.project ~f:selected_capture)))
+;;
+
+let review_copy t ~visible ~on_result =
+  let launch () =
+    let unavailable () =
+      studio_unavailable
+        "Select an authorized remote Project capture to create a local working copy."
+    in
+    let source () =
+      let open Option.Let_syntax in
+      let%bind host = selected t in
+      let%bind copy = host.copy in
+      let%bind capture = Option.bind copy.project ~f:selected_capture in
+      match host.connection with
+      | Ready (connection, client, _, _) when host.endpoint.borrowed && not host.busy ->
+        Some (host, copy, connection, client, capture)
+      | _ -> None
+    in
+    match source () with
+    | None -> on_result (Error (unavailable ()))
+    | Some (host, copy, connection, client, capture) ->
+      let approval_epoch = host.approval_epoch in
+      let still_selected () =
+        visible ()
+        && is_copy t host copy
+        && Int.equal host.approval_epoch approval_epoch
+        && Option.exists
+             (Option.bind copy.project ~f:selected_capture)
+             ~f:(phys_equal capture)
+      in
+      let launched =
+        Scope.start
+          host.scope
+          ~f:(fun () ->
+            let open Result.Let_syntax in
+            let%map plan =
+              Copy.prepare client capture ~still_selected ~authorize:(fun () ->
+                Runtime.verify host.endpoint.runtime)
+            in
+            { Remote_copy.host; connection; plan; still_selected })
+          ~on_result:(function
+            | Ok result when still_selected () -> on_result result
+            | Ok _ | Error _ -> on_result (Error (unavailable ())))
+      in
+      if Result.is_ok launched then Effect.Ignore else on_result (Error (unavailable ()))
+  in
+  Effect.bind (Effect.of_thunk launch) ~f:Fn.id
+;;
+
+let install_copy
+      (t : t)
+      (review : Remote_copy.t)
+      path
+      ~name
+      ~initial
+      ~visible
+      ~on_committed
+      ~on_error
+  =
+  let still_reviewed () = visible () && review.still_selected () in
+  Local.install_copy
+    t.local
+    path
+    review.plan
+    ~name
+    ~initial
+    ~still_reviewed
+    ~on_admitted:(fun id ->
+      let host = review.host in
+      let publication =
+        Publication.create
+          ~runtime:host.endpoint.runtime
+          ~scope:host.scope
+          ~clock:t.clock
+          ~original:review.connection
+          ~parent:(Copy.Provenance.capture (Copy.provenance review.plan))
+          ~changed:(fun () -> publish t)
+      in
+      Hashtbl.set t.imports ~key:id ~data:{ host; publication };
+      on_committed ())
+    ~on_selected:(fun () -> Effect.Ignore)
+    ~on_error
+;;
+
+module Publication_review = struct
+  type t =
+    { id : int
+    ; visit : int
+    ; source : imported
+    ; saved : Saved.t
+    ; independent : bool
+    }
+
+  let destination t = Endpoint.name t.source.host.endpoint
+  let revision t = Saved.fingerprint t.saved
+  let member_count t = List.length (Saved.members t.saved)
+  let independent t = t.independent
+end
+
+let current_import (t : t) =
+  if route_active t.route
+  then
+    Option.bind (Local.view t.local).active ~f:(fun (_, id) ->
+      Hashtbl.find t.imports id |> Option.map ~f:(fun source -> id, source))
+  else None
+;;
+
+let source_available t source =
+  let host = source.host in
+  (not host.suspended)
+  && host.endpoint.current ()
+  && List.exists t.available ~f:(Endpoint.equal host.endpoint)
+;;
+
+let same_import t ~id ~source ~visit =
+  Int.equal visit t.visit_generation
+  && Option.exists (current_import t) ~f:(fun (current_id, current) ->
+    Int.equal current_id id && phys_equal current source && source_available t current)
+;;
+
+let review_publication t ~independent =
+  let open Option.Let_syntax in
+  let%bind id, source = current_import t in
+  let%bind () = Option.some_if (source_available t source) () in
+  let%bind () =
+    Option.some_if (Publication.can_review source.publication ~independent) ()
+  in
+  let%bind saved = Local.saved_project t.local id in
+  let%map _ = Saved.portable_lock saved in
+  { Publication_review.id; source; saved; independent; visit = t.visit_generation }
+;;
+
+let publication_review_current t (review : Publication_review.t) =
+  same_import t ~id:review.id ~source:review.source ~visit:review.visit
+  && Option.exists (Local.saved_project t.local review.id) ~f:(phys_equal review.saved)
+;;
+
+let publish_review t (review : Publication_review.t) =
+  Publication.publish
+    review.source.publication
+    review.saved
+    ~independent:review.independent
+    ~current:(fun () -> publication_review_current t review)
+    ~verify_saved:(fun () ->
+      Local.verify_saved t.local ~id:review.id ~expected:review.saved)
+;;
+
+let publication_view t =
+  Option.bind (current_import t) ~f:(fun (_, source) ->
+    if source_available t source then Publication.view source.publication else None)
+;;
+
+let publication_unavailable t =
+  Option.exists (current_import t) ~f:(fun (_, source) -> not (source_available t source))
+;;
+
+let publication_action t run =
+  match current_import t with
+  | None -> Effect.Ignore
+  | Some (id, source) ->
+    let visit = t.visit_generation in
+    let current () = same_import t ~id ~source ~visit in
+    if current () then run source.publication ~current else Effect.Ignore
+;;
+
+let check_publication t = publication_action t Publication.check
+let resume_publication t = publication_action t Publication.resume
+let open_published t = publication_action t Publication.open_published
+
+let dismiss_publication t =
+  publication_action t (fun owner ~current:_ -> Publication.dismiss owner)
+;;
+
+let verified_bundle t =
+  Option.bind (current_import t) ~f:(fun (_, source) ->
+    if source_available t source then Publication.verified source.publication else None)
+;;
+
+let check_verified_bundle t = publication_action t Publication.check_verified
+
 let prepare_saved t id =
   with_copy t (fun host _ copy ->
     match host.connection, Local.saved_project t.local id with
-    | Ready (_, _, Some testing), Some saved when Studio_saved_project.has_entry saved ->
+    | Ready (_, _, _, Some testing), Some saved when Studio_saved_project.has_entry saved
+      ->
       let retire capture = ignore (Run.close capture : (unit, P.Error.t) result) in
       let approval_epoch = host.approval_epoch in
       let still_selected () =
