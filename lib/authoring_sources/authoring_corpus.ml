@@ -3869,12 +3869,13 @@ let runtime_foundation ~sources =
          ; review =
              Audited
                { excerpt_sha256 =
-                   [ "8c393156de8312ec682ff337873303132e2d90614251c49464e1dd2aa7c7ce36" ]
+                   [ "6602dec5393645abaa0c17f0ba5576d7849a3cf28fc8b993dcdc7e67e89476b4" ]
                ; evidence =
                    [ "test/recurrence_creation/recurrence_native_request_tests.ml"
                    ; "test/chatml_composition/recurrence_runtime_tests.ml"
                    ; "test/chatml_composition/recurrence_execution_tests.ml"
                    ; "test/factory_catalog_publication/recurrence_policy_tests.ml"
+                   ; "test/factory_catalog_publication/recurrence_operator_tests.ml"
                    ; "test/lifecycle_helpers/recurrence_helper_tests.ml"
                    ]
                }
