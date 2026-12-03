@@ -1804,18 +1804,11 @@ let run env ~case =
                Support.Daemon_host.with_offline_inference S.Daemon.default_options
              in
              Support.Daemon_host.with_ env fixture ~options (fun sw _daemon ->
-               let admitted = ref None in
-               let client =
-                 http_client
-                   ~on_response:(lose_parent_begin_response admitted)
-                   ~sw
-                   env
-                   fixture
-               in
+               let client = http_client ~sw env fixture in
                Exn.protect ~finally:client.close ~f:(fun () ->
                  let initialized = initialize client in
-                 let reconnect () =
-                   let next = http_client ~sw env fixture in
+                 let connect ?on_response () =
+                   let next = http_client ?on_response ~sw env fixture in
                    let resumed = initialize next in
                    require
                      (P.Id.Server.equal initialized.server_id resumed.server_id
@@ -1833,9 +1826,16 @@ let run env ~case =
                    ; workspace = S.Catalog_identity.workspace_definition "physical"
                    }
                  in
+                 let reconnect () = connect () in
                  if Option.is_none case
-                 then qualify client ~project_path ~catalog ~reconnect:(Some reconnect);
-                 phase_parent_begin_reconnect client ~reconnect ~admitted))))));
+                 then qualify client ~project_path ~catalog ~reconnect:(Some reconnect)
+                 else client.close ();
+                 let admitted = ref None in
+                 let original =
+                   connect ~on_response:(lose_parent_begin_response admitted) ()
+                 in
+                 Exn.protect ~finally:original.close ~f:(fun () ->
+                   phase_parent_begin_reconnect original ~reconnect ~admitted)))))));
   Eio.Flow.copy_string
     (if Option.is_none case
      then "Developer authored workflow passed: HTTP and local stdio\n"
