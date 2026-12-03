@@ -7,8 +7,3 @@ val component
       -> Ochat_desktop_ui.Resources.registered
       -> Ochat_desktop_ui.Workbench.content)
        Bonsai.Cont.t
-
-val close_sheet
-  :  Desktop_studio.t
-  -> compact:bool
-  -> Ochat_desktop_ui.Workbench.action Gpuio.View.t option

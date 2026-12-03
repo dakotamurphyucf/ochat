@@ -572,7 +572,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       | None, None ->
         let route_sheet =
           match State.last_route t with
-          | Studio _ -> Desktop_studio_view.close_sheet (State.studio t) ~compact
+          | Studio _ -> Studio_editor_view.close_sheet (State.studio t) ~compact
           | Conversation _ | Selected_conversation _ ->
             Option.first_some (history_sheet ~compact) (pending_sheet ~compact)
           | Library | Runtime_hosts -> None
