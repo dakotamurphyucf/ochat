@@ -28,7 +28,7 @@ LATEST_RECEIPT = "Command center history receipt 33."
 TOOL = "append_to_file"
 
 
-def terminal_evidence(report):
+def terminal_evidence(report, pending):
     rows = {row["session"]["spec"]["display_name"]: row for row in report["sessions"]}
     assert len(report["sessions"]) == 2 and rows.keys() == {FIRST, SECOND}, rows.keys()
     primary, other = rows[FIRST], rows[SECOND]
@@ -38,24 +38,37 @@ def terminal_evidence(report):
     assert summary["creator"] == other["session"]["creator"] == PRINCIPAL
     assert summary["observed_state"]["type"] == "idle" and "active_operation" not in summary
     assert all(event["session_id"] == session_id for event in events)
-    started = [event["payload"]["id"] for event in events if event["kind"] == "operation.started"]
-    completed = [event["payload"]["id"] for event in events if event["kind"] == "operation.completed"]
+    assert not any(event["kind"] in {"operation.failed", "operation.interrupted"} for event in events)
+    starts = [event for event in events if event["kind"] == "operation.started"]
+    finishes = [event for event in events if event["kind"] == "operation.completed"]
+    started = [event["payload"]["id"] for event in starts]
+    completed = [event["payload"]["id"] for event in finishes]
     cancelled = [event["payload"]["id"] for event in events if event["kind"] == "operation.cancelled"]
     assert len(started) == len(set(started)) == 3, started
     assert completed == [started[0], started[2]] and cancelled == [started[1]], (completed, cancelled)
     offered, = [event for event in events if event["kind"] == "permission.requested"]
     denied, = [event for event in events if event["kind"] == "permission.resolved"]
     offer, resolution = offered["payload"], denied["payload"]
-    assert (offer["id"], offer["call_id"], offer["tool_name"], offer["state"]) == (
-        resolution["id"], "permission-call-3", TOOL, "pending"
+    assert pending["session"]["id"] == session_id and pending["session"]["creator"] == PRINCIPAL
+    assert pending["operation"]["id"] == started[2]
+    assert pending["operation"]["generation"] == summary["generation"] == offer["generation"]
+    assert pending["permission"] == offer
+    match_keys = ("id", "session_id", "call_id", "tool_name", "generation", "operation_id", "invocation_id")
+    assert all(offer.get(key) == resolution.get(key) for key in match_keys)
+    assert (offer["session_id"], offer["call_id"], offer["tool_name"], offer["state"]) == (
+        session_id, "permission-call-3", TOOL, "pending"
     )
-    assert resolution["session_id"] == session_id and resolution["state"] == "denied"
+    if "operation_id" in offer:
+        assert offer["operation_id"] == started[2]
+    assert resolution["state"] == "denied"
     assert resolution["resolution"]["choice"] == "deny"
     assert resolution["resolution"]["principal_id"] == PRINCIPAL
-    assert int(offered["sequence"]) < int(denied["sequence"]) <= int(summary["latest_event_sequence"])
+    sequence = [starts[2]["sequence"], offered["sequence"], denied["sequence"], finishes[1]["sequence"]]
+    assert all(int(a) < int(b) for a, b in zip(sequence, sequence[1:]))
+    assert int(sequence[-1]) <= int(summary["latest_event_sequence"])
     assert report["deniedToolExecuted"] is False
     return {"session": session_id, "secondSession": other["session"]["id"],
-            "cancelledOperation": started[1], "permission": offer["id"],
+            "cancelledOperation": started[1], "permissionOperation": started[2], "permission": offer["id"],
             "terminalRevision": summary["revision"], "terminalCursor": summary["latest_event_sequence"]}
 
 
@@ -201,6 +214,9 @@ def drive(binary, output, provider_endpoint, arrivals, size, sandbox, *, fixture
                          "the actual named tool offer")
                 press(mac, child, "Scope and request details")
                 wait_for(lambda: contains("Allow once applies to this invocation."), "the authority of the exact offer")
+                control("read-offer")
+                pending = daemon_dir / "offer.json"
+                wait_for(pending.is_file, "independent host readback of the still-pending permission")
                 capture("permission-scope")
                 press(mac, child, "Deny")
                 wait_for(lambda: contains("Tool permission denied") and contains("Turn completed")
@@ -227,7 +243,7 @@ def drive(binary, output, provider_endpoint, arrivals, size, sandbox, *, fixture
         control("read-terminal")
         control()
         terminal = daemon_dir / "terminal.json"
-        evidence = terminal_evidence(json.loads(terminal.read_text()))
+        evidence = terminal_evidence(json.loads(terminal.read_text()), json.loads(pending.read_text()))
         requests = provider_requests(daemon_dir)
         assert set(requests) == {f"provider-request-{index}" for index in range(1, 5)}, requests.keys()
         assert list(request_users(requests["provider-request-4"]))[-1:] == [APPROVAL]
