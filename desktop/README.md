@@ -22,6 +22,10 @@ Use **View goal run** to inspect the associated Run and its receipt. If the work
 
 Open **Schedules** in the session inspector and choose **Create schedule**. Select the existing session to send it a message, or choose an authored worker to start a fresh Run. An interval takes a first due time in UTC. A calendar rule takes a local time, a time zone and a policy for daylight-saving gaps and repeated times.
 
+For example, to run a review every Monday and Wednesday at 09:00 Chicago time, choose **Weekday calendar**, select both days, and enter the start date, local time and `America/Chicago`. To run on the 2nd and 9th of each month, choose **Day of month calendar** and select those dates. A last date is optional. Use **Apply last date** to confirm it or **Clear last date** to remove it.
+
+Under **Missed occurrences**, choose how the host handles overdue work. Selecting **Catch up** reveals **Maximum catch-up slots**, from 1 to 32. Enter the grace period in whole milliseconds.
+
 For a fresh Run, enter the exact case-sensitive tool name from the controller’s ChatMD in **Declared worker name**. The target must be a persistent authored worker with one versioned lifecycle moderator. For example, a controller that declares a worker tool named `weekly_worker` uses `weekly_worker` here. [Controller and worker example](../docs-src/agent-server/recurring-automation.md)
 
 **Save paused** lets you review the definition before any work starts. Choose **Resume** to enable it. The runtime host owns execution, so you can close the inspector and return later to see what happened. Expand **Occurrence details** to inspect an attempt, and use **View run receipt** when the host has an admitted Run to show.
