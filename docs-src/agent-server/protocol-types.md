@@ -15487,15 +15487,25 @@ module Rebuild_request : sig
 end
 
 module Upgrade_prompt_request : sig
+  (** A strict request targets the current catalog revision of the session's
+      installed prompt definition. Negotiate [current_catalog_feature] first. *)
+  val current_catalog_feature : string
+
   type t =
     { session_id : Id.Session.t
     ; attachment_id : Id.Attachment.t
     ; expected_revision : int64
     ; target_revision : Id.Prompt_revision.t
     ; allow_migration : bool
+    ; require_current_catalog : bool
     ; idempotency_key : Idempotency_key.t
     }
   [@@deriving sexp]
+
+  module Moderator_consent : sig
+    val required : Error.t
+    val is_required : Error.t -> bool
+  end
 
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result

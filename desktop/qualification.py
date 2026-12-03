@@ -122,7 +122,7 @@ def stage(output, archive, rustup):
                                       "ocaml": run("ocamlc", "-version", capture=True).strip()})
 
 
-def package(output, prefix, expected_bridge):
+def package(output, prefix, expected_bridge, build_dir):
     check_host()
     output.mkdir()
     bridge = digest(prefix / BRIDGE)
@@ -139,9 +139,9 @@ def package(output, prefix, expected_bridge):
         resolved = Path(run("ocamlfind", "query", library, env=env, capture=True).strip())
         if not resolved.resolve().is_relative_to(prefix):
             raise ValueError(f"{library} must resolve inside the exact GPUIO prefix")
-    run("dune", "build", "--build-dir", "_build", "--no-config", "--cache=disabled", "-j", "2",
+    run("dune", "build", "--build-dir", build_dir, "--no-config", "--cache=disabled", "-j", "2",
         TARGET, cwd=REPO, env=env, timeout=3600)
-    executable = REPO / "_build/default" / TARGET
+    executable = build_dir / "default" / TARGET
     machine = run("/usr/bin/file", "-b", executable, capture=True)
     if "Mach-O 64-bit executable arm64" not in machine:
         raise ValueError("Expected a native arm64 executable")
@@ -259,6 +259,8 @@ def main():
     package_command.add_argument("--output", required=True, type=Path)
     package_command.add_argument("--prefix", required=True, type=Path)
     package_command.add_argument("--bridge-sha256", required=True)
+    package_command.add_argument("--build-dir", type=Path, default=REPO / "_build",
+                                 help="Reuse the Dune build directory for this checkout")
     qualify_command = commands.add_parser("qualify")
     qualify_command.add_argument("--profile", choices=("smoke", "integrated"), required=True)
     qualify_command.add_argument("--package", type=Path, required=True)
@@ -270,7 +272,7 @@ def main():
     if args.command == "stage-gpuio":
         stage(output, args.source_archive and args.source_archive.resolve(strict=True), args.rustup.resolve())
     elif args.command == "package":
-        package(output, args.prefix.resolve(strict=True), args.bridge_sha256)
+        package(output, args.prefix.resolve(strict=True), args.bridge_sha256, args.build_dir.resolve())
     else:
         run_scenarios(args.profile, args.package.resolve(strict=True),
                       args.gpuio_source.resolve(strict=True), args.prefix.resolve(strict=True), output)

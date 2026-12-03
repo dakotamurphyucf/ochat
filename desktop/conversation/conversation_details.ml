@@ -111,14 +111,18 @@ let name id captured ~equal ~default =
   | _ -> default
 ;;
 
-let observe ~reference ~labels ?host_name state =
+let observe ~reference ~labels ?pin_label ?host_name state =
   let host () = Host.of_reference reference host_name in
   match current reference state with
   | Some (session, mode) ->
+    let refreshed_pin =
+      Option.filter pin_label ~f:(fun (pin, _) ->
+        Option.exists session.prompt_revision ~f:(P.Id.Prompt_revision.equal pin))
+    in
     let agent =
       name
         session.prompt_revision
-        labels.named_pin
+        (Option.first_some refreshed_pin labels.named_pin)
         ~equal:P.Id.Prompt_revision.equal
         ~default:
           (if Option.is_some session.prompt_revision

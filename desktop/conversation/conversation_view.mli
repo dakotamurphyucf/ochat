@@ -84,6 +84,7 @@ val render
   -> actions:actions
   -> reading:Reading.presentation
   -> notice:notice option
+  -> ?delivery_actions:(string * (unit -> Workbench.action)) list
   -> ?stop_session:(unit -> Workbench.action)
   -> ?edit_history:(History_edit_offer.t -> (unit -> Workbench.action) option)
   -> ?continue_history:(unit -> Workbench.action)
@@ -92,5 +93,6 @@ val render
   -> ?inspector:Conversation_inspector.t
   -> ?inspector_rows:Conversation_inspector.section_rows
   -> ?configuration:Conversation_configuration.t
+  -> ?prompt_upgrade:Gpuio.Key.t * Workbench.action Gpuio.View.t
   -> unit
   -> Workbench.content

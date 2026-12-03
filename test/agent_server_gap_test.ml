@@ -296,6 +296,7 @@ let mutations session_id attachment_id expected_revision target_revision =
       ; expected_revision
       ; target_revision
       ; allow_migration = true
+      ; require_current_catalog = false
       ; idempotency_key
       }
   ; Session_delete

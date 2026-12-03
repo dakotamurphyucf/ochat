@@ -6164,6 +6164,7 @@ type _ request =
       * Session_state.t
       * Session_state.Compaction_archive.kind
       * Session_state.t
+      * (unit -> (unit, Agent_protocol.Error.t) result) option
       -> Agent_protocol.Session.t request
   | Begin_initialization :
       Initialization_scope_data.Purpose.t
@@ -17844,7 +17845,14 @@ let validate_administrative_state t attachment_id expected_revision =
       Error (error Invalid_state "administrative mutation requires a stopped session"))
 ;;
 
-let commit_administration t attachment_id expected_revision kind candidate =
+let commit_administration
+      ?check_before_commit
+      t
+      attachment_id
+      expected_revision
+      kind
+      candidate
+  =
   let open Result.Let_syntax in
   let%bind () = validate_administrative_state t attachment_id expected_revision in
   let ingress_matches =
@@ -17880,6 +17888,11 @@ let commit_administration t attachment_id expected_revision kind candidate =
     then
       Error (error Conflict "administrative candidate does not match the captured state")
     else Session_state.validate candidate
+  in
+  (* A catalog change already visible after preparation should fail before
+     staging its archive. Recheck at canonical commit because staging can yield. *)
+  let%bind () =
+    Option.value_map check_before_commit ~default:(Ok ()) ~f:(fun check -> check ())
   in
   let%bind state =
     Administration.archive
@@ -17929,7 +17942,11 @@ let commit_administration t attachment_id expected_revision kind candidate =
       Session_delta.Batch
         [ Pending_transition.delta prepared; Session_delta.Created state ]
   in
-  transition t ~delta ~payloads:(Administration.payloads ~previous:t.state state)
+  transition
+    ?check_before_commit
+    t
+    ~delta
+    ~payloads:(Administration.payloads ~previous:t.state state)
 ;;
 
 let administration_basis (expected : Session_state.t) (state : Session_state.t) =
@@ -17972,7 +17989,14 @@ let validate_administration_basis t attachment_id expected =
   else Error (error Conflict "administration basis changed before resource retirement")
 ;;
 
-let commit_reconciled_administration t attachment_id expected kind candidate =
+let commit_reconciled_administration
+      ?check_before_commit
+      t
+      attachment_id
+      expected
+      kind
+      candidate
+  =
   let open Result.Let_syntax in
   let%bind () =
     Session_state.validate_administration_candidate candidate ~previous:expected
@@ -18018,7 +18042,13 @@ let commit_reconciled_administration t attachment_id expected kind candidate =
     ; counters = t.state.counters
     }
   in
-  commit_administration t attachment_id t.state.counters.revision kind candidate
+  commit_administration
+    ?check_before_commit
+    t
+    attachment_id
+    t.state.counters.revision
+    kind
+    candidate
 ;;
 
 (* Initialization may durably admit jobs and tracking before its final local
@@ -61876,8 +61906,15 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
       commit_administration t attachment_id expected_revision kind state
     | Validate_administration_basis (attachment_id, expected) ->
       validate_administration_basis t attachment_id expected
-    | Commit_reconciled_administration (attachment_id, expected, kind, candidate) ->
-      commit_reconciled_administration t attachment_id expected kind candidate
+    | Commit_reconciled_administration
+        (attachment_id, expected, kind, candidate, check_before_commit) ->
+      commit_reconciled_administration
+        ?check_before_commit
+        t
+        attachment_id
+        expected
+        kind
+        candidate
     | Begin_initialization (purpose, original_actor, expected) ->
       let open Result.Let_syntax in
       let%bind () =
@@ -64625,6 +64662,7 @@ let validate_administration_basis t ~attachment_id ~expected =
 ;;
 
 let commit_reconciled_administration
+      ?check_before_commit
       t
       ~command_audit
       ~attachment_id
@@ -64635,7 +64673,8 @@ let commit_reconciled_administration
   call
     t
     ?command_audit
-    (Commit_reconciled_administration (attachment_id, expected, kind, candidate))
+    (Commit_reconciled_administration
+       (attachment_id, expected, kind, candidate, check_before_commit))
 ;;
 
 let open_inference_owner t ~source = call t (Open_inference_owner (None, source))

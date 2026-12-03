@@ -1485,15 +1485,37 @@ module Rebuild_request = struct
 end
 
 module Upgrade_prompt_request = struct
+  let current_catalog_feature = "sessions.upgrade_prompt.current_catalog.v1"
+
   type t =
     { session_id : Id.Session.t
     ; attachment_id : Id.Attachment.t
     ; expected_revision : int64
     ; target_revision : Id.Prompt_revision.t
     ; allow_migration : bool
+    ; require_current_catalog : bool
     ; idempotency_key : Idempotency_key.t
     }
   [@@deriving sexp]
+
+  module Moderator_consent = struct
+    let data = `Object [ "reason", `String "moderator_replacement" ]
+
+    let required =
+      Protocol_error.create
+        Migration_required
+        ~message:"prompt upgrade requires moderator migration approval"
+        ~retryable:false
+        ~data
+        ()
+    ;;
+
+    let is_required (error : Protocol_error.t) =
+      Protocol_error.equal_code error.code Migration_required
+      && (not error.retryable)
+      && Jsonaf.exactly_equal error.data data
+    ;;
+  end
 
   let to_json t =
     `Object
@@ -1504,7 +1526,10 @@ module Upgrade_prompt_request = struct
        @ [ "expected_revision", int64_to_json t.expected_revision
          ; "target_revision", Id.Prompt_revision.to_json t.target_revision
          ; ("allow_migration", if t.allow_migration then `True else `False)
-         ])
+         ]
+       @ List.filter_opt
+           [ Option.some_if t.require_current_catalog ("require_current_catalog", `True) ]
+      )
   ;;
 
   let of_json json =
@@ -1516,14 +1541,19 @@ module Upgrade_prompt_request = struct
     let%bind target_revision =
       Json_codec.required_as fields "target_revision" Id.Prompt_revision.of_json
     in
-    let%map allow_migration =
+    let%bind allow_migration =
       Json_codec.required_as fields "allow_migration" Json_codec.bool
+    in
+    let%map require_current_catalog =
+      Json_codec.optional_as fields "require_current_catalog" Json_codec.bool
+      |> Result.map ~f:(Option.value ~default:false)
     in
     { session_id
     ; attachment_id
     ; expected_revision
     ; target_revision
     ; allow_migration
+    ; require_current_catalog
     ; idempotency_key
     }
   ;;

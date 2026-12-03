@@ -116,8 +116,8 @@ let has_unsettled_send t =
     || List.exists (Controller.State.pending state) ~f:Controller.Pending.is_send)
 ;;
 
-let may_send t =
-  (not (awaiting_work t || has_unsettled_send t))
+let sendable_lifecycle t =
+  (not (awaiting_work t))
   && Option.exists (current_writable t) ~f:(fun session ->
     match session.observed_state with
     | Idle -> P.Session.equal_desired_state session.desired_state Running
@@ -125,6 +125,20 @@ let may_send t =
     | Running_turn _ | Compacting _ | Waiting_for_permission _ ->
       P.Session.equal_desired_state session.desired_state Running
     | Queued_for_slot | Starting | Recovering | Stopping | Failed _ -> false)
+;;
+
+let may_send t = sendable_lifecycle t && not (has_unsettled_send t)
+
+let may_send_separately t ~reviewed =
+  sendable_lifecycle t
+  && (not (List.is_empty reviewed))
+  && Option.exists (state t) ~f:(fun state ->
+    let outstanding =
+      List.filter (Controller.State.pending state) ~f:Controller.Pending.is_send
+    in
+    (not (Controller.State.fenced_command state))
+    && List.for_all reviewed ~f:(List.mem outstanding ~equal:phys_equal)
+    && List.for_all outstanding ~f:(List.mem reviewed ~equal:phys_equal))
 ;;
 
 let may_own_work t =
@@ -216,7 +230,7 @@ let rec await_started view (started : P.Session.t) state =
   | Unattached _ | Created_unattached _ | Detached -> None
 ;;
 
-let submit t ~view ~timing ~on_sent text =
+let submit t ~view ~timing ?separate ?on_prepare ~on_sent text =
   let send () =
     let content =
       P.Session.Message_content.{ kind = Plain_text; text; attachments = [] }
@@ -225,7 +239,28 @@ let submit t ~view ~timing ~on_sent text =
       note_mutation t result.mutation;
       on_sent ()
     in
-    match selected t ~view ~on_accept (C.Reconnect.Selected.Send (timing, content)) with
+    let request =
+      let%bind.Result selected = Controller.Selected.acquire t.controller ~binding:view in
+      match separate with
+      | None ->
+        Controller.Selected.write
+          selected
+          ~receipt_binding:t.binding
+          ?on_prepare
+          ~on_accept
+          (C.Reconnect.Selected.Send (timing, content))
+      | Some (reviewed, still_confirmed) ->
+        Controller.Selected.send_separately
+          selected
+          ~reviewed
+          ~still_confirmed
+          ?on_prepare
+          ~receipt_binding:t.binding
+          ~on_accept
+          timing
+          content
+    in
+    match request with
     | Error failure -> Submitted (Rejected failure)
     | Ok request ->
       (match Controller.Request.await request ~for_binding:t.binding with

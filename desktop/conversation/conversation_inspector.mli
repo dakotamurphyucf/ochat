@@ -50,5 +50,6 @@ val pane
   -> ?section_rows:section_rows
   -> ?controls:Ochat_desktop_ui.Workbench.action Gpuio.View.t list
   -> ?configuration:Conversation_configuration.t
+  -> ?prompt_upgrade:Gpuio.Key.t * Ochat_desktop_ui.Workbench.action Gpuio.View.t
   -> unit
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t

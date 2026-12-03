@@ -301,6 +301,7 @@ let upgrade_result connection session ~key ~expected_revision ~target_revision =
       ; expected_revision
       ; target_revision
       ; allow_migration = true
+      ; require_current_catalog = false
       ; idempotency_key = idempotency_key (key ^ ":upgrade")
       }
   in

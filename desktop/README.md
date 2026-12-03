@@ -6,6 +6,12 @@ The first message can start a new session. Use **Start** explicitly when opening
 
 The app keeps up to eight draft and reading positions for verified local sessions in memory. If all eight contain unsent text, open an existing conversation and send or clear its draft before opening another session.
 
+### Recover a message after a lost reply
+
+If the reply to **Send** is interrupted, open **Recovery** in the session inspector. Expand **Original message** to see exactly what you sent and check the host and request ID. **Check receipt** queries that request. A missing or unavailable receipt means its outcome is still unknown.
+
+Choose **Review latest history** to read the current conversation. After reviewing it, a writer can choose **Set original aside…**. The original remains in Recovery and can still be checked. You can now draft an independent message. Sending equivalent text asks **Send a separate message?** because the host might already have processed the first one. A later receipt applies only to the original request. **Show message** is available when the accepted occurrence is visible in the authorized history.
+
 ## Runtime hosts
 
 Open **Runtime hosts** to inspect **This Mac** or pair a named daemon. **Pair runtime** takes the host’s address and, for HTTP, an optional local daemon credential file. Use HTTPS for remote HTTP endpoints. Plain HTTP accepts literal loopback addresses such as `127.0.0.1` and `[::1]`. A Unix socket is also supported. Review the host identity and authenticated account before confirming.
@@ -48,6 +54,8 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --output "$work/package" --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
 /usr/bin/open -a "$work/package/OChat.app"
 ```
+
+Pass `--build-dir` to reuse an isolated Dune build for the same checkout.
 
 `package` enables `OCHAT_DESKTOP` for its own build and finds the GPUIO libraries through the supplied prefix. Regular OChat builds use the existing toolchain without GPUIO. The resulting archive is `OChat.app.zip`. Its `package.json` records the executable and bundle resource digests, the GPUIO source and bridge, the macOS minimum, and the Mach-O loader dependencies. The package is intended for development and qualification on the recorded host. Installed-workflow qualification, signing and distribution are separate milestones.
 

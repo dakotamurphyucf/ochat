@@ -1506,7 +1506,8 @@ val validate_administration_basis
   -> (unit, Agent_protocol.Error.t) result
 
 val commit_reconciled_administration
-  :  t
+  :  ?check_before_commit:(unit -> (unit, Agent_protocol.Error.t) result)
+  -> t
   -> command_audit:Document_schema.Document.t option
   -> attachment_id:Agent_protocol.Id.Attachment.t
   -> expected:Session_state.t

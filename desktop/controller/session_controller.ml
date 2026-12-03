@@ -15,6 +15,7 @@ module Selection = struct
 end
 
 module Mutation = Session_intent.Mutation
+module Prompt_upgrade = Session_intent.Prompt_upgrade
 module Pending = Session_intent.Pending
 module Outcome = Session_intent.Outcome
 module State = Session_view.State
@@ -980,7 +981,15 @@ let accept_receipt t token receipt =
   in
   (match settlement with
    | Unresolved -> ()
-   | Settled -> set_view t (current t)
+   | Settled ->
+     (match Pending.prompt_upgrade token, receipt with
+      | Some _, Committed (Session_mutation { mutation; _ }) ->
+        note_accepted
+          t
+          ~revision:mutation.revision
+          ~sequence:mutation.latest_event_sequence
+      | _ -> ());
+     set_view t (current t)
    | Failed (mutation, failure) ->
      (match mutation, current t with
       | Create, _ -> set_view t (Failed failure)
@@ -1038,13 +1047,13 @@ module Selected = struct
     ; client : Client.t
     }
 
-  let acquire_with controller ~binding ~still_selected =
+  let acquire_if controller ~binding ~eligible =
     let open Result.Let_syntax in
     let%bind () = check_binding controller binding in
     let%bind manager, _, _ = ready controller in
     let still_selected () =
       Binding.active binding
-      && still_selected ()
+      && eligible ()
       && Option.exists controller.manager ~f:(phys_equal manager)
       &&
       match current controller with
@@ -1056,11 +1065,11 @@ module Selected = struct
   ;;
 
   let acquire controller ~binding =
-    acquire_with controller ~binding ~still_selected:(fun () -> true)
+    acquire_if controller ~binding ~eligible:(fun () -> true)
   ;;
 
   let acquire_current controller ~binding ~still_selected =
-    let%map.Result selected = acquire_with controller ~binding ~still_selected in
+    let%map.Result selected = acquire_if controller ~binding ~eligible:still_selected in
     let client =
       Client.with_dispatch_verification selected.client ~verify:(fun () ->
         verify_admission controller)
@@ -1074,6 +1083,10 @@ module Selected = struct
   let is_current t = Client.is_current t.client
   let can_write t command = Client.can_write t.client command
   let can_inspect_full_history t = Client.can_inspect_full_history t.client
+
+  let can_review_prompt_upgrade t =
+    Result.is_ok (Client.can_review_prompt_upgrade t.client)
+  ;;
 
   let read t command =
     let%bind.Result () = Client.can_read t.client in
@@ -1103,6 +1116,8 @@ module Selected = struct
     | Continue_history _ -> Continue_history
     | Update_configuration { revision; _ } ->
       Update_configuration { expected_revision = revision }
+    | Upgrade_prompt { generation; revision; prompt_id; target_revision; _ } ->
+      Upgrade_prompt { generation; revision; prompt_id; target = target_revision }
     | Update_metadata _ -> Update_metadata
     | Update_organization _ -> Update_organization
     | Respond_permission { id; _ } -> Respond_permission id
@@ -1115,6 +1130,8 @@ module Selected = struct
     | Start _ -> note_session t value
     | Stop_gracefully _ -> note_session t value
     | Cancel_operation _ -> note_session t value
+    | Upgrade_prompt _ ->
+      note_accepted t ~revision:value.revision ~sequence:value.latest_event_sequence
     | Cancel_pending _
     | Replace_pending _
     | Edit_history _
@@ -1126,10 +1143,17 @@ module Selected = struct
     | Start_run _ -> ()
   ;;
 
-  let write t ?receipt_binding ?(on_accept = ignore) command =
+  let write_if
+        t
+        ~admitted
+        ?receipt_binding
+        ?(on_prepare = ignore)
+        ?(on_accept = ignore)
+        command
+    =
     let open Result.Let_syntax in
     let kind = mutation command in
-    if has_pending t.controller kind
+    if not (admitted ())
     then Error (unresolved ())
     else (
       let binding, still_current =
@@ -1140,9 +1164,11 @@ module Selected = struct
       let%bind () = check_binding t.controller binding in
       let%bind prepared = Client.prepare t.client command in
       let key = Client.key prepared in
+      on_prepare key;
       admit t.controller ~binding ?still_current (fun _ ->
         match verify_admission t.controller with
         | Error failure -> Outcome.Rejected failure
+        | Ok () when not (admitted ()) -> Outcome.Rejected (unresolved ())
         | Ok () ->
           let before = Client.pending_commands t.client in
           run_mutation t.controller (fun () ->
@@ -1219,6 +1245,54 @@ module Selected = struct
                set_view controller Detached
              | Rejected _ | Uncertain _ -> ());
             outcome))
+  ;;
+
+  let write t ?receipt_binding ?on_prepare ?on_accept command =
+    write_if
+      t
+      ~admitted:(fun () -> not (has_pending t.controller (mutation command)))
+      ?receipt_binding
+      ?on_prepare
+      ?on_accept
+      command
+  ;;
+
+  let send_separately
+        t
+        ~reviewed
+        ~still_confirmed
+        ?on_prepare
+        ~receipt_binding
+        ~on_accept
+        timing
+        content
+    =
+    let admitted () =
+      let outstanding =
+        List.filter (Session_intent.all t.controller.intents) ~f:Pending.is_send
+      in
+      (* Each token identifies one original retained command. A receipt settlement
+         or another lost reply invalidates the review of that exact set. *)
+      (not t.controller.unverified_command)
+      && (not (List.is_empty reviewed))
+      && List.for_all reviewed ~f:(List.mem outstanding ~equal:phys_equal)
+      && List.for_all outstanding ~f:(List.mem reviewed ~equal:phys_equal)
+      && still_confirmed ()
+    in
+    (* The physical connection may wait for its request lock after preparation.
+       Its selected lane rechecks this consent under that lock before writing. *)
+    let%bind.Result () = if admitted () then Ok () else Error (unresolved ()) in
+    let%bind.Result guarded =
+      acquire_if t.controller ~binding:t.binding ~eligible:(fun () ->
+        is_current t && admitted ())
+    in
+    write_if
+      guarded
+      ~admitted
+      ~receipt_binding
+      ?on_prepare
+      ~on_accept
+      (Client.Send (timing, content))
   ;;
 
   let goals t = Client.goals t.client

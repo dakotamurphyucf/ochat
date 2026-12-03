@@ -298,6 +298,7 @@ let features =
   @ [ P.History_budget.feature
     ; P.Session_lifecycle.Observed_attach.feature
     ; P.Session_configuration_options.feature
+    ; P.Session.Upgrade_prompt_request.current_catalog_feature
     ]
 ;;
 
