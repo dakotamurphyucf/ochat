@@ -196,7 +196,7 @@ let render mounted model access form editors ~resources ~compact =
          ~size:22.
          ~color:(Theme.color Attention)
          ())
-    ~width:468.
+    ~width:510.
     ~body_max_height:(if compact then 417. else 450.)
     ~content:
       (View.column
