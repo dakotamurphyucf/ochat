@@ -56,13 +56,15 @@ let on_event ctx state event = match (|state, event|) with
 let worker_prompt =
   {|<developer>Review the offline schedule.</developer>
 <script id="scheduled_worker" language="chatml" kind="moderator" api="extensibility-v1">
-let initial_state = false
+type state = [ `Ready | `Reviewing | `Finish_staged ]
+let initial_state : state = `Ready
 let complete = `Object([
   {key = "kind"; value = `String("finish")},
   {key = "terminal"; value = `Object([{key = "kind"; value = `String("completed")}])},
   {key = "relinquish"; value = `Array([])}])
 let on_event ctx state event = match (|state, event|) with
-  | (|false, `Turn_end|) -> Task.map(Run.finish(complete), fun ignored -> true)
+  | (|`Ready, `Session_start|) -> Task.map(Run.continue(), fun ignored -> `Reviewing)
+  | (|`Reviewing, `Turn_end|) -> Task.map(Run.finish(complete), fun ignored -> `Finish_staged)
   | _ -> Task.pure(state)
 </script>|}
 ;;
