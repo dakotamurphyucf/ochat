@@ -314,16 +314,26 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, fa
         click("Confirm stop")
         wait(lambda: enabled("Start stopped session"), "graceful Stop of the exact controller")
         schedules()
-        refresh_when(lambda: seen("The controller is stopped.") and not enabled("Pause"),
-                     "enabled schedule automatically paused by the host")
+        stopped_control = {"kind": "paused", "reason": "controller_stop"}
+
+        def stopped_history():
+            history = facts.snapshot()["observations"].get(HISTORY, {}).get("value", {})
+            return history.get("entry", {}).get("control") == stopped_control
+
+        refresh_when(lambda: seen("The controller is stopped.") and not enabled("Pause")
+                     and stopped_history(), "enabled schedule automatically paused by the host")
         history = facts.snapshot()["observations"][HISTORY]["value"]
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
                    for occurrence in history["occurrences"] for attempt in occurrence["attempts"])
         assert authored_completion(initial["params"]["session"], calendar["definition_revision"])
         capture("controller-stopped")
         advance("advance 2030-01-03T15:00:01Z")
-        click("Refresh schedules")
-        wait(lambda: seen("The controller is stopped."), "stopped definition across the next due slot")
+        controller = initial["params"]["session"]
+        schedule = {"session": controller, "attachment_id": None,
+                    "recurrence_id": initial["receipt"]["recurrence_id"]}
+        with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
+            stopped = observe("session.recurrence.status", schedule)["value"]
+        assert stopped["entry"]["control"] == stopped_control and stopped["alarm_due_at"] is None
         assert not provider_inputs(daemon, 4)
         in_sidebar(mac, child, "Sessions")
         choose(mac, child, "Runtime host", HOST)
@@ -335,10 +345,8 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, fa
         wait(lambda: bool(facts.snapshot()["removals"]) and not enabled(f"Manage {NAME}"),
              "host-confirmed removal of the stopped controller that owned the schedule")
         advance("advance 2030-01-04T15:00:01Z")
-        controller = initial["params"]["session"]
         with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
-            removed = observe(HISTORY, {"session": controller, "attachment_id": None,
-                                        "recurrence_id": initial["receipt"]["recurrence_id"]})
+            removed = observe(HISTORY, schedule)
         assert removed == {"kind": "unavailable", "session": controller}
         write_json(directory / "removed-recurrence.json", removed)
 
