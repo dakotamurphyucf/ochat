@@ -420,15 +420,35 @@ let reveal_search_target t mounted =
   | _ -> ()
 ;;
 
+let retire_view t =
+  Option.iter t.active ~f:Conversation.retire;
+  t.active <- None;
+  Windows.retire_observer t.windows
+;;
+
+let session_changed () =
+  P.Error.create
+    Conflict
+    ~message:"This conversation has changed. Select its current row in Library."
+    ~retryable:false
+    ()
+;;
+
 let observe ?borrowed t window mounted =
   let still_selected () =
     current_session t mounted && Windows.is_current t.windows window
   in
   let changed () =
-    Conversation.refresh_observation mounted;
-    Conversation.retire_stale_history mounted;
-    reveal_search_target t mounted;
-    publish t
+    if Conversation.current mounted
+    then (
+      Conversation.refresh_observation mounted;
+      Conversation.retire_stale_history mounted;
+      reveal_search_target t mounted;
+      publish t)
+    else (
+      retire_view t;
+      t.search_target <- None;
+      failed t ~title:"Session unavailable" (session_changed ()))
   in
   let checking = ref false in
   let dirty = ref false in
@@ -465,12 +485,6 @@ let observe ?borrowed t window mounted =
         dirty := true;
         check host)
     ~failed:(failed t ~title:"Session view unavailable")
-;;
-
-let retire_view t =
-  Option.iter t.active ~f:Conversation.retire;
-  t.active <- None;
-  Windows.retire_observer t.windows
 ;;
 
 let draft_pressure =
@@ -546,8 +560,14 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
               ~apply)
           ~deliver:(fun _ -> Effect.Ignore))
     in
+    let expected_generation =
+      match t.route with
+      | Selected_conversation { reference = selected; generation; _ }
+        when P.Session_ref.equal selected reference -> Some generation
+      | _ -> None
+    in
     retire_view t;
-    match Conversation.mount owned ~window ~verify_read ~draft with
+    match Conversation.mount owned ~window ~verify_read ~draft ~expected_generation with
     | Error error -> failed t ~title:"Session view unavailable" error
     | Ok mounted ->
       t.active <- Some mounted;
@@ -637,14 +657,6 @@ let borrowed_revoked t host =
       ~tone:Attention
       "This saved approval changed. Select the current pairing in Library."
   | Some _ | None -> ()
-;;
-
-let session_changed () =
-  P.Error.create
-    Conflict
-    ~message:"This conversation has changed. Select its current row in Library."
-    ~retryable:false
-    ()
 ;;
 
 let verify_generation expected session =

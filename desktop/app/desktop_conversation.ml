@@ -61,6 +61,7 @@ and t =
   { owned : owned
   ; id : Mount_id.t
   ; binding : Controller.Binding.t
+  ; expected_generation : int option
   ; editable : bool
   ; draft : D.Entry.t
   ; window : App.Window.t
@@ -92,7 +93,7 @@ let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~descri
   }
 ;;
 
-let mount owned ~window ~verify_read ~draft =
+let mount owned ~window ~verify_read ~draft ~expected_generation =
   let open Result.Let_syntax in
   let%map binding = Controller.bind (Desktop_session.controller owned.local) in
   let editable, draft =
@@ -105,6 +106,7 @@ let mount owned ~window ~verify_read ~draft =
     { owned
     ; id = Mount_id.create ()
     ; binding
+    ; expected_generation
     ; editable
     ; draft
     ; window
@@ -124,7 +126,15 @@ let mount owned ~window ~verify_read ~draft =
   view
 ;;
 
-let current t = Option.exists t.owned.view ~f:(phys_equal t)
+let is_mounted t = Option.exists t.owned.view ~f:(phys_equal t)
+
+let current t =
+  is_mounted t
+  && not
+       (Option.exists t.expected_generation ~f:(fun expected ->
+          Option.exists (Desktop_session.current t.owned.local) ~f:(fun (shown, _) ->
+            not (Int.equal expected shown.P.Session.generation))))
+;;
 
 let clear_saved { draft; edit; sent = _ } =
   if D.Entry.matches_edit draft edit
@@ -132,7 +142,7 @@ let clear_saved { draft; edit; sent = _ } =
 ;;
 
 let retire t =
-  if current t
+  if is_mounted t
   then (
     t.owned.view <- None;
     Controller.Binding.close t.binding;
