@@ -39,10 +39,10 @@ let status (card : Model.card) =
   match card.view.run.lifecycle with
   | (Admitted | Active | Waiting _) when card.cancellation_requested ->
     "Cancelling", Theme.Attention
-  | Admitted -> "Admitted", Theme.Secondary
-  | Active when pending_approval card.actions -> "Waiting for permission", Attention
+  | (Admitted | Active | Waiting _) when pending_approval card.actions ->
+    "Waiting for permission", Attention
+  | Admitted -> "Admitted", Secondary
   | Active -> "Active", Accent
-  | Waiting _ when pending_approval card.actions -> "Waiting for permission", Attention
   | Waiting wake ->
     (match wake.occurrence with
      | Job_completion _ -> "Waiting for job", Attention
