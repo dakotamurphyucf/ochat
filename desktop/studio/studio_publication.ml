@@ -6,6 +6,7 @@ module A = P.Authoring
 module B = P.Authoring_bundle.Bundle
 module Saved = Studio_workspace_files.Workspace_saved_capture
 module Run = Studio_testing.Run_capture
+module Testing = Studio_testing.Testing_service
 module Source = Chatml_source
 
 module Parent = struct
@@ -253,7 +254,7 @@ let resume t ~connection ~authorize =
     | Published _ | Rejected _ | Expired -> Ok ())
 ;;
 
-let open_published t ~connection ~expected ~authorize =
+let open_published t ~connection ~testing ~expected ~authorize =
   guarded t connection ~authorize (fun client ~check ->
     let open Result.Let_syntax in
     let%bind begun = find_begin t client ~check in
@@ -284,10 +285,14 @@ let open_published t ~connection ~expected ~authorize =
       let%bind target = P.Developer_common.Target.of_string name in
       let id = B.Receipt.bundle_id receipt in
       let request = A.Context.Open_request.create_uploaded_project id in
-      let verify _ context =
+      let verify authoring context =
         let%bind () = check () in
-        match A.Context.origin context, A.Context.basis context with
-        | Uploaded_project actual, Project { selection; _ }
+        match
+          ( Agent_client.Authoring.is_on_connection authoring connection
+          , A.Context.origin context
+          , A.Context.basis context )
+        with
+        | true, Uploaded_project actual, Project { selection; _ }
           when P.Id.Authoring_bundle.equal id actual
                && String.equal
                     selection.environment
@@ -297,15 +302,20 @@ let open_published t ~connection ~expected ~authorize =
                     (B.Receipt.Project.compiler_contract project) -> Ok ()
         | _ -> Error changed
       in
-      let%bind authoring = Agent_client.Authoring.create connection in
       let%bind run =
-        Run.open_checked
-          authoring
-          ~request
-          ~selection:Run.Selection.Project
-          ~target
-          ~entrypoint
-          ~verify
+        let selection = Run.Selection.Project in
+        match testing with
+        | Some testing ->
+          Testing.open_capture_checked
+            testing
+            ~request
+            ~selection
+            ~target
+            ~entrypoint
+            ~verify
+        | None ->
+          let%bind authoring = Agent_client.Authoring.create connection in
+          Run.open_checked authoring ~request ~selection ~target ~entrypoint ~verify
       in
       (match check () with
        | Ok () -> Ok run

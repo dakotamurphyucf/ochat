@@ -59,10 +59,12 @@ val resume
   -> (unit, P.Error.t) result
 
 (** Require a freshly authorized matching Published status before opening the
-    exact immutable bundle on the verified physical connection. *)
+    exact immutable bundle on the verified physical connection. When Developer
+    is negotiated, bind the context to the exact Testing authoring client. *)
 val open_published
   :  t
   -> connection:Agent_client.Connection.t
+  -> testing:Studio_testing.Testing_service.t option
   -> expected:B.Receipt.t
   -> authorize:(unit -> (unit, P.Error.t) result)
   -> (Studio_testing.Run_capture.t, P.Error.t) result

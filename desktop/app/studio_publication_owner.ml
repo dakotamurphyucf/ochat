@@ -341,10 +341,12 @@ let open_published t ~current =
                  let authorize = authorize t current in
                  let%bind () = authorize () in
                  fresh t ~f:(fun connection ->
+                   let testing = Result.ok (Testing.create connection) in
                    let%bind run =
                      Publication.open_published
                        attempt
                        ~connection
+                       ~testing
                        ~expected:receipt
                        ~authorize
                    in
@@ -353,7 +355,6 @@ let open_published t ~current =
                        Eio.Cancel.protect (fun () ->
                          ignore (Run.close run : (unit, P.Error.t) result)))
                      ~f:(fun () ->
-                       let testing = Result.ok (Testing.create connection) in
                        let%bind () = authorize () in
                        let%bind lease =
                          Option.value_map testing ~default:(Ok None) ~f:(fun _ ->
