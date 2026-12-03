@@ -51,8 +51,6 @@ let replace_layer editor snapshot ~layer ~spans =
 let clear editor ~current =
   match read editor ~exact:false with
   | Some snapshot when current () ->
-    ignore
-      (await (Native.Assistance.configure (document editor) Disabled) : (_, _) result);
     if current ()
     then replace_layer editor snapshot ~layer:Lexical ~spans:Value.Highlight.Spans.empty;
     if current ()
@@ -100,30 +98,7 @@ let diagnostic_batch (result : Service.t) =
   |> Option.value ~default:Diagnostic.Batch.empty
 ;;
 
-let publish_diagnostics editor ~serial ~current batch =
-  let native = document editor in
-  let caller = Assistance.Caller_generation.of_int64 serial |> Or_error.ok_exn in
-  (* Enabling a new generation supplies its initial observation. This is the
-     placement's sole reader, and Diagnostics.replace consumes the observation. *)
-  match await (Native.Assistance.configure native (Enabled (Some caller))) with
-  | Ok () when current () ->
-    (match Native.Assistance.await native with
-     | Ok request
-       when current ()
-            && Option.exists
-                 (Native.Assistance.Request.caller_generation request)
-                 ~f:(Assistance.Caller_generation.equal caller)
-            && Gpuio.Text_input.Revision.equal
-                 (Assistance.Context.revision (Native.Assistance.Request.context request))
-                 (Value.Guard.revision editor.guard) ->
-       ignore
-         (await (Native.Diagnostics.replace native ~if_current:request batch)
-          : (_, _) result)
-     | _ -> ())
-  | _ -> ()
-;;
-
-let paint t receipt ~serial ~current =
+let paint t receipt ~current =
   let result = Analysis.result receipt in
   let current () = current () && Analysis.is_current t.analysis receipt in
   match Analysis.editor receipt result.source with
@@ -140,10 +115,7 @@ let paint t receipt ~serial ~current =
         | Plain_at_limit -> ()
         | (Colored _ | Unavailable) as lexical ->
           paint Lexical lexical;
-          Option.iter (Analysis.classified_highlights receipt) ~f:(paint Semantic));
-       let batch = diagnostic_batch result in
-       if current () && not (List.is_empty (Diagnostic.Batch.entries batch))
-       then publish_diagnostics editor ~serial ~current batch
+          Option.iter (Analysis.classified_highlights receipt) ~f:(paint Semantic))
      | _ -> ())
   | _ -> ()
 ;;
@@ -159,7 +131,7 @@ let update t wanted =
       if current ()
       then (
         t.previous <- None;
-        Option.iter wanted ~f:(fun receipt -> paint t receipt ~serial ~current))
+        Option.iter wanted ~f:(fun receipt -> paint t receipt ~current))
     in
     t.pending
     <- Scope.start (Gpuio_eio.App.Window.scope t.window) ~f ~on_result:(fun _ ->

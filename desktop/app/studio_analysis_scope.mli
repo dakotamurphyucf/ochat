@@ -40,6 +40,14 @@ type t =
 
 val equal : t -> t -> bool
 
+val with_source
+  :  t
+  -> current:(unit -> bool)
+  -> active:member
+  -> related:member list
+  -> f:(Studio_analysis_backend.Analysis_service.prepared -> ('a, P.Error.t) result)
+  -> ('a, P.Error.t) result
+
 val run
   :  t
   -> current:(unit -> bool)

@@ -282,6 +282,7 @@ let authoring_features =
   [ P.Authoring.Features.core
   ; P.Authoring.Features.semantic
   ; P.Authoring.Features.lexical
+  ; P.Authoring.Features.assistance
   ; P.Authoring.Features.diagnostic_repairs
   ]
 ;;

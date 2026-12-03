@@ -192,6 +192,16 @@ type t =
   ; editors : (A.Source.t * A.Source.t) list
   }
 
+type prepared =
+  { client : Client.t
+  ; current : unit -> bool
+  ; input : input
+  ; context : Expected.t
+  ; source : A.Source.t
+  ; active : Draft.t
+  ; sources : (A.Source.t * Draft.t) list
+  }
+
 let failure code message = Error (P.Error.create code ~message ~retryable:false ())
 
 let check current =
@@ -337,7 +347,7 @@ let semantic client ~current ~context ~drafts target =
   Checked (result, diagnostics)
 ;;
 
-let run client ~current ~open_context ~drafts ~input =
+let with_source client ~current ~open_context ~drafts ~input ~f =
   let open Result.Let_syntax in
   let%bind () = check current in
   let%bind initial, basis = open_context () in
@@ -363,61 +373,134 @@ let run client ~current ~open_context ~drafts ~input =
       let sources = (source, active) :: rest in
       let context = Expected.of_view !context in
       let%bind () = check current in
-      let scan view =
-        let%bind () = check current in
-        let%bind request = Lexical.Request.create ~context ~source ~view in
-        Client.lexical client request
-      in
-      let%bind evidence, lexical, classification, provisional =
-        match input with
-        | Semantic (target, view) ->
-          let drafts =
-            List.map sources ~f:(fun (source, (draft : Draft.t)) ->
-              source, draft.contents)
-          in
-          (match semantic client ~current ~context ~drafts target with
-           | Error
-               ({ P.Error.code = Interrupted | Server_shutting_down; retryable = true; _ }
-                as error) -> Error error
-           | Error error ->
-             (match scan view with
-              | Ok result -> Ok (Scanned (result, Some error), Some result, None, None)
-              | Error _ -> Error error)
-           | Ok evidence ->
-             let lexical = Result.ok (scan view) in
-             let classification =
-               match evidence with
-               | Checked (Analyze.Failed { syntax; truncated_syntax; _ }, _) ->
-                 Some (Classification.syntax ~source syntax ~partial:truncated_syntax)
-               | Checked (Complete { capture; snapshot; validated_graph; _ }, _) ->
-                 Classification.certified
-                   client
-                   ~current
-                   ~source
-                   ~contents:active.contents
-                   ~lexical
-                   ~capture
-                   ~snapshot
-                   ~validated_graph
-               | Checked (Unavailable _, _) | Scanned _ -> None
-             in
-             let provisional =
-               match target, evidence with
-               | Project, Checked (Failed { phase = Parse { source = parsed; _ }; _ }, _)
-                 when A.Source.equal source parsed ->
-                 provisional client ~current ~context ~source target
-               | _ -> None
-             in
-             Ok (evidence, lexical, classification, provisional))
-        | Lexical view ->
-          let%map result = scan view in
-          Scanned (result, None), Some result, None, None
-      in
+      let result = f { client; current; input; context; source; active; sources } in
       if Client.is_current_context client context && current ()
-      then (
-        let editors =
-          List.map sources ~f:(fun (source, (draft : Draft.t)) -> draft.editor, source)
-        in
-        Ok { context; source; evidence; provisional; lexical; classification; editors })
+      then result
       else failure Interrupted "The analysis context changed.")
 ;;
+
+let analyze { client; current; input; context; source; active; sources } =
+  let open Result.Let_syntax in
+  let scan view =
+    let%bind () = check current in
+    let%bind request = Lexical.Request.create ~context ~source ~view in
+    Client.lexical client request
+  in
+  let%bind evidence, lexical, classification, provisional =
+    match input with
+    | Semantic (target, view) ->
+      let drafts =
+        List.map sources ~f:(fun (source, (draft : Draft.t)) -> source, draft.contents)
+      in
+      (match semantic client ~current ~context ~drafts target with
+       | Error
+           ({ P.Error.code = Interrupted | Server_shutting_down; retryable = true; _ } as
+            error) -> Error error
+       | Error error ->
+         (match scan view with
+          | Ok result -> Ok (Scanned (result, Some error), Some result, None, None)
+          | Error _ -> Error error)
+       | Ok evidence ->
+         let lexical = Result.ok (scan view) in
+         let classification =
+           match evidence with
+           | Checked (Analyze.Failed { syntax; truncated_syntax; _ }, _) ->
+             Some (Classification.syntax ~source syntax ~partial:truncated_syntax)
+           | Checked (Complete { capture; snapshot; validated_graph; _ }, _) ->
+             Classification.certified
+               client
+               ~current
+               ~source
+               ~contents:active.contents
+               ~lexical
+               ~capture
+               ~snapshot
+               ~validated_graph
+           | Checked (Unavailable _, _) | Scanned _ -> None
+         in
+         let provisional =
+           match target, evidence with
+           | Project, Checked (Failed { phase = Parse { source = parsed; _ }; _ }, _)
+             when A.Source.equal source parsed ->
+             provisional client ~current ~context ~source target
+           | _ -> None
+         in
+         Ok (evidence, lexical, classification, provisional))
+    | Lexical view ->
+      let%map result = scan view in
+      Scanned (result, None), Some result, None, None
+  in
+  let editors =
+    List.map sources ~f:(fun (source, (draft : Draft.t)) -> draft.editor, source)
+  in
+  Ok { context; source; evidence; provisional; lexical; classification; editors }
+;;
+
+module Assistance = struct
+  module Suggestions = A.Assistance.Assistance
+  module Query = A.Analysis.Query
+
+  let source (prepared : prepared) = prepared.source
+
+  let complete (prepared : prepared) ~byte_offset ~max_items =
+    let open Result.Let_syntax in
+    let%bind () = check prepared.current in
+    let%bind request =
+      Suggestions.Request.create
+        ~context:prepared.context
+        ~source:prepared.source
+        ~cursor_byte:byte_offset
+        ~max_items
+    in
+    Client.assist prepared.client request
+  ;;
+
+  type checked =
+    { prepared : prepared
+    ; capture : A.Analysis.Capture.t
+    ; snapshot : A.Analysis.Snapshot_id.t
+    ; validated_graph : Bytes.Digest.t
+    }
+
+  let query { prepared; capture; snapshot; validated_graph } ~byte_offset ~kind ~max_items
+    =
+    let open Result.Let_syntax in
+    let%bind () = check prepared.current in
+    let%bind request =
+      Query.Request.create
+        ~evidence:(Certified { capture; snapshot; validated_graph })
+        ~source:prepared.source
+        ~byte_offset
+        ~kind
+        ~max_items
+    in
+    Result.map (Client.query_semantics prepared.client request) ~f:Query.payload
+  ;;
+
+  let check (prepared : prepared) =
+    let open Result.Let_syntax in
+    let%bind () = check prepared.current in
+    match prepared.input with
+    | Lexical _ -> Ok None
+    | Semantic (target, _) ->
+      let%bind request = Analyze.Request.create ~context:prepared.context ~target in
+      let%map answer = Client.analyze prepared.client request in
+      (match answer with
+       | Complete { capture; snapshot; validated_graph; _ } ->
+         Some { prepared; capture; snapshot; validated_graph }
+       | Failed _ | Unavailable _ -> None)
+  ;;
+
+  let environment checked = A.Analysis.Capture.environment checked.capture
+
+  let type_at checked ~byte_offset =
+    match checked.prepared.input with
+    | Semantic (_, Chatml) ->
+      let open Result.Let_syntax in
+      let%bind answer = query checked ~byte_offset ~kind:Type_at ~max_items:1 in
+      (match answer with
+       | Type_result value -> Ok (Some value)
+       | _ -> failure Conflict "The host returned different symbol information.")
+    | Semantic (_, (Chatmd_authored | Chatmd_effective)) | Lexical _ -> Ok None
+  ;;
+end

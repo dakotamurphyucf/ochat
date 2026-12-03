@@ -11,6 +11,7 @@ module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
 module Theme = Desktop_theme
 module View = Gpuio.View
+module Assistance = Studio_editor_assistance
 
 let px = Length.px_exn
 let pc = Length.percent_exn
@@ -197,6 +198,53 @@ let source_tabs docs resources ~compact tabs active =
   |> Or_error.ok_exn
 ;;
 
+let assistance_controls editors assistance active =
+  let editable =
+    Option.bind active ~f:(fun tab ->
+      match Tab.origin tab with
+      | Working_copy -> Option.map (editor editors tab) ~f:(fun view -> tab, view)
+      | Captured _ -> None)
+  in
+  let command name label shortcuts request =
+    let id =
+      Command.Id.of_string ("ochat.studio.assistance." ^ name) |> Or_error.ok_exn
+    in
+    let on_invoke () =
+      Option.value_map editable ~default:Effect.Ignore ~f:(fun (tab, view) ->
+        Assistance.command assistance ~view tab request)
+    in
+    Command.create ~id ~label ~enabled:(Option.is_some editable) ~shortcuts ~on_invoke ()
+    |> Or_error.ok_exn
+  in
+  let complete =
+    Shortcut.create ~key:"space" ~modifiers:[ Control ] ~priority:Override ()
+    |> Or_error.ok_exn
+  in
+  let commands =
+    [ command "complete" "Show completions" [ complete ] Completions
+    ; command "information" "Show symbol info" [] Symbol_information
+    ]
+  in
+  let menu =
+    Option.map editable ~f:(fun _ ->
+      let items =
+        List.map commands ~f:(fun command -> Menu.Item.Command (Command.id command))
+      in
+      let menu = Menu.create ~label:"Assistance" items |> Or_error.ok_exn in
+      View.menu_button
+        ~key:(key "studio-source-assistance")
+        ~style:(css [ Min_height (px 32.); Margin_right (px 4.) ])
+        ~menu
+        ())
+  in
+  Command.Registry.create commands |> Or_error.ok_exn, menu
+;;
+
+let pointer_input =
+  let subscription = Input_region.Subscription.create Mouse_move () |> Or_error.ok_exn in
+  Input_region.Config.create ~label:"Source hover" [ subscription ] |> Or_error.ok_exn
+;;
+
 let render
       (editors : t)
       docs
@@ -207,6 +255,8 @@ let render
       ~trailing_tools
       ~developer_dock
       ~diagnostic
+      ~assistance
+      ~assistance_message
       ~open_copy
   =
   let tabs = if source_host_visible then Docs.tabs docs else [] in
@@ -215,6 +265,7 @@ let render
     Option.exists active ~f:(fun active -> Tab.id active = Tab.id tab)
   in
   let strip = source_tabs docs resources ~compact tabs active in
+  let commands, assistance_menu = assistance_controls editors assistance active in
   let empty =
     Option.some_if
       (List.is_empty tabs)
@@ -250,25 +301,43 @@ let render
                 ~label:(tab_name tab)
                 ~active:(is_active tab)
                 ~style:(css [ Grow 1.; Min_height (px 0.); Direction Column ])
-                [ Native.View.view
+                [ View.input_region
+                    ~key:(key "studio-source-input")
+                    ~config:pointer_input
                     ~style:
                       (css
-                         (Width (pc 100.)
-                          :: Grow 1.
-                          :: Min_height (px 105.)
-                          :: fill source_surface
-                          :: List.map
-                               (Theme.mono_style ~size:13.5 ~weight:400 ~tone:Primary)
-                               ~f:(function
-                               | Foreground _ -> Foreground (rgb 0xe2e4ed)
-                               | property -> property)))
-                    editor
+                         [ Grow 1.
+                         ; Min_height (px 105.)
+                         ; Width (pc 100.)
+                         ; Direction Column
+                         ])
+                    ~on_event:(function
+                      | Mouse_move { pressed_button = None; _ } ->
+                        Assistance.pointer assistance tab
+                      | _ -> Effect.Ignore)
+                    [ Native.View.view
+                        ~style:
+                          (css
+                             (Width (pc 100.)
+                              :: Grow 1.
+                              :: Min_height (px 105.)
+                              :: fill source_surface
+                              :: List.map
+                                   (Theme.mono_style ~size:13.5 ~weight:400 ~tone:Primary)
+                                   ~f:(function
+                                   | Foreground _ -> Foreground (rgb 0xe2e4ed)
+                                   | property -> property)))
+                        editor
+                    ]
                 ])
          | Some (Error _) | None -> None))
   in
-  View.column
+  View.command_scope
+    ~commands
     ~key:(key "studio-editor-area")
-    ~style:(css [ Grow 1.; Min_width (px 0.); Min_height (px 0.); fill base ])
+    ~style:
+      (css
+         [ Direction Column; Grow 1.; Min_width (px 0.); Min_height (px 0.); fill base ])
     ([ View.row
          ~key:(key "studio-tab-strip")
          ~style:
@@ -279,7 +348,9 @@ let render
               ; Border_bottom_width 1.
               ; Border_color rule
               ])
-         (Option.to_list leading_tool @ (strip :: trailing_tools))
+         (Option.to_list leading_tool
+          @ (strip :: Option.to_list assistance_menu)
+          @ trailing_tools)
      ]
      @ Option.to_list
          (Option.map active ~f:(fun tab ->
@@ -297,7 +368,12 @@ let render
               [ file_icon resources (Tab.label tab)
               ; Theme.text ~size:11. (Tab.label tab)
               ]))
-     @ [ editor; editor_status docs active ~diagnostic ]
+     @ [ editor
+       ; editor_status
+           docs
+           active
+           ~diagnostic:(Option.first_some diagnostic assistance_message)
+       ]
      @ Option.to_list developer_dock)
 ;;
 

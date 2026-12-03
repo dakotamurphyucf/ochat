@@ -151,10 +151,10 @@ let document_base context =
   | Project _ -> failure Conflict "The host returned a different document context."
 ;;
 
-let analyze_document client ~current ~request ~active ~validate =
+let with_document client ~current ~request ~active ~validate ~f =
   let open Result.Let_syntax in
   let%bind request = request in
-  Service.run
+  Service.with_source
     client
     ~current
     ~open_context:(fun () ->
@@ -164,6 +164,7 @@ let analyze_document client ~current ~request ~active ~validate =
       let%map () = validate base in
       to_draft active ~base, [])
     ~input:(document_input active)
+    ~f
 ;;
 
 let local runtime ~current f =
@@ -182,7 +183,7 @@ let local runtime ~current f =
       f client)
 ;;
 
-let local_document runtime ~current ~active =
+let local_document runtime ~current ~active ~f =
   local runtime ~current (fun client ->
     let request =
       Context.Open_request.create_supplied_document
@@ -190,7 +191,7 @@ let local_document runtime ~current ~active =
         ~default_environment:None
         ~contents:active.contents
     in
-    analyze_document client ~current ~request ~active ~validate:(fun _ -> Ok ()))
+    with_document client ~current ~request ~active ~validate:(fun _ -> Ok ()) ~f)
 ;;
 
 let observe_saved saved =
@@ -211,7 +212,7 @@ let registered_root client ~(root : Sources.Read.Root.t) ~current =
   | _ -> failure Workspace_unavailable "This Mac no longer offers the selected root."
 ;;
 
-let local_project runtime ~root ~saved ~current ~active ~related =
+let local_project runtime ~root ~saved ~current ~active ~related ~f =
   let open Result.Let_syntax in
   let%bind saved = observe_saved saved in
   let source_id member =
@@ -229,28 +230,35 @@ let local_project runtime ~root ~saved ~current ~active ~related =
       (* Match the complete selected inventory before sending any drafts. *)
       Studio_saved_project.open_for_analysis client ~root saved
     in
-    Service.run
+    Service.with_source
       client
       ~current
       ~open_context
       ~drafts:(workspace_drafts ~source_id ~active ~related)
-      ~input:(Semantic (A.Analysis.Target.project, Chatml)))
+      ~input:(Semantic (A.Analysis.Target.project, Chatml))
+      ~f)
 ;;
 
-let host_document client ~root ~environment ~current ~active =
+let host_document client ~root ~environment ~current ~active ~f =
   let request =
     Context.Open_request.create_host_document
       ~root
       ~member:active.path
       ~default_environment:environment
   in
-  analyze_document client ~current ~request ~active ~validate:(fun base ->
-    if same_bytes base active.baseline
-    then Ok ()
-    else failure Conflict "The selected host member differs from the editor backing.")
+  with_document
+    client
+    ~current
+    ~request
+    ~active
+    ~validate:(fun base ->
+      if same_bytes base active.baseline
+      then Ok ()
+      else failure Conflict "The selected host member differs from the editor backing.")
+    ~f
 ;;
 
-let local_project_document runtime ~root ~saved ~environment ~current ~active =
+let local_project_document runtime ~root ~saved ~environment ~current ~active ~f =
   let open Result.Let_syntax in
   let%bind saved = observe_saved saved in
   local runtime ~current (fun client ->
@@ -262,10 +270,10 @@ let local_project_document runtime ~root ~saved ~environment ~current ~active =
         Client.close_context client (Context.Close_request.create ~expected))
     in
     let%bind () = check current in
-    host_document client ~root:root.id ~environment ~current ~active)
+    host_document client ~root:root.id ~environment ~current ~active ~f)
 ;;
 
-let host selection ~current ~active ~related =
+let host selection ~current ~active ~related ~f =
   let open Result.Let_syntax in
   let%bind () = check current in
   let%bind () = Runtime.verify selection.runtime in
@@ -273,9 +281,9 @@ let host selection ~current ~active ~related =
   let client = Sources.authoring selection.sources in
   match selection.project with
   | None ->
-    host_document client ~root:selection.root.id ~environment:None ~current ~active
+    host_document client ~root:selection.root.id ~environment:None ~current ~active ~f
   | Some (_, _, environment) when is_chatmd active ->
-    host_document client ~root:selection.root.id ~environment ~current ~active
+    host_document client ~root:selection.root.id ~environment ~current ~active ~f
   | Some (project, target, environment) ->
     let open_context () =
       let%map capture =
@@ -289,12 +297,13 @@ let host selection ~current ~active ~related =
       Sources.Capture.context capture, Sources.Capture.sources capture
     in
     let namespace = Sources.Project.name project in
-    Service.run
+    Service.with_source
       client
       ~current
       ~open_context
       ~drafts:(workspace_drafts ~source_id:(source_id ~namespace) ~active ~related)
       ~input:(Semantic (A.Analysis.Target.project, Chatml))
+      ~f
 ;;
 
 let same_root (a : Sources.Read.Root.t) (b : Sources.Read.Root.t) =
@@ -322,9 +331,9 @@ let equal a b =
   | _ -> false
 ;;
 
-let run scope ~current ~active ~related =
+let with_source scope ~current ~active ~related ~f =
   match scope with
-  | Local_document runtime -> local_document runtime ~current ~active
+  | Local_document runtime -> local_document runtime ~current ~active ~f
   | Local_project { runtime; root; project; saved } ->
     if is_chatmd active
     then
@@ -335,11 +344,16 @@ let run scope ~current ~active ~related =
         ~environment:project.environment
         ~current
         ~active
-    else local_project runtime ~root ~saved ~current ~active ~related
+        ~f
+    else local_project runtime ~root ~saved ~current ~active ~related ~f
   | Host selected ->
     let open Result.Let_syntax in
-    let%bind result = host selected ~current ~active ~related in
+    let%bind result = host selected ~current ~active ~related ~f in
     let%bind () = Runtime.verify selected.runtime in
     let%map () = check current in
     result
+;;
+
+let run scope ~current ~active ~related =
+  with_source scope ~current ~active ~related ~f:Service.analyze
 ;;

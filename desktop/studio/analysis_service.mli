@@ -63,14 +63,50 @@ type t = private
     (** Exact native backing metadata paired with its admitted revision. *)
   }
 
-(** The latest context (including any partial overlay admission) is retired
-    before return. [open_context] transfers custody to [run] before [drafts]
-    binds editor bytes to exact captured source members. [current] is checked
-    before each new RPC. Already admitted requests settle normally. *)
-val run
+type prepared
+
+(** The latest context, including any partial overlay admission, is retired
+    before return. [open_context] transfers custody before [drafts] binds editor
+    bytes to exact captured source members. Use [prepared] only inside [f].
+    [current] is checked before each new RPC and at delivery. *)
+val with_source
   :  Agent_client.Authoring.t
   -> current:(unit -> bool)
   -> open_context:(unit -> (A.Context.t * 'basis, P.Error.t) result)
   -> drafts:(A.Context.t -> 'basis -> (Draft.t * Draft.t list, P.Error.t) result)
   -> input:input
-  -> (t, P.Error.t) result
+  -> f:(prepared -> ('a, P.Error.t) result)
+  -> ('a, P.Error.t) result
+
+val analyze : prepared -> (t, P.Error.t) result
+
+module Assistance : sig
+  module Suggestions = A.Assistance.Assistance
+  module Query = A.Analysis.Query
+
+  val source : prepared -> A.Source.t
+
+  (** The returned edits carry the exact authored source and replacement range.
+      Their scope is the current prepared source and its native observation. *)
+  val complete
+    :  prepared
+    -> byte_offset:int
+    -> max_items:int
+    -> (Suggestions.Result.t, P.Error.t) result
+
+  type checked
+
+  (** A live checked result, with the selected environment and exact input
+      owner used by the following point queries. [None] means no checked
+      evidence is available. Use only in the same [with_source] callback. *)
+  val check : prepared -> (checked option, P.Error.t) result
+
+  val environment : checked -> string
+
+  (** The legacy type query requires a compiler-owned point. An authored
+      position without an exact compiler mapping carries no type result. *)
+  val type_at
+    :  checked
+    -> byte_offset:int
+    -> (Query.Display.t Query.selected option, P.Error.t) result
+end

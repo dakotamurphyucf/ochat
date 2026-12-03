@@ -72,6 +72,8 @@ let render
       ~choose_folder
       ~origin
       ~problems
+      ~assistance
+      ~assistance_message
       (context : Workbench.context)
       resources
   =
@@ -176,6 +178,8 @@ let render
           ~trailing_tools
           ~developer_dock
           ~diagnostic:(if explorer_overlay then None else diagnostic)
+          ~assistance
+          ~assistance_message
           ~open_copy
       ]
     @ if inspector_inline then [ pane Pane.Inspector ~overlaid:false ] else []
@@ -243,6 +247,7 @@ let component studio ~window ~clock ~files graph =
   let editors = Studio_editor_view.component studio ~window graph in
   let analysis = Studio.analysis studio in
   let paint = Studio_problem_paint.create ~window analysis in
+  let assistance = Studio_editor_assistance.create ~window ~clock analysis in
   let expanded = Var.create false in
   let input =
     let%arr _sources = Studio.changes studio
@@ -252,7 +257,12 @@ let component studio ~window ~clock ~files graph =
   Cont.Edge.on_change
     input
     ~equal:(Option.equal Studio_analysis.equal_request)
-    ~callback:(Cont.return (Studio_analysis.submit analysis))
+    ~callback:
+      (Cont.return (fun input ->
+         Effect.Many
+           [ Studio_analysis.submit analysis input
+           ; Studio_editor_assistance.activate assistance input
+           ]))
     graph;
   let state =
     let%arr input = input
@@ -267,12 +277,18 @@ let component studio ~window ~clock ~files graph =
   Cont.Edge.on_change
     receipt
     ~equal:(Option.equal phys_equal)
-    ~callback:(Cont.return (Studio_problem_paint.update paint))
+    ~callback:
+      (Cont.return (fun receipt ->
+         Effect.Many
+           [ Studio_problem_paint.update paint receipt
+           ; Studio_editor_assistance.diagnostics assistance receipt
+           ]))
     graph;
   let%arr shown = Var.value panes
   and editors = editors
   and files = files
   and state = state
+  and assistance_message = Studio_editor_assistance.message assistance
   and shown_problems = Var.value expanded
   and _sources = Studio.changes studio
   and _documents = Docs.changes docs in
@@ -285,6 +301,8 @@ let component studio ~window ~clock ~files graph =
       ~files
       ~choose_folder:(fun () -> Studio.pick_local studio window)
       ~origin
+      ~assistance
+      ~assistance_message
       ~problems:(fun ~width ~window_height resources ->
         let actions =
           Studio_problem_actions.create analysis ~documents:docs ~window ~clock ~editors

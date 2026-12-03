@@ -138,6 +138,12 @@ let equal_request a b =
   && List.equal equal_observation a.related b.related
 ;;
 
+let active_editor request =
+  let active = request.active in
+  Option.map active.attachment ~f:(fun attachment ->
+    { tab = active.tab; guard = active.guard; attachment })
+;;
+
 let current input =
   Option.exists
     (request
@@ -147,6 +153,8 @@ let current input =
        ~authority_current:input.authority_current)
     ~f:(equal_request input)
 ;;
+
+let request_is_current = current
 
 let await_effect request =
   let result, resolved = Eio.Promise.create () in
@@ -205,7 +213,7 @@ let member (observation : observation) value =
          ())
 ;;
 
-let perform ~clock ~after_response input ~current:latest =
+let with_observed_sources ~clock input ~current:latest ~f =
   let open Result.Let_syntax in
   let current () = latest () && current input in
   let snapshot = snapshot ~clock ~current input.documents in
@@ -221,47 +229,57 @@ let perform ~clock ~after_response input ~current:latest =
       let%map member = member observation value in
       member :: found)
   in
-  let run () =
-    Authority.run input.scope ~current ~active:active_member ~related:related_members
-  in
-  let answer = run () in
-  let answer =
-    match answer with
-    | Error { P.Error.code = Server_shutting_down | Interrupted; retryable = true; _ }
-      when current () -> run ()
-    | _ -> answer
-  in
-  Result.iter answer ~f:after_response;
   let observed = (input.active, active) :: related in
+  let answer = f ~current ~active:active_member ~related:related_members in
   if
     current ()
     && List.for_all observed ~f:(fun (observation, _) ->
       Result.is_ok (snapshot observation ~mount_attempts:0))
     && current ()
-  then (
-    let%map result = answer in
-    let editors =
-      List.filter_map result.Service.editors ~f:(fun (baseline, source) ->
-        let open Option.Let_syntax in
-        let%bind observation, snapshot =
-          List.find observed ~f:(fun (observation, _) ->
-            P.Authoring.Source.equal baseline observation.baseline)
-        in
-        let%map attachment = Value.Snapshot.attachment snapshot in
-        ( source
-        , { tab = observation.tab; guard = Value.Snapshot.guard snapshot; attachment } ))
-    in
-    let highlights =
-      Option.value_map result.lexical ~default:Highlights.Unavailable ~f:(fun lexical ->
-        Highlights.lexical lexical ~source:result.source)
-    in
-    { result
-    ; editors
-    ; authority_current = input.authority_current
-    ; highlights
-    ; classified_highlights = Option.map result.classification ~f:Highlights.classified
-    })
+  then Result.map answer ~f:(fun result -> result, observed)
   else Error stale
+;;
+
+let with_source ~clock input ~current ~f =
+  with_observed_sources ~clock input ~current ~f:(fun ~current ~active ~related ->
+    Authority.with_source input.scope ~current ~active ~related ~f)
+  |> Result.map ~f:fst
+;;
+
+let perform ~clock ~after_response input ~current =
+  let open Result.Let_syntax in
+  let%map result, observed =
+    with_observed_sources ~clock input ~current ~f:(fun ~current ~active ~related ->
+      let run () = Authority.run input.scope ~current ~active ~related in
+      let answer =
+        match run () with
+        | Error { P.Error.code = Server_shutting_down | Interrupted; retryable = true; _ }
+          when current () -> run ()
+        | result -> result
+      in
+      Result.iter answer ~f:after_response;
+      answer)
+  in
+  let editors =
+    List.filter_map result.Service.editors ~f:(fun (baseline, source) ->
+      let open Option.Let_syntax in
+      let%bind observation, snapshot =
+        List.find observed ~f:(fun (observation, _) ->
+          P.Authoring.Source.equal baseline observation.baseline)
+      in
+      let%map attachment = Value.Snapshot.attachment snapshot in
+      source, { tab = observation.tab; guard = Value.Snapshot.guard snapshot; attachment })
+  in
+  let highlights =
+    Option.value_map result.lexical ~default:Highlights.Unavailable ~f:(fun lexical ->
+      Highlights.lexical lexical ~source:result.source)
+  in
+  { result
+  ; editors
+  ; authority_current = input.authority_current
+  ; highlights
+  ; classified_highlights = Option.map result.classification ~f:Highlights.classified
+  }
 ;;
 
 let create_using app ~clock ~after_response =

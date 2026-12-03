@@ -24,6 +24,8 @@ val render
   -> trailing_tools:Ochat_desktop_ui.Workbench.action Gpuio.View.t list
   -> developer_dock:Ochat_desktop_ui.Workbench.action Gpuio.View.t option
   -> diagnostic:string option
+  -> assistance:Studio_editor_assistance.t
+  -> assistance_message:string option
   -> open_copy:(unit -> Ochat_desktop_ui.Workbench.action)
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t
 

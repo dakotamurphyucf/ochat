@@ -52,6 +52,22 @@ val submit : t -> request option -> unit Bonsai.Effect.t
 val state : t -> request option -> state
 val is_current : t -> receipt -> bool
 
+(** The current retained source placement from this request. Caret and focus
+    are witnessed separately by its native assistance observation. *)
+val active_editor : request -> editor option
+
+val request_is_current : request -> bool
+
+(** Reuse the analysis request's source admission and current placement before
+    issuing assistance RPCs. The result is discarded if any participating
+    native source revision or attachment changes during the callback. *)
+val with_source
+  :  clock:_ Eio.Time.Mono.t
+  -> request
+  -> current:(unit -> bool)
+  -> f:(Service.prepared -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
+
 module For_testing : sig
   (** Delay a real typed reply before the native readback and delivery fence. *)
   val create
