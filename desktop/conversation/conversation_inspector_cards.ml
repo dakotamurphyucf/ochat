@@ -182,7 +182,12 @@ let pin_card ~resources (facts : Details.facts) =
     ~resources
     pinned
     ~label:"Pinned agent"
-    ~name:(identity_name facts.agent)
+    ~name:
+      (identity_name facts.agent
+       |> identified
+            ~style:(style [ Min_width (px 0.) ])
+            ~label:"Pinned agent source"
+            facts.agent)
     ~decoration
     ~icon:Bot
     [ workspace ]

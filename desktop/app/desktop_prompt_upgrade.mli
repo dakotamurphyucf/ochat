@@ -56,6 +56,11 @@ val own : unit -> owner
 val mount : owner -> t
 val observe : t -> access -> unit
 val row : t -> access -> row option
+
+(** A reviewed name can label only the adopted pin in a current authorized
+    projection. A receipt without a reviewed name may use a fresh exact catalog read. *)
+val pin_label : t -> access -> (P.Id.Prompt_revision.t * string) option
+
 val open_review : t -> access -> unit
 val form : t -> access -> form option
 val present : form -> presentation

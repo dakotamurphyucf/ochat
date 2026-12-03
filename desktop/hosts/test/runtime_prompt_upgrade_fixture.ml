@@ -195,6 +195,7 @@ let prepare ~sw env ~root ~prompt ~provider_requested daemon =
         (Jsonaf.to_string
            (`Object
                [ "session", P.Id.Session.to_json session_id
+               ; "agentName", `String definition.name
                ; "installed", P.Id.Prompt_revision.to_json original
                ; "target", P.Id.Prompt_revision.to_json target
                ]));

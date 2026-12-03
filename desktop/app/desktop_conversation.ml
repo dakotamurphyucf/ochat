@@ -1160,6 +1160,8 @@ let inspector t observation =
     Details.observe
       ~reference:(reference t)
       ~labels:t.owned.inspector_labels
+      ?pin_label:
+        (Desktop_prompt_upgrade.pin_label t.prompt_upgrade (prompt_upgrade_access t))
       ~host_name:(P.Session_ref.server_id (reference t), host_name t)
       observation
   in

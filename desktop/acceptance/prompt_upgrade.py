@@ -52,6 +52,11 @@ def drive(binary, directory, size, sandbox, endpoint, revisions, next_revision):
     def exact(label, role):
         return session.find(mac, label, role)
 
+    def settings_observed():
+        return (seen("Next request") and seen("synthetic")
+                and not seen("Reading host configuration…")
+                and not seen("Model configuration is unavailable from this host."))
+
     paired = False
     try:
         mac = Mac(child.pid, child)
@@ -77,7 +82,8 @@ def drive(binary, directory, size, sandbox, endpoint, revisions, next_revision):
         press(mac, child, "Session inspector")
         session.wait(lambda: session.enabled_button(mac, REVIEW)
                      and exact("Pinned revision " + revisions["installed"], "AXGroup")
-                     and seen("Next request"),
+                     and exact("Pinned agent source " + revisions["agentName"], "AXGroup")
+                     and settings_observed(),
                      "stopped owner and verified original pin", child)
         capture("review-available")
 
@@ -104,7 +110,9 @@ def drive(binary, directory, size, sandbox, endpoint, revisions, next_revision):
         press(mac, child, CONFIRM)
         session.wait(lambda: seen("Upgrade committed. History preserved.")
                      and exact("Pinned revision " + revisions["target"], "AXGroup")
-                     and seen("Stopped"), "stopped committed pin readback", child)
+                     and exact("Pinned agent source " + revisions["agentName"], "AXGroup")
+                     and seen("Stopped"), "stopped committed pin and source readback", child)
+        session.wait(settings_observed, "settled next-request configuration after upgrade", child)
         capture("upgrade-committed")
 
         press(mac, child, "Close inspector")
@@ -116,7 +124,9 @@ def drive(binary, directory, size, sandbox, endpoint, revisions, next_revision):
         press(mac, child, "Session inspector")
         session.wait(lambda: session.enabled_button(mac, REVIEW)
                      and exact("Pinned revision " + revisions["target"], "AXGroup")
-                     and exact("Catalog target " + subsequent_pin, "AXGroup"),
+                     and exact("Catalog target " + subsequent_pin, "AXGroup")
+                     and exact("Pinned agent source " + revisions["agentName"], "AXGroup")
+                     and settings_observed(),
                      "a subsequent catalog update becomes reviewable after the receipt", child)
         capture("next-review-available")
         press(mac, child, "Close inspector")
@@ -137,7 +147,7 @@ def drive(binary, directory, size, sandbox, endpoint, revisions, next_revision):
     return {"requestedContentSize": list(size), "windowDimensions": dimensions,
             "initialSafeFocus": True, "cancelRestoredFocus": True, "typedModeratorConsent": True,
             "newStoppedPin": True, "originalHistoryAndDraft": True,
-            "subsequentRevisionReviewable": True}
+            "sameAuthorizedSource": True, "subsequentRevisionReviewable": True}
 
 
 def main():

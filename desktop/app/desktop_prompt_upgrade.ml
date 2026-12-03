@@ -42,6 +42,7 @@ type catalog_target =
 type completion =
   { intent : Intent.t
   ; mutation : P.Mutation_result.t
+  ; catalog_name : string option
   }
 
 type owner =
@@ -137,12 +138,14 @@ let exact_review access source =
     && stopped now)
 ;;
 
-let target (source : source) (prompt : P.Prompt.t) =
+let catalog_entry (prompt : P.Prompt.t) =
   match prompt.enabled, prompt.availability, prompt.current_revision with
-  | true, Available, Some target
-    when not (P.Id.Prompt_revision.equal source.installed target) ->
-    Some { target; name = prompt.name }
+  | true, Available, Some target -> Some { target; name = prompt.name }
   | _ -> None
+;;
+
+let different_revision (source : source) (catalog : catalog_target) =
+  not (P.Id.Prompt_revision.equal source.installed catalog.target)
 ;;
 
 let stale_review =
@@ -177,7 +180,7 @@ let rec observe t (access : access) =
           (match result with
            | Error { code = Conflict; _ } -> ()
            | _ ->
-             t.observed <- Some (source, Option.bind (Result.ok result) ~f:(target source)));
+             t.observed <- Some (source, Option.bind (Result.ok result) ~f:catalog_entry));
           access.changed ())
         else observe t access))
   | Some _ -> ()
@@ -206,7 +209,11 @@ let observed t access source =
     if same_source access read source && access.can_review () then target else None)
 ;;
 
-let completion source { intent; mutation } =
+let observed_target t access source =
+  Option.filter (observed t access source) ~f:(different_revision source)
+;;
+
+let completion source { intent; mutation; catalog_name = _ } =
   if
     (not (Int.equal intent.generation source.session.generation))
     || not (P.Id.Prompt_definition.equal intent.prompt_id source.definition)
@@ -217,6 +224,21 @@ let completion source { intent; mutation } =
       || source.session.latest_event_sequence < mutation.latest_event_sequence)
   then Some Awaiting_readback
   else Option.some_if (P.Id.Prompt_revision.equal source.installed intent.target) Upgraded
+;;
+
+let pin_label t access =
+  let open Option.Let_syntax in
+  let%bind source = current access in
+  let%bind saved = t.owner.completion in
+  match completion source saved with
+  | Some Upgraded when access.can_review () ->
+    let current_catalog_name =
+      Option.bind (observed t access source) ~f:(fun catalog ->
+        Option.some_if (not (different_revision source catalog)) catalog.name)
+    in
+    Option.map (Option.first_some current_catalog_name saved.catalog_name) ~f:(fun name ->
+      source.installed, name)
+  | _ -> None
 ;;
 
 let pending access source =
@@ -234,7 +256,7 @@ let row t access =
       (match completed with
        | Some Awaiting_readback -> completed
        | _ ->
-         (match observed t access source with
+         (match observed_target t access source with
           | None -> completed
           | Some catalog ->
             let write = command (intent source catalog) ~allow_migration:false in
@@ -277,7 +299,7 @@ let open_review t access =
       match pending access source with
       | Some (_, intent) -> show intent None Check_original
       | None ->
-        Option.iter (observed t access source) ~f:(fun catalog ->
+        Option.iter (observed_target t access source) ~f:(fun catalog ->
           if
             stopped source
             && access.can_write (command (intent source catalog) ~allow_migration:false)
@@ -287,9 +309,9 @@ let open_review t access =
               t.reading <- false;
               if access.visible () && exact_review access source
               then (
-                let fresh = Option.bind (Result.ok result) ~f:(target source) in
+                let fresh = Option.bind (Result.ok result) ~f:catalog_entry in
                 t.observed <- Some (source, fresh);
-                match fresh with
+                match Option.filter fresh ~f:(different_revision source) with
                 | Some fresh when P.Id.Prompt_revision.equal catalog.target fresh.target
                   -> show (intent source fresh) (Some (source, fresh)) Review
                 | _ -> access.changed ())))))
@@ -328,8 +350,9 @@ let rejected error =
   Rejected message
 ;;
 
-let completion_from_session intent (session : P.Session.t) =
+let completion_from_session intent (session : P.Session.t) ~catalog_name =
   { intent
+  ; catalog_name = Some catalog_name
   ; mutation =
       { revision = session.revision
       ; latest_event_sequence = session.latest_event_sequence
@@ -337,7 +360,7 @@ let completion_from_session intent (session : P.Session.t) =
   }
 ;;
 
-let write t access form ~allow_migration =
+let write t access form ~catalog_name ~allow_migration =
   t.owner.running <- true;
   access.write
     (command form.intent ~allow_migration)
@@ -345,7 +368,8 @@ let write t access form ~allow_migration =
       t.owner.running <- false;
       match result with
       | Ok (Accepted session) ->
-        t.owner.completion <- Some (completion_from_session form.intent session)
+        t.owner.completion
+        <- Some (completion_from_session form.intent session ~catalog_name)
       | _ -> ())
     ~apply:(function
       | Ok (Accepted _) -> dismiss t access form
@@ -369,7 +393,10 @@ let check t access form =
         t.owner.running <- false;
         match result with
         | Ok (Committed (Session_mutation { mutation; _ })) ->
-          t.owner.completion <- Some { intent; mutation }
+          let catalog_name =
+            Option.map form.review ~f:(fun (_, catalog) -> catalog.name)
+          in
+          t.owner.completion <- Some { intent; mutation; catalog_name }
         | _ -> ())
       ~apply:(function
         | Ok (Committed (Session_mutation _)) -> dismiss t access form
@@ -402,14 +429,15 @@ let confirm t access form =
           then (
             match
               Result.bind reply ~f:(fun prompt ->
-                target basis prompt
+                catalog_entry prompt
+                |> Option.filter ~f:(different_revision basis)
                 |> Result.of_option
                      ~error:(P.Error.invalid_request "catalog target unavailable"))
             with
             | Ok catalog_now
               when unchanged ()
                    && P.Id.Prompt_revision.equal catalog.target catalog_now.target ->
-              write t access form ~allow_migration
+              write t access form ~catalog_name:catalog_now.name ~allow_migration
             | _ ->
               t.observed <- None;
               set t access form stale_review;
