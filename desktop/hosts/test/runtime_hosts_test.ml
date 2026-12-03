@@ -153,6 +153,7 @@ let provider_fixture ~sw:_ ~server_id =
 
 let with_http
       ?(post_stream = fun ~sw:_ ~inputs:_ -> failwith "unexpected provider network")
+      ?(configure = Fn.id)
       env
       ~root
       ~prompt
@@ -171,7 +172,7 @@ let with_http
       Daemon.start
         ~sw
         ~env
-        ~config:(Support.config root root prompt)
+        ~config:(configure (Support.config root root prompt))
         ~tool_dir:root
         ~home:root
         ~process_start_identity:None
@@ -1007,13 +1008,14 @@ let verify env =
             Ok ()))))
 ;;
 
-let serve ?post_stream env root =
+let serve ?post_stream ?configure env root =
   let prompt = Filename.concat root "named-runtime.chatmd" in
   save
     Eio.Path.(Eio.Stdenv.fs env / prompt)
     "<developer>Named runtime acceptance.</developer>";
   with_http
     ?post_stream
+    ?configure
     env
     ~root
     ~prompt
@@ -1026,6 +1028,38 @@ let serve ?post_stream env root =
        | "stop" -> ()
        | _ -> failwith "invalid fixture control"
        | exception End_of_file -> ())
+;;
+
+let serve_studio env root =
+  let working_copy = Filename.concat root "working-copy" in
+  let project_sources =
+    { Agent_server.Project_source_configuration.local_only with
+      external_roots = [ working_copy ]
+    }
+  in
+  let authoring_project_access : Agent_server.Authoring_project_access_configuration.t =
+    { read_grants =
+        [ { root = working_copy
+          ; principal_id = P.Id.Principal.of_string "pri_named_fixture" |> ok
+          ; authentication_kind = "synthetic.bearer"
+          }
+        ]
+    ; selections = []
+    }
+  in
+  let configure (config : Agent_server.Config.t) =
+    { config with
+      server =
+        { config.server with
+          project_sources = Some project_sources
+        ; authoring_project_access = Some authoring_project_access
+        }
+    }
+  in
+  let copy = Eio.Path.(Eio.Stdenv.fs env / working_copy) in
+  Eio.Path.mkdir ~perm:0o700 copy;
+  save Eio.Path.(copy / "review.chatml") "let source = \"Borrowed Studio document\"\n";
+  serve ~configure env root
 ;;
 
 let serve_conversation env root =
@@ -1115,6 +1149,8 @@ let () =
     match Array.to_list (Sys.get_argv ()) with
     | [ _ ] -> verify env
     | [ _; "--serve"; root ] when Filename.is_absolute root -> serve env root
+    | [ _; "--serve-studio"; root ] when Filename.is_absolute root ->
+      serve_studio env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->
       serve_conversation env root
     | [ _; "--repair-approval"; home; name ] when Filename.is_absolute home ->

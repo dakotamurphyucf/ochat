@@ -1,0 +1,89 @@
+(** Bounded native source ownership. Retained tabs render one unchanged
+    native view per open document in [tab_panel]. Selecting or hiding a pane
+    changes presentation only. No editable copy of the source is kept here. *)
+
+module Sources = Studio_workspace_sources.Workspace_sources
+module Native = Gpuio_eio.Editor_document
+
+type t
+
+type origin =
+  | Working_copy
+  | Captured of Sources.A.Context.Expected.t
+
+module Tab : sig
+  type t
+
+  val id : t -> int
+  val label : t -> string
+  val source : t -> Agent_protocol.Authoring.Source.t
+  val origin : t -> origin
+  val document : t -> Native.t
+  val status : t -> Gpuio.Editor_document.Status.t
+end
+
+val create : Gpuio_eio.App.t -> clock:_ Eio.Time.Mono.t -> t
+val changes : t -> int Bonsai.Cont.t
+val tabs : t -> Tab.t list
+
+(** Tabs that may remain hidden in the current workspace placement. Approval
+    loss immediately excludes their native subtree, even if a draft is held. *)
+val mountable_tabs : t -> Tab.t list
+
+val current : t -> Tab.t option
+val error : t -> string option
+val clear_error : t -> unit
+val has_dirty : t -> bool
+val confirm_quit : t -> bool Bonsai.Effect.t
+
+(** A copy's integer identity is assigned by its one workspace owner.
+    Files with the same source ID in separate copies get separate drafts. *)
+val open_source
+  :  t
+  -> copy:int
+  -> origin:origin
+  -> label:string
+  -> Sources.Source.t
+  -> still_current:(unit -> bool)
+  -> authorized:(unit -> bool)
+  -> unit Bonsai.Effect.t
+
+(** Show only the given authorized copy, retaining other drafts. *)
+val select_copy : t -> int option -> unit
+
+val select : t -> Tab.t -> unit Bonsai.Effect.t
+val selection_revision : t -> int
+val focus_request : t -> (int * int) option
+
+(** Focus only when the observed request is still active and the exact native
+    attachment is available. Mount delivery can span multiple UI frames. *)
+val focus_view
+  :  t
+  -> Gpuio_eio.App.Window.t
+  -> Native.View.t
+  -> id:int
+  -> request:int
+  -> unit Bonsai.Effect.t
+
+(** Close a clean tab after native detach. Dirty tabs retain the owner and
+    can reopen through their original copy. A changed revision remains open. *)
+val close : t -> Tab.t -> unit Bonsai.Effect.t
+
+(** A dirty close only hides after confirming the exact still-current native
+    revision. The pending request belongs to that tab and active copy. *)
+type close_request
+
+val pending_close : t -> close_request option
+val closing_tab : close_request -> Tab.t
+val cancel_close : t -> close_request -> unit Bonsai.Effect.t
+val keep_draft : t -> close_request -> unit Bonsai.Effect.t
+
+(** Reveal only in the active tab of the selected copy at the captured digest
+    and exact native attachment/revision. Also accepts a location from an
+    analysis of the current draft when its digest matches these exact bytes. *)
+val reveal
+  :  t
+  -> Tab.t
+  -> snapshot:Native.Snapshot.t
+  -> Chatml_source.Location.t
+  -> (Native.Snapshot.t, Native.Error.t) result Bonsai.Effect.t

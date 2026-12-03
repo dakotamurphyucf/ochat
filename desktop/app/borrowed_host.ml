@@ -13,6 +13,7 @@ type t =
   ; approval_id : Ochat_desktop_ui.Workbench.Route.Approval_id.t
   ; runtime : Runtime.t
   ; watching : unit -> bool
+  ; current : unit -> bool
   ; retire : unit -> unit
   }
 
@@ -20,6 +21,7 @@ let profile t = t.profile
 let origin t = t.origin
 let approval_id t = t.approval_id
 let runtime t = t.runtime
+let current t = t.current ()
 let retire t = t.retire ()
 
 let watch_unavailable () =
@@ -136,7 +138,16 @@ let run_scoped ~scope ~env ~store profile ~features ~watching ~still_selecting ~
           let origin = Desktop_session_pool.Origin.named_approval () in
           let approval_id = Ochat_desktop_ui.Workbench.Route.Approval_id.create () in
           let owner =
-            { env; store; profile; origin; approval_id; runtime; watching; retire }
+            { env
+            ; store
+            ; profile
+            ; origin
+            ; approval_id
+            ; runtime
+            ; watching
+            ; current = (fun () -> still_running () && watching ())
+            ; retire
+            }
           in
           Scope.Expert.enqueue scope (fun () ->
             if still_opening () then on_open owner else retire ());

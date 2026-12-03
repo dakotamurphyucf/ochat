@@ -25,6 +25,32 @@ Use sRGB interpolation for named mixtures. For example, 10% accent over transpar
 
 ## Entry, navigation and work area
 
+The desktop workspace opens source through an authorized Authoring connection
+to the selected runtime. Choose an admitted source root in Explorer, then a
+member of that root. An explicit Developer policy can grant local root reads
+and separate Project entry and environment selections. Opening a Project
+prepares the selected host context and presents its captured sources.
+
+Conversation Details opens Studio with the exact conversation return route.
+When the captured prompt has no authorized source binding, Studio prompts for
+an independent working copy. Return uses the original session incarnation and,
+for a named runtime, the original saved approval. The conversation keeps its
+captured prompt and script revisions.
+
+Studio retains up to eight native source documents across working copies. An
+open tab preserves native selection, scroll and undo while it stays mounted.
+A clean close releases its document. The dirty-close confirmation retains the
+exact draft in memory and lets the user reopen it from its original source.
+Opening, selecting and closing source tabs leave the host working-copy files
+untouched. The editor requires UTF-8 without NUL and reports when source bytes
+exceed its limit or the runtime denies a read.
+
+Project member reads and range reveals use the exact captured context, source
+identity and digest. A reveal also requires the active native document's
+observed revision and attachment. The current GPUIO source editor paints
+native line numbers with its own gutter palette, which the desktop's view
+colors cannot change.
+
 | Component | Geometry and appearance | Behavior, states and focus |
 | --- | --- | --- |
 | Studio route | The shell supplies a 54 top bar and 28 bottom status at the 1440 × 900 reference. With the 232-point app sidebar open, Studio occupies x232–1440 and y54–872. | The sidebar's **Agent Studio** and the command palette's **Agent Studio**, **Open Testing** and **Open ChatML REPL** enter directly. The latter two select their tool. A conversation's **Open Agent Studio** action and `/source` command preserve the host-qualified origin. **Browse Agent Studio** uses the direct entry when source access is unavailable. The origin is navigation state and survives file/pane changes. Revalidate authority on reads and on origin return. |

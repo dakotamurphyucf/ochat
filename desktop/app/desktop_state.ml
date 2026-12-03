@@ -46,6 +46,7 @@ type t =
   ; owned : Conversation.owned Pool.t
   ; mutable active : Conversation.t option
   ; drafts : Drafts.t
+  ; studio : Desktop_studio.t
   ; windows : Windows.t
   ; mutable route : Workbench.Route.t
   ; route_epoch : Pool.Selection.t
@@ -90,6 +91,7 @@ let create ~env ~app ~local_startup =
     ; owned
     ; active = None
     ; drafts
+    ; studio = Desktop_studio.create app ~clock:(Eio.Stdenv.mono_clock env)
     ; windows = Windows.create ()
     ; route = Library
     ; route_epoch = Pool.Selection.create ()
@@ -99,6 +101,7 @@ let create ~env ~app ~local_startup =
 ;;
 
 let changes t = Cont.Expert.Var.value t.changes
+let studio t = t.studio
 
 let active t reference =
   Option.filter t.active ~f:(fun mounted ->
@@ -602,6 +605,58 @@ let named_profile t mounted =
   |> Option.map ~f:(fun target -> Borrowed_host.profile target.host)
 ;;
 
+let studio_origin t mounted =
+  let open Option.Let_syntax in
+  let%bind generation = Conversation.generation mounted in
+  if not (current_session t mounted && Conversation.current mounted)
+  then None
+  else (
+    let reference = Conversation.reference mounted in
+    match t.route with
+    | Selected_conversation selected
+      when P.Session_ref.equal selected.reference reference
+           && Int.equal selected.generation generation -> Some selected
+    | Conversation expected when P.Session_ref.equal expected reference ->
+      Some { Route.reference; generation; approval = None }
+    | Library | Runtime_hosts | Studio _ | Conversation _ | Selected_conversation _ ->
+      None)
+;;
+
+let visit_studio t route =
+  let local =
+    Option.map t.host ~f:(fun host ->
+      Desktop_studio.Endpoint.create
+        ~name:"This Mac"
+        (Local_host.runtime host)
+        ~current:(fun () -> Option.exists t.host ~f:(phys_equal host)))
+  in
+  let preferred =
+    match route with
+    | Route.Studio { origin = Some { approval = Some approval; reference; generation } }
+      ->
+      Borrowed.find t.borrowed ~approval ~reference ~generation
+      |> Option.map ~f:(fun destination ->
+        let host = destination.Borrowed.host in
+        Desktop_studio.Endpoint.create
+          ~borrowed:true
+          ~name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
+          (Borrowed_host.runtime host)
+          ~current:(fun () ->
+            Borrowed_host.current host && Borrowed.is_current t.borrowed destination))
+    | Studio { origin = Some { approval = None; _ } } -> local
+    | Library | Runtime_hosts
+    | Studio { origin = None }
+    | Conversation _ | Selected_conversation _ -> None
+  in
+  let endpoints =
+    match local, preferred with
+    | Some local, Some other when not (Desktop_studio.Endpoint.equal local other) ->
+      [ local; other ]
+    | _ -> Option.to_list (Option.first_some local preferred)
+  in
+  Desktop_studio.visit t.studio route ~endpoints ~preferred
+;;
+
 let shown_named t =
   Option.bind (named_destination t) ~f:(fun target ->
     Option.map (active t target.reference) ~f:(fun mounted -> target.host, mounted))
@@ -628,6 +683,7 @@ let status t =
 ;;
 
 let borrowed_confirmed t host =
+  Desktop_studio.confirm_borrowed t.studio (Borrowed_host.runtime host);
   match shown_named t with
   | Some (current, mounted)
     when phys_equal current host && Option.is_none (Conversation.state mounted) ->
@@ -638,6 +694,7 @@ let borrowed_confirmed t host =
 ;;
 
 let borrowed_unavailable t error =
+  Desktop_studio.suspend_borrowed t.studio;
   Option.iter (shown_named t) ~f:(fun (_, mounted) ->
     if Option.is_some (Conversation.state mounted)
     then (
@@ -646,6 +703,7 @@ let borrowed_unavailable t error =
 ;;
 
 let borrowed_watch_failed t host error =
+  Desktop_studio.refresh_authority t.studio;
   match shown_named t with
   | Some (current, _) when phys_equal current host ->
     retire_view t;
@@ -654,6 +712,7 @@ let borrowed_watch_failed t host error =
 ;;
 
 let borrowed_revoked t host =
+  Desktop_studio.refresh_authority t.studio;
   match named_destination t with
   | Some selected when phys_equal host selected.host ->
     retire_view t;
@@ -1573,6 +1632,7 @@ let visit t ~window route =
   if not current
   then Effect.Ignore
   else (
+    let%bind () = visit_studio t route in
     match route with
     | Workbench.Route.Conversation _ | Selected_conversation _ -> select_current t ~window
     | Library -> Effect.of_thunk (fun () -> show_library t)
@@ -1590,7 +1650,11 @@ let quit_confirmation t =
   if Windows.confirming_quit t.windows
   then (
     let title, detail =
-      match has_owned_work t, Drafts.has_unsent t.drafts with
+      match
+        ( has_owned_work t
+        , Drafts.has_unsent t.drafts
+          || Desktop_studio.Documents.has_dirty (Desktop_studio.documents t.studio) )
+      with
       | true, true ->
         ( "Quit with local work and unsent drafts?"
         , "Quitting ends the runtime owned by this Mac app. Local work can be \
@@ -1621,9 +1685,14 @@ let confirm_quit t = Windows.confirm_quit t.windows
 let close_window t = Windows.close_window t.windows
 
 let request_quit t ~reveal =
+  let open Effect.Let_syntax in
+  let%bind source_drafts =
+    Desktop_studio.Documents.confirm_quit (Desktop_studio.documents t.studio)
+  in
   let needs_confirmation =
     has_owned_work t
     || Drafts.has_unsent t.drafts
+    || source_drafts
     || Library_organizer.in_flight (organizer t)
   in
   Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->

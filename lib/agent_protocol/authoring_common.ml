@@ -165,6 +165,7 @@ module Failure = struct
     | Invalid_position _ -> Protocol_error.equal_code code Protocol_error.Invalid_request
     | Source_unavailable | Environment_unavailable ->
       Protocol_error.equal_code code Protocol_error.Workspace_unavailable
+      || Protocol_error.equal_code code Protocol_error.Invalid_request
     | Work_limit -> Protocol_error.equal_code code Protocol_error.Resource_limit
     | Cancelled -> Protocol_error.equal_code code Protocol_error.Interrupted
     | Other -> false

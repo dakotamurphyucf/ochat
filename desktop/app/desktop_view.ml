@@ -316,12 +316,40 @@ let conversation t hosts window reference (context : Workbench.context) resource
           })
     in
     let state = Mounted.state mounted in
+    let inspector_rows = function
+      | Ochat_desktop_conversation.Conversation_inspector_state.Section.Details ->
+        Option.map (State.studio_origin t mounted) ~f:(fun origin ->
+          [ ( key "studio-source"
+            , Gpuio.View.column
+                ~style:(style [ Gap (px 8.) ])
+                [ Desktop_theme.text
+                    ~size:12.
+                    ~tone:Muted
+                    "Pinned source is unavailable. Choose an authorized working copy in \
+                     Studio."
+                ; Desktop_theme.button
+                    ~kind:Quiet
+                    ~label:"Open Agent Studio"
+                    ~on_press:(fun () ->
+                      Effect.bind
+                        (Effect.of_thunk (fun () -> State.studio_origin t mounted))
+                        ~f:(function
+                          | Some current
+                            when Workbench.Route.equal_selection origin current ->
+                            context.navigate (Studio { origin = Some origin })
+                          | Some _ | None -> Effect.Ignore))
+                    ()
+                ] )
+          ])
+      | Runs | Goals | Schedules | Skills | Recovery -> None
+    in
     Conversation.render
       ~layout:context.layout
       ~resources
       ~identity
       ~state
       ~inspector:(Mounted.inspector mounted state)
+      ~inspector_rows
       ~composer
       ~actions
       ~notice
@@ -343,6 +371,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let editors = exact_editors t window changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
+  let studio = Desktop_studio_view.component (State.studio t) ~window graph in
   let organizer = State.organizer t in
   let organize =
     Library_organizer_view.component
@@ -356,6 +385,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     let%arr _revision = changes
     and _hosts_revision = host_changes
     and editors = editors
+    and studio = studio
     and search = search in
     fun ~layout ~resources ->
       let library (context : Workbench.context) =
@@ -435,7 +465,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           Some
             (fun reference context ->
               conversation t hosts window reference context resources editors)
-      ; studio = None
+      ; studio = Some (fun ~origin context -> studio ~origin context resources)
       ; runtime_hosts =
           Some
             (fun context ->
@@ -461,6 +491,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   in
   let overlay =
     let%arr _revision = changes
+    and _studio_documents =
+      Desktop_studio.Documents.changes (Desktop_studio.documents (State.studio t))
     and name = name
     and host_overlay = host_overlay
     and organize = organize in
@@ -510,9 +542,12 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
-        (match organize layout resources with
+        (match Desktop_studio_view.close_sheet (State.studio t) ~compact with
          | Some _ as overlay -> overlay
-         | None -> host_overlay ~layout ~resources)
+         | None ->
+           (match organize layout resources with
+            | Some _ as overlay -> overlay
+            | None -> host_overlay ~layout ~resources))
   in
   Workbench.component
     ~app

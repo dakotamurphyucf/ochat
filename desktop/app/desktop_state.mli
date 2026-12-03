@@ -16,6 +16,8 @@ val create
   -> t
 
 val changes : t -> int Bonsai.Cont.t
+val studio : t -> Desktop_studio.t
+val studio_origin : t -> Desktop_conversation.t -> Workbench.Route.selection option
 val status : t -> string
 val workspace : t -> string option
 val local_host : t -> Local_host.t option
