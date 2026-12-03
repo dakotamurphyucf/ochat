@@ -585,7 +585,7 @@ let%expect_test
 ;;
 
 let%expect_test
-    "run reader filters before paging and binds cursors to current principal and scopes"
+    "run reader filters before paging and scopes current permission to the exact Run"
   =
   with_admitted_workflow ~f:(fun { Fixture.entry; reference; admitted; request; _ } ->
     let server_id = P.Session_ref.server_id reference in
@@ -626,7 +626,8 @@ let%expect_test
       in
       A.Run_state.commit index ~run ~receipt ~intent:None |> protocol_ok, run
     in
-    let with_own, _ = add_admitted actual_index (principal ()).id "reader-own" in
+    let with_own, own = add_admitted actual_index (principal ()).id "reader-own" in
+    let with_other, other = add_admitted with_own (principal ()).id "reader-other" in
     let with_foreign, foreign =
       add_admitted with_own (principal_with_id "pri_foreign_reader").id "reader-foreign"
     in
@@ -679,6 +680,85 @@ let%expect_test
       | Unavailable id -> P.Id.Run.equal id foreign.id
       | Available _ -> false
     in
+    let session_id = P.Session_ref.session_id reference in
+    let generation = actual_state.identity.generation in
+    let invocation =
+      let open Result.Let_syntax in
+      let%bind invocation =
+        P.Invocation.create
+          { id = P.Id.Invocation.create ()
+          ; session_id
+          ; generation
+          ; origin = External_adapter
+          ; provider_call_id = None
+          ; call_entry_id = None
+          ; parent_invocation = None
+          ; parent_job = None
+          ; tool_name = "fixture"
+          ; implementation_revision = "v1"
+          ; capability_fingerprint = String.make 64 'a'
+          ; input = `Null
+          ; created_at = own.created_at
+          ; deadline = None
+          }
+      in
+      let%bind invocation =
+        P.Invocation.capture_inference_origin invocation (Run own.id)
+      in
+      P.Invocation.dispatch invocation
+    in
+    let invocation = protocol_ok invocation in
+    let offer : P.Permission.t =
+      { id = P.Id.Permission.create ()
+      ; session_id
+      ; generation
+      ; owner = Invocation invocation.context.id
+      ; call_id = "fixture-call"
+      ; tool_name = "fixture"
+      ; invocation_display = "fixture()"
+      ; runtime_identity = None
+      ; rationale = None
+      ; effects = []
+      ; choices = [ Deny ]
+      ; created_at = own.created_at
+      ; expires_at = None
+      ; state = Pending
+      ; resolution = None
+      }
+    in
+    let read_permission observed (run : P.Run.t) =
+      let reader_state =
+        { reader_state with
+          run_state = Some with_other
+        ; lifecycle = { reader_state.lifecycle with observed }
+        ; invocations = [ invocation ]
+        ; permissions = [ offer ]
+        }
+      in
+      let service =
+        S.Run_read_service.create
+          reader_principal
+          ~server_id
+          ~read:(fun _ -> Ok reader_state)
+          ~pagination
+        |> protocol_ok
+      in
+      match
+        S.Run_read_service.lookup service { request with run_id = run.id } |> protocol_ok
+      with
+      | Unavailable _ -> failwith "visible run unavailable"
+      | Available view ->
+        let decoded =
+          P.Run_query.View.to_json view |> P.Run_query.View.of_json |> protocol_ok
+        in
+        decoded.current_permission
+    in
+    let waiting = P.Session.Waiting_for_permission offer.id in
+    let exact_permission =
+      Option.equal P.Id.Permission.equal (Some offer.id) (read_permission waiting own)
+    in
+    let unrelated_run = Option.is_none (read_permission waiting other) in
+    let retired_offer = Option.is_none (read_permission Idle own) in
     let cursor_scope_change =
       Result.is_error (S.Run_read_service.list (service (principal ())) next_request)
     in
@@ -692,12 +772,16 @@ let%expect_test
       [%sexp
         { filtered : bool
         ; foreign_unavailable : bool
+        ; exact_permission : bool
+        ; unrelated_run : bool
+        ; retired_offer : bool
         ; cursor_scope_change : bool
         ; cursor_principal_change : bool
         }]);
   [%expect
     {|
-    ((filtered true) (foreign_unavailable true) (cursor_scope_change true)
+    ((filtered true) (foreign_unavailable true) (exact_permission true)
+     (unrelated_run true) (retired_offer true) (cursor_scope_change true)
      (cursor_principal_change true))
     |}]
 ;;

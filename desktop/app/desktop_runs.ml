@@ -268,7 +268,8 @@ let cancellation_requested access ((_, _, basis) as scope) run =
     | Completed | Failed _ | Cancelled | Interrupted _ -> false)
 ;;
 
-let allowed_actions access ((_, fields, basis) as scope) (run : P.Run.t) =
+let allowed_actions access ((_, fields, basis) as scope) (view : P.Run_query.View.t) =
+  let run = view.run in
   if
     (not (Int.equal run.source.generation basis.generation))
     || not
@@ -278,12 +279,20 @@ let allowed_actions access ((_, fields, basis) as scope) (run : P.Run.t) =
   then []
   else (
     let approval =
-      List.find_map fields.P.Public.Snapshot.Fields.permissions ~f:(fun permission ->
-        Option.some_if
-          (P.Permission.equal_state permission.state Pending
-           && Int.equal permission.generation basis.generation
-           && owns run ~generation:basis.generation (approval_owner permission.owner))
-          (Approval permission.id))
+      match fields.session.observed_state with
+      | Waiting_for_permission id ->
+        List.find_map fields.permissions ~f:(fun permission ->
+          Option.some_if
+            (P.Id.Permission.equal permission.id id
+             && P.Permission.equal_state permission.state Pending
+             && Int.equal permission.generation basis.generation
+             && (Option.exists view.current_permission ~f:(P.Id.Permission.equal id)
+                 || owns
+                      run
+                      ~generation:basis.generation
+                      (approval_owner permission.owner)))
+            (Approval id))
+      | _ -> None
     in
     let operation =
       Option.bind (owned_operation scope run) ~f:(fun operation ->
@@ -325,7 +334,7 @@ let present t access =
               ; manual = List.mem t.owner.manual view.run.id ~equal:P.Id.Run.equal
               ; expanded = Option.exists t.expanded ~f:(P.Id.Run.equal view.run.id)
               ; cancellation_requested = cancellation_requested access scope view.run
-              ; actions = allowed_actions access scope view.run
+              ; actions = allowed_actions access scope view
               })
           in
           Rows
@@ -363,10 +372,8 @@ let act t access ~compact id action =
        | Some ((_, _, basis) as scope) ->
          (match current_run t scope id with
           | Some view
-            when List.mem
-                   (allowed_actions access scope view.run)
-                   action
-                   ~equal:equal_action ->
+            when List.mem (allowed_actions access scope view) action ~equal:equal_action
+            ->
             (match action with
              | Approval permission ->
                access.reveal_approval ~compact permission;

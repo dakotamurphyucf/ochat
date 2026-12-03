@@ -214,8 +214,12 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
              and seen("native_runs"), "the recovered Run ID and exact compiled-source receipt")
         capture("run-receipt-admitted")
         (daemon / "release-2").touch()
-        wait(lambda: enabled("Go to approval") and seen("Waiting for permission"),
-             "the actual permission owned by this Run")
+        def current_offer():
+            return faults.facts()["runs"].get(first, {}).get("current_permission")
+
+        wait(lambda: current_offer() and enabled("Go to approval")
+             and seen("Waiting for permission"), "the actual permission owned by this Run")
+        offer = current_offer()
         capture("run-waiting-approval")
         click("Go to approval")
         wait(lambda: enabled("Deny") and seen("append_to_file"),
@@ -225,7 +229,8 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         assert not any(daemon.rglob("never-approved-run.txt"))
 
         open_runs()
-        wait(lambda: terminal(0, "completed") and seen("Completed"), "terminal Workflow receipt")
+        wait(lambda: terminal(0, "completed") and seen("Completed") and not current_offer()
+             and not enabled("Go to approval"), "terminal Workflow receipt and retired permission")
         open_form()
         session.set_field(mac, EDITOR, "AXTextArea", SINGLE)
         click("Start run")
@@ -246,6 +251,9 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         assert original["params"]["session_id"] == second["params"]["session_id"]
         assert original["params"]["key"] != second["params"]["key"]
         assert len(facts["permissionAnswers"]) == len(facts["cancellations"]) == 1
+        answer = facts["permissionAnswers"][0]
+        assert answer["permission_id"] == offer and answer["choice"] == "deny"
+        assert answer["session_id"] == original["params"]["session_id"]
         second_run = facts["runs"][second["receipt"]["run_id"]]["run"]
         cancellation = facts["cancellations"][0]
         assert cancellation["session_id"] == second["params"]["session_id"]
