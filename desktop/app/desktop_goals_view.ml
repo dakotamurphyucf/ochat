@@ -109,14 +109,18 @@ let card model access ~compact (card : Model.card) =
   in
   let actions =
     List.map card.actions ~f:(fun action ->
-      let label =
-        match action with
-        | Hold -> "Hold goal"
-        | Start -> "Start goal work"
-        | Resume -> "Resume goal"
-        | Supply_input -> "Resume goal work"
-      in
-      create_button label (fun () -> Model.act model access card action))
+      let perform () = Model.act model access card action in
+      match action with
+      | Start ->
+        let label = "Start goal work" in
+        View.button
+          ~style:(Theme.button_style ~kind:Default ~compact)
+          ~accessible_name:label
+          ~on_click:(fun () -> Effect.of_thunk perform)
+          ("▷  " ^ label)
+      | Hold -> create_button "Hold goal" perform
+      | Resume -> create_button "Resume goal" perform
+      | Supply_input -> create_button "Resume goal work" perform)
     @
     match row.run with
     | Observed _ ->
