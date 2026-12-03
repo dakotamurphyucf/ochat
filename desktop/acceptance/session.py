@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify native local sessions using the extracted workbench and loopback inference."""
+"""Qualify installed local and named sessions with isolated host fixtures."""
 
 import argparse
 from contextlib import contextmanager
@@ -854,12 +854,21 @@ def main():
                           help="Find exact matches in the selected bounded conversation")
     scenario.add_argument("--session-commands", action="store_true",
                           help="Check the shared launcher and composer on a real selection")
+    scenario.add_argument("--command-center", action="store_true",
+                          help="Qualify the representative named command center")
+    parser.add_argument("--runtime-fixture", type=embedded_cli_path,
+                        help="Use the exact named runtime fixture in command-center mode")
     parser.add_argument("--size", action="append",
                         help="Capture one width x height for local review, e.g. 768x700")
     args = parser.parse_args()
+    if args.command_center and (args.runtime_fixture is None or args.embedded_cli is None):
+        parser.error("--command-center requires --runtime-fixture and --embedded-cli")
+    if not args.command_center and args.runtime_fixture is not None:
+        parser.error("--runtime-fixture requires --command-center")
     check_host()
     cli = resolve_embedded_cli(args.embedded_cli)
     fixture_digest = digest(cli) if args.embedded_cli is not None else None
+    runtime_digest = digest(args.runtime_fixture) if args.command_center else None
     sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
     from test_agent_chat import Mac
 
@@ -889,11 +898,17 @@ def main():
         from conversation_find import drive as exercise
     elif args.session_commands:
         from session_commands import drive as exercise
+    elif args.command_center:
+        from command_center import drive as exercise
+        if not args.size:
+            dimensions = ((1440, 900),)
     else:
         exercise = drive_background if args.background else drive
     for size in dimensions:
         with serving() as (endpoint, arrivals):
             options = {"context": True} if args.context_windows else {}
+            if args.command_center:
+                options["fixture"] = args.runtime_fixture
             cases.append(exercise(binary, output, endpoint, arrivals, size, sandbox, cli=cli, **options))
     receipt = {
         "outcome": "pass", "revision": manifest["revision"], "artifactSha256": manifest["artifactSha256"],
@@ -903,6 +918,10 @@ def main():
         if digest(cli) != fixture_digest:
             raise ValueError("The supplied fixture CLI changed during the session scenario")
         receipt["fixtureCliSha256"] = fixture_digest
+    if runtime_digest is not None:
+        if digest(args.runtime_fixture) != runtime_digest:
+            raise ValueError("The supplied runtime fixture changed during the command-center scenario")
+        receipt.update(workflow="command-center", runtimeFixtureSha256=runtime_digest)
     write_json(output / "session.json", receipt)
 
 

@@ -1422,7 +1422,9 @@ let serve_conversation
       ?prompt_source
       ?tool_approval
       ?hold
+      ?(history_receipts = fun _ -> [])
       ?control
+      ?before_listening
       ?daemon_env
       ?daemon_options
       env
@@ -1487,28 +1489,38 @@ let serve_conversation
       ]
       |> Stdlib.List.to_seq
     | None ->
-      let text = sprintf "Borrowed host completed operation %d." operation in
-      let message : Res.Output_message.t =
-        { role = Assistant
-        ; id = sprintf "borrowed-fixture-message-%d" operation
-        ; status = "completed"
-        ; content = [ { annotations = []; text; _type = "output_text" } ]
-        ; phase = None
-        ; _type = "message"
-        }
+      let texts =
+        match history_receipts operation with
+        | [] -> [ sprintf "Borrowed host completed operation %d." operation ]
+        | receipts -> receipts
       in
-      let item = Res.Response_stream.Item.Output_message message in
-      [ Res.Response_stream.Output_item_added
-          { item; output_index = 0; type_ = "response.output_item.added" }
-      ; Output_text_delta
-          { item_id = message.id
-          ; output_index = 0
-          ; content_index = 0
-          ; delta = text
-          ; type_ = "response.output_text.delta"
+      List.concat_mapi texts ~f:(fun output_index text ->
+        let id =
+          if Int.equal output_index 0
+          then sprintf "borrowed-fixture-message-%d" operation
+          else sprintf "borrowed-fixture-message-%d-%d" operation output_index
+        in
+        let message : Res.Output_message.t =
+          { role = Assistant
+          ; id
+          ; status = "completed"
+          ; content = [ { annotations = []; text; _type = "output_text" } ]
+          ; phase = None
+          ; _type = "message"
           }
-      ; Output_item_done { item; output_index = 0; type_ = "response.output_item.done" }
-      ]
+        in
+        let item = Res.Response_stream.Item.Output_message message in
+        [ Res.Response_stream.Output_item_added
+            { item; output_index; type_ = "response.output_item.added" }
+        ; Output_text_delta
+            { item_id = id
+            ; output_index
+            ; content_index = 0
+            ; delta = text
+            ; type_ = "response.output_text.delta"
+            }
+        ; Output_item_done { item; output_index; type_ = "response.output_item.done" }
+        ])
       |> Stdlib.List.to_seq
   in
   serve
@@ -1517,8 +1529,24 @@ let serve_conversation
     ?profile
     ?prompt_source
     ?control
+    ?before_listening
     ?daemon_env
     ?daemon_options
+    env
+    root
+;;
+
+let serve_command_center env root =
+  let module Fixture = Runtime_command_center_fixture in
+  let fixture = Fixture.create ~root:Eio.Path.(Eio.Stdenv.fs env / root) in
+  serve_conversation
+    ~profile:Fixture.profile
+    ~prompt_source:Fixture.prompt_source
+    ~tool_approval:(Fixture.tool_approval fixture)
+    ~hold:Fixture.hold
+    ~history_receipts:Fixture.history_receipts
+    ~before_listening:(fun ~sw:_ -> Fixture.observe fixture)
+    ~control:(Fixture.control fixture)
     env
     root
 ;;
@@ -1747,6 +1775,8 @@ let () =
       serve_skills env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->
       serve_conversation env root
+    | [ _; "--serve-command-center"; root ] when Filename.is_absolute root ->
+      serve_command_center env root
     | [ _; "--serve-recovery-chooser"; root ] when Filename.is_absolute root ->
       serve_recovery_chooser env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->
