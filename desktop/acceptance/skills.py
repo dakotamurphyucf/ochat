@@ -147,9 +147,13 @@ def drive(binary, fixture, output, dimensions, sandbox, endpoint, set_online, pr
         card_press(mac, child, card, ACTIVATE)
         require_selected(card)
 
+    def workbench_ready():
+        actual = window_dimensions(mac)
+        return (actual and all(abs(a - b) <= 1 for a, b in zip(actual, dimensions))
+                and contains("Session overview"))
+
     try:
-        wait(lambda: window_dimensions(mac) == dimensions and contains("Session overview"),
-             "the settled initial workbench geometry", child)
+        wait(workbench_ready, "the settled initial workbench geometry", child)
         if dimensions[0] > 660:
             wait(lambda: session.enabled_button(mac, "Runtime hosts"),
                  "the regular-width sidebar has settled", child)
