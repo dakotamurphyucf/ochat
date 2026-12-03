@@ -288,13 +288,16 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
                        and row["params"]["run_id"] == run_id for row in facts["lookups"])
 
             reader = output / "reader.token"
-            write_credential(reader, runtime_hosts.CREDENTIALS["read"])
+            # This credential retains transcript and Run visibility for the
+            # same principal. Only the approval and writer grants change.
+            write_credential(reader, "fixture-daemon-goals-reader")
             pair(READER, endpoint, reader)
             parent_in_library(READER)
             wait(lambda: seen(READER) and not session.find(mac, "Message", "AXTextArea"),
                  "same session under the separate read-only approval")
             tab_runs()
             assert not enabled("New run") and not enabled("Open child Run")
+            assert not enabled("Check fresh Run receipt") and not seen("Original fresh Run")
             assert not seen(run_id) and not seen(child_id)
             capture("foreign-approval")
             session.dock_quit(Mac, binary, child)
