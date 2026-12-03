@@ -1446,6 +1446,92 @@ let lookup_expression state env types ~span name =
   inferred
 ;;
 
+let differs_by_one_character left right =
+  let shorter, longer =
+    if String.length left <= String.length right then left, right else right, left
+  in
+  let short_length = String.length shorter in
+  let long_length = String.length longer in
+  let rec find_difference index =
+    if index = short_length || not (Char.equal shorter.[index] longer.[index])
+    then index
+    else find_difference (index + 1)
+  in
+  if long_length - short_length > 1
+  then false
+  else (
+    let difference = find_difference 0 in
+    if difference = short_length
+    then long_length > short_length
+    else (
+      let next =
+        if Int.equal short_length long_length then difference + 1 else difference
+      in
+      let offset = long_length - short_length in
+      let rec suffix_matches index =
+        index = short_length
+        || (Char.equal shorter.[index] longer.[index + offset]
+            && suffix_matches (index + 1))
+      in
+      suffix_matches next))
+;;
+
+let missing_configured_member
+      (state : infer_state)
+      ~receiver
+      ~receiver_type
+      ~label
+      ~message
+  =
+  let open Option.Let_syntax in
+  let%bind source = state.source in
+  let%bind frame = state.semantic in
+  let%bind exports =
+    match
+      ( Hashtbl.find state.configured_annotations (span_to_key receiver)
+      , resolve_bound_type ~checkpoint:(fun () -> checkpoint state) receiver_type )
+    with
+    | Some (Value_read origin), Module (Row (exports, Empty_row))
+      when List.is_empty (Configured_lookup.Origin.member_path origin) -> Some exports
+    | _ -> None
+  in
+  let spelling = Syntax_name.name label in
+  if String.length spelling > 63 || Map.length exports > 128 || Map.mem exports spelling
+  then None
+  else (
+    let%bind replacement =
+      Map.fold_until
+        exports
+        ~init:None
+        ~f:(fun ~key:name ~data:_ candidate ->
+          checkpoint state;
+          if String.length name <= 64 && differs_by_one_character spelling name
+          then (
+            match candidate with
+            | None -> Continue (Some name)
+            | Some _ -> Stop None)
+          else Continue candidate)
+        ~finish:Fn.id
+    in
+    let%bind location =
+      Semantic.named
+        (Semantic.Frame.recorder frame)
+        (Semantic.Frame.unit frame)
+        ~role:Field_label
+        label
+        ~checkpoint:state.checkpoint
+      |> Result.ok
+      |> Option.join
+    in
+    let%map site =
+      Chatml.Chatml_owned_source.site
+        source
+        (Chatml_source.Location.span location)
+        ~checkpoint:state.checkpoint
+    in
+    Chatml_diagnostic.missing_module_member ~site ~replacement message)
+;;
+
 let type_lookup state env =
   Option.map state.configured ~f:(fun configured ->
     Configured_resolution.type_lookup configured ~env)
@@ -2516,12 +2602,25 @@ and infer_expr (state : infer_state) (env : tenv) (types : type_env) expr =
         let obj_ty = infer_expr state env types obj in
         let field_ty = new_var state state.shared.current_lvl in
         let tail_row = new_var state state.shared.current_lvl in
-        unify
-          state
-          obj_ty
-          (Field_receiver
-             ( new_var state state.shared.current_lvl
-             , Row (Env.singleton (Syntax_name.name lbl) field_ty, tail_row) ));
+        (try
+           unify
+             state
+             obj_ty
+             (Field_receiver
+                ( new_var state state.shared.current_lvl
+                , Row (Env.singleton (Syntax_name.name lbl) field_ty, tail_row) ))
+         with
+         | Type_error message as error ->
+           (match
+              missing_configured_member
+                state
+                ~receiver:obj.span
+                ~receiver_type:obj_ty
+                ~label:lbl
+                ~message
+            with
+            | Some diagnostic -> raise (Type_diagnostic diagnostic)
+            | None -> raise error));
         Option.iter state.semantic ~f:(fun frame ->
           let member =
             Option.bind state.semantic_members ~f:(fun table ->

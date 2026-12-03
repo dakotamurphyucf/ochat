@@ -38,6 +38,7 @@ type t =
   ; span : Source.span option
   ; site : Site.t option
   ; related : Related.t list
+  ; member_replacement : string option [@sexp.option]
   }
 [@@deriving sexp_of]
 
@@ -47,7 +48,16 @@ let create ?span ?site ?(related = []) message =
     | Some site -> Some (Captured.Location.span (Site.location site))
     | None -> span
   in
-  { message = bounded message; span; site; related = List.take related max_related }
+  { message = bounded message
+  ; span
+  ; site
+  ; related = List.take related max_related
+  ; member_replacement = None
+  }
+;;
+
+let missing_module_member ~site ~replacement message =
+  { (create ~site message) with member_replacement = Some replacement }
 ;;
 
 let with_fallback t site =

@@ -110,6 +110,38 @@ let site =
   A.Site.create ~native ~projection:(Some (A.Site.Approximate_declaration authored)) |> ok
 ;;
 
+let%test_unit "member repair uses the exact primary source and validates spelling" =
+  let exact = A.Site.create ~native ~projection:(Some (Authored_exact authored)) |> ok in
+  let diagnostic site =
+    A.Diagnostic.create ~message:"unknown member" ~site ~related:[] |> ok
+  in
+  let with_repair =
+    A.Diagnostic.with_member_repair (diagnostic (Some exact)) ~replacement:"value" |> ok
+  in
+  let decoded = A.Diagnostic.of_json (A.Diagnostic.to_json with_repair) |> ok in
+  let repair = A.Diagnostic.repair decoded |> Option.value_exn in
+  let repaired = A.Diagnostic.Repair.range repair in
+  assert (P.Authoring.Source.equal document (A.Byte_range.source repaired));
+  assert (Int.equal (A.Byte_range.start_byte authored) (A.Byte_range.start_byte repaired));
+  assert (Int.equal (A.Byte_range.end_byte authored) (A.Byte_range.end_byte repaired));
+  assert (String.equal "value" (A.Diagnostic.Repair.replacement repair));
+  let empty = A.Byte_range.create ~source:script ~start_byte:0 ~end_byte:0 |> ok in
+  let empty_site = A.Site.create ~native:empty ~projection:None |> ok in
+  List.iter [ None; Some site; Some empty_site ] ~f:(fun site ->
+    assert (
+      Result.is_error
+        (A.Diagnostic.with_member_repair (diagnostic site) ~replacement:"value")));
+  match A.Diagnostic.to_json (diagnostic (Some exact)) with
+  | `Object fields ->
+    List.iter
+      [ `String ""; `String "bad;name"; `String "0value"; `Null ]
+      ~f:(fun spelling ->
+        assert (
+          Result.is_error
+            (A.Diagnostic.of_json (`Object (("member_replacement", spelling) :: fields)))))
+  | _ -> assert false
+;;
+
 let empty_members = A.Query.Available { A.Query.items = []; truncated = false }
 
 let binding name selected_signature value_members =

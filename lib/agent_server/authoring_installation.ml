@@ -230,7 +230,9 @@ let available_features (t : t) =
   List.concat
     [ (if t.policy.core then [ P.Authoring.Features.core ] else [])
     ; (if Option.is_some t.upload then [ P.Authoring.Features.bundle ] else [])
-    ; (if Option.is_some t.semantic then [ P.Authoring.Features.semantic ] else [])
+    ; (if Option.is_some t.semantic
+       then [ P.Authoring.Features.semantic; P.Authoring.Features.diagnostic_repairs ]
+       else [])
     ; (match t.policy.assistance with
        | None -> []
        | Some assistance ->

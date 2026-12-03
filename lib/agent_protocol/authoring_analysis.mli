@@ -168,8 +168,8 @@ module Diagnostic : sig
 
   type t
 
-  (** Actual Chatml_diagnostic has a message, optional owned site and related
-      sites, not a severity or machine code. A missing site is distinct from a
+  (** A diagnostic carries a message, optional owned site and related sites.
+      A missing site is distinct from a
       zero-width site; no legacy unowned span becomes a source claim. *)
   val create
     :  message:string
@@ -180,6 +180,20 @@ module Diagnostic : sig
   val message : t -> string
   val site : t -> Site.t option
   val related : t -> Related.t list
+
+  module Repair : sig
+    type t
+
+    val range : t -> Byte_range.t
+    val replacement : t -> string
+  end
+
+  (** Adds a bounded member spelling to the exact primary site. The repair
+      addresses the authored projection when supplied. Missing, empty,
+      approximate and unresolved external sites cannot carry an edit. *)
+  val with_member_repair : t -> replacement:string -> (t, Error.t) result
+
+  val repair : t -> Repair.t option
   val to_json : t -> Jsonaf.t
   val of_json : Jsonaf.t -> (t, Error.t) result
 end

@@ -205,6 +205,7 @@ let analyze_document
       ~actor
       ~script_id
       ~checked_template
+      ~diagnostic_repairs
       ~checkpoint
       ~set_final_check
   =
@@ -345,6 +346,7 @@ let analyze_document
                   ~retained
                   ~script
                   ~selected_build
+                  ~diagnostic_repairs
                   ~env:t.env
                   ~contract:(Selection.Selected.contract selected)
                   ~checked_template
@@ -354,6 +356,12 @@ let analyze_document
 
 let analyze t ~actor ~connection request =
   let expected = Analysis.Analyze.Request.context request in
+  let diagnostic_repairs =
+    Option.exists (Connection_context.authoring_negotiation connection) ~f:(fun lease ->
+      Connection_context.Authoring_negotiation.selected
+        lease
+        P.Authoring.Features.diagnostic_repairs)
+  in
   let borrowed_index = ref None in
   let borrowed_identity = ref None in
   let final_check = ref (fun () -> Ok ()) in
@@ -397,6 +405,7 @@ let analyze t ~actor ~connection request =
               current
               ~env:t.env
               ~build_limits:t.project_build_limits
+              ~diagnostic_repairs
               ~checked_template:
                 (Analysis.Analyze.Request.prepare_checked_template request)
               ~template_limits:t.checked_template_limits
@@ -407,6 +416,7 @@ let analyze t ~actor ~connection request =
               current
               ~actor
               ~script_id
+              ~diagnostic_repairs
               ~checked_template:
                 (Analysis.Analyze.Request.prepare_checked_template request)
               ~checkpoint:charge
