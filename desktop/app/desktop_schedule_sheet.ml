@@ -5,6 +5,7 @@ open Ochat_desktop_ui
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
 module Input = Gpuio_eio.Text_input
+module Number = Gpuio_eio.Number_input
 module Form = Desktop_schedule_form
 module Model = Desktop_schedules
 module Review = Model.Review
@@ -13,6 +14,10 @@ module Validation = Form.Validation
 module P = Agent_protocol
 module Calendar = Form.Rules.Calendar
 module Theme = Desktop_theme
+
+type editor =
+  | Text of Input.t
+  | Policy_number of Number.t
 
 let px = Length.px_exn
 let style = Style.create_exn
@@ -35,7 +40,7 @@ let prompt = function
   | Grace -> "Grace period (ms)", "Milliseconds"
 ;;
 
-let config field ~read_only =
+let config_text field ~read_only =
   let label, placeholder = prompt field in
   let multiline = Field.equal field Message in
   Text_input.Config.create
@@ -48,6 +53,78 @@ let config field ~read_only =
     ~read_only
     ()
   |> Or_error.ok_exn
+;;
+
+let grace_domain =
+  let max = Int64.(to_float (max_value / 1_000_000L)) in
+  Numeric.Domain.create ~min:0. ~max ~step:16. |> Or_error.ok_exn
+;;
+
+let catch_up_domain = Numeric.Domain.create ~min:1. ~max:32. ~step:1. |> Or_error.ok_exn
+
+let number_config field ~read_only =
+  let label, placeholder = prompt field in
+  let domain = if Field.equal field Grace then grace_domain else catch_up_domain in
+  Number_input.Config.create
+    ~domain
+    ~label
+    ~placeholder
+    ~step_controls:Hidden
+    ~step_mode:Application
+    ~read_only
+    ()
+  |> Or_error.ok_exn
+;;
+
+let number_commands ~dismiss =
+  let command name label chord on_invoke =
+    let id = Command.Id.of_string ("ochat.schedule." ^ name) |> Or_error.ok_exn in
+    let shortcut =
+      Shortcut.create ~key:chord ~priority:Override ~text_input:Always ()
+      |> Or_error.ok_exn
+    in
+    Command.create ~id ~label ~shortcuts:[ shortcut ] ~on_invoke () |> Or_error.ok_exn
+  in
+  (* Policy fields are validated from exact integer drafts. The native numeric
+     step grid is for presentation and must not normalize Return or a step. *)
+  [ command "keep-policy-draft" "Keep schedule value" "enter" (fun () -> Effect.Ignore)
+  ; command "dismiss-policy-field" "Dismiss schedule" "escape" dismiss
+  ]
+  |> Command.Registry.create
+  |> Or_error.ok_exn
+;;
+
+let create_editor window field ~read_only graph =
+  let open Cont.Let_syntax in
+  let kind =
+    let%arr field = field in
+    match field with
+    | Field.Grace | Catch_up -> 1
+    | _ -> 0
+  in
+  Cont.switch
+    ~match_:kind
+    ~branches:2
+    ~with_:(fun branch graph ->
+      let config configure =
+        let%arr field = field
+        and read_only = read_only in
+        configure field ~read_only
+      in
+      if Int.equal branch 0
+      then (
+        let%arr editor = Input.create window ~config:(config config_text) graph in
+        Text editor)
+      else (
+        let%arr editor =
+          Number.create
+            window
+            ~config:(config number_config)
+            ~initial:Number_input.Value.empty
+            graph
+        in
+        Policy_number editor))
+    graph
 ;;
 
 let warning message =
@@ -79,31 +156,50 @@ let feedback issues ~for_scope =
     if for_scope issue.scope then Some (warning issue.message) else None)
 ;;
 
-let input model access review editors ~compact ~issues field =
+let input model access review editors ~compact ~issues ~dismiss field =
   let name, _ = prompt field in
   Option.map (Map.find editors field) ~f:(fun editor ->
     let input_style = New_session.input_style ~compact in
-    let input_style =
-      if Field.equal field Message
-      then Style.merge [ input_style; style [ Min_height (px 91.) ] ]
-      else input_style
+    let initial_text = Form.text (Review.draft review) field in
+    let update text =
+      Effect.of_thunk (fun () ->
+        Model.update model access review (fun draft -> Form.edit_text draft field text))
+    in
+    let view =
+      match editor with
+      | Text editor ->
+        let input_style =
+          if Field.equal field Message
+          then Style.merge [ input_style; style [ Min_height (px 91.) ] ]
+          else input_style
+        in
+        Input.view editor ~initial_text ~style:input_style ~on_event:(function
+          | Text_input.Event.Changed snapshot
+            when Option.is_none (Text_input.Snapshot.composition snapshot) ->
+            update (Text_input.Snapshot.text snapshot)
+          | Changed _ | Submitted _ | Search_changed _ -> Effect.Ignore)
+      | Policy_number editor ->
+        let initial_draft =
+          Number_input.Draft.of_string initial_text |> Or_error.ok_exn
+        in
+        View.command_scope
+          ~commands:(number_commands ~dismiss)
+          [ Number.view editor ~initial_draft ~style:input_style ~on_event:(function
+              | Number_input.Event.Changed snapshot
+                when Option.is_none (Number_input.Snapshot.composition snapshot) ->
+                update (Number_input.Snapshot.draft snapshot)
+              | Step_requested request ->
+                let open Effect.Let_syntax in
+                let%map _ = Number.resolve_step editor request Decline in
+                ()
+              | Observed _ | Changed _ | Committed _ | Rejected _ | Cancelled _ ->
+                Effect.Ignore)
+          ]
     in
     View.column
       ~key:(key ("schedule-field-" ^ name))
       ~style:(gap 5.)
-      ([ label name
-       ; Input.view
-           editor
-           ~initial_text:(Form.text (Review.draft review) field)
-           ~style:input_style
-           ~on_event:(function
-             | Text_input.Event.Changed snapshot
-               when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-               Effect.of_thunk (fun () ->
-                 Model.update model access review (fun draft ->
-                   Form.edit_text draft field (Text_input.Snapshot.text snapshot)))
-             | Changed _ | Submitted _ | Search_changed _ -> Effect.Ignore)
-       ]
+      ([ label name; view ]
        @ feedback issues ~for_scope:(function
          | Field input -> Field.equal input field
          | Target | Calendar | Policy -> false)))
@@ -190,6 +286,33 @@ let target_name mounted =
   |> Option.value ~default:"Selected conversation"
 ;;
 
+let read_editor editor =
+  let open Effect.Let_syntax in
+  let draft text composition =
+    if Option.is_none composition
+    then Ok text
+    else Error "Finish composing text before saving the schedule."
+  in
+  let unavailable = Error "A schedule field is not ready yet. Try saving again." in
+  match editor with
+  | Text editor ->
+    let%map snapshot = Input.read_snapshot editor in
+    (match snapshot with
+     | Ok snapshot ->
+       draft
+         (Text_input.Snapshot.text snapshot)
+         (Text_input.Snapshot.composition snapshot)
+     | Error _ -> unavailable)
+  | Policy_number editor ->
+    let%map snapshot = Number.read_snapshot editor in
+    (match snapshot with
+     | Ok snapshot ->
+       draft
+         (Number_input.Snapshot.draft snapshot)
+         (Number_input.Snapshot.composition snapshot)
+     | Error _ -> unavailable)
+;;
+
 let collect editors draft =
   let open Effect.Let_syntax in
   let rec read draft = function
@@ -199,16 +322,10 @@ let collect editors draft =
        | None ->
          Effect.return (Error "A schedule field is not ready yet. Try saving again.")
        | Some editor ->
-         let%bind snapshot = Input.read_snapshot editor in
+         let%bind snapshot = read_editor editor in
          (match snapshot with
-          | Ok snapshot when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-            read
-              (Form.edit_text draft field (Text_input.Snapshot.text snapshot))
-              remaining
-          | Ok _ ->
-            Effect.return (Error "Finish composing text before saving the schedule.")
-          | Error _ ->
-            Effect.return (Error "A schedule field is not ready yet. Try saving again.")))
+          | Ok text -> read (Form.edit_text draft field text) remaining
+          | Error message -> Effect.return (Error message)))
   in
   read draft (Form.fields draft)
 ;;
@@ -217,11 +334,11 @@ let render mounted model access review editors ~layout ~resources =
   let compact = Workbench.Layout.compact layout in
   let draft = Review.draft review in
   let availability = Model.save_availability model access review in
+  let dismiss () = Effect.of_thunk (fun () -> Model.dismiss model access review) in
   let input field =
-    input model access review editors ~compact ~issues:availability.issues field
+    input model access review editors ~compact ~issues:availability.issues ~dismiss field
   in
   let choice name = choice model access review ~compact name in
-  let dismiss () = Effect.of_thunk (fun () -> Model.dismiss model access review) in
   let rule = Form.rule draft in
   let target = Form.target draft in
   let show_calendar =
@@ -448,13 +565,12 @@ let component state ~window ~changes graph =
             (module Field)
             fields
             ~f:(fun field _ graph ->
-              let config =
-                let%arr field = field
-                and _, _, _, review = item
+              let read_only =
+                let%arr _, _, _, review = item
                 and _revision = changes in
-                config field ~read_only:(Review.busy review)
+                Review.busy review
               in
-              Input.create window ~config graph)
+              create_editor window field ~read_only graph)
             graph
         in
         let%arr mounted, model, access, review = item

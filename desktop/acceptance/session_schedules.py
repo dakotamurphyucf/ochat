@@ -38,6 +38,9 @@ DATE_GUIDANCE = "Enter the date as YYYY-MM-DD."
 FIRST_DUE_GUIDANCE = "Enter the first due time as UTC, ending in Z."
 MESSAGE_GUIDANCE = "Provide a message for the existing session."
 TIME_GUIDANCE = "Enter local time as HH:MM."
+POLICY_GUIDANCE = "Enter a nonnegative grace period and a catch-up limit from 1 to 32."
+GRACE_FIELD = "Grace period (ms)"
+CATCH_UP_FIELD = "Maximum catch-up slots"
 REMOVAL = ("session.delete", "session.retained_delete")
 
 
@@ -371,6 +374,8 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         interval(validate=True)
         verify_sheet_footer("Create schedule")
         capture("interval-form")
+        fill(GRACE_FIELD, "60000")
+        wait(lambda: session.focused(mac, GRACE_FIELD, "AXTextField"), "numeric grace field focused")
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: session.focused(mac, "Create schedule", "AXButton") and not enabled("Save paused"),
              "Escape restores focus and leaves the schedule unset")
@@ -467,13 +472,31 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         choose_field("DST gap", "End of gap")
         choose_field("DST repeat", "Both")
         choose_field("Missed occurrences", "Catch up")
-        fill("Maximum catch-up slots", "2")
-        wait(lambda: enabled("Save paused"), "complete authored calendar replacement")
+        # Use the raw policy draft even when the native number control could clamp on Return.
+        fill(CATCH_UP_FIELD, "33")
+        wait(lambda: seen(POLICY_GUIDANCE) and not enabled("Save paused"), "out-of-range Catch up")
+        panel_key(mac, session.RETURN)
+        assert session.field_equals(mac, CATCH_UP_FIELD, "AXTextField", "33") and not enabled("Save paused")
+        fill(CATCH_UP_FIELD, "2")
+        fill(GRACE_FIELD, "9223372036855")
+        wait(lambda: seen(POLICY_GUIDANCE) and not enabled("Save paused"), "grace above exact bound")
+        fill(GRACE_FIELD, "9223372036854")
+        wait(lambda: enabled("Save paused"), "exact maximum grace is eligible")
+        fill(GRACE_FIELD, "9223372036853")
+        wait(lambda: session.focused(mac, GRACE_FIELD, "AXTextField"), "precise grace draft focused")
+        panel_key(mac, session.RETURN)
+        assert session.field_equals(mac, GRACE_FIELD, "AXTextField", "9223372036853")
+        fill(GRACE_FIELD, "60000")
+        wait(lambda: enabled("Save paused") and not seen(POLICY_GUIDANCE), "complete authored calendar replacement")
         verify_sheet_footer("Edit paused schedule")
         capture("calendar-form")
         pointer_press(mac, child, "Save paused")
         reveal_schedule(lambda: schedule_button("Resume") and seen("America/Chicago")
                         and seen("Fresh run · authored worker"), "paused authored calendar readback")
+        edit = facts.snapshot()["commands"][-1]
+        assert edit["receipt"]["verb"] == "edit"
+        policy = edit["params"]["intent"]["action"]["capture"]["policy"]
+        assert policy["misfire"] == {"kind": "catch_up", "limit": 2} and policy["grace_ms"] == "60000"
         assert not provider_inputs(daemon, 3)
         capture("calendar-paused")
         click("Resume")
@@ -567,7 +590,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             "missedOccurrence": True, "composerDraftPreserved": True,
             "typedCommandAndLauncher": True, "namedQuitReceiptCustody": True,
             "inlineIntervalAndCalendarValidation": True, "ownedSchedulesScrolling": True,
-            "visibleSheetFooterAndPointerSave": True,
+            "visibleSheetFooterAndPointerSave": True, "exactNumericPolicyDrafts": True,
             "stoppedControllerPaused": True, "stoppedControllerRemoved": True}
 
 
