@@ -67846,6 +67846,10 @@ module Causal_admission = struct
 
     let owner t = t.native.Goal_causal_admission_custody.Route.owner
     let target t = t.native.Goal_causal_admission_custody.Route.target
+
+    let matches_target t expected =
+      Policy_cause_data.Goal_target.equal (target t) expected
+    ;;
   end
 
   let observe_usage t ~source_owner source =

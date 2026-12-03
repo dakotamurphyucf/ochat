@@ -6754,6 +6754,10 @@ module Causal_admission : sig
 
     val owner : t -> Agent_protocol.Session_ref.t
     val target : t -> Policy_cause_data.Goal_target.t
+
+    (** Compare the full native target captured by this route. This is
+        comparison data only and does not authenticate the route. *)
+    val matches_target : t -> Policy_cause_data.Goal_target.t -> bool
   end
 
   (** Factual source capture/current Controller observation/finite consume.

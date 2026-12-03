@@ -474,7 +474,7 @@ let implementation_sources =
   ; ( "lib/agent_server/delegated_policy_vector.ml"
     , "6004f0ff15cf25b2282aa7b510eced951f4ecdabf223285799d6f7956263500b" )
   ; ( "lib/agent_server/descendant_accounting_host.ml"
-    , "3baff14cf9c606e899c08f95805cc3ca9f070827b46ec531e1c230314820b0fd" )
+    , "97449a708c4be3a46d43402b28655b8bcebf1f1e903213f29aca8e40cf859849" )
   ; ( "lib/agent_server/session_factory.ml"
     , "c3745c6f4c54eebf7255cd852dd51bfb0cf473408562acff1ac3a5aa054e776e" )
   ; ( "lib/agent_session/authoring_context_tool.ml"
@@ -586,7 +586,7 @@ let implementation_sources =
   ; ( "lib/agent_session/recovery_checkpoint_candidate.ml"
     , "4e9fe37d90c2f0c44c6ffeaa1194b4960bd20caa6d36854dd726b421d65a23c9" )
   ; ( "lib/agent_session/recovery_checkpoint_opportunity.ml"
-    , "ff5d519062ecbc2debdbfc4ef2297d5cdeb48fed9b029ae6ec7f6fa6e6718299" )
+    , "2fb36cc6cf3877f7d2cb65e3cfe3d34293dcc73c5bdc7a1c746bef707e386b85" )
   ; ( "lib/chat_response/soft_checkpoint.ml"
     , "7473fb3d5e150bbc75bd905471e43595e6dcb5dbf03c795769c9710da9f47ba6" )
   ; ( "lib/agent_session/recovery_rollover_batch_cut.ml"

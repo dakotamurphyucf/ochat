@@ -160,7 +160,7 @@ let committed_checkpoint (state : A.Session_state.t) ~predecessor =
 ;;
 
 let verify_result state ~(claim : Opportunity.Claim.t) ~create =
-  let same_window = Scope.equal (active_scope state) claim.expected.scope in
+  let same_window = Scope.equal (active_scope state) (Opportunity.Claim.scope claim) in
   let stored_opportunity = opportunity state in
   let outcome = Option.bind stored_opportunity ~f:Opportunity.outcome in
   let matches =
@@ -198,7 +198,7 @@ let verify_result state ~(claim : Opportunity.Claim.t) ~create =
             (Option.value_exn stored_opportunity)
           |> Option.value_exn
         else (
-          match committed_checkpoint state ~predecessor:claim.expected.scope with
+          match committed_checkpoint state ~predecessor:(Opportunity.Claim.scope claim) with
           | Checkpointed checkpoint ->
             (match Ledger.Checkpoint.recipe checkpoint with
              | Authored authored -> authored
@@ -215,7 +215,7 @@ let verify_result state ~(claim : Opportunity.Claim.t) ~create =
   else (
     if not same_window
     then (
-      match committed_checkpoint state ~predecessor:claim.expected.scope with
+      match committed_checkpoint state ~predecessor:(Opportunity.Claim.scope claim) with
       | Archive_only _ -> ()
       | Checkpointed _ -> Fixture.fail "ineligible response produced a checkpoint");
     require (List.is_empty (safe_catalog state)) "ineligible response changed local notes";
@@ -271,7 +271,7 @@ let run env environment =
                let state = A.Session_actor.state actor |> ok in
                if
                  !preparations > at_candidate
-                 && (not (Scope.equal claim.expected.scope (active_scope state)))
+                 && (not (Scope.equal (Opportunity.Claim.scope claim) (active_scope state)))
                  && Option.is_none state.active_operation
                then Some None
                else None)
@@ -288,7 +288,7 @@ let run env environment =
            require
              (Set.mem (Checkpoint.tools fresh) "context_remaining")
              "fresh ordinary request silently retained checkpoint-only capabilities";
-           if Scope.equal claim.expected.scope (active_scope settled)
+           if Scope.equal (Opportunity.Claim.scope claim) (active_scope settled)
            then (
              if create
              then
@@ -445,7 +445,7 @@ let run_lost_accept env environment =
        let saved = opportunity restored |> Option.value_exn in
        let claim = Opportunity.claim saved in
        require
-         (Scope.equal claim.expected.scope (active_scope restored)
+         (Scope.equal (Opportunity.Claim.scope claim) (active_scope restored)
           && Option.exists
                (Opportunity.attempt saved)
                ~f:(Opportunity.Attempt_id.equal original))
@@ -460,7 +460,7 @@ let run_lost_accept env environment =
            | None ->
              let state = A.Session_actor.state actor |> ok in
              if
-               (not (Scope.equal claim.expected.scope (active_scope state)))
+               (not (Scope.equal (Opportunity.Claim.scope claim) (active_scope state)))
                && Option.is_none state.active_operation
              then Some None
              else None)
@@ -474,7 +474,7 @@ let run_lost_accept env environment =
            "reopened submission replayed the old checkpoint guidance";
          Provider.reply_summary request "Done.");
        let state = Reminder.await_inactive env actor in
-       if Scope.equal claim.expected.scope (active_scope state)
+       if Scope.equal (Opportunity.Claim.scope claim) (active_scope state)
        then (
          let retained = opportunity state |> Option.value_exn in
          require
@@ -488,7 +488,7 @@ let run_lost_accept env environment =
                  (Some Interrupted))
            "replayed local opportunity was not settled once as interrupted")
        else (
-         match committed_checkpoint state ~predecessor:claim.expected.scope with
+         match committed_checkpoint state ~predecessor:(Opportunity.Claim.scope claim) with
          | Archive_only _ -> ()
          | Checkpointed _ -> Fixture.fail "unacknowledged response produced a checkpoint");
        require (List.is_empty (safe_catalog state)) "replay fabricated a checkpoint note")
