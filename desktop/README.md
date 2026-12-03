@@ -116,6 +116,19 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --output "$work/borrowed-conversation"
 ```
 
+The focused Conversation configuration drive uses a disposable provider and the
+normal `--local-catalog` file. It holds an actual request open while saving a
+different model and reasoning effort through Details. It verifies the original
+wire model, the next admitted wire request, and draft and focus retention at
+regular and compact sizes.
+
+```sh
+node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
+  /usr/bin/python3 -B desktop/acceptance/conversation_configuration.py \
+  --package "$work/package" --gpuio-scripts "$source/scripts" --gpuio-prefix "$work/gpuio/prefix" \
+  --output "$work/conversation-configuration"
+```
+
 The Conversation input drive qualifies the real host approval and pending
 input paths on this same extracted package. An isolated loopback daemon
 offers an actual tool permission. Native controls deny one request and

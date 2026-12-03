@@ -79,7 +79,7 @@ class Stream:
     def terminal(self, status, **details):
         self.event(f"response.{status}", response={
             "id": f"fixture-response-{self.number}", "object": "response",
-            "created_at": 1733100000, "status": status, "model": "gpt-4.1",
+            "created_at": 1733100000, "status": status, "model": self.body["model"],
             "output": self.items, **details,
         })
         self.handler.wfile.write(b"data: [DONE]\n\n")
