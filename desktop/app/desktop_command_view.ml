@@ -45,17 +45,23 @@ let reason (row : Commands.Row.t) =
 ;;
 
 let row_content ~resources ~alias row =
-  let description =
-    match reason row with
-    | None when not alias -> Some row.metadata.help
-    | message -> message
+  let unavailable = reason row in
+  let description, description_tone =
+    match alias, unavailable with
+    | true, message -> message, Theme.Muted
+    | false, None -> Some row.metadata.help, Theme.Muted
+    | false, (Some _ as message) ->
+      (* The native launcher already dims disabled rows. *)
+      message, Theme.Primary
   in
   let title = row.metadata.title in
-  let tone = if Option.is_some (reason row) then Theme.Muted else Theme.Primary in
+  let tone = if Option.is_some unavailable then Theme.Muted else Theme.Primary in
   let hint =
-    if alias
-    then Theme.mono ~size:11. ~tone:Secondary ("/" ^ Commands.Id.name row.metadata.id)
-    else Theme.text ~size:11. ~tone:Secondary "↵"
+    match alias, unavailable with
+    | true, _ ->
+      Some (Theme.mono ~size:11. ~tone:Secondary ("/" ^ Commands.Id.name row.metadata.id))
+    | false, None -> Some (Theme.text ~size:11. ~tone:Secondary "↵")
+    | false, Some _ -> None
   in
   View.row
     ~style:
@@ -65,22 +71,25 @@ let row_content ~resources ~alias row =
          ; Width (pct 100.)
          ; Min_width (px 0.)
          ])
-    [ Resources.icon
-        resources
-        (icon row.metadata.id)
-        ~size:15.
-        ~color:(Theme.color Accent)
-        ()
-    ; View.column
-        ~style:(style [ Grow 1.; Gap (px 2.); Min_width (px 0.) ])
-        (Theme.text
-           ~size:(if alias then 13. else 14.)
-           ~weight:(if alias then 550 else 630)
-           ~tone
-           title
-         :: List.map (Option.to_list description) ~f:(Theme.text ~size:11.5 ~tone:Muted))
-    ; View.row ~style:(style [ Shrink 0. ]) [ hint ]
-    ]
+    ([ Resources.icon
+         resources
+         (icon row.metadata.id)
+         ~size:15.
+         ~color:(Theme.color Accent)
+         ()
+     ; View.column
+         ~style:(style [ Grow 1.; Gap (px 2.); Min_width (px 0.) ])
+         (Theme.text
+            ~size:(if alias then 13. else 14.)
+            ~weight:(if alias then 550 else 630)
+            ~tone
+            title
+          :: List.map
+               (Option.to_list description)
+               ~f:(Theme.text ~size:11.5 ~tone:description_tone))
+     ]
+     @ List.map (Option.to_list hint) ~f:(fun hint ->
+       View.row ~style:(style [ Shrink 0. ]) [ hint ]))
 ;;
 
 let section
