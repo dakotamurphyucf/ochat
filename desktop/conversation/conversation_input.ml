@@ -52,7 +52,7 @@ module Approval = struct
   let label = function
     | P.Permission.Approve_once -> "Allow once"
     | Approve_session -> "Allow for this session"
-    | Approve_prefix -> "Allow this operation prefix"
+    | Approve_prefix -> "Allow this prefix for this session"
     | Durable_exact -> "Always allow this exact invocation"
     | Deny -> "Deny"
   ;;

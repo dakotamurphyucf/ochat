@@ -262,43 +262,42 @@ let approval ~resources ~compact ~agent ~host t =
           ]
       ]
   | None ->
-    let choices =
-      request.choices
-      |> List.dedup_and_sort ~compare:P.Permission.compare_choice
-      |> List.stable_sort ~compare:(fun left right ->
-        Bool.compare
-          (P.Permission.equal_choice left Approve_once)
-          (P.Permission.equal_choice right Approve_once))
-      |> List.map ~f:(fun choice ->
-        let action = t.choose choice in
-        let kind =
-          if P.Permission.equal_choice choice Approve_once
-          then Theme.Primary_button
-          else Default
-        in
-        let label = Model.Approval.label choice in
-        let on_click = Option.value action ~default:(fun () -> Effect.Ignore) in
-        if P.Permission.equal_choice choice Approve_once
-        then
-          View.button_with_content
-            ~style:(Theme.button_style ~kind ~compact)
-            ~accessible_name:label
-            ~disabled:(Option.is_none action)
-            ~on_click
-            (View.row
-               ~style:(style [ Align_items Center; Gap (px 5.) ])
-               [ Resources.icon resources Shield_check ~size:12. ~color:(rgb 0x211d36) ()
-               ; View.text label
-               ])
-          |> Or_error.ok_exn
-        else
-          Theme.button
-            ~kind
-            ~compact
-            ~label
-            ~enabled:(Option.is_some action)
-            ~on_press:on_click
-            ())
+    let action_row choices =
+      View.row
+        ~style:(style [ Wrap Wrap; Gap (px 7.); Justify_content End ])
+        (List.map choices ~f:(fun choice ->
+           let action = t.choose choice in
+           let label = Model.Approval.label choice in
+           let on_click = Option.value action ~default:(fun () -> Effect.Ignore) in
+           let enabled = Option.is_some action in
+           match choice with
+           | P.Permission.Approve_once ->
+             View.button_with_content
+               ~style:(Theme.button_style ~kind:Primary_button ~compact)
+               ~accessible_name:label
+               ~disabled:(not enabled)
+               ~on_click
+               (View.row
+                  ~style:(style [ Align_items Center; Gap (px 5.) ])
+                  [ Resources.icon
+                      resources
+                      Shield_check
+                      ~size:12.
+                      ~color:(rgb 0x211d36)
+                      ()
+                  ; View.text label
+                  ])
+             |> Or_error.ok_exn
+           | Deny | Approve_session | Approve_prefix | Durable_exact ->
+             Theme.button ~compact ~label ~enabled ~on_press:on_click ()))
+    in
+    let immediate =
+      List.filter [ P.Permission.Deny; Approve_once ] ~f:(Model.Approval.offers request)
+    in
+    let broader =
+      List.filter
+        [ P.Permission.Approve_session; Approve_prefix; Durable_exact ]
+        ~f:(Model.Approval.offers request)
     in
     let disclosure =
       Theme.button
@@ -378,10 +377,11 @@ let approval ~resources ~compact ~agent ~host t =
            ; token_block
            ; View.row [ disclosure ]
            ]
-           @ (if t.open_details then [ approval_details request ] else [])
-           @ [ View.row
-                 ~style:(style [ Wrap Wrap; Gap (px 7.); Justify_content End ])
-                 choices
-             ])
+           @ (if t.open_details
+              then
+                approval_details request
+                :: (if List.is_empty broader then [] else [ action_row broader ])
+              else [])
+           @ if List.is_empty immediate then [] else [ action_row immediate ])
       ]
 ;;
