@@ -4,12 +4,15 @@
 import argparse
 from contextlib import redirect_stdout
 from pathlib import Path
+import secrets
 import sys
 import traceback
 
 from conversation_input import contains_descendant
-from library import choose, choose_session, in_sidebar, press
-from qualification import BINARY, REPO, check_host, extract, write_json
+from library import choose, choose_session, in_sidebar, open_shortcut, press
+import named_configuration_fixture as named_fixture
+from qualification import BINARY, REPO, check_host, digest, extract, write_json
+import runtime_hosts
 import session
 from session_provider import serving
 from smoke import TITLE, deny_profile, window_dimensions
@@ -26,6 +29,8 @@ PORTABLE_INPUT = "Keep this authored input in the next request."
 HELD = "Keep the first provider request open."
 DRAFT = "Review the next request from cafés 🧪."
 SAVED = "Saved for the next request."
+LOCAL_NAME = "Keep this conversation on This Mac"
+LOCAL_DRAFT = "This draft belongs only to the Embedded conversation."
 
 
 def finish(stream, text):
@@ -37,12 +42,12 @@ def finish(stream, text):
     stream.perform(None)
 
 
-def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
+def drive(binary, output, dimensions, sandbox, endpoint, arrivals, *, cli, named=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
 
     root, env, workspace, definition, alternate_workspace, alternate_definition = session.setup_run(
-        output, endpoint, dimensions, "configuration"
+        output, endpoint, dimensions, "configuration", cli=cli
     )
     initial = f'<config model="{MODEL_A}" reasoning_effort="low"/>\n'
     for source in (definition, alternate_definition):
@@ -106,9 +111,57 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
             press(mac, child, "Session inspector")
         wait_for("Model configuration")
 
+    def library_on(host):
+        in_sidebar(mac, child, "Sessions")
+        session.wait(lambda: session.find(mac, "Runtime host", "AXPopUpButton"),
+                     "the authorized runtime chooser", child)
+        if not session.field_equals(mac, "Runtime host", "AXPopUpButton", host):
+            choose(mac, child, "Runtime host", host)
+        session.wait(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", host)
+                     and session.find(mac, "Search this runtime", "AXTextField"),
+                     f"the library on {host}", child)
+
+    def sign_out(*, check_focus=False):
+        press(mac, child, "Manage provider")
+        press(mac, child, "Sign out…")
+        if check_focus:
+            session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
+                         "the safe action initially owns sign-out focus", child)
+        press(mac, child, "Sign out on host")
+        wait_for("Signed out on this runtime.")
+        press(mac, child, "Done")
+
     try:
         session.connect_local(mac, child, workspace, definition, expected="New session")
-        choose_session(mac, child, NAME)
+        if named is None:
+            choose_session(mac, child, NAME)
+        else:
+            daemon_endpoint, credential = named
+            choose_session(mac, child, LOCAL_NAME)
+            session.set_field(mac, "Message", "AXTextArea", LOCAL_DRAFT)
+            runtime_hosts.activate(mac, child)
+            runtime_hosts.pair_form(mac, child, credential, daemon_endpoint, name=named_fixture.HOST)
+            press(mac, child, "Review pairing")
+            session.wait(lambda: session.focused(mac, "Cancel", "AXButton"),
+                         "safe Cancel in the verified Pair review", child)
+            wait_for(daemon_endpoint)
+            capture("named-pair-review")
+            press(mac, child, "Confirm pairing")
+            wait_for(f"{named_fixture.HOST} paired")
+            wait_for(f"Provider credentials stay on {named_fixture.HOST}.")
+            press(mac, child, "Manage provider")
+            wait_for("Current host default")
+            wait_for("Signed in")
+            session.wait(lambda: session.field_equals(mac, "Provider profile", "AXPopUpButton",
+                                                      named_fixture.PROFILE),
+                         "status for the named daemon's configured profile", child)
+            capture("named-provider-configured")
+            press(mac, child, "Done")
+            session.wait(lambda: session.focused(mac, "Manage provider", "AXButton"),
+                         "return to the named provider status invoker", child)
+            library_on(named_fixture.HOST)
+            choose_session(mac, child, NAME, workspace=named_fixture.WORKSPACE,
+                           definition=named_fixture.DEFINITION)
         if session.enabled_button(mac, "Start"):
             press(mac, child, "Start")
         first = session.send_message(mac, child, arrivals, HELD)
@@ -136,7 +189,10 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         finish(first, "The held request used its original model.")
         session.wait(lambda: session.transcript_contains(mac, "The held request used its original model."),
                      "the original request result", child)
-        in_sidebar(mac, child, "Sessions")
+        if named is None:
+            in_sidebar(mac, child, "Sessions")
+        else:
+            library_on(named_fixture.HOST)
         press(mac, child, NAME)
         session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
                      "exact composer draft after leaving and reopening the session", child)
@@ -152,6 +208,39 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         session.wait(lambda: session.transcript_contains(mac, second_result),
                      "the next request result", child)
         wait_for("Turn completed")
+        if named is not None:
+            assert (first.number, second.number) == (1, 2), "Unexpected named provider admissions"
+            if wide:
+                press(mac, child, "Close inspector")
+            open_shortcut(mac, child, f"Open runtime: {named_fixture.HOST}", dimensions[0])
+            wait_for(f"Provider credentials stay on {named_fixture.HOST}.")
+            sign_out(check_focus=True)
+            library_on(named_fixture.HOST)
+            press(mac, child, NAME)
+            open_details()
+            wait_for("Host provider · Unavailable")
+            assert effective_is(NEXT), "Named logout changed the last effective request"
+            capture("named-provider-unavailable")
+            press(mac, child, "Close inspector")
+            library_on("This Mac")
+            press(mac, child, LOCAL_NAME)
+            session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", LOCAL_DRAFT),
+                         "return to the independent Embedded draft", child)
+            session.set_field(mac, "Message", "AXTextArea", "")
+            assert arrivals.empty(), "Host status, sign-out or navigation sent a named request"
+            session.dock_quit(Mac, binary, child)
+            assert child.wait(timeout=20) == 0
+            return {
+                "requestedContentSize": list(dimensions), "windowDimensions": captures,
+                "namedHost": named_fixture.HOST, "namedProfile": named_fixture.PROFILE,
+                "providerStatusBeforeAndAfterHostLogout": True,
+                "heldWireModel": MODEL_A, "heldWireReasoningEffort": "low",
+                "nextWireModel": MODEL_A, "nextWireReasoningEffort": "high",
+                "effectiveCaptureUnchangedOnSave": True, "providerCallsDuringSave": 0,
+                "namedProviderRequests": 2,
+                "namedProviderVerifiedSyntheticBearer": True,
+                "sameOriginDraftAndFocus": True, "independentEmbeddedDraft": True,
+            }
         if not wide:
             open_details()
         save_choice(INITIAL, excluded=(PORTABLE,))
@@ -177,11 +266,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         wait_for("Turn completed")
 
         in_sidebar(mac, child, "Runtime hosts")
-        press(mac, child, "Manage provider")
-        press(mac, child, "Sign out…")
-        press(mac, child, "Sign out on host")
-        wait_for("Signed out on this runtime.")
-        press(mac, child, "Done")
+        sign_out()
         in_sidebar(mac, child, "Sessions")
         press(mac, child, PORTABLE_NAME)
         open_details()
@@ -222,6 +307,9 @@ def main():
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--size", action="append")
+    parser.add_argument("--embedded-cli", type=session.embedded_cli_path)
+    parser.add_argument("--named-daemon", type=session.embedded_cli_path,
+                        help="run the joined named-HTTP case using this stock ochat-agent-server")
     args = parser.parse_args()
     check_host()
     scripts = args.gpuio_scripts.resolve(strict=True)
@@ -246,10 +334,24 @@ def main():
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"],
     }
+    cli = session.resolve_embedded_cli(args.embedded_cli)
+    if args.named_daemon:
+        artifact.update(namedDaemonSha256=digest(args.named_daemon), providerCliSha256=digest(cli))
     for size in dimensions:
-        with serving() as (endpoint, arrivals):
-            case = drive(binary, output, size, sandbox, endpoint, arrivals)
         width, height = size
+        with serving() as (endpoint, arrivals):
+            if args.named_daemon:
+                provider_key = secrets.token_urlsafe(32)
+                with serving(expected_bearer=provider_key) as (named_endpoint, named_arrivals):
+                    with named_fixture.serving_daemon(
+                        args.named_daemon, cli, output / f"named-daemon-{width}x{height}",
+                        named_endpoint, provider_key, model=MODEL_A,
+                    ) as named:
+                        case = drive(binary, output, size, sandbox, endpoint, named_arrivals,
+                                     cli=cli, named=named)
+                    assert arrivals.empty(), "Named input reached the Embedded provider"
+            else:
+                case = drive(binary, output, size, sandbox, endpoint, arrivals, cli=cli)
         write_json(output / f"configuration-{width}x{height}" / "receipt.json",
                    {**artifact, "case": case})
         cases.append(case)
