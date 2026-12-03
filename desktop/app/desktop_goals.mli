@@ -99,6 +99,11 @@ type presentation =
   }
 
 val own : reference:P.Session_ref.t -> owner
+
+(** Keeps the original decision with its conversation owner while the host
+    outcome is uncertain. Review still requires the current writer. *)
+val has_receipt_custody : owner -> bool
+
 val mount : owner -> t
 val hide : t -> unit
 val observe : t -> access -> unit

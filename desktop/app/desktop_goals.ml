@@ -136,6 +136,7 @@ type t =
   }
 
 let own ~reference = { reference; original = None }
+let has_receipt_custody owner = Option.is_some owner.original
 
 let mount owner =
   { owner; observed = None; reading = false; epoch = 0; form = None; issue = None }
@@ -171,6 +172,7 @@ let rec observe t access =
   match snapshot t access with
   | None -> hide t
   | Some ((_, basis) as scope) ->
+    if not (access.can_review_original ()) then t.form <- None;
     if Option.is_some t.observed && Option.is_none (observed t scope) then hide t;
     if
       (not t.reading)
@@ -306,8 +308,11 @@ let present t access =
 ;;
 
 let form t access =
-  Option.bind (snapshot t access) ~f:(fun scope ->
-    Option.filter t.form ~f:(fun (form : Form.t) -> same_placement scope form.basis))
+  if access.can_review_original ()
+  then
+    Option.bind (snapshot t access) ~f:(fun scope ->
+      Option.filter t.form ~f:(fun (form : Form.t) -> same_placement scope form.basis))
+  else None
 ;;
 
 let current_form t access (candidate : Form.t) =

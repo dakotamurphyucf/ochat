@@ -384,6 +384,7 @@ let may_own_work owned =
   owned.submitting
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
+  || Goals.has_receipt_custody owned.goals_owner
   || Desktop_session.may_own_work owned.local
 ;;
 
@@ -393,6 +394,7 @@ let has_receipt_custody owned =
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
   || Context_windows.has_receipt_custody owned.context_windows_owner
   || Instructions.has_receipt_custody owned.instructions_owner
+  || Goals.has_receipt_custody owned.goals_owner
   || Notes.has_receipt owned.notes_owner
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
@@ -1791,7 +1793,9 @@ let goals_access t : Goals.access =
           if visible ()
           then
             publish_read t ~apply:(fun verified ->
-              apply ~publish:(visible () && Result.is_ok verified) result)
+              apply
+                ~publish:(visible () && Result.is_ok verified && input.can_show_draft ())
+                result)
           else apply ~publish:false result
         in
         run
