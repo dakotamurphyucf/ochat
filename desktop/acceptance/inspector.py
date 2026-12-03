@@ -85,6 +85,7 @@ def verify_header(mac, child, run_dir, arrivals, dimensions, pin):
     pin_label = f"Pinned revision {pin}"
     measured = window_dimensions(mac)
     assert measured and all(abs(a - b) <= 2 for a, b in zip(measured, dimensions)), measured
+    activities = {}
 
     def capture(activity):
         wait(lambda: find(mac, activity, "AXStaticText"), f"the actual {activity} header", child)
@@ -97,6 +98,9 @@ def verify_header(mac, child, run_dir, arrivals, dimensions, pin):
         assert badge_label[0] + badge_label[2] <= search[0] and search[0] + search[2] <= inspector[0], (
             badge_label, search, inspector)
         assert enabled_button(mac, "Find in conversation") and enabled_button(mac, TRIGGER)
+        activities[activity] = {
+            "pin": pin_frame, "status": badge_label, "find": search, "inspector": inspector,
+        }
         screenshot(mac, run_dir / f"header-{activity.lower().replace(' ', '-')}.png", title=TITLE)
 
     capture("Ready")
@@ -109,7 +113,7 @@ def verify_header(mac, child, run_dir, arrivals, dimensions, pin):
     wait(lambda: enabled_button(mac, "Cancel operation"), "cancel the exact held tool operation", child)
     mac.press(TITLE, "Cancel operation")
     wait(lambda: find(mac, "Turn cancelled"), "the authoritative tool-turn cancellation", child)
-    return {"contentSize": list(measured), "activities": ["Ready", "Running", "Needs approval"]}
+    return {"contentSize": list(measured), "activities": activities}
 
 
 def identity(mac, prefix):
