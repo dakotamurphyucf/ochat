@@ -17,6 +17,7 @@ val session_id : t -> P.Id.Session.t
 val generation : t -> int
 val revision : t -> int64
 val content_revision : t -> P.History.Content_revision.t
+val intent : t -> P.History_edit.t
 val original : t -> string
 
 (** Counts canonical entries, including tool entries, only if the tail is known. *)

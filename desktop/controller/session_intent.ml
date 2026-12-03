@@ -16,6 +16,7 @@ module Mutation = struct
     | Edit_history of
         { id : P.History.Id.t
         ; expected_content_revision : P.History.Content_revision.t
+        ; mode : P.History_edit.Mode.t
         }
     | Continue_history
     | Update_configuration
@@ -153,9 +154,14 @@ let accept t (token : Pending.t) ~reference (receipt : P.Command_receipt.t) =
   | Continue_history, Committed (Continued_history { session_id; _ })
   | Update_configuration, Committed (Configuration_updated { session_id; _ }) ->
     for_session session_id Settled
-  | ( Edit_history { id; expected_content_revision }
-    , Committed (Edited_history { session_id; history_id; content_revision; _ }) )
+  | ( Edit_history { id; expected_content_revision; mode }
+    , Committed
+        (Edited_history { session_id; history_id; content_revision; continuation; _ }) )
     when P.History.Id.equal id history_id
+         && (match mode, continuation with
+             | Save_only, Not_requested | Edit_and_continue, (Started _ | Not_started _)
+               -> true
+             | _ -> false)
          && Option.exists
               (P.History.Content_revision.succ expected_content_revision |> Result.ok)
               ~f:(P.History.Content_revision.equal content_revision) ->

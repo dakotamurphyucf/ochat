@@ -26,17 +26,17 @@ let original_session (s : P.Session.t) offer =
   && Int.equal s.generation (Offer.generation offer)
 ;;
 
-let command offer text =
-  Result.map (Offer.edit offer ~text) ~f:(fun edit ->
-    C.Reconnect.Selected.Edit_history
-      { generation = Offer.generation offer; revision = Offer.revision offer; edit })
+let command offer edit =
+  C.Reconnect.Selected.Edit_history
+    { generation = Offer.generation offer; revision = Offer.revision offer; edit }
 ;;
 
 let authorized (access : Access.access) offer =
   access.can_show_draft ()
+  && access.can_inspect_full_history ()
   && Option.exists (fields access) ~f:(fun fields ->
     original_session fields.session offer)
-  && Option.exists (Result.ok (command offer (Offer.original offer))) ~f:access.can_write
+  && access.can_write (command offer (Offer.intent offer))
 ;;
 
 let fresh (access : Access.access) offer =
@@ -53,19 +53,18 @@ let form (access : Access.access) =
 
 let current access review = Option.exists (form access) ~f:(phys_equal review)
 
+let can_open (access : Access.access) offer =
+  Option.for_all (D.history_edit access.draft) ~f:(fun existing ->
+    not (Int.equal (Offer.generation existing.offer) (Offer.generation offer)))
+;;
+
 let show (access : Access.access) offer =
-  if
-    authorized access offer
-    && fresh access offer
-    && Option.is_none (D.history_edit access.draft)
+  if authorized access offer && fresh access offer && can_open access offer
   then
     Some
       (fun () ->
         Effect.of_thunk (fun () ->
-          if
-            authorized access offer
-            && fresh access offer
-            && Option.is_none (D.history_edit access.draft)
+          if authorized access offer && fresh access offer && can_open access offer
           then (
             D.set_history_edit access.draft (Some (Form.create offer));
             access.changed ())))
@@ -126,11 +125,12 @@ let save (access : Access.access) (review : Form.t) ~text =
         access.changed ())
       else if Form.can_save review
       then (
-        match command review.offer text with
+        match Offer.edit review.offer ~text with
         | Error error ->
           review.status <- Rejected error.message;
           access.changed ()
-        | Ok command ->
+        | Ok edit ->
+          let command = command review.offer edit in
           review.status <- Saving;
           access.changed ();
           let record result =

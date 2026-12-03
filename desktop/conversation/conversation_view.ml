@@ -434,6 +434,13 @@ let timeline
       | None, Some (Controller.State.Ready _) -> Some (Projection.live projection)
       | _ -> None
     in
+    let edit_history =
+      match view, fields.session.active_operation, fields.session.observed_state with
+      | ( Some (Controller.State.Ready { mode = Owner_read_write | Read_write; _ })
+        , None
+        , (Idle | Stopped) ) -> edit_history
+      | _ -> None
+    in
     let edits =
       Option.value_map edit_history ~default:String.Map.empty ~f:(fun allow ->
         History_edit_offer.for_window

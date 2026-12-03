@@ -1054,6 +1054,7 @@ module Selected = struct
   let attachment_id t = Client.attachment_id t.client
   let is_current t = Client.is_current t.client
   let can_write t command = Client.can_write t.client command
+  let can_inspect_full_history t = Client.can_inspect_full_history t.client
 
   let read t command =
     let%bind.Result () = Client.can_read t.client in
@@ -1077,6 +1078,7 @@ module Selected = struct
       Edit_history
         { id = P.History_edit.history_id edit
         ; expected_content_revision = P.History_edit.expected_content_revision edit
+        ; mode = P.History_edit.mode edit
         }
     | Continue_history _ -> Continue_history
     | Update_configuration _ -> Update_configuration

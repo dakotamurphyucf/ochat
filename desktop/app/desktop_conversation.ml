@@ -958,6 +958,15 @@ let input_access t : Input_workflow.access =
   ; changed = (fun () -> publish t)
   ; draft = t.draft
   ; can_show_draft = (fun () -> can_show_draft t)
+  ; can_inspect_full_history =
+      (fun () ->
+        match
+          Controller.Selected.acquire
+            (Desktop_session.controller (local t))
+            ~binding:t.binding
+        with
+        | Ok selected -> Controller.Selected.can_inspect_full_history selected
+        | Error _ -> false)
   ; has_permission_receipt =
       (fun id ->
         Option.exists (state t) ~f:(fun observed ->

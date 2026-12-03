@@ -14,6 +14,7 @@ let generation t = t.generation
 let revision t = t.revision
 let id t = P.History_edit.history_id t.original
 let content_revision t = P.History_edit.expected_content_revision t.original
+let intent t = t.original
 let original t = P.History_edit.text t.original
 let later_entries t = t.later_entries
 

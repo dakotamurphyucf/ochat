@@ -462,6 +462,11 @@ module Selected : sig
 
   val is_current : t -> bool
   val can_read : t -> (unit, Agent_protocol.Error.t) result
+
+  (** Current selected authority can see full canonical payloads. Individual
+      window entries can still be redacted or omitted by the host. *)
+  val can_inspect_full_history : t -> bool
+
   val can_write : t -> 'a write -> (unit, Agent_protocol.Error.t) result
   val read : t -> 'a read -> ('a, Agent_protocol.Error.t) result
 

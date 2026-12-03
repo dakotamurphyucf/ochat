@@ -10,6 +10,7 @@ type access =
   ; changed : unit -> unit
   ; draft : Desktop_drafts.Entry.t
   ; can_show_draft : unit -> bool
+  ; can_inspect_full_history : unit -> bool
   ; has_permission_receipt : P.Id.Permission.t -> bool
   ; can_write : 'a. 'a C.Reconnect.Selected.write -> bool
   ; read :

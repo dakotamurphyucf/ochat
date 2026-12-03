@@ -10,7 +10,7 @@ module Input = Gpuio_eio.Text_input
 let config ~read_only =
   Text_input.Config.create
     ~mode:Multiline
-    ~label:"Message"
+    ~label:"Saved message text"
     ~auto_focus:true
     ~submit_on_enter:false
     ~min_rows:3

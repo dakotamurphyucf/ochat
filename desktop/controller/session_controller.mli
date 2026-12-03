@@ -206,6 +206,7 @@ module Selected : sig
   val attachment_id : t -> Agent_protocol.Id.Attachment.t
 
   val is_current : t -> bool
+  val can_inspect_full_history : t -> bool
 
   val can_write
     :  t
