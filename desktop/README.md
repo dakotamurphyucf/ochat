@@ -220,7 +220,13 @@ Select a runtime to browse its authorized sessions and catalog. **New session**
 uses a workspace and agent definition admitted by that runtime. Projects group
 sessions independently of their execution workspace. A session can also belong
 to multiple collections. **Organize** manages the groups, and a session's row
-menu edits its name, tags and membership.
+menu edits its name, tags and membership. The chooser shows the catalog's
+captured agent definition revision when one is available.
+
+Back and Forward restore the approved runtime and incarnation used to open a
+conversation. If that saved approval changes, select the current pairing in
+Library. OChat hides the former runtime's rows and previews as soon as it learns
+that the approval has changed.
 
 Use **Archive session** on an eligible stopped session. **Archived** keeps the
 session available for **Restore session**. Restoring keeps the session stopped
