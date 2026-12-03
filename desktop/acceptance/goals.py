@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 from threading import Lock
+from traceback import print_exc
 
 from borrowed_conversation import write_credential
 from inspector import LEFT, RIGHT, focus_is, press_tab, rect, selected
@@ -425,10 +426,10 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential, *
             screenshot(mac, directory / "goals-return-from-limited-run.png", title=TITLE)
         else:
             runtime_hosts.invoke_from_focus(mac, child, "View goal run")
-            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton"),
-                 "the linked Runs tab receives keyboard focus")
-            wait(lambda: session.transcript_contains(mac, "Terminal result committed"),
-                 "authorized reader can inspect the linked terminal receipt")
+            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Hide Run receipt", "AXButton")
+                 and session.transcript_contains(mac, "Terminal result committed"),
+                 "the authorized reader's exact terminal Run receipt receives keyboard focus")
+            screenshot(mac, directory / "goals-run-read-only.png", title=TITLE)
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
     except Exception:
@@ -539,16 +540,24 @@ def main():
     fixture = args.runtime_fixture.resolve(strict=True)
     definition = DEFINITION.resolve(strict=True)
     cases = {}
+    failures = {}
     for size in sizes:
         for host in (args.host or ("embedded", "named")):
-            print(f"Native Goals: {host} {size[0]}×{size[1]}", flush=True)
-            captures = (embedded(binary, output, size, sandbox, args.embedded_cli, definition)
-                        if host == "embedded" else named(binary, output, size, sandbox, fixture, definition))
-            cases[f"{host}-{size[0]}x{size[1]}"] = captures
+            case = f"{host}-{size[0]}x{size[1]}"
+            print(f"Native Goals: {case}", flush=True)
+            try:
+                cases[case] = (embedded(binary, output, size, sandbox, args.embedded_cli, definition)
+                               if host == "embedded"
+                               else named(binary, output, size, sandbox, fixture, definition))
+            except Exception as error:
+                failures[case] = str(error)
+                print_exc()
     write_json(output / "goals.json", {
-        "outcome": "pass", "revision": manifest["revision"],
-        "artifactSha256": manifest["artifactSha256"], "cases": cases,
+        "outcome": "fail" if failures else "pass", "revision": manifest["revision"],
+        "artifactSha256": manifest["artifactSha256"], "cases": cases, "failures": failures,
     })
+    if failures:
+        raise SystemExit(f"Native Goals failed for {', '.join(failures)}")
 
 
 if __name__ == "__main__":
