@@ -22,7 +22,7 @@ let prepare env root =
     if not (Eio.Path.is_file file) then Eio.Path.save ~create:(`Exclusive 0o600) file text
   in
   save "publication.project.json" declaration;
-  save "src/main.chatml" "let main input = Task.pure(Imported.value)\n";
+  save "src/main.chatml" "let main input = Task.pure(`String(Imported.value))\n";
   save "packages/utility/utility.project.json" dependency;
   save "packages/utility/src/util.chatml" "let value = \"Original utility\"\n";
   project_root
