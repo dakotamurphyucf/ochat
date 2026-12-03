@@ -3,7 +3,6 @@
 
 import argparse
 from contextlib import suppress
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -66,7 +65,9 @@ class ScheduleFacts:
 
     def sever(self, request, sever):
         if request.get("method") == COMMAND:
-            self.disconnected += sever()
+            disconnected = sever()
+            with self.lock:
+                self.disconnected += disconnected
 
     def snapshot(self):
         with self.lock:
@@ -88,6 +89,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, fa
     write_credential(credential, TOKEN)
     env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     child = session.launch(binary, directory, env, "schedules", size, sandbox)
+    mac = None
     dimensions = {}
 
     def wait(predicate, detail):
@@ -159,8 +161,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, fa
         history = facts.snapshot()["observations"].get(HISTORY, {})
         for occurrence in history.get("value", {}).get("occurrences", []):
             nominal = occurrence["nominal"]
-            if (datetime.fromisoformat(nominal["at"].replace("Z", "+00:00"))
-                    != datetime(2030, 1, 2, 15, tzinfo=timezone.utc)
+            timestamp = nominal["at"]
+            second, _, subsecond = timestamp.removesuffix("Z").partition(".")
+            if (not timestamp.endswith("Z") or second != "2030-01-02T15:00:00" or subsecond.strip("0")
                     or nominal["occurrence"]["definition"]["revision"] != revision):
                 continue
             for attempt in occurrence["attempts"]:
@@ -360,7 +363,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, advance, fa
         assert proof["disconnectedSubscriptions"] == 1
         assert len(list(daemon.glob("provider-request-*"))) == 3
     except Exception:
-        if child.poll() is None:
+        if child.poll() is None and mac is not None:
+            with suppress(Exception):
+                mac.dump(TITLE)
             with suppress(Exception):
                 capture("failed-drive")
         raise
