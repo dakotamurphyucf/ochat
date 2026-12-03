@@ -197,8 +197,11 @@ inspector through the same real Embedded fixture. The default 1440 × 900,
 768 × 760 and 390 × 760 windows cover inline, right overlay and full-track
 placements. The driver checks selected native tabs, physical keyboard
 navigation, focus return, exact attachment data, a retained draft and text
-selection, and window resizing and session switching. Compare each native
-Details capture with its matching approved Conversation reference.
+selection, and window resizing and session switching. The Recovery tab also
+checks ordinary local opt-in under the owning writer, the resulting current
+window, and unavailable rollover on a host without a configured cut policy.
+Compare the native Details and Context captures with their matching approved
+Conversation references.
 
 ## Add named local catalog entries
 

@@ -135,6 +135,21 @@ def verify_scroll(mac, child, width, height):
     wait(lambda: selected(mac, "Recovery"), "recovery after the scroll test", child)
 
 
+def enable_context_windows(mac, child, run_dir):
+    from test_canvas import screenshot
+
+    enable = "Enable recovery windows"
+    start = "Start a new window"
+    wait(lambda: enabled_button(mac, enable), "verified owner opt-in for recovery windows", child)
+    assert not find(mac, start, "AXButton"), "rollover action entered before opt-in"
+    screenshot(mac, run_dir / "context-opt-in.png", title=TITLE)
+    mac.press(TITLE, enable)
+    wait(lambda: find(mac, start, "AXButton") and not find(mac, enable, "AXButton"),
+         "the first committed recovery window", child)
+    assert not enabled_button(mac, start), "an unconfigured rollover became actionable"
+    screenshot(mac, run_dir / "context-current.png", title=TITLE)
+
+
 def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -208,6 +223,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
 
         mac.press(TITLE, TRIGGER)
         wait(lambda: selected(mac, "Recovery"), "the last selected inspector tab", child)
+        enable_context_windows(mac, child, run_dir)
         if width == 1440:
             for next_width in (768, 390, 1440):
                 resize(mac, child, next_width, height)

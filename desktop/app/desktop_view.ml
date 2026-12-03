@@ -356,9 +356,12 @@ let conversation t hosts window reference (context : Workbench.context) resource
                 ] )
           ])
       | Recovery ->
-        Option.filter
-          (Mounted.send_receipt_rows mounted ~width ~new_session)
-          ~f:(Fn.non List.is_empty)
+        let windows, access = Mounted.context_windows mounted in
+        Some
+          (Option.value
+             (Mounted.send_receipt_rows mounted ~width ~new_session)
+             ~default:[]
+           @ Desktop_context_windows_view.rows windows access)
       | Skills -> Some (Desktop_instructions_view.rows mounted ~resources)
       | Runs | Goals | Schedules -> None
     in
@@ -615,11 +618,18 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 (State.mounted t)
                 ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
             in
+            let rollover =
+              Option.bind (State.mounted t) ~f:(fun mounted ->
+                let windows, access = Mounted.context_windows mounted in
+                Desktop_context_windows_view.sheet windows access ~compact)
+            in
             Option.first_some
               stop
               (Option.first_some
                  (history_sheet ~compact)
-                 (Option.first_some (pending_sheet ~compact) upgrade))
+                 (Option.first_some
+                    (pending_sheet ~compact)
+                    (Option.first_some upgrade rollover)))
           | Library | Runtime_hosts -> None
         in
         (match route_sheet with

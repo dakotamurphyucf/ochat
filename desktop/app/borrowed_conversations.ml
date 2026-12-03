@@ -300,6 +300,8 @@ let features =
     ; P.Session_lifecycle.Observed_attach.feature
     ; P.Session_configuration_options.feature
     ; P.Session.Upgrade_prompt_request.current_catalog_feature
+    ; P.Recovery_query.Features.windows
+    ; P.Recovery_rollover_control.feature
     ]
 ;;
 
