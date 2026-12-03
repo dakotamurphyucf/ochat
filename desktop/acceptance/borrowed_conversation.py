@@ -35,6 +35,15 @@ def write_credential(file, value):
     next_file.replace(file)
 
 
+def probe_write_lease(file):
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    fcntl.flock(file, fcntl.LOCK_UN)
+    return True
+
+
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
           provider_endpoint, arrivals, *, cli=None, contended_pairing=False):
     from library import (activate, choose, choose_session, export_sandbox, in_sidebar,
@@ -130,20 +139,40 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              f"verified Pair review for {name}", child)
         if name == ALTERNATE and contended_pairing:
             lease = Path(env["HOME"]) / ".ochat" / "desktop" / "runtime-hosts.lock"
+            saved = lease.with_suffix(".json")
             with lease.open("rb") as reader:
                 fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                saved = lease.with_suffix(".json")
                 original = saved.read_bytes()
-                press(mac, child, "Confirm pairing")
-                wait(lambda: contains(mac, "Saved profiles are being updated. Try again.")
-                     and enabled(mac, "Confirm pairing")
-                     and session.find(mac, f"Pair {name}"),
-                     "a contended profile save preserves the exact reviewed pairing", child)
-                if saved.read_bytes() != original:
-                    raise RuntimeError("Pairing modified the profiles while the read lease was held")
+                try:
+                    press(mac, child, "Confirm pairing")
+                    wait(lambda: contains(mac, "Saved profiles are being updated. Try again.")
+                         and enabled(mac, "Confirm pairing")
+                         and session.find(mac, f"Pair {name}"),
+                         "a contended profile save preserves the exact reviewed pairing", child)
+                    if saved.read_bytes() != original:
+                        raise RuntimeError("Pairing modified the profiles while the read lease was held")
+                finally:
+                    fcntl.flock(reader, fcntl.LOCK_UN)
+            with lease.open("rb") as free:
+                wait(lambda: probe_write_lease(free), "the profile lease to be free for retry", child)
         press(mac, child, "Confirm pairing")
-        wait(lambda: contains(mac, f"{name} paired") and session.focused(mac, name, "AXButton"),
-             f"paired authority and focus for {name}", child)
+        try:
+            wait(lambda: contains(mac, f"{name} paired") and session.focused(mac, name, "AXButton"),
+                 f"paired authority and focus for {name}", child)
+        except RuntimeError as error:
+            review = bool(session.find(mac, f"Pair {name}"))
+            confirm = enabled(mac, "Confirm pairing")
+            paired = contains(mac, f"{name} paired")
+            focus = session.focused(mac, name, "AXButton")
+            notice = next((message for message in (
+                "Saved profiles are being updated. Try again.",
+                "Saved profiles are unavailable.",
+                "Could not verify the runtime. Check the endpoint and try again.",
+                "The host identity changed during review. Close and check it again.",
+                "Saved profiles could not be refreshed.",
+            ) if contains(mac, message)), None)
+            raise RuntimeError(f"{error}; review={review}, confirm={confirm}, "
+                               f"paired={paired}, focused={focus}, notice={notice!r}") from error
         pairing = False
 
     def draft(text):
