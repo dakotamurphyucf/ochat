@@ -11,6 +11,17 @@
     explicit session-end disposition remains effective. Workflow is unchanged. *)
 type t
 
+(** At the final held authored startup acknowledgement, preserve the selected
+    Single_turn Run while its verified callback's committed Continue still needs
+    to admit an Operation. Pass this as [startup_run] to the aggregate planner.
+    Genuine unsuccessful owned work remains eligible for settlement. The caller
+    verifies [execution_id] against the actual completed startup callback. *)
+val pending_authored_startup_run
+  :  Run_state.t
+  -> run:Agent_protocol.Run.t
+  -> execution_id:Agent_protocol.Id.Moderator_execution.t
+  -> Agent_protocol.Run.t option
+
 module Lifecycle_selection : sig
   (** Exact retained Run selection DATA supplied by the Actor's live lifecycle
       owner. Neither case authenticates a caller or grants execution authority.
