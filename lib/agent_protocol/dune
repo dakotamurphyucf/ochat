@@ -227,7 +227,6 @@
   developer_repl_wire_common
   developer_repl_wire_result
   developer_repl_wire_task
-  protocol_error
   developer_codec
   developer_route
   developer_fixture

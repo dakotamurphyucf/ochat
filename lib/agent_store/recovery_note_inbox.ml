@@ -21,8 +21,9 @@ let decode bytes =
       |> Result.map_error ~f:(fun _ ->
         P.Error.invalid_request "invalid private recovery note inbox encoding")
     in
-    let%bind fields =
-      P.Recovery_wire.fields value [ "version"; "recipient"; "records" ]
+    let%bind fields = J.fields value in
+    let%bind () =
+      J.check_allowed_fields fields ~allowed:[ "version"; "recipient"; "records" ]
     in
     let%bind _ = J.required_as fields "version" (J.bounded_int ~min:1 ~max:1) in
     let%bind owner = J.required_as fields "recipient" Wire.Recipient.of_json in

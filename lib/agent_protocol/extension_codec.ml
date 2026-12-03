@@ -71,12 +71,4 @@ let validate_json ?(max_bytes = 8 * 1024 * 1024) ?(max_depth = 128) json =
 ;;
 
 let validate_id encode decode id = Result.map (decode (encode id)) ~f:(fun _ -> ())
-
-let closed fields allowed =
-  match
-    List.find (Json_codec.to_alist fields) ~f:(fun (key, _) ->
-      not (List.mem allowed key ~equal:String.equal))
-  with
-  | None -> Ok ()
-  | Some (key, _) -> invalid ("unknown extension field: " ^ key)
-;;
+let closed fields allowed = Json_codec.check_allowed_fields fields ~allowed
