@@ -57,6 +57,7 @@ type t =
   ; changes : int Var.t
   ; mutable latest : request option
   ; mutable result : (receipt, P.Error.t) result option
+  ; mutable worker_error : P.Error.t option
   }
 
 let eligible tab =
@@ -100,9 +101,14 @@ let request documents ~scope ~authority_epoch ~authority_current =
   }
 ;;
 
+let same_editor_revision a b =
+  Value.Handle.equal (Value.Guard.document a) (Value.Guard.document b)
+  && Gpuio.Text_input.Revision.equal (Value.Guard.revision a) (Value.Guard.revision b)
+;;
+
 let equal_observation (a : observation) (b : observation) =
   phys_equal a.tab b.tab
-  && Value.Guard.equal a.guard b.guard
+  && same_editor_revision a.guard b.guard
   && P.Authoring.Source.equal a.baseline b.baseline
   && String.equal a.path b.path
 ;;
@@ -143,7 +149,7 @@ let snapshot (observation : observation) =
     |> Option.map ~f:Native.Snapshot.value
   in
   Option.filter value ~f:(fun value ->
-    Value.Guard.equal observation.guard (Value.Snapshot.guard value)
+    same_editor_revision observation.guard (Value.Snapshot.guard value)
     && Option.is_some (Value.Snapshot.attachment value)
     && Option.is_none (Value.Snapshot.composition value))
   |> Result.of_option ~error:stale
@@ -176,13 +182,14 @@ let still_mounted (observation, admitted) =
   match snapshot observation with
   | Error _ -> false
   | Ok value ->
-    Option.equal
-      Value.Attachment.equal
-      (Value.Snapshot.attachment admitted)
-      (Value.Snapshot.attachment value)
+    Value.Guard.equal (Value.Snapshot.guard value) (Value.Snapshot.guard admitted)
+    && Option.equal
+         Value.Attachment.equal
+         (Value.Snapshot.attachment admitted)
+         (Value.Snapshot.attachment value)
 ;;
 
-let perform input ~current:latest =
+let perform ~after_response input ~current:latest =
   let open Result.Let_syntax in
   let current () = latest () && current input in
   let%bind active = snapshot input.active in
@@ -207,6 +214,7 @@ let perform input ~current:latest =
       when current () -> run ()
     | _ -> answer
   in
+  Result.iter answer ~f:after_response;
   let observed = (input.active, active) :: related in
   if current () && List.for_all observed ~f:still_mounted && current ()
   then (
@@ -219,55 +227,58 @@ let perform input ~current:latest =
             P.Authoring.Source.equal baseline observation.baseline)
         in
         let%map attachment = Value.Snapshot.attachment snapshot in
-        source, { tab = observation.tab; guard = observation.guard; attachment })
+        ( source
+        , { tab = observation.tab; guard = Value.Snapshot.guard snapshot; attachment } ))
     in
     { result; editors })
   else Error stale
 ;;
 
-let create app ~clock =
+let create_using app ~clock ~after_response =
   let t =
-    { queue = Queue.create ~clock; changes = Var.create 0; latest = None; result = None }
+    { queue = Queue.create ~clock
+    ; changes = Var.create 0
+    ; latest = None
+    ; result = None
+    ; worker_error = None
+    }
   in
   let scope = App.scope app in
   let publish result =
     t.result <- result;
     Var.set t.changes (Var.get t.changes + 1)
   in
+  let stop code message =
+    t.worker_error <- Some (P.Error.create code ~message ~retryable:false ());
+    publish None
+  in
   let watcher =
     Scope.start
       scope
       ~f:(fun () ->
         Eio.Switch.run (fun sw ->
-          Queue.run t.queue ~sw ~perform ~deliver:(fun input result ->
-            ignore
-              (Scope.Expert.try_enqueue scope (fun () ->
-                 if current input && Option.exists t.latest ~f:(phys_equal input)
-                 then publish (Some result))
-               : bool))))
+          Queue.run
+            t.queue
+            ~sw
+            ~perform:(perform ~after_response)
+            ~deliver:(fun input result ->
+              Scope.Expert.enqueue scope (fun () ->
+                if current input && Option.exists t.latest ~f:(phys_equal input)
+                then publish (Some result)))))
       ~on_result:(fun _ ->
         Effect.of_thunk (fun () ->
-          publish
-            (Some
-               (Error
-                  (P.Error.create
-                     Internal_error
-                     ~message:"Studio analysis could not continue."
-                     ~retryable:false
-                     ())))))
+          stop Internal_error "Studio analysis could not continue."))
   in
   if Result.is_error watcher
-  then
-    publish
-      (Some
-         (Error
-            (P.Error.create
-               Resource_limit
-               ~message:"Studio could not start the analysis observer."
-               ~retryable:false
-               ())));
+  then stop Resource_limit "Studio could not start the analysis observer.";
   t
 ;;
+
+let create app ~clock = create_using app ~clock ~after_response:ignore
+
+module For_testing = struct
+  let create = create_using
+end
 
 let changes t = Var.value t.changes
 
@@ -282,10 +293,12 @@ let submit t input =
 ;;
 
 let state t input =
-  match input with
-  | None -> Idle
-  | Some input when not (Option.exists t.latest ~f:(equal_request input)) -> Updating
-  | Some _ ->
+  match input, t.worker_error with
+  | None, _ -> Idle
+  | Some _, Some error -> Unavailable error
+  | Some input, None when not (Option.exists t.latest ~f:(equal_request input)) ->
+    Updating
+  | Some _, None ->
     (match t.result with
      | None -> Updating
      | Some (Ok result) -> Ready result

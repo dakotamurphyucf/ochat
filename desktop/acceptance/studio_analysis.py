@@ -110,8 +110,7 @@ def drive(binary, output, dimensions, endpoint, arrivals):
         session.create_saved(mac, child, studio.NAME)
         exercise(mac, child, output, dimensions[0], working)
         panel_key(mac, KEY_Q, COMMAND)
-        if child.poll() is None and session.enabled_button(mac, "Quit OChat"):
-            library.press(mac, child, "Quit OChat")
+        library.press(mac, child, "Quit OChat")
         assert child.wait(timeout=20) == 0
         assert arrivals.empty()
         return {"requested": dimensions, "actual": measured, "project": "review",

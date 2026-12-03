@@ -42,3 +42,12 @@ val request
 val equal_request : request -> request -> bool
 val submit : t -> request option -> unit Bonsai.Effect.t
 val state : t -> request option -> state
+
+module For_testing : sig
+  (** Delay a real typed reply before the native readback and delivery fence. *)
+  val create
+    :  Gpuio_eio.App.t
+    -> clock:_ Eio.Time.Mono.t
+    -> after_response:(Service.t -> unit)
+    -> t
+end

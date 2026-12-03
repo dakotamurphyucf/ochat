@@ -451,7 +451,6 @@ let update_local t (tab : Tab.t) ~from observed =
 ;;
 
 let update_status t (tab : Tab.t) snapshot =
-  tab.source_guard <- Some (Value.Snapshot.guard (Native.Snapshot.value snapshot));
   tab.status <- read_status snapshot;
   publish t
 ;;

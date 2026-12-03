@@ -6,7 +6,8 @@ type 'input t
 
 (** [run] shares the supplied switch's lifetime. It only publishes the
     newest observation, and [perform] can test [current] before sending more
-    work for an observation that became obsolete. [deliver] must not yield. *)
+    work for an observation that became obsolete. A receiver that queues
+    delivery rechecks the observation when applying it. *)
 val run
   :  'input t
   -> sw:Eio.Switch.t
