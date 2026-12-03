@@ -615,6 +615,32 @@ let seed connection request =
 ;;
 
 let session_id t = t.session_id
+
+module Command_observation = struct
+  type t =
+    { initialized_as : Agent_protocol.Initialize.Response.t
+    ; attachment : Agent_protocol.Session.Attachment.t
+    }
+end
+
+let command_observation t =
+  if Eio.Mutex.try_lock t.mutex
+  then
+    Exn.protect
+      ~finally:(fun () -> Eio.Mutex.unlock t.mutex)
+      ~f:(fun () ->
+        if t.closed || t.detached
+        then None
+        else
+          Option.bind t.initialized_as ~f:(fun initialized_as ->
+            Option.some_if
+              (Option.exists
+                 (Connection.initialization t.connection)
+                 ~f:(phys_equal initialized_as))
+              { Command_observation.initialized_as; attachment = t.attachment }))
+  else None
+;;
+
 let attachment t = Eio.Mutex.use_ro t.mutex (fun () -> t.attachment)
 let reclaim_token t = t.reclaim_token
 let projection t = Eio.Mutex.use_ro t.mutex (fun () -> t.projection)

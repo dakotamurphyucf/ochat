@@ -60,4 +60,8 @@ val is_reading : t -> bool
 val refresh_visible : t -> access -> unit
 
 val hide : t -> unit
+
+(** A read-only observation that does not admit an operation. *)
+val readiness : t -> access -> P.Session_configuration_options.readiness
+
 val present : t -> access -> View.t

@@ -93,7 +93,7 @@ module Unavailable = struct
     | Session_not_ready_to_compact ->
       "Compaction requires an idle or stopped session without an active operation."
     | Admission_unresolved -> "Resolve the earlier command outcome first."
-    | No_saved_user_history -> "There is no saved user message to continue from."
+    | No_saved_user_history -> "No saved user message was verified for this command."
     | Provider_unavailable -> "The selected provider is unavailable."
     | No_cancellable_operation -> "There is no cancellable foreground operation."
     | Source_unavailable -> "Pinned source is unavailable in Agent Studio."
@@ -147,6 +147,13 @@ module Control = struct
     }
 
   module Outcome = Session_handle.Selected_control.Outcome
+
+  let id t =
+    match t.target with
+    | Continue _ -> Id.Continue
+    | Cancel _ -> Id.Cancel
+    | Compact _ -> Id.Compact
+  ;;
 
   let execute t handle =
     Session_handle.Selected_control.execute
@@ -418,6 +425,12 @@ module Invocation = struct
     else None
   ;;
 
+  let is_control t =
+    match t.expected with
+    | Control _ -> true
+    | Navigate _ -> false
+  ;;
+
   let is_current t context =
     match t.expected with
     | Navigate _ -> Option.is_some (current_action t context)
@@ -492,6 +505,19 @@ let prepare context ~surface = function
         Result.map
           (select context ~surface metadata.id ?argument ())
           ~f:(fun invocation -> Parsed.Invocation invocation))
+;;
+
+let select_completion context ~surface ~query id =
+  match surface with
+  | Surface.Launcher -> Error Error.Wrong_surface
+  | (Composer | Terminal) when not (valid_line query) -> Error Error.Invalid_command_line
+  | Composer | Terminal ->
+    let _, argument = word_and_argument surface query in
+    if
+      List.exists (complete context ~surface ~query) ~f:(fun row ->
+        Id.equal row.metadata.id id)
+    then select context ~surface id ?argument ()
+    else Error Error.Unknown_command
 ;;
 
 module Delivery = struct

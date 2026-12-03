@@ -34,6 +34,12 @@ val toggle : t -> width:float -> unit
 (** A workflow transferring focus to another control can suppress opener restoration. *)
 val close : ?restore_opener:bool -> t -> unit
 
+(** Reveal the named installed section and request native tab focus. *)
+val open_section : t -> Section.t -> from_draft:bool -> unit
+
+val composer_focus : t -> bool
+val clear_composer_focus : t -> unit
+
 (** Open Details at its model row and use the composer shortcut as the opener. *)
 val open_model : t -> row:Gpuio.Key.t -> unit
 

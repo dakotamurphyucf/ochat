@@ -18,6 +18,9 @@ type identity =
 type composer =
   { editor : style:Style.t -> Workbench.action View.t
   ; has_text : bool
+  ; command_line : bool
+  ; command_button : Workbench.action Gpuio.View.t option
+  ; command_menu : Workbench.action Gpuio.View.t option
   ; submitting : bool
   ; cancelling : bool
   }
@@ -685,11 +688,14 @@ let composer_shelf
   in
   let queueing = Option.is_some input.timing in
   let send_label =
-    match composer.submitting, queueing with
-    | true, true -> "Queueing…"
-    | true, false -> "Sending…"
-    | false, true -> "Queue"
-    | false, false -> "Send"
+    if composer.command_line
+    then "Run command"
+    else (
+      match composer.submitting, queueing with
+      | true, true -> "Queueing…"
+      | true, false -> "Sending…"
+      | false, true -> "Queue"
+      | false, false -> "Send")
   in
   let send =
     let action =
@@ -724,10 +730,10 @@ let composer_shelf
          ~style:(style [ Gap (px 5.); Align_items Center; Justify_content Center ])
          ([ View.text
               ~style:(style [ Font_size 13.; Font_weight 650; Foreground ink ])
-              (send_label ^ if queueing then "" else "  ↑")
+              (send_label ^ if queueing || composer.command_line then "" else "  ↑")
           ]
           @
-          if queueing
+          if queueing && not composer.command_line
           then [ Resources.icon resources List_end ~size:14. ~color:ink () ]
           else []))
     |> Or_error.ok_exn
@@ -782,7 +788,9 @@ let composer_shelf
     in
     View.row
       ~style:(style [ Gap (px 5.); Justify_content Space_between; Align_items Center ])
-      [ View.row (Option.to_list configuration_shortcut)
+      [ View.row
+          ~style:(style [ Align_items Center; Gap (px 5.) ])
+          (Option.to_list composer.command_button @ Option.to_list configuration_shortcut)
       ; View.row
           ~style:
             (style
@@ -806,6 +814,7 @@ let composer_shelf
       ~style:
         (style
            ([ Style.Property.Gap (px 5.)
+            ; Position Relative
             ; Padding (px inset)
             ; Border_width 1.
             ; Border_color (rgb 0x4b4b66)
@@ -813,7 +822,8 @@ let composer_shelf
             ; fill Theme.panel
             ]
             @ if fenced then [ Style.Property.Display Hidden ] else []))
-      [ composer.editor ~style:field_style; actions_row ]
+      ([ composer.editor ~style:field_style; actions_row ]
+       @ Option.to_list composer.command_menu)
   in
   let status =
     Option.map (operation_status view projection composer) ~f:(fun (label, tone) ->
@@ -873,41 +883,59 @@ let composer_shelf
           ]
       ])
   in
+  let details =
+    Option.to_list status
+    @ List.map notices ~f:(notice_view ~resources)
+    @ recovery
+    @ (match delivery_actions with
+       | [] -> []
+       | actions ->
+         [ View.row
+             ~style:(style [ Wrap Wrap; Gap (px 5.) ])
+             (List.map actions ~f:(fun (label, on_press) ->
+                Theme.button ~compact:true ~kind:Quiet ~label ~on_press ()))
+         ])
+    @ Option.to_list
+        (Option.map input.review ~f:(fun on_press ->
+           Theme.button
+             ~kind:Quiet
+             ~compact:true
+             ~label:"Review queued input"
+             ~on_press
+             ()))
+    @ Option.to_list
+        (Option.map input.refresh_queue ~f:(fun on_press ->
+           Theme.button
+             ~kind:Quiet
+             ~compact:true
+             ~label:"Refresh queued messages"
+             ~on_press
+             ()))
+    @ Option.to_list
+        (Option.map input.queue ~f:(Conversation_input_view.queue ~resources ~compact))
+  in
+  let details =
+    if List.is_empty details
+    then []
+    else
+      [ View.column
+          ~key:(key "conversation-composer-details")
+          ~style:(style [ Shrink 1.; Min_height (px 0.); Gap (px 7.); Overflow_y Scroll ])
+          details
+      ]
+  in
   let column =
     View.column
       ~style:
-        (style [ Width (pc 100.); Max_width (px 725.); Gap (px 7.); Min_width (px 0.) ])
-      (Option.to_list status
-       @ List.map notices ~f:(notice_view ~resources)
-       @ recovery
-       @ (match delivery_actions with
-          | [] -> []
-          | actions ->
-            [ View.row
-                ~style:(style [ Wrap Wrap; Gap (px 5.) ])
-                (List.map actions ~f:(fun (label, on_press) ->
-                   Theme.button ~compact:true ~kind:Quiet ~label ~on_press ()))
-            ])
-       @ Option.to_list
-           (Option.map input.review ~f:(fun on_press ->
-              Theme.button
-                ~kind:Quiet
-                ~compact:true
-                ~label:"Review queued input"
-                ~on_press
-                ()))
-       @ Option.to_list
-           (Option.map input.refresh_queue ~f:(fun on_press ->
-              Theme.button
-                ~kind:Quiet
-                ~compact:true
-                ~label:"Refresh queued messages"
-                ~on_press
-                ()))
-       @ Option.to_list
-           (Option.map input.queue ~f:(Conversation_input_view.queue ~resources ~compact))
-       @ [ box ]
-       @ help)
+        (style
+           [ Width (pc 100.)
+           ; Max_width (px 725.)
+           ; Min_width (px 0.)
+           ; Min_height (px 0.)
+           ; Shrink 1.
+           ; Gap (px 7.)
+           ])
+      (details @ [ box ] @ help)
   in
   View.column
     ~key:(key "conversation-composer-shelf")
@@ -922,7 +950,6 @@ let composer_shelf
          ; Border_top_width 1.
          ; Border_color Theme.line
          ; Max_height (pc 58.)
-         ; Overflow_y Scroll
          ])
     [ column ]
 ;;

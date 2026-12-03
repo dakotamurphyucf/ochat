@@ -101,6 +101,11 @@ val history_page
   -> position:Agent_protocol.History.Window_request.subscribed_position
   -> (Session_handle.history_page, Agent_protocol.Error.t) result
 
+(** The current connected attachment and physical Initialize proof. Returns
+    [None] if a reconnect/close or concurrent update prevents an immediate
+    observation. Does not suspend or take the connection request lock. *)
+val command_observation : t -> Session_handle.Command_observation.t option
+
 val attachment : t -> Agent_protocol.Session.Attachment.t option
 val reclaim_token : t -> string option
 val projection : t -> Projection.t

@@ -36,6 +36,9 @@ val carry_work : t -> from:t -> unit
     work in app custody until the verified observation reaches that result. *)
 val note_session : t -> Agent_protocol.Session.t -> unit
 
+(** A read-only check that the projection includes every accepted receipt. *)
+val observed_accepted_work : t -> Agent_client.Projection.t -> bool
+
 (** While the selected projection has not reached the most recent committed work. *)
 val awaiting_work : t -> bool
 
