@@ -61,3 +61,30 @@ let selection_style ~selected ~tone =
   Style.with_state_exn base Hovered [ background 17 ]
   |> fun base -> Style.with_state_exn base Focused [ Border_color Desktop_theme.focus ]
 ;;
+
+let heading size title =
+  View.with_accessibility
+    (Desktop_theme.text ~size ~weight:675 title)
+    (Accessibility.create ~role:(Heading 2) () |> Or_error.ok_exn)
+  |> Or_error.ok_exn
+;;
+
+let paragraph message = Desktop_theme.text ~size:13. ~tone:Secondary message
+
+let button ?disabled ?kind ~label on_press =
+  Desktop_theme.button ?enabled:(Option.map disabled ~f:not) ?kind ~label ~on_press ()
+;;
+
+let panel children =
+  View.column
+    ~style:
+      (Style.create_exn
+         [ Padding (px 14.)
+         ; Gap (px 9.)
+         ; Radius 10.
+         ; Border_width 1.
+         ; Border_color Desktop_theme.line
+         ; Background (Background.solid (rgb 0x201f2b))
+         ])
+    children
+;;
