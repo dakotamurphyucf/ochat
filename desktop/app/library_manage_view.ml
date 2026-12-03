@@ -174,6 +174,7 @@ let sheet
         ]
     in
     View.column
+      ~key:(key (if unavailable then "unavailable-guidance" else "manage-settings"))
       ~style:
         (style
            ([ Style.Property.Padding (px (if compact then 12. else 18.))
