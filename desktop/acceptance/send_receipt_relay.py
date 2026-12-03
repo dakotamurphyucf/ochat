@@ -191,7 +191,11 @@ def fault_link(endpoint, *, faults=None):
         do_POST = relay
         do_DELETE = relay
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    class RelayServer(ThreadingHTTPServer):
+        # A Library refresh opens several scoped connections in parallel.
+        request_queue_size = 64
+
+    with RelayServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05},
                         name="native-send-receipt-relay")
         thread.start()

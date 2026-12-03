@@ -84,7 +84,13 @@ let remove_committed t (identity : Authority.identity) expected ~writer =
       Desktop_drafts.forget t.drafts ~origin ~principal reference;
       Option.iter (Pool.take t.pool ~origin ~principal reference) ~f:(fun owned ->
         t.before_renew owned;
-        Conversation.close owned)))
+        match
+          Gpuio_eio.Scope.start
+            t.scope
+            ~f:(fun () -> Conversation.close owned)
+            ~on_result:(fun _ -> Bonsai.Effect.Ignore)
+        with
+        | Ok _ | Error _ -> ())))
 ;;
 
 let is_current_writer session ~generation =
