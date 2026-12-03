@@ -118,12 +118,11 @@ requires a fresh review.
 
 `Agent_client.Session_commands` is the shared contract for the
 [Workbench launcher](desktop-ui/shell.md) and
-[Conversation composer](desktop-ui/conversation.md#commands-in-session-context). The launcher combines its command rows
-with separate authorized session search results. The composer offers the ten
-session rows in a conversation. [OCH-795](https://linear.app/ochat/issue/och-795)
-owns desktop presentation and native keyboard, draft and focus acceptance.
-[OCH-113](https://linear.app/ochat/issue/och-113) owns terminal adoption and
-input-mode behavior.
+[Conversation composer](desktop-ui/conversation.md#commands-in-session-context).
+The launcher lists commands alongside sessions the current host lets you find.
+In a conversation, type `/` in the composer to see the ten session commands and
+their availability. For the commands available in the TUI today, see the
+[terminal command dispatcher](../../lib/chat_tui/controller_cmdline.ml).
 
 | Surface | Registered commands |
 | --- | --- |
