@@ -8537,6 +8537,15 @@ end
 
 type t [@@deriving sexp]
 
+(** Original text segments of a canonical plain user input. Annotations, log
+    probabilities, non-text parts and moderator/runtime provenance are ineligible.
+    This inspects the payload only. The host separately checks the selected
+    occurrence, protected prompt prefix, overlays and tool-pair boundaries. *)
+val plain_user_parts
+  :  History_entry.Payload.t
+  -> provenance:History.provenance
+  -> string list option
+
 val create
   :  history_id:History.Id.t
   -> expected_content_revision:History.Content_revision.t

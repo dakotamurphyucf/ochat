@@ -15,6 +15,7 @@ module Mutation : sig
     | Edit_history of
         { id : Agent_protocol.History.Id.t
         ; expected_content_revision : Agent_protocol.History.Content_revision.t
+        ; mode : Agent_protocol.History_edit.Mode.t
         }
     | Continue_history
     | Update_configuration of { expected_revision : int64 }

@@ -36,6 +36,7 @@ val create_with_content
   -> ?standard:bool
   -> ?appearance:appearance
   -> ?leading:'action Gpuio.View.t
+  -> ?consequence:string
   -> ?subtitle:string
   -> ?close:Resources.registered * string
   -> ?body_max_height:float

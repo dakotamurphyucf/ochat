@@ -1470,6 +1470,11 @@ module Selected = struct
   let pending_commands t = Lane.pending_commands t.lane
   let can_read t = Lane.require t.lane (Lane.read ())
 
+  let can_inspect_full_history t =
+    Result.is_ok (can_read t)
+    && P.Principal.has_scope (Lane.admitted_as t.lane).principal View_security_state
+  ;;
+
   let can_write (type a) t (command : a write) =
     let open Result.Let_syntax in
     let%bind () =

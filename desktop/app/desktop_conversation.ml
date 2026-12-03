@@ -948,6 +948,15 @@ let input_access t : Input_workflow.access =
   ; changed = (fun () -> publish t)
   ; draft = t.draft
   ; can_show_draft = (fun () -> can_show_draft t)
+  ; can_inspect_full_history =
+      (fun () ->
+        match
+          Controller.Selected.acquire
+            (Desktop_session.controller (local t))
+            ~binding:t.binding
+        with
+        | Ok selected -> Controller.Selected.can_inspect_full_history selected
+        | Error _ -> false)
   ; has_permission_receipt =
       (fun id ->
         Option.exists (state t) ~f:(fun observed ->
@@ -1100,3 +1109,11 @@ let submit t submission ~window =
     if current t
     then Input_workflow.acknowledged_deferred t.input_workflow (input_access t))
 ;;
+
+let history_edit_action t = Desktop_history_workflow.show (input_access t)
+let history_form t = Desktop_history_workflow.form (input_access t)
+let edit_history_text t = Desktop_history_workflow.edit (input_access t)
+let dismiss_history t = Desktop_history_workflow.dismiss (input_access t)
+let save_history t = Desktop_history_workflow.save (input_access t)
+let check_history_receipt t = Desktop_history_workflow.check (input_access t)
+let continue_history t = Desktop_history_workflow.continuation (input_access t)

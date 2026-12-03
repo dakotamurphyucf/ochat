@@ -129,3 +129,15 @@ val check_pending_receipt : t -> Desktop_conversation_input.Form.t -> Workbench.
 val reveal_pending : t -> Desktop_conversation_input.Form.t -> Workbench.action
 val review_pending_queue : t -> Desktop_pending_review.t -> unit Bonsai.Effect.t
 val check_pending_item : t -> Desktop_pending_review.t -> unit Bonsai.Effect.t
+
+val history_edit_action
+  :  t
+  -> Ochat_desktop_conversation.History_edit_offer.t
+  -> (unit -> Workbench.action) option
+
+val history_form : t -> Desktop_history_review.t option
+val edit_history_text : t -> Desktop_history_review.t -> string -> Workbench.action
+val dismiss_history : t -> Desktop_history_review.t -> Workbench.action
+val save_history : t -> Desktop_history_review.t -> text:string -> Workbench.action
+val check_history_receipt : t -> Desktop_history_review.t -> Workbench.action
+val continue_history : t -> (unit -> Workbench.action) option

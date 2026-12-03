@@ -26,6 +26,8 @@ module Entry : sig
   val reading : t -> Ochat_desktop_conversation.Conversation_view.Reading.t
   val timing : t -> Agent_protocol.Pending_input.Timing.t
   val set_timing : t -> Agent_protocol.Pending_input.Timing.t -> unit
+  val history_edit : t -> Desktop_history_review.t option
+  val set_history_edit : t -> Desktop_history_review.t option -> unit
   val pending_edit : t -> Desktop_pending_review.t option
   val set_pending_edit : t -> Desktop_pending_review.t option -> unit
   val inspector : t -> Ochat_desktop_conversation.Conversation_inspector_state.t
