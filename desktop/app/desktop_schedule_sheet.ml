@@ -16,7 +16,7 @@ module Theme = Desktop_theme
 let px = Length.px_exn
 let style = Style.create_exn
 let key = Key.of_string_exn
-let label = Theme.text ~size:12. ~tone:Secondary
+let label = Theme.text ~size:13. ~weight:600 ~tone:Secondary
 let gap n = style [ Gap (px n); Min_width (px 0.) ]
 
 let prompt = function
@@ -55,7 +55,7 @@ let input model access review editors ~compact field =
     let input_style = New_session.input_style ~compact in
     let input_style =
       if Field.equal field Message
-      then Style.merge [ input_style; style [ Min_height (px 88.) ] ]
+      then Style.merge [ input_style; style [ Min_height (px 91.) ] ]
       else input_style
     in
     View.column
@@ -203,17 +203,21 @@ let render mounted model access review editors ~layout ~resources =
             "The host captures the declared worker when you save."
         ]
   in
-  let columns children =
-    View.row
-      ~style:(gap 9.)
-      (List.map children ~f:(fun child ->
-         View.column
-           ~style:(style [ Grow 1.; Basis (px 0.); Min_width (px 0.) ])
-           [ child ]))
+  let window_width = Workbench.Layout.width layout in
+  let paired_fields children =
+    if Float.(window_width <= 440.)
+    then View.column ~style:(gap 14.) children
+    else
+      View.row
+        ~style:(gap 9.)
+        (List.map children ~f:(fun child ->
+           View.column
+             ~style:(style [ Grow 1.; Basis (px 0.); Min_width (px 0.) ])
+             [ child ]))
   in
   let date_and_time =
     match input Start_date, input Time with
-    | Some date, Some time -> [ columns [ date; time ] ]
+    | Some date, Some time -> [ paired_fields [ date; time ] ]
     | _ -> []
   in
   let timing =
@@ -227,7 +231,7 @@ let render mounted model access review editors ~layout ~resources =
   let daylight_saving =
     if show_calendar
     then
-      [ columns
+      [ paired_fields
           [ choice
               "DST gap"
               ~choices:[ "skip", "Skip", Calendar.Skip; "end", "End of gap", At_gap_end ]
@@ -349,7 +353,7 @@ let render mounted model access review editors ~layout ~resources =
        future runs."
     ?identity
     ~close:(resources, "Close schedule editor")
-    ~width:510.
+    ~width:(Float.clamp_exn (window_width -. 28.) ~min:1. ~max:510.)
     ~body_max_height:(if compact then 431. else 522.)
     ~content:(View.column ~style:(gap 9.) content)
     ~cancel:dismiss
