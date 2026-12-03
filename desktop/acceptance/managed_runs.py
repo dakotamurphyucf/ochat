@@ -200,7 +200,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         click("Start run")
         wait(lambda: len(faults.facts()["admissions"]) == 1 and seen("Disconnected"),
              "genuinely admitted Run with its connection lost after commitment")
-        if size[0] < 720 and enabled("Close inspector"):
+        if not enabled("Reconnect") and enabled("Close inspector"):
             click("Close inspector")
         wait(lambda: enabled("Reconnect"), "the original named connection can be reverified")
         wait(lambda: provider_inputs(daemon, 2)[-1:] == [WORKFLOW],
