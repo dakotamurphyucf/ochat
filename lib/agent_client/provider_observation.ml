@@ -52,6 +52,9 @@ let response_matches ~initialized request value =
        && List.for_all status.profiles ~f:(fun (row : Operator.Status_result.profile) ->
          Option.is_some row.access
          && Option.for_all profile ~f:(Operator.Profile_id.equal row.profile))
+       && Option.for_all profile ~f:(fun requested ->
+         List.for_all status.flows ~f:(fun (row : Operator.Flow_result.t) ->
+           Operator.Profile_id.equal row.flow.profile requested))
      | Login { observation; _ }, Provider_login_begin result ->
        flow_matches observation result
      | Logout { observation; _ }, Provider_logout result ->
