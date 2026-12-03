@@ -148,7 +148,7 @@ let prepare_cold_selection ~env ~root ~configuration =
             (P.Session_ref.server_id (L.Expected.reference (expected before_reset)))
         |> protocol_ok
       in
-      [%test_eq: L.Expected.t] (expected before_reset) reviewed;
+      assert (L.Expected.equal (expected before_reset) reviewed);
       let data_root =
         Agent_store.Data_root.open_existing ~env ~path:(Filename.concat root "data")
         |> Result.map_error ~f:Agent_store.Store_error.to_protocol_error
