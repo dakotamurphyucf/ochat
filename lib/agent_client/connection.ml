@@ -292,65 +292,6 @@ let retained_lifecycle_admission initialized request =
          ())
 ;;
 
-let provider_observed_admission initialized request =
-  let module Operator = P.Provider_operator in
-  match initialized with
-  | Some (current : P.Initialize.Response.t)
-    when List.mem current.enabled_features Operator.observed_feature ~equal:String.equal
-    ->
-    (match request with
-     | Operator.Observed_request.Status _ -> Ok ()
-     | Login { observation; _ } | Logout { observation; _ } ->
-       if P.Id.Server.equal current.server_id observation.server_id
-       then Ok ()
-       else Error (P.Error.invalid_request "provider observation belongs to another host"))
-  | Some _ | None ->
-    Error
-      (P.Error.create
-         Incompatible_protocol
-         ~message:"observed provider operations were not negotiated"
-         ~retryable:false
-         ())
-;;
-
-let provider_flow_matches
-      (observation : P.Provider_operator.Observation.t)
-      (flow : P.Provider_operator.Flow_ref.t)
-  =
-  P.Id.Server.equal observation.server_id flow.server_id
-  && P.Provider_operator.Profile_id.equal observation.profile flow.profile
-;;
-
-let provider_logout_matches
-      (observation : P.Provider_operator.Observation.t)
-      (result : P.Provider_operator.Logout_result.t)
-  =
-  P.Provider_operator.Profile_id.equal observation.profile result.profile
-  && Option.exists observation.auth_epoch ~f:(fun epoch ->
-    (not (Int64.equal epoch Int64.max_value))
-    && Int64.equal result.auth_epoch (Int64.succ epoch))
-;;
-
-let observed_provider_response_matches ~initialized request value =
-  let module Operator = P.Provider_operator in
-  match value with
-  | P.Public.Result.Non_history public ->
-    (match request, P.Public.Result.Non_history.value public with
-     | ( Operator.Observed_request.Status { profile }
-       , P.Method_result.Provider_status status ) ->
-       Option.exists initialized ~f:(fun (identity : P.Initialize.Response.t) ->
-         P.Id.Server.equal identity.server_id status.server_id)
-       && List.for_all status.profiles ~f:(fun (row : Operator.Status_result.profile) ->
-         Option.is_some row.access
-         && Option.for_all profile ~f:(Operator.Profile_id.equal row.profile))
-     | Login { observation; _ }, Provider_login_begin result ->
-       provider_flow_matches observation result
-     | Logout { observation; _ }, Provider_logout result ->
-       provider_logout_matches observation result
-     | _, _ -> false)
-  | _ -> false
-;;
-
 let request_locked t command =
   let open Result.Let_syntax in
   if Atomic.get t.closed
@@ -373,7 +314,7 @@ let request_locked t command =
       | P.Command.Session_retained_delete request ->
         retained_lifecycle_admission (Atomic.get t.initialization) request
       | Provider_observed request ->
-        provider_observed_admission (Atomic.get t.initialization) request
+        Provider_observation.admit (Atomic.get t.initialization) request
       | _ -> Ok ()
     in
     let%bind intent =
@@ -437,7 +378,7 @@ let request_locked t command =
         let provider_affinity =
           match command with
           | P.Command.Provider_observed request ->
-            observed_provider_response_matches
+            Provider_observation.response_matches
               ~initialized:(Atomic.get t.initialization)
               request
               value
@@ -1541,7 +1482,7 @@ let reconcile t pending =
     let%bind () =
       match pending.command with
       | Session_retained_delete request -> retained_lifecycle_admission current request
-      | Provider_observed request -> provider_observed_admission current request
+      | Provider_observed request -> Provider_observation.admit current request
       | _ -> Ok ()
     in
     let query =
@@ -1584,15 +1525,7 @@ let reconcile t pending =
                  ~retryable:false
                  ())
         | Provider_observed request, Committed outcome ->
-          let matches =
-            match request, outcome with
-            | ( P.Provider_operator.Observed_request.Login { observation; _ }
-              , Provider_login flow ) -> provider_flow_matches observation flow
-            | Logout { observation; _ }, Provider_logout result ->
-              provider_logout_matches observation result
-            | _, _ -> false
-          in
-          if matches
+          if Provider_observation.receipt_matches request outcome
           then Ok ()
           else
             Error

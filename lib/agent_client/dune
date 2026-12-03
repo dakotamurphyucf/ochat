@@ -8,6 +8,7 @@
   connection
   page_enumeration
   provider_login
+  provider_observation
   catalog
   admin
   in_memory
@@ -36,6 +37,6 @@
   canonical_export
   reconnect)
  (libraries core eio base64 digestif ochat.agent_protocol ochat.transcript ochat.document_schema ochat.chatml_source)
- (private_modules authoring_connection session_command_catalog selected_session_policy selected_session_request)
+ (private_modules authoring_connection provider_observation session_command_catalog selected_session_policy selected_session_request)
  (preprocess
   (pps ppx_jane)))
