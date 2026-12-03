@@ -17,6 +17,7 @@ NAME = "Review the editor recovery flow"
 EDITOR = "Source editor"
 ROLE = "AXTextArea"
 INPUT = "let total = 21 + 21\nlet main input = Task.pure(total)\n"
+LOCAL_DRAFT = INPUT + "(* local draft *)\n"
 HELPERS = "let title = \"Studio workspace\"\n"
 ROWS = "".join(f"<!-- source line {line:03d} -->\n" for line in range(160))
 DEFINITION = "<developer>Review the exact working copy.</developer>\n" + ROWS
@@ -148,7 +149,7 @@ def exercise_project_and_bounds(mac, child, workspace, output):
     library.press(mac, child, "Close src/helpers.chatml")
     library.activate(mac, "src/review.chatml", TAB_ROLE)
     expect_editor(mac, child, INPUT)
-    session.set_field(mac, EDITOR, ROLE, INPUT + "(* local draft *)\n")
+    session.set_field(mac, EDITOR, ROLE, LOCAL_DRAFT)
 
     library.press(mac, child, "Select Project chatml.project.json")
     library.choose(mac, child, "Project entry", "main")
@@ -178,7 +179,7 @@ def exercise_project_and_bounds(mac, child, workspace, output):
     screenshot(mac, output / "project-and-capture.png", title=TITLE)
     library.press(mac, child, "Close Captured src/review.chatml")
     library.activate(mac, "src/review.chatml", TAB_ROLE)
-    expect_editor(mac, child, INPUT + "(* local draft *)\n")
+    expect_editor(mac, child, LOCAL_DRAFT)
 
 
 def enter_studio(mac, child):
@@ -193,6 +194,8 @@ def enter_studio(mac, child):
 def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
     from borrowed_conversation import TOKEN_WRITER, write_credential
     from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection
 
     credential = output / "named-runtime.token"
     write_credential(credential, TOKEN_WRITER)
@@ -222,6 +225,16 @@ def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
          "the same named origin after browsing This Mac", child)
     enter_studio(mac, child)
     expect_editor(mac, child, NAMED_SOURCE)
+    choose_boundary(mac, child, "Studio runtime", HOME, "This Mac")
+    expect_editor(mac, child, LOCAL_DRAFT)
+    focus(mac, child, EDITOR, ROLE)
+    with session.retained(mac, mac.wait_find(TITLE, EDITOR, ROLE)) as node:
+        Selection(mac).set(node, LOCAL_DRAFT.index("local "), len("local "))
+    panel_key(mac, BACKSPACE)
+    edited = LOCAL_DRAFT.replace("local draft", "draft")
+    expect_editor(mac, child, edited)
+    choose_boundary(mac, child, "Studio runtime", END, NAMED_HOST)
+    expect_editor(mac, child, NAMED_SOURCE)
     result = run(fixture_binary, "--repair-approval", env["HOME"], NAMED_HOST,
                  cwd=output, env=env, timeout=10, capture=True)
     assert "approved replacement verified de novo" in result
@@ -229,6 +242,11 @@ def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
          and not find(mac, "Open review.chatml", "AXButton"),
          "the old named source to be withheld after approval replacement", child)
     screenshot(mac, output / "named-approval-replaced.png", title=TITLE)
+    choose_boundary(mac, child, "Studio runtime", HOME, "This Mac")
+    expect_editor(mac, child, edited)
+    focus(mac, child, EDITOR, ROLE)
+    panel_key(mac, UNDO, COMMAND)
+    expect_editor(mac, child, LOCAL_DRAFT)
     library.press(mac, child, "Return to session")
     wait(lambda: session.transcript_contains(mac, "saved approval changed")
          and not find(mac, "Message", "AXTextArea"),

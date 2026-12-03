@@ -462,6 +462,7 @@ let editor_status docs active ~diagnostic =
              ]))
   in
   View.column
+    ~key:(key "studio-editor-status")
     ~style:
       (css
          [ Min_height (px 26.)
@@ -813,6 +814,7 @@ let editor_area
     Option.some_if
       (List.is_empty tabs)
       (View.column
+         ~key:(key "studio-empty-editor")
          ~style:
            (css
               [ Grow 1.
@@ -828,7 +830,10 @@ let editor_area
          ])
   in
   let editor =
+    (* Keep the retained placements under the same parent when a source's
+       breadcrumb or a side pane disappears. *)
     View.column
+      ~key:(key "studio-editor-stack")
       ~style:(css [ Grow 1.; Min_height (px 105.); Width (pc 100.); fill base ])
       (Option.to_list empty
        @ List.filter_map (Docs.mountable_tabs docs) ~f:(fun tab ->
@@ -857,8 +862,10 @@ let editor_area
          | Some (Error _) | None -> None))
   in
   View.column
+    ~key:(key "studio-editor-area")
     ~style:(css [ Grow 1.; Min_width (px 0.); Min_height (px 0.); fill base ])
     ([ View.row
+         ~key:(key "studio-tab-strip")
          ~style:
            (css
               [ Min_height (px 40.)
@@ -872,6 +879,7 @@ let editor_area
      @ Option.to_list
          (Option.map active ~f:(fun tab ->
             View.row
+              ~key:(key "studio-source-breadcrumb")
               ~style:
                 (css
                    [ Min_height (px 35.)
@@ -996,10 +1004,12 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
   { Workbench.title = "Agent Studio"
   ; body =
       View.column
+        ~key:(key "studio-workspace")
         ~style:(css [ Width (pc 100.); Grow 1.; Min_height (px 0.); fill base ])
         ([ title studio view resources ~compact ~open_explorer:open_copy ]
          @ origin_notice
          @ [ View.row
+               ~key:(key "studio-workspace-split")
                ~style:
                  (css [ Width (pc 100.); Grow 1.; Min_height (px 0.); Position Relative ])
                (inline @ overlays)
