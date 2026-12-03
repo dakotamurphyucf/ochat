@@ -132,19 +132,69 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         with session.retained(mac, mac.wait_find(TITLE, PANEL, "AXGroup")) as panel:
             return element_rect(mac, panel)
 
-    def schedule_visible(label, role, *, contains=False):
-        with session.retained(mac, mac.find(TITLE, label, role, contains=contains)) as node:
-            if not node or (role == "AXButton" and not session.enabled(mac, node)):
-                return False
-            _, top, _, height = panel_rect()
-            _, node_top, _, node_height = element_rect(mac, node)
-            return top <= node_top and node_top + node_height <= top + height
+    def find_under(root, label, role, *, contains=False, eligible=lambda _: True):
+        values, children = mac.node_values(root)
+        try:
+            matches = any(label in value if contains else label == value for value in values[1:])
+            if values[0] == role and matches and eligible(root):
+                return mac.retain(root)
+            for node in children:
+                found = find_under(node, label, role, contains=contains, eligible=eligible)
+                if found:
+                    return found
+            return None
+        finally:
+            for node in children:
+                mac.release(node)
+
+    def in_viewport(node, viewport):
+        left, top, width, height = viewport
+        x, y, w, h = element_rect(mac, node)
+        return x < left + width and left < x + w and y < top + height and top < y + h
+
+    def schedule_node(label, role, *, contains=False):
+        with session.retained(mac, mac.find(TITLE, PANEL, "AXGroup")) as panel:
+            if not panel:
+                return None
+            viewport = element_rect(mac, panel)
+            return find_under(
+                panel, label, role, contains=contains,
+                eligible=lambda node: in_viewport(node, viewport)
+                and (role != "AXButton" or session.enabled(mac, node)),
+            )
 
     def schedule_button(label):
-        return schedule_visible(label, "AXButton")
+        with session.retained(mac, schedule_node(label, "AXButton")) as node:
+            return bool(node)
 
     def schedule_text(label):
-        return schedule_visible(label, "AXStaticText", contains=True)
+        with session.retained(mac, schedule_node(label, "AXStaticText", contains=True)) as node:
+            return bool(node)
+
+    def occurrence_visible(nominal, target_session):
+        with session.retained(mac, mac.find(TITLE, PANEL, "AXGroup")) as panel:
+            if not panel:
+                return False
+            viewport = element_rect(mac, panel)
+            with session.retained(mac, find_under(panel, "", "AXList")) as entries:
+                if not entries:
+                    return False
+                rows = mac.children(entries)
+                try:
+                    labels = (f"Slot {nominal['occurrence']['slot']}", nominal["at"],
+                              target_session, "Completed")
+
+                    def row_displays(row, label):
+                        with session.retained(
+                            mac, find_under(row, label, "AXStaticText",
+                                            eligible=lambda node: in_viewport(node, viewport)),
+                        ) as node:
+                            return bool(node)
+
+                    return any(all(row_displays(row, label) for label in labels) for row in rows)
+                finally:
+                    for row in rows:
+                        mac.release(row)
 
     def reveal_schedule(visible, detail, *, direction=-1):
         x, y, width, height = panel_rect()
@@ -162,9 +212,15 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
 
         wait(observe, detail)
 
+    def press_schedule(label):
+        with session.retained(mac, schedule_node(label, "AXButton")) as node:
+            if not node:
+                return False
+            mac.perform(node, "AXPress")
+            return True
+
     def click_schedule(label, *, direction=-1):
-        reveal_schedule(lambda: schedule_button(label), label, direction=direction)
-        click(label)
+        reveal_schedule(lambda: press_schedule(label), label, direction=direction)
 
     def fill(label, value, role="AXTextField"):
         with session.retained(mac, mac.wait_find(TITLE, label, role)) as node:
@@ -208,9 +264,10 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             nonlocal next_refresh
             if predicate():
                 return True
-            if (monotonic() >= next_refresh and enabled("Refresh schedules")
-                    and not seen("Reading host occurrence history") and not seen("Reading schedules")):
-                press(mac, child, "Refresh schedules")
+            if (monotonic() >= next_refresh
+                    and not schedule_text("Reading host occurrence history")
+                    and not schedule_text("Reading schedules")
+                    and press_schedule("Refresh schedules")):
                 next_refresh = monotonic() + 0.3
             return False
         return wait(observe, detail)
@@ -230,8 +287,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                 target = attempt["target"]
                 run = target.get("run")
                 if (target.get("kind") == "visible" and target["session"] != controller
-                        and run and (run.get("retained_outcome") or {}).get("kind") == "completed"):
-                    return target["session"]["session_id"]
+                        and attempt["terminal_recorded"] and run
+                        and (run.get("retained_outcome") or {}).get("kind") == "completed"):
+                    return nominal, target["session"]["session_id"], run["id"]
         return None
 
     try:
@@ -393,10 +451,10 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             return authored_completion(initial["params"]["session"], calendar["definition_revision"])
 
         refresh_when(child_complete, "actual authored child, nominal Chicago time and terminal Run outcome")
-        child_id = child_complete()
-        assert child_id
-        reveal_schedule(lambda: schedule_text(child_id) and schedule_text("Completed"),
-                        "completed exact authored child in the Schedules viewport")
+        child_occurrence, child_id, child_run = child_complete()
+        reveal_schedule(lambda: occurrence_visible(child_occurrence, child_id),
+                        "exact slot, nominal time, authored child and completion in the same row")
+        capture("authored-child")
         click("Close inspector")
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT), "unchanged independent draft")
         click("Session inspector")
@@ -420,7 +478,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         history = facts.snapshot()["observations"][HISTORY]["value"]
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
                    for occurrence in history["occurrences"] for attempt in occurrence["attempts"])
-        assert authored_completion(initial["params"]["session"], calendar["definition_revision"])
+        assert authored_completion(initial["params"]["session"], calendar["definition_revision"]) == (
+            child_occurrence, child_id, child_run,
+        )
         capture("controller-stopped")
         advance("advance 2030-01-03T15:00:01Z")
         controller = initial["params"]["session"]
