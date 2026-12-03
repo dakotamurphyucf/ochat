@@ -20,6 +20,8 @@ class ReceiptFaults:
         self._sends = []
         self._receipts = []
         self._history = []
+        self._catalog = []
+        self._creations = []
 
     def sends(self):
         with self._lock:
@@ -33,9 +35,17 @@ class ReceiptFaults:
         with self._lock:
             return list(self._history)
 
+    def catalog(self):
+        with self._lock:
+            return list(self._catalog)
+
+    def creations(self):
+        with self._lock:
+            return list(self._creations)
+
     def response(self, request, encoded):
         method = request.get("method")
-        if method not in (SEND, RECEIPT, "session.get"):
+        if method not in (SEND, RECEIPT, "session.get", "session.create", "workspace.get", "workspace.list"):
             return encoded
         reply = json.loads(encoded)
         if "result" not in reply:
@@ -73,6 +83,16 @@ class ReceiptFaults:
                 if delivered != "committed":
                     reply["result"] = {"status": delivered}
                     return json.dumps(reply).encode("utf-8")
+            elif method == "session.create":
+                self._creations.append({
+                    "key": params["idempotency_key"],
+                    "workspace": params["spec"]["workspace"]["workspace_id"],
+                    "session": result["session"]["id"],
+                })
+            elif method == "workspace.get":
+                self._catalog.append({"lookup": params["workspace_id"], "returned": result["id"]})
+            elif method == "workspace.list" and not params.get("cursor"):
+                self._catalog.append({"firstPage": [row["id"] for row in result["items"]]})
             elif method == "session.get" and params.get("history"):
                 window = result["canonical_history"]
                 self._history.append({

@@ -102,7 +102,10 @@ let fields form ~selected ~selecting ~checking_creation =
   ; locked = Option.is_some selected && Option.is_none form.chooser
   ; busy = form.busy || selecting
   ; checking_creation
-  ; error = form.error
+  ; error =
+      Option.first_some
+        (Option.bind form.chooser ~f:Library_chooser.workspace_notice)
+        form.error
   }
 ;;
 

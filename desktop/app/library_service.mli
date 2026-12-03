@@ -138,6 +138,12 @@ val workspaces
   -> P.Page.Request.t
   -> (P.Workspace.t Offered.t P.Page.t, P.Error.t) Result.t
 
+(** Resolve an exact current workspace independently of catalog pagination. *)
+val workspace
+  :  Scope.t
+  -> P.Id.Workspace_definition.t
+  -> (P.Workspace.t Offered.t, P.Error.t) Result.t
+
 val projects
   :  Scope.t
   -> P.Page.Request.t

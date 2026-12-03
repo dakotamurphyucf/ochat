@@ -327,6 +327,9 @@ let conversation t hosts window reference (context : Workbench.context) resource
     in
     let state = Mounted.state mounted in
     let width = Workbench.Layout.content_width context.layout in
+    let new_session =
+      State.recovery_new_session t ~window mounted ~navigate:context.navigate
+    in
     let inspector_rows = function
       | Ochat_desktop_conversation.Conversation_inspector_state.Section.Details ->
         Option.map (State.studio_origin t mounted) ~f:(fun origin ->
@@ -353,11 +356,13 @@ let conversation t hosts window reference (context : Workbench.context) resource
                 ] )
           ])
       | Recovery ->
-        Option.filter (Mounted.send_receipt_rows mounted ~width) ~f:(Fn.non List.is_empty)
+        Option.filter
+          (Mounted.send_receipt_rows mounted ~width ~new_session)
+          ~f:(Fn.non List.is_empty)
       | Runs | Goals | Schedules | Skills -> None
     in
     Conversation.render
-      ~delivery_actions:(Mounted.send_shelf_actions mounted ~width)
+      ~delivery_actions:(Mounted.send_shelf_actions mounted ~width ~new_session)
       ~layout:context.layout
       ~resources
       ~identity

@@ -113,11 +113,21 @@ val cancel_action : t -> (unit -> Workbench.action) option
 val reattach : t -> Workbench.action
 val reconcile : t -> Workbench.action
 val send_review : t -> compact:bool -> Workbench.action Gpuio.View.t option
-val send_shelf_actions : t -> width:float -> (string * (unit -> Workbench.action)) list
+
+(** The currently verified writer observation. No retained snapshot is used for
+    access-sensitive recovery actions. *)
+val recovery_session : t -> Agent_protocol.Session.t option
+
+val send_shelf_actions
+  :  t
+  -> width:float
+  -> new_session:(unit -> Workbench.action) option
+  -> (string * (unit -> Workbench.action)) list
 
 val send_receipt_rows
   :  t
   -> width:float
+  -> new_session:(unit -> Workbench.action) option
   -> (Gpuio.Key.t * Workbench.action Gpuio.View.t) list option
 
 val read_older : t -> Workbench.action

@@ -305,11 +305,19 @@ module Selection = struct
            && P.Id.Workspace_definition.equal current_workspace.id workspace.id)
       then Error (denied "The host returned a different catalog selection.")
       else if
+        not (P.Workspace.equal_availability current_workspace.availability Available)
+      then
+        Error
+          (P.Error.create
+             Workspace_unavailable
+             ~message:"This workspace is unavailable on the selected runtime."
+             ~retryable:false
+             ())
+      else if
         not
           (current_prompt.enabled
            && P.Prompt.equal_availability current_prompt.availability Available
            && Option.is_some current_prompt.current_revision
-           && P.Workspace.equal_availability current_workspace.availability Available
            && List.mem
                 current_prompt.allowed_workspaces
                 current_workspace.id
@@ -441,6 +449,14 @@ let workspaces scope page =
       connection
       { page; kind = None; access = None; available = None }
     |> Result.map ~f:(Offered.page scope))
+;;
+
+let workspace scope id =
+  Scope.read scope (fun connection ->
+    let%bind.Result data = C.Catalog.get_workspace connection id in
+    if P.Id.Workspace_definition.equal data.id id
+    then Ok { Offered.scope; data }
+    else Error (denied "The host returned a different workspace."))
 ;;
 
 let groups scope page list =

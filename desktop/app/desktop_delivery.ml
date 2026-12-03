@@ -29,6 +29,7 @@ type access =
   ; reveal_latest : unit -> unit
   ; publish_read : apply:((unit, P.Error.t) result -> unit) -> unit
   ; reconcile : Send_recovery.original -> Workbench.action
+  ; new_session : (unit -> Workbench.action) option
   ; after_aside : unit -> unit
   ; changed : unit -> unit
   }
@@ -55,12 +56,14 @@ let receipt_token access original =
       ~f:(Attempt.matches (Send_recovery.attempt original)))
 ;;
 
-let needs_review original =
-  (not (Send_recovery.is_aside original))
-  &&
+let uncertain_receipt original =
   match Send_recovery.observation original with
   | Missing | Unavailable -> true
   | Processing | Unknown -> false
+;;
+
+let needs_review original =
+  (not (Send_recovery.is_aside original)) && uncertain_receipt original
 ;;
 
 let history_consent t access original page =
@@ -125,7 +128,22 @@ let original_actions t access original =
         (history_consent t access original page)
         ("Set original aside…", offer_aside t access original page))
   in
-  List.filter_opt [ review; check; aside ]
+  let create =
+    if uncertain_receipt original && Option.is_some check
+    then
+      Option.map access.new_session ~f:(fun open_chooser ->
+        ( "New session…"
+        , fun () ->
+            Effect.bind
+              (Effect.of_thunk (fun () ->
+                 uncertain_receipt original
+                 && Option.is_some (receipt_token access original)))
+              ~f:(function
+                | true -> open_chooser ()
+                | false -> Effect.Ignore) ))
+    else None
+  in
+  List.filter_opt [ review; check; aside; create ]
 ;;
 
 let confirmed_anchor state id =

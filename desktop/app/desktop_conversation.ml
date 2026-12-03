@@ -1037,7 +1037,16 @@ let receipt_writer_state t =
     | _ -> false)
 ;;
 
-let delivery_access t ~width : Desktop_delivery.access =
+let recovery_session t =
+  Option.bind (receipt_writer_state t) ~f:(fun state ->
+    match Controller.State.view state with
+    | Ready { projection; _ } ->
+      let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+      Some fields.session
+    | _ -> None)
+;;
+
+let delivery_access t ~width ~new_session : Desktop_delivery.access =
   let reveal_track () =
     match Inspector.placement ~width with
     | Docked -> ()
@@ -1071,6 +1080,7 @@ let delivery_access t ~width : Desktop_delivery.access =
         Reading.latest (D.Entry.reading t.draft))
   ; publish_read = (fun ~apply -> publish_read t ~apply)
   ; reconcile = (fun original -> reconcile_original t (Some original))
+  ; new_session
   ; after_aside =
       (fun () ->
         reveal_track ();
@@ -1088,12 +1098,12 @@ let send_review t ~compact =
   Desktop_delivery.sheet t.delivery ~compact ~changed:t.owned.changed
 ;;
 
-let send_receipt_rows t ~width =
-  Desktop_delivery.rows t.delivery (delivery_access t ~width)
+let send_receipt_rows t ~width ~new_session =
+  Desktop_delivery.rows t.delivery (delivery_access t ~width ~new_session)
 ;;
 
-let send_shelf_actions t ~width =
-  Desktop_delivery.shelf_actions t.delivery (delivery_access t ~width)
+let send_shelf_actions t ~width ~new_session =
+  Desktop_delivery.shelf_actions t.delivery (delivery_access t ~width ~new_session)
 ;;
 
 let input_access t : Input_workflow.access =

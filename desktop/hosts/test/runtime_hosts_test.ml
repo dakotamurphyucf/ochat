@@ -1144,7 +1144,7 @@ let serve_prompt_upgrade env root =
        control ())
 ;;
 
-let serve_conversation ?profile ?prompt_source ?tool_approval env root =
+let serve_conversation ?configure ?profile ?prompt_source ?tool_approval env root =
   let module Res = Openai.Responses in
   let operation = ref 0 in
   let file name = Eio.Path.(Eio.Stdenv.fs env / root / name) in
@@ -1225,7 +1225,27 @@ let serve_conversation ?profile ?prompt_source ?tool_approval env root =
     ]
     |> Stdlib.List.to_seq
   in
-  serve ~post_stream ?profile ?prompt_source env root
+  serve ~post_stream ?configure ?profile ?prompt_source env root
+;;
+
+let serve_recovery_chooser env root =
+  let configure (config : Agent_server.Config.t) =
+    let workspaces =
+      List.init 13 ~f:(fun index ->
+        let id = sprintf "chooser-%02d" index in
+        let directory = Filename.concat root id in
+        Eio.Path.mkdir ~perm:0o700 Eio.Path.(Eio.Stdenv.fs env / directory);
+        { Agent_server.Config.Workspace.id
+        ; source = Physical directory
+        ; access = Shared_write
+        ; conflict_domain = None
+        ; prompt_limits = []
+        })
+      @ config.workspaces
+    in
+    { config with workspaces }
+  in
+  serve_conversation ~configure env root
 ;;
 
 let serve_input_workflow env root =
@@ -1302,6 +1322,8 @@ let () =
       serve_studio env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->
       serve_conversation env root
+    | [ _; "--serve-recovery-chooser"; root ] when Filename.is_absolute root ->
+      serve_recovery_chooser env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->
       serve_input_workflow env root
     | [ _; "--serve-prompt-upgrade"; root ] when Filename.is_absolute root ->

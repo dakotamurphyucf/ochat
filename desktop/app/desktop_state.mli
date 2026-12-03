@@ -26,6 +26,7 @@ val studio_origin : t -> Desktop_conversation.t -> Workbench.Route.selection opt
 (** Display name from the retained owner for this exact origin, when its
     current snapshot and approval still permit disclosure. *)
 val studio_origin_name : t -> Workbench.Route.selection -> string option
+
 val status : t -> string
 val workspace : t -> string option
 val local_host : t -> Local_host.t option
@@ -58,6 +59,15 @@ val new_session
   -> navigate:(Workbench.Route.t -> Workbench.action)
   -> Workbench.action
 
+(** Offer the standard chooser from the current receipt's exact conversation
+    origin. The callback rechecks this mounted window, session and authority. *)
+val recovery_new_session
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Desktop_conversation.t
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> (unit -> Workbench.action) option
+
 val configure : t -> navigate:(Workbench.Route.t -> Workbench.action) -> Workbench.action
 val dismiss_form : t -> Desktop_setup.t -> Workbench.action
 val pick_workspace : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
@@ -68,8 +78,8 @@ val mounted : t -> Desktop_conversation.t option
 val reconnect : t -> Desktop_conversation.t -> Workbench.action
 val borrowed_profile_changed : t -> unit
 
-(** Bridge an exact selected Library admission into a named Conversation.
-    Late native callbacks cannot navigate over a different Library selection. *)
+(** Bridge an exact selected admission into a named Conversation. The caller's
+    [still_selected] includes its active Library or mounted form origin. *)
 val activate_named
   :  t
   -> window:Gpuio_eio.App.Window.t

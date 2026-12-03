@@ -6,6 +6,11 @@ module Pages = Library_pages
 module Effect = Bonsai.Effect
 module Scope = Gpuio_eio.Scope
 
+type initial_workspace =
+  | No_preference
+  | Embedded_default
+  | Original of P.Id.Workspace_definition.t option
+
 type 'a choices =
   { page : 'a S.Offered.t Pages.state
   ; selected : 'a S.Offered.t option
@@ -24,6 +29,8 @@ type t =
   ; mutable workspace : P.Workspace.t S.Offered.t option
   ; mutable agent : P.Prompt.t S.Offered.t option
   ; mutable prefer_legacy : bool
+  ; recovery : bool
+  ; mutable workspace_notice : string option
   }
 
 let workspace_usable (row : P.Workspace.t) =
@@ -59,6 +66,15 @@ let snapshot pages selected =
 
 let workspaces t = snapshot t.workspaces t.workspace
 let agents t = snapshot t.agents t.agent
+
+let workspace_notice t =
+  if t.recovery && not (t.current ())
+  then
+    Some
+      "The original runtime is no longer verified. Close this form and review its \
+       connection."
+  else t.workspace_notice
+;;
 
 let clear t error =
   t.workspace <- None;
@@ -143,7 +159,41 @@ let refresh t =
   fetch t t.agents S.prompts First
 ;;
 
-let create ~scope ~app_scope ~current ~changed ~prefer_legacy =
+let preselect_original t workspace_id =
+  let unavailable =
+    "The original workspace is unavailable. Choose a workspace on this runtime."
+  in
+  let f () = S.workspace t.scope workspace_id in
+  let on_result result =
+    Effect.of_thunk (fun () ->
+      publish t (fun () ->
+        if Option.is_none t.workspace
+        then (
+          (match result with
+           | Ok (Ok offered)
+             when Option.exists (S.Offered.row offered) ~f:workspace_usable ->
+             t.workspace <- Some offered
+           | Ok (Ok _ | Error _) | Error _ -> t.workspace_notice <- Some unavailable);
+          t.changed ())))
+  in
+  match Scope.start t.app_scope ~f ~on_result with
+  | Ok _ -> ()
+  | Error _ -> t.workspace_notice <- Some unavailable
+;;
+
+let create ~scope ~app_scope ~current ~changed ~initial_workspace =
+  let prefer_legacy, recovery, workspace_notice =
+    match initial_workspace with
+    | No_preference -> false, false, None
+    | Embedded_default -> true, false, None
+    | Original (Some _) -> false, true, None
+    | Original None ->
+      ( false
+      , true
+      , Some
+          "The original session has no configured workspace to preselect. Choose a \
+           workspace on this runtime." )
+  in
   let t =
     { scope
     ; app_scope
@@ -154,9 +204,14 @@ let create ~scope ~app_scope ~current ~changed ~prefer_legacy =
     ; workspace = None
     ; agent = None
     ; prefer_legacy
+    ; recovery
+    ; workspace_notice
     }
   in
   refresh t;
+  (match initial_workspace with
+   | Original (Some id) -> preselect_original t id
+   | No_preference | Embedded_default | Original None -> ());
   t
 ;;
 
@@ -168,6 +223,7 @@ let select_workspace t offered =
       if workspace_usable row
       then (
         t.prefer_legacy <- false;
+        t.workspace_notice <- None;
         t.workspace <- Some offered;
         t.agent
         <- Option.filter t.agent ~f:(fun offered ->
@@ -197,7 +253,21 @@ let move_agents t direction =
 let selection t =
   match t.workspace, t.agent with
   | Some workspace, Some prompt when t.current () ->
-    S.Selection.for_create t.scope ~prompt ~workspace
+    let result = S.Selection.for_create t.scope ~prompt ~workspace in
+    (match result with
+     | Error { P.Error.code = Workspace_not_found | Workspace_unavailable; _ }
+       when t.recovery
+            && t.current ()
+            && Option.exists t.workspace ~f:(phys_equal workspace) ->
+       t.workspace <- None;
+       t.agent <- None;
+       t.workspace_notice
+       <- Some
+            "The selected workspace is unavailable. Choose another workspace on this \
+             runtime.";
+       t.changed ()
+     | _ -> ());
+    result
   | _ ->
     Error
       (P.Error.invalid_request

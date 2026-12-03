@@ -5,6 +5,11 @@ module S = Library_service
 
 type t
 
+type initial_workspace =
+  | No_preference
+  | Embedded_default
+  | Original of P.Id.Workspace_definition.t option
+
 type 'a choices =
   { page : 'a S.Offered.t Library_pages.state
   ; selected : 'a S.Offered.t option
@@ -18,12 +23,13 @@ val create
   -> app_scope:Gpuio_eio.Scope.t
   -> current:(unit -> bool)
   -> changed:(unit -> unit)
-  -> prefer_legacy:bool
+  -> initial_workspace:initial_workspace
   -> t
 
 val workspaces : t -> P.Workspace.t choices
 val agents : t -> P.Prompt.t choices
 val workspace_usable : P.Workspace.t -> bool
+val workspace_notice : t -> string option
 val agent_problem : t -> P.Prompt.t -> string option
 val select_workspace : t -> P.Workspace.t S.Offered.t -> Workbench.action
 val select_agent : t -> P.Prompt.t S.Offered.t -> Workbench.action

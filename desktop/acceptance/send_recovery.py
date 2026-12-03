@@ -23,6 +23,8 @@ ORIGINAL = "Check the current release notes from cafés."
 EQUIVALENT = "  " + ORIGINAL + "  "
 DIFFERENT = "Summarize the simulator results."
 UNSENT = "Keep this newer unsent review draft."
+NEW_SESSION = "New session…"
+RECOVERY_NAME = "Review another independent session"
 ASIDE = "Set the original message aside?"
 SEPARATE = "Send a separate message?"
 
@@ -38,7 +40,7 @@ def user_inputs(path):
     return result
 
 
-def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
+def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults, *, recover_into_new):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -121,6 +123,61 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
         wait(lambda: seen(f"Borrowed host completed operation {index}."),
              f"authoritative transcript result {index}")
 
+    def recover_into_another_session(original):
+        target = faults.creations()[0]["workspace"]
+
+        def open_chooser(capture_name):
+            previous = len(faults.catalog())
+            runtime_hosts.invoke_from_focus(mac, child, NEW_SESSION)
+            wait(lambda: focus("Session name", "AXTextField"), "New Session focuses its name field")
+            wait(lambda: session.field_equals(mac, "Workspace", "AXPopUpButton", "restart.workspace")
+                 and session.find(mac, HOST, "AXStaticText"), "original runtime and workspace are preselected")
+            wait(lambda: any("firstPage" in row for row in faults.catalog()[previous:]),
+                 "the recovery chooser independently loaded its first catalog page")
+            catalog = faults.catalog()[previous:]
+            assert all(target not in row["firstPage"] for row in catalog if "firstPage" in row)
+            assert {"lookup": target, "returned": target} in catalog
+            assert len(faults.creations()) == 1 and len(faults.sends()) == 1
+            capture(capture_name)
+            focus_checks[capture_name] = focused_element()
+
+        open_chooser("recovery-new-session")
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not focus("Session name", "AXTextField") and focus(NEW_SESSION),
+             "Cancel restores the exact original Recovery action")
+        assert receipt_identity(original) and draft(ORIGINAL)
+        focus_checks["cancelReturn"] = focused_element()
+
+        open_chooser("recovery-create")
+        session.set_field(mac, "Session name", "AXTextField", RECOVERY_NAME)
+        choose(mac, child, "Agent definition", "restart.prompt")
+        click("Create session")
+        wait(lambda: seen(RECOVERY_NAME) and draft("") and len(faults.creations()) == 2,
+             "explicit Create mounts a distinct named conversation with a fresh draft")
+        first, second = faults.creations()
+        assert first["session"] == original["session"] != second["session"]
+        assert first["workspace"] == second["workspace"] == target and first["key"] != second["key"]
+        capture("new-session-created")
+
+        in_sidebar(mac, child, "Sessions")
+        click(NAME)
+        wait(lambda: seen(NAME) and draft(ORIGINAL), "the original exact conversation retains its draft")
+        open_recovery()
+        wait(lambda: seen("Receipt currently unavailable") and receipt_identity(original),
+             "the original receipt remains available to inspect after creating another session")
+        assert len(faults.sends()) == 1 and len(faults.receipts()) == 2
+        assert len(list(daemon_dir.glob("provider-request-*"))) == 1
+        capture("original-retained")
+        session.dock_quit(Mac, binary, child)
+        wait(lambda: focus("Keep OChat open"), "Quit preserves the original draft by default")
+        click("Quit OChat")
+        if child.wait(timeout=20) != 0:
+            raise RuntimeError("The packaged app did not quit cleanly")
+        return {"requestedContentSize": list(size), "windowDimensions": dimensions,
+                "nativeFocus": focus_checks, "originalWorkspace": target,
+                "independentCreation": True, "originalDraftAndReceiptPreserved": True,
+                "syntheticProviderOnly": True}
+
     paired = False
     try:
         mac = Mac(child.pid, child)
@@ -137,7 +194,16 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
 
         in_sidebar(mac, child, "Sessions")
         choose(mac, child, "Runtime host", HOST)
-        choose_session(mac, child, NAME, "restart.workspace", "restart.prompt")
+        if recover_into_new:
+            click("New session")
+            session.set_field(mac, "Session name", "AXTextField", NAME)
+            click("More workspace choices")
+            choose(mac, child, "Workspace", "restart.workspace")
+            choose(mac, child, "Agent definition", "restart.prompt")
+            click("Create session")
+            wait(lambda: seen(NAME) and draft(""), "the actual original named conversation")
+        else:
+            choose_session(mac, child, NAME, "restart.workspace", "restart.prompt")
         close_inspector()
 
         set_draft(ORIGINAL)
@@ -165,6 +231,9 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
             assert faults.receipts()[-1]["deliveredStatus"] == wire
             assert not enabled("Set original aside…") and not enabled("Send")
             capture(wire)
+
+        if recover_into_new:
+            return recover_into_another_session(original)
 
         previous = len(faults.history())
         click("Review latest history")
@@ -247,7 +316,8 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults):
     finally:
         session.stop_owned(child)
         write_json(directory / "relay-observations.json", {
-            "sends": faults.sends(), "receipts": faults.receipts(), "history": faults.history()
+            "sends": faults.sends(), "receipts": faults.receipts(), "history": faults.history(),
+            "catalog": faults.catalog(), "creations": faults.creations(),
         })
 
     return {"requestedContentSize": list(size), "windowDimensions": dimensions,
@@ -264,6 +334,7 @@ def main():
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--size", action="append")
+    parser.add_argument("--new-session", action="store_true", help="Qualify Recovery to New Session")
     options = parser.parse_args()
     check_host()
     sys.path.insert(0, str(options.gpuio_scripts.resolve(strict=True)))
@@ -286,9 +357,11 @@ def main():
     for width, height in sizes:
         daemon_dir = output / f"daemon-{width}x{height}"
         run_dir = output / f"recovery-{width}x{height}"
-        with runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-conversation") as (endpoint, _, _):
+        mode = "--serve-recovery-chooser" if options.new_session else "--serve-conversation"
+        with runtime_hosts.daemon(fixture, daemon_dir, mode=mode) as (endpoint, _, _):
             with fault_link(endpoint) as (relay, faults):
-                case = drive(binary, run_dir, (width, height), sandbox, relay, daemon_dir, faults)
+                case = drive(binary, run_dir, (width, height), sandbox, relay, daemon_dir, faults,
+                             recover_into_new=options.new_session)
         cases.append(case)
         write_json(output / f"send-recovery-{width}x{height}.json", case)
     write_json(output / "send-recovery.json", {

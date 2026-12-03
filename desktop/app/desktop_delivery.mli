@@ -23,6 +23,7 @@ type access =
   ; reveal_latest : unit -> unit
   ; publish_read : apply:((unit, P.Error.t) result -> unit) -> unit
   ; reconcile : Send_recovery.original -> Workbench.action
+  ; new_session : (unit -> Workbench.action) option
   ; after_aside : unit -> unit
   ; changed : unit -> unit
   }

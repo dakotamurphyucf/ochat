@@ -365,52 +365,70 @@ let form_fields t form =
   Setup.fields form ~selected:(endpoint t) ~selecting:t.selecting ~checking_creation
 ;;
 
+type catalog_form =
+  { scope : Library_service.Scope.t
+  ; profile : Borrowed_host.Profile.t option
+  ; current : unit -> bool
+  ; initial_workspace : Library_chooser.initial_workspace
+  }
+
 let show_form t ~intent ~catalog ~navigate =
   Effect.of_thunk (fun () ->
-    if Option.is_none t.form
+    if
+      Option.is_none t.form
+      && Option.for_all catalog ~f:(fun catalog -> catalog.current ())
     then (
       t.notice <- None;
       let form = Setup.create ~intent ~navigate in
       t.form <- Some form;
-      Option.iter catalog ~f:(fun (authority, profile) ->
-        let current () =
-          current_form t form
-          && Workbench.Route.equal t.route Library
-          && Option.exists (Library_browser.authority t.library) ~f:(phys_equal authority)
-          && Library_service.Scope.is_current authority
-        in
-        let scope = Library_service.Scope.restrict authority ~current in
-        let named =
-          Option.map profile ~f:(fun profile ->
-            { Setup.profile; still_selected = current })
-        in
-        Setup.use_catalog
-          form
-          ?named
-          (Library_chooser.create
-             ~scope
-             ~app_scope:(App.scope t.app)
-             ~current
-             ~changed:(fun () -> publish t)
-             ~prefer_legacy:(Option.is_none profile)));
+      Option.iter
+        catalog
+        ~f:(fun { scope; profile; current = origin_current; initial_workspace } ->
+          let current () =
+            current_form t form
+            && origin_current ()
+            && Library_service.Scope.is_current scope
+          in
+          let scope = Library_service.Scope.restrict scope ~current in
+          let named =
+            Option.map profile ~f:(fun profile ->
+              { Setup.profile; still_selected = current })
+          in
+          Setup.use_catalog
+            form
+            ?named
+            (Library_chooser.create
+               ~scope
+               ~app_scope:(App.scope t.app)
+               ~current
+               ~changed:(fun () -> publish t)
+               ~initial_workspace));
       publish t))
 ;;
 
 let new_session t ~authority ~navigate =
   Effect.bind
     (Effect.of_thunk (fun () ->
-       if
+       let current () =
          Workbench.Route.equal t.route Library
          && Option.equal phys_equal authority (Library_browser.authority t.library)
+         && Option.for_all authority ~f:Library_service.Scope.is_current
+       in
+       let open_catalog scope profile initial_workspace =
+         show_form
+           t
+           ~intent:Create
+           ~catalog:(Some { scope; profile; current; initial_workspace })
+           ~navigate
+       in
+       if current ()
        then (
          match Library_hosts.selection t.library_hosts, authority with
          | This_mac, None -> show_form t ~intent:Create ~catalog:None ~navigate
-         | This_mac, Some authority ->
-           show_form t ~intent:Create ~catalog:(Some (authority, None)) ~navigate
-         | Named profile, Some authority when Library_service.Scope.is_current authority
-           ->
-           show_form t ~intent:Create ~catalog:(Some (authority, Some profile)) ~navigate
-         | Named _, _ -> Effect.Ignore)
+         | This_mac, Some authority -> open_catalog authority None Embedded_default
+         | Named profile, Some authority ->
+           open_catalog authority (Some profile) No_preference
+         | Named _, None -> Effect.Ignore)
        else Effect.Ignore))
     ~f:Fn.id
 ;;
@@ -888,7 +906,8 @@ let mount_named t ~window (destination : Borrowed.destination) =
         ~f:(fun () ->
           Borrowed_host.reconcile_approval host ~still_selecting ~apply:(function
             | Approval_changed -> require_current_pairing t
-            | Unavailable error -> failed t ~title:"Named runtime access unavailable" error
+            | Unavailable error ->
+              failed t ~title:"Named runtime access unavailable" error
             | Confirmed ->
               (match Borrowed.find_owner t.borrowed host reference with
                | None ->
@@ -922,6 +941,63 @@ let local_selection = function
   | Selected_conversation { approval = None; reference; generation } ->
     Some (reference, Some generation)
   | Library | Runtime_hosts | Studio _ | Selected_conversation _ -> None
+;;
+
+let recovery_new_session t ~window mounted ~navigate =
+  let module Runtime = Ochat_desktop_session.Session_runtime in
+  let open Option.Let_syntax in
+  let%bind session = Conversation.recovery_session mounted in
+  let reference = Conversation.reference mounted in
+  let route = t.route in
+  let current () =
+    Windows.is_current t.windows window
+    && Route.equal t.route route
+    && current_session t mounted
+    && Option.exists (Conversation.recovery_session mounted) ~f:(fun fresh ->
+      Int.equal fresh.generation session.generation
+      && P.Id.Session.equal fresh.id (P.Session_ref.session_id reference))
+  in
+  let initial_workspace =
+    Library_chooser.Original
+      (match session.spec.workspace with
+       | Configured id -> Some id
+       | Current | Local_path _ -> None)
+  in
+  let%bind catalog =
+    match named_destination t, local_selection route, t.host with
+    | Some target, None, _ ->
+      let host = target.host in
+      let profile = Borrowed_host.profile host in
+      let current () =
+        current ()
+        && t.borrowed_approval_readable
+        && Borrowed_host.current host
+        && Borrowed.is_current t.borrowed target
+      in
+      let principal =
+        Runtime.Authority.principal (Runtime.authority (Borrowed_host.runtime host))
+      in
+      if
+        current ()
+        && P.Session_ref.equal target.reference reference
+        && List.for_all
+             [ P.Scope.View_session_transcript
+             ; List_workspaces
+             ; List_prompts
+             ; Create_sessions
+             ]
+             ~f:(P.Principal.has_scope principal)
+      then (
+        let scope = Library_hosts.authority t.library_hosts profile ~current in
+        Some { scope; profile = Some profile; current; initial_workspace })
+      else None
+    | None, Some (expected, _), Some host when P.Session_ref.equal expected reference ->
+      let current () = current () && same host t.host in
+      let scope = Library_service.Scope.embedded (Local_host.runtime host) ~current in
+      Some { scope; profile = None; current; initial_workspace }
+    | _ -> None
+  in
+  Some (fun () -> show_form t ~intent:Create ~catalog:(Some catalog) ~navigate)
 ;;
 
 let check_retained_generation expected observed =
@@ -1197,11 +1273,7 @@ let install_named t host opened =
 ;;
 
 let open_named t ~window ~still_selected ~navigate ~failed opening =
-  let still_selected () =
-    Windows.is_current t.windows window
-    && Workbench.Route.equal t.route Library
-    && still_selected ()
-  in
+  let still_selected () = Windows.is_current t.windows window && still_selected () in
   Effect.bind
     (Effect.of_thunk (fun () ->
        if not (still_selected ())
@@ -1305,6 +1377,7 @@ let open_library_selection
       ~navigate
   =
   let { Library_browser.admission; still_selected; failed } = activation in
+  let still_selected () = Workbench.Route.equal t.route Library && still_selected () in
   match admission.subject with
   | New_session _ ->
     failed (P.Error.invalid_request "Select a retained conversation to open it.")
@@ -1747,9 +1820,9 @@ let visit t ~window route =
         if Workbench.Route.equal t.route Library
         then (
           stop_library_observation t;
-          retire_chooser t;
           Library_organizer.hide (organizer t);
           Library_browser.hide t.library);
+        retire_chooser t;
         t.search_target
         <- Option.filter t.search_target ~f:(fun (target, _) -> Route.equal route target);
         retire_view t;
