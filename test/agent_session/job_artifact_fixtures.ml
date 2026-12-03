@@ -12,7 +12,7 @@ type t =
   ; temporary_directory : string
   }
 
-let create env sw (initial : State.t) =
+let create ?server_id env sw (initial : State.t) =
   let root =
     Filename.concat
       initial.spec.workspace_instance.canonical_root.native_path
@@ -23,7 +23,7 @@ let create env sw (initial : State.t) =
       ~env
       ~sw
       ~root
-      ~server_id:(P.Id.Server.create ())
+      ~server_id:(Option.value_or_thunk server_id ~default:P.Id.Server.create)
       ~process_start_identity:None
       ~lock_nonce:"artifact-retry"
     |> store_ok

@@ -179,7 +179,8 @@ let with_participant t reference ~loaded ~indexed =
           then Ok ()
           else
             Error
-              (P.Error.create Invalid_state
+              (P.Error.create
+                 Invalid_state
                  ~message:"indexed observation is ineligible"
                  ~retryable:false
                  ())
@@ -262,19 +263,16 @@ let deliver
                ; expires_at = request.Share.expires_at
                }
            in
-           let%bind outcome =
-             S.with_recovery_assets t.store ~handle ~f:(fun ~env ->
-               Ok
-                 (Inbox.stage
-                    ~env
-                    ~directory:(S.Handle.directory handle)
-                    ~recipient
-                    ~now:(t.now ())
-                    ~discard:(discard_route t ~recipient:incarnation)
-                    row))
-             |> wrap
-           in
-           outcome
+           Inbox.stage
+             t.store
+             ~handle
+             ~recipient
+             ~now:(t.now ())
+             ~discard:(discard_route t ~recipient:incarnation)
+             row
+           |> Result.map_error ~f:(function
+             | Inbox.Unavailable -> denial ()
+             | Rejected error -> error)
          in
          (* Keep ordering of durable stages and canonical decisions even when
            the caller disconnects while the source actor is processing. *)
@@ -416,12 +414,7 @@ let received t ~(recipient : Session_registry.entry) ~access =
       in
       let%bind handle = Result.of_option recipient.store_handle ~error:(denial ()) in
       let%bind rows =
-        S.with_recovery_assets t.store ~handle ~f:(fun ~env ->
-          Inbox.list
-            ~env
-            ~directory:(S.Handle.directory handle)
-            ~recipient:incarnation
-            ~now:(t.now ()))
+        Inbox.list t.store ~handle ~recipient:incarnation ~now:(t.now ())
         |> Result.map_error ~f:(fun _ -> listing_incomplete ())
       in
       let%bind checks =

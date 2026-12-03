@@ -1,27 +1,29 @@
-(** A bounded private routing file in the retained recipient's own session
-    directory. A staged reference supplies no grant authority: its source
-    ledger must independently attest intentional delivery on every list. *)
-open! Core
-
+(** Private note references in the retained recipient's own session directory.
+    Reads and writes borrow the exact Store handle. A staged reference supplies
+    no grant authority; the source ledger must attest delivery on every list. *)
 module Wire = Agent_protocol.Recovery_note_delivery_control
 
-(** Caller retains the recipient's original Store Handle and serializes access
-    to the file through that Handle. Stage before committing the source grant.
-    A repeated reference replaces its earlier precommit routing attempt. *)
+type stage_error =
+  | Unavailable
+  | Rejected of Agent_protocol.Error.t
+
+(** Stage before committing the source grant. A repeated reference replaces
+    its earlier precommit route. [discard] checks whether a predecessor no
+    longer needs its bounded slot. *)
 val stage
-  :  env:Eio_unix.Stdenv.base
-  -> directory:string
+  :  Session_store.t
+  -> handle:Session_store.Handle.t
   -> recipient:Wire.Recipient.t
   -> now:Agent_protocol.Timestamp.t
   -> discard:(Wire.Received.t -> bool)
   -> Wire.Received.t
-  -> (unit, Agent_protocol.Error.t) result
+  -> (unit, stage_error) result
 
-(** Exact current incarnation only. Limits are checked before decoding and
-    note bodies never enter this file. Expired staging is already invisible. *)
+(** Returns unexpired routes for this incarnation only. Bodies never enter
+    this file. The caller must independently authorize any disclosure. *)
 val list
-  :  env:Eio_unix.Stdenv.base
-  -> directory:string
+  :  Session_store.t
+  -> handle:Session_store.Handle.t
   -> recipient:Wire.Recipient.t
   -> now:Agent_protocol.Timestamp.t
   -> (Wire.Received.t list, Store_error.t) result
