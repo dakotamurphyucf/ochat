@@ -29,6 +29,8 @@ NAME = "Review scheduled work"
 EDITOR = "Message for the existing session"
 ORIGINAL = "Review the exact scheduled change.\nThe cafés report is attached to the conversation."
 WARMUP = "Open this controller for scheduled work."
+WORKER_PROMPT = "Review the offline schedule."
+WORKER_REPLY = "Borrowed host completed operation 3."
 DRAFT = "Keep this independent native composer draft."
 COMMAND = "session.recurrence.command"
 HISTORY = "session.recurrence.history"
@@ -93,6 +95,52 @@ class ScheduleFacts:
             return {"commands": self.commands.copy(), "observations": self.observations.copy(),
                     "runs": self.runs.copy(), "removals": self.removals.copy(),
                     "disconnectedSubscriptions": self.disconnected}
+
+
+def authored_operation(view, target, run_id):
+    run = view["run"]
+    source = run["source"]
+    assert run["id"] == run_id and run["session"] == target, run
+    assert run["mode"] == "single_turn" and source["script_id"] == "scheduled_worker", run
+    lifecycle = run["lifecycle"]
+    assert lifecycle["kind"] == "terminal" and lifecycle["terminal"]["kind"] == "completed", lifecycle
+    receipts = {}
+    for kind in ("admission", "terminal"):
+        receipt = view[f"{kind}_receipt"]
+        assert receipt and receipt["kind"] == kind and receipt["run_id"] == run_id, receipt
+        assert receipt["source"] == source and receipt["principal_id"] == run["principal_id"], receipt
+        receipts[kind] = {field: receipt[field] for field in ("run_id", "run_revision", "session_revision")}
+    operations = [item for item in run["terminal_work"] if item["work"]["key"]["kind"] == "operation"]
+    assert len(operations) == 1, f"Completed scheduled Run has no unique owned operation: {run_id}, {operations}"
+    operation = operations[0]
+    assert operation["outcome"] == "succeeded" and operation["work"]["generation"] == source["generation"], operation
+    return {"runId": run_id, "mode": run["mode"], "source": source, "receipts": receipts,
+            "terminalWork": operation}
+
+
+def authored_inference(observation, operation):
+    turns = observation["summary"]["turns"]
+    assert all(int(turns[kind]) == 0 for kind in ("failed", "cancelled", "interrupted")), turns
+    page = observation["attempts"]
+    assert not page.get("next_cursor"), "Unexpected additional inference evidence for the one-turn child"
+    work = operation["terminalWork"]["work"]
+    matches = [item for item in page["items"]
+               if item["operation_id"] == work["key"]["id"] and item["generation"] == work["generation"]
+               and item["invocation_id"] is None and item["scope"]["parent"] is None]
+    assert len(matches) <= 1, f"Multiple provider attempts for the fixture's one scheduled turn: {matches}"
+    if not matches:
+        assert int(turns["completed"]) == 0, f"Completed inference belongs to a different operation: {turns}"
+        return None
+    attempt = matches[0]
+    state = attempt["state"]
+    if state["kind"] in ("prepared", "running"):
+        return None
+    assert state["kind"] == "terminal" and state["terminal"]["outcome"]["type"] == "completed", state
+    if int(turns["pending"]) != 0 or int(turns["completed"]) == 0:
+        return None
+    assert int(turns["completed"]) == 1, turns
+    return {"operationId": attempt["operation_id"], "generation": attempt["generation"],
+            "ordinal": attempt["ordinal"], "providerOutcome": "completed", "turns": turns}
 
 
 def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, advance, facts):
@@ -209,7 +257,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                     print(f"AX_FOOTER {title} {label} {(x, y, w, h)} in {(left, top, width, height)}",
                           flush=True)
 
-    def occurrence_visible(nominal, target_session):
+    def visit_occurrence(nominal, target_session, visit, *, identity_in_viewport=False):
         with session.retained(mac, mac.find(TITLE, PANEL, "AXGroup")) as panel:
             if not panel:
                 return False
@@ -225,14 +273,43 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                     def row_displays(row, label):
                         with session.retained(
                             mac, find_under(row, label, "AXStaticText",
-                                            eligible=lambda node: in_viewport(node, viewport)),
+                                            eligible=lambda node: not identity_in_viewport
+                                            or in_viewport(node, viewport)),
                         ) as node:
                             return bool(node)
 
-                    return any(all(row_displays(row, label) for label in labels) for row in rows)
+                    return any(all(row_displays(row, label) for label in labels)
+                               and visit(row, viewport) for row in rows)
                 finally:
                     for row in rows:
                         mac.release(row)
+
+    def occurrence_visible(nominal, target_session):
+        return visit_occurrence(nominal, target_session, lambda _row, _viewport: True,
+                                identity_in_viewport=True)
+
+    def click_occurrence(nominal, target_session, label):
+        def press_in_row(row, viewport):
+            with session.retained(
+                mac, find_under(row, label, "AXButton", eligible=lambda node: (
+                    in_viewport(node, viewport) and session.enabled(mac, node))),
+            ) as node:
+                if not node:
+                    return False
+                mac.perform(node, "AXPress")
+                return True
+
+        reveal_schedule(lambda: visit_occurrence(nominal, target_session, press_in_row), label)
+
+    def reveal_occurrence_field(nominal, target_session, label):
+        def field_in_row(row, viewport):
+            with session.retained(
+                mac, find_under(row, label, "AXStaticText", contains=True,
+                                eligible=lambda node: in_viewport(node, viewport)),
+            ) as node:
+                return bool(node)
+
+        reveal_schedule(lambda: visit_occurrence(nominal, target_session, field_in_row), label)
 
     def reveal_schedule(visible, detail, *, direction=-1):
         x, y, width, height = panel_rect()
@@ -428,27 +505,36 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             return {}
         # Match the native view's revision fence before trusting a terminal wire reply.
         fields = ("definition_revision", "control_revision")
-        if (status["basis"]["catalog_revision"] != history["basis"]["catalog_revision"]
+        if (status["basis"]["session"] != history["basis"]["session"]
+                or status["basis"]["catalog_revision"] != history["basis"]["catalog_revision"]
                 or any(status["value"]["entry"][field] != history["value"]["entry"][field]
                        for field in fields)):
             return {}
         return history["value"]
 
-    def authored_completion(controller, revision):
+    def authored_completion(controller, recurrence, revision):
         for occurrence in observed_history().get("occurrences", []):
             nominal = occurrence["nominal"]
             timestamp = nominal["at"]
             second, _, subsecond = timestamp.removesuffix("Z").partition(".")
+            identity = nominal["occurrence"]
             if (not timestamp.endswith("Z") or second != "2030-01-02T15:00:00" or subsecond.strip("0")
-                    or nominal["occurrence"]["definition"]["revision"] != revision):
+                    or identity["slot"] != "0" or identity["definition"] != {
+                        "controller": controller, "recurrence_id": recurrence, "revision": revision,
+                    }):
                 continue
-            for attempt in occurrence["attempts"]:
-                target = attempt["target"]
-                run = target.get("run")
-                if (target.get("kind") == "visible" and target["session"] != controller
-                        and attempt["terminal_recorded"] and run
-                        and (run.get("retained_outcome") or {}).get("kind") == "completed"):
-                    return nominal, target["session"]["session_id"], run["id"]
+            if not occurrence["attempts"]:
+                return None
+            attempt, = occurrence["attempts"]
+            assert attempt["number"] == 0 and not attempt["rejection"], attempt
+            if not attempt["terminal_recorded"]:
+                return None
+            target = attempt["target"]
+            assert attempt["admission_recorded"] and target["kind"] == "visible", attempt
+            assert target["session"]["server_id"] == controller["server_id"] and target["session"] != controller, target
+            run = target["run"]
+            assert run and (run.get("retained_outcome") or {}).get("kind") == "completed", target
+            return nominal, target["session"], run["id"]
         return None
 
     try:
@@ -694,18 +780,61 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         wait(lambda: enabled("Pause"), "calendar schedule explicitly enabled")
         advance("advance 2030-01-02T15:00:01Z")
         wait(lambda: (daemon / "provider-request-3").exists(), "authored child admitted from the calendar")
+        provider_request = json.loads((daemon / "provider-request-3").read_text())
+        assert any(item.get("role") == "developer"
+                   and any(part.get("text") == WORKER_PROMPT for part in item["content"])
+                   for item in provider_request), "The third fixture request must carry the authored worker prompt"
         calendar = facts.snapshot()["commands"][-1]["receipt"]
+
         def child_complete():
-            return authored_completion(initial["params"]["session"], calendar["definition_revision"])
+            return authored_completion(schedule["session"], schedule["recurrence_id"], calendar["definition_revision"])
 
         def child_visible():
-            child = child_complete()
-            return child is not None and occurrence_visible(child[0], child[1])
+            occurrence = child_complete()
+            return occurrence is not None and occurrence_visible(occurrence[0], occurrence[1]["session_id"])
 
         refresh_when(child_complete, child_visible,
                      "matching host and visible nominal Chicago time, authored child and completion")
-        child_occurrence, child_id, child_run = child_complete()
+        child_occurrence, target, child_run = child_complete()
+        child_id = target["session_id"]
         capture("authored-child")
+        click_occurrence(child_occurrence, child_id, "Occurrence details")
+        click_occurrence(child_occurrence, child_id, "View run receipt")
+
+        def child_run_view():
+            return next((view for view in reversed(facts.snapshot()["runs"])
+                         if view["run"]["id"] == child_run), None)
+
+        operation = authored_operation(wait(child_run_view, "the selected child Run receipt"), target, child_run)
+        reveal_occurrence_field(child_occurrence, child_id, child_run)
+        reveal_occurrence_field(child_occurrence, child_id, "Terminal result committed")
+        capture("authored-child-receipt")
+
+        with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
+            next_inference_read = 0.0
+
+            def completed_inference():
+                nonlocal next_inference_read
+                if monotonic() < next_inference_read:
+                    return None
+                next_inference_read = monotonic() + 0.25
+                return authored_inference(observe("session.inference_observations", {
+                    "session_id": child_id, "limit": 8, "include_configuration": False, "include_diagnostics": False,
+                }), operation)
+
+            inference = wait(completed_inference, "the owned scheduled operation's successful child inference")
+            snapshot = observe("session.get", {
+                "session_id": child_id,
+                "history": {"position": "tail", "tail_count": 8, "limit": 8, "effective": False},
+            })
+        assert snapshot["session"]["id"] == child_id and not snapshot.get("failure"), snapshot["session"]
+        replies = [entry["id"] for entry in snapshot["canonical_history"]["entries"]
+                   if entry["role"] == "assistant" and json.dumps(WORKER_REPLY) in json.dumps(entry["payload"])]
+        assistant_message, = replies
+        write_json(directory / "authored-child-settlement.json", {
+            "nominal": child_occurrence, "attempt": 0, "target": target, "run": operation, "inference": inference,
+            "fixtureInput": WORKER_PROMPT, "assistantMessage": assistant_message, "fixtureReply": WORKER_REPLY,
+        })
         click("Close inspector")
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT), "unchanged independent draft")
         click("Session inspector")
@@ -728,9 +857,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         history = facts.snapshot()["observations"][HISTORY]["value"]
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
                    for occurrence in history["occurrences"] for attempt in occurrence["attempts"])
-        assert authored_completion(initial["params"]["session"], calendar["definition_revision"]) == (
-            child_occurrence, child_id, child_run,
-        )
+        assert child_complete() == (child_occurrence, target, child_run)
         capture("controller-stopped")
         # Cross real later slots of the rule that was saved in this window.
         advance(f"advance {stopped_due}")
@@ -777,6 +904,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
     return {"requestedContentSize": list(size), "windowDimensions": dimensions,
             "originalReceiptReconciled": True, "deterministicHostClock": True,
             "authoritativeRunReceipt": True, "existingAndCapturedChild": True,
+            "authoredChildOperationSettled": True,
             "missedOccurrence": True, "composerDraftPreserved": True,
             "typedCommandAndLauncher": True, "namedQuitReceiptCustody": True,
             "inlineIntervalAndCalendarValidation": True, "ownedSchedulesScrolling": True,
