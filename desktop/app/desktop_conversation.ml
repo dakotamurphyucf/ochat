@@ -387,12 +387,14 @@ let workspace t = t.owned.workspace
 let host_name t = t.owned.host_name
 let close owned = Desktop_session.close owned.local
 
+let has_schedule_receipt owned = Schedules.has_receipt owned.schedules_owner
+
 let may_own_work owned =
   owned.submitting
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
   || Goals.has_receipt_custody owned.goals_owner
-  || Schedules.has_receipt owned.schedules_owner
+  || has_schedule_receipt owned
   || Desktop_session.may_own_work owned.local
 ;;
 
@@ -404,7 +406,7 @@ let has_receipt_custody owned =
   || Instructions.has_receipt_custody owned.instructions_owner
   || Goals.has_receipt_custody owned.goals_owner
   || Notes.has_receipt owned.notes_owner
-  || Schedules.has_receipt owned.schedules_owner
+  || has_schedule_receipt owned
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
 

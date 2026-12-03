@@ -18,7 +18,7 @@ import runtime_hosts
 from send_receipt_relay import fault_link
 import session
 from managed_runs import provider_inputs
-from smoke import COMMAND as KEY_COMMAND, KEY_ESCAPE, KEY_K, TITLE, deny_profile, window_dimensions
+from smoke import COMMAND as KEY_COMMAND, KEY_ESCAPE, KEY_K, KEY_Q, TITLE, deny_profile, window_dimensions
 
 
 HOST = "Build host"
@@ -226,6 +226,13 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         if enabled("Close inspector"):
             click("Close inspector")
         wait(lambda: enabled("Reconnect"), "named session can reverify access")
+        panel_key(mac, KEY_Q, KEY_COMMAND)
+        wait(lambda: session.focused(mac, "Keep OChat open", "AXButton")
+             and seen("Keep OChat open to check the original schedule request"),
+             "Quit protects named original-request custody")
+        click("Keep OChat open")
+        wait(lambda: not enabled("Keep OChat open") and enabled("Reconnect"),
+             "dismissed Quit leaves the exact reconnect available")
         assert not enabled("Check original request") and not provider_inputs(daemon, 2)
         click("Reconnect")
         schedules()
@@ -307,6 +314,10 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
         schedules()
         refresh_when(lambda: seen("The controller is stopped.") and not enabled("Pause"),
                      "enabled schedule automatically paused by the host")
+        history = facts.snapshot()["observations"][HISTORY]["value"]
+        assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
+                   for occurrence in history["occurrences"] for attempt in occurrence["attempts"])
+        assert authored_completion(initial["params"]["session"], calendar["definition_revision"])
         advance("advance 2030-01-03T15:00:01Z")
         click("Refresh schedules")
         wait(lambda: seen("The controller is stopped."), "stopped definition across the next due slot")
@@ -343,7 +354,7 @@ def drive(binary, directory, size, sandbox, relay, daemon, advance, facts):
             "originalReceiptReconciled": True, "deterministicHostClock": True,
             "authoritativeRunReceipt": True, "existingAndCapturedChild": True,
             "missedOccurrence": True, "composerDraftPreserved": True,
-            "typedCommandAndLauncher": True,
+            "typedCommandAndLauncher": True, "namedQuitReceiptCustody": True,
             "stoppedControllerPaused": True, "stoppedControllerRemoved": True}
 
 
