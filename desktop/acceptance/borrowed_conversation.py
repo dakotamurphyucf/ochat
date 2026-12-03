@@ -278,9 +278,15 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              "the new reader verifies the retained transcript independently", child)
         assert not contains(mac, REMOTE_DRAFT)
         capture("read-only-conversation")
-        show_inspector()
-        wait(lambda: contains(mac, "Model configuration") and contains(mac, "synthetic"),
-             "the named reader's authorized configuration read", child)
+        if size[0] >= 1280:
+            wait(lambda: enabled(mac, "Close inspector"),
+                 "the wide Details inspector opened without interaction", child)
+        else:
+            show_inspector()
+        wait(lambda: contains(mac, "Model configuration")
+             and contains(mac, "synthetic")
+             and not contains(mac, "Reading host configuration…"),
+             "the named reader's settled, authorized model configuration", child)
         assert not session.find(mac, "Next request model", "AXPopUpButton")
         capture("read-only-configuration")
         press(mac, child, "Close inspector")
@@ -372,6 +378,8 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
         "borrowedOperationSurvivedQuit": True, "readOnlyTranscriptExport": True,
         "readOnlyManageAndQuietApprovalFence": True,
+        "authorizedReadOnlyModelConfiguration": True,
+        "openedDetailsAutomatically": size[0] >= 1280,
     }
 
 

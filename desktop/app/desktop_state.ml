@@ -703,6 +703,9 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
       conversation_sidebar t window mounted borrowed;
       observe ?borrowed t window mounted;
       Conversation.observe_input mounted;
+      (* A ready controller can stay quiet after mounting. Seed the model read
+         even when wide Details opens by default without a user action. *)
+      Conversation.observe_configuration mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)
 ;;
