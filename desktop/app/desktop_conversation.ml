@@ -13,6 +13,8 @@ module Mount_id = Unique_id.Int ()
 module Reading = Ochat_desktop_conversation.Conversation_view.Reading
 module Details = Ochat_desktop_conversation.Conversation_details
 module Inspector = Ochat_desktop_conversation.Conversation_inspector
+module Input_workflow = Desktop_conversation_input
+module Input_model = Ochat_desktop_conversation.Conversation_input
 module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
 type clear = D.Stamp.t -> (Input.Snapshot.t, Input.Command_error.t) result Effect.t
@@ -71,6 +73,7 @@ and t =
   ; mutable history_page : C.Session_handle.history_page option
   ; mutable history_reveal : P.History.Window_request.anchor option
   ; mutable history_pending : bool
+  ; input_workflow : Input_workflow.t
   }
 
 let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~describe_error =
@@ -120,6 +123,7 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
     ; history_page = None
     ; history_reveal = None
     ; history_pending = false
+    ; input_workflow = Input_workflow.create ()
     }
   in
   owned.view <- Some view;
@@ -165,10 +169,11 @@ let failed owned ~title error =
   set_notice owned ~title ~tone:Danger (owned.describe_error error)
 ;;
 
-let run owned ~f ~deliver =
+let run ?on_refused owned ~f ~deliver =
   match Scope.start owned.scope ~f ~on_result:deliver with
   | Ok _ -> ()
   | Error _ ->
+    Option.iter on_refused ~f:(fun f -> f ());
     set_notice
       owned
       ~title:"Operation unavailable"
@@ -364,6 +369,17 @@ let reconcile_history_page t =
 
 let retire_stale_history = reconcile_history_page
 
+let queueing t =
+  can_show_draft t
+  && Option.exists
+       (Desktop_session.current (local t))
+       ~f:(fun (session, mode) ->
+         match mode with
+         | P.Session.Owner_read_write | Read_write ->
+           Input_model.Timing.for_session session
+         | Read_only -> false)
+;;
+
 let can_send mounted =
   mounted.editable
   && can_show_draft mounted
@@ -410,9 +426,25 @@ let can_reattach mounted =
     | _ -> false)
 ;;
 
+let general_receipts mounted state =
+  List.filter (Controller.State.pending state) ~f:(fun token ->
+    not
+      (Option.exists (D.Entry.pending_edit mounted.draft) ~f:(fun saved ->
+         match saved.status with
+         | Uncertain original -> phys_equal original token
+         | Review
+         | Issuing
+         | Conflict _
+         | Rejected _
+         | Unconfirmed
+         | Check_committed_item
+         | Adopted _
+         | Gone _ -> false)))
+;;
+
 let can_reconcile mounted =
   Option.exists (state mounted) ~f:(fun state ->
-    not (List.is_empty (Controller.State.pending state)))
+    not (List.is_empty (general_receipts mounted state)))
 ;;
 
 let can_read_older mounted =
@@ -532,6 +564,11 @@ let submit t submission ~window =
         let snapshot = Input.Expert.submission_snapshot submission in
         D.Entry.update t.draft snapshot;
         let original = { draft = t.draft; edit = D.Entry.edit t.draft; sent = false } in
+        let timing =
+          if queueing t
+          then D.Entry.timing t.draft
+          else P.Pending_input.Timing.Safe_boundary
+        in
         owned.submitting <- true;
         owned.notice <- None;
         publish t;
@@ -546,6 +583,7 @@ let submit t submission ~window =
                 (Desktop_session.submit
                    owned.local
                    ~view:t.binding
+                   ~timing
                    ~on_sent:(fun () -> original.sent <- true)
                    text)
             else None)
@@ -554,7 +592,17 @@ let submit t submission ~window =
             owned.changed ();
             match result with
             | Ok None -> Effect.Ignore
-            | Ok (Some (Submitted (Accepted _) | Send_unverified)) when original.sent ->
+            | Ok (Some (Submitted (Accepted receipt))) when original.sent ->
+              (match receipt.disposition with
+               | Started -> ()
+               | Deferred ->
+                 set_notice
+                   owned
+                   ~title:"Message queued"
+                   ~tone:Secondary
+                   "The host accepted this message into its queue.");
+              clear_submission owned original
+            | Ok (Some Send_unverified) when original.sent ->
               clear_submission owned original
             | Ok (Some (Submitted (Uncertain _) | Send_unverified)) ->
               owned.uncertain_submission <- Some original;
@@ -590,11 +638,23 @@ let offer t ~retain ~request ~deliver =
   | Error error -> deliver (Error error)
   | Ok request ->
     if retain then owned.commands <- owned.commands + 1;
+    let finished () = if retain then owned.commands <- owned.commands - 1 in
+    let unavailable () =
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"The connection changed before the result was verified."
+           ~retryable:true
+           ())
+    in
     run
       owned
+      ~on_refused:(fun () ->
+        finished ();
+        Effect.Expert.handle (deliver (unavailable ())))
       ~f:(fun () -> Controller.Request.await request ~for_binding:binding)
       ~deliver:(fun result ->
-        if retain then owned.commands <- owned.commands - 1;
+        finished ();
         if not (retain || current t)
         then Effect.Ignore
         else (
@@ -602,14 +662,7 @@ let offer t ~retain ~request ~deliver =
           | Ok (Some value)
             when Controller.Request.is_current request ~for_binding:binding ->
             deliver (Ok value)
-          | _ ->
-            deliver
-              (Error
-                 (P.Error.create
-                    Interrupted
-                    ~message:"The connection changed before the result was verified."
-                    ~retryable:true
-                    ()))));
+          | _ -> deliver (unavailable ())));
     Effect.Ignore
 ;;
 
@@ -698,7 +751,7 @@ let reconcile t =
     (Effect.of_thunk (fun () ->
        let pending =
          Option.bind (state t) ~f:(fun state ->
-           let pending = Controller.State.pending state in
+           let pending = general_receipts t state in
            if Option.is_some t.owned.uncertain_submission
            then
              Option.first_some
@@ -848,3 +901,107 @@ let latest t =
       t.history_page <- None;
       Reading.latest (D.Entry.reading t.draft)))
 ;;
+
+let input_access t : Input_workflow.access =
+  let current_projection () =
+    Option.bind (state t) ~f:(fun state ->
+      match Controller.State.view state with
+      | Ready { projection; _ } -> Some projection
+      | Opening
+      | Unattached _
+      | Created_unattached _
+      | Recovering _
+      | Failed _
+      | Access_fenced _
+      | Detached -> None)
+  in
+  let dispatch ~retain ~request ~record ~apply =
+    if Option.is_none (current_projection ())
+    then (
+      let unavailable =
+        Error
+          (P.Error.invalid_request "The original conversation is no longer available.")
+      in
+      record unavailable;
+      apply unavailable)
+    else
+      Effect.Expert.handle
+        (offer t ~retain ~request ~deliver:(fun result ->
+           record result;
+           publish_read t ~apply:(fun allowed ->
+             if current t then apply (Result.bind allowed ~f:(fun () -> result)));
+           Effect.Ignore))
+  in
+  { projection = current_projection
+  ; changed = (fun () -> publish t)
+  ; draft = t.draft
+  ; has_permission_receipt =
+      (fun id ->
+        Option.exists (state t) ~f:(fun observed ->
+          List.exists (Controller.State.pending observed) ~f:(fun receipt ->
+            Controller.Pending.is_permission_response receipt ~id)))
+  ; can_write =
+      (fun command -> Desktop_session.can_select (local t) ~view:t.binding command)
+  ; read =
+      (fun command ~apply ->
+        dispatch
+          ~retain:false
+          ~record:ignore
+          ~request:(fun session ~view ->
+            let%bind.Result selected =
+              Controller.Selected.acquire
+                (Desktop_session.controller session)
+                ~binding:view
+            in
+            Controller.Selected.read selected command)
+          ~apply:(fun result -> apply (Result.join result)))
+  ; write =
+      (fun command ~on_accept ~record ~apply ->
+        dispatch
+          ~retain:true
+          ~record
+          ~request:(fun session ~view ->
+            Desktop_session.selected session ~view ~on_accept command)
+          ~apply)
+  ; reconcile =
+      (fun token ~record ~apply ->
+        dispatch
+          ~retain:true
+          ~record:(fun result -> record (Result.join result))
+          ~request:(fun session ~view:_ ->
+            Controller.reconcile
+              (Desktop_session.controller session)
+              ~binding:(Desktop_session.binding session)
+              token)
+          ~apply:(fun result -> apply (Result.join result)))
+  ; note_mutation = Desktop_session.note_mutation (local t)
+  ; reveal = read_at t
+  ; reveal_approval =
+      (fun id ->
+        t.history_page <- None;
+        t.history_reveal <- None;
+        Reading.reveal_latest
+          (D.Entry.reading t.draft)
+          (Ochat_desktop_conversation.Conversation_input_view.approval_key id))
+  ; notice = (fun ~title tone detail -> set_notice t.owned ~title ~tone detail)
+  }
+;;
+
+let observe_input t = Input_workflow.observe t.input_workflow (input_access t)
+
+let input_presentation t =
+  Input_workflow.present t.input_workflow (input_access t) ~timing:(queueing t)
+;;
+
+let pending_form t = Input_workflow.form t.input_workflow (input_access t)
+let edit_pending t = Input_workflow.edit t.input_workflow (input_access t)
+let dismiss_pending t = Input_workflow.dismiss t.input_workflow (input_access t)
+let submit_pending t = Input_workflow.submit t.input_workflow (input_access t)
+
+let check_pending_receipt t =
+  Input_workflow.check_receipt t.input_workflow (input_access t)
+;;
+
+let reveal_pending t = Input_workflow.reveal t.input_workflow (input_access t)
+let review_pending_queue t = Input_workflow.review_queue t.input_workflow (input_access t)
+let check_pending_item t = Input_workflow.check_item t.input_workflow (input_access t)

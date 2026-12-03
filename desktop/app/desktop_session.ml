@@ -122,14 +122,9 @@ let may_send t =
     match session.observed_state with
     | Idle -> P.Session.equal_desired_state session.desired_state Running
     | Stopped -> t.first_message_may_start
-    | Queued_for_slot
-    | Starting
-    | Recovering
-    | Running_turn _
-    | Compacting _
-    | Waiting_for_permission _
-    | Stopping
-    | Failed _ -> false)
+    | Running_turn _ | Compacting _ | Waiting_for_permission _ ->
+      P.Session.equal_desired_state session.desired_state Running
+    | Queued_for_slot | Starting | Recovering | Stopping | Failed _ -> false)
 ;;
 
 let may_own_work t =
@@ -221,7 +216,7 @@ let rec await_started view (started : P.Session.t) state =
   | Unattached _ | Created_unattached _ | Detached -> None
 ;;
 
-let submit t ~view ~on_sent text =
+let submit t ~view ~timing ~on_sent text =
   let send () =
     let content =
       P.Session.Message_content.{ kind = Plain_text; text; attachments = [] }
@@ -230,9 +225,7 @@ let submit t ~view ~on_sent text =
       note_mutation t result.mutation;
       on_sent ()
     in
-    match
-      selected t ~view ~on_accept (C.Reconnect.Selected.Send (Safe_boundary, content))
-    with
+    match selected t ~view ~on_accept (C.Reconnect.Selected.Send (timing, content)) with
     | Error failure -> Submitted (Rejected failure)
     | Ok request ->
       (match Controller.Request.await request ~for_binding:t.binding with

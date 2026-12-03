@@ -30,6 +30,7 @@ module Pending : sig
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val original : t -> Agent_client.Connection.pending_command
   val is_send : t -> bool
+  val is_permission_response : t -> id:Agent_protocol.Id.Permission.t -> bool
 end
 
 module Outcome : sig

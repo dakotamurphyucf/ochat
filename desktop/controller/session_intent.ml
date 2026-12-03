@@ -54,6 +54,7 @@ module Pending = struct
   let identity t = C.Connection.pending_identity t.command
   let original t = t.command
   let is_send t = Mutation.equal t.mutation Send
+  let is_permission_response t ~id = Mutation.equal t.mutation (Respond_permission id)
 end
 
 module Outcome = struct

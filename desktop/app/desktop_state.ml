@@ -443,6 +443,7 @@ let observe ?borrowed t window mounted =
     then (
       Conversation.refresh_observation mounted;
       Conversation.retire_stale_history mounted;
+      Conversation.observe_input mounted;
       reveal_search_target t mounted;
       publish t)
     else (
@@ -573,6 +574,7 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
       t.active <- Some mounted;
       t.notice <- None;
       observe ?borrowed t window mounted;
+      Conversation.observe_input mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)
 ;;

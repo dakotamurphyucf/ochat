@@ -50,6 +50,7 @@ type submit_result =
 val submit
   :  t
   -> view:Controller.Binding.t
+  -> timing:Agent_protocol.Pending_input.Timing.t
   -> on_sent:(unit -> unit)
   -> string
   -> submit_result

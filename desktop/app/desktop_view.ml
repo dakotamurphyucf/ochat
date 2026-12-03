@@ -323,6 +323,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~state
       ~inspector:(Mounted.inspector mounted state)
       ~composer
+      ~input:(Mounted.input_presentation mounted)
       ~actions
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
@@ -341,6 +342,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let host_changes = Desktop_hosts.changes hosts in
   let host_overlay = Runtime_host_sheet.overlay hosts ~window graph in
   let editors = exact_editors t window changes graph in
+  let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
   let organizer = State.organizer t in
@@ -463,6 +465,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     let%arr _revision = changes
     and name = name
     and host_overlay = host_overlay
+    and pending_sheet = pending_sheet
     and organize = organize in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
@@ -510,9 +513,12 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~actions
              ())
       | None, None ->
-        (match organize layout resources with
+        (match pending_sheet ~compact ~resources with
          | Some _ as overlay -> overlay
-         | None -> host_overlay ~layout ~resources)
+         | None ->
+           (match organize layout resources with
+            | Some _ as overlay -> overlay
+            | None -> host_overlay ~layout ~resources))
   in
   Workbench.component
     ~app
