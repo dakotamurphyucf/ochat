@@ -348,6 +348,12 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None, 
             wait(lambda: identity(mac, "prv_") == pin and identity(mac, "ses_") == session,
                  "the authorized first session and pin after remount", child)
 
+        if not context:
+            press_tab(mac, "Details")
+            wait(lambda: enabled_button(mac, "Start stopped session"),
+                 "start the exact newly created session", child)
+            mac.press(TITLE, "Start stopped session")
+            wait(lambda: enabled_button(mac, "Stop session"), "the started session readback", child)
         mac.press(TITLE, CLOSE)
         set_field(mac, "Message", "AXTextArea", "")
         wait(lambda: field_equals(mac, "Message", "AXTextArea", ""), "cleared fixture draft", child)

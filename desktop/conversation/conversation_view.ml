@@ -247,13 +247,20 @@ let header
       let text =
         if String.length full <= limit then full else String.prefix full prefix ^ "…"
       in
-      View.text
-        ~style:
-          (style
-             (Theme.mono_style ~size:11. ~weight:500 ~tone:Secondary
-              @ ellipsis
-              @ [ Shrink 0.; Accessible_name ("Pinned revision " ^ full) ]))
-        text
+      let accessibility =
+        Accessibility.create ~role:Label ~label:("Pinned revision " ^ full) ()
+        |> Or_error.ok_exn
+      in
+      let view =
+        View.text
+          ~style:
+            (style
+               (Theme.mono_style ~size:11. ~weight:500 ~tone:Secondary
+                @ ellipsis
+                @ [ Shrink 0. ]))
+          text
+      in
+      View.with_accessibility view accessibility |> Or_error.ok_exn
     in
     let labels =
       if fenced
