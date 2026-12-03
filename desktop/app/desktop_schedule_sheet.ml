@@ -96,35 +96,30 @@ let number_commands ~dismiss =
 
 let create_editor window field ~read_only graph =
   let open Cont.Let_syntax in
-  let kind =
+  let is_policy_number =
     let%arr field = field in
     match field with
-    | Field.Grace | Catch_up -> 1
-    | _ -> 0
+    | Field.Grace | Catch_up -> true
+    | _ -> false
   in
-  Cont.switch
-    ~match_:kind
-    ~branches:2
-    ~with_:(fun branch graph ->
-      let config configure =
-        let%arr field = field
-        and read_only = read_only in
-        configure field ~read_only
-      in
-      if Int.equal branch 0
-      then (
-        let%arr editor = Input.create window ~config:(config config_text) graph in
-        Text editor)
-      else (
-        let%arr editor =
-          Number.create
-            window
-            ~config:(config number_config)
-            ~initial:Number_input.Value.empty
-            graph
-        in
-        Policy_number editor))
-    graph
+  let config configure =
+    let%arr field = field
+    and read_only = read_only in
+    configure field ~read_only
+  in
+  match%sub is_policy_number with
+  | false ->
+    let%arr editor = Input.create window ~config:(config config_text) graph in
+    Text editor
+  | true ->
+    let%arr editor =
+      Number.create
+        window
+        ~config:(config number_config)
+        ~initial:Number_input.Value.empty
+        graph
+    in
+    Policy_number editor
 ;;
 
 let warning message =
