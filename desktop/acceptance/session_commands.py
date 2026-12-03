@@ -16,6 +16,7 @@ DRAFT = "Keep Account=AcmeNorth and Agents/MixedCase.chatml 🧪"
 QUERY = "PreviewCaseSensitive"
 SELECTED_TEXT = "Account=AcmeNorth"
 SELECTION = (5, len(SELECTED_TEXT))
+IDLE_CANCEL = "There is no cancellable foreground operation."
 
 
 def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
@@ -62,7 +63,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
             selection.set(field, *SELECTION)
 
         press("Session commands")
-        wait(lambda: transcript_contains(mac, "Goals. This session section is unavailable.")
+        wait(lambda: transcript_contains(mac, f"Cancel current operation. {IDLE_CANCEL}")
              and find(mac, "Session details and model", "AXButton"),
              "available and unavailable scoped commands", child)
         capture("composer-commands")
@@ -102,11 +103,11 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         press("Close find")
         wait(lambda: focused(mac, MESSAGE, "AXTextArea"), "Find returns to composer", child)
 
-        draft("/goals")
-        wait(lambda: enabled_button(mac, "Run command"), "typed Goals command", child)
+        draft("/cancel")
+        wait(lambda: enabled_button(mac, "Run command"), "typed Cancel command while idle", child)
         panel_key(mac, RETURN)
-        wait(lambda: transcript_contains(mac, "This session section is unavailable.")
-             and field_equals(mac, MESSAGE, "AXTextArea", "/goals"),
+        wait(lambda: transcript_contains(mac, IDLE_CANCEL)
+             and field_equals(mac, MESSAGE, "AXTextArea", "/cancel"),
              "the unavailable command kept its draft", child)
         panel_key(mac, KEY_ESCAPE)
         assert arrivals.empty(), "A slash command reached the provider"
