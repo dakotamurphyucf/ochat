@@ -105,7 +105,8 @@ epoch is published.
 Recovery methods require their feature to be selected during initialization.
 Use `recovery.windows` for capture and lineage, `recovery.history_query` for
 list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
-`recovery.rollover_control` for status and requests, and
+`recovery.rollover_control` for status and existing checkpoint requests,
+`recovery.checkpoint_rollover` for an explicit canonical checkpoint and cut, and
 `recovery.note_share_control` for source-owner note grants. Select
 `recovery.note_share_delivery` for explicit reference delivery and listing. Select
 `recovery.note_shared_read` to explicitly read a share for the attached recipient.
@@ -159,6 +160,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.recovery.read_text` | `Recovery_text_range` | `session.transcript.read` and current source visibility | Read a bounded UTF-8 range from the exact cited text part. |
 | `session.recovery.read_asset` | `Recovery_asset_read` | `session.transcript.read` and current source visibility | Read a bounded chunk of a retained original image or document. |
 | `session.recovery.status` | `Recovery_rollover_control.Inspect` | `session.transcript.read` and session visibility | Inspect the current window, capacity evidence, offered actions and transition receipt. |
+| `session.recovery.checkpoint_and_rollover` | `Recovery_rollover_control.Checkpoint_request` | `session.message.send`, transcript visibility and current owner writer | Checkpoint and seal the exact quiescent durable cut without note selections or an automatic capacity policy. Retry with the original cut and key. |
 | `session.recovery.rollover` | `Recovery_rollover_control.Request` | `session.message.send`, transcript visibility and current writer | Submit or retry against an expected window and revision. Forcing a rollover also requires configuration administration. |
 | `session.recovery.followup` | `Recovery_followup` | `session.message.send`, transcript visibility and current owner writer | Inspect the successor phase or apply an action at the exact current window and revision. Negotiate `recovery.followup_control`. |
 | `session.recovery.notes.list_owned` | `Recovery_note_read.Request.List` | Current attachment and `session.transcript.read` | List the selected session’s private note metadata and catalog revision. |

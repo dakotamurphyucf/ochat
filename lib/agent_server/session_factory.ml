@@ -14691,7 +14691,7 @@ module Recovery_history = struct
     | Range of P.Error.t
   [@@deriving sexp_of]
 
-  let inspect_rollover t ~on_release ~actor ~authorize ~authorize_writer ~authorize_force
+  let inspect_rollover t ~on_release ~checkpoint_control ~actor ~authorize ~authorize_writer ~authorize_force
         (request : P.Recovery_rollover_control.Inspect.t) =
     let module A = Agent_session.Session_actor in
     let module Status = P.Recovery_rollover_control.Status in
@@ -14705,7 +14705,7 @@ module Recovery_history = struct
         ~f:(fun _handle ~observation ~current ~check_owner ->
           let inspect () =
             A.inspect_context_rollover
-              observation ~actor ~authorize ~authorize_writer ~authorize_force request
+              observation ~checkpoint_control ~actor ~authorize ~authorize_writer ~authorize_force request
           in
           let outcome = inspect () in
           let%map _ = current () |> Result.map_error ~f:(fun _ -> Source.Denied) in

@@ -386,43 +386,43 @@ let features =
 
 let implementation_sources =
   [ ( "lib/agent_client/connection.ml"
-    , "dbb9498050e960279c9f78b01dd945d83496e02213caf6f0322b4e3222ae9408" )
+    , "28938a7dea3db79df6225145c52d94e456d78c068382d89464d55a280ab76f2c" )
   ; ( "lib/agent_client/instruction_controls.ml"
     , "fdcf30e78e8ab739c9171d29bd1fe37f39afb1ae979e461f0907c968fdade5ae" )
   ; ( "lib/agent_client/instruction_controls.mli"
     , "32aec6e3990b709aa2b02544b9765be99567d2f438d2b0b97f7afd746a19014f" )
   ; ( "lib/agent_client/selected_session_policy.ml"
-    , "61711dc5d3651039197aecc556518057d7ac9e2296b01d3a71ce3d3a73f4ffbe" )
+    , "e27b7311ec0338b39e4fbd4e3b9b82db54677e6278bc9beae983fb1b21520087" )
   ; ( "lib/agent_client/session_handle.ml"
-    , "4e20882e4d79f6651acf1cbcd9f05e25d128fcfeee1f8fc72f66a31371a3412f" )
+    , "cc9413d1d125a016ac36707f9e17c2e4e0997dacfc4cfde899bce5e5798a07c7" )
   ; ( "lib/agent_client/session_handle.mli"
     , "9133072af0801c8737a5212eeaa573349cdbbd290503f0fb4d3c1e6bb1caa28b" )
   ; ( "lib/agent_protocol/command.ml"
-    , "53e7037c44ad3ffbcc725ec8e3446d67249e764d6d5dbec560dee9be942c9912" )
+    , "d064b5db10d0a67cb7d254872f9f60a6f374d854f96f179dfcf834a12a554305" )
   ; ( "lib/agent_protocol/command.mli"
-    , "daec45035d22f700ab266e94314cf2e07dee7cb91a9abf2ef962a4fbf5528979" )
+    , "1cb7f45e8333ff2d11f973febbfae2f3e8d557b83ab9ea4abdac07eef7f81185" )
   ; ( "lib/agent_protocol/instruction_control.ml"
     , "dc249be0b7486276e55f12b4ac32d1e16f1cad2b3e214c3ac28542d4b6b4324e" )
   ; ( "lib/agent_protocol/instruction_control.mli"
     , "b6d785dfbfb7643c76082d102d87ef5373e2278f492c541861096a8beefc8adb" )
   ; ( "lib/agent_protocol/method_result.ml"
-    , "351f739214c952d45c97665cb3adfc51ae2f036cf94a69fc07ddae873b6de30b" )
+    , "fa223e57baf085486b914c1ff5cfb75198d4435ae5f1fc8db93682cd3f9381ef" )
   ; ( "lib/agent_protocol/method_result.mli"
-    , "79fe4ca9213bfb494e644312b751a37bfccaee4680801f81b30e732cb7983b21" )
+    , "5c2a5ffe45b1d7fd4d48a59a57ede3e41f4114c8b54c366c2f790609521e4335" )
   ; ( "lib/agent_protocol/public_result.ml"
-    , "d7fadab88ea8416475e5534cc7132e43bf56a830192cb5165d5ceb3e7b8958e8" )
+    , "7cedbc070e904d7181c0434f2b8e4b5f80c500de661521a03e337db4b4f3f9f4" )
   ; ( "lib/agent_server/authorization.ml"
-    , "e99f294d79e00296faee986308ab003274d737c9b279770900f3b7654a6c11db" )
+    , "404456eb1fdab363045e7e9967cb25d56b3d271b47203ff803604373e9dcddb0" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "7ca8978018250eee78b2a0a90f78e940616c8724fe9800192c0d8636174bbbb6" )
+    , "7f22d3ac1e0d775f15e9df9bc97566c5c3cdf0757744f582c565610b48cb1915" )
   ; ( "lib/agent_server/daemon.ml"
-    , "321044fbe0ab487f136039f4c010ebbfdbfb1025d5bb7603e0abb60dac918a61" )
+    , "ffac7a9e11cfc607d6a5cfa83a219bb0974ee000280c1695635616eddbc1e876" )
   ; ( "lib/agent_server/instruction_operator_service.ml"
     , "5cc75f7552ccca4a4b6f12da2091757fff55e35e931316b14658001e35b3f87d" )
   ; ( "lib/agent_server/instruction_operator_service.mli"
     , "68ea938a6334edf04432f1e340d5cc11309b603291e961aad8976f029167f31d" )
   ; ( "lib/agent_server/principal_projection.ml"
-    , "472e320582f0ee752ab961fe331387d739d7fb45506f40ff954f705470a1a5ca" )
+    , "f1f950c4c3373f200451220df56311706ef6e7f479920bc5f07aa85410d0f76c" )
   ; ( "lib/agent_server/authoring_instruction_sources.ml"
     , "5a43fd47d8b0c1916d562f79dd27dfbd3ceb019dfb3f974cede919fc16a83b8e" )
   ; ( "lib/agent_session/instruction_source_port.ml"
@@ -476,7 +476,7 @@ let implementation_sources =
   ; ( "lib/agent_server/descendant_accounting_host.ml"
     , "3baff14cf9c606e899c08f95805cc3ca9f070827b46ec531e1c230314820b0fd" )
   ; ( "lib/agent_server/session_factory.ml"
-    , "144d0508f3709e95b210cce338e5a881a4dd2701b21a5adb58b181dfe9bd3da1" )
+    , "44c6c1a9c3e45a333e5ff9fb91a65f7d629ec7209c3acc7f10576b76779b2274" )
   ; ( "lib/agent_session/authoring_context_tool.ml"
     , "6e318b45f799b485f802dc6d5e4d8bc031721e379cc8800f6ed484d59694840d" )
   ; ( "lib/agent_session/authoring_reference_scope.ml"
@@ -582,7 +582,7 @@ let implementation_sources =
   ; ( "lib/agent_session/recovery_authored_checkpoint.ml"
     , "9dc2f37a0c00546abef88dac0db7ecb1e4dbff4944991c0b19d99173ef4a751c" )
   ; ( "lib/agent_session/recovery_checkpoint_cut.ml"
-    , "86ac33909bfcd03d6d7a450b6f63756e3ac17b89ebfdf57b507f8e2cbddb43b4" )
+    , "426581b2640b7515f29484740322912db1f0a8f350bddaef3fb8e8ec38919fbc" )
   ; ( "lib/agent_session/recovery_checkpoint_candidate.ml"
     , "4e9fe37d90c2f0c44c6ffeaa1194b4960bd20caa6d36854dd726b421d65a23c9" )
   ; ( "lib/agent_session/recovery_checkpoint_opportunity.ml"
@@ -590,7 +590,7 @@ let implementation_sources =
   ; ( "lib/chat_response/soft_checkpoint.ml"
     , "7473fb3d5e150bbc75bd905471e43595e6dcb5dbf03c795769c9710da9f47ba6" )
   ; ( "lib/agent_session/recovery_rollover_batch_cut.ml"
-    , "1480c60c9b1ee9653f686cd084699f4c6c40e727d2b804343b2c1cf1d9140571" )
+    , "bca230faa2f2415acf33670e2639434c8c704fc2b0c754035bb8a2c32e61cecc" )
   ; ( "lib/agent_session/recovery_rollover_evidence.ml"
     , "0a367a7b377f30130ade6664a6391273aab671380dc081d757af3b4d2d705b9a" )
   ; ( "lib/agent_session/recovery_ordinary_selection.ml"

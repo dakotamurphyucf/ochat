@@ -58,6 +58,34 @@ The status and receipt carry no transcript, note contents, checkpoint recipe,
 private provider account, attachment credential, archive location or internal
 operation identifier.
 
+## Checkpoint and roll over explicitly
+
+Negotiate `recovery.checkpoint_rollover` alongside `recovery.rollover_control`.
+The status response then includes `checkpoint` with one of `available`,
+`writer_required`, `settled_window_required` or
+`durable_checkpoint_unavailable`. Supply the current owner attachment to get
+the action hint. An `available` hint means the host can accept an attempt at
+the observed cut. The explicit action validates the canonical proof and
+durable publication limits, and rechecks the exact window, revision and writer
+at admission and publication.
+
+Send the observed `current` as `expected`, the current `attachment_id` and a
+new `idempotency_key` to `session.recovery.checkpoint_and_rollover`.
+The typed client offers `Agent_client.Recovery_windows.checkpoint_and_rollover`.
+The host durably admits the original intent with a bounded proof of the
+canonical cut and no note selections. Admission preserves any earlier authored
+checkpoint for the active window. The committed archive and successor become
+visible together, and a changed cut cannot be substituted for the reviewed
+one. This action works without model capacity configured on a durable host
+that supports recovery. It neither makes a model request nor changes the
+host's automatic rollover policy.
+
+After interruption, reinitialize on the same host with the same principal.
+Inspect the original key or submit the same checkpoint action and exact
+`expected` with the current owner attachment. The key is shared with the
+existing rollover method, so switching methods with the same key reports a
+conflict. This request has no `force` parameter.
+
 ## Submit or reconcile one exact request
 
 Use the `current` field from a fresh available status as `expected`. Send it

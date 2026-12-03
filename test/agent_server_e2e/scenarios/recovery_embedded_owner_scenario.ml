@@ -30,7 +30,7 @@ let expect_error result code =
   | Ok _ -> Fixture.fail "local recovery unexpectedly succeeded"
 ;;
 
-let initialize connection =
+let initialize ?(features = features) connection =
   Agent_client.Session_handle.initialize_with_features
     connection
     ~implementation_name:"local-recovery-owner-e2e"
@@ -100,7 +100,7 @@ let check_declared_daemon_denied connection ~server_id options =
     Permission_denied
 ;;
 
-let with_context host actor f =
+let with_context ?(on_result = fun _ result -> result) host actor f =
   let context =
     Context.create_authenticated
       ~actor
@@ -112,7 +112,8 @@ let with_context host actor f =
   let dispatcher = Embedded.host_dispatcher host in
   let connection =
     Agent_client.Transport.create
-      ~request:(Dispatcher.dispatch_command dispatcher ~context)
+      ~request:(fun command ->
+        on_result command (Dispatcher.dispatch_command dispatcher ~context command))
       ~next_notification:(fun () -> None)
       ~close:(fun () -> Embedded.host_close_connection host context)
     |> Agent_client.Connection.create
@@ -310,6 +311,241 @@ let durable env daemon_options recovery_capacity options =
     |> ok)
 ;;
 
+let manual_checkpoint env daemon_options options =
+  let with_host f =
+    Eio.Switch.run (fun sw ->
+      Embedded.with_local_host ~sw ~env ~daemon_options options ~f:(fun host ->
+        Ok (f host))
+      |> ok)
+  in
+  let armed = ref true in
+  let lost_reply command result =
+    match command, result with
+    | P.Command.Recovery_checkpoint_rollover _, Ok (P.Public_result.Non_history public)
+      when !armed ->
+      (match P.Public_result.Non_history.value public with
+       | Recovery_checkpoint_rollover { outcome = Committed { quality = Checkpointed; _ }; _ } -> ()
+       | _ -> Fixture.fail "fixture must lose a real committed checkpoint reply");
+      armed := false;
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"fixture lost the committed reply"
+           ~retryable:true
+           ())
+    | _ -> result
+  in
+  let status connection session ?attachment_id ?key () =
+    Client.inspect_rollover connection { session; attachment_id; key } |> ok
+  in
+  let current (status : Wire.Status.t) =
+    match status.view with
+    | Available { current; capacity = Unknown { reason = Disabled; _ }; actions; _ }
+      when not (actions.rollover || actions.force) -> current
+    | _ -> Fixture.fail "manual work unexpectedly made automatic capacity available"
+  in
+  let command =
+    with_host (fun host ->
+      let actor = Embedded.host_connection_authority host in
+      with_context ~on_result:lost_reply host actor (fun connection _ _ ->
+        let initialized = initialize connection in
+        require
+          (not
+             (List.mem
+                initialized.enabled_features
+                Wire.checkpoint_feature
+                ~equal:String.equal))
+          "legacy connection unexpectedly negotiated canonical checkpoint admission";
+        let spec = Embedded.session_spec options |> ok in
+        let session = create connection spec ~name:"manual-canonical-checkpoint" in
+        let reference =
+          P.Session_ref.create ~server_id:initialized.server_id ~session_id:session.id
+        in
+        let owner =
+          attachment
+            connection
+            session.id
+            ~mode:Owner_read_write
+            ~name:"manual-checkpoint-writer"
+        in
+        let ordinary =
+          attachment
+            connection
+            session.id
+            ~mode:Read_write
+            ~name:"manual-checkpoint-observer"
+        in
+        let scope =
+          Client.enable
+            connection
+            { session = reference
+            ; attachment_id = owner
+            ; expected_generation = session.generation
+            }
+          |> ok
+        in
+        let legacy = status connection reference ~attachment_id:owner () in
+        require
+          (Option.is_none legacy.checkpoint)
+          "legacy response grew a negotiated field";
+        let expected = current legacy in
+        expect_error
+          (Agent_client.Connection.request
+             connection
+             (Recovery_checkpoint_rollover
+                { expected; attachment_id = owner; key = key "unnegotiated-checkpoint" }))
+          Method_not_found;
+        let initialized =
+          initialize ~features:(Wire.checkpoint_feature :: features) connection
+        in
+        require
+          (List.mem
+             initialized.enabled_features
+             Wire.checkpoint_feature
+             ~equal:String.equal)
+          "durable local host did not negotiate ordinary checkpoint";
+        let observer = status connection reference ~attachment_id:ordinary () in
+        require
+          (Option.equal
+             Wire.Status.equal_checkpoint
+             observer.checkpoint
+             (Some Writer_required))
+          "ordinary attachment obtained checkpoint approval";
+        let fresh = status connection reference ~attachment_id:owner () in
+        require
+          (Option.equal
+             Wire.Status.equal_checkpoint
+             fresh.checkpoint
+             (Some Can_checkpoint))
+          "idle durable local owner could not checkpoint";
+        let expected = current fresh in
+        require
+          (P.Recovery_window.Scope.equal expected.scope scope)
+          "checkpoint targeted another window";
+        let command : Wire.Checkpoint_request.t =
+          { expected; attachment_id = owner; key = key "original-manual-checkpoint" }
+        in
+        expect_error
+          (Client.checkpoint_and_rollover
+             connection
+             { command with attachment_id = ordinary })
+          Permission_denied;
+        (match
+           Agent_client.Connection.request_without_history
+             connection
+             (Session_start
+                { session_id = session.id
+                ; attachment_id = owner
+                ; queue_if_limited = false
+                ; idempotency_key = key "manual-checkpoint-start"
+                })
+           |> ok
+         with
+         | Session_start _ -> ()
+         | _ -> Fixture.fail "could not start the manual checkpoint session");
+        Support.Background_fixture.await env "manual checkpoint session idle" (fun () ->
+          let snapshot = Agent_client.Admin.get_session connection session.id |> ok in
+          match (P.Public.Snapshot.fields snapshot).session.observed_state with
+          | Idle -> Some ()
+          | _ -> None);
+        expect_error (Client.checkpoint_and_rollover connection command) Conflict;
+        let expected = current (status connection reference ~attachment_id:owner ()) in
+        let command = { command with expected } in
+        expect_error (Client.checkpoint_and_rollover connection command) Interrupted;
+        command))
+  in
+  require (not !armed) "the committed-reply fault was not exercised";
+  with_host (fun host ->
+    let connection = Embedded.host_connection host in
+    let initialized =
+      initialize ~features:(Wire.checkpoint_feature :: features) connection
+    in
+    let reference = Wire.Checkpoint_request.session command in
+    require
+      (P.Id.Server.equal initialized.server_id (P.Session_ref.server_id reference))
+      "cold replay changed the actual host";
+    let session_id = P.Session_ref.session_id reference in
+    let observed =
+      Agent_client.Admin.get_session connection session_id
+      |> ok
+      |> P.Public.Snapshot.fields
+    in
+    let expected =
+      Option.value_exn observed.lifecycle |> P.Session_lifecycle.Observation.expected
+    in
+    let selected = Embedded.attach_retained host ~mode:Owner_read_write ~expected |> ok in
+    let owner = (Embedded.attachment selected).id in
+    let reopened = status connection reference ~attachment_id:owner ~key:command.key () in
+    let successor = (current reopened).scope in
+    let original =
+      match reopened.view with
+      | Available
+          { receipt =
+              Some
+                ({ outcome =
+                     Committed
+                       { successor = recorded; quality = Checkpointed; cut_revision }
+                 ; _
+                 } as receipt)
+          ; _
+          }
+        when P.Recovery_window.Scope.equal recorded successor
+             && Int64.equal cut_revision (Int64.succ command.expected.revision) -> receipt
+      | _ -> Fixture.fail "reopened host lost the original exact committed checkpoint"
+    in
+    let replay = { command with attachment_id = owner } in
+    let module Connection = Agent_client.Connection in
+    let guard =
+      Connection.Selection_guard.create
+        ~initialized_as:(Connection.initialization connection |> Option.value_exn)
+        ~still_selected:(fun () -> true)
+    in
+    let selected =
+      Connection.Selected_session.create connection ~guard ~mode:Owner_read_write
+        ~session:reference ~attachment_id:owner
+      |> Client.Selected.create
+    in
+    require
+      (Wire.Receipt.equal
+         (Client.Selected.checkpoint_and_rollover selected replay |> ok)
+         original)
+      "original checkpoint replay republished or changed the receipt";
+    expect_error
+      (Client.request_rollover
+         connection
+         { expected = command.expected
+         ; attachment_id = owner
+         ; key = command.key
+         ; force = false
+         })
+      Idempotency_conflict;
+    expect_error
+      (Client.checkpoint_and_rollover
+         connection
+         { replay with expected = current reopened })
+      Idempotency_conflict;
+    let windows =
+      Client.list
+        connection
+        { session = reference
+        ; generation = None
+        ; state = None
+        ; page = P.Page.Request.create ~limit:10 () |> ok
+        }
+      |> ok
+    in
+    require
+      (List.length windows.items = 2
+       && Option.is_none windows.next_cursor
+       && List.exists windows.items ~f:(fun row ->
+         P.Recovery_window.Scope.equal row.scope command.expected.scope
+         && P.Recovery_query.State.equal row.state Sealed)
+       && List.exists windows.items ~f:(fun row ->
+         P.Recovery_window.Scope.equal row.scope successor
+         && P.Recovery_query.State.equal row.state Open))
+      "cold replay did not preserve one exact sealed predecessor and successor")
+;;
+
 let transient env daemon_options options =
   Eio.Switch.run (fun sw ->
     Embedded.with_local_host ~sw ~env ~daemon_options options ~f:(fun host ->
@@ -342,19 +578,29 @@ let transient env daemon_options options =
 
 let run env environment =
   let fixture = Fixture.fixture env environment "recovery-embedded-owner" in
-  Support.Provider_fixture.with_host ~env fixture (fun inference_host ->
-    let root = S.Local_storage.Root.create ~path:(Config.data_dir fixture) () |> ok in
-    let path = Filename.concat (Filename.dirname (Config.config_path fixture)) "capacity.sexp" in
-    Eio.Path.save ~create:(`Exclusive 0o600) Eio.Path.(Eio.Stdenv.fs env / path)
-      "((mode manual) (host_total 8192))";
-    let capacity =
-      match S.Config_validator.load_recovery_capacity ~env ~path with
-      | Ok (Some capacity) -> capacity
-      | Ok None -> Fixture.fail "manual local capacity was disabled"
-      | Error diagnostics -> raise_s [%sexp (diagnostics : S.Config.Diagnostic.t list)]
-    in
-    let daemon_options = Inference_composition.daemon_options inference_host in
-    let selected = options environment fixture (Durable root) in
-    durable env daemon_options capacity selected;
-    transient env daemon_options (options environment fixture Transient))
+  Eio.Switch.run (fun sw ->
+    let reservation = Support.Port_reservation.create ~sw ~env in
+    let port = Support.Port_reservation.port reservation in
+    Support.Port_reservation.release reservation;
+    let provider = Support.Tui_stream_provider.start ~sw ~env ~port in
+    let api_url = sprintf "http://127.0.0.1:%d" port in
+    Support.Provider_fixture.with_host ~env ~api_url fixture (fun inference_host ->
+      let root = S.Local_storage.Root.create ~path:(Config.data_dir fixture) () |> ok in
+      let path = Filename.concat (Filename.dirname (Config.config_path fixture)) "capacity.sexp" in
+      Eio.Path.save ~create:(`Exclusive 0o600) Eio.Path.(Eio.Stdenv.fs env / path)
+        "((mode manual) (host_total 8192))";
+      let capacity =
+        match S.Config_validator.load_recovery_capacity ~env ~path with
+        | Ok (Some capacity) -> capacity
+        | Ok None -> Fixture.fail "manual local capacity was disabled"
+        | Error diagnostics -> raise_s [%sexp (diagnostics : S.Config.Diagnostic.t list)]
+      in
+      let daemon_options = Inference_composition.daemon_options inference_host in
+      let selected = options environment fixture (Durable root) in
+      durable env daemon_options capacity selected;
+      manual_checkpoint env daemon_options selected;
+      transient env daemon_options (options environment fixture Transient));
+    require
+      (Int.equal 0 (Support.Tui_stream_provider.request_count provider))
+      "manual checkpoint or replay requested a provider completion")
 ;;

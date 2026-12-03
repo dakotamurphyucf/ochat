@@ -757,6 +757,7 @@ let architecture_methods =
   ; "session.recovery.read_asset"
   ; "session.recovery.read_text"
   ; "session.recovery.rollover"
+  ; "session.recovery.checkpoint_and_rollover"
   ; "session.recovery.status"
   ; "session.recovery.windows"
   ; "session.goals"
@@ -836,7 +837,47 @@ let%expect_test "every architecture method has request and result dispatch" =
           (List.equal String.equal expected (normalize Method_result.supported_methods)
            : bool)
       }];
-  [%expect {| ((method_count 140) (requests true) (results true)) |}]
+  [%expect {| ((method_count 141) (requests true) (results true)) |}]
+;;
+
+let%test_unit "checkpoint rollover accepts only the exact ordinary cut" =
+  let module W = Recovery_rollover_control in
+  let module Scope = Recovery_window.Scope in
+  let generator = deterministic_generator () in
+  let session =
+    Session_ref.create
+      ~server_id:(Id.Server.create_with generator)
+      ~session_id:(Id.Session.create_with generator)
+  in
+  let window = Id.Context_window.create_with generator in
+  let scope = Scope.create ~session ~generation:0 ~window |> ok_or_fail in
+  let expected = W.Basis.create scope ~revision:4L |> ok_or_fail in
+  let request : W.Checkpoint_request.t =
+    { expected
+    ; attachment_id = Id.Attachment.create_with generator
+    ; key = Idempotency_key.of_string "checkpoint-ordinary" |> ok_or_fail
+    }
+  in
+  let encoded = W.Checkpoint_request.to_json request in
+  assert (Result.is_ok (W.Checkpoint_request.of_json encoded));
+  (match encoded with
+   | `Object fields ->
+     assert (Result.is_error (W.Checkpoint_request.of_json (`Object (("force", `True) :: fields))))
+   | _ -> assert false);
+  let next_generator = Id.Generator.create ~bytes:(fun length -> String.make length 'n') in
+  let successor =
+    Scope.create ~session ~generation:0 ~window:(Id.Context_window.create_with next_generator)
+    |> ok_or_fail
+  in
+  let validate ~cut_revision quality =
+    let receipt =
+      W.Receipt.create expected (Committed { successor; cut_revision; quality }) |> ok_or_fail
+    in
+    W.Receipt.validate_checkpoint receipt ~request
+  in
+  assert (Result.is_ok (validate ~cut_revision:5L Checkpointed));
+  assert (Result.is_error (validate ~cut_revision:6L Checkpointed));
+  assert (Result.is_error (validate ~cut_revision:5L Archive_only_missing_checkpoint))
 ;;
 
 let%expect_test "note share management binds a closed receipt to its exact request" =

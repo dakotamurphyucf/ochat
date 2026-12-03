@@ -202,7 +202,7 @@ let verify_result state ~(claim : Opportunity.Claim.t) ~create =
           | Checkpointed checkpoint ->
             (match Ledger.Checkpoint.recipe checkpoint with
              | Authored authored -> authored
-             | Owner_selection _ ->
+             | Owner_selection _ | Canonical_only _ ->
                Fixture.fail "committed cut lost authored checkpoint provenance")
           | Archive_only _ -> Fixture.fail "committed cut lost its checkpoint")
       in

@@ -155,6 +155,20 @@ module Note_delivery = struct
   let request connection = Note_delivery_on.request (Host connection)
 end
 
+let checkpoint_and_rollover_on endpoint request =
+  let open Result.Let_syntax in
+  let%bind result =
+    send endpoint ~feature:Control.checkpoint_feature
+      (Control.Checkpoint_request.session request)
+      (Checkpoint_and_rollover request)
+  in
+  match result with
+  | Recovery_checkpoint_rollover receipt ->
+    let%map () = Control.Receipt.validate_checkpoint receipt ~request in
+    receipt
+  | _ -> Error (P.Error.invalid_request "unexpected checkpoint rollover result")
+;;
+
 module Note_shares_on = struct
   module Wire = P.Recovery_note_share_control
   module W = Wire
@@ -217,6 +231,7 @@ let read_text connection = read_text_on (Host connection)
 let read_asset connection = read_asset_on (Host connection)
 let inspect_rollover connection = inspect_rollover_on (Host connection)
 let request_rollover connection = request_rollover_on (Host connection)
+let checkpoint_and_rollover connection = checkpoint_and_rollover_on (Host connection)
 let followup connection = followup_on (Host connection)
 
 module Note_shares = struct
@@ -230,6 +245,7 @@ end
 module Selected = struct
   type t = Connection.Selected_session.t
 
+  let checkpoint_and_rollover t = checkpoint_and_rollover_on (Selected t)
   let create = Fn.id
   let enable t = enable_on (Selected t)
   let list t = list_on (Selected t)

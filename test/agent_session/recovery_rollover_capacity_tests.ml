@@ -284,7 +284,7 @@ let check_receipt ~initial_scope ~scenario ~original_operation ~archive state =
       | Rejected, Provider_context_limit, Rejected ->
         assert (Int64.equal cut.attempt_high_water 1L)
       | _ -> assert false)
-   | Operator _ | Native _ -> assert false);
+   | Operator _ | Operator_checkpoint _ | Native _ -> assert false);
   match receipt.status with
   | Terminal
       (Committed

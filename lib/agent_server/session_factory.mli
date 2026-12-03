@@ -776,6 +776,7 @@ module Recovery_history : sig
   val inspect_rollover
     :  t
     -> on_release:((unit -> (unit, Agent_protocol.Error.t) result) -> unit)
+    -> checkpoint_control:bool
     -> actor:Operator_authorization.t
     -> authorize:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)
     -> authorize_writer:(Agent_session.Session_state.t -> (unit, Agent_protocol.Error.t) result)

@@ -2394,6 +2394,7 @@ let rec apply ?(limits = native_limits) (state : Session_state.t) = function
       | Record_checkpoint checkpoint ->
         (match Checkpoint.recipe checkpoint with
          | Authored binding when Option.is_some binding.soft_note -> invalid ()
+         | Canonical_only _ -> invalid ()
          | Owner_selection _ ->
            let%map () = require_quiescent_rollover_cut state in
            state
@@ -2416,7 +2417,7 @@ let rec apply ?(limits = native_limits) (state : Session_state.t) = function
              Recovery_checkpoint_cut.check_checkpoint_registration state checkpoint
            in
            state
-         | Owner_selection _ | Authored _ -> invalid ())
+         | Owner_selection _ | Canonical_only _ | Authored _ -> invalid ())
       | Schedule { change; _ } ->
         let%map () = check_continuation_change state change in
         state

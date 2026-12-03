@@ -211,6 +211,15 @@ let for_command ~session ~attachment_id command =
       }
       (same_reference (P.Recovery_rollover_control.Request.session request)
        && same_attachment request.attachment_id)
+  | Recovery_checkpoint_rollover request ->
+    select
+      { scopes = [ Send_messages; View_session_transcript ]
+      ; feature = Some P.Recovery_rollover_control.checkpoint_feature
+      ; attachment = Owner_writer
+      ; writes = true
+      }
+      (same_reference (P.Recovery_rollover_control.Checkpoint_request.session request)
+       && same_attachment request.attachment_id)
   | Recovery_followup request ->
     let writes =
       match request.selection with

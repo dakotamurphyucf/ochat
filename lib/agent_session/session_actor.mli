@@ -3970,7 +3970,8 @@ val context_checkpoint_native
     The host binds transcript visibility and optional attachment to the original
     connection. This does not yield and can be repeated at transport release. *)
 val inspect_context_rollover
-  :  Resource_observation.t
+  :  ?checkpoint_control:bool
+  -> Resource_observation.t
   -> actor:Operator_authorization.t
   -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
   -> authorize_writer:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
@@ -3987,6 +3988,15 @@ val publish_context_rollover
   -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
   -> authorize_force:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
   -> Agent_protocol.Recovery_rollover_control.Request.t
+  -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
+
+(** Admit the exact canonical-only ordinary checkpoint and roll over using the
+    original key. No automatic capacity policy or force authority is used. *)
+val publish_context_checkpoint_rollover
+  :  t
+  -> actor:Operator_authorization.t
+  -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
+  -> Agent_protocol.Recovery_rollover_control.Checkpoint_request.t
   -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
 (** Request under the current writer attachment. Force requires a separate

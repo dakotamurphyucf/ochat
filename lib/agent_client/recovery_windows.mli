@@ -61,6 +61,13 @@ module Note_delivery : sig
     -> (Wire.Response.t, Agent_protocol.Error.t) result
 end
 
+(** Checkpoint the original canonical cut and roll over, or recover its exact
+    receipt using the same cut and key with a freshly authorized writer. *)
+val checkpoint_and_rollover
+  :  Connection.t
+  -> Agent_protocol.Recovery_rollover_control.Checkpoint_request.t
+  -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
+
 (** Owner-writer operations over [recovery.note_share_control]. A reconnect
     must obtain its own current attachment. Retrying the exact application key
     and intent re-enters source authorization and the canonical receipt. *)
@@ -182,6 +189,13 @@ module Selected : sig
       -> Wire.Request.t
       -> (Wire.Response.t, Agent_protocol.Error.t) result
   end
+
+  (** Checkpoint the original canonical cut and roll over, or recover its exact
+      receipt using the same cut and key with a freshly authorized writer. *)
+  val checkpoint_and_rollover
+    :  t
+    -> Agent_protocol.Recovery_rollover_control.Checkpoint_request.t
+    -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
   (** Owner-writer operations over [recovery.note_share_control]. A reconnect
       must obtain its own current attachment. Retrying the exact application key
