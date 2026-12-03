@@ -85,15 +85,18 @@ def invoke_from_focus(mac, child, label):
         mac.release(button)
 
 
-def pair_form(mac, child, credential, endpoint):
+def pair_form(mac, child, credential, endpoint, *, name="This Mac"):
     invoke_from_focus(mac, child, "Pair runtime")
     wait(lambda: focused(mac, "Profile name", "AXTextField"), "native initial profile field focus", child)
     if not field_equals(mac, "Profile name", "AXTextField", ""):
         raise RuntimeError("A new Pair dialog retained a dismissed profile name")
     if not field_equals(mac, "Daemon endpoint", "AXTextField", ""):
         raise RuntimeError("A new Pair dialog retained a dismissed endpoint")
-    set_field(mac, "Profile name", "AXTextField", "This Mac")
+    set_field(mac, "Profile name", "AXTextField", name)
     set_field(mac, "Daemon endpoint", "AXTextField", endpoint)
+    wait(lambda: field_equals(mac, "Profile name", "AXTextField", name)
+         and field_equals(mac, "Daemon endpoint", "AXTextField", endpoint),
+         "the exact edited pairing fields", child)
     choose(mac, child, credential, label="Choose file…", accept="Choose file")
 
 

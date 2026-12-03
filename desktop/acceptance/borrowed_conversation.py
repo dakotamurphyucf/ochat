@@ -119,12 +119,15 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         nonlocal pairing
         runtime_hosts.activate(mac, child)
         pairing = True
-        runtime_hosts.pair_form(mac, child, credential, daemon_endpoint)
-        session.set_field(mac, "Profile name", "AXTextField", name)
+        runtime_hosts.pair_form(mac, child, credential, daemon_endpoint, name=name)
+        wait(lambda: contains(mac, credential.name), "the chosen daemon credential file", child)
         press(mac, child, "Review pairing")
-        wait(lambda: session.focused(mac, "Cancel", "AXButton"), "verified Pair review", child)
+        wait(lambda: session.find(mac, f"Pair {name}")
+             and session.focused(mac, "Cancel", "AXButton"),
+             f"verified Pair review for {name}", child)
         press(mac, child, "Confirm pairing")
-        wait(lambda: contains(mac, f"{name} paired"), "paired authority", child)
+        wait(lambda: contains(mac, f"{name} paired") and session.focused(mac, name, "AXButton"),
+             f"paired authority and focus for {name}", child)
         pairing = False
 
     def draft(text):
