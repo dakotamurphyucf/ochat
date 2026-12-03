@@ -22,7 +22,14 @@ let page_items = function
   | Unloaded | Loading None | Failed { last_authorized = None; _ } -> []
 ;;
 
-let error_view (error : P.Error.t) = Theme.text ~size:13. ~tone:Danger error.message
+let error_view (error : P.Error.t) =
+  View.text
+    ~style:
+      (style
+         (Theme.text_style ~size:13. ~weight:500 ~tone:Danger
+          @ [ Width (pct 100.); Min_width (px 0.); White_space Normal ]))
+    error.message
+;;
 
 let page_feedback ~empty state =
   match state with
@@ -217,249 +224,267 @@ let render
       ~organize
   =
   Option.map2 (Browser.authority t) (Browser.view t) ~f:(fun authority state ->
-    let compact = Workbench.Layout.compact layout in
-    let toolbar =
-      let status =
-        View.row
-          ~style:(style [ Grow 1.; Gap (px 4.); Wrap Wrap ])
-          (filters t state.filter ~tone:(Library_style.tone state.group) ~compact)
+    if not (Library_service.Scope.is_current authority)
+    then
+      Session_library.render_body
+        ~resources
+        ~layout
+        ~workspace:None
+        ~new_session:None
+        (Option.to_list host_picker @ List.map (Option.to_list state.notice) ~f:error_view)
+    else (
+      let compact = Workbench.Layout.compact layout in
+      let toolbar =
+        let status =
+          View.row
+            ~style:(style [ Grow 1.; Gap (px 4.); Wrap Wrap ])
+            (filters t state.filter ~tone:(Library_style.tone state.group) ~compact)
+        in
+        let scope =
+          View.row
+            ~style:(style [ Gap (px 10.); Align_items Center; Wrap Wrap ])
+            (Option.to_list host_picker @ [ search ])
+        in
+        let stacked = Float.(Workbench.Layout.content_width layout <= 595.) in
+        let layout = if stacked then View.column else View.row in
+        layout
+          ~style:
+            (style [ Gap (px 8.); Align_items (if stacked then Stretch else Center) ])
+          [ status; scope ]
       in
-      let scope =
-        View.row
-          ~style:(style [ Gap (px 10.); Align_items Center; Wrap Wrap ])
-          (Option.to_list host_picker @ [ search ])
-      in
-      let stacked = Float.(Workbench.Layout.content_width layout <= 595.) in
-      let layout = if stacked then View.column else View.row in
-      layout
-        ~style:(style [ Gap (px 8.); Align_items (if stacked then Stretch else Center) ])
-        [ status; scope ]
-    in
-    let results =
-      let session_rows =
-        List.map
-          (page_items state.sessions)
-          ~f:
-            (Library_session_rows.session_row
-               ~metadata:(Library_labels.session state)
-               ~compact
-               ~resources
-               ~host_name
-               ~open_session
-               ~manage)
-      in
-      match state.results with
-      | Browser.Sessions_page ->
-        page_feedback
-          ~empty:
-            (if state.next
-             then "No matching sessions on this page."
-             else "No matching sessions.")
-          state.sessions
-        @ (if compact || List.is_empty session_rows
-           then []
-           else [ Library_session_rows.table_header () ])
-        @ session_rows
-      | Browser.Search_page ->
-        [ heading 15. "Session name and tags" ]
-        @ page_feedback
-            ~empty:"No matching session names or tags on this page."
-            state.sessions
-        @ session_rows
-        @ (if state.name_restart || state.name_previous || state.name_next
-           then
-             [ View.row
-                 ~style:(style [ Gap (px 7.); Wrap Wrap ])
-                 [ button
-                     ~disabled:(not (state.name_restart || state.name_previous))
-                     ~label:
-                       (if state.name_restart
-                        then "First session names"
-                        else "Previous session names")
-                     (fun () ->
-                        Browser.move_names
-                          t
-                          (if state.name_restart then First else Previous))
-                 ; button
-                     ~disabled:(not state.name_next)
-                     ~label:"More session names"
-                     (fun () -> Browser.move_names t Next)
-                 ]
-             ]
-           else [])
-        @ [ heading 15. "Conversation matches" ]
-        @ page_feedback
+      let results =
+        let session_rows =
+          List.map
+            (page_items state.sessions)
+            ~f:
+              (Library_session_rows.session_row
+                 ~metadata:(Library_labels.session state)
+                 ~compact
+                 ~resources
+                 ~host_name
+                 ~open_session
+                 ~manage)
+        in
+        match state.results with
+        | Browser.Sessions_page ->
+          page_feedback
             ~empty:
               (if state.next
-               then "No matches on this page. Continue searching."
-               else "No matches on this page.")
-            state.hits
-        @ List.map (page_items state.hits) ~f:(Library_search_results.hit_row t)
-    in
-    let workspace =
-      match state.workspace with
-      | None -> Some (host_name ^ " · Runtime catalog")
-      | Some (_, name) -> Some (name ^ " · " ^ host_name)
-    in
-    let group_title, cover =
-      match state.group with
-      | Browser.Sessions -> "Session library", None
-      | Project _ ->
-        ( "Session library"
-        , Some (state.group_title, "Project · " ^ host_name, "New session") )
-      | Collection _ -> "Collection sessions", None
-    in
-    let featured =
-      Library_session_rows.permission_request t ~resources ~host_name ~open_session state
-    in
-    let empty_workspace =
-      match state.group, state.filter, state.results, state.sessions, new_session with
-      | ( Browser.Sessions
-        , All
-        , Sessions_page
-        , Pages.Ready { items = []; next_cursor = None }
-        , Some start )
-        when state.page_number = 1 ->
-        [ View.column
-            ~style:
-              (style
-                 [ Min_height (px 170.)
-                 ; Padding (px 24.)
-                 ; Justify_content Center
-                 ; Align_items Center
-                 ; Gap (px 8.)
-                 ; Radius 12.
-                 ; Border_width 1.
-                 ; Border_style Dashed
-                 ; Border_color (rgb 0x454356)
-                 ; solid (rgb 0x1d1c25)
-                 ])
-            [ Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) ()
-            ; heading 20. "Start your first session"
-            ; paragraph "Choose an agent definition and the host that will run it."
-            ; button ~kind:Primary_button ~label:"Choose an agent" start
-            ]
-        ]
-      | _ -> []
-    in
-    let original_request =
-      Option.value_map organize ~default:[] ~f:(fun organizer ->
-        if Library_organizer.hidden_request organizer
-        then
-          if Library_organizer.can_show_request organizer
-          then
-            [ button ~kind:Quiet ~label:"Check original Organizer request" (fun () ->
-                Library_organizer.show_request organizer)
-            ]
-          else
-            [ paragraph
-                "Return to the original approved runtime to check an Organizer request."
-            ]
-        else [])
-    in
-    let count =
-      if
-        String.is_empty state.term
-        && state.page_number = 1
-        && (Browser.equal_filter state.filter All
-            || Browser.equal_filter state.filter Archived)
-      then (
-        match state.sessions with
-        | Ready { items; next_cursor = None } ->
-          let label = Int.to_string (List.length items) in
-          Some
-            (View.text
-               ~style:
-                 (style
-                    [ Font_size 12.
-                    ; Font_weight 640
-                    ; Foreground (rgb (Library_style.tone state.group))
-                    ; Padding_left (px 4.)
-                    ; Padding_right (px 4.)
-                    ; Radius 5.
-                    ; solid (rgb 0x242633)
-                    ])
-               label)
-        | _ -> None)
-      else None
-    in
-    let section =
-      let group_actions =
-        match state.group, organize with
-        | Browser.Collection _, _ | _, None -> []
-        | (Sessions | Project _), Some organizer ->
-          [ button ~kind:Quiet ~label:"Organize" (fun () ->
-              Library_organizer.activate organizer ~authority (Organize (Project, None)))
-          ]
+               then "No matching sessions on this page."
+               else "No matching sessions.")
+            state.sessions
+          @ (if compact || List.is_empty session_rows
+             then []
+             else [ Library_session_rows.table_header () ])
+          @ session_rows
+        | Browser.Search_page ->
+          [ heading 15. "Session name and tags" ]
+          @ page_feedback
+              ~empty:"No matching session names or tags on this page."
+              state.sessions
+          @ session_rows
+          @ (if state.name_restart || state.name_previous || state.name_next
+             then
+               [ View.row
+                   ~style:(style [ Gap (px 7.); Wrap Wrap ])
+                   [ button
+                       ~disabled:(not (state.name_restart || state.name_previous))
+                       ~label:
+                         (if state.name_restart
+                          then "First session names"
+                          else "Previous session names")
+                       (fun () ->
+                          Browser.move_names
+                            t
+                            (if state.name_restart then First else Previous))
+                   ; button
+                       ~disabled:(not state.name_next)
+                       ~label:"More session names"
+                       (fun () -> Browser.move_names t Next)
+                   ]
+               ]
+             else [])
+          @ [ heading 15. "Conversation matches" ]
+          @ page_feedback
+              ~empty:
+                (if state.next
+                 then "No matches on this page. Continue searching."
+                 else "No matches on this page.")
+              state.hits
+          @ List.map (page_items state.hits) ~f:(Library_search_results.hit_row t)
       in
-      View.column
-        ~style:(style [ Gap (px 8.); Margin_top (px 6.) ])
-        ([ View.row
-             ~style:(style [ Gap (px 7.); Align_items Center; Wrap Wrap ])
-             ((heading 19. group_title :: Option.to_list count)
-              @ [ View.row ~style:(style [ Grow 1. ]) [] ]
-              @ group_actions)
-         ; toolbar
-         ]
-         @ List.map (Option.to_list state.notice) ~f:error_view
-         @ original_request
-         @ results
-         @ (if
-              match state.results, state.sessions, state.hits with
-              | Sessions_page, Pages.Failed _, _ | Search_page, _, Pages.Failed _ -> true
-              | _ -> false
-            then
-              [ button ~kind:Quiet ~label:"Start this query again" (fun () ->
-                  Browser.move t First)
+      let workspace =
+        match state.workspace with
+        | None -> Some (host_name ^ " · Runtime catalog")
+        | Some (_, name) -> Some (name ^ " · " ^ host_name)
+      in
+      let group_title, cover =
+        match state.group with
+        | Browser.Sessions -> "Session library", None
+        | Project _ ->
+          ( "Session library"
+          , Some (state.group_title, "Project · " ^ host_name, "New session") )
+        | Collection _ -> "Collection sessions", None
+      in
+      let featured =
+        Library_session_rows.permission_request
+          t
+          ~resources
+          ~host_name
+          ~open_session
+          state
+      in
+      let empty_workspace =
+        match state.group, state.filter, state.results, state.sessions, new_session with
+        | ( Browser.Sessions
+          , All
+          , Sessions_page
+          , Pages.Ready { items = []; next_cursor = None }
+          , Some start )
+          when state.page_number = 1 ->
+          [ View.column
+              ~style:
+                (style
+                   [ Min_height (px 170.)
+                   ; Padding (px 24.)
+                   ; Justify_content Center
+                   ; Align_items Center
+                   ; Gap (px 8.)
+                   ; Radius 12.
+                   ; Border_width 1.
+                   ; Border_style Dashed
+                   ; Border_color (rgb 0x454356)
+                   ; solid (rgb 0x1d1c25)
+                   ])
+              [ Resources.icon resources Messages ~size:21. ~color:(Theme.color Accent) ()
+              ; heading 20. "Start your first session"
+              ; paragraph "Choose an agent definition and the host that will run it."
+              ; button ~kind:Primary_button ~label:"Choose an agent" start
               ]
-            else [])
-         @
-         if state.page_number > 1 || state.next || state.restart
-         then [ paging t state ]
-         else [])
-    in
-    let open_at = if Browser.equal_filter state.filter Archived then None else open_at in
-    let context =
-      List.map
-        (Option.to_list state.context)
-        ~f:(Library_search_results.context_view t ~open_at)
-    in
-    let collection =
-      match state.group with
-      | Browser.Collection id ->
-        let manage =
-          Option.bind organize ~f:(fun organizer ->
-            List.find (page_items state.collections) ~f:(fun row ->
-              P.Id.Collection.equal id row.P.Organization_group.Collection.id)
-            |> Option.map ~f:(fun row () ->
-              Library_organizer.activate
-                organizer
-                ~authority
-                (Organize (Collection, Some (Library_mutations.Collection_row row)))))
+          ]
+        | _ -> []
+      in
+      let original_request =
+        Option.value_map organize ~default:[] ~f:(fun organizer ->
+          if Library_organizer.hidden_request organizer
+          then
+            if Library_organizer.can_show_request organizer
+            then
+              [ button ~kind:Quiet ~label:"Check original Organizer request" (fun () ->
+                  Library_organizer.show_request organizer)
+              ]
+            else
+              [ paragraph
+                  "Return to the original approved runtime to check an Organizer request."
+              ]
+          else [])
+      in
+      let count =
+        if
+          String.is_empty state.term
+          && state.page_number = 1
+          && (Browser.equal_filter state.filter All
+              || Browser.equal_filter state.filter Archived)
+        then (
+          match state.sessions with
+          | Ready { items; next_cursor = None } ->
+            let label = Int.to_string (List.length items) in
+            Some
+              (View.text
+                 ~style:
+                   (style
+                      [ Font_size 12.
+                      ; Font_weight 640
+                      ; Foreground (rgb (Library_style.tone state.group))
+                      ; Padding_left (px 4.)
+                      ; Padding_right (px 4.)
+                      ; Radius 5.
+                      ; solid (rgb 0x242633)
+                      ])
+                 label)
+          | _ -> None)
+        else None
+      in
+      let section =
+        let group_actions =
+          match state.group, organize with
+          | Browser.Collection _, _ | _, None -> []
+          | (Sessions | Project _), Some organizer ->
+            [ button ~kind:Quiet ~label:"Organize" (fun () ->
+                Library_organizer.activate organizer ~authority (Organize (Project, None)))
+            ]
         in
-        Some
-          (collection_cover
-             ~resources
-             ~layout
-             ~name:state.group_title
-             ~host_name
-             ~tone:(Library_style.tone state.group)
-             ~manage)
-      | _ -> None
-    in
-    Session_library.render_body
-      ~resources
-      ~layout
-      ~workspace
-      ?heading:cover
-      ?cover:collection
-      ~new_session
-      (Option.to_list featured @ empty_workspace @ [ section ] @ context))
+        View.column
+          ~style:(style [ Gap (px 8.); Margin_top (px 6.) ])
+          ([ View.row
+               ~style:(style [ Gap (px 7.); Align_items Center; Wrap Wrap ])
+               ((heading 19. group_title :: Option.to_list count)
+                @ [ View.row ~style:(style [ Grow 1. ]) [] ]
+                @ group_actions)
+           ; toolbar
+           ]
+           @ List.map (Option.to_list state.notice) ~f:error_view
+           @ original_request
+           @ results
+           @ (if
+                match state.results, state.sessions, state.hits with
+                | Sessions_page, Pages.Failed _, _ | Search_page, _, Pages.Failed _ ->
+                  true
+                | _ -> false
+              then
+                [ button ~kind:Quiet ~label:"Start this query again" (fun () ->
+                    Browser.move t First)
+                ]
+              else [])
+           @
+           if state.page_number > 1 || state.next || state.restart
+           then [ paging t state ]
+           else [])
+      in
+      let open_at =
+        if Browser.equal_filter state.filter Archived then None else open_at
+      in
+      let context =
+        List.map
+          (Option.to_list state.context)
+          ~f:(Library_search_results.context_view t ~open_at)
+      in
+      let collection =
+        match state.group with
+        | Browser.Collection id ->
+          let manage =
+            Option.bind organize ~f:(fun organizer ->
+              List.find (page_items state.collections) ~f:(fun row ->
+                P.Id.Collection.equal id row.P.Organization_group.Collection.id)
+              |> Option.map ~f:(fun row () ->
+                Library_organizer.activate
+                  organizer
+                  ~authority
+                  (Organize (Collection, Some (Library_mutations.Collection_row row)))))
+          in
+          Some
+            (collection_cover
+               ~resources
+               ~layout
+               ~name:state.group_title
+               ~host_name
+               ~tone:(Library_style.tone state.group)
+               ~manage)
+        | _ -> None
+      in
+      Session_library.render_body
+        ~resources
+        ~layout
+        ~workspace
+        ?heading:cover
+        ?cover:collection
+        ~new_session
+        (Option.to_list featured @ empty_workspace @ [ section ] @ context)))
 ;;
 
 let sidebar t ~resources ~organize =
   Option.map2
-    (Browser.authority t)
+    (Option.filter (Browser.authority t) ~f:Library_service.Scope.is_current)
     (Browser.view t)
     ~f:(fun authority state ~dismiss_drawer ->
       let leave_drawer action = Bonsai.Effect.Many [ dismiss_drawer (); action ] in
