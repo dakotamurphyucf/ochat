@@ -135,7 +135,8 @@ def drive_local(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli)
         ))
         continued = await_written(mac, child, arrivals, first)
         continued.perform(lambda stream: (stream.message(WRITTEN, finalize=True), stream.complete()))
-        session.wait(lambda: contains(WRITTEN), "the completed real provider turn", child)
+        session.wait(lambda: contains(WRITTEN) and contains("Turn completed"),
+                     "the completed real provider turn", child)
 
         recovery(mac, child)
         visible(mac, child, NOTE_PATH)

@@ -94,9 +94,13 @@ let display_disclosure controller access body disclosure ~label ~enabled =
       ; Border_width 1.
       ; Border_color (Color.with_opacity Theme.line 0. |> Or_error.ok_exn)
       ; Radius 4.
+      ; fill Theme.canvas
       ]
     |> fun base ->
-    Style.with_state_exn base Focused [ fill Theme.panel; Border_color Theme.focus ]
+    let focused =
+      Style.with_state_exn base Focused [ fill Theme.panel; Border_color Theme.focus ]
+    in
+    Style.with_state_exn focused Pressed [ fill Theme.panel ]
   in
   let action () =
     if expanded
@@ -379,8 +383,14 @@ let form_body controller access form (review : Model.review) ~compact =
         else []
       in
       [ card
-          [ title (note_title choice.note)
-          ; text (note_revision choice.note choice.expected.catalog_revision)
+          [ View.text
+              ~style:
+                (style
+                   (Theme.mono_style ~size:12. ~weight:400 ~tone:Primary
+                    @ [ Min_width (px 0.); White_space Normal ]))
+              (note_title choice.note
+               ^ " · "
+               ^ note_revision choice.note choice.expected.catalog_revision)
           ]
       ; recipient
       ]

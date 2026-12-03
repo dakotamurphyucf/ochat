@@ -103,6 +103,7 @@ type catalog =
   ; management : Requests.management option
   ; received : Delivery.Received.t list
   ; issue : string option
+  ; retry : bool
   }
 
 type t =
@@ -190,15 +191,25 @@ let fetch client { source; permissions } =
   let management =
     from_result permissions.manage (fun () -> Requests.management client source)
   in
+  let errors =
+    List.filter_opt [ Result.error owned; Result.error received; Result.error management ]
+  in
   let issue =
-    if Result.is_error owned || Result.is_error received || Result.is_error management
+    if Result.is_error management
+    then Some "Sharing status could not be verified. Refresh to try again."
+    else if not (List.is_empty errors)
     then Some "Some recovery notes could not be verified. Refresh to try again."
     else None
+  in
+  let retry =
+    List.exists errors ~f:(fun (error : P.Error.t) ->
+      error.retryable || P.Error.equal_code error.code Conflict)
   in
   { catalog = Result.ok owned |> Option.join
   ; management = Result.ok management |> Option.join
   ; received = Result.ok received |> Option.join |> Option.value ~default:[]
   ; issue
+  ; retry
   }
 ;;
 
@@ -223,7 +234,7 @@ let update_outline t catalog =
     else clear_body t
 ;;
 
-let refresh_basis t access basis =
+let rec refresh_basis ?(retry = true) t access basis =
   if not t.loading
   then (
     t.loading <- true;
@@ -237,7 +248,13 @@ let refresh_basis t access basis =
         then (
           t.loading <- false;
           (match result with
-           | Ok catalog -> update_outline t catalog
+           | Ok catalog ->
+             update_outline t catalog;
+             if retry && catalog.retry
+             then
+               access.after 0.300 (fun () ->
+                 if still_selected () && Option.exists t.catalog ~f:(phys_equal catalog)
+                 then refresh_basis ~retry:false t access basis)
            | Error _ ->
              t.catalog <- None;
              t.notice <- Some "Recovery notes could not be verified.";
