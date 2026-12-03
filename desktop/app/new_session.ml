@@ -164,7 +164,14 @@ let catalog_choice ~compact ~busy ~title ~choices ~describe ~select ~move =
   let menu =
     View.select
       ~key:(key ("catalog-" ^ title))
-      ~style:(style (box ~compact))
+      ~style:
+        (style
+           (box ~compact
+            @ [ Width (pct 100.)
+              ; Min_width (px 0.)
+              ; White_space No_wrap
+              ; Text_overflow Ellipsis
+              ]))
       ~config:
         (Choice.Config.create ~label:title ~options ~selected ~disabled:busy ()
          |> Or_error.ok_exn)
@@ -319,7 +326,10 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
         ~move:(Library_chooser.move_agents catalog)
   in
   let workspace =
-    let narrow = Float.(Workbench.Layout.width layout <= 360.) in
+    let narrow =
+      let width = Workbench.Layout.width layout in
+      Float.(width <= if Option.is_some catalog then 400. else 360.)
+    in
     let container = if narrow then View.column else View.row in
     let properties = if narrow then [] else [ Style.Property.Basis (px 0.); Grow 1. ] in
     let runtime_name =

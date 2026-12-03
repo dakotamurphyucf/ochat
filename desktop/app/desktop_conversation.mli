@@ -52,6 +52,7 @@ val mount
   -> window:Gpuio_eio.App.Window.t
   -> verify_read:verify_read option
   -> draft:Desktop_drafts.Entry.t option
+  -> expected_generation:int option
   -> (t, Agent_protocol.Error.t) result
 
 val id : t -> Mount_id.t
