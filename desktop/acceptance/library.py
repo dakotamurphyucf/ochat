@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import session
 
@@ -122,9 +123,30 @@ def choose_session(mac, child, name, workspace=None, definition=None, *, capture
 
 
 def reveal_control(mac, child, label):
+    from test_gallery import element_rect
+
     with session.retained(mac, mac.wait_find(session.TITLE, label, "AXButton")) as node:
         mac.perform(node, "AXScrollToVisible")
     session.wait(lambda: session.enabled_button(mac, label), label, child)
+    modal = None
+    for title in ("Manage session", "Archived session"):
+        modal = mac.find(session.TITLE, title, "AXWindow")
+        if modal:
+            break
+    if not modal:
+        return
+    with session.retained(mac, modal):
+        x, y, width, height = element_rect(mac, modal)
+    scroll_point = (x + width * .8, y + height * .65)
+    visible_top, visible_bottom = y + 112, y + height - 18
+    for _ in range(12):
+        with session.retained(mac, mac.wait_find(session.TITLE, label, "AXButton")) as node:
+            _, top, _, button_height = element_rect(mac, node)
+        if top >= visible_top and top + button_height <= visible_bottom:
+            return
+        session.scroll_owned(mac, scroll_point, -170 if top >= visible_top else 170)
+        time.sleep(.08)
+    raise RuntimeError(f"{label} did not scroll into the Manage viewport")
 
 
 def close_settings(mac, child, name):

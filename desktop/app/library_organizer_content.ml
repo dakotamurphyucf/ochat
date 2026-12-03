@@ -142,9 +142,46 @@ let membership ?(editable = true) organizer library form =
     List.map collections ~f:(fun row ->
       let id = row.P.Organization_group.Collection.id in
       let checked = List.mem (Form.collections form) id ~equal:P.Id.Collection.equal in
+      let tone = Library_style.tone (Collection id) in
+      let tint base percent = Library_style.blend base tone percent |> Color.rgb_exn in
+      let color value = Color.rgb_exn value in
+      let appearance =
+        Control_appearance.create
+          ~size:13.
+          ~gap:6.
+          ~indicator_style:
+            (style
+               [ Radius 3.
+               ; Border_width 1.
+               ; Border_color (tint 0x585b6a 30)
+               ; Background (Background.solid (color 0x2a2a34))
+               ]
+             |> fun indicator ->
+             Style.with_state_exn
+               indicator
+               Checked
+               [ Background (Background.solid (color tone)); Border_color (color tone) ])
+          ~mark_style:(style [ Foreground Theme.canvas ])
+          ()
+        |> Or_error.ok_exn
+      in
       View.checkbox
         ~key:(key ("member-" ^ P.Id.Collection.to_string id))
-        ~style:(style (Theme.text_style ~size:13. ~weight:560 ~tone:Primary))
+        ~style:
+          (style
+             (Theme.text_style ~size:11. ~weight:520 ~tone:Primary
+              @ [ Min_height (px 29.)
+                ; Max_width (pct 100.)
+                ; Padding_left (px 7.)
+                ; Padding_right (px 7.)
+                ; Radius 7.
+                ; Border_width 1.
+                ; Border_color (tint 0x393a49 (if checked then 37 else 0))
+                ; Background
+                    (Background.solid (tint 0x252631 (if checked then 13 else 0)))
+                ])
+           |> fun chip -> Style.with_state_exn chip Focused [ Border_color Theme.focus ])
+        ~appearance
         ~disabled:((not editable) || Form.working form || Form.pending form)
         ~state:(if checked then Checked else Unchecked)
         ~on_toggle:(fun () ->
@@ -177,7 +214,7 @@ let membership ?(editable = true) organizer library form =
   @ (match collection_page with
      | Library_pages.Ready { items = []; next_cursor = None } ->
        [ note ~tone:Secondary "No collections on this host yet." ]
-     | _ -> controls)
+     | _ -> [ View.row ~style:(style [ Gap (px 6.); Wrap Wrap ]) controls ])
   @ paging Collections collection_page (Browser.move_collections library)
 ;;
 

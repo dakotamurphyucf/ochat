@@ -478,8 +478,8 @@ let sheet
            ; Overflow_x Hidden
            ; Overflow_y Hidden
            ; Gap (px (if compact then 9. else 14.))
-           ; Padding_top (px 21.)
-           ; Padding_bottom (px 21.)
+           ; Padding_top (px (if compact then 16. else 21.))
+           ; Padding_bottom (px (if compact then 16. else 21.))
            ; Padding_left (px (if compact then 12. else 23.))
            ; Padding_right (px (if compact then 12. else 23.))
            ; Background (Theme.gradient ~angle:107. 0x343442 0x1c1d28)
@@ -507,7 +507,7 @@ let sheet
            [ Padding (px (if compact then 12. else 18.))
            ; Padding_top (px 14.)
            ; Gap (px 10.)
-           ; Max_height (px (Float.max 84. (height -. if compact then 139. else 121.)))
+           ; Max_height (px (Float.max 84. (height -. if compact then 110. else 121.)))
            ; Min_height (px 0.)
            ; Overflow_y Scroll
            ])
@@ -520,11 +520,12 @@ let sheet
       (style
          [ Width (px width)
          ; Padding (px 0.)
-         ; Max_height (pct (if compact then 96. else 92.))
+         ; Max_height (if compact then px (Float.max 120. (height -. 28.)) else pct 92.)
          ; Radius 19.
          ; Border_width 1.
          ; Border_color (rgb 0x525463)
          ; Background (solid 0x1c1d28)
+         ; Overflow_x Hidden
          ; Overflow_y Hidden
          ])
     ~backdrop:(Color.rgba ~red:12 ~green:11 ~blue:24 ~alpha:166 |> Or_error.ok_exn)
