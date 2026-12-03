@@ -4181,7 +4181,13 @@ let test_goal_input_checkpoint env environment =
 
 let test_goal_operator_input env environment =
   let module Checkpoint = Goal_checkpoint_conformance in
-  let fixture = fixture env environment "conformance-goal-operator-input" in
+  let fixture =
+    Config_fixture.create
+      ~snapshot_policy:Journal_replay
+      environment
+      ~name:"conformance-goal-operator-input"
+      ~http_port:(reserve_port env)
+  in
   Eio.Path.save
     ~create:(`Or_truncate 0o600)
     Eio.Path.(Eio.Stdenv.fs env / Config_fixture.prompt_path fixture)
@@ -4230,8 +4236,8 @@ let test_goal_operator_input env environment =
       retained
       ~expires_at:(Some expiry);
     Eio.Switch.run (fun sw ->
-      (* This restart replays two complete governed Turn journals and their
-         accounting before opening either transport. *)
+      (* The receipt proof is from the retained journal. This fixture avoids
+         accumulating periodic fallback snapshots while checking that proof. *)
       with_daemon
         ~sw
         env
