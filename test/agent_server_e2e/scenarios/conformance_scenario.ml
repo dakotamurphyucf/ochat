@@ -216,7 +216,7 @@ let stop_daemon env daemon =
   | None -> ignore (Daemon_process.stop daemon ~env ~grace_seconds:1.)
 ;;
 
-let with_daemon ?(environment_overrides = []) ~sw env fixture f =
+let with_daemon ?(environment_overrides = []) ?(readiness_seconds = 5.) ~sw env fixture f =
   let daemon =
     Daemon_process.start_with_environment_overrides
       ~sw
@@ -226,7 +226,7 @@ let with_daemon ?(environment_overrides = []) ~sw env fixture f =
       ~config_path:(Config_fixture.config_path fixture)
   in
   let health =
-    match Daemon_process.wait_ready daemon ~env ~timeout_seconds:5. with
+    match Daemon_process.wait_ready daemon ~env ~timeout_seconds:readiness_seconds with
     | Ok health -> health
     | Error error -> readiness_failure daemon error
   in
@@ -2523,7 +2523,11 @@ module Configuration_options = Configuration_options_conformance.Make (struct
     type nonrec client = client
 
     let fixture = fixture
-    let with_daemon = with_daemon
+
+    let with_daemon ?environment_overrides ~sw env fixture f =
+      with_daemon ?environment_overrides ~sw env fixture f
+    ;;
+
     let embedded_options = embedded_options
     let embedded_daemon_options = embedded_daemon_options
     let http_connection = http_connection
@@ -4175,6 +4179,84 @@ let test_goal_input_checkpoint env environment =
     if not (Int.equal (calls ()) 0) then fail "passive checkpoint invoked a provider")
 ;;
 
+let test_goal_operator_input env environment =
+  let module Checkpoint = Goal_checkpoint_conformance in
+  let fixture =
+    Config_fixture.create
+      ~snapshot_policy:Journal_replay
+      environment
+      ~name:"conformance-goal-operator-input"
+      ~http_port:(reserve_port env)
+  in
+  Eio.Path.save
+    ~create:(`Or_truncate 0o600)
+    Eio.Path.(Eio.Stdenv.fs env / Config_fixture.prompt_path fixture)
+    Checkpoint.operator_prompt;
+  Eio.Switch.run (fun provider_scope ->
+    let port = reserve_port env in
+    let provider = Support.Background_provider.start ~sw:provider_scope ~env ~port in
+    let environment_overrides =
+      [ "API_URL", sprintf "http://127.0.0.1:%d" port
+      ; "OPENAI_API_KEY", "e2e-local-provider"
+      ]
+    in
+    let retained =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let bootstrap = unix_client ~sw env fixture in
+          let spec =
+            Exn.protect ~finally:bootstrap.close ~f:(fun () ->
+              ignore (initialize bootstrap : Agent_protocol.Initialize.Response.t);
+              session_spec bootstrap)
+          in
+          Checkpoint.commit ~sw ~env fixture ~spec))
+    in
+    Goal_input_conformance.prepare_http_authority fixture retained ~expires_at:None;
+    let request, original =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let original =
+            Goal_input_conformance.exercise ~sw ~env fixture ~provider retained
+          in
+          let request =
+            Goal_input_conformance.check_receipt_authorities
+              ~sw
+              ~env
+              fixture
+              retained
+              original
+          in
+          request, original))
+    in
+    let expiry =
+      Agent_protocol.Timestamp.of_string "2000-01-01T00:00:00Z" |> protocol_ok
+    in
+    Goal_input_conformance.prepare_http_authority
+      fixture
+      retained
+      ~expires_at:(Some expiry);
+    Eio.Switch.run (fun sw ->
+      (* Startup validates the retained journal containing both governed Turns.
+         Keep the short readiness guard for the two small setup processes. *)
+      with_daemon
+        ~sw
+        env
+        fixture
+        ~environment_overrides
+        ~readiness_seconds:45.
+        (fun _daemon _health ->
+           Goal_input_conformance.check_expired_receipt ~sw ~env fixture request;
+           Goal_input_conformance.check_reopened_receipt
+             ~sw
+             ~env
+             fixture
+             retained
+             original;
+           Goal_input_conformance.check_legacy ~sw ~env fixture retained));
+    if not (Int.equal (Support.Background_provider.request_count provider) 2)
+    then fail "receipt-only process reopen invoked the provider")
+;;
+
 let test_recurrence_operator env environment =
   let fixture = fixture env environment "conformance-recurrence-operator" in
   Recurrence_operator_conformance.configure ~env fixture;
@@ -4306,6 +4388,7 @@ let cases =
   ; "conformance.run-admission", test_run_admission
   ; "conformance.goal-operator", test_goal_operator
   ; "conformance.goal-input-checkpoint", test_goal_input_checkpoint
+  ; "conformance.goal-operator-input", test_goal_operator_input
   ; "conformance.recurrence-operator", test_recurrence_operator
   ; "conformance.instruction-operator", test_instruction_operator
   ; "conformance.pending-inputs", test_pending_inputs
@@ -4394,6 +4477,8 @@ let method_coverage =
   ; "session.goal.command", "conformance.goal-operator"
   ; "session.goal.start", "conformance.goal-operator"
   ; "session.goal.resume", "conformance.goal-operator"
+  ; "session.goal.input_query", "conformance.goal-operator-input"
+  ; "session.goal.submit_input", "conformance.goal-operator-input"
   ; "session.recurrences", "conformance.recurrence-operator"
   ; "session.recurrence", "conformance.recurrence-operator"
   ; "session.recurrence.status", "conformance.recurrence-operator"

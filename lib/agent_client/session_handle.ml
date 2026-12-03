@@ -95,6 +95,7 @@ let initialize
          ; Agent_protocol.Run_wake.Operator_input.feature
          ; Agent_protocol.Goal_query.Features.inspect
          ; Agent_protocol.Goal_control.Features.control
+         ; Agent_protocol.Goal_operator_input.feature
          ; Agent_protocol.Recurrence_query.Features.inspect
          ; Agent_protocol.Recurrence_control.Features.control
          ]

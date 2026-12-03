@@ -18,3 +18,6 @@ module Progress : S
 
 (** Nonblank reason or evidence, at most 4 KiB. *)
 module Reason : S
+
+(** Nonblank plain-text operator input, at most 16 KiB. *)
+module Operator_input : S

@@ -53,6 +53,8 @@ module Request : sig
     | Command of Goal_command.t target
     | Start of Start.t target
     | Resume of Goal_resume_request.t target
+    | Input_query of Goal_operator_input.Query.t target
+    | Submit_input of Goal_operator_input.Intent.t target
 
   val command
     :  session:Session_ref.t
@@ -70,6 +72,18 @@ module Request : sig
     :  session:Session_ref.t
     -> attachment_id:Id.Attachment.t
     -> Goal_resume_request.t
+    -> (t, Error.t) result
+
+  val input_query
+    :  session:Session_ref.t
+    -> attachment_id:Id.Attachment.t
+    -> Goal_operator_input.Query.t
+    -> (t, Error.t) result
+
+  val submit_input
+    :  session:Session_ref.t
+    -> attachment_id:Id.Attachment.t
+    -> Goal_operator_input.Intent.t
     -> (t, Error.t) result
 
   val session : t -> Session_ref.t
@@ -163,6 +177,8 @@ module Result : sig
     | Command of Goal_command_receipt.t
     | Start of Start_result.t
     | Resume of Resume_result.t
+    | Input_query of Goal_operator_input.Observation.t
+    | Submit_input of Goal_operator_input.Outcome.t
 
   val method_name : t -> string
   val payload : t -> Jsonaf.t

@@ -60,3 +60,8 @@ module Reason = Make (struct
     let max_bytes = 4 * 1024
     let allow_blank = false
   end)
+
+module Operator_input = Make (struct
+    let max_bytes = 16 * 1024
+    let allow_blank = false
+  end)

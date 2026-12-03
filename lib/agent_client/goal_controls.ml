@@ -160,3 +160,66 @@ let resume t intent =
   | Ok _ -> Error (P.Error.invalid_request "unexpected session.goal.resume response")
   | Error _ as error -> error
 ;;
+
+let supports_operator_input t =
+  Option.is_some t.attachment
+  && Option.exists (t.initialization ()) ~f:(fun selected ->
+    List.mem selected.enabled_features P.Goal_operator_input.feature ~equal:String.equal)
+;;
+
+let require_operator_input t =
+  if supports_operator_input t
+  then Ok ()
+  else
+    Error
+      (P.Error.create
+         Incompatible_protocol
+         ~message:"Goal operator input is unavailable on this connection"
+         ~retryable:false
+         ())
+;;
+
+let operator_input_offer t goal_id =
+  let open Result.Let_syntax in
+  let%bind () = require_operator_input t in
+  let%bind response = control t W.Request.input_query (Offer goal_id) in
+  match response with
+  | Goal_control (Input_query (Offer offer))
+    when Option.for_all offer ~f:(fun (offer : P.Goal_operator_input.Offer.t) ->
+           P.Session_ref.equal t.session offer.selection.session
+           && P.Id.Goal.equal goal_id offer.selection.goal_id) -> Ok offer
+  | _ -> Error (P.Error.invalid_request "unexpected Goal input offer")
+;;
+
+let validate_input_intent t (intent : P.Goal_operator_input.Intent.t) =
+  let%bind.Result () = require_operator_input t in
+  if P.Session_ref.equal t.session intent.selection.session
+  then Ok ()
+  else Error (P.Error.invalid_request "Goal input belongs to another session")
+;;
+
+let matches_input_receipt t intent (receipt : P.Goal_operator_input.Receipt.t) =
+  P.Goal_operator_input.Receipt.matches_intent receipt intent
+  && matches_principal t receipt.principal_id
+;;
+
+let operator_input_receipt t intent =
+  let open Result.Let_syntax in
+  let%bind () = validate_input_intent t intent in
+  let%bind response = control t W.Request.input_query (Receipt (P.Goal_operator_input.Receipt_query.of_intent intent)) in
+  match response with
+  | Goal_control (Input_query (Receipt receipt))
+    when Option.for_all receipt ~f:(matches_input_receipt t intent) -> Ok receipt
+  | _ -> Error (P.Error.invalid_request "unexpected Goal input receipt")
+;;
+
+let submit_operator_input t intent =
+  let open Result.Let_syntax in
+  let%bind () = validate_input_intent t intent in
+  let%bind response = control t W.Request.submit_input intent in
+  match response with
+  | Goal_control (Submit_input ((Admitted receipt | Retained receipt) as outcome))
+    when matches_input_receipt t intent receipt -> Ok outcome
+  | Goal_control (Submit_input ((Rejected _ | Uncertain _) as outcome)) -> Ok outcome
+  | _ -> Error (P.Error.invalid_request "unexpected Goal input acknowledgement")
+;;

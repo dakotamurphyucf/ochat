@@ -1071,6 +1071,48 @@ client.
 ChatMD authors can manage the same Goals from a moderator callback. See
 [selected native Goal tools](../guide/native-goal-metadata.md).
 
+### Supply input to a waiting Goal Run
+
+A current writer that also has transcript access can use Goal operator input
+after negotiating `sessions.goal_operator_input.v1`. The two operations use the
+same verified host, session and current writer attachment as the other Goal
+controls. A peer without this feature offers no operator input action. Legacy
+Goal Start, Hold, Resume and automatic wakes retain their existing behavior.
+
+| Method | Contract |
+| --- | --- |
+| `session.goal.input_query` | Read either an exact Goal's input offer or the current principal's receipt for an original, unchanged input intent. Neither query starts the runtime or changes the session. |
+| `session.goal.submit_input` | Admit one prepared plain-text input at the exact offered checkpoint. The host writes its canonical user item, owned Turn and checkpoint disposition together. |
+
+An offer carries the bounded authored reason and the exact host-qualified
+session, Goal, Run, installed source and moderator execution. It includes the
+observed durable event sequence and configuration, Goal catalog, Goal and Run
+revisions. Only a settled, enabled existing Goal with its exact pending operator
+checkpoint can offer this action. An automatic job, timer or subscription wait,
+a held Goal or a superseded checkpoint supplies no offer. This action continues
+the same Run through a new canonical user Turn. The authored callback has
+already committed its checkpoint when the host makes the offer.
+
+Create an immutable intent with `Goal_operator_input.Intent.create`. Keep its
+exact UTF-8 text, including whitespace, its offered selection and original
+idempotency key. The input is nonblank and at most 16 KiB. Retrying on a fresh
+attachment keeps the original intent. The host rejects reuse of its key with
+different bytes. It rechecks current authorization, the actual writer, source,
+checkpoint, settled work and current Goal policy at serialized admission.
+Existing inherited Turn accounting still applies.
+
+An admitted acknowledgement records the principal, key, exact intent digest,
+canonical history ID, operation ID and session revision. This proves admission
+only. Observe the Run and operation for execution progress or completion.
+A retained result describes the original successful write. A rejection is
+definitive before admission. An interrupted transport or uncertain
+acknowledgement leaves the original outcome unresolved. Use
+`Agent_client.Goal_controls.operator_input_receipt` after verified reconnect
+to recover the original operation without repeating it. The original receipt
+remains authoritative after another checkpoint or Turn under the same Run.
+A missing receipt leaves the original outcome unconfirmed. Refusal on a later
+attempt, including because authority was lost, does not settle the first attempt.
+
 ## Inspect and control recurring schedules
 
 A host advertising `sessions.recurrences` accepts four read methods on the

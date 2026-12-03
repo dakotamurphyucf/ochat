@@ -392,9 +392,9 @@ let implementation_sources =
   ; ( "lib/agent_client/instruction_controls.mli"
     , "32aec6e3990b709aa2b02544b9765be99567d2f438d2b0b97f7afd746a19014f" )
   ; ( "lib/agent_client/selected_session_policy.ml"
-    , "f900fdc6face5ff6a861d120d71c049ab9369ad1375064984cf709ad2a389d0c" )
+    , "6cf044e5c373283ec0916db8ae1502112932bb4e6094a8f5d7c144b60d6efb0e" )
   ; ( "lib/agent_client/session_handle.ml"
-    , "b2648e8dfbf5af482426f7e6e7031a6cb4c2f779c37d1ac2b288272000a07791" )
+    , "e7d97141d81c06598bf91c7b8c6a8a00878c21b51ea8f190605445fd531612e1" )
   ; ( "lib/agent_client/session_handle.mli"
     , "9133072af0801c8737a5212eeaa573349cdbbd290503f0fb4d3c1e6bb1caa28b" )
   ; ( "lib/agent_protocol/command.ml"
@@ -414,7 +414,7 @@ let implementation_sources =
   ; ( "lib/agent_server/authorization.ml"
     , "f7ae9869edeac3e3a15fb51780d5e1397ae7dcdcb2f3ab92b9c160ad39f61097" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "f5aa39f4bcc860c178aab896cf6360db406b4fabeada080aadefc35b18a5c807" )
+    , "c1af0d14925aa42c8c90ff1da03d39b8fc66a9fc9f2ffb063cb056eaba8f27a9" )
   ; ( "lib/agent_server/daemon.ml"
     , "87a7308e0e0e4ced4137c167325dc4bbf4779def082ee80d9c2bddc6f0a8286d" )
   ; ( "lib/agent_server/instruction_operator_service.ml"

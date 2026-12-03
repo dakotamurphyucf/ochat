@@ -160,6 +160,7 @@
   goal_command_receipt
   goal_query
   goal_control
+  goal_operator_input
   recurrence_wire
   recurrence_schedule
   recurrence_policy

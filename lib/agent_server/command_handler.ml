@@ -188,6 +188,7 @@ let create
     ; Agent_protocol.Run_wake.Operator_input.feature, true
     ; Agent_protocol.Goal_query.Features.inspect, Option.is_some goal_read
     ; Agent_protocol.Goal_control.Features.control, Option.is_some goal_operator
+    ; Agent_protocol.Goal_operator_input.feature, Option.is_some goal_operator
     ; Agent_protocol.Recurrence_query.Features.inspect, Option.is_some recurrence_read
     ; ( Agent_protocol.Recurrence_control.Features.control
       , Option.is_some recurrence_operator )
