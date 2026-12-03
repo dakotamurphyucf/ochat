@@ -1,17 +1,22 @@
 (library
  (name studio_workspace_files)
- (private_modules workspace_copy_plan)
  (enabled_if
   (= %{env:OCHAT_DESKTOP=false} true))
+ (private_modules workspace_portable_capture workspace_copy_plan)
  (libraries
   core
   cstruct
   eio
   eio.unix
   eio_posix
+  ochat.chatml
   ochat.chatml_local_capture
+  ochat.chatml_local_roots
   ochat.chatml_local_source
   ochat.chatml_project
+  ochat.chatml_project_build
+  ochat.chatml_project_prepare
+  ochat.chatml_prepared_program
   ochat.chatml_source
   ochat.document_schema
   ochat.source)

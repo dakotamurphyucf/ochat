@@ -35,11 +35,18 @@ fails, the result identifies the exact created folder for review. The installed
 directory uses the ordinary Studio observe and Save path. The original Project,
 its published history and any conversation source pin remain independent.
 
-The initial installer handles one self-contained local catalog with no external
-mounts. A host dependency locator is meaningful only on its authorized host;
-it cannot be interpreted as a workstation path. A multi-catalog copy needs
-verified portable dependency routes and the same closure on local recapture.
-See the [working-copy service contract](../../desktop/studio/remote_working_copy.mli).
+The installer follows the exact dependency associations in the verified receipt
+and reads each declaring member. It resolves portable relative folders from the
+directory of the declaring manifest within the one authorized source root.
+Absolute locators, separate mounts, Git dependencies and colliding local routes
+are ineligible. Package-qualified source IDs remain distinct from local filenames.
+
+Studio captures the saved entry through the retained local working-copy folder.
+It captures and verifies all selected relative dependencies before composing an
+upload manifest. The manifest carries the actual source IDs, digests, entry,
+environment and owner-local associations. Publication still needs the selected
+runtime's current grant. See the [working-copy service contract](../../desktop/studio/remote_working_copy.mli)
+and the [saved Project upload contract](../../desktop/studio/studio_portable_project.mli).
 
 ## Text, ranges and asynchronous assistance
 

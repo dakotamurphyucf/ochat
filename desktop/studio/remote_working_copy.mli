@@ -19,9 +19,10 @@ end
 type plan
 
 (** The caller has selected this exact authenticated, physical Project capture.
-    Reads its generated build receipt and compares every inventory row. This
-    keeps metadata only and admits an independent local catalog without external
-    mounts. No document contents are fetched here. *)
+    Reads its verified build receipt and the declarations that own selected
+    dependencies. It compares every inventory row and resolves only portable
+    relative dependency routes within that root. The plan retains metadata for
+    the reviewed paths. Remaining source bodies are fetched during installation. *)
 val prepare
   :  Workspace.t
   -> Workspace.Capture.t

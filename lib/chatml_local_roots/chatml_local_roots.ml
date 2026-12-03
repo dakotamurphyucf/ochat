@@ -159,6 +159,48 @@ module Anchor = struct
   ;;
 end
 
+module Portable_directory = struct
+  type t = Locator.t
+
+  let root =
+    match
+      Locator.normalize
+        "/working-copy"
+        ~base:None
+        ~max_bytes:64
+        ~max_components:1
+        ~checkpoint:Fn.id
+    with
+    | Ok root -> root
+    | Error _ -> assert false
+  ;;
+
+  let equal a b = String.equal (Locator.key a) (Locator.key b)
+
+  let resolve t ~locator ~limits ~checkpoint =
+    let open Result.Let_syntax in
+    if String.is_prefix locator ~prefix:"/"
+    then Error (Error.create Invalid_locator)
+    else (
+      let%bind normalized =
+        Locator.normalize
+          locator
+          ~base:(Some t)
+          ~max_bytes:limits.Limits.locator_bytes
+          ~max_components:limits.Limits.locator_components
+          ~checkpoint
+        |> Result.map_error ~f:(function
+          | Locator.Invalid -> Error.create Invalid_locator
+          | Limit_exceeded -> Error.create Limit_exceeded)
+      in
+      match Locator.suffix normalized ~prefix:root ~checkpoint with
+      | Some _ -> Ok normalized
+      | None -> Error (Error.create Outside_grants))
+  ;;
+
+  let components t = List.tl_exn (Locator.components t)
+end
+
 type lifecycle =
   { mutable live : bool
   ; mutable busy : bool

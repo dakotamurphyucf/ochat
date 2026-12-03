@@ -152,3 +152,245 @@ let%expect_test "real captured Project is installed independently on the local f
     (Review)
     |}]
 ;;
+
+module Captured = Chatml_source
+module Bundle = P.Authoring_bundle.Bundle
+module Portable = Studio_portable_project
+module Validate = Chatml_authoring_bundle_project
+
+let portable_root_declaration =
+  {|{"schema_version":1,"namespace":"portable-root","source_dirs":["src"],"dependencies":{"dep":{"source":{"kind":"local","path":"packages/utility"},"project":"manifests/child.project.json"}},"default_environment":"default","environments":{"default":{"modules":{"Imported":"dep.Util"}}},"entries":{"main":{"source":"src/main.chatml","target":"one_off_v1"}}}|}
+;;
+
+let portable_child_declaration =
+  {|{"schema_version":1,"namespace":"portable-util","source_dirs":["src"],"dependencies":{"shared":{"source":{"kind":"local","path":"../common"},"project":"shared.project.json"}},"default_environment":"default","environments":{"default":{"modules":{"Shared":"shared.Common"}}}}|}
+;;
+
+let portable_shared_declaration =
+  {|{"schema_version":1,"namespace":"portable-shared","source_dirs":["src"],"default_environment":"default","environments":{"default":{"modules":{}}}}|}
+;;
+
+let portable_root_source = "let main input = Task.pure(Imported.value)\n"
+let portable_util_source = "let value = Shared.value\n"
+let portable_util_path = "packages/utility/src/util.chatml"
+
+let recapture ~local ~declaration ~clock =
+  let project = Saved.read_project local declaration |> Result.ok_or_failwith in
+  let saved =
+    Portable.capture local project ~entry:"main" ~environment:None ~clock
+    |> Result.ok_or_failwith
+  in
+  let manifest = Portable.manifest saved |> remote_ok in
+  let limits =
+    Validate.Limits.create
+      ~max_work_steps:2_000_000
+      ~max_retained_input_bytes:(8 * 1024 * 1024)
+      ~document:Document_schema.Limits.default
+    |> Or_error.ok_exn
+  in
+  let checkpoint = Eio.Fiber.check in
+  let attempt =
+    match
+      Validate.Attempt.admit manifest ~sources:(Saved.members saved) ~limits ~checkpoint
+    with
+    | Ok attempt -> attempt
+    | Error _ -> failwith "the immutable upload validator refused the saved inventory"
+  in
+  let contract = Chatml.Chatml_compiler_contract.for_target One_off_v1 ~checkpoint in
+  let built =
+    match
+      Validate.Attempt.validate_top_project attempt ~previous:None ~contract ~checkpoint
+    with
+    | Ok verified -> Validate.Validated.build verified
+    | Error _ ->
+      failwith "the immutable upload validator refused the saved Project routes"
+  in
+  let captured_lock = Saved.portable_lock saved |> Option.value_exn in
+  let admitted_lock = Chatml_project_build.lock built in
+  require
+    (Captured.Digest.equal
+       (Chatml_project.Lock.compiler_contract captured_lock)
+       (Chatml_project.Lock.compiler_contract admitted_lock))
+    "manifest selected a different compiler contract";
+  saved, manifest
+;;
+
+let check_upload manifest ~namespace ~path ~contents =
+  let source =
+    Bundle.Manifest.members manifest
+    |> List.map ~f:Bundle.Member.source
+    |> List.find_exn ~f:(fun source ->
+      let id = P.Authoring.Source.id source in
+      String.equal namespace (Captured.Id.package_namespace id)
+      && String.equal path (Captured.Id.relative_path id))
+  in
+  require
+    (Captured.Digest.equal
+       (P.Authoring.Source.digest source)
+       (Captured.Digest.of_contents contents ~checkpoint:Eio.Fiber.check))
+    "upload manifest changed a qualified member's saved digest"
+;;
+
+let%expect_test
+    "authorized relative dependencies survive copy, Save and composed recapture"
+  =
+  Eio_main.run (fun env ->
+    let fixture =
+      Eio_unix.run_in_systhread (fun () ->
+        Core_unix.mkdtemp "/tmp/ochat-portable-catalog-XXXXXX")
+    in
+    let path = Eio.Path.(env#fs / fixture) in
+    Fun.protect
+      ~finally:(fun () -> Eio.Path.rmtree path)
+      (fun () ->
+         Eio.Switch.run (fun sw ->
+           Testing_fixture.with_host
+             ~project_declaration:portable_root_declaration
+             ~source:portable_root_source
+             ~additional_sources:
+               [ ( "packages/utility/manifests/child.project.json"
+                 , portable_child_declaration )
+               ; portable_util_path, portable_util_source
+               ; ( "packages/utility/common/shared.project.json"
+                 , portable_shared_declaration )
+               ; "packages/utility/common/src/common.chatml", "let value = 42\n"
+               ]
+             ~sw
+             ~env
+             ~root:fixture
+             ~live:false
+             (fun host ->
+                Testing_fixture.with_connection host (fun connection ->
+                  let workspace = Workspace.create connection |> remote_ok in
+                  let root = List.hd_exn (Workspace.roots workspace |> remote_ok) in
+                  let open_capture () =
+                    let project =
+                      Workspace.read_project
+                        workspace
+                        ~root
+                        ~member:"testing.project.json"
+                      |> remote_ok
+                    in
+                    Workspace.open_project
+                      workspace
+                      project
+                      ~dependency_roots:[]
+                      ~target:(Entry "main")
+                      ~environment:None
+                    |> remote_ok
+                  in
+                  let plan capture =
+                    Copy.prepare
+                      workspace
+                      capture
+                      ~still_selected:(Fn.const true)
+                      ~authorize:(fun () -> Ok ())
+                  in
+                  let capture = open_capture () in
+                  let admitted = plan capture |> remote_ok in
+                  print_s
+                    [%sexp
+                      (Copy.members admitted |> List.map ~f:Source.Portable_path.to_string
+                       : string list)];
+                  let destination = Eio.Path.(path / "destination") in
+                  Eio.Path.mkdir ~perm:0o700 destination;
+                  let destination = Eio.Path.open_dir ~sw destination in
+                  let files = Files.create destination ~max_bytes:262_144 |> local_ok in
+                  let local =
+                    match
+                      Copy.install
+                        admitted
+                        ~sw
+                        ~destination:files
+                        ~name:(copy_name "Review")
+                        ~still_reviewed:(Fn.const true)
+                    with
+                    | Ok local -> local
+                    | Error (Remote error) -> remote_ok (Error error)
+                    | Error (Local error) -> local_ok (Error error)
+                  in
+                  let declaration =
+                    Copy.provenance admitted |> Copy.Provenance.declaration
+                  in
+                  let _, original =
+                    recapture ~local ~declaration ~clock:(Eio.Stdenv.mono_clock env)
+                  in
+                  let edit name original changed =
+                    let before = Files.observe local (member name) |> local_ok in
+                    require
+                      (String.equal (Files.Observation.contents before) original)
+                      "working copy changed captured bytes";
+                    ignore
+                      (Files.replace local ~expected:before ~contents:changed |> local_ok
+                       : Files.Observation.t);
+                    require
+                      (String.equal
+                         (Eio.Path.load Eio.Path.(path / "project" / name))
+                         original)
+                      "ordinary Save changed the original host source"
+                  in
+                  let main = "let main input = Task.pure(Imported.value + 1)\n" in
+                  let util = "let value = Shared.value + 1\n" in
+                  edit "src/main.chatml" portable_root_source main;
+                  edit portable_util_path portable_util_source util;
+                  let saved, revised =
+                    recapture ~local ~declaration ~clock:(Eio.Stdenv.mono_clock env)
+                  in
+                  check_upload
+                    revised
+                    ~namespace:"portable-root"
+                    ~path:"src/main.chatml"
+                    ~contents:main;
+                  check_upload
+                    revised
+                    ~namespace:"portable-util"
+                    ~path:"src/util.chatml"
+                    ~contents:util;
+                  check_upload
+                    revised
+                    ~namespace:"portable-shared"
+                    ~path:"src/common.chatml"
+                    ~contents:"let value = 42\n";
+                  require
+                    (List.length (Saved.members saved) = 6)
+                    "saved closure omitted a Project member";
+                  require
+                    (not
+                       (Captured.Digest.equal
+                          (Bundle.Manifest.fingerprint original)
+                          (Bundle.Manifest.fingerprint revised)))
+                    "changed source bytes reused the original manifest identity";
+                  print_endline
+                    "both local edits verified in one composed three-package revision";
+                  Workspace.close_capture workspace capture |> remote_ok;
+                  let absolute =
+                    String.substr_replace_first
+                      portable_root_declaration
+                      ~pattern:"packages/utility"
+                      ~with_:(Filename.concat fixture "project/packages/utility")
+                  in
+                  Eio.Path.save
+                    ~create:(`Or_truncate 0o600)
+                    Eio.Path.(path / "project/testing.project.json")
+                    absolute;
+                  let absolute_capture = open_capture () in
+                  (match plan absolute_capture with
+                   | Error { code = Invalid_request; _ } ->
+                     print_endline
+                       "host-admitted absolute dependency refused without a second copy"
+                   | Error error -> remote_ok (Error error)
+                   | Ok _ -> failwith "absolute host locator admitted to a portable copy");
+                  Workspace.close_capture workspace absolute_capture |> remote_ok;
+                  require
+                    (List.equal String.equal (Eio.Path.read_dir destination) [ "Review" ])
+                    "refused route affected an existing working copy")))));
+  [%expect
+    {|
+    (packages/utility/common/shared.project.json
+     packages/utility/common/src/common.chatml
+     packages/utility/manifests/child.project.json
+     packages/utility/src/util.chatml src/main.chatml testing.project.json)
+    both local edits verified in one composed three-package revision
+    host-admitted absolute dependency refused without a second copy
+    |}]
+;;

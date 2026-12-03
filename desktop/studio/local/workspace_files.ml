@@ -246,6 +246,17 @@ let capture_package t project ~request ~limits =
     ~checkpoint:Eio.Fiber.check
 ;;
 
+let project_anchor t ~max_path_components ~limits ~checkpoint =
+  let host_prefix = "/ochat-studio-working-copy" in
+  Chatml_local_roots.Anchor.create
+    t.root
+    ~host_prefix
+    ~max_path_components
+    ~limits
+    ~checkpoint
+  |> Result.map ~f:(fun anchor -> host_prefix, anchor)
+;;
+
 let directory_error failure =
   match Local_source.Error.code failure with
   | Missing -> Error.Missing

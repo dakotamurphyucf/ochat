@@ -24,6 +24,7 @@ val selection : t -> selection
 val read_project : Files.t -> Path.t -> (project, string) Result.t
 val project_name : project -> string
 val entries : project -> string list
+val entry_target : project -> string -> string option
 val environments : project -> string list
 val declaration : project -> Path.t
 
@@ -45,3 +46,19 @@ val capture
 
 val members : t -> Chatml_source.t list
 val fingerprint : t -> Chatml_source.Digest.t
+
+(** Capture an entry including every relative Project dependency through this
+    same retained authorized directory. The immutable generated lock is used
+    for route/selection evidence without entering the uploaded body inventory. *)
+val capture_portable
+  :  Files.t
+  -> project
+  -> entry:string
+  -> environment:string option
+  -> contract:Chatml.Chatml_compiler_contract.t
+  -> policy:Chatml_project_prepare.Policy.t
+  -> limits:Chatml_project_prepare.Limits.t
+  -> clock:_ Eio.Time.Mono.t
+  -> (t, string) Result.t
+
+val portable_lock : t -> Chatml_project.Lock.t option

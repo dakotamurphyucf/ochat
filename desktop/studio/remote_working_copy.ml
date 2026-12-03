@@ -6,6 +6,7 @@ module Read = A.Source_read
 module Client = Agent_client.Authoring
 module Workspace = Studio_workspace_sources.Workspace_sources
 module Files = Studio_workspace_files.Workspace_files
+module Layout = Studio_workspace_files.Portable_project_layout
 module Path = Source.Portable_path
 module Captured = Chatml_source
 module Id = Captured.Id
@@ -46,16 +47,12 @@ let changed =
 let unavailable =
   error
     Invalid_request
-    "This Project cannot be copied into one local folder. Select a Project without \
-     external catalogs."
+    "This Project needs locations outside one portable working copy. Choose a Project \
+     whose selected dependencies use relative folders inside its source root."
 ;;
 
 let too_large = error Resource_limit "This Project exceeds the working-copy size limit."
-
-let lock_id =
-  Id.create ~package_namespace:"@ochat.authoring.lock" ~relative_path:"authoring.lock"
-  |> Or_error.ok_exn
-;;
+let lock_id = Layout.generated_lock_id
 
 let current workspace capture ~still_selected ~authorize =
   let open Result.Let_syntax in
@@ -95,10 +92,6 @@ let read_exact workspace capture source =
       |> Result.map_error ~f:(fun _ -> changed))
 ;;
 
-let member_path id =
-  Path.create (Id.relative_path id) |> Result.map_error ~f:(fun _ -> unavailable)
-;;
-
 let expected_source metadata =
   A.Source.create
     ~id:(Lock.Source_entry.id metadata)
@@ -107,39 +100,61 @@ let expected_source metadata =
     ~editor_revision:None
 ;;
 
-let catalog_inventory lock members =
+let match_inventory lock members =
   let open Result.Let_syntax in
-  match Lock.catalogs lock with
-  | [ catalog ]
-    when Id.equal (Lock.Catalog.declaration catalog) (Lock.root lock)
-         && List.is_empty (Lock.Catalog.dependencies catalog) ->
-    (match Lock.Catalog.origin catalog with
-     | Git _ -> Error unavailable
-     | Local ->
-       let%bind expected =
-         List.map (Lock.Catalog.sources catalog) ~f:expected_source |> Result.all
-       in
-       let expected = List.sort expected ~compare:compare_source in
-       if List.equal A.Source.equal expected members then Ok () else Error changed)
-  | _ -> Error unavailable
+  let%bind expected =
+    List.concat_map (Lock.catalogs lock) ~f:Lock.Catalog.sources
+    |> List.map ~f:expected_source
+    |> Result.all
+  in
+  let expected = List.sort expected ~compare:compare_source in
+  if List.equal A.Source.equal expected members then Ok () else Error changed
 ;;
 
-let bounded_paths members =
-  let open Result.Let_syntax in
+let check_bounds members =
   if List.length members > 128
   then Error too_large
   else
-    List.fold_result members ~init:(0, []) ~f:(fun (bytes, paths) source ->
+    List.fold_result members ~init:0 ~f:(fun bytes source ->
       Eio.Fiber.check ();
       let length = A.Source.byte_length source in
       if length > 262_144 || length > (8 * 1024 * 1024) - bytes
       then Error too_large
-      else (
-        let%bind path = member_path (A.Source.id source) in
-        if List.length (String.split (Path.to_string path) ~on:'/') > 32
-        then Error too_large
-        else Ok (bytes + length, (path, source) :: paths)))
-    |> Result.map ~f:(fun (_, paths) -> List.rev paths)
+      else Ok (bytes + length))
+    |> Result.map ~f:ignore
+;;
+
+let plan_layout lock members ~read_declaration =
+  let open Result.Let_syntax in
+  let%bind metadata =
+    List.map members ~f:(fun source -> A.Source.id source, source)
+    |> Map.of_alist (module Id)
+    |> function
+    | `Ok metadata -> Ok metadata
+    | `Duplicate_key _ -> Error changed
+  in
+  let%bind layout =
+    Layout.create lock ~declaration:(fun id ->
+      let%bind source = Map.find metadata id |> Result.of_option ~error:changed in
+      read_declaration source)
+    |> Result.map_error ~f:(function
+      | `Read error -> error
+      | `Layout Inconsistent_inventory -> changed
+      | `Layout Limit_exceeded -> too_large
+      | `Layout Unrepresentable -> unavailable)
+  in
+  let path id = Layout.member_path layout id |> Result.of_option ~error:changed in
+  let%bind declaration = path (Lock.root lock) in
+  let%bind entry = path (Lock.entry lock) in
+  let%map members =
+    List.map (Layout.files layout) ~f:(fun (path, source) ->
+      let%map metadata =
+        Map.find metadata (Lock.Source_entry.id source) |> Result.of_option ~error:changed
+      in
+      path, metadata)
+    |> Result.all
+  in
+  declaration, entry, members
 ;;
 
 let prepare workspace capture ~still_selected ~authorize =
@@ -172,7 +187,7 @@ let prepare workspace capture ~still_selected ~authorize =
     | [ proof ] when Option.is_none (A.Source.editor_revision proof) -> Ok proof
     | _ -> Error changed
   in
-  let%bind members_with_paths = bounded_paths members in
+  let%bind () = check_bounds members in
   let%bind receipt = read_exact workspace capture proof in
   let%bind () = check () in
   let%bind lock =
@@ -187,22 +202,20 @@ let prepare workspace capture ~still_selected ~authorize =
            && String.equal (Lock.environment lock) admitted.environment
            && Captured.Digest.equal
                 (Lock.compiler_contract lock)
-                admitted.compiler_contract -> catalog_inventory lock members
+                admitted.compiler_contract -> match_inventory lock members
     | _ -> Error changed
   in
-  let%bind () =
-    let has id =
-      List.exists members ~f:(fun source -> Id.equal id (A.Source.id source))
-    in
-    if has (Lock.root lock) && has (Lock.entry lock) then Ok () else Error changed
+  let%bind declaration, entry, members =
+    plan_layout lock members ~read_declaration:(fun source ->
+      let%bind () = check () in
+      read_exact workspace capture source)
   in
-  let%bind declaration = member_path (Lock.root lock) in
-  let%map entry = member_path (Lock.entry lock) in
+  let%map () = check () in
   { workspace
   ; capture
   ; provenance = { capture = expected; declaration; entry; selection }
   ; inventory
-  ; members = members_with_paths
+  ; members
   ; still_selected
   ; authorize
   }
