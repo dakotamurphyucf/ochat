@@ -9,6 +9,8 @@ type failure =
   | Limit_exceeded
 [@@deriving equal, sexp_of]
 
+val root : t
+
 val normalize
   :  string
   -> base:t option

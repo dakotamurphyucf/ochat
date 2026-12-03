@@ -38,8 +38,8 @@ its published history and any conversation source pin remain independent.
 The installer follows the exact dependency associations in the verified receipt
 and reads each declaring member. It resolves portable relative folders from the
 directory of the declaring manifest within the one authorized source root.
-Absolute locators, separate mounts, Git dependencies and colliding local routes
-are ineligible. Package-qualified source IDs remain distinct from local filenames.
+Absolute locators, separate mounts, Git dependencies, colliding local routes,
+and any relative step above that root are ineligible. Package-qualified source IDs remain distinct from local filenames.
 
 Studio captures the saved entry through the retained local working-copy folder.
 It captures and verifies all selected relative dependencies before composing an

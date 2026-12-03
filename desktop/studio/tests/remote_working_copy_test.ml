@@ -245,6 +245,7 @@ let%expect_test
       (fun () ->
          Eio.Switch.run (fun sw ->
            Testing_fixture.with_host
+             ~project_folder:"working-copy"
              ~project_declaration:portable_root_declaration
              ~source:portable_root_source
              ~additional_sources:
@@ -325,7 +326,7 @@ let%expect_test
                        : Files.Observation.t);
                     require
                       (String.equal
-                         (Eio.Path.load Eio.Path.(path / "project" / name))
+                         (Eio.Path.load Eio.Path.(path / "working-copy" / name))
                          original)
                       "ordinary Save changed the original host source"
                   in
@@ -363,24 +364,44 @@ let%expect_test
                   print_endline
                     "both local edits verified in one composed three-package revision";
                   Workspace.close_capture workspace capture |> remote_ok;
-                  let absolute =
-                    String.substr_replace_first
-                      portable_root_declaration
-                      ~pattern:"packages/utility"
-                      ~with_:(Filename.concat fixture "project/packages/utility")
+                  let replace_route member text ~pattern ~with_ =
+                    let changed = String.substr_replace_first text ~pattern ~with_ in
+                    Eio.Path.save
+                      ~create:(`Or_truncate 0o600)
+                      Eio.Path.(path / "working-copy" / member)
+                      changed
                   in
-                  Eio.Path.save
-                    ~create:(`Or_truncate 0o600)
-                    Eio.Path.(path / "project/testing.project.json")
-                    absolute;
-                  let absolute_capture = open_capture () in
-                  (match plan absolute_capture with
-                   | Error { code = Invalid_request; _ } ->
-                     print_endline
-                       "host-admitted absolute dependency refused without a second copy"
-                   | Error error -> remote_ok (Error error)
-                   | Ok _ -> failwith "absolute host locator admitted to a portable copy");
-                  Workspace.close_capture workspace absolute_capture |> remote_ok;
+                  let refuse label =
+                    let capture = open_capture () in
+                    (match plan capture with
+                     | Error { code = Invalid_request; _ } -> print_endline label
+                     | Error error -> remote_ok (Error error)
+                     | Ok _ -> failwith label);
+                    Workspace.close_capture workspace capture |> remote_ok
+                  in
+                  replace_route
+                    "testing.project.json"
+                    portable_root_declaration
+                    ~pattern:"packages/utility"
+                    ~with_:(Filename.concat fixture "working-copy/packages/utility");
+                  refuse "host-admitted absolute dependency refused";
+                  replace_route
+                    "testing.project.json"
+                    portable_root_declaration
+                    ~pattern:"packages/utility"
+                    ~with_:"../working-copy/packages/utility";
+                  refuse "relative return after leaving root refused";
+                  replace_route
+                    "testing.project.json"
+                    portable_root_declaration
+                    ~pattern:"packages/utility"
+                    ~with_:"packages/utility";
+                  replace_route
+                    "packages/utility/manifests/child.project.json"
+                    portable_child_declaration
+                    ~pattern:"../common"
+                    ~with_:"../../../../working-copy/packages/utility/common";
+                  refuse "relative return after leaving nested dependency refused";
                   require
                     (List.equal String.equal (Eio.Path.read_dir destination) [ "Review" ])
                     "refused route affected an existing working copy")))));
@@ -391,6 +412,8 @@ let%expect_test
      packages/utility/manifests/child.project.json
      packages/utility/src/util.chatml src/main.chatml testing.project.json)
     both local edits verified in one composed three-package revision
-    host-admitted absolute dependency refused without a second copy
+    host-admitted absolute dependency refused
+    relative return after leaving root refused
+    relative return after leaving nested dependency refused
     |}]
 ;;

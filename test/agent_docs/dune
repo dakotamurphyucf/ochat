@@ -38,6 +38,8 @@
   ../../desktop/controller/session_controller.mli
   ../../desktop/controller/session_runtime.mli
   ../../desktop/studio/trace_service.mli
+  ../../desktop/studio/remote_working_copy.mli
+  ../../desktop/studio/studio_portable_project.mli
   ../../desktop/studio/native/trace_panel.mli
   ../../desktop/studio/repl_service.mli
   ../../desktop/studio/native/repl_workspace.mli

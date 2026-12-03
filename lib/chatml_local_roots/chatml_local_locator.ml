@@ -12,6 +12,7 @@ type failure =
   | Limit_exceeded
 [@@deriving equal, sexp_of]
 
+let root = { components = []; key = "/"; byte_length = 1; component_count = 0 }
 let components t = t.components
 let key t = t.key
 let byte_length t = t.byte_length
