@@ -182,7 +182,7 @@ val context_windows : t -> Desktop_context_windows.t * Desktop_context_windows.a
 val observe_instructions : t -> unit
 val instructions : t -> Desktop_instructions.t * Desktop_instructions.access
 val observe_runs : t -> unit
-val reveal_run : t -> Agent_protocol.Id.Run.t -> unit
+val reveal_fresh_run : t -> Agent_protocol.Id.Run.t -> unit
 
 val verify_fresh_run
   :  t

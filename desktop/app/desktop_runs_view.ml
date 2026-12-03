@@ -158,20 +158,20 @@ let card mounted model access ~compact ~name (card : Model.card) =
       ()
   in
   let button =
-    if card.linked
+    if Option.is_some card.link_origin
     then
       View.focus_scope
-        ~key:(key ("linked-goal-run-" ^ P.Id.Run.to_string run.id))
+        ~key:(key ("linked-run-" ^ P.Id.Run.to_string run.id))
         ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:false ())
         [ button ]
     else button
   in
-  let origin =
-    if card.linked
-    then "Goal episode · admitted "
-    else if card.manual
-    then "Manual run · admitted "
-    else "Admitted "
+  let target, origin =
+    match card.link_origin with
+    | Some Goal_episode -> "Existing session", "Goal episode · admitted "
+    | Some Fresh_session -> "Fresh session", "Authored run · admitted "
+    | None when card.manual -> "Existing session", "Manual run · admitted "
+    | None -> "Target session", "Admitted "
   in
   let identity =
     View.row
@@ -194,7 +194,7 @@ let card mounted model access ~compact ~name (card : Model.card) =
          ; Background (Background.solid Theme.canvas)
          ])
     ([ identity
-     ; muted ("Existing session · " ^ name)
+     ; muted (target ^ " · " ^ name)
      ; muted (origin ^ time run.created_at)
      ]
      @ (match run.lifecycle with
