@@ -10,6 +10,8 @@ from smoke import COMMAND, KEY_ESCAPE, KEY_K, TITLE, find, wait
 SESSION = "Review the selected preview"
 MESSAGE = "Message"
 FIND = "Find in conversation"
+LAUNCHER = "Search or run a command"
+CLOSE_LAUNCHER = "Close command launcher"
 DRAFT = "Keep Account=AcmeNorth and Agents/MixedCase.chatml 🧪"
 QUERY = "PreviewCaseSensitive"
 SELECTED_TEXT = "Account=AcmeNorth"
@@ -19,6 +21,7 @@ SELECTION = (5, len(SELECTED_TEXT))
 def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
+    from test_gallery import GalleryMouse, element_rect
     from test_gallery_desktop_macos import panel_key
     from test_macos_text_selection import Selection
 
@@ -27,6 +30,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     child = launch(binary, directory, env, "session-commands", dimensions, sandbox)
     mac = Mac(child.pid, child)
     selection = Selection(mac)
+    mouse = GalleryMouse(mac)
 
     def press(button):
         wait(lambda: enabled_button(mac, button), button, child)
@@ -107,15 +111,37 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         panel_key(mac, KEY_ESCAPE)
         assert arrivals.empty(), "A slash command reached the provider"
 
+        def search_launcher():
+            panel_key(mac, KEY_K, COMMAND)
+            wait(lambda: focused(mac, LAUNCHER, "AXComboBox")
+                 and enabled_button(mac, CLOSE_LAUNCHER),
+                 "focused native command search and its Close button", child)
+            for key in (3, 34, 45, 2):  # f i n d
+                panel_key(mac, key)
+            wait(lambda: field_equals(mac, LAUNCHER, "AXComboBox", "find")
+                 and transcript_contains(mac, "Open Find in the selected conversation."),
+                 "the exact query and shared command help", child)
+
         draft(DRAFT)
-        panel_key(mac, KEY_K, COMMAND)
-        wait(lambda: find(mac, "Search or run a command", "AXComboBox"),
-             "native selected command launcher", child)
-        for key in (3, 34, 45, 2):  # f i n d
-            panel_key(mac, key)
-        wait(lambda: transcript_contains(mac, "Open Find in the selected conversation."),
-             "the shared launcher exposes command help", child)
+        with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
+            selection.set(field, *SELECTION)
+        search_launcher()
         capture("launcher-commands")
+        with retained(mac, mac.wait_find(TITLE, CLOSE_LAUNCHER, "AXButton")) as button:
+            x, y, width, height = element_rect(mac, button)
+        assert width > 0 and height > 0, "Launcher Close has no pointer bounds"
+        point = (x + width / 2, y + height / 2)
+        mouse.check_owner(point)
+        for event in (5, 1, 2):
+            mouse.send(event, point)
+        wait(lambda: not find(mac, LAUNCHER, "AXComboBox")
+             and focused(mac, MESSAGE, "AXTextArea")
+             and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
+             "pointer Close returns to the intact composer", child)
+        with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
+            selection.expect(field, SELECTED_TEXT, *SELECTION)
+
+        search_launcher()
         panel_key(mac, RETURN)
         wait(lambda: focused(mac, FIND, "AXTextField")
              and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
@@ -136,6 +162,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
         return {"contentSize": list(dimensions), "realEmbedded": True, "launcher": True,
+                "launcherCloseRestoredSelection": True,
                 "draftAndSelectionRetained": True, "commandArgumentExact": True,
                 "unavailableVisible": True, "literalMultiline": True,
                 "selectedCancellation": True, "providerCalls": 1}

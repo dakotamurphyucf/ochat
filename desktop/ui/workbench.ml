@@ -553,7 +553,41 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
      @ Option.to_list extra.runtime)
 ;;
 
-let launcher layout commands ~actions ~dismiss =
+let launcher_header resources ~compact ~dismiss =
+  let close_size = if compact then 44. else 36. in
+  let close_style =
+    Style.merge
+      [ Theme.button_style ~kind:Quiet ~compact
+      ; style
+          [ Width (px close_size)
+          ; Padding (px 0.)
+          ; Shrink 0.
+          ; Display Flex
+          ; Direction Row
+          ; Align_items Center
+          ; Justify_content Center
+          ]
+      ]
+  in
+  let close =
+    View.button_with_content
+      ~style:close_style
+      ~accessible_name:"Close command launcher"
+      ~on_click:dismiss
+      (Resources.toolbar_glyph resources Close ~fallback:"×")
+    |> Or_error.ok_exn
+  in
+  View.row
+    ~style:(style [ Align_items Center; Gap (px 8.); Padding_left (px 5.) ])
+    [ Resources.icon resources Search ~size:15. ~color:(Theme.color Accent) ()
+    ; View.row
+        ~style:(style [ Grow 1.; Min_width (px 0.) ])
+        [ Theme.text ~size:13. ~weight:630 ~tone:Primary "Commands" ]
+    ; close
+    ]
+;;
+
+let launcher resources layout commands ~actions ~dismiss =
   let compact = Layout.compact layout in
   let config =
     Command_palette.Config.create
@@ -585,9 +619,14 @@ let launcher layout commands ~actions ~dismiss =
       ()
     |> Or_error.ok_exn
   in
+  let panel =
+    style [ Border_width 1.; Border_color (rgb 0x515064) ]
+    |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
+  in
   let view =
     View.command_palette
       ~key:(key "command-palette")
+      ~style:panel
       ~config
       ~appearance
       ~on_dismiss:(fun _ -> dismiss ())
@@ -595,6 +634,7 @@ let launcher layout commands ~actions ~dismiss =
   in
   View.with_palette_content
     view
+    ~header:(launcher_header resources ~compact ~dismiss)
     ~items:(List.map actions ~f:(fun action -> action.id, action.content))
     ()
   |> Or_error.ok_exn
@@ -796,7 +836,7 @@ let render
         List.map destinations ~f:(fun route -> current (Route.id route))
         @ List.map launcher_actions ~f:(fun action -> action.id)
       in
-      [ launcher layout ids ~actions:launcher_actions ~dismiss:close_overlay ]
+      [ launcher resources layout ids ~actions:launcher_actions ~dismiss:close_overlay ]
     | Drawer when compact && sidebar_available ->
       let extent = Float.min 260. (Layout.width layout *. 0.84) in
       let insets = Sheet.Insets.create ~top:54. ~bottom:26. () |> Or_error.ok_exn in
