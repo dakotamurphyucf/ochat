@@ -206,7 +206,15 @@ let visible_suffix member =
     String.is_suffix member ~suffix)
 ;;
 
-let file_button resources ~label ?(source_namespace = "") member ~active on_click =
+let file_button
+      resources
+      ~label
+      ?(source_namespace = "")
+      member
+      ~active
+      ~disabled
+      on_click
+  =
   let style =
     css
       [ Width (pc 100.)
@@ -232,6 +240,7 @@ let file_button resources ~label ?(source_namespace = "") member ~active on_clic
     ~key:(key identity)
     ~style
     ~accessible_name:(label ^ " " ^ member)
+    ~disabled
     ~on_click
     (View.row
        ~style:(css [ Align_items Center; Min_width (px 0.); Gap (px 7.) ])
@@ -278,26 +287,40 @@ let explorer studio (view : Studio.view) resources open_file =
            Studio.act studio view (fun () ->
              Studio.browse studio (Option.some_if (not (String.equal parent ".")) parent)))))
   in
-  let active = Option.map (Docs.current (Studio.documents studio)) ~f:Tab.label in
+  let docs = Studio.documents studio in
+  let active = Option.map (Docs.current docs) ~f:Tab.label in
+  let disabled = view.busy || Docs.busy docs in
   let members =
     List.map view.members ~f:(fun member ->
       if String.is_suffix member ~suffix:".project.json"
       then
-        file_button resources ~label:"Select Project" member ~active:false (fun () ->
-          Studio.act studio view (fun () -> Studio.read_project studio member))
+        file_button
+          resources
+          ~label:"Select Project"
+          member
+          ~active:false
+          ~disabled
+          (fun () -> Studio.act studio view (fun () -> Studio.read_project studio member))
       else if visible_suffix member
       then
         file_button
           resources
           ~label:"Open"
           member
+          ~disabled
           ~active:(Option.exists active ~f:(String.equal member))
           (fun () ->
              Studio.act studio view (fun () ->
                open_file (Studio.open_member studio member)))
       else
-        file_button resources ~label:"Browse folder" member ~active:false (fun () ->
-          Studio.act studio view (fun () -> Studio.browse studio (Some member))))
+        file_button
+          resources
+          ~label:"Browse folder"
+          member
+          ~active:false
+          ~disabled
+          (fun () ->
+             Studio.act studio view (fun () -> Studio.browse studio (Some member))))
   in
   let captured =
     Option.bind view.project ~f:(fun project -> project.capture)
@@ -313,6 +336,7 @@ let explorer studio (view : Studio.view) resources open_file =
              ~label:"Open captured"
              ~source_namespace:(Chatml_source.Id.package_namespace id)
              member
+             ~disabled
              ~active:(Option.exists active ~f:(String.equal member))
              (fun () ->
                 Studio.act studio view (fun () ->
@@ -411,6 +435,8 @@ let editor_status view docs active =
   let content =
     match diagnostic with
     | Some message -> [ Theme.text ~size:11. ~tone:Attention message ]
+    | None when Docs.busy docs ->
+      [ Theme.text ~size:11. ~tone:Muted "Updating source tabs…" ]
     | None ->
       Option.to_list
         (Option.map active ~f:(fun tab ->

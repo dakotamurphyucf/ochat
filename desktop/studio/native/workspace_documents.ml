@@ -86,6 +86,13 @@ let clear_error t =
     publish t)
 ;;
 
+let busy t = t.busy
+
+let set_busy t busy =
+  t.busy <- busy;
+  publish t
+;;
+
 let belongs t (tab : Tab.t) =
   Option.exists t.copy ~f:(Int.equal tab.copy)
   && Option.exists (Map.find t.entries tab.id) ~f:(phys_equal tab)
@@ -272,7 +279,7 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized =
           None
         | None ->
           t.serial <- t.serial + 1;
-          t.busy <- true;
+          set_busy t true;
           Some t.serial))
   in
   match admission with
@@ -289,7 +296,7 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized =
     in
     let%bind retire =
       Effect.of_thunk (fun () ->
-        t.busy <- false;
+        set_busy t false;
         match result with
         | Error _ ->
           if current ()
@@ -354,7 +361,8 @@ let close t (tab : Tab.t) =
       if t.busy || Option.is_some t.close_requested || not (belongs t tab && tab.visible)
       then false
       else (
-        t.busy <- true;
+        clear_error t;
+        set_busy t true;
         true))
   in
   if not admitted
@@ -363,7 +371,7 @@ let close t (tab : Tab.t) =
     let%bind snapshot = Native.read tab.document in
     Effect.of_thunk (fun () ->
       let restore message =
-        t.busy <- false;
+        set_busy t false;
         if belongs t tab
         then (
           show t tab ~focus_editor:true;
@@ -371,13 +379,13 @@ let close t (tab : Tab.t) =
         else tab.visible <- true
       in
       match snapshot with
-      | _ when not (belongs t tab) -> t.busy <- false
+      | _ when not (belongs t tab) -> set_busy t false
       | Error _ -> restore "The source document is unavailable."
       | Ok snapshot ->
         (match read_status snapshot with
          | Composing -> restore "Finish composing text before closing the tab."
          | Dirty ->
-           t.busy <- false;
+           set_busy t false;
            if belongs t tab
            then (
              t.close_requested
@@ -415,8 +423,7 @@ let close t (tab : Tab.t) =
                    | Ok (Ok Closed) ->
                      Option.iter tab.observation ~f:Scope.Task.cancel;
                      t.entries <- Map.remove t.entries tab.id;
-                     t.busy <- false;
-                     publish t
+                     set_busy t false
                    | Ok (Ok (Recovered _) | Error _) | Error _ ->
                      restore "The source changed while closing. The tab was retained."))
            in

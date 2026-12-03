@@ -31,6 +31,7 @@ val tabs : t -> Tab.t list
 val mountable_tabs : t -> Tab.t list
 
 val current : t -> Tab.t option
+val busy : t -> bool
 val error : t -> string option
 val clear_error : t -> unit
 val has_dirty : t -> bool
