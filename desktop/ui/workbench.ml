@@ -600,7 +600,7 @@ let launcher resources layout commands ~actions ~dismiss =
   in
   let appearance =
     Command_palette.Appearance.create
-      ~popup_width:(if compact then Float.max 1. (Layout.width layout -. 28.) else 530.)
+      ~popup_width:(Float.clamp_exn (Layout.width layout -. 28.) ~min:1. ~max:490.)
       ~row_height:(if compact then 44. else 42.)
       ~max_visible_rows:8
       ~popup_style:(style [ solid Theme.panel; Border_color (rgb 0x515064); Radius 16. ])
