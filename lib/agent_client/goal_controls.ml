@@ -161,10 +161,22 @@ let resume t intent =
   | Error _ as error -> error
 ;;
 
+let enabled t feature ~scope =
+  Option.exists (t.initialization ()) ~f:(fun selected ->
+    List.mem selected.enabled_features feature ~equal:String.equal
+    && Option.for_all scope ~f:(P.Principal.has_scope selected.principal))
+;;
+
+let supports_inspection t =
+  enabled t Q.Features.inspect ~scope:(Some View_session_transcript)
+;;
+
+let supports_control t =
+  Option.is_some t.attachment && enabled t W.Features.control ~scope:(Some Send_messages)
+;;
+
 let supports_operator_input t =
-  Option.is_some t.attachment
-  && Option.exists (t.initialization ()) ~f:(fun selected ->
-    List.mem selected.enabled_features P.Goal_operator_input.feature ~equal:String.equal)
+  Option.is_some t.attachment && enabled t P.Goal_operator_input.feature ~scope:None
 ;;
 
 let require_operator_input t =
@@ -206,7 +218,12 @@ let matches_input_receipt t intent (receipt : P.Goal_operator_input.Receipt.t) =
 let operator_input_receipt t intent =
   let open Result.Let_syntax in
   let%bind () = validate_input_intent t intent in
-  let%bind response = control t W.Request.input_query (Receipt (P.Goal_operator_input.Receipt_query.of_intent intent)) in
+  let%bind response =
+    control
+      t
+      W.Request.input_query
+      (Receipt (P.Goal_operator_input.Receipt_query.of_intent intent))
+  in
   match response with
   | Goal_control (Input_query (Receipt receipt))
     when Option.for_all receipt ~f:(matches_input_receipt t intent) -> Ok receipt

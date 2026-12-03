@@ -33,6 +33,11 @@ type access =
       -> P.Run_query.Request.t
       -> apply:((P.Run_query.View.t P.Page.t, P.Error.t) result -> unit)
       -> unit
+  ; lookup :
+      still_selected:(unit -> bool)
+      -> P.Run_query.Lookup_request.t
+      -> apply:((P.Run_query.Outcome.t, P.Error.t) result -> unit)
+      -> unit
   ; write :
       still_selected:(unit -> bool)
       -> P.Run_receipt.t C.Reconnect.Selected.write
@@ -53,6 +58,7 @@ type card =
   { view : P.Run_query.View.t
   ; manual : bool
   ; expanded : bool
+  ; linked : bool
   ; cancellation_requested : bool
   ; actions : action list
   }
@@ -93,3 +99,6 @@ val edit : t -> access -> Form.t -> string -> unit
 val can_submit : t -> access -> Form.t -> bool
 val submit : t -> access -> Form.t -> string -> unit
 val check_receipt : t -> access -> unit
+
+(** Reveal a single authorized exact Run, independent of list pagination. *)
+val reveal : t -> access -> P.Id.Run.t -> unit

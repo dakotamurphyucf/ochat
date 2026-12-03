@@ -43,6 +43,14 @@ val resume
   -> Agent_protocol.Goal_resume_request.t
   -> (Agent_protocol.Goal_control.Resume_result.t, Agent_protocol.Error.t) result
 
+(** Inspect negotiated capability and the initialized transcript grant without
+    issuing a query. Individual Goal rows still depend on current host visibility. *)
+val supports_inspection : t -> bool
+
+(** Ordinary mutation capability in the current handshake. A selected host
+    observation and the normal writer authorization still govern each action. *)
+val supports_control : t -> bool
+
 (** Explicit input is a distinct negotiated capability. Old hosts offer no
     operator input action even when their ordinary Goal controls are available. *)
 val supports_operator_input : t -> bool

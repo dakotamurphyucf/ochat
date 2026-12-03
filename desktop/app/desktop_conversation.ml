@@ -17,6 +17,7 @@ module Input_workflow = Desktop_conversation_input
 module Context_windows = Desktop_context_windows
 module Instructions = Desktop_instructions
 module Runs = Desktop_runs
+module Goals = Desktop_goals
 module Notes = Desktop_recovery_notes
 module Find = Desktop_conversation_find
 module Input_model = Ochat_desktop_conversation.Conversation_input
@@ -62,6 +63,7 @@ type owned =
   ; context_windows_owner : Context_windows.owner
   ; instructions_owner : Instructions.owner
   ; runs_owner : Runs.owner
+  ; goals_owner : Goals.owner
   ; notes_owner : Notes.owner
   }
 
@@ -96,6 +98,7 @@ and t =
   ; context_windows : Context_windows.t
   ; instructions : Instructions.t
   ; runs : Runs.t
+  ; goals : Goals.t
   ; notes : Notes.t
   ; note_clock : Eio.Time.Mono.ty Eio.Time.Mono.t
   ; sleep : float -> unit
@@ -134,6 +137,7 @@ let own
   ; context_windows_owner = Context_windows.own ~reference
   ; instructions_owner = Instructions.own ~principal ~reference
   ; runs_owner = Runs.own ~reference
+  ; goals_owner = Goals.own ~reference
   ; notes_owner = Notes.own ()
   }
 ;;
@@ -175,6 +179,7 @@ let mount owned ~window ~sleep ~note_clock ~verify_read ~draft ~expected_generat
     ; context_windows = Context_windows.mount owned.context_windows_owner
     ; instructions = Instructions.mount owned.instructions_owner
     ; runs = Runs.mount owned.runs_owner
+    ; goals = Goals.mount owned.goals_owner
     ; notes = Notes.mount owned.notes_owner
     ; note_clock
     ; sleep
@@ -211,6 +216,7 @@ let retire t =
   Context_windows.hide t.context_windows;
   Instructions.hide t.instructions;
   Runs.hide t.runs;
+  Goals.hide t.goals;
   Notes.hide t.notes;
   Find.discard t.find;
   Reading.end_find (D.Entry.reading t.draft);
@@ -271,6 +277,7 @@ let suspend_observation t =
   Context_windows.hide t.context_windows;
   Instructions.hide t.instructions;
   Runs.hide t.runs;
+  Goals.hide t.goals;
   Notes.hide t.notes;
   Find.discard t.find;
   Reading.end_find (D.Entry.reading t.draft);
@@ -1614,6 +1621,31 @@ let runs_access t : Runs.access =
   in
   let input = input_access t in
   let inspector = D.Entry.inspector t.draft in
+  let run_read ~still_selected action request ~apply =
+    let read () =
+      let open Result.Let_syntax in
+      let%bind selected =
+        Controller.Selected.acquire_current
+          (controller ())
+          ~binding:t.binding
+          ~still_selected
+      in
+      let%bind views = Controller.Selected.runs selected in
+      action views request
+    in
+    let deliver result =
+      if not (still_selected ())
+      then apply (Error (retired ()))
+      else
+        publish_read t ~apply:(fun verified ->
+          if still_selected ()
+          then apply (Result.bind verified ~f:(fun () -> Result.join result))
+          else apply (Error (retired ())));
+      Effect.Ignore
+    in
+    let deliver result = deliver (Result.map_error result ~f:(fun _ -> retired ())) in
+    run t.owned ~f:read ~deliver ~on_refused:(fun () -> apply (Error (retired ())))
+  in
   { input
   ; visible = (fun () -> current t && Inspector_state.section_visible inspector Runs)
   ; writer =
@@ -1633,29 +1665,10 @@ let runs_access t : Runs.access =
           List.find (Controller.State.pending state) ~f:Controller.Pending.is_start_run))
   ; read =
       (fun ~still_selected request ~apply ->
-        let read () =
-          let open Result.Let_syntax in
-          let%bind selected =
-            Controller.Selected.acquire_current
-              (controller ())
-              ~binding:t.binding
-              ~still_selected
-          in
-          let%bind views = Controller.Selected.runs selected in
-          C.Run_views.page views request
-        in
-        let deliver result =
-          if not (still_selected ())
-          then apply (Error (retired ()))
-          else
-            publish_read t ~apply:(fun verified ->
-              if still_selected ()
-              then apply (Result.bind verified ~f:(fun () -> Result.join result))
-              else apply (Error (retired ())));
-          Effect.Ignore
-        in
-        let deliver result = deliver (Result.map_error result ~f:(fun _ -> retired ())) in
-        run t.owned ~f:read ~deliver ~on_refused:(fun () -> apply (Error (retired ()))))
+        run_read ~still_selected C.Run_views.page request ~apply)
+  ; lookup =
+      (fun ~still_selected request ~apply ->
+        run_read ~still_selected C.Run_views.lookup request ~apply)
   ; write =
       (fun ~still_selected command ~on_accept ~apply ->
         let request session ~view =
@@ -1693,6 +1706,109 @@ let runs_access t : Runs.access =
 
 let observe_runs t = Runs.observe t.runs (runs_access t)
 let runs t = t.runs, runs_access t
+
+let goals_access t : Goals.access =
+  let inspector = D.Entry.inspector t.draft in
+  let visible () = current t && Inspector_state.section_visible inspector Goals in
+  let controller () = Desktop_session.controller (local t) in
+  let retired () =
+    P.Error.create
+      Interrupted
+      ~message:"The Goals view is no longer selected."
+      ~retryable:false
+      ()
+  in
+  let select ~still_selected =
+    let%bind.Result selected =
+      Controller.Selected.acquire_current
+        (controller ())
+        ~binding:t.binding
+        ~still_selected
+    in
+    Controller.Selected.goals selected
+  in
+  let input = input_access t in
+  { projection = input.projection
+  ; attachment =
+      (fun () ->
+        Controller.Selected.acquire (controller ()) ~binding:t.binding
+        |> Result.ok
+        |> Option.map ~f:Controller.Selected.attachment_id)
+  ; visible
+  ; writer =
+      (fun () ->
+        input.can_show_draft ()
+        && (not t.owned.submitting)
+        && Int.equal t.owned.commands 0)
+  ; changed = input.changed
+  ; reveal_run =
+      (fun id ->
+        Goals.hide t.goals;
+        Inspector_state.select inspector Runs;
+        Runs.reveal t.runs (runs_access t) id)
+  ; read =
+      (fun ~still_selected action ~apply ->
+        let invoke () = Result.bind (select ~still_selected) ~f:action in
+        let finish result =
+          if still_selected ()
+          then
+            publish_read t ~apply:(fun verified ->
+              if still_selected ()
+              then apply (Result.bind verified ~f:(fun () -> result))
+              else apply (Error (retired ())))
+          else apply (Error (retired ()))
+        in
+        run
+          t.owned
+          ~f:invoke
+          ~deliver:(fun result ->
+            finish (Result.map_error result ~f:(fun _ -> retired ()) |> Result.join);
+            Effect.Ignore)
+          ~on_refused:(fun () -> finish (Error (retired ()))))
+  ; write =
+      (fun ~still_selected action ~apply ->
+        t.owned.commands <- t.owned.commands + 1;
+        let invoke () =
+          match select ~still_selected with
+          | Ok controls -> action controls
+          | Error failure -> Desktop_goal_intent.Refused failure
+        in
+        let finish result =
+          t.owned.commands <- t.owned.commands - 1;
+          if visible ()
+          then
+            publish_read t ~apply:(fun verified ->
+              apply ~publish:(visible () && Result.is_ok verified) result)
+          else apply ~publish:false result
+        in
+        run
+          t.owned
+          ~f:invoke
+          ~deliver:(fun result ->
+            let outcome =
+              match result with
+              | Ok value -> value
+              | Error _ ->
+                Desktop_goal_intent.Uncertain
+                  "The runtime did not confirm the original Goal decision."
+            in
+            finish outcome;
+            Effect.Ignore)
+          ~on_refused:(fun () -> finish (Refused (retired ()))))
+  }
+;;
+
+let observe_goals t = Goals.observe t.goals (goals_access t)
+let goals t = t.goals, goals_access t
+
+let can_inspect_goals t =
+  match
+    Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding:t.binding
+    |> Result.bind ~f:Controller.Selected.goals
+  with
+  | Ok controls -> C.Goal_controls.supports_inspection controls
+  | Error _ -> false
+;;
 
 let note_access t : Notes.access =
   let open Result.Let_syntax in
@@ -1795,16 +1911,21 @@ let context_windows_access t : Context_windows.access =
   in
   let basis () =
     Option.bind (advanced_projection t) ~f:(fun (fields, mode) ->
-      Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding:t.binding
+      Controller.Selected.acquire
+        (Desktop_session.controller (local t))
+        ~binding:t.binding
       |> Result.ok
       |> Option.filter ~f:Controller.Selected.is_current
       |> Option.map ~f:(fun selected ->
-        let writer = t.editable && P.Session.equal_attachment_mode mode Owner_read_write in
+        let writer =
+          t.editable && P.Session.equal_attachment_mode mode Owner_read_write
+        in
         let can_enable =
           writer
-          && not t.owned.submitting
-          && not (List.exists fields.permissions ~f:(fun permission ->
-            P.Permission.equal_state permission.state Pending))
+          && (not t.owned.submitting)
+          && (not
+                (List.exists fields.permissions ~f:(fun permission ->
+                   P.Permission.equal_state permission.state Pending)))
           &&
           match fields.session.observed_state with
           | Idle | Stopped -> true
@@ -1818,7 +1939,11 @@ let context_windows_access t : Context_windows.access =
         }))
   in
   let unavailable () =
-    P.Error.create Interrupted ~message:"Recovery window observation was interrupted." ~retryable:true ()
+    P.Error.create
+      Interrupted
+      ~message:"Recovery window observation was interrupted."
+      ~retryable:true
+      ()
   in
   let request ~still_selected action ~deliver =
     let invoke () =
@@ -1852,14 +1977,16 @@ let context_windows_access t : Context_windows.access =
   { visible
   ; basis
   ; changed = (fun () -> publish t)
-  ; open_history = (fun ~close_inspector ->
-      if close_inspector
-      then (
-        Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft);
-        observe_recovery_notes t))
-  ; restore_history = (fun () ->
-      Reading.restore (D.Entry.reading t.draft);
-      if can_show_draft t then t.focus_draft <- true)
+  ; open_history =
+      (fun ~close_inspector ->
+        if close_inspector
+        then (
+          Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft);
+          observe_recovery_notes t))
+  ; restore_history =
+      (fun () ->
+        Reading.restore (D.Entry.reading t.draft);
+        if can_show_draft t then t.focus_draft <- true)
   ; request
   }
 ;;
@@ -1903,6 +2030,7 @@ let inspector t observation =
       observe_prompt_upgrade t;
       observe_instructions t;
       observe_runs t;
+      observe_goals t;
       observe_recovery_notes t;
       observe_context_windows t;
       publish t)
