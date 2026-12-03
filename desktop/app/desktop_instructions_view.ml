@@ -280,6 +280,15 @@ let card t access ~resources ~show_refresh ~ready (card : Model.card) =
      ]
      @ Option.to_list (Option.map card.selected ~f:(pin_line ready.selected_revision))
      @ [ source_line ~discovered:card.discovered package ]
+     @ (match package, card.selected with
+        | Skill member, Some pinned
+          when card.discovered && not (Package.equal package pinned) ->
+          [ labeled_source
+              ~label:("Source changed · " ^ short member.digest)
+              ~identity:
+                ("Source changed · SHA-256 " ^ Chatml_source.Digest.to_hex member.digest)
+          ]
+        | _ -> [])
      @ read_source
      @ [ row
            (refresh

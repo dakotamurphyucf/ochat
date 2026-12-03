@@ -227,6 +227,9 @@ def drive(binary, fixture, output, dimensions, sandbox, endpoint, set_online, pr
         assert card_has(mac, REPOSITORY, f"Effective selection · r2 · SHA-256 {original_digest}")
         assert not any(map(contains, body_names))
         panel_press(mac, child, REFRESH)
+        inspector_scroll(mac, child,
+                         lambda: card_has(mac, REPOSITORY, f"Source changed · SHA-256 {replacement_digest}"),
+                         "the rediscovered source differs from the effective pin")
         card_press(mac, child, REPOSITORY, CAPTURE)
         card_press(mac, child, REPOSITORY, READ)
         wait(lambda: contains(REPLACEMENT_TEXT), "explicitly reviewed replacement bytes", child)
