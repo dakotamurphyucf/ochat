@@ -2,9 +2,10 @@
 """Exercise a named Project's isolated copy, Save and immutable publication."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 import json
 from pathlib import Path
+import sys
 from threading import Lock
 
 import library
@@ -78,7 +79,7 @@ def pair(mac, child, credential, endpoint):
     wait(lambda: session.focused(mac, "Cancel", "AXButton"), "safe pairing review", child)
     library.press(mac, child, "Confirm pairing")
     wait(lambda: session.transcript_contains(mac, f"{HOST} paired"), "named runtime approval", child)
-    library.enter_library(mac, child)
+    library.in_sidebar(mac, child, "Sessions")
     library.choose(mac, child, "Runtime host", HOST)
     library.choose_session(mac, child, SESSION, "restart.workspace", "restart.prompt")
     studio.enter_studio(mac, child, SESSION)
@@ -210,6 +211,8 @@ def drive(binary, path, size, endpoint, daemon_root, fixture_binary, faults, all
     mac = None
     try:
         mac = Mac(child.pid, child)
+        wait(lambda: session.enabled_button(mac, "New session"), "the initial workbench", child)
+        mac.set(mac.app, "AXFrontmost", mac.true)
         pair(mac, child, credential, endpoint)
         with session.retained(mac, mac.window(TITLE)) as window:
             assert all(abs(a - b) <= 2 for a, b in zip(element_rect(mac, window)[2:], size))
@@ -263,7 +266,13 @@ def drive(binary, path, size, endpoint, daemon_root, fixture_binary, faults, all
                 "rebindDeniedThenAuthorized": allow_rebind is not None}
     except Exception:
         if mac and child.poll() is None:
-            screenshot(mac, path / "failed.png", title=TITLE)
+            try:
+                screenshot(mac, path / "failed.png", title=TITLE)
+                with (path / "failed-accessibility.txt").open("w") as report:
+                    with redirect_stdout(report):
+                        mac.dump(TITLE)
+            except Exception as capture_error:
+                print(f"Could not capture the failure: {capture_error}", file=sys.stderr)
         raise
     finally:
         session.stop_owned(child)
@@ -273,10 +282,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("package", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--runtime-fixture", type=Path,
                         default=REPO / "_build/default/desktop/hosts/test/runtime_hosts_test.exe")
     parser.add_argument("--size", action="append")
     args = parser.parse_args()
+    sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
+    from test_agent_chat import Mac
+
+    Mac.require_accessibility()
     root = args.output.resolve()
     root.mkdir(mode=0o700)
     manifest = extract(args.package.resolve(), root / "extracted")

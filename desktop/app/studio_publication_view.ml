@@ -80,7 +80,6 @@ let render_review studio form review ~resources ~compact =
   Confirmation_sheet.create_with_content
     ~key:(Key.of_string_exn "studio-publish-revision")
     ~title:"Publish revision"
-    ~standard:true
     ~focus_cancel:true
     ~width:416.
     ~body_max_height:(if compact then 260. else 340.)
@@ -96,11 +95,12 @@ let render_review studio form review ~resources ~compact =
     ()
 ;;
 
-let state_banner studio (view : Stage.t) ~review_independent ~compact =
+let state_banner studio observed (view : Stage.t) ~review_independent ~compact =
   let open Stage in
   let buttons =
     List.map ~f:(fun (label, action) ->
-      Studio_widgets.button ~compact ~enabled:(not view.busy) label action)
+      Studio_widgets.button ~compact ~enabled:(not view.busy) label (fun () ->
+        Studio.act studio observed action))
   in
   let check = "Check status", fun () -> Studio.check_publication studio in
   let dismiss = "Dismiss", fun () -> Studio.dismiss_publication studio in
@@ -217,7 +217,8 @@ let component studio graph =
   in
   let%arr form_value = Var.value form
   and _current = Studio.changes studio in
-  { publish = open_review ~independent:false
+  let observed = Studio.view studio in
+  { publish = (fun () -> Studio.act studio observed (open_review ~independent:false))
   ; sheet =
       (fun ~resources ~compact ->
         Option.map
@@ -228,6 +229,7 @@ let component studio graph =
         Option.map (Studio.publication_view studio) ~f:(fun view ->
           state_banner
             studio
+            observed
             view
             ~review_independent:(open_review ~independent:true)
             ~compact))

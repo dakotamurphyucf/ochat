@@ -26,6 +26,7 @@ type review =
 type form =
   { id : int
   ; visit : int
+  ; mutable selection : int
   ; mutable source : source
   ; mutable review : review option
   ; mutable name : string
@@ -65,8 +66,9 @@ let choose studio forms form source =
   let%bind invoke =
     Effect.of_thunk (fun () ->
       if (not (is_open studio forms form)) || form.busy
-      then false
+      then None
       else (
+        form.selection <- form.selection + 1;
         form.source <- source;
         form.error <- None;
         form.review
@@ -74,12 +76,12 @@ let choose studio forms form source =
             | Remote -> Some Loading
             | Local_folder | Retained _ -> None);
         Var.set forms (Some form);
-        equal_source source Remote))
+        Option.some_if (equal_source source Remote) form.selection))
   in
-  if not invoke
-  then Effect.Ignore
-  else (
-    let visible () = is_open studio forms form && equal_source form.source Remote in
+  match invoke with
+  | None -> Effect.Ignore
+  | Some selected ->
+    let visible () = is_open studio forms form && Int.equal selected form.selection in
     Studio.review_copy studio ~visible ~on_result:(fun result ->
       update studio forms form (fun () ->
         if visible ()
@@ -94,7 +96,7 @@ let choose studio forms form source =
             | Error _ ->
               Unavailable "Select a current authorized Project capture and try again."
           in
-          form.review <- Some reviewed))))
+          form.review <- Some reviewed)))
 ;;
 
 let launch studio ~window forms form name =
@@ -266,7 +268,6 @@ let render studio ~window forms resources form input ~compact =
   Confirmation_sheet.create_with_content
     ~key:(Key.of_int form.id)
     ~title:"Open working copy"
-    ~standard:true
     ~focus_cancel:true
     ~close:(resources, "Close Open working copy")
     ~leading:(Studio_widgets.sheet_glyph ~form:true resources Workspace)
@@ -337,6 +338,7 @@ let component studio ~window graph =
             (Some
                { id = !serial
                ; visit = Studio.visit_generation studio
+               ; selection = 0
                ; source
                ; review = None
                ; name = default_name
