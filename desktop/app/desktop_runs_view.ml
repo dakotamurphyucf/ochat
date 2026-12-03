@@ -75,7 +75,7 @@ let long_code label value =
               (String.sub value ~pos ~len:(Int.min 32 (length - pos)))))
 ;;
 
-let digest = long_code "Source digest"
+let digest value = long_code "Source digest" value
 
 let wait_detail (run : P.Run.t) =
   match run.lifecycle with
