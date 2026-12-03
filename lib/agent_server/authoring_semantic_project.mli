@@ -11,6 +11,7 @@ val prepare
   -> env:Eio_unix.Stdenv.base
   -> build_limits:Chatml_project_build.Limits.t
   -> checked_template:bool
+  -> diagnostic_repairs:bool
   -> template_limits:Authoring_checked_template.Limits.t
   -> checkpoint:(unit -> unit)
   -> (Publication.Prepared.t, Owner.Error.t) result

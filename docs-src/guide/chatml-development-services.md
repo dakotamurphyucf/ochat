@@ -48,6 +48,8 @@ Authoring features are independent negotiated capabilities:
 - `authoring.semantic.v1` adds compiler-backed analysis and queries; it needs core.
 - `authoring.lexical.v1` adds bounded source highlighting; it needs core.
 - `authoring.assistance.v1` adds markup and source-backed suggestions; it needs core.
+- `authoring.diagnostic_repairs.v1` allows Analyze to include an exact member
+  spelling repair; it needs semantic analysis.
 - `authoring.bundle.v1` supports immutable uploads and can be installed alone.
 
 The default document service can provide local markup help without an installed
@@ -131,6 +133,15 @@ projection; show the native site and qualified related context. An approximate
 projection must remain visibly approximate. Diagnostic clipping and omitted
 related sites are explicit output limits, not proof that there are no other
 errors.
+
+An unknown member of a directly configured module can carry one
+`member_replacement` when a single checked export differs by one character and
+the checker has an exact token site. The wire field is present only when
+diagnostic repairs were selected during Initialize. Its range is the exact
+authored projection for an embedded ChatMD body or the primary range for
+standalone ChatML. Unresolved external, approximate and missing sites carry
+only the diagnostic. Consumers can offer a draft edit when that same source,
+digest and editor revision remain current, and recheck after the edit.
 
 ## 4. Offer local assistance without executing the document
 

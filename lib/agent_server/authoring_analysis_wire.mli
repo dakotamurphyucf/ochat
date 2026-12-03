@@ -93,6 +93,7 @@ val project
   -> checked:Project.Checked.t
   -> snapshot:A.Snapshot_id.t option
   -> policy:Project.Policy.t
+  -> diagnostic_repairs:bool
   -> checkpoint:(unit -> unit)
   -> (A.Analyze.t, Error.t) result
 
@@ -108,5 +109,6 @@ val document
   -> input_sources:(Chatmd_parser_input.t * Chatml_source.t) list
   -> snapshot:A.Snapshot_id.t option
   -> policy:Project.Policy.t
+  -> diagnostic_repairs:bool
   -> checkpoint:(unit -> unit)
   -> (A.Analyze.t, Error.t) result

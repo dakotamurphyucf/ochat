@@ -15,6 +15,7 @@ let with_supplied_owner
       ?(result_bytes = 4096)
       ?(on_context = fun (_ : P.Authoring.Context.t) -> ())
       ?(analysis_policy = Service_tests.analysis_policy ())
+      ?(extra_features = [])
       f
   =
   Eio_main.run (fun env ->
@@ -82,11 +83,12 @@ let with_supplied_owner
       let response =
         Service_tests.initialize_response_with_features
           ~enabled_features:
-            [ P.Authoring.Features.core
-            ; P.Authoring.Features.semantic
-            ; P.Authoring.Features.lexical
-            ; P.Authoring.Features.assistance
-            ]
+            ([ P.Authoring.Features.core
+             ; P.Authoring.Features.semantic
+             ; P.Authoring.Features.lexical
+             ; P.Authoring.Features.assistance
+             ]
+             @ extra_features)
           ~server_id:host
           ~principal
       in

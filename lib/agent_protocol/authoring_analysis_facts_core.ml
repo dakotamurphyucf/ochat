@@ -25,16 +25,27 @@ module Diagnostic = struct
     ;;
   end
 
+  module Repair = struct
+    type t =
+      { range : Byte_range.t
+      ; replacement : string
+      }
+
+    let range t = t.range
+    let replacement t = t.replacement
+  end
+
   type t =
     { message : string
     ; site : Site.t option
     ; related : Related.t list
+    ; repair : Repair.t option
     }
 
   let create ~message ~site ~related =
     let* message = bounded_string ~max:4096 message in
     let rec bounded remaining = function
-      | [] -> Ok { message; site; related }
+      | [] -> Ok { message; site; related; repair = None }
       | _ when remaining = 0 -> C.invalid "too many related diagnostic sites"
       | _ :: rest -> bounded (remaining - 1) rest
     in
@@ -44,19 +55,57 @@ module Diagnostic = struct
   let message t = t.message
   let site t = t.site
   let related t = t.related
+  let repair t = t.repair
+
+  let with_member_repair t ~replacement =
+    let identifier_start = function
+      | 'a' .. 'z' | 'A' .. 'Z' | '_' -> true
+      | _ -> false
+    in
+    let valid =
+      String.length replacement <= 64
+      && (not (String.is_empty replacement))
+      && identifier_start replacement.[0]
+      && String.for_all replacement ~f:(function
+        | '0' .. '9' -> true
+        | char -> identifier_start char)
+    in
+    if not valid
+    then C.invalid "invalid diagnostic member spelling"
+    else (
+      let range =
+        Option.bind t.site ~f:(fun site ->
+          match Site.projection site with
+          | None -> Some (Site.native site)
+          | Some (Authored_exact range) -> Some range
+          | Some (Approximate_declaration _ | External_origin _) -> None)
+      in
+      match range with
+      | Some range when Byte_range.start_byte range < Byte_range.end_byte range ->
+        Ok { t with repair = Some { Repair.range; replacement } }
+      | Some _ | None -> C.invalid "diagnostic repair requires an exact primary range")
+  ;;
 
   let to_json t =
     obj
       ([ "message", str t.message; "related", C.array Related.to_json t.related ]
-       @ C.optional_field "site" t.site Site.to_json)
+       @ C.optional_field "site" t.site Site.to_json
+       @ C.optional_field "member_replacement" t.repair (fun repair ->
+         str (Repair.replacement repair)))
   ;;
 
   let of_json json =
-    let* fields = C.fields ~allowed:[ "message"; "site"; "related" ] json in
+    let* fields =
+      C.fields ~allowed:[ "message"; "site"; "related"; "member_replacement" ] json
+    in
     let* message = field fields "message" (C.string ~max_bytes:4096) in
     let* site = opt fields "site" Site.of_json in
     let* related = field fields "related" (list ~max:32 Related.of_json) in
-    create ~message ~site ~related
+    let* replacement = opt fields "member_replacement" (C.string ~max_bytes:64) in
+    let* diagnostic = create ~message ~site ~related in
+    match replacement with
+    | None -> Ok diagnostic
+    | Some replacement -> with_member_repair diagnostic ~replacement
   ;;
 end
 

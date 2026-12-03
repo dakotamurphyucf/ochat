@@ -31,6 +31,10 @@ module Features : sig
       corresponding analyze/query or lexical/assistance handlers are installed. *)
   val semantic : string
 
+  (** Optional checked member repairs on Analyze responses. Also requires
+      the ordinary semantic feature; selection alone grants no source access. *)
+  val diagnostic_repairs : string
+
   (** Lexical scanning and early assistance may be installed independently.
       Neither feature implies a selected Build or semantic analysis. *)
   val lexical : string

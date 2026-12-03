@@ -46,6 +46,7 @@ let prepare_checked
       ~env
       ~contract
       ~checked_template
+      ~diagnostic_repairs
       ~template_limits
       ~checkpoint
   =
@@ -131,6 +132,7 @@ let prepare_checked
         (Sources.Document_context.Parsed_capture.input_sources capture_receipt)
       ~snapshot
       ~policy:owner.Owner.analysis_policy
+      ~diagnostic_repairs
       ~checkpoint
     |> Result.map_error ~f:Authoring_semantic_error.wire
   in
