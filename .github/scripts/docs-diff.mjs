@@ -43,6 +43,7 @@ export function isDocumentationCandidate(path) {
       .split("/")
       .some((part) => part === ".." || part === "." || part === "") &&
     (fingerprintOwners.has(path) ||
+      path === "desktop/README.md" ||
       (path.startsWith("docs-src/") &&
         path.endsWith(".md") &&
         !path.startsWith("docs-src/examples/")))

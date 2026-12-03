@@ -50,6 +50,7 @@ test("product, pinned native inputs and consumed contracts have scoped impact", 
     product: [
       "desktop/app.ml",
       "desktop/pins.json",
+      "desktop/README.md",
       "desktop/resources/App Icon.icns",
       "desktop/qualification.mjs",
       "desktop",
@@ -70,6 +71,12 @@ test("product, pinned native inputs and consumed contracts have scoped impact", 
   assert.equal(desktopImpact(undefined), "unknown");
   const documented = "lib/agent_client/authoring.mli";
   assert.equal(desktopImpact([documented], [documented]), "unrelated");
+  const desktopReadme = "desktop/README.md";
+  assert.equal(desktopImpact([desktopReadme], [desktopReadme]), "unrelated");
+  assert.equal(
+    desktopImpact([desktopReadme, "desktop/pins.json"], [desktopReadme]),
+    "product",
+  );
   const mixed = [
     cases.unknown[0],
     cases.product[0],

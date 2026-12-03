@@ -115,7 +115,7 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --output "$work/shell-fixture"
 ```
 
-CI routes desktop smoke and integrated profiles through the same producer. The integrated profile additionally requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. A draft or unrelated change does not run native desktop qualification.
+CI routes desktop smoke and integrated profiles through the same producer. The integrated profile additionally requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. Draft pull requests skip native desktop qualification. On ordinary pull requests, verified prose-only edits to this README use the documentation checks. Changes to the app, its resources or its package pins select desktop smoke.
 
 For focused Runtime hosts qualification, build the loopback fixture and run its service tests, then drive the same extracted package through the native pairing and review flow. The fixture uses synthetic credentials and an Embedded session that keeps running while a named host is inspected.
 

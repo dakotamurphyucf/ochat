@@ -98,6 +98,7 @@ function pathImpact(file, prose) {
   const components = file.split("/");
   if (components.some((part) => part === "" || part === "." || part === ".."))
     return "unknown";
+  if (file === "desktop/README.md" && prose.has(file)) return "unrelated";
   if (components[0] === "desktop") return "product";
   if (
     desktopPolicyFiles.has(file) ||
