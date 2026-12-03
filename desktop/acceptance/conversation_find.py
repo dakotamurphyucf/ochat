@@ -11,6 +11,7 @@ SECOND = "The other review"
 FIND = "Find in conversation"
 QUERY = "CAFÉ exact occurrence"
 ORIGINAL = "Café exact occurrence"
+DEVELOPER = "Read only the isolated acceptance fixture."
 OLD = "The earlier verified result"
 NEW = "The latest verified result"
 FOREIGN = "A different session result"
@@ -151,6 +152,11 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
                 mac.perform(button, "AXPress")
         wait(lambda: focused(mac, FIND, "AXTextField") and field_equals(mac, FIND, "AXTextField", ""),
              "Find from Recovery starts a fresh input", child)
+        set_field(mac, FIND, "AXTextField", DEVELOPER.upper())
+        wait(lambda: transcript_contains(mac, "1 matching message")
+             and find(mac, "Developer", "AXStaticText")
+             and find(mac, DEVELOPER, "AXStaticText"),
+             "the exact authorized canonical Developer message", child)
         mac.press(TITLE, "Close find")
 
         panel_key(mac, KEY_K, COMMAND)
@@ -195,7 +201,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
             raise RuntimeError("Find workflow did not join the real Embedded runtime")
         return {"contentSize": list(dimensions), "realEmbedded": True, "olderExactMatch": True,
                 "partialAndEmptyCounts": True, "staleRefresh": True, "retainedDraftSelectionAndReading": True,
-                "headerRecoveryAndLauncher": True, "isolatedOtherSession": True}
+                "headerRecoveryAndLauncher": True, "canonicalDeveloperMatch": True,
+                "isolatedOtherSession": True}
     except Exception:
         if child.poll() is None:
             mac.dump(TITLE)
