@@ -397,7 +397,6 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     Studio_file_view.component
       studio
       ~window
-      ~clock:env#mono_clock
       ~open_copy:(fun () -> Desktop_studio.pick_local studio window)
       graph
   in

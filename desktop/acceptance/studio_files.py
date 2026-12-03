@@ -19,7 +19,7 @@ DRAFT = "<developer>Keep this exact draft.</developer>\n"
 EXTERNAL = "<developer>Written by another editor.</developer>\n"
 FORM_FIELD = "File name"
 FILE_ACTIONS = "File actions"
-RETURN, SAVE, CLOSE, SPACE = 36, 1, 13, 49
+RETURN, SAVE, CLOSE, SPACE, KEY_X = 36, 1, 13, 49, 7
 
 
 def action(mac, child, label):
@@ -66,6 +66,9 @@ def exercise_files(mac, child, folder, output, width):
     wait(lambda: session.focused(mac, FORM_FIELD, "AXTextField"), "new file name focus", child)
     with session.retained(mac, mac.wait_find(TITLE, FORM_FIELD, "AXTextField")) as field:
         Selection(mac).expect(field, "Untitled", 0, len("Untitled"))
+    panel_key(mac, KEY_X)
+    wait(lambda: session.field_equals(mac, FORM_FIELD, "AXTextField", "x.chatmd"),
+         "typing replaces the selected basename and keeps the suffix", child)
     form_name(mac, "existing.chatmd")
     library.press(mac, child, "Create and open")
     wait(lambda: session.transcript_contains(mac, "This name already exists"),
@@ -97,7 +100,18 @@ def exercise_files(mac, child, folder, output, width):
     check_editor(DRAFT)
     action(mac, child, "Rename…")
     wait(lambda: session.focused(mac, FORM_FIELD, "AXTextField"), "rename field focus", child)
+    with session.retained(mac, mac.wait_find(TITLE, FORM_FIELD, "AXTextField")) as field:
+        Selection(mac).expect(field, "draft", 0, len("draft"))
     screenshot(mac, output / "rename.png", title=TITLE)
+    panel_key(mac, KEY_X)
+    wait(lambda: session.field_equals(mac, FORM_FIELD, "AXTextField", "x.chatmd"),
+         "the renamed basename draft", child)
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not find(mac, FORM_FIELD, "AXTextField"), "the cancelled rename", child)
+    check_editor(DRAFT)
+    assert member.read_bytes() == SAVED.encode("utf-8")
+    action(mac, child, "Rename…")
+    wait(lambda: session.focused(mac, FORM_FIELD, "AXTextField"), "reopened rename focus", child)
     form_name(mac, "renamed.chatmd")
     library.press(mac, child, "Rename")
     wait(lambda: (folder / "renamed.chatmd").is_file(), "the committed renamed file", child)

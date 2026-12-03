@@ -9,7 +9,6 @@ module Edits = Studio_file_edit
 module Review = Edits.Review
 module Files = Docs.Files
 module Input = Gpuio_eio.Text_input
-module Scope = Gpuio_eio.Scope
 module Var = Bonsai.Cont.Expert.Var
 module Effect = Bonsai.Effect
 module Cont = Bonsai.Cont
@@ -32,6 +31,7 @@ type form =
   ; initial : string
   ; mutable text : string
   ; mutable busy : bool
+  ; mutable awaiting_initial_focus : bool
   ; mutable issue : string option
   }
 
@@ -96,16 +96,66 @@ let submit studio forms form text =
      | Rename (tab, _) -> Studio.rename_chatmd studio ~tab name ~on_result)
 ;;
 
-let render_form studio forms form editor ~compact =
+let observe_name window forms form snapshot =
+  let open Effect.Let_syntax in
+  let%bind selection =
+    Effect.of_thunk (fun () ->
+      if (not (active forms form)) || form.busy
+      then None
+      else (
+        let text = Text_input.Snapshot.text snapshot in
+        let composing = Option.is_some (Text_input.Snapshot.composition snapshot) in
+        if (not composing) && not (String.equal form.text text)
+        then (
+          form.text <- text;
+          form.issue <- None;
+          Var.set forms (Some form));
+        if form.awaiting_initial_focus && Text_input.Snapshot.focused snapshot
+        then (
+          form.awaiting_initial_focus <- false;
+          let cursor = Text_input.Snapshot.selection snapshot in
+          if
+            (not composing)
+            && String.equal form.initial text
+            && Int.equal (Text_input.Selection.anchor cursor) 0
+            && Int.equal (Text_input.Selection.head cursor) 0
+          then (
+            let head = String.length text - String.length ".chatmd" in
+            Some (Text_input.Selection.create ~anchor:0 ~head |> Or_error.ok_exn))
+          else None)
+        else None))
+  in
+  match selection with
+  | None -> Effect.Ignore
+  | Some selection ->
+    (* The first focus observation contains the mounted node generation. Keep
+       the initial bytes and guard the native selection against intervening edits. *)
+    let command =
+      Text_input.Command.Replace
+        { text = form.initial
+        ; selection = Select selection
+        ; undo = Record
+        ; if_revision = Some (Text_input.Snapshot.revision snapshot)
+        }
+    in
+    Effect.map
+      (Gpuio_eio.App.Window.Expert.editor_command window snapshot command)
+      ~f:ignore
+;;
+
+let render_form studio ~window forms form editor ~compact =
   let title, confirm_label =
     match form.operation with
     | Create _ -> "New ChatMD file", "Create and open"
     | Rename _ -> "Rename ChatMD file", "Rename"
   in
   let issue =
-    Option.first_some
-      form.issue
-      (Result.error (name form) |> Option.map ~f:Error.to_string_hum)
+    if String.equal form.initial form.text
+    then form.issue
+    else
+      Option.first_some
+        form.issue
+        (Result.error (name form) |> Option.map ~f:Error.to_string_hum)
   in
   let content =
     View.column
@@ -113,19 +163,10 @@ let render_form studio forms form editor ~compact =
       ([ Theme.text ~size:13. ~weight:600 "File name"
        ; Input.view
            editor
-           ~initial_text:form.initial
+           ~initial_text:form.text
            ~style:(New_session.input_style ~compact)
            ~on_event:(function
-           | Text_input.Event.Changed snapshot
-             when active forms form
-                  && (not form.busy)
-                  && Option.is_none (Text_input.Snapshot.composition snapshot) ->
-             Effect.of_thunk (fun () ->
-               if active forms form
-               then (
-                 form.text <- Text_input.Snapshot.text snapshot;
-                 form.issue <- None;
-                 Var.set forms (Some form)))
+           | Text_input.Event.Changed snapshot -> observe_name window forms form snapshot
            | _ -> Effect.Ignore)
        ]
        @ Option.to_list (Option.map issue ~f:(Theme.text ~tone:Attention ~size:12.)))
@@ -266,7 +307,14 @@ let controls studio forms serial ~open_copy =
       then (
         Int.incr serial;
         let form =
-          { id = !serial; operation; initial; text = initial; busy = false; issue = None }
+          { id = !serial
+          ; operation
+          ; initial
+          ; text = initial
+          ; busy = false
+          ; issue = None
+          ; awaiting_initial_focus = true
+          }
         in
         if mounted studio form then Var.set forms (Some form)))
   in
@@ -327,44 +375,7 @@ let controls studio forms serial ~open_copy =
   , Command.Registry.create commands |> Or_error.ok_exn )
 ;;
 
-let await request =
-  let promise, resolve = Eio.Promise.create () in
-  Effect.Expert.handle (Effect.map request ~f:(Eio.Promise.resolve resolve));
-  Eio.Promise.await promise
-;;
-
-let select_basename window clock forms form input =
-  Effect.of_thunk (fun () ->
-    ignore
-      (Scope.start
-         (Gpuio_eio.App.Window.scope window)
-         ~f:(fun () ->
-           let rec mount remaining =
-             if active forms form && remaining > 0
-             then (
-               match await (Input.read_snapshot input) with
-               | Ok snapshot
-                 when Text_input.Snapshot.focused snapshot
-                      && String.equal form.initial (Text_input.Snapshot.text snapshot)
-                      && Option.is_none (Text_input.Snapshot.composition snapshot) ->
-                 let head = String.length form.initial - String.length ".chatmd" in
-                 let selection =
-                   Text_input.Selection.create ~anchor:0 ~head |> Or_error.ok_exn
-                 in
-                 ignore (await (Input.select input selection) : (_, _) Result.t)
-               | Ok snapshot
-                 when not (String.equal form.initial (Text_input.Snapshot.text snapshot))
-                 -> ()
-               | Ok _ | Error _ ->
-                 Eio.Time.Mono.sleep clock 0.025;
-                 mount (remaining - 1))
-           in
-           mount 30)
-         ~on_result:(fun _ -> Effect.Ignore)
-       : _ Or_error.t))
-;;
-
-let component studio ~window ~clock ~open_copy graph =
+let component studio ~window ~open_copy graph =
   let open Cont.Let_syntax in
   let forms = Var.create None in
   let serial = ref 0 in
@@ -403,23 +414,6 @@ let component studio ~window ~clock ~open_copy graph =
         Input.create window ~config ~on_submit graph)
       graph
   in
-  let ready =
-    let%arr current = current
-    and inputs = inputs in
-    Option.bind current ~f:(fun form -> Option.some_if (Map.mem inputs form.id) form.id)
-  in
-  let on_ready =
-    let%arr current = current
-    and inputs = inputs in
-    function
-    | Some id ->
-      (match current, Map.find inputs id with
-       | Some form, Some input when Int.equal form.id id ->
-         select_basename window clock forms form input
-       | _ -> Effect.Ignore)
-    | None -> Effect.Ignore
-  in
-  Cont.Edge.on_change ready ~equal:[%equal: int option] ~callback:on_ready graph;
   let%arr current = current
   and inputs = inputs
   and _studio = Studio.changes studio
@@ -430,7 +424,7 @@ let component studio ~window ~clock ~open_copy graph =
         match current with
         | Some form ->
           Option.map (Map.find inputs form.id) ~f:(fun input ->
-            render_form studio forms form input ~compact)
+            render_form studio ~window forms form input ~compact)
         | None ->
           let edit = Studio.file_edits studio in
           Option.map (Edits.review edit) ~f:(fun review ->
