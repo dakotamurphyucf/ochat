@@ -197,6 +197,25 @@ let live_workflow () =
         Eio.Promise.await entered;
         Eio.Promise.await woke;
         let operation = admitted_operation service in
+        let selected = Controller.Selected.acquire controller ~binding:service |> ok in
+        expect_code
+          Conflict
+          (Controller.Selected.write
+             selected
+             (Stop_gracefully { generation = operation.generation + 1 }));
+        let stopped =
+          Controller.Selected.write
+            selected
+            (Stop_gracefully { generation = operation.generation })
+          |> ok
+          |> await service
+          |> accepted
+        in
+        [%test_eq: P.Session.desired_state] stopped.desired_state Stopped;
+        [%test_eq: P.Id.Operation.t]
+          (Option.value_exn stopped.active_operation).id
+          operation.id;
+        [%test_eq: int] !calls 1;
         expect_code
           Conflict
           (Controller.cancel
@@ -795,6 +814,7 @@ let selected_pending_workflow () =
        let goal_writes = ref 0 in
        let run_reads = ref 0 in
        let organization_writes = ref 0 in
+       let stop_writes = ref 0 in
        peer.on_forward
        <- (function
             | Protocol_initialize request when !narrow ->
@@ -818,7 +838,9 @@ let selected_pending_workflow () =
                       { initialized.principal with
                         scopes =
                           Set.remove
-                            (Set.remove initialized.principal.scopes Manage_organization)
+                            (Set.remove
+                               (Set.remove initialized.principal.scopes Stop_sessions)
+                               Manage_organization)
                             View_security_state
                       }
                     in
@@ -841,6 +863,9 @@ let selected_pending_workflow () =
             | Session_configuration_get _ when !hold_read ->
               Eio.Promise.resolve configuration_held ();
               Eio.Promise.await release_configuration;
+              forward ()
+            | Session_stop _ ->
+              Int.incr stop_writes;
               forward ()
             | Session_update_organization _ ->
               Int.incr organization_writes;
@@ -1044,6 +1069,12 @@ let selected_pending_workflow () =
          expect_code Permission_denied (Selected.can_write current update);
          expect_code Permission_denied (Selected.write current update);
          [%test_eq: int] !organization_writes 0;
+         let stop =
+           Commands.Stop_gracefully { generation = Selected.generation current }
+         in
+         expect_code Permission_denied (Selected.can_write current stop);
+         expect_code Permission_denied (Selected.write current stop);
+         [%test_eq: int] !stop_writes 0;
          let token =
            Binding.read binding |> Option.value_exn |> State.pending |> List.hd_exn
          in

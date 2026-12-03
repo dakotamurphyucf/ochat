@@ -52,6 +52,7 @@ module Selected_session : sig
   val write : ?feature:string -> unit -> access
   val permission : access
   val organize : access
+  val stop : access
 
   val create
     :  connection

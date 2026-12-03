@@ -148,14 +148,12 @@ let context_button state ~window (context : Workbench.context) =
     @ List.map (Option.to_list unavailable) ~f:(fun (_, recovery) ->
       let label, on_press =
         match recovery with
-        | State.Retry_selection -> "Try again", (fun () -> State.select_current state ~window)
-        | State.Reselect_in_library -> "Select in Library", (fun () -> context.navigate Library)
+        | State.Retry_selection ->
+          "Try again", fun () -> State.select_current state ~window
+        | State.Reselect_in_library ->
+          "Select in Library", fun () -> context.navigate Library
       in
-      Desktop_theme.button
-        ~compact:(Workbench.Layout.compact layout)
-        ~label
-        ~on_press
-        ())
+      Desktop_theme.button ~compact:(Workbench.Layout.compact layout) ~label ~on_press ())
   in
   { Workbench.title = "Conversation"
   ; body =
@@ -279,7 +277,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
            then
              Option.map editor ~f:(fun editor () -> ignore_result (Input.submit editor))
            else None)
-      ; cancel = action Mounted.can_cancel Mounted.cancel
+      ; cancel = Mounted.cancel_action mounted
       ; start = action Mounted.can_start Mounted.start
       ; reconnect =
           action
@@ -359,6 +357,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~composer
       ~input:(Mounted.input_presentation mounted)
       ~actions
+      ?stop_session:(Mounted.stop_action mounted)
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
       ~edit_history:(Mounted.history_edit_action mounted)
@@ -575,7 +574,13 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           match State.last_route t with
           | Studio _ -> Studio_editor_view.close_sheet (State.studio t) ~compact
           | Conversation _ | Selected_conversation _ ->
-            Option.first_some (history_sheet ~compact) (pending_sheet ~compact)
+            let stop =
+              Option.bind (State.mounted t) ~f:(fun mounted ->
+                Mounted.stop_review mounted ~compact)
+            in
+            Option.first_some
+              stop
+              (Option.first_some (history_sheet ~compact) (pending_sheet ~compact))
           | Library | Runtime_hosts -> None
         in
         (match route_sheet with

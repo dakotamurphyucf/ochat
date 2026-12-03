@@ -19,6 +19,7 @@ type _ read =
 
 type _ write =
   | Start : { queue_if_limited : bool } -> P.Session.t write
+  | Stop_gracefully : { generation : int } -> P.Session.t write
   | Cancel_operation :
       { generation : int
       ; operation_id : P.Id.Operation.t

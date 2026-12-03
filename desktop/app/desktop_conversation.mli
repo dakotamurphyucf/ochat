@@ -105,7 +105,7 @@ val observe_draft
 
 val submit : t -> Input.Submission.t -> window:Gpuio_eio.App.Window.t -> Workbench.action
 val start : t -> Workbench.action
-val cancel : t -> Workbench.action
+val cancel_action : t -> (unit -> Workbench.action) option
 val reattach : t -> Workbench.action
 val reconcile : t -> Workbench.action
 val read_older : t -> Workbench.action
@@ -141,3 +141,5 @@ val dismiss_history : t -> Desktop_history_review.t -> Workbench.action
 val save_history : t -> Desktop_history_review.t -> text:string -> Workbench.action
 val check_history_receipt : t -> Desktop_history_review.t -> Workbench.action
 val continue_history : t -> (unit -> Workbench.action) option
+val stop_action : t -> (unit -> Workbench.action) option
+val stop_review : t -> compact:bool -> Workbench.action Gpuio.View.t option

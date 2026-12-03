@@ -753,9 +753,11 @@ let start_on t ~request_on ?idempotency_key ~queue_if_limited () =
 
 let start t ~queue_if_limited = start_on t ~request_on:(request t) ~queue_if_limited ()
 
-let stop t ~mode =
+let stop_on t ~request_on ?idempotency_key ~mode () =
   mutation_command
     t
+    ~request_on
+    ?idempotency_key
     (fun idempotency_key ->
        Session_stop
          { session_id = t.session_id
@@ -767,6 +769,8 @@ let stop t ~mode =
       | Session_stop result -> Ok result.session
       | _ -> Error (Agent_protocol.Error.invalid_request "unexpected session.stop result"))
 ;;
+
+let stop t ~mode = stop_on t ~request_on:(request t) ~mode ()
 
 let send_message_on
       ?idempotency_key
@@ -1479,7 +1483,8 @@ module Selected = struct
     let open Result.Let_syntax in
     let%bind () =
       match command with
-      | Cancel_operation { generation; _ } when not (Int.equal generation t.generation) ->
+      | (Stop_gracefully { generation } | Cancel_operation { generation; _ })
+        when not (Int.equal generation t.generation) ->
         Error
           (P.Error.create
              Conflict
@@ -1490,6 +1495,7 @@ module Selected = struct
     in
     let access =
       match command with
+      | Stop_gracefully _ -> Lane.stop
       | Respond_permission _ -> Lane.permission
       | Update_organization _ -> Lane.organize
       | Start _
@@ -1563,6 +1569,16 @@ module Selected = struct
     match command with
     | Start { queue_if_limited } ->
       start_on t.handle ~request_on ~idempotency_key ~queue_if_limited ()
+    | Stop_gracefully { generation } ->
+      let%bind.Result session =
+        stop_on t.handle ~request_on ~idempotency_key ~mode:Graceful ()
+      in
+      if
+        P.Id.Session.equal session.id (P.Session_ref.session_id t.reference)
+        && Int.equal session.generation generation
+        && P.Session.equal_desired_state session.desired_state Stopped
+      then Ok session
+      else Error (P.Error.invalid_request "unexpected graceful stop result")
     | Cancel_operation { operation_id; _ } ->
       cancel_operation_with_guard
         t.handle

@@ -78,6 +78,7 @@ and t =
   ; mutable history_page : C.Session_handle.history_page option
   ; mutable history_reveal : P.History.Window_request.anchor option
   ; mutable history_pending : bool
+  ; lifecycle : Desktop_lifecycle_control.t
   ; input_workflow : Input_workflow.t
   ; configuration : Desktop_configuration.t
   }
@@ -130,6 +131,7 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
     ; history_page = None
     ; history_reveal = None
     ; history_pending = false
+    ; lifecycle = Desktop_lifecycle_control.create ()
     ; input_workflow = Input_workflow.create ()
     ; configuration = Desktop_configuration.mount owned.configuration_owner
     }
@@ -713,31 +715,38 @@ let start t =
     ~f:Fn.id
 ;;
 
-let cancel t =
-  let exact = active_operation t in
-  Effect.bind
-    (Effect.of_thunk (fun () ->
-       match exact with
-       | Some (generation, operation_id) when current t && can_cancel t ->
-         t.owned.cancelling <- true;
-         publish t;
-         offer
-           t
-           ~retain:true
-           ~request:(fun local ~view ->
-             Desktop_session.selected
-               local
-               ~view
-               (C.Reconnect.Selected.Cancel_operation { generation; operation_id }))
-           ~deliver:(fun result ->
-             t.owned.cancelling <- false;
-             handle_outcome
-               t.owned
-               ~title:"Cancellation outcome"
-               ~accepted:(Desktop_session.note_session (local t))
-               result)
-       | _ -> Effect.Ignore))
-    ~f:Fn.id
+let cancel_action t =
+  Option.bind (active_operation t) ~f:(fun (generation, operation_id) ->
+    let still_current () =
+      current t
+      && can_cancel t
+      && Option.exists (active_operation t) ~f:(fun (now, id) ->
+        Int.equal now generation && P.Id.Operation.equal id operation_id)
+    in
+    Option.some_if (still_current ()) (fun () ->
+      Effect.bind
+        (Effect.of_thunk (fun () ->
+           if not (still_current ())
+           then Effect.Ignore
+           else (
+             t.owned.cancelling <- true;
+             publish t;
+             offer
+               t
+               ~retain:true
+               ~request:(fun local ~view ->
+                 Desktop_session.selected
+                   local
+                   ~view
+                   (C.Reconnect.Selected.Cancel_operation { generation; operation_id }))
+               ~deliver:(fun result ->
+                 t.owned.cancelling <- false;
+                 handle_outcome
+                   t.owned
+                   ~title:"Cancellation outcome"
+                   ~accepted:(Desktop_session.note_session (local t))
+                   result))))
+        ~f:Fn.id))
 ;;
 
 let reattach t =
@@ -1117,3 +1126,5 @@ let dismiss_history t = Desktop_history_workflow.dismiss (input_access t)
 let save_history t = Desktop_history_workflow.save (input_access t)
 let check_history_receipt t = Desktop_history_workflow.check (input_access t)
 let continue_history t = Desktop_history_workflow.continuation (input_access t)
+let stop_action t = Desktop_lifecycle_control.action t.lifecycle (input_access t)
+let stop_review t = Desktop_lifecycle_control.review t.lifecycle (input_access t)

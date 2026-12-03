@@ -278,7 +278,8 @@ def qualify_archive(mac, child, run_dir, name):
 
     archive_restore("Loaded", exercise_cancel=True)
     archive_restore("Retained")
-    manage("Resume eligibility")
+    press(mac, child, f"Review resume eligibility for {name}")
+    press(mac, child, "Resume eligibility")
     confirm("Resume eligibility")
     pointer_press(mac, child, "Allow resume")
     session.wait(lambda: session.enabled_button(mac, name)

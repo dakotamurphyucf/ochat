@@ -7,6 +7,7 @@ module Mutation : sig
     | Attach
     | Guarded_attach
     | Start
+    | Stop
     | Send
     | Cancel
     | Detach
