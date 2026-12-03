@@ -60,6 +60,9 @@
   gpuio.protocol
   bonsai
   uri
+  ochat.agent_session
+  ochat.document_schema
+  ochat.history_chatmd
   agent_client
   agent_protocol
   ochat_desktop_session

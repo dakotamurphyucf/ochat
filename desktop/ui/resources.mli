@@ -30,6 +30,8 @@ module Icon : sig
     | Link
     | Key_round
     | History
+    | File_text
+    | Download
     | Power
     | Arrow_right
     | Shield_alert

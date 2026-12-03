@@ -25,6 +25,7 @@ type form =
   ; return_to : page option
   ; authority : Authority.t
   ; mutable error : P.Error.t option
+  ; mutable exported : bool
   ; mutable working : bool
   ; mutable pending : Authority.pending option
   ; members : P.Session_catalog.t Library_pages.t
@@ -225,6 +226,7 @@ let activate_on t ~authority ~still_selected ~return_to page =
                   ; page
                   ; return_to
                   ; authority
+                  ; exported = false
                   ; error = None
                   ; working = false
                   ; pending = None
@@ -441,4 +443,65 @@ let submit t form ~name ~tags =
            let authority = Authority.restrict form.authority ~current in
            run t form (fun () ->
              M.execute authority ~clock:(Eio.Stdenv.clock t.clock) request))))
+;;
+
+let exported form = form.exported
+
+let export t form ~window =
+  let open Effect.Let_syntax in
+  let%bind selected =
+    Effect.of_thunk (fun () ->
+      match form.page with
+      | Manage row
+        when same_form t form
+             && shown t form
+             && (not (in_flight t))
+             && allows form P.Scope.View_session_transcript ->
+        form.working <- true;
+        form.exported <- false;
+        form.error <- None;
+        t.changed ();
+        Some (row, t.view_token)
+      | _ -> None)
+  in
+  match selected with
+  | None -> Effect.Ignore
+  | Some (row, token) ->
+    let current () =
+      phys_equal token t.view_token
+      && same_form t form
+      && shown t form
+      && Scope.is_active (Gpuio_eio.App.Window.scope window)
+    in
+    let finish outcome =
+      if same_form t form
+      then (
+        form.working <- false;
+        if current ()
+        then (
+          match outcome with
+          | Ok exported -> form.exported <- exported
+          | Error error -> form.error <- Some error)
+        else if not t.panel_open
+        then t.form <- None;
+        t.changed ())
+    in
+    let%bind choice = Library_transcript.choose window in
+    Effect.of_thunk (fun () ->
+      match choice with
+      | Error error -> finish (Error error)
+      | Ok None -> finish (Ok false)
+      | Ok (Some _) when not (current ()) -> finish (Ok false)
+      | Ok (Some destination) ->
+        let authority = Authority.restrict form.authority ~current in
+        let f () = Library_transcript.save authority ~env:t.clock ~row ~destination in
+        let on_result result =
+          Effect.of_thunk (fun () ->
+            match result with
+            | Ok result -> finish (Result.map result ~f:(fun () -> true))
+            | Error _ -> finish (Error (failure "The export did not finish.")))
+        in
+        (match Scope.start t.scope ~f ~on_result with
+         | Ok _ -> ()
+         | Error _ -> finish (Error (failure "The app is closing."))))
 ;;
