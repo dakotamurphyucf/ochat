@@ -84,7 +84,9 @@ independent Embedded provider fixture. It opens local and named conversations
 through Sessions and sends real requests. It follows Back and Forward between
 two approvals for the same session to check that each keeps its own draft.
 It drops the physical connection and verifies that Reconnect rechecks the
-original approval before restoring the conversation. It replaces a named
+original approval before restoring the conversation. Manage connection opens
+the original saved approval in Runtime hosts and Back returns to the same
+disconnected conversation. It replaces a named
 approval while its connection is open and again while only Library search is
 visible. It also reopens the retained read-only conversation to check that its
 daemon operation completed after OChat quit. The output contains window

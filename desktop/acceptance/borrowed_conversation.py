@@ -58,8 +58,11 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             dimensions[name] = list(bounds)
         screenshot(mac, run_dir / f"{name}.png", title=TITLE)
 
-    def host(name):
-        in_sidebar(mac, child, "Sessions")
+    def host(name, *, in_library=False):
+        if not in_library:
+            in_sidebar(mac, child, "Sessions")
+        wait(lambda: session.find(mac, "Runtime host", "AXPopUpButton"),
+             "the saved runtime choices in Library", child)
         activate(mac, "Runtime host", "AXPopUpButton")
 
         def choose_current_option():
@@ -92,10 +95,11 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         else:
             wait(lambda: contains(mac, HOST), "the native Conversation runtime host", child)
 
-    def open_named_session(name=HOST, *, readonly=False):
-        host(name)
+    def open_named_session(name=HOST, *, readonly=False, in_library=False):
+        host(name, in_library=in_library)
         press(mac, child, REMOTE)
-        wait(lambda: contains(mac, REMOTE), "the exact named conversation", child)
+        wait(lambda: contains(mac, REMOTE) and enabled(mac, "Session inspector"),
+             "the exact named conversation", child)
         if readonly:
             wait(lambda: not session.find(mac, "Message", "AXTextArea")
                  and not enabled(mac, "Send"), "read-only composition", child)
@@ -119,11 +123,11 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         return session.field_equals(mac, "Message", "AXTextArea", text)
 
     def history_way(direction, expected_draft):
-        press(mac, child, direction)
+        in_sidebar(mac, child, direction)
         wait(lambda: session.find(mac, "Search this runtime", "AXTextField")
              and not session.find(mac, "Message", "AXTextArea"),
              "the intervening Library route", child)
-        press(mac, child, direction)
+        in_sidebar(mac, child, direction)
         wait(lambda: contains(mac, REMOTE) and draft(expected_draft),
              "the exact approval's Conversation history and draft", child)
 
@@ -216,6 +220,17 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              and not contains(mac, "Borrowed host completed operation 1."),
              "a physical link failure withholds the conversation", child, timeout=30)
         capture("disconnected-conversation")
+        press(mac, child, "Manage connection")
+        wait(lambda: contains(mac, HOST) and enabled(mac, "Forget profile")
+             and contains(mac, "Reconnect to verify access to this saved runtime."),
+             "the original saved profile's native connection details", child)
+        capture("managed-original-runtime")
+        in_sidebar(mac, child, "Go back")
+        wait(lambda: enabled(mac, "Reconnect")
+             and contains(mac, f"Reconnect to {HOST} to view this conversation.")
+             and not session.find(mac, "Message", "AXTextArea")
+             and not contains(mac, "Borrowed host completed operation 1."),
+             "Back returns to the same disconnected and fenced conversation", child)
         set_online(True)
         assert not session.find(mac, "Message", "AXTextArea")
         press(mac, child, "Reconnect")
@@ -256,7 +271,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         mac = Mac(child.pid, child)
         # This fresh process has no borrowed Conversation. Only the visible
         # Library owns this read access and must stop displaying it when idle.
-        host(HOST)
+        host(HOST, in_library=True)
         query = "Borrowed host completed operation 1"
         session.set_field(mac, "Search this runtime", "AXTextField", query)
         panel_key(mac, session.RETURN)
@@ -270,7 +285,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              and not contains(mac, "Borrowed host completed operation 1."),
              "a quiet Library-only revocation retires search results and preview", child, timeout=5)
         capture("library-after-revocation")
-        open_named_session(readonly=True)
+        open_named_session(readonly=True, in_library=True)
         wait(lambda: contains(mac, "Borrowed host completed operation 2."),
              "the independently owned remote turn completed after app Quit", child, timeout=25)
         capture("retained-after-quit")
@@ -293,6 +308,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "requestedContentSize": list(size), "windowDimensions": dimensions,
         "guardedBorrowedCreateAndOpen": True, "localTurnAndDraft": True,
         "physicalLinkLossAndExplicitReconnect": True, "liveRevocationAndFreshReader": True,
+        "manageOriginalProfileAndReturn": True,
         "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
         "borrowedOperationSurvivedQuit": True,
     }

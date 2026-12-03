@@ -29,6 +29,7 @@ type actions =
   ; cancel : (unit -> Workbench.action) option
   ; start : (unit -> Workbench.action) option
   ; reconnect : (unit -> Workbench.action) option
+  ; manage_connection : (unit -> Workbench.action) option
   ; reconcile : (unit -> Workbench.action) option
   ; load_older : (unit -> Workbench.action) option
   ; jump_to_latest : (unit -> Workbench.action) option

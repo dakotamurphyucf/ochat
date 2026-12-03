@@ -239,7 +239,7 @@ let exact_editors state window changes graph =
     graph
 ;;
 
-let conversation t window reference (context : Workbench.context) resources editors =
+let conversation t hosts window reference (context : Workbench.context) resources editors =
   let module Conversation = Ochat_desktop_conversation.Conversation_view in
   let active =
     if Workbench.Route.equal context.route (State.last_route t)
@@ -282,6 +282,16 @@ let conversation t window reference (context : Workbench.context) resources edit
                Mounted.can_reattach mounted
                || Mounted.needs_reopen (Mounted.owner mounted))
             (State.reconnect t)
+      ; manage_connection =
+          action
+            (fun mounted -> Option.is_some (State.named_profile t mounted))
+            (fun mounted ->
+               Effect.bind
+                 (Effect.of_thunk (fun () -> State.named_profile t mounted))
+                 ~f:(function
+                   | None -> Effect.Ignore
+                   | Some profile ->
+                     Desktop_hosts.review_saved hosts profile ~navigate:context.navigate))
       ; reconcile = action Mounted.can_reconcile Mounted.reconcile
       ; load_older = action Mounted.can_read_older Mounted.read_older
       ; jump_to_latest =
@@ -424,7 +434,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       ; conversation =
           Some
             (fun reference context ->
-              conversation t window reference context resources editors)
+              conversation t hosts window reference context resources editors)
       ; studio = None
       ; runtime_hosts =
           Some

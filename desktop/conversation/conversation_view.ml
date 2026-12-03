@@ -28,6 +28,7 @@ type actions =
   ; cancel : (unit -> Workbench.action) option
   ; start : (unit -> Workbench.action) option
   ; reconnect : (unit -> Workbench.action) option
+  ; manage_connection : (unit -> Workbench.action) option
   ; reconcile : (unit -> Workbench.action) option
   ; load_older : (unit -> Workbench.action) option
   ; jump_to_latest : (unit -> Workbench.action) option
@@ -677,12 +678,20 @@ let composer_shelf
     then Option.to_list connection
     else List.filter_opt [ connection; notice; operation_notice ]
   in
-  let reconnect =
-    if fenced && can_reconnect
+  let recovery =
+    if fenced
     then
-      Option.map (available "Reconnect" actions.reconnect) ~f:(fun button ->
-        View.row ~style:(style [ Justify_content End ]) [ button ])
-    else None
+      List.filter_opt
+        [ available "Manage connection" actions.manage_connection
+        ; (if can_reconnect then available "Reconnect" actions.reconnect else None)
+        ]
+    else []
+  in
+  let recovery =
+    match recovery with
+    | [] -> []
+    | buttons ->
+      [ View.row ~style:(style [ Wrap Wrap; Gap (px 5.); Justify_content End ]) buttons ]
   in
   let help =
     if compact || (not writable) || Option.is_none actions.submit
@@ -711,7 +720,7 @@ let composer_shelf
         (style [ Width (pc 100.); Max_width (px 725.); Gap (px 7.); Min_width (px 0.) ])
       (Option.to_list status
        @ List.map notices ~f:notice_view
-       @ Option.to_list reconnect
+       @ recovery
        @ [ box ]
        @ help)
   in

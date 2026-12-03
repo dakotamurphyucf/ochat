@@ -576,6 +576,12 @@ let named_destination t =
   | Library | Runtime_hosts | Studio _ | Conversation _ | Selected_conversation _ -> None
 ;;
 
+let named_profile t mounted =
+  Option.filter (named_destination t) ~f:(fun target ->
+    current_session t mounted && Borrowed.is_current t.borrowed target)
+  |> Option.map ~f:(fun target -> Borrowed_host.profile target.host)
+;;
+
 let shown_named t =
   Option.bind (named_destination t) ~f:(fun target ->
     Option.map (active t target.reference) ~f:(fun mounted -> target.host, mounted))
@@ -658,6 +664,17 @@ let verify_generation expected session =
     else Error (session_changed ())
 ;;
 
+let named_generation_matches session generation =
+  Result.is_ok (verify_generation (Some generation) session)
+  || (Option.exists
+        (Desktop_session.state session)
+        ~f:Controller.State.can_reconnect_verified
+      && Option.exists
+           (Controller.observed_incarnation (Desktop_session.controller session))
+           ~f:(fun observed ->
+             Int.equal generation (P.Session_lifecycle.Expected.generation observed)))
+;;
+
 let mount_named t ~window (destination : Borrowed.destination) =
   let { Borrowed.host; reference; generation } = destination in
   let still_selecting () =
@@ -682,9 +699,7 @@ let mount_named t ~window (destination : Borrowed.destination) =
                    ~title:"Named session unavailable"
                    (P.Error.invalid_request "Select this session again in Library.")
                | Some owned
-                 when Result.is_ok
-                        (verify_generation (Some generation) (Conversation.session owned))
-                 ->
+                 when named_generation_matches (Conversation.session owned) generation ->
                  mount_owner
                    ~borrowed:host
                    t
