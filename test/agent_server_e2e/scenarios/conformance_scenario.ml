@@ -216,7 +216,7 @@ let stop_daemon env daemon =
   | None -> ignore (Daemon_process.stop daemon ~env ~grace_seconds:1.)
 ;;
 
-let with_daemon ?(environment_overrides = []) ~sw env fixture f =
+let with_daemon ?(environment_overrides = []) ?(readiness_seconds = 5.) ~sw env fixture f =
   let daemon =
     Daemon_process.start_with_environment_overrides
       ~sw
@@ -226,7 +226,7 @@ let with_daemon ?(environment_overrides = []) ~sw env fixture f =
       ~config_path:(Config_fixture.config_path fixture)
   in
   let health =
-    match Daemon_process.wait_ready daemon ~env ~timeout_seconds:5. with
+    match Daemon_process.wait_ready daemon ~env ~timeout_seconds:readiness_seconds with
     | Ok health -> health
     | Error error -> readiness_failure daemon error
   in
@@ -2523,7 +2523,11 @@ module Configuration_options = Configuration_options_conformance.Make (struct
     type nonrec client = client
 
     let fixture = fixture
-    let with_daemon = with_daemon
+
+    let with_daemon ?environment_overrides ~sw env fixture f =
+      with_daemon ?environment_overrides ~sw env fixture f
+    ;;
+
     let embedded_options = embedded_options
     let embedded_daemon_options = embedded_daemon_options
     let http_connection = http_connection
@@ -4226,10 +4230,23 @@ let test_goal_operator_input env environment =
       retained
       ~expires_at:(Some expiry);
     Eio.Switch.run (fun sw ->
-      with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
-        Goal_input_conformance.check_expired_receipt ~sw ~env fixture request;
-        Goal_input_conformance.check_legacy ~sw ~env fixture retained;
-        Goal_input_conformance.check_reopened_receipt ~sw ~env fixture retained original));
+      (* This restart replays two complete governed Turn journals and their
+         accounting before opening either transport. *)
+      with_daemon
+        ~sw
+        env
+        fixture
+        ~environment_overrides
+        ~readiness_seconds:15.
+        (fun _daemon _health ->
+           Goal_input_conformance.check_expired_receipt ~sw ~env fixture request;
+           Goal_input_conformance.check_legacy ~sw ~env fixture retained;
+           Goal_input_conformance.check_reopened_receipt
+             ~sw
+             ~env
+             fixture
+             retained
+             original));
     if not (Int.equal (Support.Background_provider.request_count provider) 2)
     then fail "receipt-only process reopen invoked the provider")
 ;;
