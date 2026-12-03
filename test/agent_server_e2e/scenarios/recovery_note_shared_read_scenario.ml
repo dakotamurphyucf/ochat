@@ -74,9 +74,12 @@ let run env environment =
        in
        let selection_live = ref true in
        let retire_on_reply = ref false in
+       let authority_live = ref true in
        let context =
          Context.create_authenticated
-           ~actor:proof
+           ~actor:
+             (Operator_authorization.restrict proof ~is_current:(fun () ->
+                !authority_live))
            ~connection_id:"shared-note-recipient"
            ~transport:In_memory
            ~publish_notification:ignore
@@ -98,13 +101,16 @@ let run env environment =
        Exn.protect
          ~finally:(fun () -> Connection.close recipient_connection)
          ~f:(fun () ->
+           ignore
+             (H.initialize_with_features
+                recipient_connection
+                ~implementation_name:"shared-note-recipient"
+                ~implementation_version:"dev"
+                ~features:[ W.feature ]
+              |> protocol_ok
+              : P.Initialize.Response.t);
            let initialized =
-             H.initialize_with_features
-               recipient_connection
-               ~implementation_name:"shared-note-recipient"
-               ~implementation_version:"dev"
-               ~features:[ W.feature ]
-             |> protocol_ok
+             Connection.initialization recipient_connection |> Option.value_exn
            in
            let source = F.open_session sw env client ~mode:Owner_read_write in
            let recipient =
@@ -199,6 +205,7 @@ let run env environment =
             | Error { code = Interrupted; _ } -> ()
             | Ok _ | Error _ ->
               failwith "retired selected client published a pending read");
+           [%test_eq: bool] !selection_live false;
            retire_on_reply := false;
            let pending = hold request_shared in
            ignore
@@ -290,5 +297,8 @@ let run env environment =
            let cold = read current_shared |> protocol_ok in
            [%test_eq: bool] (String.equal cold.text edited) true;
            [%test_eq: bool] (Option.is_none (R.find registry source_id)) true;
+           let pending = hold current_shared in
+           authority_live := false;
+           require_denied (released pending);
            [%test_eq: int] (Support.Tui_stream_provider.request_count provider) 0))
 ;;

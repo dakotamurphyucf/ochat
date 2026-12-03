@@ -250,8 +250,11 @@ let run env environment =
                     (Inspect { source = original_writer; path = Some path })))
               ~code:Method_not_found
             : P.Error.t);
+         ignore
+           (capabilities recipient_connection [ W.feature; Read.feature ]
+            : P.Initialize.Response.t);
          let initialized =
-           capabilities recipient_connection [ W.feature; Read.feature ]
+           Connection.initialization recipient_connection |> Option.value_exn
          in
          let selected =
            Connection.Selected_session.create

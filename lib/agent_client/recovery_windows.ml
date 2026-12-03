@@ -207,26 +207,26 @@ module Note_shares = struct
 end
 
 module Selected = struct
-  type t = endpoint
+  type t = Connection.Selected_session.t
 
-  let create selected = Selected selected
-  let enable = enable_on
-  let list = list_on
-  let query = query_on
-  let read_text = read_text_on
-  let read_asset = read_asset_on
-  let inspect_rollover = inspect_rollover_on
-  let request_rollover = request_rollover_on
-  let followup = followup_on
+  let create = Fn.id
+  let enable t = enable_on (Selected t)
+  let list t = list_on (Selected t)
+  let query t = query_on (Selected t)
+  let read_text t = read_text_on (Selected t)
+  let read_asset t = read_asset_on (Selected t)
+  let inspect_rollover t = inspect_rollover_on (Selected t)
+  let request_rollover t = request_rollover_on (Selected t)
+  let followup t = followup_on (Selected t)
 
   let read_shared_note t request =
-    let module W = P.Recovery_note_shared_read in
     let open Result.Let_syntax in
-    let%bind result = send t ~feature:W.feature request.W.Request.recipient.session
-      (Read_shared_note request) in
+    let%bind result =
+      Connection.Selected_session.request t (Recovery_note_shared_read request)
+    in
     match result with
     | Recovery_note_shared_read reply ->
-      let%map () = W.Reply.validate reply ~request in
+      let%map () = P.Recovery_note_shared_read.Reply.validate reply ~request in
       reply
     | _ -> Error (P.Error.invalid_request "unexpected shared recovery note reply")
   ;;
@@ -234,8 +234,8 @@ module Selected = struct
   module Note_shares = struct
     module Wire = Note_shares_on.Wire
 
-    let inspect = Note_shares_on.inspect
-    let create = Note_shares_on.create
-    let revoke = Note_shares_on.revoke
+    let inspect t = Note_shares_on.inspect (Selected t)
+    let create t = Note_shares_on.create (Selected t)
+    let revoke t = Note_shares_on.revoke (Selected t)
   end
 end
