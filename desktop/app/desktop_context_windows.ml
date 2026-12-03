@@ -277,7 +277,7 @@ let rec inspect t access basis ~cursor ~prefix =
         let%bind request = P.Recovery_context_facts.create session ~generation:basis.generation in
         (match Controls.context_facts controls request with
          | Ok reply -> Ok (Some reply.view)
-         | Error { code = Method_not_found; _ } -> Ok None
+         | Error { code = (Incompatible_protocol | Method_not_found); _ } -> Ok None
          | Error _ as failure -> failure)
     in
     let observed = { status; windows = { windows with items = all }; facts } in
