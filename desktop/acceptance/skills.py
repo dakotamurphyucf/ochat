@@ -229,9 +229,14 @@ def drive(binary, fixture, output, dimensions, sandbox, endpoint, set_online, pr
         card_press(mac, child, RELEASE, SOURCE)
         wait(lambda: contains(RELEASE_TEXT), "explicit selected skill disclosure", child)
         set_online(False)
-        wait(lambda: session.enabled_button(mac, "Reconnect") and not any(map(contains, body_names)),
-             "real link failure retires both inspector bodies and access", child, timeout=30)
+        wait(lambda: contains("Disconnected") and not contains("Instruction packages")
+             and not any(map(contains, body_names)),
+             "real link failure retires inspector bodies and access", child, timeout=30)
         capture("skills-disconnected")
+        if session.enabled_button(mac, "Close inspector"):
+            library.press(mac, child, "Close inspector")
+        wait(lambda: session.enabled_button(mac, "Reconnect"),
+             "the conversation offers explicit reconnect", child)
         set_online(True)
         library.press(mac, child, "Reconnect")
         wait(lambda: session.find(mac, "Message", "AXTextArea"),
