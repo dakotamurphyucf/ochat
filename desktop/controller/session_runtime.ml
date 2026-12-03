@@ -287,6 +287,7 @@ let connect_studio t =
 let connect_provider t =
   connect_initialized
     t
+    ~max_inbound_event_bytes:None
     ~reuse_initialized:false
     ~initialize:(fun connection ->
       C.Session_handle.initialize_with_features
