@@ -570,6 +570,7 @@ let observe ?borrowed t window mounted =
       Conversation.observe_configuration mounted;
       Conversation.observe_prompt_upgrade mounted;
       Conversation.observe_instructions mounted;
+      Conversation.observe_recovery_notes mounted;
       conversation_sidebar t window mounted borrowed;
       reveal_search_target t mounted;
       publish t)
@@ -697,7 +698,10 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
       | _ -> None
     in
     retire_view t;
-    match Conversation.mount owned ~window ~verify_read ~draft ~expected_generation with
+    let sleep = Eio.Time.sleep (Eio.Stdenv.clock t.env) in
+    match
+      Conversation.mount owned ~window ~sleep ~verify_read ~draft ~expected_generation
+    with
     | Error error -> failed t ~title:"Session view unavailable" error
     | Ok mounted ->
       t.active <- Some mounted;

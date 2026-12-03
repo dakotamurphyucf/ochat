@@ -15,6 +15,7 @@ module Details = Ochat_desktop_conversation.Conversation_details
 module Inspector = Ochat_desktop_conversation.Conversation_inspector
 module Input_workflow = Desktop_conversation_input
 module Instructions = Desktop_instructions
+module Notes = Desktop_recovery_notes
 module Input_model = Ochat_desktop_conversation.Conversation_input
 module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
@@ -56,6 +57,7 @@ type owned =
   ; configuration_owner : Desktop_configuration.owner
   ; prompt_upgrade_owner : Desktop_prompt_upgrade.owner
   ; instructions_owner : Instructions.owner
+  ; notes_owner : Notes.owner
   }
 
 and observation =
@@ -86,6 +88,8 @@ and t =
   ; configuration : Desktop_configuration.t
   ; prompt_upgrade : Desktop_prompt_upgrade.t
   ; instructions : Instructions.t
+  ; notes : Notes.t
+  ; sleep : float -> unit
   }
 
 let own
@@ -119,10 +123,11 @@ let own
   ; configuration_owner = Desktop_configuration.own ()
   ; prompt_upgrade_owner = Desktop_prompt_upgrade.own ()
   ; instructions_owner = Instructions.own ~principal ~reference
+  ; notes_owner = Notes.own ()
   }
 ;;
 
-let mount owned ~window ~verify_read ~draft ~expected_generation =
+let mount owned ~window ~sleep ~verify_read ~draft ~expected_generation =
   let open Result.Let_syntax in
   let%map binding = Controller.bind (Desktop_session.controller owned.local) in
   let editable, draft =
@@ -156,6 +161,8 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
     ; configuration = Desktop_configuration.mount owned.configuration_owner
     ; prompt_upgrade = Desktop_prompt_upgrade.mount owned.prompt_upgrade_owner
     ; instructions = Instructions.mount owned.instructions_owner
+    ; notes = Notes.mount owned.notes_owner
+    ; sleep
     }
   in
   owned.view <- Some view;
@@ -187,6 +194,7 @@ let retire t =
     Option.iter t.pending_clear ~f:clear_saved);
   Desktop_delivery.suspend t.delivery;
   Instructions.hide t.instructions;
+  Notes.hide t.notes;
   t.focus_draft <- false;
   t.clear <- None;
   t.pending_clear <- None;
@@ -242,6 +250,7 @@ let suspend_observation t =
   Desktop_delivery.suspend t.delivery;
   Desktop_configuration.hide t.configuration;
   Instructions.hide t.instructions;
+  Notes.hide t.notes;
   match t.observation with
   | Live -> ()
   | Borrowed { state; _ } -> state := None
@@ -281,6 +290,7 @@ let has_receipt_custody owned =
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
   || Instructions.has_receipt_custody owned.instructions_owner
+  || Notes.has_receipt owned.notes_owner
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
 ;;
 
@@ -1494,6 +1504,100 @@ let instruction_access t : Instructions.access =
 let observe_instructions t = Instructions.observe t.instructions (instruction_access t)
 let instructions t = t.instructions, instruction_access t
 
+let note_access t : Notes.access =
+  let open Result.Let_syntax in
+  let selected ~still_selected =
+    Controller.Selected.acquire_current
+      (Desktop_session.controller (local t))
+      ~binding:t.binding
+      ~still_selected
+  in
+  let selection_basis () =
+    let%bind selected =
+      Controller.Selected.acquire
+        (Desktop_session.controller (local t))
+        ~binding:t.binding
+    in
+    let%bind controls = Controller.Selected.recovery_windows selected in
+    let%map source =
+      P.Recovery_note_share_control.Source.create
+        (Controller.Selected.reference selected)
+        ~attachment_id:(Controller.Selected.attachment_id selected)
+        ~expected_generation:(Controller.Selected.generation selected)
+    in
+    { Notes.source; permissions = Notes.Client.note_access controls }
+  in
+  let invoke ~still_selected f () =
+    let%bind selected = selected ~still_selected in
+    let%bind controls = Controller.Selected.recovery_windows selected in
+    f controls
+  in
+  let interrupted () =
+    P.Error.create
+      Interrupted
+      ~message:"The recovery note request was interrupted."
+      ~retryable:true
+      ()
+  in
+  let process result =
+    Result.map_error result ~f:(fun _ -> interrupted ()) |> Result.join
+  in
+  let deliver_current ~still_selected ~apply result =
+    if still_selected ()
+    then
+      publish_read t ~apply:(fun verified ->
+        if still_selected () then apply (Result.bind verified ~f:(fun () -> result)))
+  in
+  let read ~still_selected f ~apply =
+    run
+      t.owned
+      ~f:(invoke ~still_selected f)
+      ~deliver:(fun result ->
+        deliver_current ~still_selected ~apply (process result);
+        Effect.Ignore)
+      ~on_refused:(fun () ->
+        deliver_current ~still_selected ~apply (Error (interrupted ())))
+  in
+  let write ~still_selected f ~record ~apply =
+    t.owned.commands <- t.owned.commands + 1;
+    let finish result =
+      t.owned.commands <- t.owned.commands - 1;
+      record result;
+      t.owned.changed ();
+      deliver_current ~still_selected ~apply (Result.map result ~f:ignore)
+    in
+    run
+      t.owned
+      ~f:(invoke ~still_selected f)
+      ~deliver:(fun result ->
+        finish (process result);
+        Effect.Ignore)
+      ~on_refused:(fun () -> finish (Error (interrupted ())))
+  in
+  { basis = (fun () -> selection_basis () |> Result.ok)
+  ; visible =
+      (fun () ->
+        current t && Inspector_state.section_visible (D.Entry.inspector t.draft) Recovery)
+  ; changed = (fun () -> publish t)
+  ; after =
+      (fun delay f ->
+        run
+          t.owned
+          ~f:(fun () -> t.sleep delay)
+          ~deliver:(fun _ ->
+            f ();
+            Effect.Ignore)
+          ~on_refused:(fun () ->
+            Notes.hide t.notes;
+            publish t))
+  ; read
+  ; write
+  }
+;;
+
+let observe_recovery_notes t = Notes.observe t.notes (note_access t)
+let recovery_notes t = t.notes, note_access t
+
 let inspector t observation =
   let details =
     Details.observe
@@ -1512,6 +1616,7 @@ let inspector t observation =
       observe_configuration ~refresh_on_open:true t;
       observe_prompt_upgrade t;
       observe_instructions t;
+      observe_recovery_notes t;
       publish t)
 ;;
 

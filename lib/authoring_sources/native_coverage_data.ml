@@ -386,13 +386,13 @@ let features =
 
 let implementation_sources =
   [ ( "lib/agent_client/connection.ml"
-    , "dbb9498050e960279c9f78b01dd945d83496e02213caf6f0322b4e3222ae9408" )
+    , "7d1893ab7a09dd71da333b1f7efedb74d5c9f0b610721c853c98a50f7e9a921b" )
   ; ( "lib/agent_client/instruction_controls.ml"
     , "fdcf30e78e8ab739c9171d29bd1fe37f39afb1ae979e461f0907c968fdade5ae" )
   ; ( "lib/agent_client/instruction_controls.mli"
     , "32aec6e3990b709aa2b02544b9765be99567d2f438d2b0b97f7afd746a19014f" )
   ; ( "lib/agent_client/selected_session_policy.ml"
-    , "61711dc5d3651039197aecc556518057d7ac9e2296b01d3a71ce3d3a73f4ffbe" )
+    , "d96ecad3f6e4156cd5ae1e62cdd9f314a481b2594e549fc8299bcd8060cf901f" )
   ; ( "lib/agent_client/session_handle.ml"
     , "4e20882e4d79f6651acf1cbcd9f05e25d128fcfeee1f8fc72f66a31371a3412f" )
   ; ( "lib/agent_client/session_handle.mli"

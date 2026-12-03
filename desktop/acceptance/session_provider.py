@@ -65,11 +65,14 @@ class Stream:
             self.open_message = item, received
 
     def read_workspace(self):
+        self.function_call("read_file", {"root": "workspace", "file": "evidence.txt"})
+
+    def function_call(self, name, arguments):
         index = len(self.items)
-        item_id = "fixture-tool-item"
-        arguments = json.dumps({"root": "workspace", "file": "evidence.txt"})
-        item = {"type": "function_call", "id": item_id, "call_id": "fixture-tool-call",
-                "name": "read_file", "status": "in_progress", "arguments": ""}
+        item_id = f"fixture-tool-item-{self.number}-{index}"
+        arguments = json.dumps(arguments)
+        item = {"type": "function_call", "id": item_id, "call_id": f"fixture-tool-call-{self.number}-{index}",
+                "name": name, "status": "in_progress", "arguments": ""}
         self.event("response.output_item.added", output_index=index, item=item)
         self.event("response.function_call_arguments.done", output_index=index, item_id=item_id, arguments=arguments)
         item = {**item, "status": "completed", "arguments": arguments}

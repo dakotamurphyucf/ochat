@@ -55,6 +55,14 @@ let prompt_upgrade =
   }
 ;;
 
+let note_delivery_management ~writes =
+  { scopes = [ Manage_grants ]
+  ; feature = Some P.Recovery_note_delivery_control.feature
+  ; attachment = Owner_writer
+  ; writes
+  }
+;;
+
 let check access (initialized : P.Initialize.Response.t) mode =
   let has_attachment =
     match access.attachment, (mode : P.Session.attachment_mode) with
@@ -102,6 +110,11 @@ let for_command ~session ~attachment_id command =
   in
   match command with
   | P.Command.Prompt_get _ -> Ok prompt_catalog
+  | Session_list query
+    when query.page.limit <= 24
+         && P.Session_catalog_query.Archive_filter.equal query.archive Active ->
+    let access = note_delivery_management ~writes:false in
+    Ok { access with scopes = [ View_session_transcript; Manage_grants ] }
   | Session_upgrade_prompt request when request.require_current_catalog ->
     select
       prompt_upgrade
@@ -227,7 +240,8 @@ let for_command ~session ~attachment_id command =
        && same_attachment request.attachment_id)
   | Recovery_owned_notes request ->
     let source = P.Recovery_note_read.Request.source request in
-    select (read ~feature:P.Recovery_note_read.feature ())
+    select
+      (read ~feature:P.Recovery_note_read.feature ())
       (same_reference source.session && same_attachment source.attachment_id)
   | Recovery_note_shared_read { recipient; _ } ->
     select
@@ -236,15 +250,13 @@ let for_command ~session ~attachment_id command =
   | Recovery_note_delivery request ->
     let module W = P.Recovery_note_delivery_control in
     let source = W.Request.selected request in
-    let (scopes : P.Scope.t list), attachment, writes =
+    let access =
       match request with
-      | List_received _ -> [ View_session_transcript ], Attached, false
-      | Observe_recipient _ | List_issued _ -> [ Manage_grants ], Owner_writer, false
-      | Share_and_deliver _ -> [ Manage_grants ], Owner_writer, true
+      | List_received _ -> read ~feature:W.feature ()
+      | Observe_recipient _ | List_issued _ -> note_delivery_management ~writes:false
+      | Share_and_deliver _ -> note_delivery_management ~writes:true
     in
-    select
-      { scopes; feature = Some W.feature; attachment; writes }
-      (same_reference source.session && same_attachment source.attachment_id)
+    select access (same_reference source.session && same_attachment source.attachment_id)
   | Recovery_note_shares request ->
     let source = P.Recovery_note_share_control.Request.source request in
     let writes =

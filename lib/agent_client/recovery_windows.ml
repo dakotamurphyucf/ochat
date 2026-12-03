@@ -140,7 +140,9 @@ module Note_delivery_on = struct
   let request endpoint command =
     let open Result.Let_syntax in
     let source = (Wire.Request.selected command).session in
-    let%bind result = send endpoint ~feature:Wire.feature source (Note_delivery command) in
+    let%bind result =
+      send endpoint ~feature:Wire.feature source (Note_delivery command)
+    in
     match result with
     | Recovery_note_delivery response ->
       let%map () = Wire.Response.validate response ~request:command in
@@ -279,6 +281,46 @@ module Selected = struct
       | Listed _ -> Error (P.Error.invalid_request "expected owned note contents")
     ;;
   end
+
+  type note_access =
+    { owned : bool
+    ; received : bool
+    ; read_shared : bool
+    ; manage : bool
+    }
+
+  let note_access t =
+    let module S = Connection.Selected_session in
+    let can access = S.require t access |> Result.is_ok in
+    let can_read feature = can (S.read ~feature ()) in
+    { owned = can_read P.Recovery_note_read.feature
+    ; received = can_read P.Recovery_note_delivery_control.feature
+    ; read_shared = can_read P.Recovery_note_shared_read.feature
+    ; manage = can_read P.Recovery_note_read.feature && can S.note_delivery_management
+    }
+  ;;
+
+  let recipient_candidates t ?cursor () =
+    let open Result.Let_syntax in
+    let%bind page = P.Page.Request.create ~limit:24 ?cursor () in
+    let request : P.Session.List_request.t =
+      { organization = P.Session_organization.Query.default
+      ; page
+      ; desired_state = None
+      ; prompt_id = None
+      ; workspace_id = None
+      ; owner_principal_id = None
+      ; creator_principal_id = None
+      ; active_owner_principal_id = None
+      ; sort = P.Session_catalog_query.Sort.default
+      ; archive = Active
+      ; labels = []
+      }
+    in
+    match%bind Connection.Selected_session.request t (Session_list request) with
+    | Session_list catalog -> Ok catalog
+    | _ -> Error (P.Error.invalid_request "unexpected recipient catalog result")
+  ;;
 
   module Note_delivery = struct
     module Wire = Note_delivery_on.Wire
