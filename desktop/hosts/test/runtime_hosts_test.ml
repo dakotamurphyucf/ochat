@@ -533,10 +533,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
             assert (Controller.State.can_reconnect_verified disconnected);
             assert (Option.is_none (Controller.State.session disconnected));
             assert (not (Controller.Selected.is_current selected));
-            with_controller
-              runtime
-              (Attach_verified observed)
-              ~f:(fun fresh binding -> function
+            with_controller runtime (Attach_verified observed) ~f:(fun fresh binding -> function
               | Ready { projection; mode = Read_write } ->
                 let row =
                   (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
@@ -1340,29 +1337,29 @@ let serve_conversation ?configure ?profile ?prompt_source ?tool_approval ?hold e
       ]
       |> Stdlib.List.to_seq
     | None ->
-      let text = sprintf "Borrowed host completed operation %d." operation in
-      let message : Res.Output_message.t =
-        { role = Assistant
-        ; id = sprintf "borrowed-fixture-message-%d" operation
-        ; status = "completed"
-        ; content = [ { annotations = []; text; _type = "output_text" } ]
-        ; phase = None
-        ; _type = "message"
+    let text = sprintf "Borrowed host completed operation %d." operation in
+    let message : Res.Output_message.t =
+      { role = Assistant
+      ; id = sprintf "borrowed-fixture-message-%d" operation
+      ; status = "completed"
+      ; content = [ { annotations = []; text; _type = "output_text" } ]
+      ; phase = None
+      ; _type = "message"
+      }
+    in
+    let item = Res.Response_stream.Item.Output_message message in
+    [ Res.Response_stream.Output_item_added
+        { item; output_index = 0; type_ = "response.output_item.added" }
+    ; Output_text_delta
+        { item_id = message.id
+        ; output_index = 0
+        ; content_index = 0
+        ; delta = text
+        ; type_ = "response.output_text.delta"
         }
-      in
-      let item = Res.Response_stream.Item.Output_message message in
-      [ Res.Response_stream.Output_item_added
-          { item; output_index = 0; type_ = "response.output_item.added" }
-      ; Output_text_delta
-          { item_id = message.id
-          ; output_index = 0
-          ; content_index = 0
-          ; delta = text
-          ; type_ = "response.output_text.delta"
-          }
-      ; Output_item_done { item; output_index = 0; type_ = "response.output_item.done" }
-      ]
-      |> Stdlib.List.to_seq
+    ; Output_item_done { item; output_index = 0; type_ = "response.output_item.done" }
+    ]
+    |> Stdlib.List.to_seq
   in
   serve ~post_stream ?configure ?profile ?prompt_source env root
 ;;

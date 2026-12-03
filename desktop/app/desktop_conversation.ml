@@ -1923,21 +1923,16 @@ let context_windows_access t : Context_windows.access =
   in
   let basis () =
     Option.bind (advanced_projection t) ~f:(fun (fields, mode) ->
-      Controller.Selected.acquire
-        (Desktop_session.controller (local t))
-        ~binding:t.binding
+      Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding:t.binding
       |> Result.ok
       |> Option.filter ~f:Controller.Selected.is_current
       |> Option.map ~f:(fun selected ->
-        let writer =
-          t.editable && P.Session.equal_attachment_mode mode Owner_read_write
-        in
+        let writer = t.editable && P.Session.equal_attachment_mode mode Owner_read_write in
         let can_enable =
           writer
-          && (not t.owned.submitting)
-          && (not
-                (List.exists fields.permissions ~f:(fun permission ->
-                   P.Permission.equal_state permission.state Pending)))
+          && not t.owned.submitting
+          && not (List.exists fields.permissions ~f:(fun permission ->
+            P.Permission.equal_state permission.state Pending))
           &&
           match fields.session.observed_state with
           | Idle | Stopped -> true
@@ -1951,11 +1946,7 @@ let context_windows_access t : Context_windows.access =
         }))
   in
   let unavailable () =
-    P.Error.create
-      Interrupted
-      ~message:"Recovery window observation was interrupted."
-      ~retryable:true
-      ()
+    P.Error.create Interrupted ~message:"Recovery window observation was interrupted." ~retryable:true ()
   in
   let request ~still_selected action ~deliver =
     let invoke () =
@@ -1989,16 +1980,14 @@ let context_windows_access t : Context_windows.access =
   { visible
   ; basis
   ; changed = (fun () -> publish t)
-  ; open_history =
-      (fun ~close_inspector ->
-        if close_inspector
-        then (
-          Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft);
-          observe_recovery_notes t))
-  ; restore_history =
-      (fun () ->
-        Reading.restore (D.Entry.reading t.draft);
-        if can_show_draft t then t.focus_draft <- true)
+  ; open_history = (fun ~close_inspector ->
+      if close_inspector
+      then (
+        Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft);
+        observe_recovery_notes t))
+  ; restore_history = (fun () ->
+      Reading.restore (D.Entry.reading t.draft);
+      if can_show_draft t then t.focus_draft <- true)
   ; request
   }
 ;;
