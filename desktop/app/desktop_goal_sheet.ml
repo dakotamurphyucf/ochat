@@ -26,7 +26,11 @@ let fields form =
   match Form.fields form with
   | Create { objective; criteria; turns } ->
     [ { kind = Objective; label = "Objective"; text = objective; multiline = true }
-    ; { kind = Criteria; label = "Success criteria"; text = criteria; multiline = true }
+    ; { kind = Criteria
+      ; label = Desktop_goal_intent.criteria_label
+      ; text = criteria
+      ; multiline = true
+      }
     ; { kind = Turns; label = "Maximum admitted turns"; text = turns; multiline = false }
     ]
   | Start { input } ->

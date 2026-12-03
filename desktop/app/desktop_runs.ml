@@ -74,9 +74,13 @@ type owner =
   ; fresh : Fresh.owner
   }
 
+type read_error =
+  | Linked_run_unavailable
+  | Host_error of P.Error.t
+
 type observation =
   { basis : basis
-  ; result : (P.Run_query.View.t P.Page.t, P.Error.t) result
+  ; result : (P.Run_query.View.t P.Page.t, read_error) result
   }
 
 type link_origin =
@@ -227,20 +231,18 @@ let rec observe t access =
       | Some (run_id, _) ->
         let apply result =
           apply
-            (Result.bind result ~f:(function
-               | P.Run_query.Outcome.Available view ->
-                 Ok { P.Page.items = [ view ]; next_cursor = None }
-               | Unavailable _ ->
-                 Error
-                   (P.Error.create
-                      Permission_denied
-                      ~message:"The linked Run is unavailable."
-                      ~retryable:false
-                      ())))
+            (match result with
+             | Ok (P.Run_query.Outcome.Available view) ->
+               Ok { P.Page.items = [ view ]; next_cursor = None }
+             | Ok (Unavailable _) -> Error Linked_run_unavailable
+             | Error error -> Error (Host_error error))
         in
         access.lookup ~still_selected { session = t.owner.reference; run_id } ~apply
       | None ->
         let page = { P.Page.Request.limit = 24; cursor = t.cursor } in
+        let apply result =
+          apply (Result.map_error result ~f:(fun error -> Host_error error))
+        in
         (match P.Run_query.Request.create ~session:t.owner.reference ~page with
          | Error failure -> apply (Error failure)
          | Ok query -> access.read ~still_selected query ~apply))
@@ -400,7 +402,9 @@ let present t access =
       let page =
         match current_page t scope with
         | None -> Checking
-        | Some { result = Error error; _ } -> Unavailable (page_issue error)
+        | Some { result = Error Linked_run_unavailable; _ } ->
+          Unavailable "The linked Run is unavailable."
+        | Some { result = Error (Host_error error); _ } -> Unavailable (page_issue error)
         | Some { result = Ok page; _ } ->
           let cards =
             List.map page.items ~f:(fun view ->

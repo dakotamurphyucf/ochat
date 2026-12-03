@@ -17,7 +17,9 @@ type outcome =
   | Refused of P.Error.t
   | Uncertain of string
 
+val criteria_label : string
 val objective : text:string -> criteria:string -> (P.Goal.Objective.t, P.Error.t) result
+val objective_parts : P.Goal.Objective.t -> string * string option
 
 val create
   :  P.Goal_query.View.t

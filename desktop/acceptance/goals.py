@@ -9,7 +9,7 @@ import sys
 from threading import Lock
 
 from borrowed_conversation import write_credential
-from inspector import press_tab, selected
+from inspector import LEFT, RIGHT, focus_is, press_tab, rect, selected
 from library import choose, choose_session, in_sidebar, press
 from loopback_link import interruptible_link
 from managed_runs import provider_inputs
@@ -28,7 +28,8 @@ READER = "Build host reader"
 WRITER_TOKEN = "fixture-daemon-goals-writer"
 READER_TOKEN = "fixture-daemon-goals-reader"
 OBJECTIVE = "Review the recovery workflow"
-CRITERIA = "Verify the release channel and report the result."
+CRITERIA = ("Verify the release channel and report the result. "
+            "Check the published notes and record the exact recovery guidance.")
 WARMUP = "Initialize the isolated Goal fixture."
 FIRST = "Review the recovery workflow.\nCheck the notes from cafés."
 ANSWER = "Check the beta channel.\nUse the published notes only."
@@ -39,6 +40,7 @@ QUERY = "session.goal.input_query"
 START = "session.goal.start"
 RESUME = "session.goal.resume"
 COMMAND = "session.goal.command"
+RUN = "session.run"
 
 
 class GoalFaults:
@@ -47,7 +49,7 @@ class GoalFaults:
     def __init__(self):
         self._lock = Lock()
         self._evidence = {
-            name: [] for name in (START, RESUME, COMMAND, SUBMIT, "receipt", "metadata_refusals")
+            name: [] for name in (START, RESUME, COMMAND, SUBMIT, RUN, "receipt", "metadata_refusals")
         }
 
     def reject(self, request):
@@ -114,6 +116,10 @@ class GoalFaults:
         assert replay["params"]["intent"] == start["params"]["intent"]
         assert replay["response"]["result"]["kind"] == "retained"
         assert replay["response"]["result"]["admission"] == start["response"]["result"]["admission"]
+        assert any(row["params"]["run_id"] == self.run_id()
+                   and row["params"]["session"] == start["params"]["session"]
+                   and row["response"].get("result", {}).get("kind") == "available"
+                   for row in facts[RUN]), facts[RUN]
         assert resume["response"]["result"]["kind"] == "resumed"
         assert resume["response"]["result"]["continuation"]["kind"] == "waiting"
         assert start["params"]["session"] == resume["params"]["session"] == submit["params"]["session"]
@@ -218,6 +224,16 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, named_acc
         click("Save goal")
         wait(lambda: seen(OBJECTIVE) and seen(CRITERIA) and seen("0 of 3 admitted turns")
              and enabled("Start goal work"), "the host’s exact held objective and budget")
+        from test_gallery import element_rect
+
+        with session.retained(mac, mac.window(TITLE)) as window:
+            left, _, width, _ = element_rect(mac, window)
+        for label, role in ((OBJECTIVE, "AXStaticText"), ("Held", "AXStaticText"),
+                            ("Success criteria", "AXStaticText"), (CRITERIA, "AXStaticText"),
+                            ("Start goal work", "AXButton")):
+            px, _, extent, _ = rect(mac, label, role)
+            assert left <= px and px + extent <= left + width + 1, (label, px, extent, width)
+        assert rect(mac, CRITERIA, "AXStaticText")[3] > 24, "criteria spans more than one line"
         capture("held")
 
         invoke("Start goal work")
@@ -341,12 +357,16 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, named_acc
     return captures
 
 
-def verify_reader(binary, directory, size, sandbox, env, endpoint, credential):
+def verify_reader(binary, directory, size, sandbox, env, endpoint, credential, *, limited=False):
     from test_agent_chat import Mac
     from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
 
-    write_credential(credential, READER_TOKEN)
-    child = session.launch(binary, directory, env, "read-only-goals", size, sandbox)
+    name = "Build host limited reader" if limited else READER
+    token = "fixture-daemon-reader" if limited else READER_TOKEN
+    case = "limited-reader" if limited else "read-only"
+    write_credential(credential, token)
+    child = session.launch(binary, directory, env, f"{case}-goals", size, sandbox)
     mac = Mac(child.pid, child)
 
     def wait(predicate, detail):
@@ -356,32 +376,66 @@ def verify_reader(binary, directory, size, sandbox, env, endpoint, credential):
         wait(lambda: session.enabled_button(mac, "New session"), "reader workbench")
         mac.set(mac.app, "AXFrontmost", mac.true)
         runtime_hosts.activate(mac, child)
-        runtime_hosts.pair_form(mac, child, credential, endpoint, name=READER)
+        runtime_hosts.pair_form(mac, child, credential, endpoint, name=name)
         press(mac, child, "Review pairing")
         wait(lambda: session.focused(mac, "Cancel", "AXButton"), "verified read-only approval")
         press(mac, child, "Confirm pairing")
-        wait(lambda: session.transcript_contains(mac, f"{READER} paired"), "saved read-only pairing")
+        wait(lambda: session.transcript_contains(mac, f"{name} paired"), "saved read-only pairing")
         in_sidebar(mac, child, "Sessions")
-        choose(mac, child, "Runtime host", READER)
+        choose(mac, child, "Runtime host", name)
         press(mac, child, NAME)
-        wait(lambda: session.transcript_contains(mac, NAME)
-             and not session.find(mac, "Message", "AXTextArea"), "exact candidate under reduced grants")
+        wait(lambda: session.transcript_contains(mac, "Read-only session")
+             and session.transcript_contains(mac, "Borrowed host completed operation 3.")
+             and session.enabled_button(mac, "Session inspector"),
+             "the mounted read-only Conversation and its inspector opener")
+        assert not session.find(mac, "Message", "AXTextArea")
         if not session.enabled_button(mac, "Close inspector"):
-            press(mac, child, "Session inspector")
+            runtime_hosts.invoke_from_focus(mac, child, "Session inspector")
+        wait(lambda: session.enabled_button(mac, "Close inspector"), "the reader's open inspector")
         press_tab(mac, "Goals")
         wait(lambda: selected(mac, "Goals")
              and session.transcript_contains(mac, OBJECTIVE)
-             and session.enabled_button(mac, "View goal run"), "reader sees authorized Goal and Run")
+             and (session.transcript_contains(mac, "Associated Run unavailable") if limited
+                  else session.enabled_button(mac, "View goal run")),
+             "the reader sees only its authorized Goal facts")
         for control in ("Create goal", "Hold goal", "Start goal work", "Resume goal",
                         "Resume goal work", "Check original Goal input receipt"):
             assert not session.enabled_button(mac, control), control
-        screenshot(mac, directory / "goals-read-only.png", title=TITLE)
-        press(mac, child, "View goal run")
-        wait(lambda: selected(mac, "Runs")
-             and session.transcript_contains(mac, "Terminal result committed"),
-             "authorized reader can inspect the linked terminal receipt")
+        screenshot(mac, directory / f"goals-{case}.png", title=TITLE)
+        if limited:
+            assert not session.enabled_button(mac, "View goal run")
+            with session.retained(mac, mac.wait_find(TITLE, "Goals", "AXRadioButton")) as tab:
+                mac.set(tab, "AXFocused", mac.true)
+            wait(lambda: focus_is(mac, "Goals", "AXRadioButton"), "the limited reader focuses Goals")
+            panel_key(mac, LEFT)
+            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton"),
+                 "the keyboard reaches Runs from the authorized Goals tab")
+            wait(lambda: session.transcript_contains(
+                mac, "This account cannot inspect managed runs."),
+                "the host refuses Run inspection with the limited grant")
+            assert not session.transcript_contains(mac, "Terminal result committed")
+            assert not session.transcript_contains(mac, "Source installation")
+            assert not session.enabled_button(mac, "New run")
+            screenshot(mac, directory / "goals-run-limited.png", title=TITLE)
+            panel_key(mac, RIGHT)
+            wait(lambda: selected(mac, "Goals")
+                 and focus_is(mac, "Goals", "AXRadioButton")
+                 and session.transcript_contains(mac, OBJECTIVE),
+                 "the keyboard returns to the authorized Goal")
+            screenshot(mac, directory / "goals-return-from-limited-run.png", title=TITLE)
+        else:
+            runtime_hosts.invoke_from_focus(mac, child, "View goal run")
+            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton"),
+                 "the linked Runs tab receives keyboard focus")
+            wait(lambda: session.transcript_contains(mac, "Terminal result committed"),
+                 "authorized reader can inspect the linked terminal receipt")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
+    except Exception:
+        if child.poll() is None:
+            with suppress(Exception):
+                screenshot(mac, directory / f"goals-{case}-failed.png", title=TITLE)
+        raise
     finally:
         session.stop_owned(child)
 
@@ -429,6 +483,7 @@ def named(binary, output, size, sandbox, fixture, definition):
                              named_access=(faults, credential, set_online))
             assert len(list(daemon.glob("provider-request-*"))) == 3
         verify_reader(binary, directory, size, sandbox, env, endpoint, credential)
+        verify_reader(binary, directory, size, sandbox, env, endpoint, credential, limited=True)
         assert len(list(daemon.glob("provider-request-*"))) == 3
         return captures
 
