@@ -173,7 +173,10 @@ let rec observe t access =
   match snapshot t access with
   | None -> hide t
   | Some ((_, basis) as scope) ->
-    if not (access.can_review_original ()) then t.form <- None;
+    if not (access.can_review_original ())
+    then (
+      t.form <- None;
+      t.issue <- None);
     if Option.is_some t.observed && Option.is_none (observed t scope) then hide t;
     if
       (not t.reading)
@@ -248,9 +251,10 @@ let error_text (failure : P.Error.t) =
 ;;
 
 let present t access =
+  let can_review_original = access.can_review_original () in
   let pending =
     match t.owner.original with
-    | _ when not (access.can_review_original ()) -> Idle
+    | _ when not can_review_original -> Idle
     | None -> Idle
     | Some { issuing = true; _ } -> Submitting
     | Some { intent; issuing = false } ->
@@ -305,7 +309,7 @@ let present t access =
           ; create_block
           }
     in
-    { page; pending; issue = t.issue }
+    { page; pending; issue = (if can_review_original then t.issue else None) }
 ;;
 
 let form t access =
