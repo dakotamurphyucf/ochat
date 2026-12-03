@@ -20,11 +20,23 @@ let key () =
   P.Id.Operation.create () |> P.Id.Operation.to_string |> P.Idempotency_key.of_string
 ;;
 
+let criteria_label = "Success criteria"
+let criteria_separator = "\n\n" ^ criteria_label ^ "\n"
+
 let objective ~text ~criteria =
   let open Result.Let_syntax in
   let%bind _ = P.Goal.Objective.of_string text in
   let%bind _ = P.Goal.Objective.of_string criteria in
-  P.Goal.Objective.of_string (text ^ "\n\nSuccess criteria\n" ^ criteria)
+  P.Goal.Objective.of_string (text ^ criteria_separator ^ criteria)
+;;
+
+let objective_parts value =
+  let text = P.Goal.Objective.to_string value in
+  match String.substr_index text ~pattern:criteria_separator with
+  | None -> text, None
+  | Some split ->
+    ( String.prefix text split
+    , Some (String.drop_prefix text (split + String.length criteria_separator)) )
 ;;
 
 let budget turns =

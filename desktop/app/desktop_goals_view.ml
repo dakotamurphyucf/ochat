@@ -11,8 +11,18 @@ module Effect = Bonsai.Effect
 let px = Length.px_exn
 let style = Style.create_exn
 let key = Key.of_string_exn
-let muted text = Theme.text ~size:12. ~tone:Muted text
-let warm text = Theme.text ~size:12. ~tone:Attention text
+
+let wrapped ?(size = 12.) ?(weight = 500) ~tone text =
+  View.text
+    ~style:
+      (style
+         (Theme.text_style ~size ~weight ~tone
+          @ [ Min_width (px 0.); Shrink 1.; White_space Normal ]))
+    text
+;;
+
+let muted text = wrapped ~tone:Muted text
+let warm text = wrapped ~tone:Attention text
 
 let state (goal : Q.Goal_summary.t) =
   match goal.state with
@@ -93,6 +103,7 @@ let card model access ~compact (card : Model.card) =
   let row = card.row in
   let status, tone, reason = state row.goal in
   let turns, accounting, depleted = budget row in
+  let title, criteria = Desktop_goal_intent.objective_parts row.goal.objective in
   let create_button label f =
     Theme.button ~compact ~kind:Quiet ~label ~on_press:(fun () -> Effect.of_thunk f) ()
   in
@@ -116,7 +127,7 @@ let card model access ~compact (card : Model.card) =
   let description =
     List.filter_opt
       [ Option.map reason ~f:muted
-      ; Option.some_if (not (String.is_empty progress)) (Theme.text ~size:12. progress)
+      ; Option.some_if (not (String.is_empty progress)) (wrapped ~tone:Primary progress)
       ; Option.map accounting ~f:muted
       ; Option.map (run_status row card.offer) ~f:muted
       ; Option.map card.offer ~f:(fun offer ->
@@ -130,6 +141,19 @@ let card model access ~compact (card : Model.card) =
           ~f:warm
       ]
   in
+  let criteria =
+    Option.to_list
+      (Option.map criteria ~f:(fun body ->
+         View.column
+           ~style:(style [ Min_width (px 0.); Gap (px 2.) ])
+           [ Theme.text
+               ~size:11.
+               ~weight:600
+               ~tone:Secondary
+               Desktop_goal_intent.criteria_label
+           ; wrapped ~tone:Secondary body
+           ]))
+  in
   View.column
     ~style:
       (style
@@ -142,17 +166,27 @@ let card model access ~compact (card : Model.card) =
          ; Background (Background.solid Theme.canvas)
          ])
     ([ View.row
-         ~style:
-           (style
-              [ Gap (px 8.); Wrap Wrap; Align_items Start; Justify_content Space_between ])
-         [ Theme.text
-             ~size:13.
-             ~weight:650
-             (P.Goal.Objective.to_string row.goal.objective)
-         ; Theme.text ~size:11. ~weight:600 ~tone status
+         ~style:(style [ Min_width (px 0.); Gap (px 8.); Align_items Start ])
+         [ View.column
+             ~style:(style [ Min_width (px 0.); Grow 1.; Shrink 1. ])
+             [ wrapped ~size:13. ~weight:650 ~tone:Primary title ]
+         ; View.row
+             ~style:
+               (style
+                  [ Shrink 0.
+                  ; Padding_left (px 5.)
+                  ; Padding_right (px 5.)
+                  ; Padding_top (px 1.)
+                  ; Padding_bottom (px 1.)
+                  ; Radius 4.
+                  ; Border_width 1.
+                  ; Border_color Theme.line
+                  ])
+             [ Theme.text ~size:11. ~weight:600 ~tone status ]
          ]
-     ; turns
      ]
+     @ criteria
+     @ [ turns ]
      @ description
      @
      if List.is_empty actions
@@ -181,7 +215,7 @@ let rows mounted ~compact =
                  ~style:(style [ Gap (px 7.); Min_width (px 0.) ])
                  ([ Theme.text ~size:13. ~weight:650 ("Original decision · " ^ action) ]
                   @ List.map (Option.to_list original_text) ~f:(fun text ->
-                    Theme.text ~size:12. ~tone:Secondary text)
+                    wrapped ~tone:Secondary text)
                   @ [ button
                         (if receipt_only
                          then "Check original Goal input receipt"
