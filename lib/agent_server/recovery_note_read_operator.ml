@@ -30,64 +30,22 @@ let metadata (row : Catalog.metadata) =
   W.Metadata.create selection ~path:row.path ~byte_length:row.byte_length
 ;;
 
-let dispatch factory ~context ~actor ~registry ~on_release request =
+let dispatch factory ~context ~actor ~registry ~server_id ~on_release request =
   let open Result.Let_syntax in
-  let%bind factory, original, negotiation =
-    match
-      ( factory
-      , Connection_context.original_actor context
-      , Connection_context.authoring_negotiation context )
-    with
-    | Some factory, Some original, Some negotiation
-      when Connection_context.Authoring_negotiation.selected negotiation W.feature ->
-      Ok (factory, original, negotiation)
-    | _ ->
-      Error
-        (P.Error.create
-           Method_not_found
-           ~message:"owned recovery notes were not negotiated"
-           ~retryable:false
-           ())
-  in
-  let actor =
-    Operator_authorization.restrict actor ~is_current:(fun () ->
-      Operator_authorization.is_current original
-      && Connection_context.current_authoring_negotiation context negotiation)
-  in
-  let { W.Share.Source.session; attachment_id; expected_generation } =
-    W.Request.source request
-  in
-  let session_id = P.Session_ref.session_id session in
-  let principal = Operator_authorization.principal actor in
-  let current () =
-    Operator_authorization.is_current actor
-    && P.Principal.has_scope principal View_session_transcript
-    && Connection_context.owns_attachment context ~session_id ~attachment_id
-  in
-  let%bind entry =
-    if current ()
-    then Result.of_option (Session_registry.find registry session_id) ~error:(denied ())
-    else Error (denied ())
-  in
-  let authorize (state : A.Session_state.t) =
-    if
-      current ()
-      && P.Id.Session.equal state.identity.session_id session_id
-      && Authorization.session_creator_visible_to
-           principal
-           ~creator:state.identity.creating_principal
-      && List.exists state.attachments ~f:(fun a ->
-        P.Id.Attachment.equal a.id attachment_id)
-    then Ok ()
-    else Error (denied ())
-  in
-  let access =
-    A.Recovery_note_access.operator
-      actor
-      ~owner:session
-      ~generation:expected_generation
-      ~attachment_id:(Some attachment_id)
-      ~authorize
+  let subject = W.Request.source request in
+  let session = subject.session in
+  let%bind { Recovery_note_operator_selection.factory; entry; access; _ } =
+    Recovery_note_operator_selection.admit
+      factory
+      ~context
+      ~actor
+      ~registry
+      ~server_id
+      ~feature:W.feature
+      ~not_negotiated:"owned recovery notes were not negotiated"
+      ~unavailable:denied
+      ~scopes:[ View_session_transcript ]
+      subject
   in
   let check_owner () =
     let%bind () = Session_factory.check_registered_owner factory entry ~session in

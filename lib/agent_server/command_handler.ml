@@ -3822,8 +3822,14 @@ let dispatch_authorized
         P.Method_result.Recovery_followup status)
   | Recovery_owned_notes request ->
     let%map.Result result =
-      Recovery_note_read_operator.dispatch t.seed_factory ~context ~actor
-        ~registry:t.registry ~on_release request
+      Recovery_note_read_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
+        ~registry:t.registry
+        ~server_id:(Agent_store.Session_store.server_id t.session_store)
+        ~on_release
+        request
     in
     Agent_protocol.Method_result.Recovery_owned_notes result
   | Recovery_note_shared_read request ->
