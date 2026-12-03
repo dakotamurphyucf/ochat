@@ -200,12 +200,12 @@ let attach t scope row ~still_selected =
        && Authority.has_scope scope View_session_transcript)
   then Error (failure "This selection cannot attach for editing.")
   else (
-    let%bind () = Authority.check scope in
-    let%bind () = can_attach t identity reference in
     t.admitting <- true;
     Exn.protect
       ~finally:(fun () -> t.admitting <- false)
       ~f:(fun () ->
+        let%bind () = Authority.check scope in
+        let%bind () = can_attach t identity reference in
         match identity.approval with
         | Embedded ->
           (match local t identity with

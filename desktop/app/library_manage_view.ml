@@ -501,16 +501,23 @@ let sheet
          ])
   in
   let body =
+    let scroll =
+      if unavailable
+      then [ Shrink 0. ]
+      else
+        [ Max_height (px (Float.max 84. (height -. if compact then 110. else 121.)))
+        ; Min_height (px 0.)
+        ; Overflow_y Scroll
+        ]
+    in
     View.column
       ~style:
         (style
-           [ Padding (px (if compact then 12. else 18.))
-           ; Padding_top (px 14.)
-           ; Gap (px 10.)
-           ; Max_height (px (Float.max 84. (height -. if compact then 110. else 121.)))
-           ; Min_height (px 0.)
-           ; Overflow_y Scroll
-           ])
+           ([ Padding (px (if compact then 12. else 18.))
+            ; Padding_top (px 14.)
+            ; Gap (px 10.)
+            ]
+            @ scroll))
       sections
   in
   let config = Overlay.Config.create ~label:title ~width () |> Or_error.ok_exn in
