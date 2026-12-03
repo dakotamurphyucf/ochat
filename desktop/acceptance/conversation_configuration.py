@@ -41,13 +41,23 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
     from test_agent_chat import Mac
     from test_canvas import screenshot
 
-    root, env, workspace, definition, *_ = session.setup_run(
+    root, env, workspace, definition, alternate_workspace, alternate_definition = session.setup_run(
         output, endpoint, dimensions, "configuration"
     )
-    definition.write_text(f'<config model="{MODEL_A}" reasoning_effort="low"/>\n'
-                          + definition.read_text())
+    initial = f'<config model="{MODEL_A}" reasoning_effort="low"/>\n'
+    for source in (definition, alternate_definition):
+        source.write_text(initial + source.read_text())
     catalog = root / "configuration.sexp"
-    catalog.write_text(f"""(configuration_choices
+    catalog.write_text(f"""(workspaces
+      (((id "Portable-workspace")
+        (source (physical "./{alternate_workspace.name}"))
+        (access shared_write))))
+    (prompts
+      (((id "Portable-agent")
+        (path "./{alternate_workspace.name}/{alternate_definition.name}")
+        (allowed_workspaces ("Portable-workspace"))
+        (permission_profile embedded.interactive))))
+    (configuration_choices
       (((adapter openai.responses) (profile first-party-openai-responses)
         (choices (((model {MODEL_A}) (reasoning_effort low))
                   ((model {MODEL_A}) (reasoning_effort high))
@@ -142,7 +152,8 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals):
         press(mac, child, "Close inspector")
 
         in_sidebar(mac, child, "Sessions")
-        choose_session(mac, child, PORTABLE_NAME)
+        choose_session(mac, child, PORTABLE_NAME,
+                       workspace="Portable-workspace", definition="Portable-agent")
         if session.enabled_button(mac, "Start"):
             press(mac, child, "Start")
         portable_source = session.send_message(mac, child, arrivals, PORTABLE_INPUT)
