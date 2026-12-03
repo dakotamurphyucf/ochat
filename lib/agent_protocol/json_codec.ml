@@ -13,6 +13,14 @@ let fields = function
   | _ -> invalid "expected a JSON object"
 ;;
 
+let check_allowed_fields fields ~allowed =
+  match
+    List.find fields ~f:(fun (key, _) -> not (List.mem allowed key ~equal:String.equal))
+  with
+  | None -> Ok ()
+  | Some (key, _) -> invalid ("unknown extension field: " ^ key)
+;;
+
 let required fields name =
   match List.Assoc.find fields name ~equal:String.equal with
   | Some value -> Ok value
