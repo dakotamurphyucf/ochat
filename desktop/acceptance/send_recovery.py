@@ -160,6 +160,8 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults,
         open_chooser("recovery-create")
         session.set_field(mac, "Session name", "AXTextField", RECOVERY_NAME)
         choose(mac, child, "Agent definition", "restart.prompt")
+        wait(lambda: enabled("Create session"), "explicit creation is available for the verified pair")
+        capture("recovery-ready")
         click("Create session")
         wait(lambda: seen(RECOVERY_NAME) and draft("") and len(faults.creations()) == 2,
              "explicit Create mounts a distinct named conversation with a fresh draft")
@@ -170,7 +172,9 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults,
 
         in_sidebar(mac, child, "Sessions")
         click(NAME)
-        wait(lambda: seen(NAME), "the original exact conversation is mounted")
+        wait(lambda: seen(NAME) and (enabled("Close inspector")
+                                     or session.find(mac, "Message", "AXTextArea")),
+             "the original exact conversation is mounted")
         if size[0] <= 660:
             close_inspector()
         wait(lambda: draft(ORIGINAL), "the original exact conversation retains its draft")
