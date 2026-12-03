@@ -148,6 +148,8 @@ let current_observation t access =
     Some { observation with options })
 ;;
 
+let is_reading t = t.reading
+
 let hide t =
   t.observed <- None;
   t.requested <- None;

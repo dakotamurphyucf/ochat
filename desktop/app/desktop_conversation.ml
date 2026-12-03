@@ -1019,12 +1019,51 @@ let input_presentation t =
   Input_workflow.present t.input_workflow (input_access t) ~timing:(queueing t)
 ;;
 
+let prompt_upgrade_access t : Desktop_prompt_upgrade.access =
+  let actions = input_access t in
+  { projection = actions.projection
+  ; visible = (fun () -> Inspector_state.details_visible (D.Entry.inspector t.draft))
+  ; can_review =
+      (fun () ->
+        match
+          Controller.Selected.acquire
+            (Desktop_session.controller (local t))
+            ~binding:t.binding
+        with
+        | Ok selected -> Controller.Selected.can_review_prompt_upgrade selected
+        | Error _ -> false)
+  ; can_write = actions.can_write
+  ; pending =
+      (fun () ->
+        Option.bind (state t) ~f:(fun state ->
+          List.find_map (Controller.State.pending state) ~f:(fun pending ->
+            Option.map (Controller.Pending.prompt_upgrade pending) ~f:(fun target ->
+              pending, target))))
+  ; changed = (fun () -> publish t)
+  ; read = (fun id ~apply -> actions.read (Prompt_upgrade_target id) ~apply)
+  ; write =
+      (fun command ~record ~apply ->
+        actions.write command ~on_accept:ignore ~record ~apply)
+  ; reconcile = actions.reconcile
+  }
+;;
+
+let observe_prompt_upgrade t =
+  if not (Desktop_configuration.is_reading t.configuration)
+  then Desktop_prompt_upgrade.observe t.prompt_upgrade (prompt_upgrade_access t)
+;;
+
 let configuration_access t : Desktop_configuration.access =
   let selected_actions = input_access t in
   let fail () =
     P.Error.invalid_request "Configuration observation is no longer current."
   in
   let read ~apply =
+    let apply result =
+      apply result;
+      (* Both Details observations use the same controller admission lane. *)
+      observe_prompt_upgrade t
+    in
     let f () =
       Desktop_configuration.read_selected
         (Desktop_session.controller (local t))
@@ -1076,39 +1115,6 @@ let observe_configuration t =
 
 let configuration t =
   Desktop_configuration.present t.configuration (configuration_access t)
-;;
-
-let prompt_upgrade_access t : Desktop_prompt_upgrade.access =
-  let actions = input_access t in
-  { projection = actions.projection
-  ; visible = (fun () -> Inspector_state.details_visible (D.Entry.inspector t.draft))
-  ; can_review =
-      (fun () ->
-        match
-          Controller.Selected.acquire
-            (Desktop_session.controller (local t))
-            ~binding:t.binding
-        with
-        | Ok selected -> Controller.Selected.can_review_prompt_upgrade selected
-        | Error _ -> false)
-  ; can_write = actions.can_write
-  ; pending =
-      (fun () ->
-        Option.bind (state t) ~f:(fun state ->
-          List.find_map (Controller.State.pending state) ~f:(fun pending ->
-            Option.map (Controller.Pending.prompt_upgrade pending) ~f:(fun target ->
-              pending, target))))
-  ; changed = (fun () -> publish t)
-  ; read = (fun id ~apply -> actions.read (Prompt_upgrade_target id) ~apply)
-  ; write =
-      (fun command ~record ~apply ->
-        actions.write command ~on_accept:ignore ~record ~apply)
-  ; reconcile = actions.reconcile
-  }
-;;
-
-let observe_prompt_upgrade t =
-  Desktop_prompt_upgrade.observe t.prompt_upgrade (prompt_upgrade_access t)
 ;;
 
 let prompt_upgrade t =

@@ -50,5 +50,7 @@ type access =
     read is outstanding, with a single coalesced follow-up. *)
 val observe : t -> access -> unit
 
+val is_reading : t -> bool
+
 val hide : t -> unit
 val present : t -> access -> View.t

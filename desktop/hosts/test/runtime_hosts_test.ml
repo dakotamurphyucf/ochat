@@ -339,7 +339,10 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
   let module Expected = P.Session_lifecycle.Expected in
   let authority = Profile.authority profile in
   let features =
-    [ P.History_budget.feature; P.Session_lifecycle.Observed_attach.feature ]
+    [ P.History_budget.feature
+    ; P.Session_lifecycle.Observed_attach.feature
+    ; P.Session.Upgrade_prompt_request.current_catalog_feature
+    ]
   in
   let open_physical profile ~sw ~max_inbound_event_bytes =
     let recheck () = Runtime_profiles.check_current store ~env profile in
@@ -480,6 +483,15 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
                 (Some prompt_revision));
             let observed = Controller.observed_incarnation owner |> Option.value_exn in
             let selected = Controller.Selected.acquire owner ~binding |> ok in
+            assert (Controller.Selected.can_review_prompt_upgrade selected);
+            let lookup =
+              Controller.Selected.read selected (Prompt_upgrade_target prompt.id)
+              |> ok
+              |> Controller.Request.await ~for_binding:binding
+              |> Option.value_exn
+              |> ok
+            in
+            assert (P.Id.Prompt_definition.equal lookup.id prompt.id);
             let ready = Controller.Binding.read binding |> Option.value_exn in
             disconnect ();
             let disconnected =

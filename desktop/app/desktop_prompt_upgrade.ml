@@ -174,7 +174,10 @@ let rec observe t (access : access) =
           access.visible ()
           && Option.exists (current access) ~f:(same_source access source)
         then (
-          t.observed <- Some (source, Option.bind (Result.ok result) ~f:(target source));
+          (match result with
+           | Error { code = Conflict; _ } -> ()
+           | _ ->
+             t.observed <- Some (source, Option.bind (Result.ok result) ~f:(target source)));
           access.changed ())
         else observe t access))
   | Some _ -> ()

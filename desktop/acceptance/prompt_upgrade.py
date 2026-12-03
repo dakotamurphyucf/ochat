@@ -40,7 +40,10 @@ def drive(binary, directory, size, sandbox, endpoint, revisions):
     dimensions = {}
 
     def capture(name):
-        dimensions[name] = list(window_dimensions(mac))
+        actual = window_dimensions(mac)
+        if actual is None or any(abs(measured - wanted) > 2 for measured, wanted in zip(actual, size)):
+            raise RuntimeError(f"Window dimensions {actual} do not match the requested {size}")
+        dimensions[name] = list(actual)
         screenshot(mac, directory / (name + ".png"), title=TITLE)
 
     def seen(text):
@@ -49,9 +52,11 @@ def drive(binary, directory, size, sandbox, endpoint, revisions):
     def exact(label, role):
         return session.find(mac, label, role)
 
-    mac = Mac(child.pid, child)
     paired = False
     try:
+        mac = Mac(child.pid, child)
+        session.wait(lambda: session.enabled_button(mac, "New session"),
+                     "initial native workbench", child)
         mac.set(mac.app, "AXFrontmost", mac.true)
         runtime_hosts.activate(mac, child)
         runtime_hosts.pair_form(mac, child, credential, endpoint)

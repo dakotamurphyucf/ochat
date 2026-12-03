@@ -3059,6 +3059,11 @@ let handle_session_upgrade_prompt t ?prepared_writer ~actor context command_audi
          then (
            let%bind lease = current_catalog_upgrade context in
            let%bind () =
+             match state.lifecycle.desired with
+             | Stopped -> Ok ()
+             | Running -> Error (error Invalid_state "prompt upgrade requires stopped intent")
+           in
+           let%bind () =
              if
                Agent_protocol.Id.Prompt_revision.equal
                  state.spec.prompt_revision_id

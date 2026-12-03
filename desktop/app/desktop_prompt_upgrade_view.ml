@@ -107,7 +107,8 @@ let sheet ~compact mounted =
         [ text
             ~size:13.
             ~tone:Attention
-            "The host will replace and initialize this session’s moderator."
+            "This replaces the current moderator state. The new prompt supplies any \
+             replacement moderator."
         ; View.checkbox
             ~key:(key "allow-moderator-migration")
             ~style:(style (Theme.text_style ~size:13. ~weight:560 ~tone:Primary))
@@ -135,7 +136,18 @@ let sheet ~compact mounted =
       ~content:
         (View.column
            ~style:(style [ Gap (px 9.); Min_width (px 0.) ])
-           (fields @ confirmation))
+           (View.column
+              ~style:
+                (style
+                   [ Gap (px 6.)
+                   ; Padding (px 10.)
+                   ; Border_width 1.
+                   ; Border_color Theme.line
+                   ; Radius 7.
+                   ; Background (Background.solid Theme.canvas)
+                   ])
+              fields
+            :: confirmation))
       ~cancel:(fun () -> Mounted.dismiss_prompt_upgrade mounted form)
       ~confirm_label:decision
       ~confirm:(fun () -> Mounted.confirm_prompt_upgrade mounted form)
