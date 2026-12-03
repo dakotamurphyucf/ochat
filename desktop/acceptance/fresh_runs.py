@@ -256,8 +256,11 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             capture("receipt")
 
             click("Open child Run")
-            wait(lambda: selected(mac, "Runs") and seen(run_id) and enabled("Go to approval"),
+            wait(lambda: selected(mac, "Runs") and seen(run_id) and enabled("Go to approval")
+                 and seen("Fresh session ·") and seen("Authored run · admitted")
+                 and focus_is(mac, "Hide Run receipt", "AXButton"),
                  "exact child's verified Run and genuine pending permission")
+            assert not seen("Goal episode")
             capture("child-held")
             click("Go to approval")
             wait(lambda: seen("read_file") and enabled("Allow once"), "child's private read approval")
@@ -279,14 +282,23 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             if not enabled("Open child Run"):
                 click("Check fresh Run receipt")
             click("Open child Run")
-            wait(lambda: selected(mac, "Runs") and seen(run_id) and seen("Terminal result committed"),
+            wait(lambda: selected(mac, "Runs") and seen(run_id) and seen("Terminal result committed")
+                 and seen("Authored run · admitted"),
                  "re-entry is the same child and exact terminal receipt")
+            assert not seen("Goal episode")
             facts = faults.facts()
             assert [row["result"]["kind"] for row in facts["starts"]] == ["rejected", "admitted"]
             assert all(row["params"]["session_id"] == parent_id for row in facts["sends"])
             assert [row["params"]["session_id"] for row in facts["approvals"]] == [child_id]
             assert any(row["params"]["session"]["session_id"] == child_id
                        and row["params"]["run_id"] == run_id for row in facts["lookups"])
+
+            click("Latest runs")
+            wait(lambda: seen("Target session ·") and enabled("Run receipt"),
+                 "the generic Run list uses neutral target copy")
+            assert not seen("Goal episode") and not seen("Authored run · admitted")
+            click("Run receipt")
+            wait(lambda: seen(run_id), "the neutral entry has the same exact Run identity")
 
             reader = output / "reader.token"
             # This credential retains transcript and Run visibility for the
@@ -398,9 +410,11 @@ def embedded(binary, output, size, sandbox, cli):
             screenshot(mac, directory / "fresh-embedded-parent-receipt.png", title=TITLE)
 
             press(mac, child, "Open child Run")
-            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Runs", "AXRadioButton")
-                 and shown(run_id) and shown("Terminal result committed"),
+            wait(lambda: selected(mac, "Runs") and focus_is(mac, "Hide Run receipt", "AXButton")
+                 and shown(run_id) and shown("Terminal result committed")
+                 and shown("Fresh session ·") and shown("Authored run · admitted"),
                  "the exact embedded child terminal receipt has focus")
+            assert not shown("Goal episode")
             child_ids = ids("ses_") & family
             assert len(child_ids) == 1, child_ids
             screenshot(mac, directory / "fresh-embedded-child-receipt.png", title=TITLE)

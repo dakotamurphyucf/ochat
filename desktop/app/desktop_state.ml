@@ -751,7 +751,7 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
       (match t.run_target with
        | Some (route, run_id) when Route.equal t.route route ->
          t.run_target <- None;
-         Conversation.reveal_run mounted run_id
+         Conversation.reveal_fresh_run mounted run_id
        | Some _ | None -> Conversation.observe_runs mounted);
       Conversation.observe_goals mounted;
       Conversation.observe_schedules mounted;

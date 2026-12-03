@@ -1811,9 +1811,9 @@ let runs_access t : Runs.access =
 let observe_runs t = Runs.observe t.runs (runs_access t)
 let runs t = t.runs, runs_access t
 
-let reveal_run t id =
+let reveal_fresh_run t id =
   Inspector_state.open_section (D.Entry.inspector t.draft) Runs ~from_draft:false;
-  Runs.reveal t.runs (runs_access t) id
+  Runs.reveal t.runs (runs_access t) ~origin:Fresh_session id
 ;;
 
 let verify_fresh_run t original ~still_selected =
@@ -1866,7 +1866,7 @@ let goals_access t : Goals.access =
   ; reveal_run =
       (fun id ->
         Goals.hide t.goals;
-        reveal_run t id)
+        reveal_run t ~origin:Goal_episode id)
   ; read =
       (fun ~still_selected action ~apply ->
         let invoke () = Result.bind (select ~still_selected) ~f:action in

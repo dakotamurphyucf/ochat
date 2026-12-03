@@ -83,11 +83,15 @@ type observation =
   ; result : (P.Run_query.View.t P.Page.t, read_error) result
   }
 
+type link_origin =
+  | Goal_episode
+  | Fresh_session
+
 type t =
   { owner : owner
   ; fresh : Fresh.t
   ; mutable page : observation option
-  ; mutable linked : P.Id.Run.t option
+  ; mutable linked : (P.Id.Run.t * link_origin) option
   ; mutable cursor : P.Page.Cursor.t option
   ; mutable reading : bool
   ; mutable epoch : int
@@ -105,7 +109,7 @@ type card =
   { view : P.Run_query.View.t
   ; manual : bool
   ; expanded : bool
-  ; linked : bool
+  ; link_origin : link_origin option
   ; cancellation_requested : bool
   ; actions : action list
   }
@@ -224,7 +228,7 @@ let rec observe t access =
         observe t access
       in
       match t.linked with
-      | Some run_id ->
+      | Some (run_id, _) ->
         let apply result =
           apply
             (match result with
@@ -262,9 +266,9 @@ let refresh t access =
 
 let latest t access = change_page t access None
 
-let reveal t access id =
+let reveal t access ~origin id =
   reset_page t;
-  t.linked <- Some id;
+  t.linked <- Some (id, origin);
   t.expanded <- Some id;
   observe t access;
   access.input.changed ()
@@ -407,7 +411,9 @@ let present t access =
               { view
               ; manual = List.mem t.owner.manual view.run.id ~equal:P.Id.Run.equal
               ; expanded = Option.exists t.expanded ~f:(P.Id.Run.equal view.run.id)
-              ; linked = Option.exists t.linked ~f:(P.Id.Run.equal view.run.id)
+              ; link_origin =
+                  Option.bind t.linked ~f:(fun (id, origin) ->
+                    Option.some_if (P.Id.Run.equal view.run.id id) origin)
               ; cancellation_requested = cancellation_requested access scope view.run
               ; actions = allowed_actions access scope view
               })

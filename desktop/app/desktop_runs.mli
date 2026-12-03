@@ -61,11 +61,15 @@ type action =
   | Approval of P.Id.Permission.t
   | Cancel_work of P.Id.Operation.t
 
+type link_origin =
+  | Goal_episode
+  | Fresh_session
+
 type card =
   { view : P.Run_query.View.t
   ; manual : bool
   ; expanded : bool
-  ; linked : bool
+  ; link_origin : link_origin option
   ; cancellation_requested : bool
   ; actions : action list
   }
@@ -117,4 +121,4 @@ val submit_fresh : t -> access -> Form.t -> unit
 val check_receipt : t -> access -> unit
 
 (** Reveal a single authorized exact Run, independent of list pagination. *)
-val reveal : t -> access -> P.Id.Run.t -> unit
+val reveal : t -> access -> origin:link_origin -> P.Id.Run.t -> unit

@@ -331,7 +331,8 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, named_acc
         wait(lambda: seen("Run settled") and enabled("View goal run"),
              "the original Goal’s Run reached authoritatively settled state")
         click("View goal run")
-        wait(lambda: selected(mac, "Runs") and seen("Completed") and seen("Terminal result committed"),
+        wait(lambda: selected(mac, "Runs") and seen("Completed") and seen("Terminal result committed")
+             and seen("Goal episode · admitted"),
              "terminal native receipt for the same Run")
         if faults is not None:
             assert seen(faults.run_id())
