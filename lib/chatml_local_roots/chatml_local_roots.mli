@@ -60,7 +60,8 @@ module Portable_directory : sig
   val equal : t -> t -> bool
 
   (** Resolve a relative directory from the given directory. Absolute locations
-      and normalized paths outside the portable root are rejected. *)
+      and any parent step above the portable root are rejected, including a
+      path that later spells a return to the portable root. *)
   val resolve
     :  t
     -> locator:string

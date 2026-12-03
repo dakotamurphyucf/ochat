@@ -77,6 +77,7 @@ let with_host
       ?(source = source)
       ?(project_declaration = project)
       ?(additional_sources = [])
+      ?(project_folder = "project")
       ~sw
       ~env
       ~root
@@ -85,7 +86,7 @@ let with_host
   =
   let fs = Eio.Stdenv.fs env in
   let directory name = Filename.concat root name in
-  let project_root = directory "project" in
+  let project_root = directory project_folder in
   let workspace = directory "workspace" in
   let prompt_file = directory "prompt.chatmd" in
   let policy_path = directory "local-policy.sexp" in
