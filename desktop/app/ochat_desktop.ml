@@ -38,6 +38,7 @@ let () =
     ]
     (fun value -> raise (Stdlib.Arg.Bad ("Unexpected argument " ^ value)))
     usage;
+  Mirage_crypto_rng_unix.use_default ();
   let font = Desktop_theme.configure_mono ~resource_directory:!resources in
   let identity =
     Gpuio.Desktop.Identity.create ~identifier:"com.ochatlabs.ochat" ~name:"OChat" ()
