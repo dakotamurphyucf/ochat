@@ -1104,7 +1104,8 @@ acknowledgement leaves the original outcome unresolved. Use
 `Agent_client.Goal_controls.operator_input_receipt` after verified reconnect
 to recover the original operation without repeating it. The original receipt
 remains authoritative after another checkpoint or Turn under the same Run.
-A missing receipt leaves the original outcome unconfirmed.
+A missing receipt leaves the original outcome unconfirmed. Refusal on a later
+attempt, including because authority was lost, does not settle the first attempt.
 
 ## Inspect and control recurring schedules
 

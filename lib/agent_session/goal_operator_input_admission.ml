@@ -86,6 +86,24 @@ let require state ~principal_id ~(intent : I.Intent.t) ~now =
   | Some _ | None -> conflict "the selected Goal input checkpoint is no longer current"
 ;;
 
+let validate_prepared_entry (entry : P.History.entry) (intent : I.Intent.t) =
+  let module Payload = History_entry.Payload in
+  let open Result.Let_syntax in
+  let%bind history = History_codec.of_canonical entry in
+  let semantic =
+    History_entry.payload history |> Payload.semantic |> Payload.Semantic.view
+  in
+  match semantic with
+  | Message { form = Input; role = User; content = [ Text { text; _ } ]; phase = Absent }
+    when (not entry.redacted)
+         && P.History.equal_provenance entry.provenance Canonical
+         && P.History.Content_revision.equal
+              entry.content_revision
+              P.History.Content_revision.zero
+         && String.equal text (P.Goal_text.Operator_input.to_string intent.input) -> Ok ()
+  | _ -> conflict "Goal input does not match the host-prepared plain-text entry"
+;;
+
 let prepare
       t
       ~intent
@@ -96,10 +114,17 @@ let prepare
   =
   let open Result.Let_syntax in
   let run = t.run in
+  let%bind () = validate_prepared_entry entry intent in
   let%bind () =
     if Int64.(run.revision < max_value && state.counters.revision < max_value)
     then Ok ()
     else conflict "Goal input revision capacity exhausted"
+  in
+  let%bind () =
+    match operation.kind, operation.state with
+    | Turn User_submit, Starting when Int.equal operation.generation run.source.generation
+      -> Ok ()
+    | _ -> conflict "Goal input requires the selected fresh user Turn"
   in
   let%bind work =
     P.Run_work.create ~key:(Operation operation.id) ~generation:operation.generation

@@ -4630,8 +4630,7 @@ module Goal_operator_message = struct
     }
 
   type prepared =
-    { previous_authorities : Run_authorities.t
-    ; authorities : Run_authorities.t
+    { authorities : Run_authorities.t
     ; binding : Run_authorities.binding
     ; run_id : Agent_protocol.Id.Run.t
     ; check : unit -> (unit, Agent_protocol.Error.t) result
@@ -32501,13 +32500,7 @@ let select_goal_operator_authority t input ~actor (goal : Goal_operator_message.
     else Error (error Conflict "Goal Run authority changed")
   in
   let%map () = check () in
-  ( { Goal_operator_message.previous_authorities = current
-    ; authorities
-    ; binding
-    ; run_id = run.id
-    ; check
-    }
-  , original )
+  { Goal_operator_message.authorities; binding; run_id = run.id; check }, original
 ;;
 
 let admit_goal_operator_message

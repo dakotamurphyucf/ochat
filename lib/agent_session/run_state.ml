@@ -133,7 +133,11 @@ let goal_operator_input_receipt t ~principal_id ~query =
   Goal_operator_input_receipts.find t.goal_operator_input_receipts ~principal_id ~query
 ;;
 
-let validate_operator_input_receipt t (receipt : P.Goal_operator_input.Receipt.t) =
+let validate_operator_input_receipt
+      ?(require_current_work = false)
+      t
+      (receipt : P.Goal_operator_input.Receipt.t)
+  =
   let open Result.Let_syntax in
   let selection = receipt.selection in
   let%bind key = checkpoint_key selection.checkpoint in
@@ -161,8 +165,13 @@ let validate_operator_input_receipt t (receipt : P.Goal_operator_input.Receipt.t
          && Option.exists (P.Run_wake.operator_input wake) ~f:(fun checkpoint ->
            P.Id.Moderator_execution.equal checkpoint.checkpoint selection.checkpoint)
          && P.Id.Operation.equal operation_id receipt.operation_id
-         && List.exists run.owned_work ~f:(fun work ->
-           P.Run_work.Key.equal work.key (Operation receipt.operation_id)) -> Ok ()
+         &&
+         let admitted_work (work : P.Run_work.t) =
+           P.Run_work.Key.equal work.key (Operation receipt.operation_id)
+         in
+         List.exists run.owned_work ~f:admitted_work
+         || ((not require_current_work)
+             && List.exists run.relinquished_work ~f:admitted_work) -> Ok ()
   | _ ->
     Error
       (P.Error.invalid_request
@@ -985,7 +994,9 @@ let advance_with_goal_operator_input t ~run ~intent ~receipt =
     Goal_operator_input_receipts.add next.goal_operator_input_receipts receipt
   in
   let next = { next with goal_operator_input_receipts } in
-  let%bind () = validate_operator_input_receipt next receipt in
+  (* A later context rollover may move this work to a successor. The original
+     receipt still proves admission of the now relinquished predecessor. *)
+  let%bind () = validate_operator_input_receipt ~require_current_work:true next receipt in
   let%map () = validate_document_size next in
   next
 ;;
