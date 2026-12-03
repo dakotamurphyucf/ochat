@@ -280,8 +280,14 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         assert "Borrowed host completed operation 1." in text
         assert all(draft not in text for draft in (LOCAL_DRAFT, REMOTE_DRAFT, ALTERNATE_DRAFT))
         press(mac, child, "Done")
+        wait(lambda: not session.find(mac, "Export text", "AXButton")
+             and enabled(mac, f"Manage {REMOTE}"),
+             "closing the reader form restores the Library", child)
         query = "Borrowed host completed operation 1"
         session.set_field(mac, "Search this runtime", "AXTextField", query)
+        wait(lambda: session.focused(mac, "Search this runtime", "AXTextField")
+             and session.field_equals(mac, "Search this runtime", "AXTextField", query),
+             "the visible Library search owns the full query", child)
         panel_key(mac, session.RETURN)
         with session.retained(mac, mac.wait_find(TITLE, "Preview match:", "AXButton", contains=True)) as match:
             mac.perform(match, "AXPress")
