@@ -243,6 +243,25 @@ module Request = struct
     && t.still_current ()
   ;;
 
+  let await_custody t ~for_binding =
+    let active () = phys_equal t.binding for_binding && Binding.active for_binding in
+    if active ()
+    then (
+      let result =
+        Eio.Fiber.any
+          [ (fun () -> Some (Eio.Promise.await t.response))
+          ; (fun () ->
+              Signal.await t.binding.closed;
+              None)
+          ; (fun () ->
+              stopping t.binding.source |> Eio.Promise.await;
+              None)
+          ]
+      in
+      if active () then result else None)
+    else None
+  ;;
+
   let await t ~for_binding =
     if is_current t ~for_binding
     then (

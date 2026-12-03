@@ -33,17 +33,26 @@ RETAINED_METHOD = "session.retained_delete"
 
 
 class RemovalWitness:
-    def __init__(self):
+    def __init__(self, *, drop_loaded):
         self.lock = Lock()
         self.operations = []
         self.receipts = []
         self.creations = []
-        self.original = None
+        self.originals = {}
+        self.drop_loaded = drop_loaded
+        self.disconnected_events = 0
 
     def read(self):
         with self.lock:
             return {"operations": self.operations[:], "receipts": self.receipts[:],
-                    "creations": self.creations[:]}
+                    "creations": self.creations[:], "disconnectedEvents": self.disconnected_events}
+
+    def disconnect_subscription(self, request, disconnect):
+        if request["method"] == LOADED_METHOD:
+            count = disconnect()
+            assert count >= 1, "The committed loaded removal's event stream was not live"
+            with self.lock:
+                self.disconnected_events = count
 
     def response(self, request, encoded):
         method, params = request.get("method"), request.get("params", {})
@@ -59,20 +68,25 @@ class RemovalWitness:
                 assert reference["session_id"] == params["confirmation"]
                 self.operations.append({"method": method, "params": params, "result": result,
                                         "error": reply.get("error")})
-                if method == RETAINED_METHOD and params["policy"] == "remove" and result is not None:
-                    assert self.original is None, "A second destructive request was dispatched"
-                    assert result["status"] == "removed"
-                    self.original = params
+                if (params["policy"] == "remove" and result is not None
+                        and (method == RETAINED_METHOD or self.drop_loaded)):
+                    assert method not in self.originals, "A second destructive request was dispatched"
+                    if method == RETAINED_METHOD:
+                        assert result["status"] == "removed"
+                    self.originals[method] = params
                     return None
-            elif (method == "command.receipt" and params["method"] == RETAINED_METHOD
-                  and params["params"]["policy"] == "remove" and self.original is not None):
-                assert params["params"] == self.original, "A different receipt request was dispatched"
+            elif method == "command.receipt" and params["method"] in self.originals:
+                original_method = params["method"]
+                original = self.originals[original_method]
+                assert params["params"] == original, "A different receipt request was dispatched"
                 assert result is not None and result["status"] == "committed"
                 summary = result["summary"]
                 assert summary["kind"] == "deleted_session"
-                assert summary["session_id"] == self.original["confirmation"]
-                delivered = "committed" if self.receipts else "missing"
-                self.receipts.append({"originalKey": self.original["idempotency_key"],
+                assert summary["session_id"] == original["confirmation"]
+                first_retained = (original_method == RETAINED_METHOD
+                                  and not any(r["method"] == RETAINED_METHOD for r in self.receipts))
+                delivered = "missing" if first_retained else "committed"
+                self.receipts.append({"method": original_method, "originalKey": original["idempotency_key"],
                                       "status": result["status"], "delivered": delivered,
                                       "session": summary["session_id"]})
                 if delivered == "missing":
@@ -213,6 +227,11 @@ def drive(binary, directory, size, sandbox, relay, daemon, server_id, witness):
         assert not witness.read()["operations"]
         review(LOADED)
         pointer("Delete session")
+        if witness.drop_loaded:
+            wait(lambda: witness.read()["disconnectedEvents"] >= 1 and enabled(CHECK_RECEIPT),
+                 "the original loaded removal survives losing both reply and subscription")
+            capture("loaded-receipt-unknown")
+            pointer(CHECK_RECEIPT)
         wait(lambda: not seen(REVIEW) and not enabled(f"Manage {LOADED}")
              and enabled(f"Manage {INDEPENDENT}"), "host-confirmed loaded removal only")
         wait(lambda: focus(f"Manage {INDEPENDENT}"), "focus settles on the surviving row")
@@ -261,10 +280,13 @@ def drive(binary, directory, size, sandbox, relay, daemon, server_id, witness):
         wait(lambda: enabled(CHECK_RECEIPT), "a lost committed response keeps its original receipt")
         capture("receipt-unknown")
         pointer(CHECK_RECEIPT)
-        wait(lambda: len(witness.read()["receipts"]) == 1 and enabled(CHECK_RECEIPT),
+        def retained_receipts():
+            return [r for r in witness.read()["receipts"] if r["method"] == RETAINED_METHOD]
+
+        wait(lambda: len(retained_receipts()) == 1 and enabled(CHECK_RECEIPT),
              "a missing original receipt keeps the review checkable")
         pointer(CHECK_RECEIPT)
-        wait(lambda: not seen(REVIEW) and len(witness.read()["receipts"]) == 2
+        wait(lambda: not seen(REVIEW) and len(retained_receipts()) == 2
              and not enabled(f"Manage {RETAINED}") and enabled(f"Manage {INDEPENDENT}"),
              "the exact authoritative original receipt removes just the deleted row")
         settled = witness.read()
@@ -272,14 +294,16 @@ def drive(binary, directory, size, sandbox, relay, daemon, server_id, witness):
                      if item["method"] == RETAINED_METHOD and item["result"]]
         assert len(successes) == 1, successes
         assert successes[0]["params"]["expected"] == restored["expected"], successes
-        assert all(item["session"] == retained_id for item in settled["receipts"])
+        assert all(item["session"] == retained_id for item in retained_receipts())
+        loaded_receipts = [r for r in settled["receipts"] if r["method"] == LOADED_METHOD]
+        assert [r["session"] for r in loaded_receipts] == ([loaded_id] if witness.drop_loaded else [])
         assert independent_id not in (loaded_id, retained_id)
         capture("retained-confirmed")
         click(INDEPENDENT)
         wait(lambda: seen(INDEPENDENT) and session.find(mac, "Message", "AXTextArea"),
              "the unaffected session is still accessible")
         session.dock_quit(Mac, binary, child)
-        wait(lambda: child.poll() is not None or focus("Keep OChat open"), "native Quit")
+        session.wait(lambda: child.poll() is not None or focus("Keep OChat open"), "native Quit")
         if child.poll() is None:
             click("Quit OChat")
         assert child.wait(timeout=20) == 0
@@ -292,7 +316,8 @@ def drive(binary, directory, size, sandbox, relay, daemon, server_id, witness):
         session.stop_owned(child)
         write_json(directory / "wire.json", witness.read())
     return {"dimensions": dimensions, "originalReceiptOnly": True, "staleBasisRejected": True,
-            "escapedToOriginalControl": True, "independentSessionPreserved": True}
+            "escapedToOriginalControl": True, "independentSessionPreserved": True,
+            "loadedReceiptAfterSubscriptionLoss": witness.drop_loaded}
 
 
 def main():
@@ -321,9 +346,10 @@ def main():
     for label in options.size or ["1280x800", "390x760"]:
         width, height = map(int, label.split("x"))
         daemon_dir = output / f"daemon-{label}"
-        witness = RemovalWitness()
+        witness = RemovalWitness(drop_loaded=width <= 660)
         with runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-conversation") as (endpoint, identity, _):
-            with fault_link(endpoint, faults=witness) as (relay, _):
+            with fault_link(endpoint, faults=witness,
+                            disconnect_subscription=witness.disconnect_subscription) as (relay, _):
                 case = drive(binary, output / label, (width, height), sandbox, relay, endpoint,
                              identity, witness)
         assert not list(daemon_dir.glob("provider-request-*"))

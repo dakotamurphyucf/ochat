@@ -172,6 +172,14 @@ val reconcile
        , Agent_protocol.Error.t )
        result
 
+(** Read this exact original permanent removal on a new verified connection.
+    The actor and its attachment may already have been removed. *)
+val reconcile_removal
+  :  t
+  -> binding:Binding.t
+  -> Pending.t
+  -> (Agent_protocol.Command_receipt.t, Agent_protocol.Error.t) result
+
 val retry_attachment
   :  t
   -> binding:Binding.t
@@ -275,6 +283,13 @@ module Selected : sig
     :  t
     -> receipt_binding:Binding.t
     -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
+
+  (** Preserve the owner's exact outcome even if removal retired its attachment.
+      Only app receipt custody may use this delivery. *)
+  val await_delete
+    :  Agent_protocol.Method_result.Delete.t Outcome.t Request.t
+    -> for_binding:Binding.t
+    -> Agent_protocol.Method_result.Delete.t Outcome.t option
 
   (** Apply the reviewed policy to this writer alone. An unresolved delete
       occupies the lane for both policies until its original receipt settles. *)

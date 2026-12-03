@@ -440,7 +440,8 @@ Use the sealed app package, matching GPUIO scripts and prefix, and the isolated
 acceptance driver starts its own loopback daemon and app stores. It checks the
 safe initial and return focus, exact loaded and retained requests, a lifecycle
 change on a second connection, and recovery of the original committed receipt.
-The fixture uses synthetic credentials and never makes a model request.
+The compact case also closes the loaded writer’s subscription before losing its
+reply. The fixture uses synthetic credentials and never makes a model request.
 
 ```sh
 /usr/bin/python3 -B desktop/acceptance/session_removal.py \

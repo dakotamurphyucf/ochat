@@ -34,20 +34,30 @@ let remove_session organizer library window form review ~layout ~resources =
     | _ -> P.Id.Server.to_string server, false
   in
   let identity =
-    View.row
-      ~style:(style [ Align_items Center; Gap (px 7.); Wrap Wrap; Min_width (px 0.) ])
-      [ note ~tone:Secondary name
-      ; View.row
-          ~style:(style [ Align_items Center; Gap (px 4.); Min_width (px 0.) ])
-          [ Resources.icon
-              resources
-              (if local then Laptop else Server)
-              ~size:13.
-              ~color:(Theme.color Secondary)
-              ()
-          ; note ~tone:Secondary host
-          ]
-      ]
+    let text tone value =
+      View.text
+        ~style:
+          (style
+             (Theme.text_style ~size:12. ~weight:500 ~tone
+              @ [ Min_width (px 0.); White_space Normal ]))
+        value
+    in
+    let host =
+      View.row
+        ~style:(style [ Align_items Center; Gap (px 4.); Min_width (px 0.) ])
+        [ Resources.icon
+            resources
+            (if local then Laptop else Server)
+            ~size:13.
+            ~color:(Color.rgb_exn 0xf29ba3)
+            ()
+        ; text Secondary host
+        ]
+    in
+    let items = [ text Primary name; host ] in
+    if compact
+    then View.column ~style:(style [ Align_items Start; Gap (px 4.) ]) items
+    else View.row ~style:(style [ Align_items Center; Gap (px 7.); Wrap Wrap ]) items
   in
   let export =
     Option.some_if
@@ -76,9 +86,14 @@ let remove_session organizer library window form review ~layout ~resources =
   Confirmation_sheet.create_with_content
     ~key:(key ("remove-session-" ^ Form.Form_id.to_string (Form.id form)))
     ~title
-    ~appearance:Compact_decision
+    ~appearance:(Permanent_removal resources)
     ~leading:
-      (Library_style.emblem resources Trash ~size:43. ~glyph_size:22. ~tone:0xf29ba3)
+      (Library_style.emblem
+         resources
+         Trash
+         ~size:(if compact then 38. else 43.)
+         ~glyph_size:22.
+         ~tone:0xf29ba3)
     ~identity
     ~close:(resources, "Close session settings")
     ?body_max_height:
@@ -99,7 +114,7 @@ let remove_session organizer library window form review ~layout ~resources =
     ~confirm_label:(if pending then "Check original receipt" else "Delete session")
     ~confirm:(fun () -> Form.submit organizer form ~name:"" ~tags:"")
     ~confirm_enabled:((not busy) && can_confirm)
-    ~destructive:true
+    ~destructive:(not pending)
     ~compact
     ()
 ;;

@@ -32,6 +32,7 @@ module State : sig
   (** An authority fence prevented verification of an in-flight mutation or
       original receipt. No receipt data is retained in the observation. *)
   val fenced_command : t -> bool
+
   val can_reconnect_verified : t -> bool
 end
 
@@ -55,6 +56,7 @@ val fence
   -> ?can_reconnect_verified:bool
   -> Agent_protocol.Error.t
   -> unit
+
 val is_fenced : t -> bool
 val has_fenced_command : t -> bool
 val can_reconnect_verified : t -> bool
@@ -81,4 +83,8 @@ module Request : sig
   val create : ?still_current:(unit -> bool) -> Binding.t -> 'a Eio.Promise.t -> 'a t
   val is_current : 'a t -> for_binding:Binding.t -> bool
   val await : 'a t -> for_binding:Binding.t -> 'a option
+
+  (** The owning controller can preserve a mutation's settlement across loss
+      of a presentation lease. It must separately verify disclosure. *)
+  val await_custody : 'a t -> for_binding:Binding.t -> 'a option
 end

@@ -548,17 +548,21 @@ let remove_loaded t review writer ~current =
   let local = writer.local in
   match review.original with
   | Some original ->
-    (match reconcile local original with
-     | Ok () ->
+    let%bind () = Authority.check (Authority.restrict t.authority ~current) in
+    (match
+       Controller.reconcile_removal
+         (Desktop_session.controller local)
+         ~binding:(Desktop_session.binding local)
+         original
+     with
+     | Ok (Committed _) ->
        review.original <- None;
        Ok ()
-     | Error _ as result ->
-       if
-         not
-           (Option.exists (Desktop_session.state local) ~f:(fun state ->
-              List.exists (Controller.State.pending state) ~f:(phys_equal original)))
-       then review.original <- None;
-       result)
+     | Ok (Failed error) ->
+       review.original <- None;
+       Error error
+     | Ok (Missing | Unavailable | Pending _) -> Error (unknown ())
+     | Error _ as failure -> failure)
   | None ->
     let still_selected () = current () && removal_current t review in
     let authority = Authority.restrict t.authority ~current:still_selected in
@@ -588,7 +592,7 @@ let remove_loaded t review writer ~current =
         ~expected_revision:(L.Expected.session_revision review.expected)
         ~policy:Remove
     in
-    (match Controller.Request.await request ~for_binding:receipt_binding with
+    (match Selected.await_delete request ~for_binding:receipt_binding with
      | Some (Accepted _) -> Ok ()
      | Some (Rejected error) -> Error error
      | Some (Uncertain original) ->
