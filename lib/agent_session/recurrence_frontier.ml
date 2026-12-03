@@ -374,8 +374,17 @@ let of_document document =
 
 let admit previous state =
   let candidate = C.with_value previous state in
-  let%map.Result _ = to_document candidate |> protocol in
-  candidate
+  let open Result.Let_syntax in
+  let%bind document = to_document candidate |> protocol in
+  let previous_semantics =
+    Option.value_map (C.template previous) ~default:[] ~f:D.Document.required_semantics
+  in
+  if List.equal String.equal previous_semantics (D.Document.required_semantics document)
+  then Ok candidate
+  else (
+    (* Later admissions must extend the same envelope that durable replay sees. *)
+    let%map retained = D.Domain_codec.decode Codec.codec document |> protocol in
+    C.with_value retained state)
 ;;
 
 let bump (state : S.t) =

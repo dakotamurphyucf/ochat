@@ -155,6 +155,125 @@ let redefine previous ~key ~policy =
   |> protocol_ok
 ;;
 
+let%expect_test "first calendar child reservation keeps the completed interval carrier" =
+  with_actor_workspace (fun _ workspace ->
+    let interval = Due.definition "interval_to_calendar" in
+    let ready, _, _ =
+      Due.step
+        (Due.enabled interval)
+        ~phase:None
+        (Due.snapshot ~wall:(Due.at_ms 0) ~elapsed_ms:0)
+    in
+    let ready =
+      Due.edit_frontier ready ~f:(fun payload ->
+        Due.append payload "future_frontier" (`Number "2.00e1"))
+    in
+    let occurrence = List.hd_exn (H.ready (Due.frontier ready)) |> N.key in
+    let intent =
+      Intent.create
+        ~definition:interval
+        ~control_revision:(E.control_revision ready)
+        ~nominal_json:
+          (H.find_ready_json (Due.frontier ready) occurrence |> Option.value_exn)
+        ~target:Due.session
+        ~source:(Due.source 1L)
+        ~child:None
+      |> protocol_ok
+    in
+    let recorded, execution =
+      E.record_execution ready ~intent ~attempt:(request intent "first-interval")
+      |> protocol_ok
+    in
+    let origin, terminal =
+      run_evidence
+        execution
+        ~completed_at:(P.Timestamp.of_time_ns (Due.at_ms 1))
+        ~outcome:(Completed None)
+    in
+    let settled, _ =
+      E.import_execution
+        recorded
+        ~origin
+        ~terminal:(Some terminal)
+        ~automatic:Current_policy_allows
+      |> protocol_ok
+    in
+    let paused = E.pause settled ~reason:Operator_pause |> protocol_ok in
+    let definition =
+      F.create
+        ~key:
+          (I.Definition.create
+             ~controller:(E.controller paused)
+             ~recurrence_id:(E.id paused)
+             ~revision:1L
+           |> protocol_ok)
+        ~creator:(F.creator interval)
+        ~source:(F.source interval)
+        ~birth_lifecycle_revision:(F.birth_lifecycle_revision interval)
+        ~schedule:(F.schedule (Due.calendar ()))
+        ~target:(fresh_target workspace)
+        ~policy:(F.policy interval)
+        ~created_at:(F.created_at interval)
+      |> protocol_ok
+    in
+    let calendar = E.edit paused definition |> protocol_ok |> E.enable |> protocol_ok in
+    let due = Due.snapshot ~wall:(Due.at_ms 86_400_001) ~elapsed_ms:86_400_001 in
+    let ready, _, _ = Due.step calendar ~zone:(Due.zone ()) ~phase:None due in
+    let restored = Due.restore ready in
+    let document entry = H.to_document (Due.frontier entry) |> document_ok in
+    let markers entry = D.Document.required_semantics (document entry) in
+    let execution_marker = "recurrence.execution.v1" in
+    let reservation_marker = "recurrence.child-reservation.v1" in
+    let association_marker = "recurrence.child-association.v1" in
+    [%test_eq: string list] (markers ready) [ execution_marker ];
+    let occurrence = List.hd_exn (H.ready (Due.frontier ready)) |> N.key in
+    let reserve entry =
+      E.reserve_child
+        entry
+        ~principal_id
+        ~child_session_id:(P.Id.Session.of_string "ses_calendar_child" |> protocol_ok)
+        ~transaction_id:(P.Id.Transaction.of_string "txn_calendar_child" |> protocol_ok)
+        ~occurrence
+      |> protocol_ok
+    in
+    let reserved, reservation = reserve ready in
+    let from_wire, retry = reserve restored in
+    E.validate_transition restored ~incoming:reserved |> protocol_ok;
+    E.validate_transition ready ~incoming:from_wire |> protocol_ok;
+    assert_same_ids reservation retry;
+    assert (D.Json.equal (Due.entry_json reserved) (Due.entry_json from_wire));
+    [%test_eq: string list] (markers reserved) [ execution_marker; reservation_marker ];
+    let link entry = E.link_child entry (association reservation) |> protocol_ok in
+    let linked = link reserved in
+    assert (
+      D.Json.equal (Due.entry_json linked) (Due.entry_json (link (Due.restore reserved))));
+    [%test_eq: string list]
+      (markers linked)
+      [ execution_marker; reservation_marker; association_marker ];
+    let historical =
+      let json = Due.entry_json reserved in
+      let payload = Due.field json "payload" in
+      let frontier = Due.field payload "frontier" in
+      let frontier =
+        Due.set
+          frontier
+          "required_semantics"
+          (`Array [ `String reservation_marker; `String execution_marker ])
+      in
+      Due.set json "payload" (Due.set payload "frontier" frontier) |> Due.entry_of_json
+    in
+    let linked_historical = link historical in
+    E.validate_transition historical ~incoming:linked_historical |> protocol_ok;
+    [%test_eq: string list]
+      (markers linked_historical)
+      [ reservation_marker; execution_marker; association_marker ];
+    assert (
+      D.Json.equal
+        (Due.field (D.Document.payload (document linked)) "future_frontier")
+        (`Number "2.00e1")));
+  [%expect {| |}]
+;;
+
 let%expect_test
     "captured execution carrier counts old child claims once across a lower policy"
   =
