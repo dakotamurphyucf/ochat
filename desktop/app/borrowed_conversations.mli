@@ -110,6 +110,7 @@ val select
 val reopen
   :  t
   -> destination
+  -> previous:Desktop_session.t
   -> expected:P.Session_lifecycle.Expected.t
   -> agent:string
   -> workspace:string

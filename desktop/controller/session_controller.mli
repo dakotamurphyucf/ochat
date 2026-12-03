@@ -76,6 +76,11 @@ val borrowed_labels : t -> borrowed_labels option
 val observed_incarnation : t -> Agent_protocol.Session_lifecycle.Expected.t option
 val has_receipt_custody : t -> bool
 
+(** A fresh, explicitly selected reconnect failed verification. Definitive
+    authority or incarnation failures retire the old retry affordance while
+    preserving receipt custody. Transient failures allow another attempt. *)
+val reject_verified_reconnect : t -> Agent_protocol.Error.t -> unit
+
 module Binding : sig
   type t
 

@@ -57,6 +57,7 @@ val fence
   -> unit
 val is_fenced : t -> bool
 val has_fenced_command : t -> bool
+val can_reconnect_verified : t -> bool
 val clear_fenced_command : t -> unit
 val stop : t -> unit
 val stopping : t -> unit Eio.Promise.t

@@ -409,15 +409,8 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
                ())))
 ;;
 
-let select t host target ~still_selected =
-  let%bind.Result { Borrowed_target.selection; agent; workspace } =
-    Borrowed_target.choice target
-  in
-  let creating = Option.is_none (Borrowed_target.reference target) in
-  let%bind.Result opened =
-    open_choice t host ~still_selected ~selection ~agent ~workspace
-  in
-  if creating || Option.is_some (Desktop_session.current opened.session)
+let ready_or_pending opened =
+  if Option.is_some (Desktop_session.current opened.session)
   then Ok opened
   else (
     let failure =
@@ -438,12 +431,43 @@ let select t host target ~still_selected =
       Error failure))
 ;;
 
-let reopen t (destination : destination) ~expected ~agent ~workspace ~still_selected =
-  open_choice
-    t
-    destination.host
-    ~still_selected
-    ~selection:(Attach_verified expected)
-    ~agent
-    ~workspace
+let select t host target ~still_selected =
+  let%bind.Result { Borrowed_target.selection; agent; workspace } =
+    Borrowed_target.choice target
+  in
+  let%bind.Result opened =
+    open_choice t host ~still_selected ~selection ~agent ~workspace
+  in
+  if Option.is_none (Borrowed_target.reference target)
+  then Ok opened
+  else ready_or_pending opened
+;;
+
+let reopen
+      t
+      (destination : destination)
+      ~previous
+      ~expected
+      ~agent
+      ~workspace
+      ~still_selected
+  =
+  let result =
+    let%bind.Result opened =
+      open_choice
+        t
+        destination.host
+        ~still_selected
+        ~selection:(Attach_verified expected)
+        ~agent
+        ~workspace
+    in
+    ready_or_pending opened
+  in
+  if still_selected ()
+  then
+    Result.iter_error
+      result
+      ~f:(Controller.reject_verified_reconnect (Desktop_session.controller previous));
+  result
 ;;

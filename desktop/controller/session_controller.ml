@@ -78,6 +78,16 @@ let fence t ?can_reconnect_verified failure =
   Session_view.fence t.view ~command_in_flight:unresolved ?can_reconnect_verified failure
 ;;
 
+let reject_verified_reconnect t (failure : P.Error.t) =
+  Session_view.check_domain t.view;
+  if Session_view.can_reconnect_verified t.view && not failure.retryable
+  then (
+    match failure.code with
+    | Permission_denied | Unauthenticated | Session_not_found | Conflict
+    | Incompatible_protocol -> fence t failure
+    | _ -> ())
+;;
+
 let verify_admission t =
   let verified = Session_runtime.verify t.runtime in
   Result.iter_error verified ~f:(fun failure -> fence t failure);

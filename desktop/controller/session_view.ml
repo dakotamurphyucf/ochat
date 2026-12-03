@@ -92,6 +92,7 @@ let is_stopping t = Signal.resolved t.stopping
 let current t = State.view t.latest
 let is_fenced t = t.fenced
 let has_fenced_command t = State.fenced_command t.latest
+let can_reconnect_verified t = State.can_reconnect_verified t.latest
 
 let reports_work (session : P.Session.t) =
   Option.is_some session.active_operation

@@ -1151,6 +1151,7 @@ let reconnect_named t mounted (destination : Borrowed.destination) =
           Borrowed.reopen
             t.borrowed
             destination
+            ~previous:(Conversation.local mounted)
             ~expected
             ~agent:(Conversation.agent mounted)
             ~workspace:(Conversation.workspace mounted)

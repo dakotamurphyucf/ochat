@@ -333,7 +333,13 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
         ()
     with
     | Ok (Verified opened) -> Ok opened
-    | Ok (Mismatch _) -> failwith "the paired authority unexpectedly changed"
+    | Ok (Mismatch _) ->
+      Error
+        (P.Error.create
+           Permission_denied
+           ~message:"The fixture pairing no longer matches the initialized account."
+           ~retryable:false
+           ())
     | Error _ as failure -> failure
   in
   let with_runtime profile ~f =
@@ -463,7 +469,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
             assert (Controller.State.can_reconnect_verified disconnected);
             assert (Option.is_none (Controller.State.session disconnected));
             assert (not (Controller.Selected.is_current selected));
-            with_controller runtime (Attach_verified observed) ~f:(fun fresh _ -> function
+            with_controller runtime (Attach_verified observed) ~f:(fun fresh binding -> function
               | Ready { projection; mode = Read_write } ->
                 let row =
                   (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
@@ -473,7 +479,22 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
                     row.id
                     (P.Session_ref.session_id (Expected.reference observed)));
                 assert (Int.equal row.generation (Expected.generation observed));
-                Controller.take_receipts fresh ~from:owner |> ok
+                Controller.take_receipts fresh ~from:owner |> ok;
+                let ready = Controller.Binding.read binding |> Option.value_exn in
+                disconnect ();
+                let disconnected =
+                  Controller.Binding.await_after binding (Controller.State.revision ready)
+                  |> Option.value_exn
+                in
+                assert (Controller.State.can_reconnect_verified disconnected);
+                save credential "fixture-daemon-changed-kind";
+                with_controller runtime (Attach_verified observed) ~f:(fun _ _ -> function
+                  | Access_fenced ({ code = Permission_denied; _ } as failure) ->
+                    Controller.reject_verified_reconnect fresh failure
+                  | _ -> failwith "a new authentication kind reopened the conversation");
+                let denied = Controller.Binding.read binding |> Option.value_exn in
+                assert (not (Controller.State.can_reconnect_verified denied));
+                assert (Option.is_none (Controller.State.session denied))
               | _ -> failwith "explicit reconnect did not verify the original session");
             observed
           | Unattached (_, Some error)
