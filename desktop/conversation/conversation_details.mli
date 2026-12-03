@@ -46,11 +46,12 @@ type t =
   | Unavailable
 
 (** Only a synchronized observation of [reference] supplies current facts.
-    An optional friendly name is tied to its verified server ID. During
+    Optional fresh pin and host names are checked against their exact identities. During
     transport recovery only that host identity and connection status appear. *)
 val observe
   :  reference:Agent_protocol.Session_ref.t
   -> labels:labels
+  -> ?pin_label:Agent_protocol.Id.Prompt_revision.t * string
   -> ?host_name:Agent_protocol.Id.Server.t * string
   -> Ochat_desktop_session.Session_controller.State.t option
   -> t

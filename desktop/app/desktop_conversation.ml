@@ -53,6 +53,7 @@ type owned =
   ; mutable commands : int
   ; mutable cancelling : bool
   ; configuration_owner : Desktop_configuration.owner
+  ; prompt_upgrade_owner : Desktop_prompt_upgrade.owner
   }
 
 and observation =
@@ -81,6 +82,7 @@ and t =
   ; lifecycle : Desktop_lifecycle_control.t
   ; input_workflow : Input_workflow.t
   ; configuration : Desktop_configuration.t
+  ; prompt_upgrade : Desktop_prompt_upgrade.t
   }
 
 let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~describe_error =
@@ -102,6 +104,7 @@ let own ~scope ~session ~reference ~agent ~workspace ~host_name ~changed ~descri
   ; commands = 0
   ; cancelling = false
   ; configuration_owner = Desktop_configuration.own ()
+  ; prompt_upgrade_owner = Desktop_prompt_upgrade.own ()
   }
 ;;
 
@@ -137,6 +140,7 @@ let mount owned ~window ~verify_read ~draft ~expected_generation =
     ; lifecycle = Desktop_lifecycle_control.create ()
     ; input_workflow = Input_workflow.create ()
     ; configuration = Desktop_configuration.mount owned.configuration_owner
+    ; prompt_upgrade = Desktop_prompt_upgrade.mount owned.prompt_upgrade_owner
     }
   in
   owned.view <- Some view;
@@ -1156,12 +1160,62 @@ let input_presentation t =
   Input_workflow.present t.input_workflow (input_access t) ~timing:(queueing t)
 ;;
 
-let configuration_access t : Desktop_configuration.access =
+let rec prompt_upgrade_access t : Desktop_prompt_upgrade.access =
+  let actions = input_access t in
+  let refresh_configuration () =
+    Desktop_configuration.refresh_visible t.configuration (configuration_access t)
+  in
+  { projection = actions.projection
+  ; visible = (fun () -> Inspector_state.details_visible (D.Entry.inspector t.draft))
+  ; can_review =
+      (fun () ->
+        match
+          Controller.Selected.acquire
+            (Desktop_session.controller (local t))
+            ~binding:t.binding
+        with
+        | Ok selected -> Controller.Selected.can_review_prompt_upgrade selected
+        | Error _ -> false)
+  ; can_write = actions.can_write
+  ; pending =
+      (fun () ->
+        Option.bind (state t) ~f:(fun state ->
+          List.find_map (Controller.State.pending state) ~f:(fun pending ->
+            Option.map (Controller.Pending.prompt_upgrade pending) ~f:(fun target ->
+              pending, target))))
+  ; changed = (fun () -> publish t)
+  ; read = (fun id ~apply -> actions.read (Prompt_upgrade_target id) ~apply)
+  ; write =
+      (fun command ~record ~apply ->
+        actions.write command ~on_accept:ignore ~record ~apply:(fun result ->
+          apply result;
+          match result with
+          | Ok (Accepted _) -> refresh_configuration ()
+          | _ -> ()))
+  ; reconcile =
+      (fun token ~record ~apply ->
+        actions.reconcile token ~record ~apply:(fun result ->
+          apply result;
+          match result with
+          | Ok (Committed (Session_mutation _)) -> refresh_configuration ()
+          | _ -> ()))
+  }
+
+and observe_prompt_upgrade t =
+  if not (Desktop_configuration.is_reading t.configuration)
+  then Desktop_prompt_upgrade.observe t.prompt_upgrade (prompt_upgrade_access t)
+
+and configuration_access t : Desktop_configuration.access =
   let selected_actions = input_access t in
   let fail () =
     P.Error.invalid_request "Configuration observation is no longer current."
   in
   let read ~apply =
+    let apply result =
+      apply result;
+      (* Both Details observations use the same controller admission lane. *)
+      observe_prompt_upgrade t
+    in
     let f () =
       Desktop_configuration.read_selected
         (Desktop_session.controller (local t))
@@ -1215,11 +1269,42 @@ let configuration t =
   Desktop_configuration.present t.configuration (configuration_access t)
 ;;
 
+let prompt_upgrade t =
+  Desktop_prompt_upgrade.row t.prompt_upgrade (prompt_upgrade_access t)
+;;
+
+let prompt_upgrade_form t =
+  Desktop_prompt_upgrade.form t.prompt_upgrade (prompt_upgrade_access t)
+;;
+
+let prompt_upgrade_action t action =
+  Effect.of_thunk (fun () -> action t.prompt_upgrade (prompt_upgrade_access t))
+;;
+
+let review_prompt_upgrade t = prompt_upgrade_action t Desktop_prompt_upgrade.open_review
+
+let dismiss_prompt_upgrade t form =
+  prompt_upgrade_action t (fun model access ->
+    Desktop_prompt_upgrade.dismiss model access form)
+;;
+
+let consent_prompt_upgrade t form =
+  prompt_upgrade_action t (fun model access ->
+    Desktop_prompt_upgrade.toggle_consent model access form)
+;;
+
+let confirm_prompt_upgrade t form =
+  prompt_upgrade_action t (fun model access ->
+    Desktop_prompt_upgrade.confirm model access form)
+;;
+
 let inspector t observation =
   let details =
     Details.observe
       ~reference:(reference t)
       ~labels:t.owned.inspector_labels
+      ?pin_label:
+        (Desktop_prompt_upgrade.pin_label t.prompt_upgrade (prompt_upgrade_access t))
       ~host_name:(P.Session_ref.server_id (reference t), host_name t)
       observation
   in
@@ -1229,6 +1314,7 @@ let inspector t observation =
     ~current:(fun () -> current t)
     ~changed:(fun () ->
       observe_configuration t;
+      observe_prompt_upgrade t;
       publish t)
 ;;
 

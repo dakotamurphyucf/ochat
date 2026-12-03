@@ -5,6 +5,7 @@ val detail_rows
   -> activity:string
   -> controls:'action Gpuio.View.t list
   -> configuration:(Gpuio.Key.t * 'action Gpuio.View.t) option
+  -> prompt_upgrade:(Gpuio.Key.t * 'action Gpuio.View.t) option
   -> Conversation_details.t
   -> (Gpuio.Key.t * 'action Gpuio.View.t) list
 

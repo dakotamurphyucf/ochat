@@ -904,6 +904,7 @@ let render
       ?inspector
       ?inspector_rows
       ?configuration
+      ?prompt_upgrade
       ()
   =
   let view = state_view state in
@@ -1034,6 +1035,7 @@ let render
                ~cancel:actions.cancel
            | _ -> [])
         ?configuration
+        ?prompt_upgrade
         ())
   in
   let body =

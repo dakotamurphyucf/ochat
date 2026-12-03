@@ -117,6 +117,13 @@ val latest : t -> Workbench.action
 val observe_input : t -> unit
 val observe_configuration : t -> unit
 val configuration : t -> Ochat_desktop_conversation.Conversation_configuration.t
+val observe_prompt_upgrade : t -> unit
+val prompt_upgrade : t -> Desktop_prompt_upgrade.row option
+val prompt_upgrade_form : t -> Desktop_prompt_upgrade.form option
+val review_prompt_upgrade : t -> unit Bonsai.Effect.t
+val dismiss_prompt_upgrade : t -> Desktop_prompt_upgrade.form -> unit Bonsai.Effect.t
+val consent_prompt_upgrade : t -> Desktop_prompt_upgrade.form -> unit Bonsai.Effect.t
+val confirm_prompt_upgrade : t -> Desktop_prompt_upgrade.form -> unit Bonsai.Effect.t
 val input_presentation : t -> Desktop_conversation_input.UI.t
 val pending_form : t -> Desktop_conversation_input.Form.t option
 val edit_pending : t -> Desktop_conversation_input.Form.t -> string -> Workbench.action

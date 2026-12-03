@@ -148,6 +148,8 @@ let current_observation t access =
     Some { observation with options })
 ;;
 
+let is_reading t = t.reading
+
 let hide t =
   t.observed <- None;
   t.requested <- None;
@@ -199,6 +201,8 @@ let observe t access =
   t.details_visible <- visible;
   refresh t access ~force:just_opened
 ;;
+
+let refresh_visible t access = if access.visible () then refresh t access ~force:true
 
 let effort state =
   List.find_map (Setting.settings state) ~f:(fun setting ->

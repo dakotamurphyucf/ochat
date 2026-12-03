@@ -2,6 +2,16 @@ open! Core
 module P = Agent_protocol
 module C = Agent_client
 
+module Prompt_upgrade = struct
+  type t =
+    { generation : int
+    ; revision : int64
+    ; prompt_id : P.Id.Prompt_definition.t
+    ; target : P.Id.Prompt_revision.t
+    }
+  [@@deriving equal]
+end
+
 module Mutation = struct
   type t =
     | Create
@@ -21,6 +31,7 @@ module Mutation = struct
         }
     | Continue_history
     | Update_configuration of { expected_revision : int64 }
+    | Upgrade_prompt of Prompt_upgrade.t
     | Update_metadata
     | Update_organization
     | Respond_permission of P.Id.Permission.t
@@ -41,6 +52,7 @@ module Mutation = struct
     | Edit_history _ -> "session.edit_history"
     | Continue_history -> "session.continue_history"
     | Update_configuration _ -> "session.configuration_update"
+    | Upgrade_prompt _ -> "session.upgrade_prompt"
     | Update_metadata -> "session.update_metadata"
     | Update_organization -> "session.update_organization"
     | Respond_permission _ -> "permission.respond"
@@ -65,6 +77,12 @@ module Pending = struct
   ;;
 
   let is_permission_response t ~id = Mutation.equal t.mutation (Respond_permission id)
+
+  let prompt_upgrade t =
+    match t.mutation with
+    | Upgrade_prompt target -> Some target
+    | _ -> None
+  ;;
 end
 
 module Outcome = struct
@@ -92,8 +110,11 @@ let retain_pending t mutation command =
   token
 ;;
 
-let has_mutation t mutation =
-  List.exists t.commands ~f:(fun token -> Mutation.equal token.mutation mutation)
+let has_mutation t (mutation : Mutation.t) =
+  List.exists t.commands ~f:(fun token ->
+    match token.mutation, mutation with
+    | Upgrade_prompt _, Upgrade_prompt _ -> true
+    | _ -> Mutation.equal token.mutation mutation)
 ;;
 
 let settle t mutation ?key ~before ~pending = function
@@ -167,6 +188,8 @@ let accept t (token : Pending.t) ~reference (receipt : P.Command_receipt.t) =
     , Committed (Configuration_updated { session_id; revision }) )
     when Int64.(expected_revision < max_value && equal (succ expected_revision) revision)
     -> for_session session_id Settled
+  | Upgrade_prompt { revision; _ }, Committed (Session_mutation { session_id; mutation })
+    when Int64.(mutation.revision > revision) -> for_session session_id Settled
   | ( Edit_history { id; expected_content_revision; mode }
     , Committed
         (Edited_history { session_id; history_id; content_revision; continuation; _ }) )

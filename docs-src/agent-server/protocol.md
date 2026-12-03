@@ -196,7 +196,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.export` | `Session.Export_request` | `session.transcript.read` | Authorized attachment; format/revision/window, principal-bound blob. |
 | `session.reset` | `Session.Reset_request` | `session.own` | Writable attachment; required expected revision and explicit preservation flags. |
 | `session.rebuild` | `Session.Rebuild_request` | `session.own` | Writable attachment; expected revision, pinned/current-catalog choice. |
-| `session.upgrade_prompt` | `Session.Upgrade_prompt_request` | `session.own` | Writable attachment; expected revision, target revision, migration flag. |
+| `session.upgrade_prompt` | `Session.Upgrade_prompt_request` | `session.own` | Writable attachment; expected revision, target revision, migration flag and optional current-catalog guard. |
 | `session.delete` | `Session.Delete_request` | `session.delete` | Loaded active sessions require a writable attachment; retained archived/gated sessions use current management visibility. Expected revision, archive/remove policy; confirmation equals session ID. |
 | `session.retained_delete` | `Session_lifecycle.Retained_delete` | `session.delete` and current session visibility | Negotiated exact archive or remove of an eligible stopped retained incarnation without activating or attaching. |
 | `session.restore` | `Session_lifecycle.Request` | `session.delete` | Exact host/session, generation, canonical and lifecycle revision; restore to explicit resume admission without activation. |
@@ -352,6 +352,24 @@ configuration names yourself. `Session.Spec` chooses host, prompt reference,
 workspace request, liveness, persistence, start intent, optional profile/display
 name and labels. Daemon sessions select configured catalogs; local-path host
 options belong to embedded execution, not arbitrary remote filesystem access.
+
+To upgrade a stopped session while preserving its identity, generation and
+history, use `session.upgrade_prompt` with its current session revision and the
+target revision of its installed prompt definition. The session stays stopped.
+An omitted or false `require_current_catalog` retains the historical contract.
+That contract accepts an eligible immutable revision of the same definition.
+
+After negotiating `sessions.upgrade_prompt.current_catalog.v1`, a caller with
+`prompt.list` and `session.own` can set `require_current_catalog: true`. Use the
+exact available revision from `prompt.get` on the same initialized authority.
+The host compares it before preparation and again as the session actor admits the
+durable mutation. If the session revision or target changed, read and review
+them again. A nonretryable `migration_required` error with
+`data: {"reason":"moderator_replacement"}` is the guarded operation's exact
+request for moderator-replacement approval. Set `allow_migration: true` only
+after obtaining that approval for the same review. Check the original
+`command.receipt` after an interrupted outcome before submitting another
+upgrade.
 
 Create can return an attachment; otherwise attach explicitly. Keep session,
 attachment, operation, history, permission and blob IDs distinct. Never use IDs

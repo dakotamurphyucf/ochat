@@ -1268,6 +1268,8 @@ module Selected_session = struct
   let permission = Policy.permission
   let organize = Policy.organize
   let stop = Policy.stop
+  let prompt_catalog = Policy.prompt_catalog
+  let prompt_upgrade = Policy.prompt_upgrade
 
   type connection = t
 

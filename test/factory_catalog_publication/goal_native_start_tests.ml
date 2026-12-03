@@ -1172,6 +1172,7 @@ module Example_recovery = struct
               ; expected_revision = before.counters.revision
               ; target_revision
               ; allow_migration = true
+              ; require_current_catalog = false
               ; idempotency_key =
                   P.Idempotency_key.of_string "example-prompt-upgrade" |> protocol_ok
               })

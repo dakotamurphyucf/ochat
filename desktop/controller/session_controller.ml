@@ -15,6 +15,7 @@ module Selection = struct
 end
 
 module Mutation = Session_intent.Mutation
+module Prompt_upgrade = Session_intent.Prompt_upgrade
 module Pending = Session_intent.Pending
 module Outcome = Session_intent.Outcome
 module State = Session_view.State
@@ -977,7 +978,15 @@ let accept_receipt t token receipt =
   in
   (match settlement with
    | Unresolved -> ()
-   | Settled -> set_view t (current t)
+   | Settled ->
+     (match Pending.prompt_upgrade token, receipt with
+      | Some _, Committed (Session_mutation { mutation; _ }) ->
+        note_accepted
+          t
+          ~revision:mutation.revision
+          ~sequence:mutation.latest_event_sequence
+      | _ -> ());
+     set_view t (current t)
    | Failed (mutation, failure) ->
      (match mutation, current t with
       | (Create | Detach), _ -> set_view t (Failed failure)
@@ -1061,6 +1070,10 @@ module Selected = struct
   let can_write t command = Client.can_write t.client command
   let can_inspect_full_history t = Client.can_inspect_full_history t.client
 
+  let can_review_prompt_upgrade t =
+    Result.is_ok (Client.can_review_prompt_upgrade t.client)
+  ;;
+
   let read t command =
     let%bind.Result () = Client.can_read t.client in
     admit
@@ -1089,6 +1102,8 @@ module Selected = struct
     | Continue_history _ -> Continue_history
     | Update_configuration { revision; _ } ->
       Update_configuration { expected_revision = revision }
+    | Upgrade_prompt { generation; revision; prompt_id; target_revision; _ } ->
+      Upgrade_prompt { generation; revision; prompt_id; target = target_revision }
     | Update_metadata _ -> Update_metadata
     | Update_organization _ -> Update_organization
     | Respond_permission { id; _ } -> Respond_permission id
@@ -1101,6 +1116,8 @@ module Selected = struct
     | Start _ -> note_session t value
     | Stop_gracefully _ -> note_session t value
     | Cancel_operation _ -> note_session t value
+    | Upgrade_prompt _ ->
+      note_accepted t ~revision:value.revision ~sequence:value.latest_event_sequence
     | Cancel_pending _
     | Replace_pending _
     | Edit_history _

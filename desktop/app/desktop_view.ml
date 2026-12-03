@@ -357,6 +357,7 @@ let conversation t hosts window reference (context : Workbench.context) resource
       ~inspector:(Mounted.inspector mounted state)
       ~inspector_rows
       ~configuration:(Mounted.configuration mounted)
+      ?prompt_upgrade:(Desktop_prompt_upgrade_view.row mounted)
       ~composer
       ~input:(Mounted.input_presentation mounted)
       ~actions
@@ -583,9 +584,14 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                   (Mounted.send_review mounted ~compact)
                   (Mounted.stop_review mounted ~compact))
             in
+            let upgrade =
+              Option.bind (State.mounted t) ~f:(Desktop_prompt_upgrade_view.sheet ~compact)
+            in
             Option.first_some
               stop
-              (Option.first_some (history_sheet ~compact) (pending_sheet ~compact))
+              (Option.first_some
+                 (history_sheet ~compact)
+                 (Option.first_some (pending_sheet ~compact) upgrade))
           | Library | Runtime_hosts -> None
         in
         (match route_sheet with

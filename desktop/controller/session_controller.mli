@@ -14,12 +14,23 @@ module Selection : sig
         }
 end
 
+module Prompt_upgrade : sig
+  type t =
+    { generation : int
+    ; revision : int64
+    ; prompt_id : Agent_protocol.Id.Prompt_definition.t
+    ; target : Agent_protocol.Id.Prompt_revision.t
+    }
+  [@@deriving equal]
+end
+
 module Pending : sig
   type t
 
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val is_send : t -> bool
   val is_configuration_update : t -> bool
+  val prompt_upgrade : t -> Prompt_upgrade.t option
   val is_permission_response : t -> id:Agent_protocol.Id.Permission.t -> bool
 end
 
@@ -208,6 +219,7 @@ module Selected : sig
 
   val is_current : t -> bool
   val can_inspect_full_history : t -> bool
+  val can_review_prompt_upgrade : t -> bool
 
   val can_write
     :  t

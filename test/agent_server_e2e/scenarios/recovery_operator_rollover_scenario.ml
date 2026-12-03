@@ -304,6 +304,7 @@ let upgrade_successor
          ; expected_revision = pre_upgrade.revision
          ; target_revision = target
          ; allow_migration = true
+         ; require_current_catalog = false
          ; idempotency_key = key "rollover-upgrade-prompt"
          })
   with

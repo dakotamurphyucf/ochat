@@ -1,6 +1,16 @@
 (** In-memory bookkeeping for the one app-owned command lane. Original
     commands stay opaque and can move only through Connection adoption. *)
 
+module Prompt_upgrade : sig
+  type t =
+    { generation : int
+    ; revision : int64
+    ; prompt_id : Agent_protocol.Id.Prompt_definition.t
+    ; target : Agent_protocol.Id.Prompt_revision.t
+    }
+  [@@deriving equal]
+end
+
 module Mutation : sig
   type t =
     | Create
@@ -20,6 +30,7 @@ module Mutation : sig
         }
     | Continue_history
     | Update_configuration of { expected_revision : int64 }
+    | Upgrade_prompt of Prompt_upgrade.t
     | Update_metadata
     | Update_organization
     | Respond_permission of Agent_protocol.Id.Permission.t
@@ -33,6 +44,7 @@ module Pending : sig
   val original : t -> Agent_client.Connection.pending_command
   val is_send : t -> bool
   val is_configuration_update : t -> bool
+  val prompt_upgrade : t -> Prompt_upgrade.t option
   val is_permission_response : t -> id:Agent_protocol.Id.Permission.t -> bool
 end
 

@@ -155,6 +155,8 @@ let with_http
       ?(post_stream = fun ~sw:_ ~inputs:_ -> failwith "unexpected provider network")
       ?(configure = Fn.id)
       ?profile
+      ?config
+      ?(before_listening = fun ~sw:_ _ -> ())
       env
       ~root
       ~prompt
@@ -173,7 +175,10 @@ let with_http
       Daemon.start
         ~sw
         ~env
-        ~config:(configure (Support.config ?profile root root prompt))
+        ~config:
+          (configure
+             (Option.value_or_thunk config ~default:(fun () ->
+                Support.config ?profile root root prompt)))
         ~tool_dir:root
         ~home:root
         ~process_start_identity:None
@@ -184,6 +189,7 @@ let with_http
     Exn.protect
       ~finally:(fun () -> Daemon.shutdown daemon |> ok)
       ~f:(fun () ->
+        before_listening ~sw daemon;
         Eio.Switch.run (fun listener_sw ->
           let address = address env in
           Eio.Fiber.fork_daemon ~sw:listener_sw (fun () ->
@@ -293,6 +299,11 @@ let authenticate_fixture _ token =
       ; View_session_transcript
       ; Send_messages
       ]
+  | Some token when String.equal token Runtime_prompt_upgrade_fixture.token ->
+    actor
+      Runtime_prompt_upgrade_fixture.principal_id
+      "synthetic.bearer"
+      Runtime_prompt_upgrade_fixture.scopes
   | Some "fixture-daemon-inputs" ->
     actor
       "pri_named_fixture"
@@ -330,7 +341,10 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
   let module Expected = P.Session_lifecycle.Expected in
   let authority = Profile.authority profile in
   let features =
-    [ P.History_budget.feature; P.Session_lifecycle.Observed_attach.feature ]
+    [ P.History_budget.feature
+    ; P.Session_lifecycle.Observed_attach.feature
+    ; P.Session.Upgrade_prompt_request.current_catalog_feature
+    ]
   in
   let open_physical profile ~sw ~max_inbound_event_bytes =
     let recheck () = Runtime_profiles.check_current store ~env profile in
@@ -471,6 +485,15 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
                 (Some prompt_revision));
             let observed = Controller.observed_incarnation owner |> Option.value_exn in
             let selected = Controller.Selected.acquire owner ~binding |> ok in
+            assert (Controller.Selected.can_review_prompt_upgrade selected);
+            let lookup =
+              Controller.Selected.read selected (Prompt_upgrade_target prompt.id)
+              |> ok
+              |> Controller.Request.await ~for_binding:binding
+              |> Option.value_exn
+              |> ok
+            in
+            assert (P.Id.Prompt_definition.equal lookup.id prompt.id);
             let ready = Controller.Binding.read binding |> Option.value_exn in
             disconnect ();
             let disconnected =
@@ -1081,6 +1104,46 @@ let serve_studio env root =
   serve ~configure env root
 ;;
 
+let serve_prompt_upgrade env root =
+  let module Fixture = Runtime_prompt_upgrade_fixture in
+  let prompt = Filename.concat root "named-runtime.chatmd" in
+  let provider_requested = ref false in
+  let witness = ref None in
+  with_http
+    ~post_stream:(fun ~sw:_ ~inputs:_ ->
+      provider_requested := true;
+      failwith "prompt upgrade must not dispatch inference")
+    ~config:(Fixture.config env ~root ~prompt)
+    ~before_listening:(fun ~sw daemon ->
+      witness
+      := Some
+           (Fixture.prepare
+              ~sw
+              env
+              ~root
+              ~prompt
+              ~provider_requested:(fun () -> !provider_requested)
+              daemon))
+    env
+    ~root
+    ~prompt
+    ~authenticate:authenticate_fixture
+    (fun ~server_id port ->
+       printf "http://127.0.0.1:%d %s\n%!" port (P.Id.Server.to_string server_id);
+       let reader = Eio.Buf_read.of_flow ~max_size:32 (Eio.Stdenv.stdin env) in
+       let witness = Option.value_exn !witness in
+       let rec control () =
+         match Eio.Buf_read.line reader with
+         | "publish-next" ->
+           witness.publish_next ();
+           control ()
+         | "stop" -> witness.verify ()
+         | _ -> failwith "invalid fixture control"
+         | exception End_of_file -> ()
+       in
+       control ())
+;;
+
 let serve_conversation ?profile ?prompt_source ?tool_approval env root =
   let module Res = Openai.Responses in
   let operation = ref 0 in
@@ -1241,6 +1304,8 @@ let () =
       serve_conversation env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->
       serve_input_workflow env root
+    | [ _; "--serve-prompt-upgrade"; root ] when Filename.is_absolute root ->
+      serve_prompt_upgrade env root
     | [ _; "--repair-approval"; home; name ] when Filename.is_absolute home ->
       repair_approval env home name
     | _ -> failwith "invalid runtime fixture invocation")
