@@ -6,6 +6,7 @@ module W = Recovery_wire
 let feature = "recovery.note_shared_read"
 let method_name = "session.recovery.notes.read_shared"
 let max_request_bytes = 4096
+let max_reply_bytes = (6 * Recovery_note_read.max_note_bytes) + max_request_bytes
 
 let unavailable () =
   Protocol_error.create
@@ -58,14 +59,11 @@ module Reply = struct
     { request; text }
   ;;
 
-  let to_json t =
-    `Object [ "request", Request.to_json t.request; "text", `String t.text ]
-  ;;
+  let to_json t = `Object [ "request", Request.to_json t.request; "text", `String t.text ]
 
   let of_json json =
     let open Result.Let_syntax in
-    let max_bytes = (6 * Recovery_note_read.max_note_bytes) + max_request_bytes in
-    let limits = W.limits ~max_bytes ~max_fields:40 ~max_nodes:80 in
+    let limits = W.limits ~max_bytes:max_reply_bytes ~max_fields:40 ~max_nodes:80 in
     let%bind _ = W.measure ~limits json in
     let%bind fields = W.fields json [ "request"; "text" ] in
     let%bind request = J.required_as fields "request" Request.of_json in
@@ -76,6 +74,8 @@ module Reply = struct
   let validate t ~request =
     if Request.equal t.request request
     then Ok ()
-    else Error (Protocol_error.invalid_request "shared recovery note reply changed selection")
+    else
+      Error
+        (Protocol_error.invalid_request "shared recovery note reply changed selection")
   ;;
 end

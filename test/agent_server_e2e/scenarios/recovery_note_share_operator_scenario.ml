@@ -153,7 +153,9 @@ let run env environment =
       ~port
       ~config_path
       (fun first first_connection server_id ->
-         ignore (capabilities first_connection [ W.feature ] : P.Initialize.Response.t);
+         ignore
+           (capabilities first_connection [ W.feature; Read.feature ]
+            : P.Initialize.Response.t);
          let source, attachment =
            create_session first ~mode:Owner_read_write "notes-source"
          in
@@ -248,8 +250,50 @@ let run env environment =
                     (Inspect { source = original_writer; path = Some path })))
               ~code:Method_not_found
             : P.Error.t);
-         ignore
-           (capabilities recipient_connection [ W.feature ] : P.Initialize.Response.t);
+         let initialized =
+           capabilities recipient_connection [ W.feature; Read.feature ]
+         in
+         let selected =
+           Connection.Selected_session.create
+             recipient_connection
+             ~guard:
+               (Connection.Selection_guard.create
+                  ~initialized_as:initialized
+                  ~still_selected:(fun () -> true))
+             ~mode:Read_write
+             ~session:recipient_ref
+             ~attachment_id:recipient_attachment.id
+           |> Agent_client.Recovery_windows.Selected.create
+         in
+         let selected_recipient =
+           W.Source.create
+             recipient_ref
+             ~attachment_id:recipient_attachment.id
+             ~expected_generation:recipient.generation
+           |> F.protocol_ok
+         in
+         let read_request reference =
+           Read.Request.{ recipient = selected_recipient; reference }
+         in
+         let disclose reference =
+           Agent_client.Recovery_windows.Selected.read_shared_note
+             selected
+             (read_request reference)
+         in
+         let authorized = disclose first_receipt.reference |> F.protocol_ok in
+         [%test_eq: string] authorized.text note_body;
+         let failure =
+           expect_error
+             (Http.request
+                first
+                (Recovery_note_shared_read (read_request first_receipt.reference)))
+             ~code:Permission_denied
+         in
+         require
+           (Document_schema.Json.equal
+              (P.Error.to_json failure)
+              (P.Error.to_json (Read.unavailable ())))
+           "foreign connection learned more than shared note unavailable";
          let unauthorized =
            Operator.inspect recipient_connection original_writer ~path ()
          in
@@ -346,7 +390,9 @@ let run env environment =
              require
                (exact_receipt historical first_receipt)
                "original create replay changed after its grant was withdrawn";
-             let denied = expect_error (disclose historical.reference) ~code:Permission_denied in
+             let denied =
+               expect_error (disclose historical.reference) ~code:Permission_denied
+             in
              assert_same failure denied;
              let revoked_outcome =
                read ~id:"operator-recipient-revoked" historical.reference
@@ -375,9 +421,19 @@ let run env environment =
                (String.is_substring logged ~substring:"session.recovery.notes.share")
                "source grant operation was missing from redacted audit";
              let recipient_audit =
-               match F.request second (Audit_read { page; session_id = Some recipient.id;
-                   principal_id = None; minimum_level = None; name_prefix = None }) with
-               | Audit_read items -> Jsonaf.to_string (`Array (List.map items.items ~f:P.Audit.to_json))
+               match
+                 F.request
+                   second
+                   (Audit_read
+                      { page
+                      ; session_id = Some recipient.id
+                      ; principal_id = None
+                      ; minimum_level = None
+                      ; name_prefix = None
+                      })
+               with
+               | Audit_read items ->
+                 Jsonaf.to_string (`Array (List.map items.items ~f:P.Audit.to_json))
                | _ -> F.fail "unexpected recipient audit reply"
              in
              require

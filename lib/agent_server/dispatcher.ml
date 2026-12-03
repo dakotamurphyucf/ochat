@@ -169,8 +169,13 @@ let operator_query_limits method_ =
   then Some ("Recovery", recovery_control_limits)
   else if recovery_note_shared_read_method method_
   then
-    Some ("Shared recovery note", query_envelope_limits ~max_depth:12 ~max_fields:40
-      ~max_nodes:80 Agent_protocol.Recovery_note_shared_read.max_request_bytes)
+    Some
+      ( "Shared recovery note"
+      , query_envelope_limits
+          ~max_depth:12
+          ~max_fields:48
+          ~max_nodes:96
+          (Agent_protocol.Recovery_note_shared_read.max_reply_bytes + 512) )
   else if recovery_note_share_method method_
   then Some ("Recovery note share", recovery_note_share_limits)
   else if recovery_method method_

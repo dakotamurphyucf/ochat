@@ -106,7 +106,8 @@ Recovery methods require their feature to be selected during initialization.
 Use `recovery.windows` for capture and lineage, `recovery.history_query` for
 list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 `recovery.rollover_control` for status and requests, and
-`recovery.note_share_control` for source-owner note grants.
+`recovery.note_share_control` for source-owner note grants. Select
+`recovery.note_shared_read` to explicitly read a share for the attached recipient.
 [Window and history operations](operations.md#local-recovery-windows) ·
 [Rollover requests](../development/operator-recovery-rollover.md) ·
 [Sharing a note](../development/recovery-note-shares.md)
@@ -161,6 +162,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.recovery.followup` | `Recovery_followup` | `session.message.send`, transcript visibility and current owner writer | Inspect the successor phase or apply an action at the exact current window and revision. Negotiate `recovery.followup_control`. |
 | `session.recovery.notes.inspect` | `Recovery_note_share_control.Request` | `grant.manage` and `session.transcript.read`, source owner writer | Read revision metadata for grant management or an exact note path. |
 | `session.recovery.notes.share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Grant one recipient access to a specific note revision until the supplied expiry. |
+| `session.recovery.notes.read_shared` | `Recovery_note_shared_read.Request` | `session.transcript.read` and the exact current recipient attachment | Reveal the bounded plain text of one authorized exact share. |
 | `session.recovery.notes.revoke_share` | `Recovery_note_share_control.Request` | Same source owner and scopes as inspect | Revoke the specified grant and return its receipt. |
 | `session.configuration_get` | `Session_configuration.Get_request` | `session.transcript.read` | Safe selected/captured configuration and independent configuration revision; profile identity requires `diagnostics.read`. |
 | `session.configuration_options` | `Session_configuration_options.Request` | `session.transcript.read`, current visible attachment | Optional negotiated read of exact generation and configuration revision. Editable choices require a current writer and `session.message.send`. |
