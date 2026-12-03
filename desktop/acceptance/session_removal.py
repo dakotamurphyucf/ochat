@@ -118,7 +118,7 @@ def independent_client(endpoint):
         try:
             connection.request("DELETE", "/v1/connection", headers=headers)
             with connection.getresponse() as response:
-                assert response.status == 204, response.read()
+                assert response.status == 200 and json.load(response) == {"closed": True}
         finally:
             connection.close()
 
@@ -196,8 +196,10 @@ def drive(binary, directory, size, sandbox, relay, daemon, server_id, witness):
         wait(lambda: focus("Cancel"), "verified runtime trust review")
         click("Confirm pairing")
         wait(lambda: seen(f"{HOST} paired"), "paired isolated runtime")
-        library.enter_library(mac, child)
+        library.in_sidebar(mac, child, "Sessions")
         library.choose(mac, child, "Runtime host", HOST)
+        wait(lambda: session.find(mac, "Search this runtime", "AXTextField"),
+             "the verified named runtime's catalog")
 
         create(INDEPENDENT)
         create(LOADED)
