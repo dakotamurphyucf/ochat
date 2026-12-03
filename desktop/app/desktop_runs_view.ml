@@ -47,7 +47,8 @@ let status (card : Model.card) =
     (match wake.occurrence with
      | Job_completion _ -> "Waiting for job", Attention
      | Delivered_timer _ -> "Waiting for timer", Attention
-     | Subscription_delivery _ -> "Waiting for subscription", Attention)
+     | Subscription_delivery _ -> "Waiting for subscription", Attention
+     | Operator_input _ -> "Waiting for your input", Attention)
   | Terminal result -> terminal result
 ;;
 
@@ -80,7 +81,8 @@ let wait_detail (run : P.Run.t) =
        Some
          (sprintf "%s · delivery %d" (P.Id.Schedule.to_string schedule_id) delivery_count)
      | Subscription_delivery { subscription_id; epoch; _ } ->
-       Some (sprintf "%s · epoch %d" (P.Id.Subscription.to_string subscription_id) epoch))
+       Some (sprintf "%s · epoch %d" (P.Id.Subscription.to_string subscription_id) epoch)
+     | Operator_input input -> Some (P.Goal_text.Reason.to_string input.reason))
   | Admitted | Active | Terminal _ -> None
 ;;
 
