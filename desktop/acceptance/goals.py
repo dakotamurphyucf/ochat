@@ -9,7 +9,7 @@ import sys
 from threading import Lock
 
 from borrowed_conversation import write_credential
-from inspector import RIGHT, focus_is, press_tab, selected
+from inspector import RIGHT, focus_is, press_tab, rect, selected
 from library import choose, choose_session, in_sidebar, press
 from loopback_link import interruptible_link
 from managed_runs import provider_inputs
@@ -28,7 +28,8 @@ READER = "Build host reader"
 WRITER_TOKEN = "fixture-daemon-goals-writer"
 READER_TOKEN = "fixture-daemon-goals-reader"
 OBJECTIVE = "Review the recovery workflow"
-CRITERIA = "Verify the release channel and report the result."
+CRITERIA = ("Verify the release channel and report the result. "
+            "Check the published notes and record the exact recovery guidance.")
 WARMUP = "Initialize the isolated Goal fixture."
 FIRST = "Review the recovery workflow.\nCheck the notes from cafés."
 ANSWER = "Check the beta channel.\nUse the published notes only."
@@ -223,6 +224,16 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, named_acc
         click("Save goal")
         wait(lambda: seen(OBJECTIVE) and seen(CRITERIA) and seen("0 of 3 admitted turns")
              and enabled("Start goal work"), "the host’s exact held objective and budget")
+        from test_gallery import element_rect
+
+        with session.retained(mac, mac.window(TITLE)) as window:
+            left, _, width, _ = element_rect(mac, window)
+        for label, role in ((OBJECTIVE, "AXStaticText"), ("Held", "AXStaticText"),
+                            ("Success criteria", "AXStaticText"), (CRITERIA, "AXStaticText"),
+                            ("Start goal work", "AXButton")):
+            px, _, extent, _ = rect(mac, label, role)
+            assert left <= px and px + extent <= left + width + 1, (label, px, extent, width)
+        assert rect(mac, CRITERIA, "AXStaticText")[3] > 24, "criteria spans more than one line"
         capture("held")
 
         invoke("Start goal work")
