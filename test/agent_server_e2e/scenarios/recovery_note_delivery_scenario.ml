@@ -145,6 +145,12 @@ let assert_indexed client ~server_id session_id =
   | _ -> F.fail "missing source activity observation"
 ;;
 
+let incomplete_received_listing (failure : P.Error.t) =
+  P.Error.equal_code failure.code Persistence_error
+  && failure.retryable
+  && String.equal failure.message "private recovery notes could not be verified"
+;;
+
 let expect_incomplete_when_journal_is_unavailable env fixture ~source connection chosen =
   let journal = Filename.dirname (F.current_journal env fixture source) in
   let path = F.path env in
@@ -160,8 +166,7 @@ let expect_incomplete_when_journal_is_unavailable env fixture ~source connection
           ~code:Persistence_error
       in
       F.require
-        (failure.retryable
-         && String.equal failure.message "private recovery notes could not be verified")
+        (incomplete_received_listing failure)
         "temporarily unavailable source did not return one private retryable error")
 ;;
 
@@ -485,7 +490,15 @@ let run env environment =
            in
            assert_received transport chosen expiring.reference;
            Support.Background_fixture.await env "delivery expiry" (fun () ->
-             if List.is_empty (received transport chosen) then Some () else None);
+             match Delivery.request transport (List_received chosen) with
+             | Ok (Received []) -> Some ()
+             | Ok (Received [ row ])
+               when W.Share.Reference.equal row.reference expiring.reference -> None
+             (* Expiry can cross the host's verification and final release checks. *)
+             | Error failure when incomplete_received_listing failure -> None
+             | result ->
+               ignore (protocol_ok result : W.Response.t);
+               F.fail "unexpected received delivery during expiry");
            read_reference transport chosen expiring.reference |> require_unavailable;
            read_status connection writer expiring.reference Expired)))
 ;;
