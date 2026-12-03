@@ -5,7 +5,7 @@ import ctypes as C
 from session import (NAME, connect_local, create_saved, dock_quit, enabled_button, field_equals,
                      launch, open_saved, retained, scroll_owned, send_message, set_field, setup_run,
                      stop_owned, transcript_contains)
-from smoke import KEY_ESCAPE, TITLE, find, verify_focus, wait
+from smoke import KEY_ESCAPE, TITLE, find, verify_focus, wait, window_dimensions
 
 TRIGGER = "Session inspector"
 CLOSE = "Close inspector"
@@ -77,6 +77,39 @@ def verify_grid(mac, child):
         assert row[0][0] < row[1][0] < row[2][0], cells
     assert cells[3][1] - cells[0][1] >= 31, cells
     assert abs(cells[3][0] - cells[0][0]) < 1, cells
+
+
+def verify_header(mac, child, run_dir, arrivals, dimensions, pin):
+    from test_canvas import screenshot
+
+    pin_label = f"Pinned revision {pin}"
+    measured = window_dimensions(mac)
+    assert measured and all(abs(a - b) <= 2 for a, b in zip(measured, dimensions)), measured
+
+    def capture(activity):
+        wait(lambda: find(mac, activity, "AXStaticText"), f"the actual {activity} header", child)
+        pin_frame = rect(mac, pin_label, "AXStaticText")
+        badge_label = rect(mac, activity, "AXStaticText")
+        search = rect(mac, "Find in conversation", "AXButton")
+        inspector = rect(mac, TRIGGER, "AXButton")
+        assert pin_frame[2] > 0 and pin_frame[0] + pin_frame[2] + 8 <= badge_label[0], (
+            pin_frame, badge_label)
+        assert badge_label[0] + badge_label[2] <= search[0] and search[0] + search[2] <= inspector[0], (
+            badge_label, search, inspector)
+        assert enabled_button(mac, "Find in conversation") and enabled_button(mac, TRIGGER)
+        screenshot(mac, run_dir / f"header-{activity.lower().replace(' ', '-')}.png", title=TITLE)
+
+    capture("Ready")
+    stream = send_message(mac, child, arrivals, "Review the workspace with the permitted file tool.")
+    capture("Running")
+    stream.perform(lambda request: request.read_workspace())
+    stream.perform(lambda request: request.complete())
+    stream.perform(None)
+    capture("Needs approval")
+    wait(lambda: enabled_button(mac, "Cancel operation"), "cancel the exact held tool operation", child)
+    mac.press(TITLE, "Cancel operation")
+    wait(lambda: find(mac, "Turn cancelled"), "the authoritative tool-turn cancellation", child)
+    return {"contentSize": list(measured), "activities": ["Ready", "Running", "Needs approval"]}
 
 
 def identity(mac, prefix):
@@ -214,6 +247,10 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None, 
     content_width = width - rail
     run_dir, environment, workspace, definition, _, _ = setup_run(
         output, endpoint, dimensions, "inspector", cli=cli)
+    if not context:
+        workspace = workspace.rename(run_dir / "Desktop release configuration review")
+        definition = (workspace / definition.name).rename(
+            workspace / "Review desktop session provenance and permissions.chatmd")
     child = launch(binary, run_dir, environment, "initial", dimensions, sandbox)
     try:
         mac = Mac(child.pid, child)
@@ -312,6 +349,11 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None, 
         wait(lambda: field_equals(mac, "Message", "AXTextArea", ""), "cleared fixture draft", child)
         if not arrivals.empty():
             raise RuntimeError("Inspector navigation implicitly sent a provider request")
+        header = {}
+        if not context:
+            header["header"] = verify_header(mac, child, run_dir, arrivals, dimensions, pin)
+            if not arrivals.empty():
+                raise RuntimeError("Header review unexpectedly started another provider request")
         dock_quit(Mac, binary, child)
         if child.wait(timeout=20) != 0:
             raise RuntimeError("Inspector workflow did not join the real Embedded runtime")
@@ -319,7 +361,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None, 
             "dock" if content_width > 760 else "overlay" if content_width > 540 else "full-track"),
                 "realEmbedded": True, "exactPin": pin, "sixNativeTabs": True,
                 "keyboardAndDraftRetention": True, "routeResizeAndScroll": width == 1440,
-                "realCheckpointAndReturn": context}
+                "realCheckpointAndReturn": context, **header}
     except Exception:
         if child.poll() is None:
             mac.dump(TITLE)

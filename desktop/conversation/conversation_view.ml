@@ -135,12 +135,9 @@ let session_title fields =
   | None -> "Conversation"
 ;;
 
-let display_revision fields =
+let prompt_revision fields =
   Option.bind fields ~f:(fun (snapshot : Public.Snapshot.Fields.t) ->
     snapshot.session.prompt_revision)
-  |> Option.map ~f:(fun revision ->
-    let id = Protocol.Id.Prompt_revision.to_string revision in
-    if String.length id <= 18 then id else String.prefix id 14 ^ "…")
 ;;
 
 let status_capsule ~compact ~show_host identity (label, tone) =
@@ -158,7 +155,7 @@ let status_capsule ~compact ~show_host identity (label, tone) =
          ; Shrink 0.
          ; Gap (px 7.)
          ; Min_height (px (if compact then 22. else 28.))
-         ; Max_width (px (if compact then 145. else 200.))
+         ; Max_width (px (if compact then 120. else 200.))
          ; Padding_left (px (if compact then 6. else 9.))
          ; Padding_right (px (if compact then 6. else 9.))
          ; Border_width 1.
@@ -236,21 +233,45 @@ let header
     View.text ~style:(style properties) title
   in
   let meta ~compact =
-    let segments =
+    let ellipsis = [ Min_width (px 0.); White_space No_wrap; Text_overflow Ellipsis ] in
+    let label text =
+      let size = if compact then 11. else 12. in
+      View.text
+        ~style:(style (Theme.text_style ~size ~weight:500 ~tone:Muted @ ellipsis))
+        text
+    in
+    let pin_label pin =
+      let full = Protocol.Id.Prompt_revision.to_string pin in
+      let prefix, limit = if compact then 8, 9 else 14, 18 in
+      let text =
+        if String.length full <= limit then full else String.prefix full prefix ^ "…"
+      in
+      View.text
+        ~style:
+          (style
+             (Theme.mono_style ~size:11. ~weight:500 ~tone:Secondary
+              @ ellipsis
+              @ [ Shrink 0.; Accessible_name ("Pinned revision " ^ full) ]))
+        text
+    in
+    let labels =
       if fenced
       then []
-      else if compact
-      then [ Theme.text ~size:11. ~tone:Muted identity.agent ]
-      else
-        [ Theme.text ~size:12. ~tone:Muted identity.agent
-        ; Theme.text ~size:12. ~tone:Muted "·"
-        ; Theme.text ~size:12. ~tone:Muted identity.workspace
-        ]
+      else (
+        let segments =
+          if compact
+          then [ label identity.agent ]
+          else [ label identity.agent; label "·"; label identity.workspace ]
+        in
+        segments @ Option.to_list (Option.map revision ~f:pin_label))
     in
-    let revision = Option.map revision ~f:(Theme.mono ~size:11.) in
+    let compact_width = if compact then [ Grow 1. ] else [] in
     View.row
-      ~style:(style [ Gap (px 8.); Align_items Center; Min_width (px 0.) ])
-      (segments @ Option.to_list revision)
+      ~style:
+        (style
+           ([ Gap (px 8.); Align_items Center; Min_width (px 0.); Overflow_x Hidden ]
+            @ compact_width))
+      labels
   in
   let regular ~padding ~gap ~show_host =
     let emblem =
@@ -1123,7 +1144,7 @@ let render
           ~resources
           ~identity
           ~title
-          ~revision:(display_revision fields)
+          ~revision:(prompt_revision fields)
           ~status
           ~fenced
           ~overview:actions.overview
