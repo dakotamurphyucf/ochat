@@ -13,7 +13,7 @@ type retained =
 
 let reason = "Supply the release channel to inspect."
 
-let prompt =
+let prompt_with continuation =
   sprintf
     {|<developer>Offline operator input checkpoint fixture.</developer>
 <script id="conformance_goal_input" language="chatml" kind="moderator" api="extensibility-v1">
@@ -23,9 +23,19 @@ let on_event ctx state event = match event with
   let rollback = Task.bind(Run.wait_for_input("discard this wait"), fun ignored -> Task.fail("rollback")) in
   let* caught = Task.catch(rollback, fun ignored -> Task.pure(())) in
   Task.map(Run.wait_for_input(%S), fun ignored -> state + 1)
-| _ -> Task.pure(state)
+%s| _ -> Task.pure(state)
 </script>|}
     reason
+    continuation
+;;
+
+let prompt = prompt_with ""
+
+let operator_prompt =
+  prompt_with
+    {| | `Turn_end ->
+  Task.map(Run.wait_for_input("Supply the next release channel."), fun ignored -> state + 1)
+|}
 ;;
 
 let fail message = raise_s [%sexp "authored Goal input checkpoint", (message : string)]
@@ -65,7 +75,7 @@ let with_client ~sw ~env fixture f =
     ~f:(fun () -> f connection)
 ;;
 
-let initialize connection ~checkpoint =
+let initialize ?(operator_input = false) connection ~checkpoint =
   let initialized =
     H.initialize_with_features
       connection
@@ -73,7 +83,8 @@ let initialize connection ~checkpoint =
       ~implementation_version:"dev"
       ~features:
         ([ P.Goal_query.Features.inspect; P.Goal_control.Features.control ]
-         @ Option.to_list (Option.some_if checkpoint P.Run_wake.Operator_input.feature))
+         @ Option.to_list (Option.some_if checkpoint P.Run_wake.Operator_input.feature)
+         @ Option.to_list (Option.some_if operator_input P.Goal_operator_input.feature))
     |> checked
   in
   check

@@ -4618,6 +4618,26 @@ module Idle_source = struct
   end
 end
 
+module Goal_operator_message = struct
+  type t =
+    { intent : Agent_protocol.Goal_operator_input.Intent.t
+    ; authorize : Session_state.t -> (unit, Agent_protocol.Error.t) result
+    ; authorize_run :
+        Operator_authorization.t
+        -> Session_state.t
+        -> (unit, Agent_protocol.Error.t) result
+    ; attempted : bool ref
+    }
+
+  type prepared =
+    { previous_authorities : Run_authorities.t
+    ; authorities : Run_authorities.t
+    ; binding : Run_authorities.binding
+    ; run_id : Agent_protocol.Id.Run.t
+    ; check : unit -> (unit, Agent_protocol.Error.t) result
+    }
+end
+
 module Inherited_turn = struct
   module Cancellation = struct
     type t =
@@ -4785,6 +4805,7 @@ module Inherited_turn = struct
       ; entry : Agent_protocol.History.entry
       ; original_actor : Operator_authorization.t option
       ; accepted : bool
+      ; goal : Goal_operator_message.prepared option
       }
 
     type managed =
@@ -5053,6 +5074,7 @@ module Inherited_turn = struct
       ; submitting_principal : Agent_protocol.Id.Principal.t
       ; timing : Agent_protocol.Pending_input.Timing.t
       ; entry : Agent_protocol.History.entry
+      ; goal : Goal_operator_message.t option
       }
 
     type managed =
@@ -5145,14 +5167,7 @@ module Inherited_turn = struct
           -> 'outcome Decision.t t
       | Read_idle_continuation : Idle_completion_data.t -> Idle_retirement.t t
       | Retire_idle_continuation : Idle_completion_data.t * Idle_retirement.t -> unit t
-      | Submit_message :
-          Operator_authorization.t option
-          * Agent_protocol.Id.Attachment.t
-          * Agent_protocol.Id.Principal.t
-          * Agent_protocol.Pending_input.Timing.t
-          * Agent_protocol.History.entry
-          * submission Capture.t
-          -> submission Decision.t t
+      | Submit_message : Input.message * submission Capture.t -> submission Decision.t t
       | Submit_managed :
           Input.managed * Managed_submission.t Capture.t
           -> Managed_submission.t Decision.t t
@@ -5749,6 +5764,12 @@ module Goal_request = struct
         Initialization_scope_data.t
         -> Goal_callback_completion.t option t
     | Read : Operator_authorization.t * authorize -> Agent_protocol.Goal.t list t
+    | Operator_input_query :
+        Operator_authorization.t
+        * authorize
+        * Agent_protocol.Session_ref.t
+        * Agent_protocol.Goal_operator_input.Query.t
+        -> Agent_protocol.Goal_operator_input.Observation.t t
     | Apply :
         Operator_authorization.t
         * authorize
@@ -11893,7 +11914,8 @@ module Inherited_turn_acknowledgement = struct
 
   type t = Pack : 'outcome plan -> t
 
-  let prepare (acknowledged : _ Inherited_turn.Acknowledged.t) =
+  let prepare : type outcome. outcome Inherited_turn.Acknowledged.t -> t =
+    fun acknowledged ->
     Pack
       { acknowledged
       ; acknowledged_phase = Acknowledged acknowledged
@@ -11901,9 +11923,12 @@ module Inherited_turn_acknowledgement = struct
       ; operation_custody = Some acknowledged.owner
       ; operation_completion = Some acknowledged.owner.completion
       ; run_authorities =
-          Option.map
-            (Inherited_turn.Source.run acknowledged.plan.source)
-            ~f:(fun source -> source.authorities)
+          (match acknowledged.plan.source with
+           | Inherited_turn.Source.Message source ->
+             Option.map source.goal ~f:(fun goal -> goal.authorities)
+           | source ->
+             Option.map (Inherited_turn.Source.run source) ~f:(fun source ->
+               source.authorities))
       }
   ;;
 
@@ -13647,6 +13672,7 @@ let install
       ?descendant_admission_acknowledgement
       ?descendant_import_acknowledgement
       ?turn_stage
+      ?goal_operator_message
       ?held_authored_callback_acknowledgement
       ?goal_runtime_acknowledgement
       ?queued_claim_acknowledgement
@@ -13917,6 +13943,8 @@ let install
     transition;
   Option.iter constructor_job_control ~f:(fun (call, plan) ->
     Constructor_model_custody.install_control t call plan);
+  Option.iter goal_operator_message ~f:(fun (goal : Goal_operator_message.prepared) ->
+    t.run_authorities <- goal.authorities);
   let%bind () =
     Option.value_map turn_stage ~default:(Ok ()) ~f:(fun staged ->
       Turn_admission_staging.acknowledge
@@ -30784,30 +30812,130 @@ let prepare_idle_message_input ?original_actor ?operation ~owner ~timing t entry
   pending, operation_custody
 ;;
 
-let idle_message_turn ?operation ~extra_deltas t pending =
-  let operation =
-    Option.value_or_thunk operation ~default:(fun () ->
-      create_turn_operation t User_submit)
+let prepare_message_turn ?(resuming_goal = false) t ~operation ~deltas ~deferred ~entries =
+  let lifecycle =
+    if resuming_goal
+    then
+      Session_state.Lifecycle.
+        { desired = Running
+        ; observed = Running_turn operation.Agent_protocol.Operation.id
+        }
+    else lifecycle_for_operation t operation.id
   in
-  let lifecycle = lifecycle_for_operation t operation.id in
   let delta =
     Session_delta.Batch
-      (extra_deltas
-       @ Pending_turn.turn_deltas pending
+      (deltas
        @ [ Session_delta.Active_operation_changed (Some operation)
          ; Lifecycle_changed lifecycle
          ])
   in
   let payloads =
-    Pending_turn.deferred_payloads pending
-    @ [ Agent_protocol.Event.Durable.Payload.History_appended
-          (Pending_turn.entries pending)
+    deferred
+    @ [ Agent_protocol.Event.Durable.Payload.History_appended entries
       ; Operation_started operation
       ; Session_state_changed
           { desired_state = lifecycle.desired; observed_state = lifecycle.observed }
       ]
   in
   operation, delta, payloads
+;;
+
+let idle_message_turn ?operation ~extra_deltas t pending =
+  let operation =
+    Option.value_or_thunk operation ~default:(fun () ->
+      create_turn_operation t User_submit)
+  in
+  prepare_message_turn
+    t
+    ~operation
+    ~deltas:(extra_deltas @ Pending_turn.turn_deltas pending)
+    ~deferred:(Pending_turn.deferred_payloads pending)
+    ~entries:(Pending_turn.entries pending)
+;;
+
+let commit_idle_message
+      ?run_preparation
+      ?commit_attempted
+      ?goal
+      t
+      ~operation_custody
+      ~entry
+      ~original_actor
+      ~accepted
+      (operation, delta, payloads)
+  =
+  let open Result.Let_syntax in
+  let completion_sample = producer_completion_sample t ~delta in
+  let before = t.state in
+  let%bind candidate =
+    prepare_transition ?completion_sample ?run_preparation t ~delta ~payloads
+  in
+  let attempted = Option.value_or_thunk commit_attempted ~default:(fun () -> ref false) in
+  let%bind staged =
+    Turn_admission_staging.capture
+      ~owner:t.run_preparation_owner
+      ~before
+      ~candidate
+      ~operation
+      ~remaining_audit:t.command_audit
+      ~commit_attempted:attempted
+      ~plan:(operation, operation_custody, entry, original_actor, accepted)
+  in
+  let%bind () =
+    install
+      ~turn_stage:staged
+      ?run_preparation
+      ?goal_operator_message:goal
+      ~commit_attempted:attempted
+      ?completion_sample
+      ~check_before_commit:(fun () ->
+        let%bind () =
+          Option.value_map goal ~default:(Ok ()) ~f:(fun goal -> goal.check ())
+        in
+        let%bind () = check_turn_custody t operation_custody in
+        let%bind () =
+          match run_preparation with
+          | None -> Ok ()
+          | Some preparation ->
+            let%bind () =
+              Run_preparation.check_current
+                preparation
+                ~owner:t.run_preparation_owner
+                ~state:t.state
+            in
+            Run_preparation.check_basis
+              preparation
+              ~owner:t.run_preparation_owner
+              ~state:t.state
+        in
+        Turn_admission_staging.check_before_writer
+          staged
+          ~owner:t.run_preparation_owner
+          ~state:t.state)
+      t
+      candidate
+  in
+  let session = Session_state.summary t.state in
+  let%bind acknowledgement =
+    Turn_admission_staging.acknowledge
+      staged
+      ~owner:t.run_preparation_owner
+      ~state:t.state
+  in
+  let%map operation, operation_custody, entry, original_actor, accepted =
+    Turn_admission_staging.finish
+      acknowledgement
+      ~owner:t.run_preparation_owner
+      ~state:t.state
+  in
+  install_operation_agent_custody t operation operation_custody;
+  remember_pending_agent_actor t entry original_actor;
+  launch_worker t operation;
+  { session
+  ; history_id = entry.id
+  ; disposition = (if accepted then Started else Deferred)
+  ; operation_id = Option.some_if accepted operation.id
+  }
 ;;
 
 let submit_idle_message
@@ -30845,75 +30973,15 @@ let submit_idle_message
     let operation, delta, payloads =
       idle_message_turn ?operation ~extra_deltas t pending
     in
-    let completion_sample = producer_completion_sample t ~delta in
-    let before = t.state in
-    let%bind candidate =
-      prepare_transition ?completion_sample ?run_preparation t ~delta ~payloads
-    in
-    let attempted =
-      Option.value_or_thunk commit_attempted ~default:(fun () -> ref false)
-    in
-    let%bind staged =
-      Turn_admission_staging.capture
-        ~owner:t.run_preparation_owner
-        ~before
-        ~candidate
-        ~operation
-        ~remaining_audit:t.command_audit
-        ~commit_attempted:attempted
-        ~plan:(operation, operation_custody, entry, original_actor, accepted)
-    in
-    let%bind () =
-      install
-        ~turn_stage:staged
-        ?run_preparation
-        ~commit_attempted:attempted
-        ?completion_sample
-        ~check_before_commit:(fun () ->
-          let%bind () = check_turn_custody t operation_custody in
-          let%bind () =
-            match run_preparation with
-            | None -> Ok ()
-            | Some preparation ->
-              let%bind () =
-                Run_preparation.check_current
-                  preparation
-                  ~owner:t.run_preparation_owner
-                  ~state:t.state
-              in
-              Run_preparation.check_basis
-                preparation
-                ~owner:t.run_preparation_owner
-                ~state:t.state
-          in
-          Turn_admission_staging.check_before_writer
-            staged
-            ~owner:t.run_preparation_owner
-            ~state:t.state)
-        t
-        candidate
-    in
-    let session = Session_state.summary t.state in
-    let%bind acknowledgement =
-      Turn_admission_staging.acknowledge
-        staged
-        ~owner:t.run_preparation_owner
-        ~state:t.state
-    in
-    let%map operation, operation_custody, entry, original_actor, accepted =
-      Turn_admission_staging.finish
-        acknowledgement
-        ~owner:t.run_preparation_owner
-        ~state:t.state
-    in
-    install_operation_agent_custody t operation operation_custody;
-    remember_pending_agent_actor t entry original_actor;
-    launch_worker t operation;
-    { session
-    ; history_id = entry.id
-    ; disposition = (if accepted then Started else Deferred)
-    ; operation_id = Option.some_if accepted operation.id
-    })
+    commit_idle_message
+      ?run_preparation
+      ?commit_attempted
+      t
+      ~operation_custody
+      ~entry
+      ~original_actor
+      ~accepted
+      (operation, delta, payloads))
 ;;
 
 let capture_inherited_turn_plan
@@ -31078,6 +31146,7 @@ let capture_inherited_message
             ; entry
             ; original_actor
             ; accepted = Pending_turn.accepted pending
+            ; goal = None
             }
         in
         let%map decision =
@@ -31095,6 +31164,9 @@ let capture_inherited_message
 
 let check_inherited_message_admission t (source : Inherited_turn.Source.message) =
   let open Result.Let_syntax in
+  let%bind () =
+    Option.value_map source.goal ~default:(Ok ()) ~f:(fun goal -> goal.check ())
+  in
   let%bind () = check_turn_custody t source.custody in
   match source.original_actor with
   | None -> Ok ()
@@ -31949,7 +32021,11 @@ let check_inherited_turn_ack_owner
       then Run_admission.Scope.check_current (Run_authorities.scope preparation.binding)
       else Error (error Conflict "ACKed Goal subscription lost its actual Run binding")
     | Idle source -> check_idle_turn_source t (Idle_source.turn source)
-    | Message _ | Managed _ | History _ -> Ok ()
+    | Message { goal = Some goal; _ } ->
+      if Run_authorities.is_current t.run_authorities goal.binding ~run_id:goal.run_id
+      then Run_admission.Scope.check_current (Run_authorities.scope goal.binding)
+      else Error (error Conflict "ACKed operator input lost its original Run binding")
+    | Message { goal = None; _ } | Managed _ | History _ -> Ok ()
     | Run_user (source, _) ->
       let run = Run_admission.run source.admission in
       if Run_authorities.is_current t.run_authorities source.binding ~run_id:run.id
@@ -32299,56 +32375,292 @@ let check_message_authentication original_actor ~submitting_principal =
            "message authentication expired or differs from submitter")
 ;;
 
-let submit_message
-      ?original_actor
+let goal_operator_input_idle t =
+  Option.is_none t.state.active_operation
+  && Option.is_none t.state.failure
+  && (not t.state.halted)
+  && (not t.idle_moderator_borrowed)
+  && (not (moderator_is_borrowed t))
+  && Option.is_none t.run_preparation
+  && Option.is_none t.initialization_scope
+  && Option.is_none t.held_activation
+  && Option.is_none t.held_input_scope
+  && Option.is_none t.held_authored_start
+  && Option.is_none t.legacy_callback_scope
+  && Option.is_none t.queued_event_borrow
+  && List.is_empty t.invocation_executions
+  && List.is_empty t.job_scopes
+  && (not (has_pending_permission t))
+  && (not (Session_delta.awaiting_settled_foreground t.state))
+  && runtime_ready t
+  && runtime_admission_open t
+  &&
+  match t.state.lifecycle.desired, t.state.lifecycle.observed with
+  | Running, Idle | Stopped, Stopped -> true
+  | _ -> false
+;;
+
+let goal_operator_query t ~actor ~authorize ~session query =
+  let module I = Agent_protocol.Goal_operator_input in
+  let open Result.Let_syntax in
+  let%bind () = Goal_command_admission.check_write actor ~authorize t.state in
+  let principal_id = (Operator_authorization.principal actor).id in
+  match (query : I.Query.t) with
+  | Offer goal_id ->
+    let%map () = require_selected_execution t in
+    I.Observation.Offer
+      (if goal_operator_input_idle t
+       then
+         Goal_operator_input_admission.offer
+           t.state
+           ~session
+           ~principal_id
+           ~goal_id
+           ~now:(t.services.now ())
+         |> Option.filter ~f:(fun selected ->
+           let run = Goal_operator_input_admission.run selected in
+           Option.for_all (Run_authorities.find t.run_authorities run.id) ~f:(fun binding ->
+             let scope = Run_authorities.scope binding in
+             Result.is_ok (Run_admission.Scope.authorize scope t.state)
+             && Result.is_ok (Run_admission.Scope.check_current scope)))
+         |> Option.map ~f:Goal_operator_input_admission.observation
+       else None)
+  | Receipt query ->
+    let index = Option.value t.state.run_state ~default:Run_state.empty in
+    let selection = query.selection in
+    let%bind () =
+      match Run_state.find index selection.run_id with
+      | Some run
+        when Agent_protocol.Session_ref.equal run.session session
+             && Agent_protocol.Session_ref.equal selection.session session
+             && Agent_protocol.Id.Principal.equal run.principal_id principal_id -> Ok ()
+      | Some _ | None -> Error (error Permission_denied "Goal input receipt unavailable")
+    in
+    let%map receipt = Run_state.goal_operator_input_receipt index ~principal_id ~query in
+    I.Observation.Receipt receipt
+;;
+
+let check_goal_operator_message t (input : Inherited_turn.Input.message) goal =
+  let goal : Goal_operator_message.t = goal in
+  let open Result.Let_syntax in
+  let%bind () = goal.authorize t.state in
+  let%bind () = require_selected_execution t in
+  let%bind _ = write_attachment t input.attachment_id in
+  let%bind () =
+    if goal_operator_input_idle t
+    then Ok ()
+    else Error (error Conflict "Goal input requires its idle owner")
+  in
+  Goal_operator_input_admission.require
+    t.state
+    ~principal_id:input.submitting_principal
+    ~intent:goal.intent
+    ~now:(t.services.now ())
+;;
+
+let select_goal_operator_authority t input ~actor (goal : Goal_operator_message.t) run =
+  let open Result.Let_syntax in
+  let current = t.run_authorities in
+  let%bind authorities, binding =
+    match Run_authorities.find current run.Agent_protocol.Run.id with
+    | Some binding -> Ok (current, binding)
+    | None ->
+      (* After a process restart there is no process-local binding. The current
+         authenticated original principal can take custody of this same proved
+         durable occurrence through explicit input. The physical attachment is
+         a command guard only, with no lifetime ownership of its Turn. *)
+      let%bind scope =
+        Run_admission.Scope.create_authenticated
+          ~actor
+          ~observer:run.source.observer
+          ~startup_pending:(fun () -> false)
+          ~authorize:(goal.authorize_run actor)
+      in
+      let%bind next =
+        Run_authorities.add_for_caller current ~run ~scope ~caller:Headless_command
+      in
+      let%map binding =
+        Result.of_option
+          (Run_authorities.find next run.id)
+          ~error:(error Conflict "Goal input lost its Run authority")
+      in
+      next, binding
+  in
+  let scope = Run_authorities.scope binding in
+  let%bind original =
+    Run_admission.Scope.original_actor scope
+    |> Result.of_option
+         ~error:(error Permission_denied "Goal Run has no original authority")
+  in
+  let check () =
+    let%bind () = Run_admission.Scope.authorize scope t.state in
+    let%bind () = Run_admission.Scope.check_current scope in
+    let%bind _ = check_goal_operator_message t input goal in
+    if phys_equal current t.run_authorities
+    then Ok ()
+    else Error (error Conflict "Goal Run authority changed")
+  in
+  let%map () = check () in
+  ( { Goal_operator_message.previous_authorities = current
+    ; authorities
+    ; binding
+    ; run_id = run.id
+    ; check
+    }
+  , original )
+;;
+
+let admit_goal_operator_message
       t
-      attachment_id
-      submitting_principal
-      timing
-      entry
-      capture
+      (input : Inherited_turn.Input.message)
+      goal
+      ~requirement
+      ~capture
   =
   let open Result.Let_syntax in
-  let%bind _ = write_attachment t attachment_id in
-  let%bind () = require_submit_ready t in
-  let idle =
-    match
-      t.idle_moderator_borrowed, t.state.active_operation, t.state.lifecycle.observed
-    with
-    | false, None, Idle -> not (Session_delta.awaiting_settled_foreground t.state)
-    | (true | false), (Some _ | None), _ -> false
-  in
-  let requirement = if idle then inherited_turn_required t.state else Ordinary in
-  match requirement with
+  let%bind selected = check_goal_operator_message t input goal in
+  match (requirement : Inherited_turn.Origin_requirement.t) with
   | Need_private_origin ->
     let%bind () = Inherited_turn.Capture.check_waiting capture in
     let%map origin = capture_descendant_origin_observation t in
     Inherited_turn.Decision.Need_private_origin
-      { origin
-      ; input =
-          Inherited_turn.Input.Message
-            { original_actor; attachment_id; submitting_principal; timing; entry }
-      ; capture
-      ; remaining_audit = t.command_audit
-      }
-  | Scoped ->
-    capture_inherited_message
-      ?original_actor
+      { origin; input = Message input; capture; remaining_audit = t.command_audit }
+  | Ordinary | Scoped ->
+    let%bind () =
+      if Option.is_some t.operation_worker
+      then Ok ()
+      else Error (error Conflict "Goal input has no prepared worker")
+    in
+    let%bind actor =
+      Result.of_option
+        input.original_actor
+        ~error:(error Permission_denied "Goal input requires original authentication")
+    in
+    let%bind prepared, original =
+      select_goal_operator_authority
+        t
+        input
+        ~actor
+        goal
+        (Goal_operator_input_admission.run selected)
+    in
+    let%bind selected = check_goal_operator_message t input goal in
+    let operation = create_turn_operation t User_submit in
+    let%bind index =
+      Goal_operator_input_admission.prepare
+        selected
+        ~intent:goal.intent
+        ~entry:input.entry
+        ~operation
+        ~state:t.state
+        ~now:(t.services.now ())
+    in
+    (* The selected checkpoint already proves an empty deferred FIFO. Install
+       the prepared input as part of the same writer as the exact owned Turn,
+       including when cold recovery left the session Stopped. *)
+    let turn =
+      prepare_message_turn
+        ~resuming_goal:true
+        t
+        ~operation
+        ~deltas:[ Run_state_changed index; Canonical_entries_appended [ input.entry ] ]
+        ~deferred:[]
+        ~entries:[ input.entry ]
+    in
+    let custody = Some (create_agent_custody original) in
+    let transferred = ref false in
+    Exn.protect
+      ~finally:(fun () ->
+        if not !transferred then Option.iter custody ~f:retire_agent_custody)
+      ~f:(fun () ->
+        match requirement with
+        | Ordinary ->
+          let%map submission =
+            commit_idle_message
+              ~commit_attempted:goal.attempted
+              ~goal:prepared
+              t
+              ~operation_custody:custody
+              ~entry:input.entry
+              ~original_actor:(Some original)
+              ~accepted:true
+              turn
+          in
+          transferred := true;
+          Inherited_turn.Decision.Completed submission
+        | Scoped ->
+          let _, delta, payloads = turn in
+          let source =
+            Inherited_turn.Source.Message
+              { attachment_id = input.attachment_id
+              ; submitting_principal = input.submitting_principal
+              ; operation
+              ; custody
+              ; entry = input.entry
+              ; original_actor = Some original
+              ; accepted = true
+              ; goal = Some prepared
+              }
+          in
+          let%map decision =
+            capture_inherited_turn_plan
+              t
+              ~capture
+              ~source
+              ~commit_attempted:goal.attempted
+              ~delta
+              ~payloads
+          in
+          transferred := true;
+          decision
+        | Need_private_origin -> assert false)
+;;
+
+let submit_message t (input : Inherited_turn.Input.message) capture =
+  let open Result.Let_syntax in
+  let%bind _ = write_attachment t input.attachment_id in
+  match input.goal with
+  | Some goal ->
+    admit_goal_operator_message
       t
+      input
+      goal
+      ~requirement:(inherited_turn_required t.state)
       ~capture
-      ~attachment_id
-      ~submitting_principal
-      ~timing
-      entry
-  | Ordinary ->
-    Result.map
-      (submit_authorized_message
-         ?original_actor
-         ~owner:(Submitting_principal submitting_principal)
-         ~timing
+  | None ->
+    let%bind () = require_submit_ready t in
+    let idle =
+      match
+        t.idle_moderator_borrowed, t.state.active_operation, t.state.lifecycle.observed
+      with
+      | false, None, Idle -> not (Session_delta.awaiting_settled_foreground t.state)
+      | (true | false), (Some _ | None), _ -> false
+    in
+    let requirement = if idle then inherited_turn_required t.state else Ordinary in
+    (match requirement with
+     | Need_private_origin ->
+       let%bind () = Inherited_turn.Capture.check_waiting capture in
+       let%map origin = capture_descendant_origin_observation t in
+       Inherited_turn.Decision.Need_private_origin
+         { origin; input = Message input; capture; remaining_audit = t.command_audit }
+     | Scoped ->
+       capture_inherited_message
+         ?original_actor:input.original_actor
          t
-         entry)
-      ~f:(fun submission -> Inherited_turn.Decision.Completed submission)
+         ~capture
+         ~attachment_id:input.attachment_id
+         ~submitting_principal:input.submitting_principal
+         ~timing:input.timing
+         input.entry
+     | Ordinary ->
+       Result.map
+         (submit_authorized_message
+            ?original_actor:input.original_actor
+            ~owner:(Submitting_principal input.submitting_principal)
+            ~timing:input.timing
+            t
+            input.entry)
+         ~f:(fun submission -> Inherited_turn.Decision.Completed submission))
 ;;
 
 let check_run_caller ?preparation t caller =
@@ -49473,17 +49785,26 @@ let submit_observed_turn_origin
           input.original_actor
           ~submitting_principal:input.submitting_principal
       in
-      let%bind _ = write_attachment t input.attachment_id in
-      let%bind () = require_submit_ready t in
-      let%map result =
-        submit_authorized_message
-          ?original_actor:input.original_actor
-          ~owner:(Submitting_principal input.submitting_principal)
-          ~timing:input.timing
-          t
-          input.entry
-      in
-      Inherited_turn.Decision.Completed result
+      (match input.goal with
+       | Some goal ->
+         admit_goal_operator_message
+           t
+           input
+           goal
+           ~requirement:Ordinary
+           ~capture:captured.capture
+       | None ->
+         let%bind _ = write_attachment t input.attachment_id in
+         let%bind () = require_submit_ready t in
+         let%map result =
+           submit_authorized_message
+             ?original_actor:input.original_actor
+             ~owner:(Submitting_principal input.submitting_principal)
+             ~timing:input.timing
+             t
+             input.entry
+         in
+         Inherited_turn.Decision.Completed result)
     | Held_input_selected selected ->
       let%bind () = check_selected_held_input t selected in
       admit_held_input_selection
@@ -50276,7 +50597,7 @@ let lifecycle_request_allowed : type a. a request -> bool = function
   | Lifecycle_state _
   | Retire_lifecycle _
   | Abort_lifecycle _
-  | Goal_request (Read _)
+  | Goal_request (Read _ | Operator_input_query _)
   | Context_request (Recovery_note (Read _ | List _ | Query _ | Shared_operation _))
   | Context_request
       (Recovery_note_share (Management_revision _ | Inspect_management _ | Select _))
@@ -57606,7 +57927,7 @@ let exclude_ordinary_deferred_ingress : type a. t -> a request -> unit =
     ()
   | Goal_request request ->
     (match request with
-     | Initialization_completion _ | Read _ | Apply _ -> ())
+     | Initialization_completion _ | Read _ | Operator_input_query _ | Apply _ -> ())
   | _ -> ()
 ;;
 
@@ -62509,6 +62830,8 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
       Recurrence_command_admission.receipt prepared
     | Goal_request (Read (actor, authorize)) ->
       Goal_command_admission.read t.state ~actor ~authorize
+    | Goal_request (Operator_input_query (actor, authorize, session, query)) ->
+      goal_operator_query t ~actor ~authorize ~session query
     | Context_request (Rollover request) -> handle_recovery_rollover t request
     | Context_request (Recovery_note request) -> handle_recovery_note t request
     | Context_request (Recovery_note_share request) ->
@@ -62656,21 +62979,14 @@ let handle : type a. t -> a request -> (a, Agent_protocol.Error.t) result =
        | Read_idle_continuation owner -> read_idle_turn_continuation t owner
        | Retire_idle_continuation (owner, continuation) ->
          retire_idle_turn_continuation t owner continuation
-       | Submit_message
-           (original_actor, attachment_id, submitting_principal, timing, entry, capture)
-         ->
+       | Submit_message (input, capture) ->
          let open Result.Let_syntax in
          let%bind () =
-           check_message_authentication original_actor ~submitting_principal
+           check_message_authentication
+             input.original_actor
+             ~submitting_principal:input.submitting_principal
          in
-         submit_message
-           ?original_actor
-           t
-           attachment_id
-           submitting_principal
-           timing
-           entry
-           capture
+         submit_message t input capture
        | Submit_goal_subscription (execution, proposal, capture) ->
          submit_goal_subscription_input t execution proposal ~capture
        | Submit_goal_resume (continuation, capture) ->
@@ -65311,17 +65627,7 @@ let submit_turn_input
           Error
             (error Invalid_state "selected idle Turn requires its finite continuation")
         | Message source ->
-          call
-            t
-            ?command_audit
-            (Inherited_turn
-               (Submit_message
-                  ( source.original_actor
-                  , source.attachment_id
-                  , source.submitting_principal
-                  , source.timing
-                  , source.entry
-                  , capture )))
+          call t ?command_audit (Inherited_turn (Submit_message (source, capture)))
         | Held_input (scope, input) ->
           Eio.Cancel.protect (fun () ->
             call
@@ -65433,7 +65739,7 @@ let submit_message_call
     t
     ?command_audit
     (Inherited_turn.Input.Message
-       { original_actor; attachment_id; submitting_principal; timing; entry })
+       { original_actor; attachment_id; submitting_principal; timing; entry; goal = None })
 ;;
 
 let submit_message
@@ -66798,6 +67104,33 @@ let goal_command t ~actor ~authorize ~session ~request =
 ;;
 
 let read_goals t ~actor ~authorize = call t (Goal_request (Read (actor, authorize)))
+
+let goal_operator_input_query t ~actor ~authorize ~session query =
+  call t (Goal_request (Operator_input_query (actor, authorize, session, query)))
+;;
+
+let submit_goal_operator_input
+      t
+      ~actor
+      ~authorize
+      ~authorize_run
+      ~attachment_id
+      ~intent
+      ~attempted
+      entry
+  =
+  submit_turn_input
+    t
+    (Inherited_turn.Input.Message
+       { original_actor = Some actor
+       ; attachment_id
+       ; submitting_principal = (Operator_authorization.principal actor).id
+       ; timing = Safe_boundary
+       ; entry
+       ; goal = Some { intent; authorize; authorize_run; attempted }
+       })
+  |> Result.map ~f:(fun submission -> submission.operation_id)
+;;
 
 let context_remaining_native t ~access =
   call t (Context_request (Rollover (Native_remaining access)))

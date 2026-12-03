@@ -3947,6 +3947,33 @@ val read_goals
   -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
   -> (Agent_protocol.Goal.t list, Agent_protocol.Error.t) result
 
+(** Current verified writer may read an exact offer or its own immutable
+    original receipt. No runtime is loaded by this operation. *)
+val goal_operator_input_query
+  :  t
+  -> actor:Operator_authorization.t
+  -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
+  -> session:Agent_protocol.Session_ref.t
+  -> Agent_protocol.Goal_operator_input.Query.t
+  -> (Agent_protocol.Goal_operator_input.Observation.t, Agent_protocol.Error.t) result
+
+(** Canonically admits the host-prepared user entry and its same-Run work
+    together. The supplied authority has a separate writer-admission guard and
+    host-owned run guard. [attempted] indicates the durable writer was invoked. *)
+val submit_goal_operator_input
+  :  t
+  -> actor:Operator_authorization.t
+  -> authorize:(Session_state.t -> (unit, Agent_protocol.Error.t) result)
+  -> authorize_run:
+       (Operator_authorization.t
+        -> Session_state.t
+        -> (unit, Agent_protocol.Error.t) result)
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> intent:Agent_protocol.Goal_operator_input.Intent.t
+  -> attempted:bool ref
+  -> Agent_protocol.History.entry
+  -> (Agent_protocol.Id.Operation.t option, Agent_protocol.Error.t) result
+
 (** The current guarded native route publishes prepared capacity evidence and
     admits only a pending rollover for the original foreground window. *)
 val context_remaining_native

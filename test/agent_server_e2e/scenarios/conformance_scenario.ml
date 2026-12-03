@@ -4175,6 +4175,39 @@ let test_goal_input_checkpoint env environment =
     if not (Int.equal (calls ()) 0) then fail "passive checkpoint invoked a provider")
 ;;
 
+let test_goal_operator_input env environment =
+  let module Checkpoint = Goal_checkpoint_conformance in
+  let fixture = fixture env environment "conformance-goal-operator-input" in
+  Config_fixture.grant_public_all_scopes fixture;
+  Eio.Path.save
+    ~create:(`Or_truncate 0o600)
+    Eio.Path.(Eio.Stdenv.fs env / Config_fixture.prompt_path fixture)
+    Checkpoint.operator_prompt;
+  Eio.Switch.run (fun provider_scope ->
+    let port = reserve_port env in
+    let provider = Support.Background_provider.start ~sw:provider_scope ~env ~port in
+    let environment_overrides =
+      [ "API_URL", sprintf "http://127.0.0.1:%d" port
+      ; "OPENAI_API_KEY", "e2e-local-provider"
+      ]
+    in
+    let retained =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let bootstrap = unix_client ~sw env fixture in
+          let spec =
+            Exn.protect ~finally:bootstrap.close ~f:(fun () ->
+              ignore (initialize bootstrap : Agent_protocol.Initialize.Response.t);
+              session_spec bootstrap)
+          in
+          Checkpoint.commit ~sw ~env fixture ~spec))
+    in
+    Eio.Switch.run (fun sw ->
+      with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+        let original = Goal_input_conformance.check ~sw ~env fixture ~provider retained in
+        Goal_input_conformance.check_foreign ~sw ~env fixture retained original)))
+;;
+
 let test_recurrence_operator env environment =
   let fixture = fixture env environment "conformance-recurrence-operator" in
   Recurrence_operator_conformance.configure ~env fixture;
@@ -4306,6 +4339,7 @@ let cases =
   ; "conformance.run-admission", test_run_admission
   ; "conformance.goal-operator", test_goal_operator
   ; "conformance.goal-input-checkpoint", test_goal_input_checkpoint
+  ; "conformance.goal-operator-input", test_goal_operator_input
   ; "conformance.recurrence-operator", test_recurrence_operator
   ; "conformance.instruction-operator", test_instruction_operator
   ; "conformance.pending-inputs", test_pending_inputs

@@ -148,8 +148,22 @@ let for_command ~session ~attachment_id command =
       (read ~feature:P.Goal_query.Features.inspect ())
       (same_reference request.session && optional_attachment request.attachment_id)
   | Goal_control request ->
+    let access =
+      match request with
+      | Input_query _ | Submit_input _ ->
+        { scopes = [ Send_messages; View_session_transcript ]
+        ; feature = Some P.Goal_operator_input.feature
+        ; attachment = Writer
+        ; writes =
+            (match request with
+             | Submit_input _ -> true
+             | _ -> false)
+        }
+      | Command _ | Start _ | Resume _ ->
+        write ~feature:P.Goal_control.Features.control ()
+    in
     select
-      (write ~feature:P.Goal_control.Features.control ())
+      access
       (same_reference (P.Goal_control.Request.session request)
        && same_attachment (P.Goal_control.Request.attachment_id request))
   | Recurrence_query request ->
