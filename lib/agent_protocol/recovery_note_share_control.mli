@@ -9,6 +9,8 @@ module Path : sig
 
   val of_string : string -> (t, Protocol_error.t) result
   val to_string : t -> string
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Selection : sig
@@ -18,6 +20,8 @@ module Selection : sig
     }
 
   val create : id:int64 -> revision:int64 -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 (** The opaque route accepted by the selected recipient tool. The route
@@ -50,6 +54,12 @@ module Source : sig
     -> attachment_id:Id.Attachment.t
     -> expected_generation:int
     -> (t, Protocol_error.t) result
+
+  val names : string list
+  val fields : t -> (string * Jsonaf.t) list
+  val of_fields : Json_codec.fields -> (t, Protocol_error.t) result
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Protocol_error.t) result
 end
 
 module Basis : sig
