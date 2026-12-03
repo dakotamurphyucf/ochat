@@ -15,7 +15,7 @@ import studio_files
 import studio_workspace as studio
 from qualification import BINARY, REPO, digest, extract, run, write_json
 from send_receipt_relay import fault_link
-from smoke import COMMAND, TITLE, find, wait
+from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
 
 HOST = "Build host"
 REVIEW_HOST = "Copy review host"
@@ -73,15 +73,48 @@ class PublicationFault:
                     for method in (BEGIN, COMMIT, READ_BEGIN, STATUS)}
 
 
+def select_paired_host(mac, child, host):
+    from test_gallery_desktop_macos import panel_key
+
+    def select():
+        menu = find(mac, "Runtime host", "AXList")
+        if not menu:
+            library.activate(mac, "Runtime host", "AXPopUpButton")
+            menu = wait(lambda: find(mac, "Runtime host", "AXList"),
+                        "the Library host picker", child)
+        with session.retained(mac, menu):
+            options = mac.children(menu)
+            try:
+                for option in options:
+                    if mac.text(option, "AXTitle") == host:
+                        mac.perform(option, "AXPress")
+                        return True
+            finally:
+                for option in options:
+                    mac.release(option)
+        # A picker opened during route entry may still hold the previous Library snapshot.
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not find(mac, "Runtime host", "AXList"),
+             "closed the pre-refresh host picker", child)
+        return False
+
+    wait(select, f"the confirmed {host} in Library's refreshed host list", child)
+    wait(lambda: not find(mac, "Runtime host", "AXList")
+         and session.field_equals(mac, "Runtime host", "AXPopUpButton", host),
+         "selected the exact named Library host", child)
+
+
 def pair(mac, child, credential, endpoint, *, host=HOST, name=SESSION):
     runtime_hosts.activate(mac, child)
     runtime_hosts.pair_form(mac, child, credential, endpoint, name=host)
     library.press(mac, child, "Review pairing")
     wait(lambda: session.focused(mac, "Cancel", "AXButton"), "safe pairing review", child)
     library.press(mac, child, "Confirm pairing")
-    wait(lambda: session.transcript_contains(mac, f"{host} paired"), "named runtime approval", child)
+    wait(lambda: session.transcript_contains(mac, f"{host} paired")
+         and session.focused(mac, host, "AXButton"),
+         "named runtime approval and focus", child)
     library.in_sidebar(mac, child, "Sessions")
-    library.choose(mac, child, "Runtime host", host)
+    select_paired_host(mac, child, host)
     library.choose_session(mac, child, name, "restart.workspace", "restart.prompt")
     studio.enter_studio(mac, child, name)
 

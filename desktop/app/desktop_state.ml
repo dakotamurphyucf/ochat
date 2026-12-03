@@ -331,7 +331,8 @@ let observe_library_approval t profile =
                    refresh_library_hosts t)))
         | Changed replacement ->
           Library_hosts.retire t.library_hosts profile ~replacement;
-          fence_library t (pairing_changed ())
+          fence_library t (pairing_changed ());
+          refresh_library_hosts t
         | Unavailable error | Monitoring_failed error -> fence_library t error
       in
       let release =
