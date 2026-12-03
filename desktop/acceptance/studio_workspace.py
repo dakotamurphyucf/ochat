@@ -89,6 +89,18 @@ def focus(mac, child, label, role):
     wait(lambda: session.focused(mac, label, role), f"focus on {label}", child)
 
 
+def choose_boundary(mac, child, label, direction, value):
+    from test_gallery_desktop_macos import panel_key
+
+    role = "AXPopUpButton"
+    focus(mac, child, label, role)
+    panel_key(mac, SPACE)
+    panel_key(mac, direction)
+    panel_key(mac, RETURN)
+    wait(lambda: session.field_equals(mac, label, role, value),
+         f"the exact {label} value", child)
+
+
 def reopen_explorer(mac, child, *, compact):
     if compact and not find(mac, "Hide Explorer", "AXButton"):
         library.press(mac, child, "Toggle Explorer")
@@ -140,12 +152,7 @@ def exercise_project_and_bounds(mac, child, workspace, output):
 
     library.press(mac, child, "Select Project chatml.project.json")
     library.choose(mac, child, "Project entry", "main")
-    focus(mac, child, "Project environment", "AXPopUpButton")
-    panel_key(mac, SPACE)
-    panel_key(mac, END)
-    panel_key(mac, RETURN)
-    wait(lambda: session.field_equals(mac, "Project environment", "AXPopUpButton", "review"),
-         "the explicit selected Project environment", child)
+    choose_boundary(mac, child, "Project environment", END, "review")
     library.press(mac, child, "Open Project")
     wait(lambda: find(mac, "Captured sources") and find(mac, "Open captured src/review.chatml", "AXButton"),
          "the authorized read-only context inventory", child)
@@ -206,7 +213,7 @@ def exercise_named_source(mac, child, output, env, fixture_binary, endpoint):
     library.press(mac, child, "Open review.chatml")
     expect_editor(mac, child, NAMED_SOURCE)
     screenshot(mac, output / "named-working-copy.png", title=TITLE)
-    library.choose(mac, child, "Studio runtime", "This Mac")
+    choose_boundary(mac, child, "Studio runtime", HOME, "This Mac")
     wait(lambda: not find(mac, "review.chatml", TAB_ROLE)
          and find(mac, "src/review.chatml", TAB_ROLE),
          "the independent local source tabs after switching runtime", child)
@@ -342,6 +349,7 @@ def drive(binary, output, dimensions, endpoint, arrivals, named):
         library.in_sidebar(mac, child, "Agent Studio")
         assert not session.enabled_button(mac, "Return to session"), "Direct entry claims a Conversation origin"
         expect_editor(mac, child, INPUT)
+        screenshot(mac, path / "direct-chatml.png", title=TITLE)
         if not compact:
             exercise_project_and_bounds(mac, child, workspace, path)
         if named:
