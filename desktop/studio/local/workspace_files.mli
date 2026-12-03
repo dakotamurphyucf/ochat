@@ -74,6 +74,15 @@ val create
     on a display name or an absolute pathname. *)
 val same_directory : t -> t -> bool
 
+(** Read a bounded manifest-selected source inventory through the retained
+    directory. The returned package owns only immutable sources. *)
+val capture_package
+  :  t
+  -> Chatml_project.t
+  -> request:Chatml_project.Selection.request
+  -> limits:Chatml_local_capture.Limits.t
+  -> (Chatml_local_capture.t, Chatml_local_capture.Error.t) Result.t
+
 (** Bounded one-level inventory. Returns validated root-relative members.
     The member open always checks the actual current kind and backing. *)
 val list_members

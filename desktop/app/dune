@@ -71,6 +71,7 @@
   ochat.agent_session
   ochat.document_schema
   ochat.history_chatmd
+  ochat.source
   agent_client
   agent_protocol
   ochat.inference
@@ -83,6 +84,7 @@
   ochat_desktop_library_pages
   ochat_desktop_ui
   studio_workspace_native
+  studio_workspace_files
   studio_workspace_sources)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))

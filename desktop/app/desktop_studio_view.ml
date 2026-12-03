@@ -63,7 +63,17 @@ let open_pane panes (pane : Pane.t) ~overlaid =
     Var.set panes { next with restored = None; generation = old.generation + 1 })
 ;;
 
-let render studio panes shown editors ~origin (context : Workbench.context) resources =
+let render
+      studio
+      panes
+      shown
+      editors
+      ~files
+      ~choose_folder
+      ~origin
+      (context : Workbench.context)
+      resources
+  =
   let view = Studio.view studio in
   let docs = Studio.documents studio in
   let width = Workbench.Layout.content_width context.layout in
@@ -72,18 +82,18 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
   let explorer_overlay =
     compact && Option.equal Pane.equal shown.overlay (Some Pane.Explorer)
   in
+  let source_visible = Option.is_some view.endpoint || Option.is_some view.local in
   let diagnostic =
-    Option.first_some
-      (Option.bind view.endpoint ~f:(fun _ -> Docs.error docs))
-      view.message
+    Option.first_some (if source_visible then Docs.error docs else None) view.message
   in
   let open_copy () = open_pane panes Pane.Explorer ~overlaid:compact in
   let on_selected () =
     Effect.of_thunk (fun () ->
       let current = Var.get panes in
-      if compact
-         && Int.equal shown.generation current.generation
-         && Option.equal Pane.equal current.overlay (Some Pane.Explorer)
+      if
+        compact
+        && Int.equal shown.generation current.generation
+        && Option.equal Pane.equal current.overlay (Some Pane.Explorer)
       then
         Var.set
           panes
@@ -103,6 +113,7 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
       ~overlaid
       ~notice:(if explorer_overlay then diagnostic else None)
       ~on_selected
+      ~choose_folder
       ~close:(fun () -> hide panes which ~overlaid)
   in
   let opener pane ~overlaid =
@@ -116,9 +127,7 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
   let explorer_tool = opener Pane.Explorer ~overlaid:compact in
   let leading_tool = Option.some_if compact explorer_tool in
   let trailing_tools =
-    [ Option.some_if
-        ((not compact) && not shown.explorer)
-        explorer_tool
+    [ Option.some_if ((not compact) && not shown.explorer) explorer_tool
     ; Option.some_if
         (inspector_overlay || not shown.inspector)
         (opener Pane.Inspector ~overlaid:inspector_overlay)
@@ -126,12 +135,14 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
     |> List.filter_opt
   in
   let inline =
-    (if (not compact) && shown.explorer then [ pane Pane.Explorer ~overlaid:false ] else [])
+    (if (not compact) && shown.explorer
+     then [ pane Pane.Explorer ~overlaid:false ]
+     else [])
     @ [ Studio_editor_view.render
           editors
           docs
           resources
-          ~source_host_visible:(Option.is_some view.endpoint)
+          ~source_host_visible:source_visible
           ~compact
           ~leading_tool
           ~trailing_tools
@@ -150,32 +161,42 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
     | Some _ | None -> []
   in
   let title_detail =
-    match view.project, view.root with
-    | Some project, _ -> Sources.Project.name project.declaration
-    | None, Some root -> root.display_name
-    | None, None -> "No working copy selected"
+    match view.local_project, view.project, view.root, view.local with
+    | Some project, _, _, _ -> Studio.Saved.project_name project.declaration
+    | None, Some project, _, _ -> Sources.Project.name project.declaration
+    | None, None, Some root, _ -> root.display_name
+    | None, None, None, Some (name, _) -> name
+    | None, None, None, None -> "No working copy selected"
   in
   let working_copy =
-    Option.map2 view.root view.endpoint ~f:(fun root endpoint ->
-      { Studio_header.name = root.display_name
-      ; runtime_name = Studio.Endpoint.name endpoint
-      })
+    match view.local with
+    | Some (name, _) -> Some { Studio_header.name; runtime_name = "Local folder" }
+    | None ->
+      Option.map2 view.root view.endpoint ~f:(fun root endpoint ->
+        { Studio_header.name = root.display_name
+        ; runtime_name = Studio.Endpoint.name endpoint
+        })
   in
+  let file_actions, file_commands = files.Studio_file_view.controls () in
   let header =
     Studio_header.render
       resources
       ~width
       ~title_detail
       ~runtime_selector:(runtime_selector studio view)
+      ~file_actions
       ~open_working_copy:open_copy
       ~origin
       ~working_copy
   in
   { Workbench.title = "Agent Studio"
   ; body =
-      View.column
+      View.command_scope
+        ~commands:file_commands
         ~key:(key "studio-workspace")
-        ~style:(css [ Width (pc 100.); Grow 1.; Min_height (px 0.); fill base ])
+        ~style:
+          (css
+             [ Direction Column; Width (pc 100.); Grow 1.; Min_height (px 0.); fill base ])
         [ header
         ; View.row
             ~key:(key "studio-workspace-split")
@@ -188,7 +209,7 @@ let render studio panes shown editors ~origin (context : Workbench.context) reso
   }
 ;;
 
-let component studio ~window graph =
+let component studio ~window ~files graph =
   let open Cont.Let_syntax in
   let panes =
     Var.create
@@ -203,8 +224,18 @@ let component studio ~window graph =
   let editors = Studio_editor_view.component studio ~window graph in
   let%arr shown = Var.value panes
   and editors = editors
+  and files = files
   and _sources = Studio.changes studio
   and _documents = Docs.changes docs in
   fun ~origin context resources ->
-    render studio panes shown editors ~origin context resources
+    render
+      studio
+      panes
+      shown
+      editors
+      ~files
+      ~choose_folder:(fun () -> Studio.pick_local studio window)
+      ~origin
+      context
+      resources
 ;;

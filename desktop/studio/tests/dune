@@ -101,7 +101,7 @@
  (modules workspace_files_test)
  (enabled_if
   (= %{env:OCHAT_DESKTOP=false} true))
- (libraries core core_unix eio eio.unix eio_main ochat.source studio_workspace_files)
+ (libraries core core_unix eio eio.unix eio_main ochat.chatml_source ochat.source studio_workspace_files)
  (inline_tests)
  (preprocess
   (pps ppx_jane ppx_expect)))

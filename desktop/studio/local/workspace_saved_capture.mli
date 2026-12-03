@@ -1,0 +1,30 @@
+(** Exact saved-source inventory from one local working copy. A capture carries
+    immutable bytes, selected manifest, target and environment. Execution
+    additionally requires admission by the selected runtime. *)
+open Core
+
+module Files = Workspace_files
+module Path = Source.Portable_path
+
+type project
+type t
+
+val read_project : Files.t -> Path.t -> (project, string) Result.t
+val project_name : project -> string
+val entries : project -> string list
+val environments : project -> string list
+val declaration : project -> Path.t
+val standalone : Files.t -> Files.Observation.t -> (t, string) Result.t
+
+(** Reacquire complete bounded inventory twice, comparing exact source IDs,
+    selected paths and bytes. The observed declaration must still match the
+    user's selection. External writers may edit again after observation. *)
+val capture
+  :  Files.t
+  -> project
+  -> entry:string option
+  -> environment:string option
+  -> (t, string) Result.t
+
+val members : t -> Chatml_source.t list
+val fingerprint : t -> Chatml_source.Digest.t

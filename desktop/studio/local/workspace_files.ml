@@ -231,6 +231,15 @@ let create root ~max_bytes =
 
 let same_directory t other = Metadata.same_identity t.directory other.directory
 
+let capture_package t project ~request ~limits =
+  Chatml_local_capture.capture
+    project
+    ~root:t.root
+    ~request
+    ~limits
+    ~checkpoint:Eio.Fiber.check
+;;
+
 let directory_error failure =
   match Local_source.Error.code failure with
   | Missing -> Error.Missing

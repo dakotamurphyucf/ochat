@@ -1,6 +1,7 @@
 open! Core
 module Files = Studio_workspace_files.Workspace_files
 module Observed = Files.Observation
+module Saved = Studio_workspace_files.Workspace_saved_capture
 
 let ok = function
   | Ok value -> value
@@ -169,6 +170,36 @@ let%expect_test
                env#process_mgr
                [ "/usr/bin/mkfifo"; Eio.Path.native_exn raced ]);
            observe_after (fun () -> Eio.Path.symlink raced ~link_to:"New.chatmd");
+           let source name = Eio.Path.(root / name) in
+           let project = "chatml.project.json" in
+           save
+             (source project)
+             {|{"schema_version":1,"namespace":"studio","source_dirs":["."],"entries":{"main":{"source":"main.chatml","target":"one_off_v1"}}}|};
+           save (source "main.chatml") "let main = 1";
+           save (source "helper.chatml") "let helper = 2";
+           let string_result = function
+             | Ok result -> result
+             | Error error -> failwith error
+           in
+           let project = Saved.read_project files (member project) |> string_result in
+           let capture () =
+             Saved.capture files project ~entry:(Some "main") ~environment:None
+           in
+           let first = capture () |> string_result in
+           save (source "helper.chatml") "let helper = 3";
+           let second = capture () |> string_result in
+           printf
+             "%s %B\n"
+             (Saved.members second
+              |> List.map ~f:(fun source ->
+                Chatml_source.id source |> Chatml_source.Id.relative_path)
+              |> String.concat ~sep:", ")
+             (not
+                (Chatml_source.Digest.equal
+                   (Saved.fingerprint first)
+                   (Saved.fingerprint second)));
+           Eio.Path.unlink (source "main.chatml");
+           printf "%B\n" (Result.is_error (capture ()));
            printf
              "%B %B\n"
              (Result.is_error (Files.Name.create "../../outside.chatmd"))
@@ -198,6 +229,8 @@ let%expect_test
     (Unsupported_kind Unchanged)
     (Unsupported_kind Unchanged)
     (Unsupported_kind Unchanged)
+    chatml.project.json, helper.chatml, main.chatml true
+    true
     true true
     |}]
 ;;
