@@ -117,6 +117,8 @@
   delegated_policy_call
   delegated_policy_vector
   authored_resources
+  fresh_run_source
+  fresh_run_service
   recurrence_authored_source
   result_retention
   session_retention

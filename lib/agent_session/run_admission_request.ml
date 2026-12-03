@@ -17,6 +17,7 @@ module Headless = struct
     ; mode : P.Run.Mode.t
     ; input : P.Run_start.Input.t
     ; key : P.Idempotency_key.t
+    ; fresh_child : (P.Session_ref.t * P.Fresh_run.Receipt_query.t) option
     }
 
   let create ~session_id ~generation ~expected_revision ~mode ~input ~key =
@@ -26,7 +27,33 @@ module Headless = struct
     let%bind _ = P.Run_start.Input.of_json (P.Run_start.Input.to_json input) in
     if generation < 0 || Int64.(expected_revision < 0L)
     then Error (P.Error.invalid_request "invalid headless run generation or revision")
-    else Ok { session_id; generation; expected_revision; mode; input; key }
+    else
+      Ok
+        { session_id
+        ; generation
+        ; expected_revision
+        ; mode
+        ; input
+        ; key
+        ; fresh_child = None
+        }
+  ;;
+
+  let create_fresh_child ~intent ~child ~expected_revision =
+    let open Result.Let_syntax in
+    let original = P.Fresh_run.Receipt_query.of_intent intent in
+    let%bind _ = P.Fresh_run.Receipt.create ~original ~child ~phase:Reserved in
+    let%bind key = P.Fresh_run.Receipt_query.child_run_key original in
+    let%map request =
+      create
+        ~session_id:(P.Session_ref.session_id child)
+        ~generation:0
+        ~expected_revision
+        ~mode:intent.offer.mode
+        ~input:Authored_start
+        ~key
+    in
+    { request with fresh_child = Some (child, original) }
   ;;
 end
 
@@ -37,6 +64,7 @@ type t =
   ; mode : P.Run.Mode.t
   ; input : P.Run_start.Input.t
   ; key : P.Idempotency_key.t
+  ; fresh_child : (P.Session_ref.t * P.Fresh_run.Receipt_query.t) option
   ; caller : Caller.t
   }
 
@@ -47,6 +75,7 @@ let of_writer (request : P.Run_start.t) =
   ; mode = request.mode
   ; input = request.input
   ; key = request.key
+  ; fresh_child = None
   ; caller = Writer request.attachment_id
   }
 ;;
@@ -58,6 +87,7 @@ let of_headless (request : Headless.t) =
   ; mode = request.mode
   ; input = request.input
   ; key = request.key
+  ; fresh_child = request.fresh_child
   ; caller = Headless_command
   }
 ;;
@@ -75,6 +105,7 @@ let of_native_goal_start ~session_id ~expected_revision request =
       ; mode = Workflow
       ; input = P.Goal_native_start_request.input request
       ; key = P.Goal_native_start_request.key request
+      ; fresh_child = None
       ; caller = Native_goal_start request
       }
 ;;
@@ -100,11 +131,15 @@ let request_sha256 t =
     in
     hash_json (P.Run_start.to_json request)
   | Headless_command ->
-    P.Run_start.headless_request_sha256
-      ~session_id:t.session_id
-      ~generation:t.generation
-      ~expected_revision:t.expected_revision
-      ~mode:t.mode
-      ~input:t.input
-      ~key:t.key
+    (match t.fresh_child with
+     | Some (child, original) ->
+       Ok (P.Fresh_run.Receipt_query.child_run_digest original ~child)
+     | None ->
+       P.Run_start.headless_request_sha256
+         ~session_id:t.session_id
+         ~generation:t.generation
+         ~expected_revision:t.expected_revision
+         ~mode:t.mode
+         ~input:t.input
+         ~key:t.key)
 ;;

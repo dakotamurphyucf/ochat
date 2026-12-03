@@ -1190,7 +1190,7 @@ let implementation_sources =
   ; ( "lib/agent_client/developer_trace_connection.ml"
     , "a737c2bc921e42546ae3ae8165eae078a409861563acbb61782db870dcf4adf6" )
   ; ( "lib/agent_client/connection.ml"
-    , "9e254b10e5cb6bc9616e8f9175822646f1e7d98b67bfc8f4b0ea2e99f64d6aa6" )
+    , "1d0b8dd5d2442f0355abdd7064c1b69dd08f84acd409fea76a9e9905dc2535b1" )
   ; ( "lib/agent_client/transport.ml"
     , "d39a1097e48c06192980ded2c44f4d268d7f93d333a3fe2227f30fb8ac0c6ab6" )
   ; ( "lib/agent_client/in_memory.ml"
@@ -1224,7 +1224,7 @@ let implementation_sources =
   ; ( "lib/agent_server/descendant_accounting_host.ml"
     , "97449a708c4be3a46d43402b28655b8bcebf1f1e903213f29aca8e40cf859849" )
   ; ( "lib/agent_server/session_factory.ml"
-    , "c3745c6f4c54eebf7255cd852dd51bfb0cf473408562acff1ac3a5aa054e776e" )
+    , "78842b1ffb6432a34a3bad6d3a1fc674afa1fa136c85379f8bce60b4fd5b37ad" )
   ; ( "bin/inference_composition.ml"
     , "1f57451d5543a5fe8f2f23dc0e593374b64946d088cba164acd1c087a7cdce18" )
   ; ( "lib/agent_protocol/developer_command_id.ml"
@@ -1302,7 +1302,7 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_model_job_runner.ml"
     , "7604ff6140540e3b53720515526242e7bc1014c97d6895aacadbfb2909bda718" )
   ; ( "lib/agent_server/daemon.ml"
-    , "87a7308e0e0e4ced4137c167325dc4bbf4779def082ee80d9c2bddc6f0a8286d" )
+    , "013002721b4eeaf32fa2e5705f1a3edbfd21be576382642f634224e7696a09cf" )
   ; ( "lib/agent_session/developer_claimed_resource_owner.ml"
     , "fb251c6e022f9880820b15807018adc5cf240500050a0424321d7507d3e2bc41" )
   ; ( "lib/agent_server/developer_claim_deadline.ml"
@@ -1344,7 +1344,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "c1af0d14925aa42c8c90ff1da03d39b8fc66a9fc9f2ffb063cb056eaba8f27a9" )
+    , "15f5d5fee50a69a6b337cc5b0132f93f36b748e28bbf5d8bbaffe6129e8a8b1e" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"
@@ -1354,7 +1354,7 @@ let implementation_sources =
   ; ( "lib/agent_server/graph_tracking.ml"
     , "166ef8eeecb21c2e592b866532f00f1d0c3daefbf392f4a51421cb92092733fe" )
   ; ( "lib/agent_server/session_registry.ml"
-    , "019e303c0c364aa8619c35c7cb91514a1b28d32b460ebe15578b5330327e0c29" )
+    , "9cece1b319ad47a8764ac31df6f1c2582f29f17b1c426c18de8032c58579ff99" )
   ; ( "lib/agent_server/cleanup_original_view.ml"
     , "8dd7c37b5561b6daa2ba6a033a88660cea08a738e027969240d9d03a20883896" )
   ; ( "lib/agent_server/cleanup_original_view.mli"

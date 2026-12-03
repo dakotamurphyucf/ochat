@@ -193,6 +193,8 @@ recipient.
 | `session.renew_owner` | `Session.Renew_owner_request` | `session.transcript.read` plus valid owner lease | Renew matching generation; owner lease and mutation result. |
 | `session.start` | `Session.Start_request` | `session.message.send` | Writable attachment; start or queue if permitted. |
 | `session.run.start` | `Run_start` | `session.message.send`, current original authentication and session visibility | Writable attachment; expected generation/session revision, explicit run mode and durable admission receipt. |
+| `session.run.fresh_query` | `Fresh_run.Query` | `session.transcript.read`, current original creator | Read eligible authored worker offers under the current parent writer or reconcile the original key without a writer. |
+| `session.run.start_fresh` | `Fresh_run.Start_request` | `session.create`, `session.transcript.read`, and `session.message.send` on the original parent's current writer | Admits one authored startup in one linked fresh child and returns the original progress or Run receipt. |
 | `session.runs` | `Run_query.Request` | Current transcript/security visibility and session visibility | Host-qualified, bounded page for the original run principal or session administrator. A visible run may carry the current associated permission ID. |
 | `session.run` | `Run_query.Lookup_request` | Current transcript/security visibility and session visibility | Exact retained run lookup with the same projection as the page. Hidden foreign or expired evidence is unavailable. |
 | `session.update_metadata` | `Session_metadata.Request` | `session.message.send` | Writable attachment; expected metadata revision; rename and label patch. |
@@ -1026,6 +1028,46 @@ original authentication and current policy. Disconnecting a client does not gran
 new authority or itself finish the workflow. ChatML orchestration determines its
 subsequent run actions through the native run operations. Admission is not proof
 of successful completion; clients must inspect subsequent retained outcomes.
+
+### Manual authored Runs in a fresh child
+
+Negotiate `sessions.fresh_authored_runs.v1` on a configured authored runtime.
+`session.run.fresh_query` with `offers` enumerates the current parent's
+eligible, already installed authored workers. The request names the exact
+host-qualified parent and generation. The current writer must also be allowed
+to create a session and send messages. Offers identify the parent revision,
+declared worker, captured revision and digest, and one supported Run mode.
+The host keeps source bytes, paths and private capability pins inside its
+actual source lease. The offer is data and does not grant permission.
+
+Select one exact offer and generate an original request key. Preserve both
+before sending `session.run.start_fresh`. The intent binds the captured
+source, chosen mode and explicit `authored_start` input. It has no ordinary
+message text. Supply the current physical parent writer separately. The host
+rechecks its permission and exact source, reserves the child's identity
+durably, and publishes the reciprocal parent/child association. It then uses
+the child's own Run admission with that child's current expected revision.
+Once the child commits Run admission, an interrupted parent connection does
+not cancel the child's authorized startup. The parent keeps its own separate
+operation and Run state.
+
+The result is `admitted`, `partial`, `rejected`, or `uncertain`. A
+partial receipt distinguishes a reserved identity from a durably created
+and linked child. Only `run_admitted` supplies a positive original Run
+admission. Its eventual terminal evidence describes the same child and Run.
+A rejected request was refused before durable reservation. An uncertain
+request needs reconciliation. Reusing a key with another selection returns
+an idempotency conflict.
+
+After loss of the original reply, read `session.run.fresh_query` with
+`receipt` on a currently authenticated connection to the same host. Send
+only the original parent, key and intent digest. The host checks the original
+principal, current visibility, parent generation and pinned source revision,
+then reads its creation ledger and the child's original durable Run evidence.
+This query never attaches, recovers
+for execution, creates, or activates a child. An unavailable receipt is
+insufficient grounds to start again. The same key cannot create a different
+child or restart an uncertain earlier admission.
 
 ## Inspect and control persistent Goals
 

@@ -463,6 +463,8 @@ type t =
   | Session_send_message of Send_message.t
   | Session_runs of Run_query.View.t Page.t
   | Session_run of Run_query.Outcome.t
+  | Session_run_fresh_query of (Fresh_run.Observation.t[@sexp.opaque])
+  | Session_run_fresh_start of (Fresh_run.Outcome.t[@sexp.opaque])
   | Session_pending_inputs of Pending_query.View.t
   | Session_pending_input of Pending_query.Outcome.t
   | Session_cancel_pending_input of Pending_control.Result.t
@@ -571,6 +573,8 @@ let method_name = function
   | Session_send_message _ -> "session.send_message"
   | Session_runs _ -> "session.runs"
   | Session_run _ -> "session.run"
+  | Session_run_fresh_query _ -> "session.run.fresh_query"
+  | Session_run_fresh_start _ -> "session.run.start_fresh"
   | Session_pending_inputs _ -> "session.pending_inputs"
   | Session_pending_input _ -> "session.pending_input"
   | Session_cancel_pending_input _ -> "session.cancel_pending_input"
@@ -691,6 +695,8 @@ let to_json = function
   | Session_send_message value -> Send_message.to_json value
   | Session_runs value -> Page.to_json Run_query.View.to_json value
   | Session_run value -> Run_query.Outcome.to_json value
+  | Session_run_fresh_query value -> Fresh_run.Observation.to_json value
+  | Session_run_fresh_start value -> Fresh_run.Outcome.to_json value
   | Session_pending_inputs value -> Pending_query.View.to_json value
   | Session_pending_input value -> Pending_query.Outcome.to_json value
   | Session_cancel_pending_input value -> Pending_control.Result.to_json value
@@ -844,6 +850,10 @@ let decoders =
   ; Recovery_followup.method_name, map Recovery_followup.Reply.of_json (fun x -> Recovery_followup x)
   ; "session.runs", map (Page.of_json Run_query.View.of_json) (fun x -> Session_runs x)
   ; "session.run", map Run_query.Outcome.of_json (fun x -> Session_run x)
+  ; ( "session.run.fresh_query"
+    , map Fresh_run.Observation.of_json (fun v -> Session_run_fresh_query v) )
+  ; ( "session.run.start_fresh"
+    , map Fresh_run.Outcome.of_json (fun v -> Session_run_fresh_start v) )
   ; ( "session.pending_inputs"
     , map Pending_query.View.of_json (fun x -> Session_pending_inputs x) )
   ; ( "session.pending_input"

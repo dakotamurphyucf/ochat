@@ -148,6 +148,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_client/developer_connection.mli` | [contract](../../lib/agent_client/developer_connection.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/developer_repl_connection.mli` | [contract](../../lib/agent_client/developer_repl_connection.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/developer_trace_connection.mli` | [contract](../../lib/agent_client/developer_trace_connection.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_client/fresh_runs.mli` | [contract](../../lib/agent_client/fresh_runs.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/goal_controls.mli` | [contract](../../lib/agent_client/goal_controls.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/in_memory.mli` | [contract](../../lib/agent_client/in_memory.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/inference_views.mli` | [contract](../../lib/agent_client/inference_views.mli) | [integration](../lib/inference-observations.md) | Public interface + current host guide. |
@@ -217,6 +218,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/execution_owner.mli` | [contract](../../lib/agent_protocol/execution_owner.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/extension_capabilities.mli` | [contract](../../lib/agent_protocol/extension_capabilities.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/extension_status.mli` | [contract](../../lib/agent_protocol/extension_status.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/fresh_run.mli` | [contract](../../lib/agent_protocol/fresh_run.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal.mli` | [contract](../../lib/agent_protocol/goal.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_achievement.mli` | [contract](../../lib/agent_protocol/goal_achievement.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/goal_budget.mli` | [contract](../../lib/agent_protocol/goal_budget.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -503,6 +505,8 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_server/embedded.mli` | [contract](../../lib/agent_server/embedded.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/embedded_host_cleanup.mli` | [contract](../../lib/agent_server/embedded_host_cleanup.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/embedded_local_template.mli` | [contract](../../lib/agent_server/embedded_local_template.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
+| `lib/agent_server/fresh_run_service.mli` | [contract](../../lib/agent_server/fresh_run_service.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
+| `lib/agent_server/fresh_run_source.mli` | [contract](../../lib/agent_server/fresh_run_source.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/goal_native_resume_dispatcher.mli` | [contract](../../lib/agent_server/goal_native_resume_dispatcher.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/goal_operator_service.mli` | [contract](../../lib/agent_server/goal_operator_service.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |
 | `lib/agent_server/goal_read_service.mli` | [contract](../../lib/agent_server/goal_read_service.mli) | [integration](../agent-server/concepts.md) | Public interface + current host guide. |

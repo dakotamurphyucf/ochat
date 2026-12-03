@@ -39,6 +39,14 @@ let permission =
   { scopes = [ Answer_approvals ]; feature = None; attachment = Writer; writes = true }
 ;;
 
+let fresh_run ~writes =
+  { scopes = [ View_session_transcript; Send_messages; Create_sessions ]
+  ; feature = Some P.Fresh_run.feature
+  ; attachment = Writer
+  ; writes
+  }
+;;
+
 let prompt_catalog =
   { scopes = [ List_prompts ]
   ; feature = Some P.Session.Upgrade_prompt_request.current_catalog_feature
@@ -128,6 +136,15 @@ let for_command ~session ~attachment_id command =
       (same_session request.session_id && same_attachment request.attachment_id)
   | Session_runs request -> select (read ()) (same_reference request.session)
   | Session_run request -> select (read ()) (same_reference request.session)
+  | Session_run_fresh_query (Offers parent) ->
+    select (fresh_run ~writes:false) (same_reference parent.session)
+  | Session_run_fresh_query (Receipt original) ->
+    select (read ~feature:P.Fresh_run.feature ()) (same_reference original.parent.session)
+  | Session_run_fresh_start request ->
+    select
+      (fresh_run ~writes:true)
+      (same_reference request.intent.offer.parent.session
+       && same_attachment request.attachment_id)
   | Session_detach { session_id; attachment_id; _ }
   | Session_start { session_id; attachment_id; _ }
   | Session_cancel_operation { session_id; attachment_id; _ }

@@ -189,6 +189,8 @@ let create
     ; Agent_protocol.Goal_query.Features.inspect, Option.is_some goal_read
     ; Agent_protocol.Goal_control.Features.control, Option.is_some goal_operator
     ; Agent_protocol.Goal_operator_input.feature, Option.is_some goal_operator
+    ; ( Agent_protocol.Fresh_run.feature
+      , Option.exists seed_factory ~f:Session_factory.supports_fresh_authored_runs )
     ; Agent_protocol.Recurrence_query.Features.inspect, Option.is_some recurrence_read
     ; ( Agent_protocol.Recurrence_control.Features.control
       , Option.is_some recurrence_operator )
@@ -578,6 +580,8 @@ let idempotency = function
   | Goal_control _
   | Recurrence_query _
   | Recurrence_control _
+  | Session_run_fresh_query _
+  | Session_run_fresh_start _
   | Authoring _ -> None
   | Agent_protocol.Command.Session_seed request ->
     protected None (Agent_protocol.Session_seed.Request.idempotency_key request)
@@ -3602,6 +3606,8 @@ let prepared_writer_attachment command =
   | Session_runs _
   | Session_run _
   | Session_run_start _
+  | Session_run_fresh_query _
+  | Session_run_fresh_start _
   | Recovery_enable _
   | Recovery_windows _
   | Recovery_history _
@@ -3963,6 +3969,24 @@ let dispatch_authorized
     handle_configuration_update t ?prepared_writer context command_audit request
   | Session_run_start request ->
     handle_run_start t ~actor context command_audit request |> run_start_result
+  | Session_run_fresh_query request ->
+    let open Result.Let_syntax in
+    let%bind factory =
+      Result.of_option t.seed_factory
+        ~error:(error Incompatible_protocol "fresh authored Runs are unavailable")
+    in
+    let service = Fresh_run_service.create ~factory ~registry:t.registry ~store:t.session_store in
+    let%map result = Fresh_run_service.query service ~actor ~on_release context request in
+    Agent_protocol.Method_result.Session_run_fresh_query result
+  | Session_run_fresh_start request ->
+    let open Result.Let_syntax in
+    let%bind factory =
+      Result.of_option t.seed_factory
+        ~error:(error Incompatible_protocol "fresh authored Runs are unavailable")
+    in
+    let service = Fresh_run_service.create ~factory ~registry:t.registry ~store:t.session_store in
+    let%map result = Fresh_run_service.start service ~actor ~on_release context request in
+    Agent_protocol.Method_result.Session_run_fresh_start result
   | Session_send_message request ->
     handle_send_message
       t
@@ -4114,6 +4138,11 @@ let command_session_id = function
   | Session_stop request -> Some request.session_id
   | Session_cancel_operation request -> Some request.session_id
   | Session_run_start request -> Some request.session_id
+  | Session_run_fresh_query request ->
+    let parent = Agent_protocol.Fresh_run.Query.parent request in
+    Some (Agent_protocol.Session_ref.session_id parent.session)
+  | Session_run_fresh_start request ->
+    Some (Agent_protocol.Session_ref.session_id request.intent.offer.parent.session)
   | Session_send_message request -> Some request.session_id
   | Session_runs request -> Some (Agent_protocol.Session_ref.session_id request.session)
   | Session_run request -> Some (Agent_protocol.Session_ref.session_id request.session)
@@ -4388,6 +4417,8 @@ let receipt_summary ~session_id result =
   | Recurrence_query _
   | Recurrence_control _
   | Instructions _
+  | Session_run_fresh_query _
+  | Session_run_fresh_start _
   | Authoring _ -> Error (error Invalid_request "method has no generic command receipt")
 ;;
 
@@ -5060,6 +5091,7 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       | Recovery_note_shares _ -> Some "context recovery"
       | Goal_query _ | Goal_control _ -> Some "Goal"
       | Recurrence_query _ | Recurrence_control _ -> Some "Recurrence"
+      | Session_run_fresh_query _ | Session_run_fresh_start _ -> Some "fresh Run"
       | _ -> None
     in
     let audited =
@@ -5085,12 +5117,14 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
            | Recovery_followup _
            | Recovery_owned_notes _
            | Recovery_note_delivery _
-           | Recovery_note_shares _ )
+           | Recovery_note_shares _
+           | Session_run_fresh_query _
+           | Session_run_fresh_start _ )
          , _ ) ->
          let%bind check =
            Result.of_option
              !release
-             ~error:(error Permission_denied "missing recovery response authority")
+             ~error:(error Permission_denied "missing operator response authority")
          in
          let%bind () = check () in
          on_release check;
