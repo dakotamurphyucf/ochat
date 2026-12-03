@@ -44,6 +44,9 @@ val observe : t -> access -> unit
     projection has not yet delivered the queue event. *)
 val acknowledged_deferred : t -> access -> unit
 
+(** A typed queue page is available at the current verified observation. *)
+val has_current_queue : t -> C.Projection.t -> bool
+
 val present : t -> access -> timing:bool -> UI.t
 
 module Form = Desktop_pending_review

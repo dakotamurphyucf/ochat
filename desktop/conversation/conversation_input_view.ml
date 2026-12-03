@@ -133,7 +133,9 @@ let icon_button ~resources ~compact ~label ~icon ~key action =
 let pending_card ~resources ~compact ~multiple ~position { item; edit; remove } =
   let timing = Model.Timing.pending_label item.binding in
   let item_id = P.History.Id.to_string item.history.id in
-  let subject = if multiple then sprintf "pending input %d" position else "queued message" in
+  let subject =
+    if multiple then sprintf "pending input %d" position else "queued message"
+  in
   let title =
     if multiple then sprintf "Pending input %d · %s" position timing else timing
   in
@@ -235,9 +237,10 @@ let approval_details (request : P.Permission.t) =
     @ Option.to_list request.rationale
     @ request.effects
     @ resolution
-    @ (if Model.Approval.offers request Approve_once
-       then [ "Allow once applies to this invocation." ]
-       else [])
+    @
+    if Model.Approval.offers request Approve_once
+    then [ "Allow once applies to this invocation." ]
+    else []
   in
   View.column
     ~style:(style [ Gap (px 3.); Min_width (px 0.) ])
@@ -263,15 +266,15 @@ let approval ~resources ~compact ~agent ~host t =
     let tone = if approved then Theme.Success else Attention in
     outer
       ([ View.row
-          ~style:(style [ Align_items Center; Gap (px 8.) ])
-          [ Resources.icon
-              resources
-              (if approved then Circle_check else Shield_alert)
-              ~size:14.
-              ~color:(Theme.color tone)
-              ()
-          ; text ~size:12. ~tone label
-          ]
+           ~style:(style [ Align_items Center; Gap (px 8.) ])
+           [ Resources.icon
+               resources
+               (if approved then Circle_check else Shield_alert)
+               ~size:14.
+               ~color:(Theme.color tone)
+               ()
+           ; text ~size:12. ~tone label
+           ]
        ]
        @ if t.open_details then [ approval_details request ] else [])
   | None ->

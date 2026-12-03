@@ -75,9 +75,11 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
     def queue(text, timing):
         choose(mac, child, "Pending input timing", timing)
         send("Queue", text)
-        wait(lambda: contains("Message queued") and contains(text)
+        expected_binding = ("After current operation" if timing == "After current"
+                            else "At the next safe boundary")
+        wait(lambda: contains(expected_binding) and contains(text)
              and session.field_equals(mac, "Message", "AXTextArea", ""),
-             "deferred receipt and exact queued item with cleared composer", child)
+             "the exact deferred item and timing with cleared composer", child)
 
     def open_queued_row(label):
         wait(lambda: session.enabled_button(mac, label), label, child)
@@ -173,7 +175,9 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
              "authoritative terminal denied offer", child)
         capture("approval-denied")
         wait(lambda: EDITED in model_users(daemon_dir)
-             and contains("Then verify the exact receipt."),
+             and contains("Then verify the exact receipt.")
+             and not contains("Message queued")
+             and not contains("After current operation"),
              "actual adopted edit in daemon inference and canonical native history", child, timeout=30)
         assert REMOVED not in model_users(daemon_dir)
         assert QUEUED not in model_users(daemon_dir)

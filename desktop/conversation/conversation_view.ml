@@ -669,7 +669,36 @@ let composer_shelf
   let actions_row =
     let cancel_action =
       if writable && not composer.cancelling
-      then available "Cancel operation" actions.cancel
+      then
+        Option.map actions.cancel ~f:(fun on_click ->
+          let size = px (if compact then 44. else 32.) in
+          let button_style =
+            Style.merge
+              [ Theme.button_style ~kind:Quiet ~compact
+              ; style
+                  [ Min_width size
+                  ; Height size
+                  ; Min_height size
+                  ; Align_items Center
+                  ; Justify_content Center
+                  ]
+              ]
+          in
+          View.button_with_content
+            ~key:(key "conversation-cancel-operation")
+            ~style:button_style
+            ~accessible_name:"Cancel operation"
+            ~on_click
+            (View.row
+               ~style:
+                 (style
+                    [ Width (px 9.)
+                    ; Height (px 9.)
+                    ; Radius 1.5
+                    ; fill (Theme.color Secondary)
+                    ])
+               [])
+          |> Or_error.ok_exn)
       else None
     in
     let assists =
@@ -782,7 +811,12 @@ let composer_shelf
                 ()))
        @ Option.to_list
            (Option.map input.refresh_queue ~f:(fun on_press ->
-              Theme.button ~kind:Quiet ~compact:true ~label:"Refresh queued messages" ~on_press ()))
+              Theme.button
+                ~kind:Quiet
+                ~compact:true
+                ~label:"Refresh queued messages"
+                ~on_press
+                ()))
        @ Option.to_list
            (Option.map input.queue ~f:(Conversation_input_view.queue ~resources ~compact))
        @ [ box ]

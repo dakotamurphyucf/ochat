@@ -304,12 +304,15 @@ let feedback t view =
   | Some (General notice), _ -> Some notice
   | Some (Deferred receipt), Controller.State.Ready { projection; _ } ->
     let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
-    let pending =
-      List.exists fields.deferred_entries ~f:(fun entry ->
+    let awaiting_queue =
+      Input_model.Timing.for_session fields.session
+      && (not (Input_workflow.has_current_queue t.input_workflow projection))
+      && List.exists fields.deferred_entries ~f:(fun entry ->
         P.History.Id.equal entry.id receipt.history_id)
     in
     Option.some_if
-      (pending || Int64.(fields.latest_event_sequence < receipt.mutation.latest_event_sequence))
+      (awaiting_queue
+       || Int64.(fields.latest_event_sequence < receipt.mutation.latest_event_sequence))
       { title = "Message queued"
       ; detail = "The host accepted this message into its queue."
       ; tone = Secondary

@@ -95,6 +95,11 @@ let current_page t basis =
   Option.filter t.page ~f:(fun page -> same_observation basis page.basis)
 ;;
 
+let has_current_queue t projection =
+  let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+  Option.is_some (current_page t { projection; fields })
+;;
+
 let rec load t access basis ~offset cursor =
   if t.reading
   then t.dirty <- true
@@ -515,7 +520,8 @@ let present t access ~timing =
       Option.bind (D.pending_edit access.draft) ~f:(fun review ->
         Option.some_if
           (access.can_show_draft ()
-           && Int.equal review.target.expected_generation basis.fields.session.generation)
+           && Int.equal review.target.expected_generation basis.fields.session.generation
+          )
           (fun () -> resume t access basis review))
     in
     let approval = approval_access access in
