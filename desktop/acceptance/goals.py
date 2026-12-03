@@ -279,7 +279,10 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, named_acc
                  "the original exact decision remains recoverable after physical reconnection")
             capture("recover-original")
             click("Check original Goal input receipt")
-            wait(lambda: not enabled("Check original Goal input receipt"), "original receipt is resolved")
+            wait(lambda: any((row["response"].get("result") or {}).get("receipt")
+                             for row in faults.facts()["receipt"])
+                 and not enabled("Check original Goal input receipt"),
+                 "the original receipt was confirmed by the named runtime")
             faults.assert_exact()
 
         wait(lambda: seen("Run settled") and enabled("View goal run"),
