@@ -1781,7 +1781,7 @@ let goals_access t : Goals.access =
             Effect.Ignore)
           ~on_refused:(fun () -> finish (Error (retired ()))))
   ; write =
-      (fun ~still_selected action ~apply ->
+      (fun ~still_selected action ~record ~apply ->
         t.owned.commands <- t.owned.commands + 1;
         let invoke () =
           match select ~still_selected with
@@ -1790,13 +1790,13 @@ let goals_access t : Goals.access =
         in
         let finish result =
           t.owned.commands <- t.owned.commands - 1;
+          let result = record result in
+          input.changed ();
           if visible ()
           then
             publish_read t ~apply:(fun verified ->
-              apply
-                ~publish:(visible () && Result.is_ok verified && input.can_show_draft ())
-                result)
-          else apply ~publish:false result
+              if visible () && Result.is_ok verified && input.can_show_draft ()
+              then apply result)
         in
         run
           t.owned

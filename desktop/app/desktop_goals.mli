@@ -57,7 +57,8 @@ type access =
   ; write :
       still_selected:(unit -> bool)
       -> (C.Goal_controls.t -> Desktop_goal_intent.outcome)
-      -> apply:(publish:bool -> Desktop_goal_intent.outcome -> unit)
+      -> record:(Desktop_goal_intent.outcome -> Desktop_goal_intent.outcome)
+      -> apply:(Desktop_goal_intent.outcome -> unit)
       -> unit
   }
 

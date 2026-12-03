@@ -74,7 +74,8 @@ type access =
   ; write :
       still_selected:(unit -> bool)
       -> (C.Goal_controls.t -> Intent.outcome)
-      -> apply:(publish:bool -> Intent.outcome -> unit)
+      -> record:(Intent.outcome -> Intent.outcome)
+      -> apply:(Intent.outcome -> unit)
       -> unit
   }
 
@@ -396,7 +397,7 @@ let issue t access ?form ~still_selected intent ~replaying =
     item.issue <- None);
   access.changed ();
   let visible_at_issue = t.epoch in
-  let apply ~publish result =
+  let record result =
     let result =
       match result with
       | Intent.Refused _ when replaying ->
@@ -407,7 +408,13 @@ let issue t access ?form ~still_selected intent ~replaying =
     (match result with
      | Intent.Committed _ | Refused _ -> t.owner.original <- None
      | Uncertain _ -> ());
-    if publish && Int.equal visible_at_issue t.epoch && Option.is_some (snapshot t access)
+    result
+  in
+  let apply result =
+    if
+      Int.equal visible_at_issue t.epoch
+      && Option.is_some (snapshot t access)
+      && Option.for_all t.owner.original ~f:(phys_equal original)
     then (
       Option.iter form ~f:(fun (item : Form.t) -> item.submitting <- false);
       (match result with
@@ -423,14 +430,14 @@ let issue t access ?form ~still_selected intent ~replaying =
        | Uncertain message ->
          t.form <- None;
          t.issue <- Some message);
-      if access.visible () then refresh t access);
-    access.changed ()
+      if access.visible () then refresh t access)
   in
   access.write
     ~still_selected
     (if replaying
      then Intent.reconcile original.intent
      else Intent.execute original.intent)
+    ~record
     ~apply
 ;;
 
