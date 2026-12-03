@@ -4178,7 +4178,6 @@ let test_goal_input_checkpoint env environment =
 let test_goal_operator_input env environment =
   let module Checkpoint = Goal_checkpoint_conformance in
   let fixture = fixture env environment "conformance-goal-operator-input" in
-  Config_fixture.grant_public_all_scopes fixture;
   Eio.Path.save
     ~create:(`Or_truncate 0o600)
     Eio.Path.(Eio.Stdenv.fs env / Config_fixture.prompt_path fixture)
@@ -4202,10 +4201,37 @@ let test_goal_operator_input env environment =
           in
           Checkpoint.commit ~sw ~env fixture ~spec))
     in
+    Goal_input_conformance.prepare_http_authority fixture retained ~expires_at:None;
+    let request, original =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let original =
+            Goal_input_conformance.exercise ~sw ~env fixture ~provider retained
+          in
+          let request =
+            Goal_input_conformance.check_receipt_authorities
+              ~sw
+              ~env
+              fixture
+              retained
+              original
+          in
+          request, original))
+    in
+    let expiry =
+      Agent_protocol.Timestamp.of_string "2000-01-01T00:00:00Z" |> protocol_ok
+    in
+    Goal_input_conformance.prepare_http_authority
+      fixture
+      retained
+      ~expires_at:(Some expiry);
     Eio.Switch.run (fun sw ->
       with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
-        let original = Goal_input_conformance.check ~sw ~env fixture ~provider retained in
-        Goal_input_conformance.check_foreign ~sw ~env fixture retained original)))
+        Goal_input_conformance.check_expired_receipt ~sw ~env fixture request;
+        Goal_input_conformance.check_legacy ~sw ~env fixture retained;
+        Goal_input_conformance.check_reopened_receipt ~sw ~env fixture retained original));
+    if not (Int.equal (Support.Background_provider.request_count provider) 2)
+    then fail "receipt-only process reopen invoked the provider")
 ;;
 
 let test_recurrence_operator env environment =
@@ -4426,6 +4452,8 @@ let method_coverage =
   ; "session.goal.command", "conformance.goal-operator"
   ; "session.goal.start", "conformance.goal-operator"
   ; "session.goal.resume", "conformance.goal-operator"
+  ; "session.goal.input_query", "conformance.goal-operator-input"
+  ; "session.goal.submit_input", "conformance.goal-operator-input"
   ; "session.recurrences", "conformance.recurrence-operator"
   ; "session.recurrence", "conformance.recurrence-operator"
   ; "session.recurrence.status", "conformance.recurrence-operator"

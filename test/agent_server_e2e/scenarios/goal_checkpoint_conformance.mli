@@ -37,6 +37,12 @@ val commit
   -> spec:Agent_protocol.Session.Spec.t
   -> retained
 
+val lookup
+  :  Agent_client.Run_views.t
+  -> Agent_protocol.Run_receipt.t
+  -> Agent_protocol.Session_ref.t
+  -> Agent_protocol.Run_query.Outcome.t
+
 val inspect_restarted
   :  sw:Eio.Switch.t
   -> env:Eio_unix.Stdenv.base

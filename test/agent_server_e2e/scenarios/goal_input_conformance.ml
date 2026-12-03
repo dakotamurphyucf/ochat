@@ -22,13 +22,7 @@ let intent selection ~key text =
   I.Intent.create ~selection ~key ~input |> checked
 ;;
 
-let attach ~sw ~env connection (retained : Checkpoint.retained) =
-  let initialized =
-    Checkpoint.initialize ~operator_input:true connection ~checkpoint:true
-  in
-  check
-    (List.mem initialized.enabled_features I.feature ~equal:String.equal)
-    "explicit input feature missing";
+let attach_writer ~sw ~env connection (retained : Checkpoint.retained) =
   H.attach
     ~sw
     ~clock:(Eio.Stdenv.clock env)
@@ -38,6 +32,16 @@ let attach ~sw ~env connection (retained : Checkpoint.retained) =
     ~subscribe:false
     ()
   |> checked
+;;
+
+let attach ~sw ~env connection (retained : Checkpoint.retained) =
+  let initialized =
+    Checkpoint.initialize ~operator_input:true connection ~checkpoint:true
+  in
+  check
+    (List.mem initialized.enabled_features I.feature ~equal:String.equal)
+    "explicit input feature missing";
+  attach_writer ~sw ~env connection retained
 ;;
 
 let controls handle = H.goals handle |> checked
@@ -58,15 +62,16 @@ let expect_offer ~env controls (retained : Checkpoint.retained) =
 ;;
 
 let submit_drop connection =
-  let lost = ref false in
+  let lost = ref None in
   let request command =
     let actual = C.Connection.request connection command in
     match command, actual with
     | P.Command.Goal_control (Submit_input _), Ok (P.Public.Result.Non_history value) ->
       (match P.Public.Result.Non_history.value value with
-       | P.Method_result.Goal_control (Submit_input (Admitted _)) ->
-         check (not !lost) "more than one submit reply was lost";
-         lost := true;
+       | P.Method_result.Goal_control (Submit_input (Admitted receipt)) ->
+         check (Option.is_none !lost) "more than one submit reply was lost";
+         lost := Some receipt;
+         C.Connection.close connection;
          Error
            (P.Error.create Interrupted ~message:"test lost response" ~retryable:true ())
        | _ -> actual)
@@ -119,9 +124,31 @@ let assert_canonical snapshot first second =
     "distinct eligible submissions reused an operation"
 ;;
 
-let check ~sw ~env fixture ~provider (retained : Checkpoint.retained) =
+let admitted_turns controls goal_id =
+  match C.Goal_controls.get controls goal_id |> checked with
+  | Available { goals = [ { accounting = Some accounting; _ } ]; _ } ->
+    accounting.admitted.turns
+  | Available _ | Unavailable _ -> fail "exact Goal accounting was unavailable"
+;;
+
+let assert_settled_operations connection (retained : Checkpoint.retained) first second =
+  let views =
+    C.Run_views.create connection ~server_id:(P.Session_ref.server_id retained.session)
+  in
+  match Checkpoint.lookup views retained.admission retained.session with
+  | Available { run; _ } ->
+    List.iter [ first; second ] ~f:(fun (receipt : I.Receipt.t) ->
+      check
+        (List.exists run.terminal_work ~f:(fun proof ->
+           P.Run_work.Key.equal proof.work.key (Operation receipt.operation_id)
+           && P.Run_work.Terminal.equal_outcome proof.outcome Succeeded))
+        "the exact input operation has no successful settlement in its original Run")
+  | Unavailable _ -> fail "the original Run became unavailable while checking settlement"
+;;
+
+let exercise ~sw ~env fixture ~provider (retained : Checkpoint.retained) =
   let first_text = "  release stable — exact input  \n" in
-  let first =
+  let first, lost_receipt, initial_turns =
     Checkpoint.with_client ~sw ~env fixture (fun connection ->
       let connection, dropped = submit_drop connection in
       let handle = attach ~sw ~env connection retained in
@@ -131,25 +158,25 @@ let check ~sw ~env fixture ~provider (retained : Checkpoint.retained) =
           let controls = controls handle in
           let offer = expect_offer ~env controls retained in
           let first = intent offer.selection ~key:"goal-input:first" first_text in
+          let initial_turns = admitted_turns controls retained.goal_id in
           (match C.Goal_controls.submit_operator_input controls first with
-           | Error { code = Interrupted; _ } when !dropped -> ()
+           | Error { code = Interrupted; _ } when Option.is_some !dropped -> ()
            | Error error ->
              raise_s [%sexp "wrong failure at lost admission", (error : P.Error.t)]
            | Ok _ -> fail "commit did not produce the deliberately lost acknowledgement");
           provider_input ~env provider ~index:0 first_text;
-          check
-            (Option.is_none
-               (C.Goal_controls.operator_input_offer controls retained.goal_id |> checked))
-            "active Goal exposed a second input offer";
-          first))
+          first, Option.value_exn !dropped, initial_turns))
   in
-  Provider.release provider ~index:0;
   Checkpoint.with_client ~sw ~env fixture (fun connection ->
     let handle = attach ~sw ~env connection retained in
     Exn.protect
       ~finally:(fun () -> H.close handle)
       ~f:(fun () ->
         let controls = controls handle in
+        check
+          (Option.is_none (offer controls retained.goal_id))
+          "active Goal exposed a second input offer";
+        Provider.release provider ~index:0;
         let later = expect_offer ~env controls retained in
         check
           (not
@@ -181,6 +208,9 @@ let check ~sw ~env fixture ~provider (retained : Checkpoint.retained) =
           |> checked
           |> Option.value_exn
         in
+        check
+          (I.Receipt.equal lost_receipt recovered)
+          "lookup changed the discarded acknowledgement";
         let after = read_state connection retained in
         check
           (Int64.equal before.revision after.revision
@@ -192,47 +222,153 @@ let check ~sw ~env fixture ~provider (retained : Checkpoint.retained) =
          | _ -> fail "same-key resubmission failed to return the original operation");
         assert_canonical after recovered second_receipt;
         Provider.release provider ~index:1;
-        ignore (expect_offer ~env controls retained : I.Offer.t)));
+        ignore (expect_offer ~env controls retained : I.Offer.t);
+        assert_settled_operations connection retained recovered second_receipt;
+        check
+          (Int64.equal
+             (Int64.( + ) initial_turns 2L)
+             (admitted_turns controls retained.goal_id))
+          "the Goal was not charged exactly two host Turns"));
   check
     (Int.equal (Provider.request_count provider) 2)
     "recovery duplicated provider work";
-  first
+  first, lost_receipt
 ;;
 
-let check_foreign
-      ~sw
-      ~env
-      fixture
-      (retained : Checkpoint.retained)
-      (original : I.Intent.t)
-  =
+let with_http_client ~sw ~env fixture ~token f =
   let connection =
     Agent_transport_http.Client.connect
       ~sw
       ~env
       ~uri:(Uri.of_string (sprintf "http://127.0.0.1:%d" (Fixture.http_port fixture)))
-      ~bearer_token:(Some (Fixture.public_token fixture))
+      ~bearer_token:(Some token)
       ~notification_capacity:64
     |> checked
   in
   Exn.protect
     ~finally:(fun () -> C.Connection.close connection)
-    ~f:(fun () ->
-      let initialized =
-        Checkpoint.initialize ~operator_input:true connection ~checkpoint:true
-      in
-      check
-        (not
-           (P.Id.Principal.equal initialized.principal.id retained.admission.principal_id))
-        "foreign fixture reused the original principal";
-      let request =
-        P.Goal_control.Request.input_query
-          ~session:retained.session
-          ~attachment_id:(P.Id.Attachment.create ())
-          (Receipt (I.Receipt_query.of_intent original))
-        |> checked
-      in
-      match C.Connection.request_without_history connection (Goal_control request) with
-      | Error { code = Permission_denied; _ } -> ()
-      | _ -> fail "foreign reader acquired private Goal input receipt")
+    ~f:(fun () -> f connection)
+;;
+
+let receipt_request (retained : Checkpoint.retained) original ~attachment_id =
+  P.Goal_control.Request.input_query
+    ~session:retained.session
+    ~attachment_id
+    (Receipt (I.Receipt_query.of_intent original))
+  |> checked
+;;
+
+let check_receipt_authorities
+      ~sw
+      ~env
+      fixture
+      (retained : Checkpoint.retained)
+      (original, lost_receipt)
+  =
+  with_http_client
+    ~sw
+    ~env
+    fixture
+    ~token:(Fixture.admin_token fixture)
+    (fun connection ->
+       let initialized =
+         Checkpoint.initialize ~operator_input:true connection ~checkpoint:true
+       in
+       check
+         (not
+            (P.Id.Principal.equal
+               initialized.principal.id
+               retained.admission.principal_id))
+         "foreign fixture reused the original principal";
+       let request =
+         receipt_request retained original ~attachment_id:(P.Id.Attachment.create ())
+       in
+       match C.Connection.request_without_history connection (Goal_control request) with
+       | Error { code = Permission_denied; _ } -> ()
+       | _ -> fail "foreign reader acquired private Goal input receipt");
+  with_http_client
+    ~sw
+    ~env
+    fixture
+    ~token:(Fixture.public_token fixture)
+    (fun connection ->
+       let handle = attach ~sw ~env connection retained in
+       let attachment_id = (H.attachment handle).id in
+       Exn.protect
+         ~finally:(fun () -> H.close handle)
+         ~f:(fun () ->
+           let receipt =
+             C.Goal_controls.operator_input_receipt (controls handle) original
+             |> checked
+             |> Option.value_exn
+           in
+           check
+             (P.Id.Principal.equal receipt.principal_id retained.admission.principal_id)
+             "authorized HTTP receipt changed its original principal");
+       let request = receipt_request retained original ~attachment_id in
+       (match C.Connection.request_without_history connection (Goal_control request) with
+        | Error { code = Permission_denied; _ } -> ()
+        | _ -> fail "retired writer could still read the receipt");
+       request)
+;;
+
+let prepare_http_authority fixture (retained : Checkpoint.retained) ~expires_at =
+  Fixture.configure_public_credential
+    fixture
+    ~principal:retained.admission.principal_id
+    ~scopes:(Set.to_list Fixture.all_scopes)
+    ~expires_at
+;;
+
+let check_expired_receipt ~sw ~env fixture request =
+  with_http_client
+    ~sw
+    ~env
+    fixture
+    ~token:(Fixture.public_token fixture)
+    (fun connection ->
+       match C.Connection.request_without_history connection (Goal_control request) with
+       | Error { code = Unauthenticated; _ } -> ()
+       | _ ->
+         fail "expired original HTTP authority was not rejected before receipt lookup")
+;;
+
+let check_legacy ~sw ~env fixture (retained : Checkpoint.retained) =
+  Checkpoint.with_client ~sw ~env fixture (fun connection ->
+    ignore (Checkpoint.initialize connection ~checkpoint:true : P.Initialize.Response.t);
+    let handle = attach_writer ~sw ~env connection retained in
+    Exn.protect
+      ~finally:(fun () -> H.close handle)
+      ~f:(fun () ->
+        let controls = controls handle in
+        check
+          (not (C.Goal_controls.supports_operator_input controls))
+          "older peer unexpectedly negotiated explicit input";
+        (match C.Goal_controls.operator_input_offer controls retained.goal_id with
+         | Error { code = Incompatible_protocol; _ } -> ()
+         | _ -> fail "typed client offered input without negotiation");
+        let request =
+          P.Goal_control.Request.input_query
+            ~session:retained.session
+            ~attachment_id:(H.attachment handle).id
+            (Offer retained.goal_id)
+          |> checked
+        in
+        match C.Connection.request_without_history connection (Goal_control request) with
+        | Error { code = Incompatible_protocol; _ } -> ()
+        | _ -> fail "host exposed input without negotiation"))
+;;
+
+let check_reopened_receipt ~sw ~env fixture retained (original, lost_receipt) =
+  Checkpoint.with_client ~sw ~env fixture (fun connection ->
+    let handle = attach ~sw ~env connection retained in
+    Exn.protect
+      ~finally:(fun () -> H.close handle)
+      ~f:(fun () ->
+        let receipt =
+          C.Goal_controls.operator_input_receipt (controls handle) original |> checked
+        in
+        check
+          (Option.equal I.Receipt.equal receipt (Some lost_receipt))
+          "cold process reopen changed the original committed receipt"))
 ;;
