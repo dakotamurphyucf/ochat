@@ -359,7 +359,7 @@ let%expect_test "ended login remains truthful after terminal metadata admission 
 module C = Agent_client.Connection
 module Observed = Agent_client.Provider_login.Observed
 
-let observed_connection ?lose_reply raw =
+let observed_connection ?lose_reply ?substitute_flow_profile raw =
   let transport =
     Agent_client.Transport.create
       ~request:(fun command ->
@@ -376,6 +376,22 @@ let observed_connection ?lose_reply raw =
                ~message:"synthetic lost reply"
                ~retryable:false
                ())
+        | Provider_observed (Status _), Ok response, _
+          when Option.is_some substitute_flow_profile ->
+          let profile = Option.value_exn substitute_flow_profile in
+          (match internal response with
+           | Provider_status status ->
+             let flows =
+               List.map status.flows ~f:(fun row ->
+                 { row with flow = { row.flow with profile } })
+             in
+             let open Result.Let_syntax in
+             let%map value =
+               P.Public.Result.Non_history.of_internal
+                 (Provider_status { status with flows })
+             in
+             P.Public.Result.Non_history value
+           | _ -> result)
         | _ -> result)
       ~next_notification:(fun () -> None)
       ~close:(fun () -> F.Client.close raw)
@@ -489,6 +505,20 @@ let%expect_test
     in
     assert (List.is_empty (C.pending_commands (fst returned)));
     private_challenge returned_raw original_flow;
+    let substituted =
+      observed_connection
+        ~substitute_flow_profile:(DTO.Profile_id.of_string "different-profile" |> ok)
+        (F.connect fixture Renewed_owner)
+    in
+    (match
+       Observed.status
+         (fst substituted)
+         ~initialized_as:(snd substituted)
+         { profile = Some F.profile }
+     with
+     | Error { code = Interrupted; _ } -> ()
+     | _ -> failwith "filtered status accepted a flow for a different profile");
+    C.close (fst substituted);
     assert (F.login_starts fixture = 1);
     F.release_poll fixture;
     completed fixture returned_raw original_flow;
