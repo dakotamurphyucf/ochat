@@ -315,6 +315,7 @@ let features =
     ; P.Goal_query.Features.inspect
     ; P.Goal_control.Features.control
     ; P.Goal_operator_input.feature
+    ; P.Run_wake.Operator_input.feature
     ; P.Session.Upgrade_prompt_request.current_catalog_feature
     ; P.Recovery_note_read.feature
     ; P.Recovery_note_share_control.feature
