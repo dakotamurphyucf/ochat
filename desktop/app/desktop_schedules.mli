@@ -87,6 +87,10 @@ val check_original : t -> access -> unit
 module Review : sig
   module Id : Unique_id.Id
 
+  module Collection : sig
+    type t
+  end
+
   type t
 
   val id : t -> Id.t
@@ -95,6 +99,7 @@ module Review : sig
   val source : t -> P.Run_source.t option
   val draft : t -> Desktop_schedule_form.t
   val busy : t -> bool
+  val can_refresh : t -> bool
   val needs_refresh : t -> bool
   val error : t -> string option
 end
