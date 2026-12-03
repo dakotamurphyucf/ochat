@@ -51,13 +51,20 @@ let selected_capture project =
       ~environment:project.environment)
 ;;
 
+type prepared =
+  { saved_id : int
+  ; saved : Studio_local_workspace.Saved.t
+  ; run : Run.t
+  ; approval_epoch : int
+  }
+
 type copy =
   { id : int
   ; root : Read.Root.t
   ; mutable directory : string option
   ; mutable members : string list
   ; mutable project : project option
-  ; mutable prepared : (int * Studio_local_workspace.Saved.t * Run.t) option
+  ; mutable prepared : prepared option
   }
 
 type connection =
@@ -378,11 +385,14 @@ let view t =
          when Studio_saved_project.can_prepare testing -> Local.saved_projects t.local
        | _ -> [])
   ; prepared =
-      Option.bind copy ~f:(fun copy ->
-        Option.bind copy.prepared ~f:(fun (id, saved, capture) ->
+      Option.bind (Option.both host copy) ~f:(fun (host, copy) ->
+        Option.bind copy.prepared ~f:(fun prepared ->
           Option.some_if
-            (Option.exists (Local.saved_project t.local id) ~f:(phys_equal saved))
-            (Run.summary capture)))
+            (Int.equal host.approval_epoch prepared.approval_epoch
+             && Option.exists
+                  (Local.saved_project t.local prepared.saved_id)
+                  ~f:(phys_equal prepared.saved))
+            (Run.summary prepared.run)))
   ; roots
   ; root = Option.map copy ~f:(fun copy -> copy.root)
   ; directory =
@@ -713,8 +723,10 @@ let prepare_saved t id =
     match host.connection, Local.saved_project t.local id with
     | Ready (_, _, Some testing), Some saved when Studio_saved_project.has_entry saved ->
       let retire capture = ignore (Run.close capture : (unit, P.Error.t) result) in
+      let approval_epoch = host.approval_epoch in
       let still_selected () =
         is_copy t host copy
+        && Int.equal host.approval_epoch approval_epoch
         && Option.exists (Local.saved_project t.local id) ~f:(phys_equal saved)
       in
       run
@@ -734,9 +746,10 @@ let prepare_saved t id =
           Effect.of_thunk (fun () ->
             if still_selected ()
             then (
-              Option.iter copy.prepared ~f:(fun (_, _, previous) ->
-                retire_later host (fun () -> retire previous));
-              copy.prepared <- Some (id, saved, capture);
+              Option.iter copy.prepared ~f:(fun previous ->
+                retire_later host (fun () -> retire previous.run));
+              copy.prepared
+              <- Some { saved_id = id; saved; run = capture; approval_epoch };
               publish t)
             else retire_later host (fun () -> retire capture)))
     | _ -> Effect.Ignore)

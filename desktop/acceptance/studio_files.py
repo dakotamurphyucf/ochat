@@ -29,6 +29,15 @@ def action(mac, child, label):
         mac.perform(item, "AXPress")
 
 
+def close_pane(mac, child, heading, opener):
+    from test_gallery_desktop_macos import panel_key
+
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not find(mac, f"Hide {heading}", "AXButton")
+         and session.focused(mac, opener, "AXButton"),
+         f"dismissed {heading} and restored its opener", child)
+
+
 def open_local(mac, child, directory):
     studio.reopen_explorer(mac, child, compact=not find(mac, "Choose local folder…", "AXButton"))
     session.choose(
@@ -60,7 +69,7 @@ def exercise_files(mac, child, folder, output, width):
     studio.reopen_explorer(mac, child, compact=narrow)
     wait(lambda: find(mac, "Open existing.chatmd", "AXButton"), "the actual local files", child)
     if narrow:
-        panel_key(mac, KEY_ESCAPE)
+        close_pane(mac, child, "Explorer", "Toggle Explorer")
 
     action(mac, child, "New ChatMD file…")
     wait(lambda: session.focused(mac, FORM_FIELD, "AXTextField"), "new file name focus", child)
@@ -166,26 +175,24 @@ def exercise_files(mac, child, folder, output, width):
 
 
 def exercise_capture(mac, child, project, width):
-    from test_gallery_desktop_macos import panel_key
-
     narrow = width <= 510
     open_local(mac, child, project)
     studio.reopen_explorer(mac, child, compact=narrow)
     library.press(mac, child, "Select Project chatml.project.json")
     if narrow:
-        panel_key(mac, KEY_ESCAPE)
+        close_pane(mac, child, "Explorer", "Toggle Explorer")
         library.press(mac, child, "Toggle agent definition")
     library.choose(mac, child, "Project entry", "main")
     library.press(mac, child, "Capture saved sources")
     wait(lambda: session.transcript_contains(mac, "3 saved sources"),
          "the complete saved declaration, entry and helper", child)
     if narrow:
-        panel_key(mac, KEY_ESCAPE)
+        close_pane(mac, child, "Agent definition", "Toggle agent definition")
     studio.choose_boundary(mac, child, "Studio runtime", studio.HOME, "This Mac")
     studio.reopen_explorer(mac, child, compact=narrow)
     library.choose(mac, child, "Source root", "Root 1")
     if narrow:
-        panel_key(mac, KEY_ESCAPE)
+        close_pane(mac, child, "Explorer", "Toggle Explorer")
         library.press(mac, child, "Toggle agent definition")
 
     # A change to a non-entry source must prevent preparation for the host.

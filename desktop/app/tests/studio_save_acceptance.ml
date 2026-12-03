@@ -53,29 +53,41 @@ let mount app documents =
     Gpuio.Text_input.Config.create ~mode:Source_code ~label:"Late-save source" ()
     |> Or_error.ok_exn
   in
-  App.open_window
-    app
-    ~focus:false
-    ~title:"Studio late-save acceptance"
-    ~width:540.
-    ~height:320.
-    (fun window graph ->
-       let open Cont.Let_syntax in
-       let editors =
-         Cont.assoc
-           (module Int)
-           (Var.value document)
-           ~f:(fun _ owned graph ->
-             Native.View.create window ~document:owned ~config:(Cont.return config) graph)
-           graph
-       in
-       let%arr editors = editors in
-       Gpuio.View.column
-         (Map.data editors
-          |> List.map ~f:(fun editor -> Native.View.view (Or_error.ok_exn editor))))
-  |> Or_error.ok_exn
-  |> ignore;
-  fun clock native ->
+  let window =
+    App.open_window
+      app
+      ~focus:false
+      ~title:"Studio late-save acceptance"
+      ~width:540.
+      ~height:320.
+      (fun window graph ->
+         let open Cont.Let_syntax in
+         let editors =
+           Cont.assoc
+             (module Int)
+             (Var.value document)
+             ~f:(fun _ owned graph ->
+               Native.View.create
+                 window
+                 ~document:owned
+                 ~config:(Cont.return config)
+                 graph)
+             graph
+         in
+         let%arr editors = editors in
+         Gpuio.View.column
+           (Map.data editors
+            |> List.map ~f:(fun editor -> Native.View.view (Or_error.ok_exn editor))))
+    |> Or_error.ok_exn
+  in
+  let rec ready clock =
+    match await (App.Window.command window Observe) with
+    | Ok _ -> ()
+    | Error _ ->
+      Eio.Time.Mono.sleep clock 0.01;
+      ready clock
+  in
+  let attach clock native =
     Var.set document (Int.Map.singleton 0 native);
     let rec wait () =
       let snapshot = await (Native.read native) |> native_ok in
@@ -86,6 +98,8 @@ let mount app documents =
     in
     wait ();
     assert (Option.is_some (Docs.current documents))
+  in
+  ready, attach
 ;;
 
 let verify env app folder =
@@ -97,7 +111,8 @@ let verify env app folder =
     let member = Source.Portable_path.create "draft.chatmd" |> Or_error.ok_exn in
     let observe () = Files.observe files member |> files_ok in
     let docs = Docs.create app ~clock:env#mono_clock in
-    let attach = mount app docs in
+    let ready, attach = mount app docs in
+    ready env#mono_clock;
     Docs.select_copy docs (Some 0);
     let opened, signal_opened = Eio.Promise.create () in
     await
