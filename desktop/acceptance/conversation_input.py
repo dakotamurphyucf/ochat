@@ -24,6 +24,7 @@ HELD = "Hold this approval workflow."
 EXPIRE = "Expire the held approval."
 QUEUED = "Review the previews."
 EDITED = "Review the previews from cafés 🧪.\nThen verify the exact receipt."
+CORRECTED = "Review the published previews from cafés 🧪.\nUse the corrected source."
 REMOVED = "Remove this queued instruction before admission."
 DRAFT = "Keep this unsent composer text."
 
@@ -40,29 +41,124 @@ def parse_host_timestamp(value):
     return datetime.fromisoformat(second + zone), int((fraction or "").ljust(9, "0"))
 
 
+def provider_requests(daemon_dir):
+    return {
+        path.name: json.loads(path.read_text())
+        for path in sorted(daemon_dir.glob("provider-request-*"))
+        if path.suffix != ".next"
+    }
+
+
+def request_users(items):
+    for item in items:
+        if item.get("role") == "user":
+            content = item["content"]
+            yield content if isinstance(content, str) else "".join(
+                part.get("text", "") for part in content
+            )
+
+
 def model_users(daemon_dir):
-    users = []
-    for path in sorted(daemon_dir.glob("provider-request-*")):
-        if path.suffix == ".next":
-            continue
-        items = json.loads(path.read_text())
-        for item in items:
-            if item.get("role") == "user":
-                content = item["content"]
-                users.append(content if isinstance(content, str) else "".join(
-                    part.get("text", "") for part in content
-                ))
-    return users
+    return [text for items in provider_requests(daemon_dir).values()
+            for text in request_users(items)]
 
 
-def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint):
+def reselect(mac, child):
+    from library import in_sidebar, press
+
+    in_sidebar(mac, child, "Sessions")
+    session.wait(lambda: not session.find(mac, "Message", "AXTextArea"),
+                 "separate Library mount", child)
+    press(mac, child, NAME)
+    session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
+                 "same approved session restores only its own composer draft", child)
+
+
+def qualify_adopted_history(mac, child, daemon_dir, capture):
+    from library import press
+    from test_gallery import element_rect
+
+    wait = session.wait
+    before = provider_requests(daemon_dir)
+    adopted = before["provider-request-3"]
+    assert len(before) == 3 and list(request_users(adopted)) == [HELD, EDITED], before
+    assert adopted[-1].get("role") == "user"
+    prefix_reply = "Borrowed host completed operation 2."
+    suffix_reply = "Borrowed host completed operation 3."
+    continuation = "Continue saved history"
+    continue_reply = "Borrowed host completed operation 4."
+
+    def contains(text):
+        return session.transcript_contains(mac, text)
+
+    wait(lambda: contains(suffix_reply) and session.enabled_button(mac, "Send"),
+         "adopted operation finishes and its exact assistant reply is saved", child)
+    if session.enabled_button(mac, "Hide scope and request details"):
+        press(mac, child, "Hide scope and request details")
+
+    def edit_label():
+        excerpt = f"Edit saved message: {EDITED.splitlines()[0]}"
+        with session.retained(mac, mac.find(TITLE, excerpt, "AXButton", contains=True)) as node:
+            return mac.text(node, "AXTitle") if node and session.enabled(mac, node) else None
+
+    press(mac, child, wait(edit_label, "saved edit action on the adopted occurrence", child))
+    wait(lambda: session.focused(mac, "Saved message text", "AXTextArea")
+         and session.field_equals(mac, "Saved message text", "AXTextArea", EDITED)
+         and contains("1 later entry")
+         and contains("Continue saved history starts a separate turn."),
+         "exact adopted text, initial focus and saved edit consequence", child)
+    capture("adopted-history-edit")
+    session.set_field(mac, "Saved message text", "AXTextArea", CORRECTED)
+    press(mac, child, "Save edit")
+
+    def corrected_history():
+        return (all(contains(line) for line in CORRECTED.splitlines())
+                and contains(prefix_reply)
+                and session.find(mac, "Edited", "AXStaticText")
+                and not contains(EDITED.splitlines()[0])
+                and not contains(suffix_reply)
+                and session.field_equals(mac, "Message", "AXTextArea", DRAFT))
+
+    wait(corrected_history, "saved correction and retired suffix before inference", child)
+    assert provider_requests(daemon_dir) == before, "Save edit admitted inference"
+    reselect(mac, child)
+    wait(corrected_history, "fresh selection reads the saved correction and private draft", child)
+    capture("adopted-history-saved")
+    session.scroll_to_history_controls(mac, child, continuation)
+    assert provider_requests(daemon_dir) == before, "Reselect admitted inference"
+    capture("adopted-history-continue-action")
+
+    press(mac, child, continuation)
+    wait(lambda: session.enabled_button(mac, "Send")
+         and (daemon_dir / "provider-request-4").is_file(),
+         "explicit continuation settles and the composer returns to Send", child)
+    if not contains(continue_reply):
+        with session.retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
+            x, y, width, height = element_rect(mac, timeline)
+        session.scroll_owned(mac, (x + width / 2, y + height / 2), -round(height))
+
+    wait(lambda: corrected_history() and contains(continue_reply),
+         "one explicit continuation settles with the corrected history and private draft", child)
+    after = provider_requests(daemon_dir)
+    continued = after.pop("provider-request-4")
+    assert after == before, "Continue did not admit exactly one additional provider request"
+    assert continued[:-1] == adopted[:-1], "The provider prefix changed after the saved edit"
+    assert list(request_users(continued[-1:])) == [CORRECTED], continued
+    capture("adopted-history-continued")
+    return {"adoptedProviderRequest": 3, "providerCallsDuringSaveAndReselect": 0,
+            "continuationProviderRequest": 4, "exactCanonicalPrefixAndCorrection": True,
+            "retiredSuffixAbsent": True, "privateDraftAcrossReselectAndContinue": True}
+
+
+def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint, *,
+          cli=None, joined_history=False):
     from library import choose, in_sidebar, press
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
 
     run_dir, env, workspace, definition, *_ = session.setup_run(
-        output, provider_endpoint, size, "inputs"
+        output, provider_endpoint, size, "inputs", cli=cli
     )
     credential = run_dir / "input-fixture.token"
     write_credential(credential, "fixture-daemon-inputs")
@@ -199,26 +295,26 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
         assert session.field_equals(mac, "Message", "AXTextArea", DRAFT)
         capture("adopted")
 
-        in_sidebar(mac, child, "Sessions")
-        wait(lambda: not session.find(mac, "Message", "AXTextArea"), "separate Library mount", child)
-        press(mac, child, NAME)
-        wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
-             "same approved session restores only its own composer draft", child)
-        send("Send", EXPIRE)
-        arm()
-        press(mac, child, "Scope and request details")
-        deadline = wait(lambda: host_timestamp("Expires 20"),
-                        "the second offer's host deadline", child)
-        wait(lambda: contains("Tool permission denied")
-             and contains("Resolved without an operator")
-             and contains("no permission responder is available")
-             and not session.enabled_button(mac, "Deny"),
-             "host deadline fallback denies and removes authority to answer", child, timeout=25)
-        settled = wait(lambda: host_timestamp("Resolved 20"),
-                       "the second offer's authoritative resolution time", child)
-        assert settled >= deadline, "The unattended decision predates the offered host deadline"
-        capture("approval-timeout-fallback")
-        assert not (daemon_dir / "expired-marker.txt").exists()
+        if joined_history:
+            outcome = {"joinedSavedHistory": qualify_adopted_history(mac, child, daemon_dir, capture)}
+        else:
+            reselect(mac, child)
+            send("Send", EXPIRE)
+            arm()
+            press(mac, child, "Scope and request details")
+            deadline = wait(lambda: host_timestamp("Expires 20"),
+                            "the second offer's host deadline", child)
+            wait(lambda: contains("Tool permission denied")
+                 and contains("Resolved without an operator")
+                 and contains("no permission responder is available")
+                 and not session.enabled_button(mac, "Deny"),
+                 "host deadline fallback denies and removes authority to answer", child, timeout=25)
+            settled = wait(lambda: host_timestamp("Resolved 20"),
+                           "the second offer's authoritative resolution time", child)
+            assert settled >= deadline, "The unattended decision predates the offered host deadline"
+            capture("approval-timeout-fallback")
+            assert not (daemon_dir / "expired-marker.txt").exists()
+            outcome = {"offeredDenialAndHostDeadlineFallback": True}
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
     except Exception:
@@ -240,10 +336,11 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
 
     return {
         "requestedContentSize": list(size), "windowDimensions": dimensions,
-        "offeredDenialAndHostDeadlineFallback": True, "scopedSheetFocus": True,
+        "scopedSheetFocus": True,
         "actualBothTimingChoicesAndDeferredReceipts": True,
         "exactEditedTextAdoptedAndRemovedTextAbsent": True,
         "sameOriginComposerDraft": True,
+        **outcome,
     }
 
 
@@ -261,6 +358,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--runtime-fixture", type=Path, required=True)
+    parser.add_argument("--embedded-cli", type=session.embedded_cli_path)
+    parser.add_argument("--joined-history", action="store_true",
+                        help="Exercise saved edit and explicit continuation after real adoption")
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -291,7 +391,8 @@ def main():
               (daemon_endpoint, _server_id, _shutdown),
               serving() as (provider_endpoint, _arrivals)):
             cases.append(drive(binary, output, size, sandbox, daemon_endpoint,
-                               daemon_dir, provider_endpoint))
+                               daemon_dir, provider_endpoint, cli=args.embedded_cli,
+                               joined_history=args.joined_history))
     write_json(output / "conversation-input.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,
