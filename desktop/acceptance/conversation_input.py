@@ -160,8 +160,42 @@ def qualify_adopted_history(mac, child, daemon_dir, capture):
             "retiredSuffixAbsent": True, "privateDraftAcrossReselectAndContinue": True}
 
 
+def qualify_named_header(mac, child, host, capture):
+    from inspector import painted_label_width, rect
+    from library import pointer_press, press
+
+    find_label, inspector_label = "Find in conversation", "Session inspector"
+    pointer_press(mac, child, find_label)
+    session.wait(lambda: session.focused(mac, find_label, "AXTextField"),
+                 "physical Find opens the local transcript search", child)
+    if session.enabled_button(mac, "Close inspector"):
+        pointer_press(mac, child, inspector_label)
+        session.wait(lambda: not session.enabled_button(mac, "Close inspector"),
+                     "physical Inspector toggle closes the panel", child)
+    pointer_press(mac, child, inspector_label)
+    session.wait(lambda: session.enabled_button(mac, "Close inspector"),
+                 "physical Inspector toggle reopens the panel", child)
+    press(mac, child, "Scope and request details")
+    session.wait(lambda: session.transcript_contains(mac, "Allow once applies to this invocation."),
+                 "the real held approval scope", child)
+    path = capture("named-header-approval")
+    host_frame = rect(mac, host, "AXStaticText")
+    status_frame = rect(mac, "Needs approval", "AXStaticText")
+    find_frame = rect(mac, find_label, "AXButton")
+    inspector_frame = rect(mac, inspector_label, "AXButton")
+    assert abs(host_frame[1] - status_frame[1]) <= 2, (host_frame, status_frame)
+    for left, right in ((host_frame, status_frame), (status_frame, find_frame),
+                        (find_frame, inspector_frame)):
+        assert left[0] + left[2] + 6 <= right[0], (left, right)
+    host_ink = painted_label_width(mac, path, host_frame)
+    assert host_ink >= 40, (host_frame, host_ink)
+    assert painted_label_width(mac, path, status_frame) >= 75, status_frame
+    return {"exactHost": host, "exactStatus": "Needs approval", "hostPaintedWidth": host_ink,
+            "host": host_frame, "status": status_frame, "find": find_frame, "inspector": inspector_frame}
+
+
 def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint, *,
-          cli=None, joined_history=False):
+          cli=None, joined_history=False, header_layout=False):
     from library import choose, in_sidebar, press
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -175,12 +209,15 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
     child = session.launch(binary, run_dir, env, "inputs", size, sandbox)
     wait = session.wait
     dimensions = {}
+    host = "Command center fixture" if header_layout else HOST
 
     def capture(name):
         bounds = window_dimensions(mac)
         if bounds:
             dimensions[name] = list(bounds)
-        screenshot(mac, run_dir / f"{name}.png", title=TITLE)
+        path = run_dir / f"{name}.png"
+        screenshot(mac, path, title=TITLE)
+        return path
 
     def contains(text):
         return session.transcript_contains(mac, text)
@@ -230,15 +267,15 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
         runtime_hosts.activate(mac, child)
         pairing = True
         runtime_hosts.pair_form(mac, child, credential, endpoint)
-        session.set_field(mac, "Profile name", "AXTextField", HOST)
+        session.set_field(mac, "Profile name", "AXTextField", host)
         press(mac, child, "Review pairing")
         wait(lambda: focused("Cancel"), "safe focus on verified Pair review", child)
         press(mac, child, "Confirm pairing")
-        wait(lambda: contains(f"{HOST} paired"), "paired daemon authority", child)
+        wait(lambda: contains(f"{host} paired"), "paired daemon authority", child)
         pairing = False
 
         in_sidebar(mac, child, "Sessions")
-        choose(mac, child, "Runtime host", HOST)
+        choose(mac, child, "Runtime host", host)
         press(mac, child, "New session")
         session.set_field(mac, "Session name", "AXTextField", NAME)
         choose(mac, child, "Workspace", "restart.workspace")
@@ -249,6 +286,16 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
 
         send("Send", HELD)
         wait(lambda: model_users(daemon_dir) == [HELD], "first actual model admission", child)
+        if header_layout:
+            (daemon_dir / "release-1").touch()
+            arm()
+            header = qualify_named_header(mac, child, host, capture)
+            press(mac, child, "Cancel operation")
+            wait(lambda: contains("Turn cancelled"), "authoritative cancellation", child)
+            session.dock_quit(Mac, binary, child)
+            assert child.wait(timeout=20) == 0
+            return {"requestedContentSize": list(size), "windowDimensions": dimensions,
+                    "namedHeader": header}
         queue(QUEUED, "After current")
         queue(REMOVED, "At safe boundary")
         assert model_users(daemon_dir) == [HELD], "Deferred text reached the provider too soon"
@@ -374,8 +421,11 @@ def main():
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--runtime-fixture", type=Path, required=True)
     parser.add_argument("--embedded-cli", type=session.embedded_cli_path)
-    parser.add_argument("--joined-history", action="store_true",
-                        help="Exercise saved edit and explicit continuation after real adoption")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--joined-history", action="store_true",
+                          help="Exercise saved edit and explicit continuation after real adoption")
+    scenario.add_argument("--header-layout", action="store_true",
+                          help="Qualify the wide named approval header and both physical controls")
     parser.add_argument("--gpuio-scripts", type=Path, required=True)
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -397,7 +447,8 @@ def main():
     if any(binary.is_relative_to(root) for root in roots):
         raise ValueError("Extract the package outside development roots")
     sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(roots)]
-    sizes = [tuple(map(int, raw.split("x"))) for raw in (args.size or ["1280x800", "390x760"])]
+    defaults = ["1440x900"] if args.header_layout else ["1280x800", "390x760"]
+    sizes = [tuple(map(int, raw.split("x"))) for raw in (args.size or defaults)]
     fixture = args.runtime_fixture.resolve(strict=True)
     cases = []
     for size in sizes:
@@ -407,7 +458,7 @@ def main():
               serving() as (provider_endpoint, _arrivals)):
             cases.append(drive(binary, output, size, sandbox, daemon_endpoint,
                                daemon_dir, provider_endpoint, cli=args.embedded_cli,
-                               joined_history=args.joined_history))
+                               joined_history=args.joined_history, header_layout=args.header_layout))
     write_json(output / "conversation-input.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

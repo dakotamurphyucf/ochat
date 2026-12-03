@@ -135,12 +135,9 @@ let session_title fields =
   | None -> "Conversation"
 ;;
 
-let display_revision fields =
+let prompt_revision fields =
   Option.bind fields ~f:(fun (snapshot : Public.Snapshot.Fields.t) ->
     snapshot.session.prompt_revision)
-  |> Option.map ~f:(fun revision ->
-    let id = Protocol.Id.Prompt_revision.to_string revision in
-    if String.length id <= 18 then id else String.prefix id 14 ^ "…")
 ;;
 
 let status_capsule ~compact ~show_host identity (label, tone) =
@@ -151,6 +148,24 @@ let status_capsule ~compact ~show_host identity (label, tone) =
     | Attention | Danger -> rgb 0x615757, rgb 0x282730
     | Primary | Secondary | Muted | Accent -> rgb 0x555768, rgb 0x252733
   in
+  let host =
+    Option.some_if
+      show_host
+      (View.text
+         ~style:
+           (style
+              (Theme.text_style ~size:11.5 ~weight:500 ~tone:Muted
+               @ [ Min_width (px 0.); White_space No_wrap; Text_overflow Ellipsis ]))
+         identity.host)
+  in
+  let activity =
+    View.text
+      ~style:
+        (style
+           (Theme.text_style ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone
+            @ [ Shrink 0.; White_space No_wrap ]))
+      label
+  in
   View.row
     ~style:
       (style
@@ -158,17 +173,21 @@ let status_capsule ~compact ~show_host identity (label, tone) =
          ; Shrink 0.
          ; Gap (px 7.)
          ; Min_height (px (if compact then 22. else 28.))
-         ; Max_width (px (if compact then 145. else 200.))
+         ; Max_width (px (if compact then 120. else 200.))
          ; Padding_left (px (if compact then 6. else 9.))
          ; Padding_right (px (if compact then 6. else 9.))
          ; Border_width 1.
          ; Border_color border
          ; Radius 7.
+         ; Overflow_x Hidden
          ; fill background
          ])
-    ([ View.row ~style:(style [ Width (px 6.); Height (px 6.); Radius 3.; fill ink ]) [] ]
-     @ (if show_host then [ Theme.text ~size:11.5 ~tone:Muted identity.host ] else [])
-     @ [ Theme.text ~size:(if compact then 10.5 else 11.5) ~weight:610 ~tone label ])
+    ([ View.row
+         ~style:(style [ Width (px 6.); Height (px 6.); Shrink 0.; Radius 3.; fill ink ])
+         []
+     ]
+     @ Option.to_list host
+     @ [ activity ])
 ;;
 
 let header
@@ -236,21 +255,91 @@ let header
     View.text ~style:(style properties) title
   in
   let meta ~compact =
-    let segments =
-      if fenced
-      then []
-      else if compact
-      then [ Theme.text ~size:11. ~tone:Muted identity.agent ]
-      else
-        [ Theme.text ~size:12. ~tone:Muted identity.agent
-        ; Theme.text ~size:12. ~tone:Muted "·"
-        ; Theme.text ~size:12. ~tone:Muted identity.workspace
-        ]
+    let open Style.Property in
+    let gap = 8. in
+    let ellipsis = [ Min_width (px 0.); White_space No_wrap; Text_overflow Ellipsis ] in
+    let label text =
+      let size = if compact then 11. else 12. in
+      View.text
+        ~style:(style (Theme.text_style ~size ~weight:500 ~tone:Muted @ ellipsis))
+        text
     in
-    let revision = Option.map revision ~f:(Theme.mono ~size:11.) in
-    View.row
-      ~style:(style [ Gap (px 8.); Align_items Center; Min_width (px 0.) ])
-      (segments @ Option.to_list revision)
+    let pinned_revision full = "Pinned revision " ^ full in
+    let pin_label full =
+      let prefix, limit = if compact then 8, 9 else 14, 18 in
+      let text =
+        if String.length full <= limit then full else String.prefix full prefix ^ "…"
+      in
+      let accessibility =
+        Accessibility.create ~role:Label ~label:(pinned_revision full) ()
+        |> Or_error.ok_exn
+      in
+      let view =
+        View.text
+          ~style:
+            (style
+               (Theme.mono_style ~size:11. ~weight:500 ~tone:Secondary
+                @ ellipsis
+                @ [ Shrink 0. ]))
+          text
+      in
+      View.with_accessibility view accessibility |> Or_error.ok_exn
+    in
+    let row ?(grow = false) labels =
+      View.row
+        ~style:
+          (style
+             ([ Gap (px gap); Align_items Center; Min_width (px 0.); Overflow_x Hidden ]
+              @ if grow then [ Grow 1. ] else []))
+        labels
+    in
+    if fenced
+    then row ~grow:compact []
+    else (
+      let agent = label identity.agent in
+      let pin = Option.map revision ~f:Protocol.Id.Prompt_revision.to_string in
+      if not compact
+      then
+        row
+          ([ agent; label "·"; label identity.workspace ]
+           @ Option.to_list (Option.map pin ~f:pin_label))
+      else (
+        match pin with
+        | None -> row ~grow:true [ agent ]
+        | Some full ->
+          let agent_only =
+            Container_query.Branch_id.of_string "agent" |> Or_error.ok_exn
+          in
+          let agent_and_pin =
+            Container_query.Branch_id.of_string "with-pin" |> Or_error.ok_exn
+          in
+          (* The 60pt abbreviated pin can share the row when at least 48pt remains for
+             the leading name. Measure the actual slot left by the status and actions. *)
+          let config =
+            Container_query.Config.create
+              ~default:agent_and_pin
+              [ at_most (48. +. gap +. 60.) agent_only ]
+            |> Or_error.ok_exn
+          in
+          let accessibility =
+            Accessibility.create
+              ~role:Label
+              ~label:identity.agent
+              ~description:(pinned_revision full)
+              ()
+            |> Or_error.ok_exn
+          in
+          let named_agent =
+            View.with_accessibility agent accessibility |> Or_error.ok_exn
+          in
+          View.container_query
+            ~key:(key "compact-conversation-provenance")
+            ~style:(style [ Grow 1.; Min_width (px 0.); Height (px 16.) ])
+            config
+            [ agent_only, row [ named_agent ]
+            ; agent_and_pin, row [ agent; pin_label full ]
+            ]
+          |> Or_error.ok_exn))
   in
   let regular ~padding ~gap ~show_host =
     let emblem =
@@ -1123,7 +1212,7 @@ let render
           ~resources
           ~identity
           ~title
-          ~revision:(display_revision fields)
+          ~revision:(prompt_revision fields)
           ~status
           ~fenced
           ~overview:actions.overview
