@@ -199,13 +199,19 @@ every saved source, along with the selected entry and environment. A mismatch
 requires fresh review. Editor drafts are separate from the saved capture.
 Developer commands still require the runtime's authorization for that operation.
 
-For a remote source closure, use the bundle methods:
+Use the bundle methods to publish a remote source closure.
 
 1. Begin an upload with its bounded manifest and, when required, exact parent.
 2. Send exact member chunks at their expected offsets.
 3. Commit with the explicit idempotency identity, then read Status until its
    validation/publication outcome is known.
 4. Open or rebind to the published immutable revision under the installed policy.
+
+If the Begin reply is lost, use Read Begin with the original manifest, key and
+parent to recover the upload ID. The runtime checks the current grant before
+disclosing the original receipt. Read Begin does not open another upload or
+restore an expired parent. Once the upload ID is known, use Status to check the
+outcome.
 
 Upload write, publication, bundle read and rebind are independent grants.
 Acceptance of a commit can precede publication; do not execute it merely because

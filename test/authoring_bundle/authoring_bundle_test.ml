@@ -771,6 +771,7 @@ let%expect_test "upload-only client rejects foreign and renegotiated replies" =
         ~methods:
           [ "authoring.capabilities"
           ; "authoring.bundle.begin"
+          ; "authoring.bundle.read_begin"
           ; "authoring.bundle.chunk"
           ; "authoring.bundle.commit"
           ; "authoring.bundle.status"
@@ -834,6 +835,8 @@ let%expect_test "upload-only client rejects foreign and renegotiated replies" =
             return (W.Response.Capabilities capabilities)
           | P.Command.Authoring (W.Request.Bundle_begin _) ->
             return (W.Response.Bundle_begin !begin_reply)
+          | P.Command.Authoring (W.Request.Bundle_read_begin _) ->
+            return (W.Response.Bundle_read_begin !begin_reply)
           | P.Command.Authoring (W.Request.Bundle_chunk _) ->
             return (W.Response.Bundle_chunk !current_chunk_reply)
           | P.Command.Authoring (W.Request.Bundle_commit _) ->
@@ -857,6 +860,9 @@ let%expect_test "upload-only client rejects foreign and renegotiated replies" =
     check
       "begin accepted"
       (Result.is_ok (Agent_client.Authoring_bundle.begin_upload client begin_request));
+    check
+      "read Begin accepted without core negotiation"
+      (Result.is_ok (Agent_client.Authoring_bundle.read_begin client begin_request));
     begin_reply
     := B.Begin.create_response
          ~owner:foreign_owner
@@ -883,6 +889,9 @@ let%expect_test "upload-only client rejects foreign and renegotiated replies" =
     check
       "wrong manifest fingerprint rejected"
       (Result.is_error (Agent_client.Authoring_bundle.begin_upload client begin_request));
+    check
+      "receipt lookup rejects wrong manifest fingerprint"
+      (Result.is_error (Agent_client.Authoring_bundle.read_begin client begin_request));
     let chunk_request =
       B.Chunk.create_request ~upload_id ~source:root ~byte_offset:0 ~bytes:"1234" |> ok
     in

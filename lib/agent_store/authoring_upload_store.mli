@@ -234,6 +234,17 @@ val begin_upload
   -> checkpoint:(unit -> unit)
   -> (Bundle.Begin.response, Error.t) Result.t
 
+(** Read an existing unexpired Begin receipt using the exact original request.
+    A missing record cannot allocate an upload or admit any write. The original
+    manifest and optional parent are compared under the existing private index. *)
+val read_begin
+  :  t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> request:Bundle.Begin.request
+  -> now:(unit -> Agent_protocol.Timestamp.t)
+  -> checkpoint:(unit -> unit)
+  -> (Bundle.Begin.response, Error.t) Result.t
+
 (** Append only at the member's next accepted offset. An entirely accepted
       retry is a no-op only when the exact bounded bytes match the durable file;
       a changed or partially overlapping retry conflicts. Before reporting the
