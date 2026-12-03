@@ -170,7 +170,7 @@ let attach_named t profile (identity : Authority.identity) row expected ~still_s
       let%bind () =
         Borrowed.preflight t.borrowed host ~reference:(Borrowed_target.reference target)
       in
-      Borrowed.select t.borrowed host target ~still_selected)
+      Borrowed.select ~require_writer:true t.borrowed host target ~still_selected)
   in
   let%map owned =
     Borrowed.install

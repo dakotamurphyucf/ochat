@@ -8,6 +8,7 @@ module Selection : sig
     | Attach of Agent_protocol.Session_ref.t
     | Select_retained of Agent_protocol.Session_lifecycle.Expected.t
     | Attach_verified of Agent_protocol.Session_lifecycle.Expected.t
+    | Attach_verified_writer of Agent_protocol.Session_lifecycle.Expected.t
     | Create_verified of
         { spec : Agent_protocol.Session.Spec.t
         ; prompt_revision : Agent_protocol.Id.Prompt_revision.t

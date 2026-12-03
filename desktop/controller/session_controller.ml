@@ -8,6 +8,7 @@ module Selection = struct
     | Attach of P.Session_ref.t
     | Select_retained of P.Session_lifecycle.Expected.t
     | Attach_verified of P.Session_lifecycle.Expected.t
+    | Attach_verified_writer of P.Session_lifecycle.Expected.t
     | Create_verified of
         { spec : P.Session.Spec.t
         ; prompt_revision : P.Id.Prompt_revision.t
@@ -44,6 +45,7 @@ type t =
   { runtime : Session_runtime.t
   ; clock : clock
   ; mode : P.Session.attachment_mode
+  ; requires_writer : bool
   ; history_budget : P.History_budget.t
   ; max_inbound_event_bytes : int option
   ; reconnect_policy : C.Reconnect.policy option
@@ -313,9 +315,14 @@ let attach_observed
            "This account cannot view the selected transcript.")
     else (
       match t.mode with
+      | Read_only when t.requires_writer ->
+        Error (P.Error.invalid_request "An edit request requires a writer attachment.")
       | Read_only -> Ok A.Mode.Read_only
       | Read_write when P.Principal.has_scope principal Send_messages ->
         Ok A.Mode.Read_write
+      | Read_write when t.requires_writer ->
+        Error
+          (error Permission_denied ~retryable:false "This account cannot attach to edit.")
       | Read_write -> Ok A.Mode.Read_only
       | Owner_read_write ->
         Error
@@ -569,7 +576,7 @@ let open_selection t ~client_scope ~can_dispatch selection =
   in
   match selection with
   | Selection.Attach target when not guarded -> attach_existing target
-  | Attach_verified expected when guarded ->
+  | (Attach_verified expected | Attach_verified_writer expected) when guarded ->
     t.observed <- Some expected;
     attach_existing (P.Session_lifecycle.Expected.reference expected)
   | Select_retained expected when not guarded ->
@@ -594,8 +601,12 @@ let open_selection t ~client_scope ~can_dispatch selection =
   | Create spec when not guarded -> create_selected spec
   | Create_verified { spec; prompt_revision } when guarded ->
     create_selected ~prompt_revision spec
-  | Attach _ | Attach_verified _ | Select_retained _ | Create _ | Create_verified _ ->
-    invalid_selection ()
+  | Attach _
+  | Attach_verified _
+  | Attach_verified_writer _
+  | Select_retained _
+  | Create _
+  | Create_verified _ -> invalid_selection ()
 ;;
 
 let close_manager t =
@@ -690,6 +701,10 @@ let open_session
     { runtime
     ; clock = Clock clock
     ; mode
+    ; requires_writer =
+        (match selection with
+         | Selection.Attach_verified_writer _ -> true
+         | _ -> false)
     ; history_budget
     ; max_inbound_event_bytes
     ; reconnect_policy

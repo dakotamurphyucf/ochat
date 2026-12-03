@@ -107,7 +107,8 @@ val check_current_creation
   -> (Borrowed_host.t * opened, P.Error.t) result
 
 val select
-  :  t
+  :  ?require_writer:bool
+  -> t
   -> Borrowed_host.t
   -> Borrowed_target.t
   -> still_selected:(unit -> bool)

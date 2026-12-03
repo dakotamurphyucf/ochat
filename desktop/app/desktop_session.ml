@@ -21,7 +21,7 @@ let open_ runtime ~clock ~selection ~mode ?can_dispatch () =
   let first_message_may_start =
     match selection with
     | Controller.Selection.Create _ | Create_verified _ -> true
-    | Attach _ | Attach_verified _ | Select_retained _ -> false
+    | Attach _ | Attach_verified _ | Attach_verified_writer _ | Select_retained _ -> false
   in
   let%bind controller =
     Controller.open_session ~clock ~runtime ~selection ~mode ?can_dispatch ()
