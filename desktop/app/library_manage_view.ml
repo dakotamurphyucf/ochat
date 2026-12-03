@@ -262,8 +262,8 @@ let details
     let editor =
       match kind with
       | `Name
-        when Runtime.focus_reviewed_name runtime && not (Form.return_to_retention form) ->
-        focus_on_mount editor
+        when Runtime.focus_reviewed_name runtime
+             && Option.is_none (Form.return_to_retention form) -> focus_on_mount editor
       | `Name | `Tags -> editor
     in
     View.column
@@ -357,46 +357,72 @@ let details
 let retention organizer form (state : Runtime.presentation) resources ~compact =
   let row = state.row in
   let icon = Resources.Icon.History in
-  let available, label, page =
-    if row.archived
-    then Form.allows form Delete_sessions, "Restore session", Form.Confirm_restore row
-    else if
-      P.Session_lifecycle.Result.Admission.equal row.admission Explicit_resume_required
-    then Form.allows form Send_messages, "Resume eligibility", Form.Confirm_resume row
-    else (
-      let can_archive =
-        Form.allows form Delete_sessions
-        &&
-        match Library_mutations.archive_path row with
-        | Some Attached -> state.editable
-        | Some Retained -> Form.supports form P.Session_lifecycle.Retained_delete.feature
-        | None -> false
-      in
-      can_archive, "Archive session", Form.Confirm_archive row)
+  let resume_required =
+    P.Session_lifecycle.Result.Admission.equal row.admission Explicit_resume_required
+  in
+  let archive_path = Library_mutations.archive_path row in
+  let can_archive =
+    Form.allows form Delete_sessions
+    &&
+    match archive_path with
+    | Some Attached -> state.editable
+    | Some Retained -> Form.supports form P.Session_lifecycle.Retained_delete.feature
+    | None -> false
   in
   let message =
     if row.archived
-    then "Restore this saved session to the active library."
-    else if
-      P.Session_lifecycle.Result.Admission.equal row.admission Explicit_resume_required
+    then "Restore this saved session to allow resume."
+    else if resume_required
     then "Allow this restored session to run again."
-    else if Option.is_none (Library_mutations.archive_path row)
+    else if Option.is_none archive_path
     then "Stop the session to archive it."
     else if not state.editable
     then "Attach to archive this stopped session."
     else "Keep this stopped session and its transcript in the archive."
   in
-  let action =
-    button
-      resources
-      ~compact
-      ~enabled:(available && not state.busy)
-      ~token:icon
-      ~label
-      ~on_press:(fun () -> Form.advance organizer form page)
+  let action kind ~available ~label page =
+    let action =
+      button
+        resources
+        ~compact
+        ~enabled:(available && not state.busy)
+        ~token:icon
+        ~label
+        ~on_press:(fun () -> Form.advance organizer form page)
+    in
+    if
+      available
+      && Option.exists
+           (Form.return_to_retention form)
+           ~f:(Form.equal_retention_action kind)
+    then focus_on_mount action
+    else action
   in
-  let action =
-    if available && Form.return_to_retention form then focus_on_mount action else action
+  let archive () =
+    action
+      Archive
+      ~available:can_archive
+      ~label:"Archive session"
+      (Form.Confirm_archive row)
+  in
+  let actions =
+    if row.archived
+    then
+      [ action
+          Restore
+          ~available:(Form.allows form Delete_sessions)
+          ~label:"Restore session"
+          (Form.Confirm_restore row)
+      ]
+    else if resume_required
+    then
+      action
+        Resume
+        ~available:(Form.allows form Send_messages)
+        ~label:"Resume eligibility"
+        (Form.Confirm_resume row)
+      :: (if can_archive then [ archive () ] else [])
+    else [ archive () ]
   in
   panel
     [ heading
@@ -405,7 +431,7 @@ let retention organizer form (state : Runtime.presentation) resources ~compact =
         peach
         (if row.archived then "Retention" else "Archive or delete")
     ; copy message
-    ; action
+    ; View.row ~style:(style [ Gap (px 6.); Wrap Wrap ]) actions
     ]
 ;;
 

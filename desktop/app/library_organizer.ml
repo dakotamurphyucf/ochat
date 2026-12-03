@@ -18,6 +18,12 @@ type page =
   | Confirm_restore of P.Session_catalog.t
   | Confirm_resume of P.Session_catalog.t
 
+type retention_action =
+  | Archive
+  | Restore
+  | Resume
+[@@deriving equal]
+
 type form =
   { id : Form_id.t
   ; page : page
@@ -31,7 +37,7 @@ type form =
   ; members : P.Session_catalog.t Library_pages.t
   ; mutable name_draft : string option
   ; mutable tags_draft : string option
-  ; mutable return_to_retention : bool
+  ; mutable return_to_retention : retention_action option
   ; mutable draft_epoch : int
   ; mutable project : P.Id.Project.t option
   ; mutable collections : P.Id.Collection.t list
@@ -327,7 +333,7 @@ let activate_on t ~authority ~still_selected ~return_to page =
                   ; members = Library_pages.create ()
                   ; name_draft = None
                   ; tags_draft = None
-                  ; return_to_retention = false
+                  ; return_to_retention = None
                   ; draft_epoch = 0
                   ; project
                   ; collections
@@ -418,7 +424,12 @@ let dismiss t =
          (match form.return_to with
           | Some parent ->
             t.form <- Some parent;
-            parent.return_to_retention <- Option.is_some parent.runtime;
+            parent.return_to_retention
+            <- (match form.page with
+                | Confirm_archive _ -> Some Archive
+                | Confirm_restore _ -> Some Restore
+                | Confirm_resume _ -> Some Resume
+                | _ -> None);
             (match parent.runtime with
              | Some runtime -> Runtime.resume runtime ~review:false
              | None -> ());

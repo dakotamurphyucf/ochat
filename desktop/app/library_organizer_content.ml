@@ -174,7 +174,10 @@ let membership ?(editable = true) organizer library form =
   [ label "Project" project ]
   @ paging Projects project_page (Browser.move_projects library)
   @ [ Theme.text ~size:13. ~weight:620 "Collections" ]
-  @ controls
+  @ (match collection_page with
+     | Library_pages.Ready { items = []; next_cursor = None } ->
+       [ note ~tone:Secondary "No collections on this host yet." ]
+     | _ -> controls)
   @ paging Collections collection_page (Browser.move_collections library)
 ;;
 

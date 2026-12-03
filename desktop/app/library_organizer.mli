@@ -40,7 +40,14 @@ val id : form -> Form_id.t
 val page : form -> page
 val error : form -> P.Error.t option
 val focus_row : t -> Library_service.Scope.t -> P.Id.Session.t option
-val return_to_retention : form -> bool
+
+type retention_action =
+  | Archive
+  | Restore
+  | Resume
+[@@deriving equal]
+
+val return_to_retention : form -> retention_action option
 val runtime : form -> Library_manage_runtime.t option
 val pending : form -> bool
 val working : form -> bool
