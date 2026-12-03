@@ -9,6 +9,16 @@ module Path = Source.Portable_path
 type project
 type t
 
+type selection =
+  | Standalone of Path.t
+  | Project of
+      { manifest : Path.t
+      ; entry : string option
+      ; requested_environment : string option
+      ; effective_environment : string
+      }
+
+val selection : t -> selection
 val read_project : Files.t -> Path.t -> (project, string) Result.t
 val project_name : project -> string
 val entries : project -> string list

@@ -400,24 +400,26 @@ let component studio ~window ~clock ~open_copy graph =
           fun submission ->
             submit studio forms form (Text_input.Submission.text submission)
         in
-        let input = Input.create window ~config ~on_submit graph in
-        let mount =
-          let%arr form = form
-          and input = input in
-          form, input
-        in
-        let ready =
-          let%arr form, _ = mount in
-          form.id
-        in
-        let callback =
-          let%arr form, input = mount in
-          fun _ -> select_basename window clock forms form input
-        in
-        Cont.Edge.on_change ready ~equal:Int.equal ~callback graph;
-        input)
+        Input.create window ~config ~on_submit graph)
       graph
   in
+  let ready =
+    let%arr current = current
+    and inputs = inputs in
+    Option.bind current ~f:(fun form -> Option.some_if (Map.mem inputs form.id) form.id)
+  in
+  let on_ready =
+    let%arr current = current
+    and inputs = inputs in
+    function
+    | Some id ->
+      (match current, Map.find inputs id with
+       | Some form, Some input when Int.equal form.id id ->
+         select_basename window clock forms form input
+       | _ -> Effect.Ignore)
+    | None -> Effect.Ignore
+  in
+  Cont.Edge.on_change ready ~equal:[%equal: int option] ~callback:on_ready graph;
   let%arr current = current
   and inputs = inputs
   and _studio = Studio.changes studio

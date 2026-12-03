@@ -158,7 +158,7 @@ let job target ~f ~received =
     if Result.is_error scheduled then Effect.Expert.handle (received (Error Scope_closed)))
 ;;
 
-let use t target f =
+let use ?(on_rejected = fun () -> Effect.Ignore) t target f =
   let open Effect.Let_syntax in
   let%bind admitted =
     Effect.of_thunk (fun () ->
@@ -168,7 +168,7 @@ let use t target f =
         true)
       else false)
   in
-  if admitted then f () else Effect.Ignore
+  if admitted then f () else on_rejected ()
 ;;
 
 let finish t = Effect.of_thunk (fun () -> Documents.finish_local t.documents)
@@ -412,7 +412,10 @@ let restore t target =
 ;;
 
 let rename t target name ~on_result =
-  use t target (fun () ->
+  let on_rejected () =
+    on_result (Error "Select the original file again before renaming.")
+  in
+  use ~on_rejected t target (fun () ->
     let open Effect.Let_syntax in
     job
       target

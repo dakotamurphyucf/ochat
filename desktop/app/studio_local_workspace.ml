@@ -106,15 +106,17 @@ let select_local t id =
       |> Option.iter ~f:(activate_local t))
 ;;
 
-let run_local t (copy : local_copy) ~f ~on_result =
+let run_local t copy ~f ~on_result =
   let open Effect.Let_syntax in
-  Effect.of_thunk (fun () ->
-    if (not copy.busy) && local_current t copy
-    then (
-      copy.busy <- true;
-      copy.message <- None;
-      publish t;
-      let started =
+  let rejected message = on_result (Error (Error.of_string message)) in
+  let%bind started =
+    Effect.of_thunk (fun () ->
+      if copy.busy || not (local_current t copy)
+      then Error "Select the original working copy and wait for its current request."
+      else (
+        copy.busy <- true;
+        copy.message <- None;
+        publish t;
         Scope.start
           (Studio_local_copy.scope copy.folder)
           ~f:(fun () -> f (Studio_local_copy.files copy.folder))
@@ -125,12 +127,15 @@ let run_local t (copy : local_copy) ~f ~on_result =
                 publish t)
             in
             on_result result)
-      in
-      if Result.is_error started
-      then (
-        copy.busy <- false;
-        copy.message <- Some "The working copy is no longer available.";
-        publish t)))
+        |> Result.map ~f:ignore
+        |> Result.map_error ~f:(fun _ ->
+          copy.busy <- false;
+          publish t;
+          "The working copy is no longer available.")))
+  in
+  match started with
+  | Ok () -> Effect.Ignore
+  | Error message -> rejected message
 ;;
 
 let read_local t copy ~f ~on_ok =
@@ -337,7 +342,7 @@ let create_chatmd t ~copy:id name ~on_result =
             ~still_current:(fun () -> local_current t copy)
             ~on_selected:(fun () -> Effect.Ignore)
         | Ok (Error error) -> on_result (Error (Studio_file_edit.describe error))
-        | Error _ -> on_result (Error "Creating the file could not be confirmed."))
+        | Error error -> on_result (Error (Error.to_string_hum error)))
   | Some _ | None -> on_result (Error "Select the original local working copy again.")
 ;;
 
@@ -482,8 +487,8 @@ let view t =
     Option.first_some
       t.picker_message
       (Option.first_some
-         (Option.bind (file_target t) ~f:(Studio_file_edit.notice t.file_edits))
-         (Option.bind local ~f:(fun copy -> copy.message)))
+         (Option.bind local ~f:(fun copy -> copy.message))
+         (Option.bind (file_target t) ~f:(Studio_file_edit.notice t.file_edits)))
   in
   { copies = List.map t.local_copies ~f:describe
   ; active = Option.map local ~f:describe

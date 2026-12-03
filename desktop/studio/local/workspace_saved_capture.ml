@@ -12,13 +12,24 @@ type project =
   ; environments : string list
   }
 
+type selection =
+  | Standalone of Path.t
+  | Project of
+      { manifest : Path.t
+      ; entry : string option
+      ; requested_environment : string option
+      ; effective_environment : string
+      }
+
 type t =
-  { members : Captured.t list
+  { selection : selection
+  ; members : Captured.t list
   ; fingerprint : Captured.Digest.t
   }
 
 let checkpoint = Eio.Fiber.check
 let members t = t.members
+let selection t = t.selection
 let fingerprint t = t.fingerprint
 let project_name t = Project.namespace t.declaration
 let environments t = t.environments
@@ -83,7 +94,18 @@ let make members ~selection =
   let append text =
     Buffer.add_string report (sprintf "%d:%s" (String.length text) text)
   in
-  List.iter selection ~f:append;
+  (match selection with
+   | Standalone member ->
+     append "standalone";
+     append (Path.to_string member)
+   | Project { manifest; entry; requested_environment; effective_environment } ->
+     append "project";
+     append (Path.to_string manifest);
+     append (Option.value_map entry ~default:"library" ~f:(fun name -> "entry:" ^ name));
+     append
+       (Option.value_map requested_environment ~default:"default" ~f:(fun name ->
+          "environment:" ^ name));
+     append effective_environment);
   List.iter members ~f:(fun source ->
     checkpoint ();
     let id = Captured.id source in
@@ -91,7 +113,7 @@ let make members ~selection =
     append (Captured.Id.relative_path id);
     append (Captured.Digest.to_hex (Captured.digest source)));
   let fingerprint = Captured.Digest.of_contents (Buffer.contents report) ~checkpoint in
-  { members; fingerprint }
+  { selection; members; fingerprint }
 ;;
 
 let standalone files expected =
@@ -106,7 +128,7 @@ let standalone files expected =
       source ~namespace:"studio-saved" observed
       |> Result.map_error ~f:(fun _ -> "The saved file identity is invalid.")
     in
-    make [ source ] ~selection:[ "standalone" ])
+    make [ source ] ~selection:(Standalone (Observed.member observed)))
 ;;
 
 let capture_limits =
@@ -144,7 +166,6 @@ let capture files project ~entry ~environment =
   let acquire () =
     let%bind () = observe_manifest () in
     Files.capture_package files project.declaration ~request ~limits:capture_limits
-    |> Result.map ~f:Local.sources
     |> Result.map_error ~f:(fun _ ->
       "Studio could not capture every selected project source.")
   in
@@ -153,6 +174,9 @@ let capture files project ~entry ~environment =
   else (
     let%bind first = acquire () in
     let%bind second = acquire () in
+    let first = Local.sources first in
+    let selection = Local.selection second in
+    let second = Local.sources second in
     let%bind () = observe_manifest () in
     if List.equal same_source first second
     then (
@@ -173,10 +197,12 @@ let capture files project ~entry ~environment =
       make
         second
         ~selection:
-          [ "project"
-          ; Option.value_map entry ~default:"library" ~f:(fun name -> "entry:" ^ name)
-          ; Option.value_map environment ~default:"default" ~f:(fun name ->
-              "environment:" ^ name)
-          ])
+          (Project
+             { manifest = declaration project
+             ; entry
+             ; requested_environment = environment
+             ; effective_environment =
+                 Project.Selection.environment selection |> Project.Scope_spec.name
+             }))
     else Error "Project members changed during capture. Review the files and retry.")
 ;;
