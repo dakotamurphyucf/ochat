@@ -323,9 +323,12 @@ def exercise(mac, child, path, width, working):
     assert (working / DOCUMENT).read_bytes() == EXACT_DOCUMENT.encode("utf-8")
     assert (working / HELPERS).read_text() == IMPORTED
     studio_files.editor_text(mac, EXACT_DOCUMENT)
+    studio.expect_editor(mac, child, EXACT_DOCUMENT)
     library.press(mac, child, f"Close {DOCUMENT}")
-
-    library.activate(mac, ENTRY, studio.TAB_ROLE)
+    wait(lambda: not find(mac, f"Close {DOCUMENT}", "AXButton"),
+         "retirement of the projected editor before editing the Project", child)
+    studio.expect_editor(mac, child, ORIGINAL)
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
     assert (working / ENTRY).read_bytes() == ORIGINAL.encode("utf-8")
     studio_files.editor_text(mac, DENSE_PROJECT)
     show_dense_start(DENSE_PROJECT)
