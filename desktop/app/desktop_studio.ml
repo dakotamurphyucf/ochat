@@ -96,6 +96,7 @@ type local_project = Local.project =
 type t =
   { app : App.t
   ; documents : Documents.t
+  ; analysis : Studio_analysis.t
   ; local : Local.t
   ; changes : int Var.t
   ; mutable route : Route.t
@@ -117,6 +118,7 @@ let create app ~env =
   let local = Local.create app ~env ~documents ~next_id ~changed in
   { app
   ; documents
+  ; analysis = Studio_analysis.create app ~clock:env#mono_clock
   ; local
   ; changes
   ; route = Library
@@ -154,6 +156,61 @@ let selected t =
 ;;
 
 let current t host = Option.exists (selected t) ~f:(phys_equal host)
+let analysis t = t.analysis
+
+let analysis_scope t =
+  let open Option.Let_syntax in
+  let module Analysis = Studio_analysis_scope in
+  let%bind () = Option.some_if (route_active t.route) () in
+  if Local.active t.local
+  then (
+    let%bind endpoint =
+      List.find t.available ~f:(fun endpoint ->
+        Runtime.is_local endpoint.runtime && endpoint.current ())
+    in
+    let selected_root =
+      List.find t.hosts ~f:(fun host -> Endpoint.equal host.endpoint endpoint)
+      |> Option.bind ~f:(fun host -> host.copy)
+    in
+    match (Local.view t.local).project, selected_root with
+    | Some project, Some copy when Option.is_some project.entry ->
+      Some
+        (Analysis.Local_project
+           { runtime = endpoint.runtime
+           ; root = copy.root
+           ; project
+           ; saved = (fun () -> Local.analysis_capture t.local project)
+           })
+    | _ -> Some (Local_document endpoint.runtime))
+  else (
+    let%bind host = selected t in
+    let%bind copy = host.copy in
+    match host.connection with
+    | Connecting | Unavailable _ -> None
+    | Ready (sources, _, _) ->
+      let project =
+        Option.map copy.project ~f:(fun project ->
+          project.declaration, project_target project, project.environment)
+      in
+      Some
+        (Analysis.Host
+           { runtime = host.endpoint.runtime; sources; root = copy.root; project }))
+;;
+
+let analysis_request t =
+  Option.bind (analysis_scope t) ~f:(fun scope ->
+    let route = t.route in
+    let approval = Option.map (selected t) ~f:(fun host -> host, host.approval_epoch) in
+    let authority_current () =
+      Route.equal route t.route
+      && Option.for_all approval ~f:(fun (host, epoch) ->
+        current t host && host.approval_epoch = epoch)
+      && Option.exists (analysis_scope t) ~f:(Studio_analysis_scope.equal scope)
+    in
+    let authority_epoch = Option.value_map approval ~default:0 ~f:snd in
+    Studio_analysis.request t.documents ~scope ~authority_epoch ~authority_current)
+;;
+
 let studio_unavailable message = P.Error.create Interrupted ~message ~retryable:true ()
 
 let read_failed (error : P.Error.t) =

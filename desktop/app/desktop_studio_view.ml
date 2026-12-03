@@ -71,6 +71,7 @@ let render
       ~files
       ~choose_folder
       ~origin
+      ~problems
       (context : Workbench.context)
       resources
   =
@@ -205,7 +206,7 @@ let render
             (inline @ overlays)
         ]
   ; inspector = None
-  ; developer_dock = None
+  ; developer_dock = problems ~width resources
   }
 ;;
 
@@ -222,9 +223,24 @@ let component studio ~window ~files graph =
   in
   let docs = Studio.documents studio in
   let editors = Studio_editor_view.component studio ~window graph in
+  let analysis = Studio.analysis studio in
+  let expanded = Var.create false in
+  let input =
+    let%arr _sources = Studio.changes studio
+    and _documents = Docs.changes docs in
+    Studio.analysis_request studio
+  in
+  Cont.Edge.on_change
+    input
+    ~equal:(Option.equal Studio_analysis.equal_request)
+    ~callback:(Cont.return (Studio_analysis.submit analysis))
+    graph;
   let%arr shown = Var.value panes
   and editors = editors
   and files = files
+  and input = input
+  and shown_problems = Var.value expanded
+  and _analysis = Studio_analysis.changes analysis
   and _sources = Studio.changes studio
   and _documents = Docs.changes docs in
   fun ~origin context resources ->
@@ -236,6 +252,14 @@ let component studio ~window ~files graph =
       ~files
       ~choose_folder:(fun () -> Studio.pick_local studio window)
       ~origin
+      ~problems:(fun ~width resources ->
+        Studio_problems_status.render
+          (Studio_analysis.state analysis input)
+          ~expanded:shown_problems
+          ~toggle:(fun () ->
+            Effect.of_thunk (fun () -> Var.set expanded (not (Var.get expanded))))
+          ~width
+          resources)
       context
       resources
 ;;

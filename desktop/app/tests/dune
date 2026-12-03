@@ -1,12 +1,15 @@
 (executable
  (name local_policy_acceptance)
- (modules local_policy_acceptance)
+ (modules local_policy_acceptance studio_analysis_probe studio_analysis_native_probe)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (modes exe)
  (libraries
   core
   eio
   eio_main
+  gpuio
+  gpuio.eio
+  bonsai
   agent_client
   agent_protocol
   agent_server
@@ -14,10 +17,13 @@
   ochat_desktop_session
   studio_testing
   studio_saved_project
+  studio_analysis_backend
+  ochat_desktop_app
+  ochat.chatml_source
   ochat.source
   studio_test_fixture)
  (preprocess
-  (pps ppx_jane)))
+  (pps ppx_jane bonsai.ppx_bonsai)))
 
 
 (executable

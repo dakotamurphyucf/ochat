@@ -49,6 +49,7 @@ module Tab = struct
     ; document : Native.t
     ; authorized : unit -> bool
     ; mutable status : Value.Status.t
+    ; mutable source_guard : Value.Guard.t option
     ; mutable visible : bool
     ; mutable observation : Scope.Task.t option
     }
@@ -60,6 +61,7 @@ module Tab = struct
   let local t = t.local
   let document t = t.document
   let status t = t.status
+  let source_guard t = t.source_guard
 end
 
 type close_request =
@@ -244,8 +246,12 @@ let observe t (tab : Tab.t) =
     | Error _ -> ()
     | Ok snapshot ->
       let status = read_status snapshot in
-      if not (Value.Status.equal tab.status status)
+      let source_guard = Some (Value.Snapshot.guard (Native.Snapshot.value snapshot)) in
+      if
+        (not (Value.Status.equal tab.status status))
+        || not (Option.equal Value.Guard.equal tab.source_guard source_guard)
       then (
+        tab.source_guard <- source_guard;
         tab.status <- status;
         publish t);
       (match
@@ -348,6 +354,7 @@ let open_document
             ; document
             ; authorized
             ; status = Clean
+            ; source_guard = None
             ; visible = true
             ; observation = None
             }

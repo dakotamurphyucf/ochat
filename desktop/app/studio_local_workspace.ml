@@ -336,8 +336,7 @@ let create_chatmd t ~copy:id name ~on_result =
             ~authorized:(fun () -> List.exists t.local_copies ~f:(phys_equal copy))
             ~still_current:(fun () -> local_current t copy)
             ~on_selected:(fun () -> Effect.Ignore)
-        | Ok (Error error) ->
-          on_result (Error (Name_error.of_files error))
+        | Ok (Error error) -> on_result (Error (Name_error.of_files error))
         | Error error -> on_result (Error (Name_error.Failed (Error.to_string_hum error))))
   | Some _ | None ->
     on_result (Error (Name_error.Failed "Select the original local working copy again."))
@@ -369,7 +368,8 @@ let rename_chatmd t ~tab name ~on_result =
         on_result result)
   | _ ->
     on_result
-      (Error (Name_error.Failed "Select a standalone ChatMD file in the working-copy root."))
+      (Error
+         (Name_error.Failed "Select a standalone ChatMD file in the working-copy root."))
 ;;
 
 let local_project_request t (copy : local_copy) ~f ~on_ok =
@@ -471,6 +471,17 @@ let capture_saved t =
     local_project_request t copy ~f:prepare ~on_ok:(fun captured ->
       copy.saved <- Some captured)
   | Some _ | None -> Effect.Ignore
+;;
+
+let analysis_capture t project =
+  match selected_local t with
+  | Some copy when Option.exists copy.project ~f:(phys_equal project) ->
+    Saved.capture
+      (Studio_local_copy.files copy.folder)
+      project.declaration
+      ~entry:project.entry
+      ~environment:project.environment
+  | _ -> Error "The selected working-copy Project changed."
 ;;
 
 let saved_project t id =

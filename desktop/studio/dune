@@ -79,3 +79,17 @@
   studio_workspace_files)
  (modules studio_saved_project)
  (preprocess (pps ppx_jane)))
+
+(library
+ (name studio_analysis_backend)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modules analysis_queue analysis_locations analysis_service)
+ (libraries
+  core
+  eio
+  mtime
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_source
+  studio_workspace_sources)
+ (preprocess (pps ppx_jane)))

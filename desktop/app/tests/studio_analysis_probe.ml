@@ -1,0 +1,192 @@
+open! Core
+module P = Agent_protocol
+module A = P.Authoring
+module C = Agent_client
+module Runtime = Ochat_desktop_session.Session_runtime
+module Backend = Studio_analysis_backend
+module Service = Backend.Analysis_service
+module Queue = Backend.Analysis_queue
+module Scope = Studio_analysis_scope
+
+let get = function
+  | Ok value -> value
+  | Error error -> raise_s [%sexp (error : P.Error.t)]
+;;
+
+let optional condition = if not condition then failwith "Studio analysis proof failed"
+
+let location_probe () =
+  let open Backend.Analysis_locations in
+  let contents = "(* é 😀 *)\r\nlet item = 1\r\n" in
+  let id =
+    Chatml_source.Id.create ~package_namespace:"fixture" ~relative_path:"src/a.chatml"
+    |> Or_error.ok_exn
+  in
+  let source =
+    A.Source.create
+      ~id
+      ~digest:(Chatml_source.Digest.of_contents contents ~checkpoint:ignore)
+      ~byte_length:(String.length contents)
+      ~editor_revision:(Some 7)
+    |> get
+  in
+  let index = create source ~contents |> Option.value_exn in
+  let byte_range start_byte end_byte =
+    A.Analysis.Byte_range.create ~source ~start_byte ~end_byte |> get
+  in
+  let native = byte_range 3 11 in
+  let projection = function
+    | None -> A.Analysis.Site.create ~native ~projection:None |> get
+    | Some projection ->
+      A.Analysis.Site.create ~native ~projection:(Some projection) |> get
+  in
+  let project site =
+    project
+      site
+      ~authored:(fun _ -> Some index)
+      ~external_read:(fun ~member:_ ~digest:_ -> Some index)
+  in
+  (match (project (projection (Some (Authored_exact native)))).attribution with
+   | Exact { utf16; _ } ->
+     let open Chatml_editor_position in
+     optional (Int.equal (Position.column (Range.start utf16)) 3);
+     optional (Int.equal (Position.column (Range.finish utf16)) 8)
+   | _ -> failwith "valid combining and supplementary source lost its exact range");
+  let inside_crlf = byte_range 15 15 in
+  (match (project (projection (Some (Authored_exact inside_crlf)))).attribution with
+   | Exact_unavailable _ -> ()
+   | _ -> failwith "a byte inside CRLF acquired an editor location");
+  (match (project (projection (Some (Approximate_declaration native)))).attribution with
+   | Approximate _ -> ()
+   | _ -> failwith "inexact attribution became exact");
+  let external_site =
+    A.Analysis.Site.create
+      ~native
+      ~projection:
+        (Some
+           (External_origin
+              { member = "src/a.chatml"
+              ; body_digest = A.Source.digest source
+              ; start_byte = 3
+              ; end_byte = 11
+              }))
+    |> get
+  in
+  (match (project external_site).attribution with
+   | External { admitted = Some _; _ } -> ()
+   | _ -> failwith "independent external source lost provenance");
+  match
+    (Backend.Analysis_locations.project
+       external_site
+       ~authored:(fun _ -> Some index)
+       ~external_read:(fun ~member:_ ~digest:_ -> None))
+      .attribution
+  with
+  | External { admitted = None; _ } -> ()
+  | _ -> failwith "external source reused the declaring editor without an authorized read"
+;;
+
+let verify ~clock ~mono runtime connection initialized ~root ~project saved =
+  location_probe ();
+  let path = "src/main.chatml" in
+  let baseline =
+    let captured =
+      Studio_saved_project.Saved.members saved
+      |> List.find_exn ~f:(fun source ->
+        String.equal (Chatml_source.Id.relative_path (Chatml_source.id source)) path)
+    in
+    A.Source.create
+      ~id:(Chatml_source.id captured)
+      ~digest:(Chatml_source.digest captured)
+      ~byte_length:(Chatml_source.byte_length captured)
+      ~editor_revision:None
+    |> get
+  in
+  let named_opened = ref false in
+  Runtime.with_borrowed
+    ~authority:(Runtime.Authority.of_initialized initialized)
+    ~connect:(fun () ->
+      named_opened := true;
+      Ok connection)
+    ~f:(fun borrowed ->
+      let active =
+        Scope.member ~path ~baseline ~contents:"retained local draft" ~editor_revision:1
+      in
+      match
+        Scope.run (Local_document borrowed) ~current:(fun () -> true) ~active ~related:[]
+      with
+      | Error { code = Permission_denied; _ } -> optional (not !named_opened)
+      | _ -> failwith "ordinary local editing opened a named runtime connection");
+  let scope =
+    Scope.Local_project { runtime; root; saved = (fun () -> Ok saved); project }
+  in
+  let entered, enter = Eio.Promise.create () in
+  let concluded, conclude = Eio.Promise.create () in
+  let held_first, release_first = Eio.Promise.create () in
+  let held_second, release_second = Eio.Promise.create () in
+  let retired, retire = Eio.Promise.create () in
+  let delivered, deliver = Eio.Promise.create () in
+  let requests = ref [] in
+  let answers = ref [] in
+  let run revision ~current =
+    let contents =
+      if revision = 5
+      then "(* é 😀 *)\r\nlet main input = Task.pure(`String(Helpers.label))\r\n"
+      else "(* é 😀 *)\r\nlet main input = Task.pure(`String(Helpers.missing))\r\n"
+    in
+    let active = Scope.member ~path ~baseline ~contents ~editor_revision:revision in
+    let result = Scope.run scope ~current ~active ~related:[] |> get in
+    optional
+      (Option.equal Int.equal (A.Source.editor_revision result.source) (Some revision));
+    requests := revision :: !requests;
+    (match revision, result.evidence with
+     | 1, Checked (Failed _, diagnostics) ->
+       optional
+         (List.exists diagnostics ~f:(fun diagnostic ->
+            match diagnostic.primary with
+            | Some { attribution = Exact _; _ } -> true
+            | _ -> false));
+       Eio.Promise.resolve enter ();
+       Eio.Promise.await held_first;
+       Eio.Promise.resolve retire ()
+     | 3, Checked (Failed _, _) ->
+       Eio.Promise.resolve conclude ();
+       Eio.Promise.await held_second
+     | 5, Checked (Complete _, []) -> ()
+     | _ -> failwith "service did not analyze the exact admitted overlay");
+    result
+  in
+  Eio.Time.with_timeout_exn clock 20. (fun () ->
+    let queue = Queue.create ~clock:mono in
+    Eio.Fiber.first
+      (fun () ->
+         Eio.Switch.run (fun sw ->
+           Queue.run queue ~sw ~perform:run ~deliver:(fun revision result ->
+             answers := (revision, result) :: !answers;
+             Eio.Promise.resolve deliver ())))
+      (fun () ->
+         let offer revision = Queue.offer queue (Some revision) ~equal:Int.equal in
+         offer 1;
+         Eio.Promise.await entered;
+         offer 2;
+         offer 3;
+         Eio.Promise.await concluded;
+         offer 4;
+         offer 5;
+         (* Both admitted analysis calls are unrelated to the selected session
+           transport. It keeps serving real RPC while their replies are held. *)
+         ignore (C.Catalog.resolve_workspace connection ~name:"operations" |> get);
+         Eio.Promise.resolve release_second ();
+         Eio.Promise.await delivered;
+         Eio.Promise.resolve release_first ();
+         Eio.Promise.await retired;
+         Eio.Fiber.yield ();
+         (match !answers with
+          | [ (5, _) ] -> ()
+          | _ -> failwith "stale result published");
+         optional (List.equal Int.equal (List.rev !requests) [ 1; 3; 5 ])));
+  printf
+    "Studio analysis used 3 real contexts, coalesced 2 edits, dropped stale replies, and \
+     isolated local draft bytes.\n\
+     %!"
+;;

@@ -65,6 +65,7 @@ val authority : t -> Authority.t
 val verify : t -> (unit, Agent_protocol.Error.t) result
 
 val guarded_attachment : t -> bool
+val is_local : t -> bool
 
 (** Supervise work until the app runtime quits. The callback must observe
     [quitting] and return after closing its clients. *)
@@ -110,12 +111,21 @@ val connect_studio
        , connection_failure )
        result
 
+(** Open an exclusive authoring connection to the desktop-owned Embedded
+    host. A borrowed runtime is rejected before any transport is opened. *)
+val connect_local_analysis
+  :  t
+  -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
+       , connection_failure )
+       result
+
 (** An independently owned physical operator connection for the exact runtime
     authority. The caller must check its provider feature and current grants. *)
 val connect_provider
   :  t
   -> ( Agent_client.Connection.t * Agent_protocol.Initialize.Response.t
-       , connection_failure ) result
+       , connection_failure )
+       result
 
 val select_retained
   :  t

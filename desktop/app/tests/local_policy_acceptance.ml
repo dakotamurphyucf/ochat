@@ -35,7 +35,9 @@ let policy ~root =
  ((read_grants (((root %s) (principal_id Embedded_operator)
                 (authentication_kind embedded.local))))
   (selections (((root %s) (project chatml.project.json)
-                (request (entry ((name main)))) (target one_off_v1))))))
+                (request (entry ((name main)))) (target one_off_v1))
+               ((root %s) (project chatml.project.json)
+                (request (entry ((name main) (environment alternate)))) (target one_off_v1))))))
 (developer
  ((selections
    (((source (Authoring_project (Host_project (root %s) (project chatml.project.json)
@@ -48,18 +50,20 @@ let policy ~root =
     root
     root
     root
+    root
     (Capacity.sexp_of_t Capacity.standard_v1 |> Sexp.to_string_mach)
 ;;
 
 let project =
   {|{"schema_version":1,"namespace":"office","source_dirs":["src"],
-  "default_environment":"office","environments":{"office":{"modules":{"Helpers":"self.Helpers"}}},
+  "default_environment":"office","environments":{"office":{"modules":{"Helpers":"self.Helpers"}},
+  "alternate":{"modules":{"Helpers":"self.Helpers"}}},
   "entries":{"main":{"source":"src/main.chatml","target":"one_off_v1"}}}|}
 ;;
 
 let unexpected_host () = failwith "invalid Developer policy opened a desktop host"
 
-let run_check ~clock ~workspace connection =
+let run_check ?app ~clock ~mono ~workspace runtime connection initialized =
   let authoring = C.Authoring.create connection |> get in
   let roots = (C.Authoring.roots authoring |> get).roots in
   let root =
@@ -83,7 +87,7 @@ let run_check ~clock ~workspace connection =
   require
     (not (Testing.can_submit service Fixture_run || Testing.can_submit service Live_run))
     "a Check-only policy exposed additional Studio execution";
-  let saved =
+  let capture_working_copy ~environment =
     Eio.Path.with_open_dir workspace (fun directory ->
       let files =
         Files.create directory ~max_bytes:262_144
@@ -94,10 +98,14 @@ let run_check ~clock ~workspace connection =
       let manifest =
         Source.Portable_path.create "chatml.project.json" |> Or_error.ok_exn
       in
-      let project = Saved.read_project files manifest |> Result.ok_or_failwith in
-      Saved.capture files project ~entry:(Some "main") ~environment:None
-      |> Result.ok_or_failwith)
+      let declaration = Saved.read_project files manifest |> Result.ok_or_failwith in
+      let saved =
+        Saved.capture files declaration ~entry:(Some "main") ~environment
+        |> Result.ok_or_failwith
+      in
+      saved, declaration)
   in
+  let saved, declaration = capture_working_copy ~environment:None in
   require (List.length (Saved.members saved) = 3) "the saved Project omitted a source";
   let helper = Eio.Path.(workspace / "src/helpers.chatml") in
   let original = Eio.Path.load helper in
@@ -121,7 +129,36 @@ let run_check ~clock ~workspace connection =
         let link, receipt = Testing_fixture.await_receipt ~clock service Check in
         match Testing.Receipt_link.outcome link, P.Developer_receipt.value receipt with
         | Passed, Check Ready -> ()
-        | _ -> failwith "the actual multi-file Developer Check did not pass"))
+        | _ -> failwith "the actual multi-file Developer Check did not pass"));
+  let project =
+    Studio_local_workspace.{ declaration; entry = Some "main"; environment = None }
+  in
+  Studio_analysis_probe.verify
+    ~clock
+    ~mono
+    runtime
+    connection
+    initialized
+    ~root
+    ~project
+    saved;
+  Option.iter app ~f:(fun app ->
+    let alternate, _ = capture_working_copy ~environment:(Some "alternate") in
+    let make_scope project saved =
+      Studio_analysis_scope.Local_project
+        { runtime; root; project; saved = (fun () -> Ok saved) }
+    in
+    let scope = make_scope project saved in
+    let environment_scope =
+      make_scope { project with environment = Some "alternate" } alternate
+    in
+    Studio_analysis_native_probe.verify
+      app
+      ~clock
+      ~mono
+      ~workspace
+      ~scope
+      ~environment_scope)
 ;;
 
 let create_workspace_session connection ~key ~workspace_name ~prompt_name ~name =
@@ -153,7 +190,7 @@ let create_workspace_session connection ~key ~workspace_name ~prompt_name ~name 
   | _ -> failwith "the desktop-owned runtime returned a different creation method"
 ;;
 
-let verify env root =
+let verify ?app env root =
   let home = Filename.concat root "home" in
   require
     (Option.equal String.equal (Sys.getenv "HOME") (Some home))
@@ -320,7 +357,14 @@ let verify env root =
             ~prompt_name:"operations.report"
             ~name:"Quarterly operations review"
         in
-        run_check ~clock:(Eio.Stdenv.clock env) ~workspace:(file "operations") connection;
+        run_check
+          ?app
+          ~clock:(Eio.Stdenv.clock env)
+          ~mono:(Eio.Stdenv.mono_clock env)
+          ~workspace:(file "operations")
+          (Local_host.runtime host)
+          connection
+          proof;
         Ok session))
     |> get
   in
@@ -399,5 +443,19 @@ let () =
   match Sys.get_argv () with
   | [| _; root |] when Filename.is_absolute root ->
     Eio_main.run (fun env -> verify env root)
-  | _ -> failwith "usage: local_policy_acceptance.exe ABSOLUTE_PRIVATE_FIXTURE_ROOT"
+  | [| _; "--native-delay"; root |] when Filename.is_absolute root ->
+    let module App = Gpuio_eio.App in
+    App.run ~exit_on_last_window:false (fun env app ->
+      Gpuio_eio.Scope.start
+        (App.scope app)
+        ~f:(fun () -> verify ~app env root)
+        ~on_result:(fun result ->
+          Bonsai.Effect.of_thunk (fun () ->
+            App.shutdown app;
+            Or_error.ok_exn result))
+      |> Or_error.ok_exn
+      |> ignore)
+  | _ ->
+    failwith
+      "usage: local_policy_acceptance.exe [--native-delay] ABSOLUTE_PRIVATE_FIXTURE_ROOT"
 ;;
