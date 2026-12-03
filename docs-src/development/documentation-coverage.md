@@ -294,6 +294,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/recovery_history_page.mli` | [contract](../../lib/agent_protocol/recovery_history_page.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_history_request.mli` | [contract](../../lib/agent_protocol/recovery_history_request.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_item_version.mli` | [contract](../../lib/agent_protocol/recovery_item_version.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/recovery_note_delivery_control.mli` | [contract](../../lib/agent_protocol/recovery_note_delivery_control.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_note_read.mli` | [contract](../../lib/agent_protocol/recovery_note_read.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_note_share_control.mli` | [contract](../../lib/agent_protocol/recovery_note_share_control.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_note_shared_read.mli` | [contract](../../lib/agent_protocol/recovery_note_shared_read.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -548,6 +549,9 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_server/recovery_followup_operator.mli` | [contract](../../lib/agent_server/recovery_followup_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_history_host.mli` | [contract](../../lib/agent_server/recovery_history_host.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_history_native_host.mli` | [contract](../../lib/agent_server/recovery_history_native_host.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_server/recovery_note_delivery_operator.mli` | [contract](../../lib/agent_server/recovery_note_delivery_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_server/recovery_note_delivery_service.mli` | [contract](../../lib/agent_server/recovery_note_delivery_service.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_server/recovery_note_operator_selection.mli` | [contract](../../lib/agent_server/recovery_note_operator_selection.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_note_read_operator.mli` | [contract](../../lib/agent_server/recovery_note_read_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_note_share_operator.mli` | [contract](../../lib/agent_server/recovery_note_share_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_server/recovery_note_shared_operator.mli` | [contract](../../lib/agent_server/recovery_note_shared_operator.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
@@ -1202,6 +1206,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_store/recovery_asset_record.mli` | [contract](../../lib/agent_store/recovery_asset_record.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/recovery_asset_reference.mli` | [contract](../../lib/agent_store/recovery_asset_reference.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/recovery_asset_store.mli` | [contract](../../lib/agent_store/recovery_asset_store.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_store/recovery_note_inbox.mli` | [contract](../../lib/agent_store/recovery_note_inbox.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/recovery_restoration_cache.mli` | [contract](../../lib/agent_store/recovery_restoration_cache.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/result_intent_file.mli` | [contract](../../lib/agent_store/result_intent_file.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/result_publication_lock.mli` | [contract](../../lib/agent_store/result_publication_lock.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
