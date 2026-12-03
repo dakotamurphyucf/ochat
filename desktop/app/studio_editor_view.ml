@@ -22,6 +22,8 @@ let source_surface = rgb 0x161820
 
 type t = Native.View.t Or_error.t Int.Map.t
 
+let editor editors tab = Map.find editors (Tab.id tab) |> Option.bind ~f:Result.ok
+
 let editor_status docs active ~diagnostic =
   let content =
     match diagnostic with

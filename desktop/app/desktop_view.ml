@@ -179,44 +179,6 @@ let composer_config =
   |> Or_error.ok_exn
 ;;
 
-let submit_shortcut mounted window editor ~style =
-  let open Gpuio in
-  let shortcut =
-    Shortcut.create ~key:"enter" ~modifiers:[ Primary ] ~priority:Override ()
-    |> Or_error.ok_exn
-  in
-  let on_invoke () =
-    let open Effect.Let_syntax in
-    let%bind focused = Gpuio_eio.App.Window.focused_input window in
-    match focused, Input.snapshot editor with
-    | Ok (Some focused), Some snapshot
-      when Window.Input.same_text_input focused snapshot && Mounted.can_send mounted ->
-      ignore_result (Input.submit editor)
-    | _ -> Effect.Ignore
-  in
-  let command =
-    Command.create
-      ~id:(Command.Id.of_string "ochat.conversation.send" |> Or_error.ok_exn)
-      ~label:"Send message"
-      ~enabled:(Mounted.can_send mounted)
-      ~shortcuts:[ shortcut ]
-      ~on_invoke
-      ()
-    |> Or_error.ok_exn
-  in
-  let commands = Command.Registry.create [ command ] |> Or_error.ok_exn in
-  View.command_scope
-    ~key:(key "conversation-composer-command-scope")
-    ~style:(Style.create_exn [ Width (pct 100.); Min_width (px 0.) ])
-    ~commands
-    [ Input.view
-        editor
-        ~style
-        ~initial_text:(Mounted.draft mounted)
-        ~on_event:(Mounted.observe_draft mounted ~window ~editor)
-    ]
-;;
-
 let mounted_values state changes =
   let open Cont.Let_syntax in
   let%arr _revision = changes in
@@ -233,7 +195,12 @@ let exact_editors mounted window changes graph =
     ~f:(fun _reference mounted graph ->
       let on_submit =
         let%arr mounted = mounted in
-        fun submission -> Mounted.submit mounted submission ~window
+        fun submission ->
+          (* Recheck the exact native submission so a newly typed command
+             cannot cross the ordinary message dispatch lane. *)
+          if Desktop_inline_commands.is_command_line (Text.Submission.text submission)
+          then Effect.Ignore
+          else Mounted.submit mounted submission ~window
       in
       let editor =
         Input.create window ~config:(Cont.return composer_config) ~on_submit graph
@@ -283,24 +250,37 @@ let conversation
     let action allowed run =
       if allowed mounted then Some (fun () -> run mounted) else None
     in
+    let close_inspector =
+      recovery_overlays (Workbench.Layout.content_width context.layout)
+    in
+    let command_view =
+      Option.map editor ~f:(fun editor ->
+        Desktop_command_view.composer
+          mounted
+          ~window
+          ~editor
+          ~find_editor:(Map.find find_editors (Mounted.id mounted))
+          ~layout:context.layout
+          ~resources
+          ~close_inspector)
+    in
     let composer =
       { Conversation.editor =
           (fun ~style ->
-            match editor with
-            | Some editor -> submit_shortcut mounted window editor ~style
+            match command_view with
+            | Some command -> command.editor ~style
             | None -> Gpuio.View.column [])
       ; has_text = Mounted.has_draft mounted
+      ; command_line = Desktop_inline_commands.is_command_line (Mounted.draft mounted)
+      ; command_button = Option.map command_view ~f:(fun command -> command.button)
+      ; command_menu = Option.bind command_view ~f:(fun command -> command.menu)
       ; submitting = Mounted.is_submitting mounted
       ; cancelling = Mounted.is_cancelling mounted
       }
     in
     let actions =
       { Conversation.overview = (fun () -> context.Workbench.navigate Library)
-      ; submit =
-          (if Mounted.can_send mounted
-           then
-             Option.map editor ~f:(fun editor () -> ignore_result (Input.submit editor))
-           else None)
+      ; submit = Option.bind command_view ~f:(fun command -> command.submit)
       ; cancel = Mounted.cancel_action mounted
       ; start = action Mounted.can_start Mounted.start
       ; reconnect =
@@ -412,7 +392,17 @@ let conversation
              ~compact:(Workbench.Layout.compact context.layout)
              ~open_fresh:(fun receipt ->
                State.open_fresh_run t ~window mounted receipt ~navigate:context.navigate))
-      | Goals | Schedules -> None
+      | Goals ->
+        Some
+          (Desktop_goals_view.rows
+             mounted
+             ~compact:(Workbench.Layout.compact context.layout))
+      | Schedules ->
+        Some
+          (Desktop_schedules_view.rows
+             mounted
+             ~compact:(Workbench.Layout.compact context.layout)
+             ~named:(Option.is_some (State.named_profile t mounted)))
     in
     Conversation.render
       ~delivery_actions:(Mounted.send_shelf_actions mounted ~width ~new_session)
@@ -472,12 +462,21 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let history_sheet = Desktop_history_sheet.component t ~window ~changes graph in
   let pending_sheet = Desktop_pending_sheet.component t ~window ~changes graph in
   let run_sheet = Desktop_run_sheet.component t ~window ~changes graph in
+  let goal_sheet = Desktop_goal_sheet.component t ~window ~changes graph in
+  let schedule_sheet = Desktop_schedule_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
   let studio = State.studio t in
   let studio_changes = Desktop_studio.changes studio in
   let studio_files = Studio_file_view.component studio ~window graph in
-  let studio = Desktop_studio_view.component studio ~window ~files:studio_files graph in
+  let studio =
+    Desktop_studio_view.component
+      studio
+      ~window
+      ~clock:env#mono_clock
+      ~files:studio_files
+      graph
+  in
   let organizer = State.organizer t in
   let organize =
     Library_organizer_view.component
@@ -610,6 +609,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and history_sheet = history_sheet
     and pending_sheet = pending_sheet
     and run_sheet = run_sheet
+    and goal_sheet = goal_sheet
+    and schedule_sheet = schedule_sheet
     and studio_files = studio_files
     and organize = organize in
     fun ~layout ~resources ->
@@ -685,15 +686,18 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 let windows, access = Mounted.context_windows mounted in
                 Desktop_context_windows_view.sheet windows access ~compact)
             in
-            Option.first_some
-              stop
-              (Option.first_some
-                 (history_sheet ~compact)
-                 (Option.first_some
-                    (pending_sheet ~compact)
-                    (Option.first_some
-                       (run_sheet ~compact)
-                       (Option.first_some upgrade (Option.first_some notes rollover)))))
+            List.find_map
+              [ stop
+              ; history_sheet ~compact
+              ; pending_sheet ~compact
+              ; run_sheet ~compact
+              ; goal_sheet ~compact ~resources
+              ; schedule_sheet ~layout ~resources
+              ; upgrade
+              ; notes
+              ; rollover
+              ]
+              ~f:Fn.id
           | Library | Runtime_hosts -> None
         in
         (match route_sheet with
@@ -706,7 +710,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let launcher_actions =
     let%arr find_editors = find_editors
     and _revision = changes in
-    fun (context : Workbench.context) ->
+    fun ~resources (context : Workbench.context) ->
       if not (Workbench.Route.equal context.route (State.last_route t))
       then []
       else (
@@ -716,25 +720,12 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         let close_inspector =
           recovery_overlays (Workbench.Layout.content_width context.layout)
         in
-        List.filter_map (Option.to_list mounted) ~f:(fun mounted ->
-          let _, access = Mounted.find mounted in
-          if Desktop_conversation_find.available access
-          then (
-            let name = Agent_client.Session_commands.Id.name Find in
-            let id =
-              Gpuio.Command.Id.of_string ("ochat.conversation." ^ name) |> Or_error.ok_exn
-            in
-            Some
-              { Workbench.id
-              ; label = "Find in conversation"
-              ; invoke =
-                  (fun () ->
-                    Find_view.open_
-                      mounted
-                      ~editor:(Map.find find_editors (Mounted.id mounted))
-                      ~close_inspector)
-              })
-          else None))
+        Option.value_map mounted ~default:[] ~f:(fun mounted ->
+          Desktop_command_view.launcher
+            mounted
+            ~find_editor:(Map.find find_editors (Mounted.id mounted))
+            ~resources
+            ~close_inspector))
   in
   Workbench.component
     ~launcher_actions

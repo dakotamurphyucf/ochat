@@ -157,7 +157,22 @@ let card mounted model access ~compact ~name (card : Model.card) =
         Effect.of_thunk (fun () -> Model.toggle_receipt model access run.id))
       ()
   in
-  let origin = if card.manual then "Manual run · admitted " else "Admitted " in
+  let button =
+    if card.linked
+    then
+      View.focus_scope
+        ~key:(key ("linked-goal-run-" ^ P.Id.Run.to_string run.id))
+        ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:false ())
+        [ button ]
+    else button
+  in
+  let origin =
+    if card.linked
+    then "Goal episode · admitted "
+    else if card.manual
+    then "Manual run · admitted "
+    else "Admitted "
+  in
   let identity =
     View.row
       ~style:

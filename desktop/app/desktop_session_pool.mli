@@ -59,6 +59,7 @@ val take
   -> 'a option
 
 val exists : 'a t -> origin:Origin.t -> f:('a -> bool) -> bool
+val exists_any : 'a t -> f:('a -> bool) -> bool
 val retire_origin : 'a t -> origin:Origin.t -> retain:('a -> bool) -> unit
 
 (** The runtime has already joined its controllers when it releases this index. *)

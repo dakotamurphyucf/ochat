@@ -389,6 +389,15 @@ let analyze t (request : P.Analysis.Analyze.Request.t) =
     let%bind () = require_current t expected in
     match send t (W.Request.Analyze request) with
     | Ok (W.Response.Analyze result) ->
+      let%bind () =
+        match result with
+        | P.Analysis.Analyze.Complete { diagnostics; _ }
+        | P.Analysis.Analyze.Failed { diagnostics; _ }
+          when List.exists diagnostics ~f:(fun diagnostic ->
+                 Option.is_some (P.Analysis.Diagnostic.repair diagnostic)) ->
+          Authoring_connection.require_feature t.endpoint P.Features.diagnostic_repairs
+        | _ -> Ok ()
+      in
       let valid =
         match result with
         | P.Analysis.Analyze.Complete { capture; _ }

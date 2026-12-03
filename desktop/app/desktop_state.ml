@@ -580,6 +580,8 @@ let observe ?borrowed t window mounted =
       Conversation.observe_prompt_upgrade mounted;
       Conversation.observe_instructions mounted;
       Conversation.observe_runs mounted;
+      Conversation.observe_goals mounted;
+      Conversation.observe_schedules mounted;
       Conversation.observe_recovery_notes mounted;
       Conversation.observe_context_windows mounted;
       conversation_sidebar t window mounted borrowed;
@@ -751,6 +753,8 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
          t.run_target <- None;
          Conversation.reveal_run mounted run_id
        | Some _ | None -> Conversation.observe_runs mounted);
+      Conversation.observe_goals mounted;
+      Conversation.observe_schedules mounted;
       Conversation.observe_context_windows mounted;
       if Option.is_none borrowed then reveal_search_target t mounted;
       publish t)
@@ -2003,6 +2007,10 @@ let has_owned_work t =
   || Pool.exists t.owned ~origin:local_origin ~f:Conversation.may_own_work
 ;;
 
+let has_unresolved_operator_request t =
+  Pool.exists_any t.owned ~f:Conversation.has_unresolved_operator_request
+;;
+
 let quit_confirmation t =
   if Windows.confirming_quit t.windows
   then (
@@ -2026,6 +2034,13 @@ let quit_confirmation t =
         ( title
         , "Quitting ends the runtime owned by this Mac app. Local work can be \
            interrupted." )
+      | false, true when has_unresolved_operator_request t ->
+        ( "Quit with an unresolved session request and unsent drafts?"
+        , "Keep OChat open to check the original session request and return to your \
+           drafts." )
+      | false, false when has_unresolved_operator_request t ->
+        ( "Quit with an unresolved session request?"
+        , "Keep OChat open to check the original session request." )
       | false, true ->
         ( "Quit with unsent drafts?"
         , "Quitting discards unsent drafts. Keep OChat open to return to them." )
@@ -2049,6 +2064,7 @@ let request_quit t ~reveal =
   in
   let needs_confirmation =
     has_owned_work t
+    || has_unresolved_operator_request t
     || Drafts.has_unsent t.drafts
     || source_drafts
     || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)

@@ -35,6 +35,7 @@ type exact =
   { source : A.Source.t
   ; bytes : Bytes.Location.t
   ; utf16 : Position.Range.t
+  ; grapheme_column : int
   }
 
 type attribution =
@@ -60,11 +61,33 @@ let exact (index : index) ~start_byte ~end_byte =
   let%bind bytes =
     Bytes.locate index.source ~start_byte ~end_byte ~checkpoint |> Result.ok
   in
-  let%map utf16 =
+  let%bind utf16 =
     Position.range_of_location index.positions ~encoding:Utf16_units bytes ~checkpoint
     |> Result.ok
   in
-  { source = index.metadata; bytes; utf16 }
+  let line = Position.Range.start utf16 |> Position.Position.line in
+  let%bind beginning = Position.Position.create ~line ~column:0 |> Result.ok in
+  let%map line_byte =
+    Position.byte_offset_of_position
+      index.positions
+      ~encoding:Utf8_bytes
+      beginning
+      ~checkpoint
+    |> Result.ok
+  in
+  let prefix =
+    String.sub (Bytes.contents index.source) ~pos:line_byte ~len:(start_byte - line_byte)
+  in
+  let grapheme_column =
+    Uuseg_string.fold_utf_8
+      `Grapheme_cluster
+      (fun count _ ->
+         if count land 255 = 0 then checkpoint ();
+         count + 1)
+      0
+      prefix
+  in
+  { source = index.metadata; bytes; utf16; grapheme_column }
 ;;
 
 let exact_range range ~authored =

@@ -20,6 +20,7 @@ type access =
   ; begin_reading_find : unit -> unit
   ; restore_reading : unit -> unit
   ; end_reading_find : unit -> unit
+  ; focus_composer : unit -> unit
   ; changed : unit -> unit
   }
 
@@ -63,7 +64,10 @@ type query =
 
 type display =
   | Prompt
-  | Invalid_term of string
+  | Invalid_term of
+      { input : string
+      ; message : string
+      }
   | Searching of query * location option
   | Matched of query * result
   | Retry of
@@ -76,11 +80,18 @@ type t =
   ; mutable pending : (query * progress) option
   ; mutable running : bool
   ; mutable focus_return : int
+  ; mutable return_to_composer : bool
   ; mutable openings : int
   }
 
 let create () =
-  { display = None; pending = None; running = false; focus_return = 0; openings = 0 }
+  { display = None
+  ; pending = None
+  ; running = false
+  ; focus_return = 0
+  ; return_to_composer = false
+  ; openings = 0
+  }
 ;;
 
 let start ?total () =
@@ -232,14 +243,17 @@ let queue ?location t access query progress =
   pump t access
 ;;
 
-let open_ t access =
+let open_ t access ?(return_to_composer = false) () =
   Effect.of_thunk (fun () ->
-    if available access && not (is_open t)
+    if available access
     then (
-      access.begin_reading_find ();
-      t.openings <- t.openings + 1;
-      t.display <- Some Prompt;
-      access.changed ()))
+      t.return_to_composer <- return_to_composer;
+      if not (is_open t)
+      then (
+        access.begin_reading_find ();
+        t.openings <- t.openings + 1;
+        t.display <- Some Prompt;
+        access.changed ())))
 ;;
 
 let close t access =
@@ -247,7 +261,9 @@ let close t access =
     if is_open t
     then (
       discard t;
-      t.focus_return <- t.focus_return + 1;
+      if t.return_to_composer
+      then access.focus_composer ()
+      else t.focus_return <- t.focus_return + 1;
       access.end_reading_find ();
       access.changed ()))
 ;;
@@ -255,9 +271,11 @@ let close t access =
 let current_input = function
   | Searching (query, _) | Matched (query, _) -> Some query.input
   | Prompt -> Some ""
-  | Invalid_term _ -> None
+  | Invalid_term { input; _ } -> Some input
   | Retry { input; _ } -> Some input
 ;;
+
+let input t = Option.value (Option.bind t.display ~f:current_input) ~default:""
 
 let set_query t access input =
   match t.display, access.projection () with
@@ -278,8 +296,8 @@ let set_query t access input =
        let display =
          match reason with
          | Empty -> Prompt
-         | Too_long -> Invalid_term "Enter up to 256 bytes."
-         | Invalid_text -> Invalid_term "Enter valid text to find."
+         | Too_long -> Invalid_term { input; message = "Enter up to 256 bytes." }
+         | Invalid_text -> Invalid_term { input; message = "Enter valid text to find." }
        in
        t.display <- Some display;
        access.restore_reading ();
@@ -332,7 +350,7 @@ type status =
 let status t =
   match t.display with
   | None | Some Prompt -> Empty
-  | Some (Invalid_term message) -> Invalid message
+  | Some (Invalid_term { message; _ }) -> Invalid message
   | Some (Searching _) -> Finding
   | Some (Retry { history_changed = true; _ }) -> Stale
   | Some (Retry { history_changed = false; _ }) -> Unavailable

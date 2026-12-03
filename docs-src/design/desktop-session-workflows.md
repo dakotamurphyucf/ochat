@@ -118,12 +118,11 @@ requires a fresh review.
 
 `Agent_client.Session_commands` is the shared contract for the
 [Workbench launcher](desktop-ui/shell.md) and
-[Conversation composer](desktop-ui/conversation.md#commands-in-session-context). The launcher combines its command rows
-with separate authorized session search results. The composer offers the ten
-session rows in a conversation. [OCH-795](https://linear.app/ochat/issue/och-795)
-owns desktop presentation and native keyboard, draft and focus acceptance.
-[OCH-113](https://linear.app/ochat/issue/och-113) owns terminal adoption and
-input-mode behavior.
+[Conversation composer](desktop-ui/conversation.md#commands-in-session-context).
+The launcher lists commands alongside sessions the current host lets you find.
+In a conversation, type `/` in the composer to see the ten session commands and
+their availability. For the commands available in the TUI today, see the
+[terminal command dispatcher](../../lib/chat_tui/controller_cmdline.ml).
 
 | Surface | Registered commands |
 | --- | --- |
@@ -164,7 +163,9 @@ stays with the original invocation and its receipt.
   Reacquire on an authorized reattach. A view can check the current scope and
   mode before offering an action. The serialized request lane repeats those
   checks against the bound connection before it sends the command. Goal,
-  recurrence and recovery operations check their own negotiated features. A
+  recurrence and recovery operations check their own negotiated features. Schedule
+  writes also require explicit acknowledgement uncertainty, so a withheld receipt
+  can retain its exact original intent for an operator-requested check. A
   retired child declines new work and suppresses replies to in-flight reads.
 - **Session and operation.** Desired `Running`/`Stopped`, observed activity
   such as `Idle`, `Waiting_for_permission` or `Failed`, and the client connection
@@ -195,6 +196,32 @@ stays with the original invocation and its receipt.
 [Reconnect implementation](../../lib/agent_client/reconnect.ml) ·
 [Command receipts](../../lib/agent_protocol/command_receipt.mli) ·
 [Permissions and security](../agent-server/permissions-and-security.md)
+
+## Session Goals in Conversation
+
+Open **Goals** in a verified conversation’s inspector. The host supplies each
+visible objective, progress, admission state, revision, turn budget and
+accounting. **Create goal** saves the written objective and success criteria as
+the Goal’s full objective. A newly created Goal is Held. A zero turn budget
+admits no work. An available **Start goal work** opens a native input form
+prefilled with that objective and admits one Workflow on the reviewed source,
+session, Goal and catalog revisions.
+
+**Hold goal** stops future Goal admission. The current Run owns its own active,
+waiting or settled state. **Resume goal** re-enables a held Goal on its exact
+existing Run. An automatic authored wake can proceed when ready. When an
+enabled Goal has an authorized operator input checkpoint, **Resume goal work**
+shows the actual waiting reason and submits typed input to that same Run.
+The host checks the original checkpoint, configuration and source before
+admission. **View goal run** links to the actual receipt, including results
+outside the first page of Runs.
+
+A borrowed session uses the same verified named host, account and writer
+attachment. The inspector suppresses departed observations and commands whose
+source or selection changed. If the input response is lost, **Check original
+Goal input receipt** reads the original result after verified reconnection
+without sending the text again. Creation, Start, Hold and ordinary Resume use
+an explicit retry with the original immutable decision and key.
 
 ## Recovery notes in Conversation
 

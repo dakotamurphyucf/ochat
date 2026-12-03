@@ -21,6 +21,7 @@ val prepare_checked
   -> env:Eio_unix.Stdenv.base
   -> contract:Chatml.Chatml_compiler_contract.t
   -> checked_template:bool
+  -> diagnostic_repairs:bool
   -> template_limits:Authoring_checked_template.Limits.t
   -> checkpoint:(unit -> unit)
   -> (Publication.Prepared.t, Owner.Error.t) result

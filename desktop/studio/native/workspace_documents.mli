@@ -26,6 +26,10 @@ module Tab : sig
   (** Latest bounded journal observation. No editable source bytes are retained
       and no second observer is needed. Verify a fresh native snapshot for work. *)
   val source_guard : t -> Gpuio.Editor_document.Guard.t option
+
+  (** Latest observed placement from a native snapshot. A source journal
+      interval need not report a remount at the same revision. *)
+  val attachment : t -> Gpuio.Editor_document.Attachment.t option
 end
 
 val create : Gpuio_eio.App.t -> clock:_ Eio.Time.Mono.t -> t
@@ -77,6 +81,10 @@ val admit_local : t -> Tab.t -> bool
 val finish_local : t -> unit
 val update_local : t -> Tab.t -> from:Files.Observation.t -> Files.Observation.t -> bool
 val update_status : t -> Tab.t -> Native.Snapshot.t -> unit
+
+(** Reconcile an admitted, fresh read with the existing journal observation.
+    Use at a known placement boundary, for which the journal has no event. *)
+val observe_snapshot : t -> Tab.t -> Native.Snapshot.t -> unit
 
 (** Show only the given authorized copy, retaining other drafts. *)
 val select_copy : t -> int option -> unit

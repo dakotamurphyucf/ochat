@@ -85,7 +85,7 @@ let note_mutation t (mutation : P.Mutation_result.t) =
   t.accepted_sequence <- Int64.max t.accepted_sequence mutation.latest_event_sequence
 ;;
 
-let crossed_accepted_work t projection =
+let observed_accepted_work t projection =
   let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
   Int64.(
     fields.revision >= t.accepted_revision
@@ -93,7 +93,7 @@ let crossed_accepted_work t projection =
 ;;
 
 let awaits_receipt_projection t projection =
-  if crossed_accepted_work t projection
+  if observed_accepted_work t projection
   then (
     t.accepted_revision <- 0L;
     t.accepted_sequence <- 0L;

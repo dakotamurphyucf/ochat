@@ -312,6 +312,9 @@ let features =
   @ [ P.History_budget.feature
     ; P.Session_lifecycle.Observed_attach.feature
     ; P.Session_configuration_options.feature
+    ; P.Goal_query.Features.inspect
+    ; P.Goal_control.Features.control
+    ; P.Goal_operator_input.feature
     ; P.Session.Upgrade_prompt_request.current_catalog_feature
     ; P.Fresh_run.feature
     ; P.Recovery_note_read.feature
@@ -324,6 +327,9 @@ let features =
     ; P.Recovery_context_facts.feature
     ; P.Recovery_history_request.feature
     ; P.Recovery_text_range.feature
+    ; P.Recurrence_query.Features.inspect
+    ; P.Recurrence_control.Features.control
+    ; P.Recurrence_control.Features.acknowledgement
     ]
 ;;
 

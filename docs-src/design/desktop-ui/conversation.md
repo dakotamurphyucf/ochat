@@ -565,12 +565,17 @@ authoritative occurrence records. A missing execution host cannot admit
 an occurrence.
 
 **Create schedule** opens the new form. **Edit** opens the paused definition
-with its fields populated. Enabled definitions require Pause before editing.
+with its disclosed timing and policy populated. The old selector, message and
+private target pins remain on the host. Select the replacement target and supply
+its input explicitly. Enabled definitions require Pause before editing.
 **Save paused** stores the definition only. A separate **Resume** enables
 admission and **Pause** suspends future admissions. Both use current
 authority and exact definition revision. Respect host eligibility, including
 a stopped or busy existing target. A changed basis refreshes the schedule
-and provides a path back to editing. Existing work has its own lifecycle.
+and provides a path back to editing while preserving typed fields. Existing work
+has its own lifecycle. After an unconfirmed change, **Check original request**
+uses the same controller and exact original key under a verified writer. The
+host confirms a metadata receipt independently of occurrence admission.
 
 **Occurrences** lists bounded host records. Each row shows nominal slot,
 time with zone, target and result. Its disclosure adds definition, eligibility,
@@ -733,7 +738,7 @@ replacement session or submits to another host.
 | Goal waiting on input → **Resume goal work** | Required **Input**, initially empty, with the actual waiting reason, remaining budget and reference to the same Run. | **Resume run** supplies input to that waiting Run, with its wake and revision validation. |
 | Runs → **Start managed run** | **Run target** picker, exact source/capture summary, **Mode** Single turn / Workflow as supported, and **Message for the existing session** for the existing target. Show existing session with its pinned source and fresh target with the host's authored capture identity. A stopped conversation may have only eligible fresh targets. An existing busy, stopped or superseded target explains its block. Display applicable typed input requirements for each admitted plan. | **Start run** submits one exact intent. On authoritative admission open the corresponding receipt in Runs. Existing Run cards offer receipt, approval or cancellation when available. The preview-only approval checkbox is a fixture and the real wait comes from the host. |
 | Schedules → **Create schedule** | Start with an eligible existing or fresh target, show its corresponding source basis and then Rule fields below. Use the workspace and host's available choices. Default reference rule is Fixed rate and interval 60 minutes. | **Save paused** commits a paused definition for later explicit enablement. |
-| Paused schedule → **Edit paused schedule** | Same definition form with authoritative current values. Include schedule identity and make the paused state explicit. Changing the rule reveals relevant fields while preserving the entered values while editing. | **Save paused** replaces by definition ID/revision and exact source basis with the resulting schedule paused. Disallow while enabled. |
+| Paused schedule → **Edit paused schedule** | Same definition form with authoritative current values. Include schedule identity and make the paused state explicit. Choose a fresh replacement target and supply its required input. Changing the rule reveals relevant fields while preserving the entered values while editing. | **Save paused** replaces by definition ID/revision and exact source basis with the resulting schedule paused. Disallow while enabled. |
 | Recovery → **Start a new recovery window** | Identify current window and checkpoint revision, with the expected retained cut and new active window. | **Checkpoint and roll over** requests the exact cut from the current writer. Inspect committed receipt before changing context and use the original key for recovery. |
 | Recovery → **Share recovery note** | Show note title, exact note and catalog revisions, precondition/source and host. **Recipient** requires an authorized eligible session on that host. **Expires after** presents supported durations (reference 1 hour and 24 hours). | **Share exact revision** grants access and delivers the private reference to **Shared with this session** for that exact recipient. Recheck source, note, catalog and recipient before submitting. **Read shared note** rechecks current access, expiry and revocation when opened. |
 | Issued grant → **Revoke recovery note share** | Name the exact recipient and explain removal of future access. | **Revoke share** uses the existing share identity and revision, then updates source and authorized recipient views on readback. |
@@ -741,7 +746,8 @@ replacement session or submits to another host.
 | Equivalent draft after set-aside → **Send a separate message?** | Explain that new independent work will send the same text and the earlier operation may already have committed. | **Send new message** uses a new request only after checking exact draft revision and original set-aside basis. |
 
 Schedule fields follow the target/source summary. For Fixed rate and
-Fixed delay present the positive interval, in minutes in the reference.
+Fixed delay present the positive interval, in minutes in the reference, and the
+explicit UTC first due time.
 For Daily calendar, Weekday calendar or Day of month calendar show
 **DST gap** Skip / End of gap and **DST repeat** Earlier / Later / Both.
 The Weekday reference is Monday to Friday. Day of month exposes a 1–31

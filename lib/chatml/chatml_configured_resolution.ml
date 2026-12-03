@@ -33,6 +33,56 @@ module Public_module = struct
   ;;
 end
 
+module Member_repair = struct
+  let differs_by_one_character left right =
+    let shorter, longer =
+      if String.length left <= String.length right then left, right else right, left
+    in
+    let short_length = String.length shorter in
+    let long_length = String.length longer in
+    let rec find_difference index =
+      if index = short_length || not (Char.equal shorter.[index] longer.[index])
+      then index
+      else find_difference (index + 1)
+    in
+    if long_length - short_length > 1
+    then false
+    else (
+      let difference = find_difference 0 in
+      if difference = short_length
+      then long_length > short_length
+      else (
+        let next =
+          if Int.equal short_length long_length then difference + 1 else difference
+        in
+        let offset = long_length - short_length in
+        let rec suffix_matches index =
+          index = short_length
+          || (Char.equal shorter.[index] longer.[index + offset]
+              && suffix_matches (index + 1))
+        in
+        suffix_matches next))
+  ;;
+
+  let find exports ~spelling ~checkpoint =
+    if String.length spelling > 64 || Map.length exports > 128 || Map.mem exports spelling
+    then None
+    else
+      Map.fold_until
+        exports
+        ~init:None
+        ~f:(fun ~key:name ~data:_ candidate ->
+          checkpoint ();
+          if String.length name <= 64 && differs_by_one_character spelling name
+          then (
+            match candidate with
+            | None -> Continue (Some name)
+            | Some _ -> Stop None)
+          else Continue candidate)
+        ~finish:Fn.id
+  ;;
+end
+
 module Annotation = struct
   type t =
     | Value_read of Origin.t

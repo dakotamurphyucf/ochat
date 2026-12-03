@@ -36,10 +36,15 @@ type t = private
   ; span : Source.span option
   ; site : Site.t option
   ; related : Related.t list
+  ; member_replacement : string option
   }
 [@@deriving sexp_of]
 
 val create : ?span:Source.span -> ?site:Site.t -> ?related:Related.t list -> string -> t
+
+(** A checker-owned replacement spelling for the exact parser-owned member
+    token in [site]. Call only after checking the actual public exports. *)
+val missing_module_member : site:Site.t -> replacement:string -> string -> t
 
 (** Fill absent ownership only. An existing dependency/callback site wins. *)
 val with_fallback : t -> Site.t option -> t

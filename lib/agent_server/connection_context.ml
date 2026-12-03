@@ -126,6 +126,11 @@ let initialized t = Eio.Mutex.use_ro t.mutex (fun () -> t.initialized)
 let protocol_version t = Eio.Mutex.use_ro t.mutex (fun () -> t.protocol_version)
 let authoring_negotiation t = Eio.Mutex.use_ro t.mutex (fun () -> t.authoring_negotiation)
 
+let feature_selected t feature =
+  Option.exists (authoring_negotiation t) ~f:(fun lease ->
+    Authoring_negotiation.selected lease feature)
+;;
+
 let bounded_history_cap t =
   Option.bind (authoring_negotiation t) ~f:(fun negotiation ->
     if Authoring_negotiation.selected negotiation Agent_protocol.History_budget.feature

@@ -213,6 +213,30 @@ val history_page
     fibers to join. The app runtime also calls this lifecycle on quit. *)
 val close : t -> unit
 
+(** Sample the exact live attachment and physical Initialize without waiting.
+    This is a discovery observation. Actual command admission checks them again. *)
+val command_observation
+  :  t
+  -> binding:Binding.t
+  -> Agent_client.Session_handle.Command_observation.t option
+
+(** Verify the originating view and hosted runtime at explicit navigation. *)
+val verify_command_navigation
+  :  t
+  -> binding:Binding.t
+  -> (unit, Agent_protocol.Error.t) result
+
+(** Execute a shared Continue or Cancel in the controller's normal mutation
+    lane. The view grants admission and the retained owner owns the receipt. *)
+val dispatch_desktop_control
+  :  t
+  -> view:Binding.t
+  -> receipt_binding:Binding.t
+  -> Agent_client.Session_commands.Control.t
+  -> ( Agent_client.Session_commands.Control.Outcome.t Outcome.t Request.t
+       , Agent_protocol.Error.t )
+       result
+
 (** A selection issued to one mounted binding. Reacquire it after
     an authorized reattach. Queued work stays on the original physical request
     lane and reads are suppressed when their selected binding or basis retires.

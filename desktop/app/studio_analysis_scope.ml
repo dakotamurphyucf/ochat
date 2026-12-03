@@ -90,9 +90,59 @@ let source_id ~namespace member =
   Bytes.Id.create ~package_namespace:namespace ~relative_path:member.path |> Result.ok
 ;;
 
-let lexical member =
-  Service.Lexical
-    (if String.is_suffix member.path ~suffix:".chatmd" then Chatmd_authored else Chatml)
+let is_chatmd member = String.is_suffix member.path ~suffix:".chatmd"
+
+let document_input member =
+  if not (is_chatmd member)
+  then Service.Lexical Chatml
+  else
+    let exception No_script_selection in
+    let limits =
+      Chatmd_owned_parser.Limits.create
+        ~max_input_bytes:(256 * 1024)
+        ~max_parse_calls:1
+        ~max_tokens:32_768
+        ~max_depth:64
+      |> Or_error.ok_exn
+    in
+    let parser =
+      Chatmd_owned_parser.create
+        limits
+        ~on_limit:(fun () -> raise_notrace No_script_selection)
+        ~lexer_error_exn:(fun _ -> No_script_selection)
+        ~checkpoint:Eio.Fiber.check
+    in
+    let target =
+      try
+        let input =
+          Chatmd_owned_parser.input
+            parser
+            ~role:Root
+            ~path:member.path
+            ~authored:member.contents
+            ~effective:member.contents
+        in
+        let selectors =
+          match Chatmd_owned_parser.parse_result parser input with
+          | Error _ -> []
+          | Ok nodes ->
+            List.filter_map nodes ~f:(fun node ->
+              match Chatmd_located_ast.node node with
+              | Element (Script, attributes, _) -> Some attributes
+              | Element _ | Text _ -> None)
+        in
+        match selectors with
+        | [ attributes ] ->
+          (match List.filter attributes ~f:(fun (name, _) -> String.equal name "id") with
+           | [ (_, Some id) ] -> A.Analysis.Target.selected_script id |> Result.ok
+           | _ -> None)
+        | _ -> None
+      with
+      | No_script_selection -> None
+    in
+    match target with
+    | Some target -> Semantic (target, Chatmd_authored)
+    | None -> Lexical Chatmd_authored
 ;;
 
 let document_base context =
@@ -113,7 +163,7 @@ let analyze_document client ~current ~request ~active ~validate =
       let%bind base = document_base context in
       let%map () = validate base in
       to_draft active ~base, [])
-    ~input:(lexical active)
+    ~input:(document_input active)
 ;;
 
 let local runtime ~current f =
@@ -143,13 +193,27 @@ let local_document runtime ~current ~active =
     analyze_document client ~current ~request ~active ~validate:(fun _ -> Ok ()))
 ;;
 
+let observe_saved saved =
+  saved ()
+  |> Result.map_error ~f:(fun message ->
+    P.Error.create Conflict ~message ~retryable:false ())
+;;
+
+let registered_root client ~(root : Sources.Read.Root.t) ~current =
+  let open Result.Let_syntax in
+  let%bind roots = Client.roots client in
+  let%bind () = check current in
+  match
+    List.filter roots.roots ~f:(fun candidate ->
+      String.equal candidate.display_name root.display_name)
+  with
+  | [ root ] -> Ok root
+  | _ -> failure Workspace_unavailable "This Mac no longer offers the selected root."
+;;
+
 let local_project runtime ~root ~saved ~current ~active ~related =
   let open Result.Let_syntax in
-  let%bind saved =
-    saved ()
-    |> Result.map_error ~f:(fun message ->
-      P.Error.create Conflict ~message ~retryable:false ())
-  in
+  let%bind saved = observe_saved saved in
   let source_id member =
     let members = Saved.members saved in
     match
@@ -161,26 +225,44 @@ let local_project runtime ~root ~saved ~current ~active ~related =
   in
   local runtime ~current (fun client ->
     let open_context () =
-      let%bind roots = Client.roots client in
-      let%bind () = check current in
-      (* Root labels only locate candidates. The complete explicitly selected
-         local inventory and selection must match before sending any draft. *)
-      match
-        List.filter roots.roots ~f:(fun candidate ->
-          String.equal candidate.display_name root.Sources.Read.Root.display_name)
-      with
-      | [ root ] -> Studio_saved_project.open_for_analysis client ~root saved
-      | _ ->
-        failure
-          Workspace_unavailable
-          "This Mac no longer offers the selected analysis root."
+      let%bind root = registered_root client ~root ~current in
+      (* Match the complete selected inventory before sending any drafts. *)
+      Studio_saved_project.open_for_analysis client ~root saved
     in
     Service.run
       client
       ~current
       ~open_context
       ~drafts:(workspace_drafts ~source_id ~active ~related)
-      ~input:(Semantic A.Analysis.Target.project))
+      ~input:(Semantic (A.Analysis.Target.project, Chatml)))
+;;
+
+let host_document client ~root ~environment ~current ~active =
+  let request =
+    Context.Open_request.create_host_document
+      ~root
+      ~member:active.path
+      ~default_environment:environment
+  in
+  analyze_document client ~current ~request ~active ~validate:(fun base ->
+    if same_bytes base active.baseline
+    then Ok ()
+    else failure Conflict "The selected host member differs from the editor backing.")
+;;
+
+let local_project_document runtime ~root ~saved ~environment ~current ~active =
+  let open Result.Let_syntax in
+  let%bind saved = observe_saved saved in
+  local runtime ~current (fun client ->
+    let%bind root = registered_root client ~root ~current in
+    let%bind context, _ = Studio_saved_project.open_for_analysis client ~root saved in
+    let%bind _ =
+      Eio.Cancel.protect (fun () ->
+        let expected = Context.Expected.of_view context in
+        Client.close_context client (Context.Close_request.create ~expected))
+    in
+    let%bind () = check current in
+    host_document client ~root:root.id ~environment ~current ~active)
 ;;
 
 let host selection ~current ~active ~related =
@@ -191,16 +273,9 @@ let host selection ~current ~active ~related =
   let client = Sources.authoring selection.sources in
   match selection.project with
   | None ->
-    let request =
-      Context.Open_request.create_host_document
-        ~root:selection.root.id
-        ~member:active.path
-        ~default_environment:None
-    in
-    analyze_document client ~current ~request ~active ~validate:(fun base ->
-      if same_bytes base active.baseline
-      then Ok ()
-      else failure Conflict "The selected host member differs from the editor backing.")
+    host_document client ~root:selection.root.id ~environment:None ~current ~active
+  | Some (_, _, environment) when is_chatmd active ->
+    host_document client ~root:selection.root.id ~environment ~current ~active
   | Some (project, target, environment) ->
     let open_context () =
       let%map capture =
@@ -219,7 +294,7 @@ let host selection ~current ~active ~related =
       ~current
       ~open_context
       ~drafts:(workspace_drafts ~source_id:(source_id ~namespace) ~active ~related)
-      ~input:(Semantic A.Analysis.Target.project)
+      ~input:(Semantic (A.Analysis.Target.project, Chatml))
 ;;
 
 let same_root (a : Sources.Read.Root.t) (b : Sources.Read.Root.t) =
@@ -250,8 +325,17 @@ let equal a b =
 let run scope ~current ~active ~related =
   match scope with
   | Local_document runtime -> local_document runtime ~current ~active
-  | Local_project { runtime; root; saved; _ } ->
-    local_project runtime ~root ~saved ~current ~active ~related
+  | Local_project { runtime; root; project; saved } ->
+    if is_chatmd active
+    then
+      local_project_document
+        runtime
+        ~root
+        ~saved
+        ~environment:project.environment
+        ~current
+        ~active
+    else local_project runtime ~root ~saved ~current ~active ~related
   | Host selected ->
     let open Result.Let_syntax in
     let%bind result = host selected ~current ~active ~related in

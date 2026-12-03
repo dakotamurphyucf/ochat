@@ -17,6 +17,11 @@ type access =
       -> P.Run_query.Request.t
       -> apply:((P.Run_query.View.t P.Page.t, P.Error.t) result -> unit)
       -> unit
+  ; lookup :
+      still_selected:(unit -> bool)
+      -> P.Run_query.Lookup_request.t
+      -> apply:((P.Run_query.Outcome.t, P.Error.t) result -> unit)
+      -> unit
   ; write :
       still_selected:(unit -> bool)
       -> P.Run_receipt.t C.Reconnect.Selected.write
@@ -78,6 +83,7 @@ type t =
   { owner : owner
   ; fresh : Fresh.t
   ; mutable page : observation option
+  ; mutable linked : P.Id.Run.t option
   ; mutable cursor : P.Page.Cursor.t option
   ; mutable reading : bool
   ; mutable epoch : int
@@ -95,6 +101,7 @@ type card =
   { view : P.Run_query.View.t
   ; manual : bool
   ; expanded : bool
+  ; linked : bool
   ; cancellation_requested : bool
   ; actions : action list
   }
@@ -124,6 +131,7 @@ let mount owner =
   { owner
   ; fresh = Fresh.mount owner.fresh
   ; page = None
+  ; linked = None
   ; cursor = None
   ; reading = false
   ; epoch = 0
@@ -136,6 +144,7 @@ let mount owner =
 let reset_page t =
   t.epoch <- t.epoch + 1;
   t.page <- None;
+  t.linked <- None;
   t.cursor <- None;
   t.expanded <- None
 ;;
@@ -202,8 +211,6 @@ let rec observe t access =
         Int.equal t.epoch epoch
         && Option.exists (snapshot t access) ~f:(fun current -> same_basis current basis)
       in
-      let page = { P.Page.Request.limit = 24; cursor = t.cursor } in
-      let query = P.Run_query.Request.create ~session:t.owner.reference ~page in
       let apply result =
         t.reading <- false;
         if still_selected ()
@@ -212,9 +219,27 @@ let rec observe t access =
           access.input.changed ());
         observe t access
       in
-      match query with
-      | Error failure -> apply (Error failure)
-      | Ok query -> access.read ~still_selected query ~apply)
+      match t.linked with
+      | Some run_id ->
+        let apply result =
+          apply
+            (Result.bind result ~f:(function
+               | P.Run_query.Outcome.Available view ->
+                 Ok { P.Page.items = [ view ]; next_cursor = None }
+               | Unavailable _ ->
+                 Error
+                   (P.Error.create
+                      Permission_denied
+                      ~message:"The linked Run is unavailable."
+                      ~retryable:false
+                      ())))
+        in
+        access.lookup ~still_selected { session = t.owner.reference; run_id } ~apply
+      | None ->
+        let page = { P.Page.Request.limit = 24; cursor = t.cursor } in
+        (match P.Run_query.Request.create ~session:t.owner.reference ~page with
+         | Error failure -> apply (Error failure)
+         | Ok query -> access.read ~still_selected query ~apply))
 ;;
 
 let page_value t scope =
@@ -230,6 +255,14 @@ let change_page t access cursor =
 
 let refresh t access = change_page t access None
 let latest t access = change_page t access None
+
+let reveal t access id =
+  reset_page t;
+  t.linked <- Some id;
+  t.expanded <- Some id;
+  observe t access;
+  access.input.changed ()
+;;
 
 let older t access =
   Option.iter
@@ -375,6 +408,7 @@ let present t access =
               { view
               ; manual = List.mem t.owner.manual view.run.id ~equal:P.Id.Run.equal
               ; expanded = Option.exists t.expanded ~f:(P.Id.Run.equal view.run.id)
+              ; linked = Option.exists t.linked ~f:(P.Id.Run.equal view.run.id)
               ; cancellation_requested = cancellation_requested access scope view.run
               ; actions = allowed_actions access scope view
               })
@@ -382,7 +416,7 @@ let present t access =
           Rows
             { cards
             ; has_older = Option.is_some page.next_cursor
-            ; has_latest = Option.is_some t.cursor
+            ; has_latest = Option.is_some t.cursor || Option.is_some t.linked
             }
       in
       page, start_block t access scope, Option.is_some (access.pending ())

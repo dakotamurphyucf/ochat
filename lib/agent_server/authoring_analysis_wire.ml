@@ -145,7 +145,7 @@ let diagnostic ~site ~related ~message ~checkpoint =
   result, message_truncated || related_truncated
 ;;
 
-let convert_diagnostics checked ~policy ~checkpoint ~convert =
+let convert_diagnostics checked ~policy ~checkpoint ~convert ~offer_repair =
   let page = Project.Diagnostic_projection.project checked ~policy ~checkpoint in
   let rec visit count reversed clipped = function
     | [] -> Ok (List.rev reversed, page.truncated || clipped)
@@ -157,6 +157,14 @@ let convert_diagnostics checked ~policy ~checkpoint ~convert =
       let native = Project.Diagnostic_projection.native projected in
       let%bind item, text_truncated =
         diagnostic ~site:primary ~related ~message:native.message ~checkpoint
+      in
+      let item =
+        match primary, native.member_replacement with
+        | Some site, Some replacement when offer_repair site ->
+          A.Diagnostic.with_member_repair item ~replacement
+          |> Result.ok
+          |> Option.value ~default:item
+        | _ -> item
       in
       visit
         (count + 1)
@@ -281,10 +289,20 @@ let failure_phase partial ~contexts ~identity =
   | Dependency -> Ok A.Analyze.Dependency
 ;;
 
-let result ~contexts ~identity ~capture ~checked ~snapshot ~policy ~convert ~checkpoint =
+let result
+      ~contexts
+      ~identity
+      ~capture
+      ~checked
+      ~snapshot
+      ~policy
+      ~convert
+      ~offer_repair
+      ~checkpoint
+  =
   let open Result.Let_syntax in
   let%bind diagnostics, truncated_diagnostics =
-    convert_diagnostics checked ~policy ~checkpoint ~convert
+    convert_diagnostics checked ~policy ~checkpoint ~convert ~offer_repair
   in
   match Project.Checked.status checked, snapshot with
   | Complete _, Some snapshot ->
@@ -321,7 +339,16 @@ let project_capture ~expected ~stamp =
   |> wire ~error:Error.Invalid_stamp
 ;;
 
-let project ~contexts ~expected ~stamp ~checked ~snapshot ~policy ~checkpoint =
+let project
+      ~contexts
+      ~expected
+      ~stamp
+      ~checked
+      ~snapshot
+      ~policy
+      ~diagnostic_repairs
+      ~checkpoint
+  =
   let open Result.Let_syntax in
   if
     (not
@@ -348,6 +375,7 @@ let project ~contexts ~expected ~stamp ~checked ~snapshot ~policy ~checkpoint =
       ~snapshot
       ~policy
       ~convert:(project_diagnostic ~contexts ~identity ~checkpoint)
+      ~offer_repair:(fun _ -> diagnostic_repairs)
       ~checkpoint)
 ;;
 
@@ -492,6 +520,7 @@ let document
       ~input_sources
       ~snapshot
       ~policy
+      ~diagnostic_repairs
       ~checkpoint
   =
   let open Result.Let_syntax in
@@ -530,5 +559,21 @@ let document
     in
     primary, related, Document.Projection.sites_truncated decorated
   in
-  result ~contexts ~identity ~capture ~checked ~snapshot ~policy ~convert ~checkpoint
+  let offer_repair site =
+    diagnostic_repairs
+    &&
+    match A.Site.projection site with
+    | Some (Authored_exact _) -> true
+    | None | Some (Approximate_declaration _ | External_origin _) -> false
+  in
+  result
+    ~contexts
+    ~identity
+    ~capture
+    ~checked
+    ~snapshot
+    ~policy
+    ~convert
+    ~offer_repair
+    ~checkpoint
 ;;

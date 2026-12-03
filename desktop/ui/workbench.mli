@@ -60,6 +60,9 @@ type context =
 type launcher_action =
   { id : Gpuio.Command.Id.t
   ; label : string
+  ; keywords : string list
+  ; content : action Gpuio.View.t
+  ; enabled : bool
   ; invoke : unit -> action
   }
 
@@ -96,7 +99,8 @@ val component
        (layout:Layout.t -> resources:Resources.registered -> action Gpuio.View.t option)
          Bonsai.Cont.t
   -> ?studio_expanded:bool Bonsai.Cont.t
-  -> ?launcher_actions:(context -> launcher_action list) Bonsai.Cont.t
+  -> ?launcher_actions:
+       (resources:Resources.registered -> context -> launcher_action list) Bonsai.Cont.t
   -> app:Gpuio_eio.App.t
   -> resources:Resources.t
   -> window:Gpuio_eio.App.Window.t

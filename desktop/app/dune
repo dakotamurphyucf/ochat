@@ -70,8 +70,11 @@
   mtime
   uri
   ochat.agent_session
+  ochat.chatmd
+  ochat.chatmd_source_input
   ochat.document_schema
   ochat.history_chatmd
+  ochat.recurrence_rules
   ochat.source
   agent_client
   agent_protocol
@@ -92,6 +95,7 @@
   studio_portable_project
   studio_publication
   studio_analysis_backend
+  studio_source_highlighting
   studio_testing_native
   studio_testing)
  (preprocess

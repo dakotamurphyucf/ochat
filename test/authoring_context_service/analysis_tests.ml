@@ -118,7 +118,12 @@ let analyzer ?(script_selection = None) owner env =
        |> Or_error.ok_exn)
 ;;
 
-let selected_build ?contract ?(check_identity_boundary = false) body =
+let selected_build
+      ?contract
+      ?(check_identity_boundary = false)
+      ?(replace = fun _ -> None)
+      body
+  =
   let module Fixtures = Chatml_project_build_tests.Fixtures in
   let module Support = Chatml_project_build_tests.Support in
   let fixture = Fixtures.make ?contract () in
@@ -126,16 +131,22 @@ let selected_build ?contract ?(check_identity_boundary = false) body =
   let sources =
     Chatml_prepared_program.sources (Build.prepared base)
     |> List.map ~f:(fun source ->
-      if Captured.Id.equal (Captured.id source) (Captured.id (Fixtures.main fixture))
-      then
+      let id = Captured.id source in
+      let contents =
+        if Captured.Id.equal id (Captured.id (Fixtures.main fixture))
+        then Some body
+        else replace id
+      in
+      match contents with
+      | None -> source
+      | Some contents ->
         Captured.create
-          (Captured.id source)
-          ~contents:body
+          id
+          ~contents
           ~expected_digest:None
           ~max_bytes:None
           ~checkpoint:ignore
-        |> Or_error.ok_exn
-      else source)
+        |> Or_error.ok_exn)
   in
   let build =
     Build.Effective.recompose
@@ -185,6 +196,88 @@ let selected_build ?contract ?(check_identity_boundary = false) body =
     |> ok
   in
   build, selected
+;;
+
+let%expect_test "only a negotiated, exact miss of one configured export offers a repair" =
+  let analyze ~feature ?replace body =
+    let _, selected = selected_build ?replace body in
+    let selection =
+      Selection.Policy.create
+        ~select_script:
+          (fun
+            ~original_actor:_ ~actor:_ ~current:_ ~parsed:_ ~declaration:_ ~metadata:_ ->
+          Some selected)
+    in
+    let contents =
+      sprintf {|<script id="s" language="chatml" kind="tool">%s</script>|} body
+    in
+    Foundation_tests.with_supplied_owner
+      ~contents
+      ~result_bytes:65536
+      ~extra_features:
+        (if feature then [ P.Authoring.Features.diagnostic_repairs ] else [])
+      ~analysis_policy:
+        (Service_tests.analysis_policy
+           ~compilation:
+             { Chatml_compilation.wall_seconds = 10.; max_source_bytes = 512 * 1024 }
+           ())
+      (fun owner actor connection expected env ->
+         let semantic = analyzer ~script_selection:(Some selection) owner env in
+         let request =
+           A.Analyze.Request.create
+             ~context:expected
+             ~target:(A.Target.selected_script "s" |> ok)
+           |> ok
+         in
+         let result = Analyze.analyze semantic ~actor ~connection request |> ok in
+         contents, A.Analyze.to_json result |> A.Analyze.of_json |> ok)
+  in
+  let inspect (contents, result) =
+    match result with
+    | A.Analyze.Failed { diagnostics = [ diagnostic ]; _ } ->
+      (match A.Diagnostic.repair diagnostic with
+       | None -> print_endline "diagnostic only"
+       | Some repair ->
+         let range = A.Diagnostic.Repair.range repair in
+         let source = A.Byte_range.source range in
+         let start = A.Byte_range.start_byte range in
+         let stop = A.Byte_range.end_byte range in
+         let replacement = A.Diagnostic.Repair.replacement repair in
+         printf
+           "%s: %s → %s\n"
+           (Captured.Id.relative_path (P.Authoring.Source.id source))
+           (String.sub contents ~pos:start ~len:(stop - start))
+           replacement)
+    | A.Analyze.Complete { diagnostics = []; _ } -> print_endline "checked clean"
+    | _ -> failwith "unexpected configured export analysis result"
+  in
+  let typo = "let main input = let ignored = Imported.valu in Task.pure(input)" in
+  inspect (analyze ~feature:true typo);
+  inspect (analyze ~feature:false typo);
+  let replace id =
+    match Captured.Id.package_namespace id, Captured.Id.relative_path id with
+    | "lib", "src/util.chatml" -> Some "let value = 1;; let valud = 2"
+    | "lib", "src/util.chatmli" -> Some "val value : int;; val valud : int"
+    | _ -> None
+  in
+  inspect (analyze ~feature:true ~replace typo);
+  inspect
+    (analyze
+       ~feature:true
+       "let main input = let row = { value = 1 } in let ignored = row.valu in \
+        Task.pure(input)");
+  inspect
+    (analyze
+       ~feature:true
+       "let main input = let ignored = Imported.value in Task.pure(input)");
+  [%expect
+    {|
+    draft.chatmd: valu → value
+    diagnostic only
+    diagnostic only
+    diagnostic only
+    checked clean
+    |}]
 ;;
 
 let selected_assistance owner selection =
