@@ -125,3 +125,18 @@
   ochat.chatml_source
   studio_workspace_files)
  (preprocess (pps ppx_jane)))
+
+(library
+ (name studio_publication)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modules studio_publication)
+ (libraries
+  core
+  ochat.agent_client
+  ochat.agent_protocol
+  ochat.chatml_project
+  ochat.chatml_source
+  studio_workspace_files
+  studio_portable_project
+  studio_testing)
+ (preprocess (pps ppx_jane)))

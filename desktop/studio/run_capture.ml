@@ -98,6 +98,28 @@ let route t ~authoring ~limits =
     | Script selector -> Developer.Route.document_script ~limits ~expected ~selector)
 ;;
 
+let open_checked authoring ~request ~selection ~target ~entrypoint ~verify =
+  let open Result.Let_syntax in
+  let%bind context = Agent_client.Authoring.open_context authoring request in
+  let retained = ref false in
+  Exn.protect
+    ~finally:(fun () ->
+      if not !retained
+      then
+        Eio.Cancel.protect (fun () ->
+          let expected = Context.Expected.of_view context in
+          ignore
+            (Agent_client.Authoring.close_context
+               authoring
+               (Context.Close_request.create ~expected)
+             : (_, _) result)))
+    ~f:(fun () ->
+      let%bind () = verify authoring context in
+      let%map opened = create ~authoring ~context ~selection ~target ~entrypoint in
+      retained := true;
+      opened)
+;;
+
 let close t =
   Agent_client.Authoring.close_context
     t.authoring

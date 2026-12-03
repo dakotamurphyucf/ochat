@@ -152,28 +152,13 @@ let disconnected t ~connection =
 
 let open_capture_checked t ~request ~selection ~target ~entrypoint ~verify =
   with_lock t (fun () ->
-    let open Result.Let_syntax in
-    let authoring = t.endpoint.authoring in
-    let%bind context = Agent_client.Authoring.open_context authoring request in
-    let retained = ref false in
-    Exn.protect
-      ~finally:(fun () ->
-        if not !retained
-        then
-          Eio.Cancel.protect (fun () ->
-            let expected = Context.Expected.of_view context in
-            ignore
-              (Agent_client.Authoring.close_context
-                 authoring
-                 (Context.Close_request.create ~expected)
-               : (_, _) result)))
-      ~f:(fun () ->
-        let%bind () = verify authoring context in
-        let%map capture =
-          Run_capture.create ~authoring ~context ~selection ~target ~entrypoint
-        in
-        retained := true;
-        capture))
+    Run_capture.open_checked
+      t.endpoint.authoring
+      ~request
+      ~selection
+      ~target
+      ~entrypoint
+      ~verify)
 ;;
 
 let open_capture t ~request ~selection ~target ~entrypoint =
