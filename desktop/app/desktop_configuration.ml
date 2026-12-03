@@ -137,7 +137,13 @@ let current_observation t access =
     (* A published option may cease to be valid as soon as an operation can
        produce more history. Keep the exact readback facts while it refreshes. *)
     let options =
-      Option.map observation.options ~f:(fun options -> { options with choices = None })
+      Option.bind observation.options ~f:(fun options ->
+        P.Session_configuration_options.create
+          ~generation:options.generation
+          ~revision:options.revision
+          ~choices:None
+          ~readiness:options.readiness
+        |> Result.ok)
     in
     Some { observation with options })
 ;;
