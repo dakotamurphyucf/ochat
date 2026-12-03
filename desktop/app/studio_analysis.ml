@@ -100,7 +100,7 @@ let request documents ~scope ~authority_epoch ~authority_current =
   }
 ;;
 
-let equal_observation a b =
+let equal_observation (a : observation) (b : observation) =
   phys_equal a.tab b.tab
   && Value.Guard.equal a.guard b.guard
   && P.Authoring.Source.equal a.baseline b.baseline
@@ -136,7 +136,7 @@ let stale =
   P.Error.create Interrupted ~message:"The editor selection changed." ~retryable:false ()
 ;;
 
-let snapshot observation =
+let snapshot (observation : observation) =
   let value =
     await_effect (Native.read (Tab.document observation.tab))
     |> Result.ok
@@ -149,7 +149,7 @@ let snapshot observation =
   |> Result.of_option ~error:stale
 ;;
 
-let member observation value =
+let member (observation : observation) value =
   let editor_revision =
     Value.Guard.revision observation.guard
     |> Gpuio.Text_input.Revision.to_int64

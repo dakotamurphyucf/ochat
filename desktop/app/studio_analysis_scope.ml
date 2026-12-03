@@ -252,5 +252,10 @@ let run scope ~current ~active ~related =
   | Local_document runtime -> local_document runtime ~current ~active
   | Local_project { runtime; root; saved; _ } ->
     local_project runtime ~root ~saved ~current ~active ~related
-  | Host selected -> host selected ~current ~active ~related
+  | Host selected ->
+    let open Result.Let_syntax in
+    let%bind result = host selected ~current ~active ~related in
+    let%bind () = Runtime.verify selected.runtime in
+    let%map () = check current in
+    result
 ;;
