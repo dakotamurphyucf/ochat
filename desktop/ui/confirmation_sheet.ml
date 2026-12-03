@@ -134,7 +134,10 @@ let create_with_content
        ; Shadows [ shadow ]
        ; Max_width
            (Length.percent_exn
-              (if compact && not (host_access || promote_cancel || fixed_actions)
+              (if
+                 compact
+                 && not
+                      (host_access || promote_cancel || fixed_actions || compact_decision)
                then 92.
                else 100.))
        ; Max_height (Length.percent_exn (if compact && not host_access then 95. else 85.))
