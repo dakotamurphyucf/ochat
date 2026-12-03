@@ -131,6 +131,27 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals, *, cli, named
         wait_for("Signed out on this runtime.")
         press(mac, child, "Done")
 
+    def verified_named_authority():
+        return (session.find(mac, "Verified", "AXStaticText")
+                and session.find(mac, named.server, "AXGroup")
+                and session.find(mac, f"{named_fixture.PRINCIPAL} · {named_fixture.AUTHENTICATION}",
+                                 "AXGroup")
+                and session.find(mac, "Read and write", "AXGroup")
+                and named.paired_in(env["HOME"]))
+
+    def reverified_named_authority():
+        refusals = (
+            "Host identity changed", "Authenticated account changed",
+            "The saved runtime approval changed.", "The runtime did not accept this account.",
+            "The saved profiles changed. Reopen Runtime hosts before trying again.",
+            "Saved profiles are being updated. Try again.", "Saved profiles are unavailable.",
+            "Could not verify the runtime. Check the endpoint and try again.",
+        )
+        for refusal in refusals:
+            if session.transcript_contains(mac, refusal):
+                raise RuntimeError(f"Named host reconnect refused: {refusal}")
+        return verified_named_authority()
+
     try:
         session.connect_local(mac, child, workspace, definition, expected="New session")
         if named is None:
@@ -149,12 +170,7 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals, *, cli, named
             press(mac, child, "Confirm pairing")
             session.wait(
                 lambda: session.focused(mac, named_fixture.HOST, "AXButton")
-                and session.find(mac, "Verified", "AXStaticText")
-                and session.find(mac, named.server, "AXGroup")
-                and session.find(mac, f"{named_fixture.PRINCIPAL} · {named_fixture.AUTHENTICATION}",
-                                 "AXGroup")
-                and session.find(mac, "Read and write", "AXGroup")
-                and named.paired_in(env["HOME"]),
+                and verified_named_authority(),
                 "verified writable host authority saved to the paired profile", child,
             )
             wait_for(f"Provider credentials stay on {named_fixture.HOST}.")
@@ -219,9 +235,26 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals, *, cli, named
         wait_for("Turn completed")
         if named is not None:
             assert (first.number, second.number) == (1, 2), "Unexpected named provider admissions"
+            assert arrivals.empty(), "The named provider received an unexpected request"
+            wire = {
+                "heldWireModel": first.body["model"],
+                "heldWireReasoningEffort": first.body["reasoning"]["effort"],
+                "nextWireModel": second.body["model"],
+                "nextWireReasoningEffort": second.body["reasoning"]["effort"],
+                "effectiveCaptureUnchangedOnSave": True, "providerCallsDuringSave": 0,
+                "namedProviderRequests": second.number, "namedProviderVerifiedSyntheticBearer": True,
+            }
+            write_json(root / "named-settings-wire.json", wire)
             if wide:
                 press(mac, child, "Close inspector")
             open_shortcut(mac, child, f"Open runtime: {named_fixture.HOST}", dimensions[0])
+            wait_for("Reconnect to verify access to this saved runtime.")
+            assert not session.find(mac, "Manage provider", "AXButton")
+            assert not session.find(mac, "Sign out…", "AXButton")
+            capture("named-provider-requires-verification")
+            press(mac, child, "Reconnect")
+            session.wait(reverified_named_authority,
+                         "fresh verification of the same saved host and provider authority", child)
             wait_for(f"Provider credentials stay on {named_fixture.HOST}.")
             sign_out(check_focus=True)
             library_on(named_fixture.HOST)
@@ -243,13 +276,10 @@ def drive(binary, output, dimensions, sandbox, endpoint, arrivals, *, cli, named
                 "requestedContentSize": list(dimensions), "windowDimensions": captures,
                 "namedHost": named_fixture.HOST, "namedProfile": named_fixture.PROFILE,
                 "persistedWritableHostAuthority": True,
+                "namedHostReverifiedForSignOut": True,
                 "providerStatusBeforeAndAfterHostLogout": True,
-                "heldWireModel": MODEL_A, "heldWireReasoningEffort": "low",
-                "nextWireModel": MODEL_A, "nextWireReasoningEffort": "high",
-                "effectiveCaptureUnchangedOnSave": True, "providerCallsDuringSave": 0,
-                "namedProviderRequests": 2,
-                "namedProviderVerifiedSyntheticBearer": True,
                 "sameOriginDraftAndFocus": True, "independentEmbeddedDraft": True,
+                **wire,
             }
         if not wide:
             open_details()
