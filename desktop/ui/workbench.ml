@@ -553,7 +553,7 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
      @ Option.to_list extra.runtime)
 ;;
 
-let launcher_header resources ~compact ~dismiss =
+let launcher_close resources ~compact ~dismiss =
   let close_size = if compact then 44. else 36. in
   let close_style =
     Style.merge
@@ -569,22 +569,12 @@ let launcher_header resources ~compact ~dismiss =
           ]
       ]
   in
-  let close =
-    View.button_with_content
-      ~style:close_style
-      ~accessible_name:"Close command launcher"
-      ~on_click:dismiss
-      (Resources.toolbar_glyph resources Close ~fallback:"×")
-    |> Or_error.ok_exn
-  in
-  View.row
-    ~style:(style [ Align_items Center; Gap (px 8.); Padding_left (px 5.) ])
-    [ Resources.icon resources Search ~size:15. ~color:(Theme.color Accent) ()
-    ; View.row
-        ~style:(style [ Grow 1.; Min_width (px 0.) ])
-        [ Theme.text ~size:13. ~weight:630 ~tone:Primary "Commands" ]
-    ; close
-    ]
+  View.button_with_content
+    ~style:close_style
+    ~accessible_name:"Close command launcher"
+    ~on_click:dismiss
+    (Resources.toolbar_glyph resources Close ~fallback:"×")
+  |> Or_error.ok_exn
 ;;
 
 let launcher resources layout commands ~actions ~dismiss =
@@ -610,7 +600,7 @@ let launcher resources layout commands ~actions ~dismiss =
   in
   let appearance =
     Command_palette.Appearance.create
-      ~popup_width:(if compact then Float.max 1. (Layout.width layout -. 28.) else 530.)
+      ~popup_width:(Float.clamp_exn (Layout.width layout -. 28.) ~min:1. ~max:490.)
       ~row_height:(if compact then 44. else 42.)
       ~max_visible_rows:8
       ~popup_style:(style [ solid Theme.panel; Border_color (rgb 0x515064); Radius 16. ])
@@ -619,14 +609,39 @@ let launcher resources layout commands ~actions ~dismiss =
       ()
     |> Or_error.ok_exn
   in
-  let panel =
-    style [ Border_width 1.; Border_color (rgb 0x515064) ]
+  let field_style =
+    style
+      [ Min_height (px 44.)
+      ; Padding_left (px 12.)
+      ; Padding_right (px 12.)
+      ; solid Theme.canvas
+      ; Border_width 2.
+      ; Border_color (rgb 0x515064)
+      ; Radius 10.
+      ; Font_size 16.
+      ; Font_weight 520
+      ]
     |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
+  in
+  let query_chrome =
+    View.palette_query_chrome
+      ~leading:(Resources.icon resources Search ~size:15. ~color:(Theme.color Accent) ())
+      ~trailing:(launcher_close resources ~compact ~dismiss)
+      ~row_style:
+        (style
+           [ Gap (px 8.)
+           ; Padding_left (px 8.)
+           ; Padding_top (px 5.)
+           ; Padding_bottom (px 5.)
+           ])
+      ~field_style
+      ()
+    |> Or_error.ok_exn
   in
   let view =
     View.command_palette
       ~key:(key "command-palette")
-      ~style:panel
+      ~style:(style [ Border_width 1.; Border_color (rgb 0x515064) ])
       ~config
       ~appearance
       ~on_dismiss:(fun _ -> dismiss ())
@@ -634,7 +649,7 @@ let launcher resources layout commands ~actions ~dismiss =
   in
   View.with_palette_content
     view
-    ~header:(launcher_header resources ~compact ~dismiss)
+    ~query_chrome
     ~items:(List.map actions ~f:(fun action -> action.id, action.content))
     ()
   |> Or_error.ok_exn

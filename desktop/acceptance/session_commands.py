@@ -1,11 +1,11 @@
 """Drive the shared commands via the retained native composer and launcher."""
 
 from conversation_find import close_inspector
-from inspector import selected
+from inspector import TAB, selected
 from session import (RETURN, connect_local, create_saved, dock_quit, enabled_button, field_equals,
                      focused, launch, retained, send_message, set_field, setup_run, stop_owned,
                      transcript_contains)
-from smoke import COMMAND, KEY_ESCAPE, KEY_K, TITLE, find, wait
+from smoke import COMMAND, KEY_ESCAPE, KEY_K, TITLE, enabled, find, wait
 
 SESSION = "Review the selected preview"
 MESSAGE = "Message"
@@ -17,6 +17,7 @@ QUERY = "PreviewCaseSensitive"
 SELECTED_TEXT = "Account=AcmeNorth"
 SELECTION = (5, len(SELECTED_TEXT))
 IDLE_CANCEL = "There is no cancellable foreground operation."
+IDLE_CANCEL_LABEL = f"Cancel current operation. {IDLE_CANCEL}"
 
 
 def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
@@ -63,7 +64,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
             selection.set(field, *SELECTION)
 
         press("Session commands")
-        wait(lambda: transcript_contains(mac, f"Cancel current operation. {IDLE_CANCEL}")
+        wait(lambda: transcript_contains(mac, IDLE_CANCEL_LABEL)
              and find(mac, "Session details and model", "AXButton"),
              "available and unavailable scoped commands", child)
         capture("composer-commands")
@@ -112,11 +113,14 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         panel_key(mac, KEY_ESCAPE)
         assert arrivals.empty(), "A slash command reached the provider"
 
-        def search_launcher():
+        def open_launcher():
             panel_key(mac, KEY_K, COMMAND)
             wait(lambda: focused(mac, LAUNCHER, "AXComboBox")
                  and enabled_button(mac, CLOSE_LAUNCHER),
                  "focused native command search and its Close button", child)
+
+        def search_launcher():
+            open_launcher()
             for key in (3, 34, 45, 2):  # f i n d
                 panel_key(mac, key)
             wait(lambda: field_equals(mac, LAUNCHER, "AXComboBox", "find")
@@ -130,6 +134,10 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         capture("launcher-commands")
         with retained(mac, mac.wait_find(TITLE, CLOSE_LAUNCHER, "AXButton")) as button:
             x, y, width, height = element_rect(mac, button)
+        with retained(mac, mac.wait_find(TITLE, LAUNCHER, "AXComboBox")) as query:
+            query_x, query_y, query_width, query_height = element_rect(mac, query)
+        assert query_width > 100 and query_x + query_width <= x
+        assert abs((query_y + query_height / 2) - (y + height / 2)) <= 3
         assert width > 0 and height > 0, "Launcher Close has no pointer bounds"
         point = (x + width / 2, y + height / 2)
         mouse.check_owner(point)
@@ -141,6 +149,35 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
              "pointer Close returns to the intact composer", child)
         with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
             selection.expect(field, SELECTED_TEXT, *SELECTION)
+
+        open_launcher()
+        for key in (8, 0, 45, 8, 14, 37):  # c a n c e l
+            panel_key(mac, key)
+
+        def disabled_cancel_result():
+            with retained(mac, mac.find(TITLE, IDLE_CANCEL_LABEL, "AXStaticText")) as row:
+                if not row or enabled(mac, row):
+                    return False
+                _, _, width, height = element_rect(mac, row)
+                return width > 0 and height > 0
+
+        wait(lambda: field_equals(mac, LAUNCHER, "AXComboBox", "cancel")
+             and disabled_cancel_result(), "the disabled Cancel result and its reason", child)
+        capture("launcher-disabled-command")
+        panel_key(mac, RETURN)
+        panel_key(mac, TAB)
+        wait(lambda: focused(mac, CLOSE_LAUNCHER, "AXButton")
+             and field_equals(mac, LAUNCHER, "AXComboBox", "cancel")
+             and disabled_cancel_result(),
+             "Return leaves the disabled result in the palette and Tab reaches Close", child)
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: not find(mac, LAUNCHER, "AXComboBox")
+             and focused(mac, MESSAGE, "AXTextArea")
+             and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
+             "Escape from the inline Close restores the original composer", child)
+        with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
+            selection.expect(field, SELECTED_TEXT, *SELECTION)
+        assert arrivals.empty(), "The disabled launcher command reached the provider"
 
         search_launcher()
         panel_key(mac, RETURN)
@@ -164,6 +201,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         assert child.wait(timeout=20) == 0
         return {"contentSize": list(dimensions), "realEmbedded": True, "launcher": True,
                 "launcherCloseRestoredSelection": True,
+                "inlineLauncherRowAndKeyboardDismissal": True,
+                "disabledLauncherQueryPreservedDraft": True,
                 "draftAndSelectionRetained": True, "commandArgumentExact": True,
                 "unavailableVisible": True, "literalMultiline": True,
                 "selectedCancellation": True, "providerCalls": 1}
