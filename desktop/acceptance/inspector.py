@@ -103,7 +103,7 @@ def verify_header(mac, child, run_dir, arrivals, dimensions, pin):
         }
         screenshot(mac, run_dir / f"header-{activity.lower().replace(' ', '-')}.png", title=TITLE)
 
-    capture("Ready")
+    wait(lambda: find(mac, "Stopped", "AXStaticText"), "the new session before its first send", child)
     stream = send_message(mac, child, arrivals, "Review the workspace with the permitted file tool.")
     capture("Running")
     stream.perform(lambda request: request.read_workspace())
@@ -113,6 +113,7 @@ def verify_header(mac, child, run_dir, arrivals, dimensions, pin):
     wait(lambda: enabled_button(mac, "Cancel operation"), "cancel the exact held tool operation", child)
     mac.press(TITLE, "Cancel operation")
     wait(lambda: find(mac, "Turn cancelled"), "the authoritative tool-turn cancellation", child)
+    capture("Ready")
     return {"contentSize": list(measured), "activities": activities}
 
 
@@ -348,12 +349,6 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None, 
             wait(lambda: identity(mac, "prv_") == pin and identity(mac, "ses_") == session,
                  "the authorized first session and pin after remount", child)
 
-        if not context:
-            press_tab(mac, "Details")
-            wait(lambda: enabled_button(mac, "Start stopped session"),
-                 "start the exact newly created session", child)
-            mac.press(TITLE, "Start stopped session")
-            wait(lambda: enabled_button(mac, "Stop session"), "the started session readback", child)
         mac.press(TITLE, CLOSE)
         set_field(mac, "Message", "AXTextArea", "")
         wait(lambda: field_equals(mac, "Message", "AXTextArea", ""), "cleared fixture draft", child)
