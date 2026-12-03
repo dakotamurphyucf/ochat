@@ -12,7 +12,7 @@ import {
 } from "../scripts/framework-inventory.mjs";
 import { createPlan } from "../scripts/framework-shards.mjs";
 
-const root = { path: "dune", text: "(dirs :standard \\ website scratch)" };
+const root = { path: "dune", text: "(dirs :standard .github \\ website scratch)\n(data_only_dirs .github)" };
 function files(text, owner = "test/example") {
   return [root, { path: `${owner}/dune`, text }];
 }
@@ -28,6 +28,7 @@ test("inventory includes normal alias owners in every layer, including an explic
       "test/a",
       "test/fixture",
       "bench",
+      ".github/x",
       "website/x",
       "scratch/x",
     ].map((owner) => ({
@@ -234,6 +235,12 @@ test("inventory rejects traversal changes and malformed or duplicate sources", (
   assert.throws(() =>
     inventoryFromFiles([
       { ...root, text: "(dirs :standard \\ website scratch test)" },
+    ]),
+  );
+  assert.throws(() => inventoryFromFiles([{ ...root, text: root.text.split("\n")[0] }]));
+  assert.throws(() =>
+    inventoryFromFiles([
+      { ...root, text: root.text.replace("data_only_dirs .github", "data_only_dirs test") },
     ]),
   );
   assert.throws(() => inventoryFromFiles([{ ...root, text: "" }]));

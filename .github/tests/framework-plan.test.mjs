@@ -26,7 +26,7 @@ function withRepository(f) {
     git("config", "user.email", "fixture@example.invalid");
     git("config", "commit.gpgsign", "false");
     git("config", "core.hooksPath", path.join(root, "no-hooks"));
-    write("dune", "(dirs :standard \\ website scratch)\n");
+    write("dune", "(dirs :standard .github \\ website scratch)\n(data_only_dirs .github)\n");
     const owners = [
       "chatml_git_host",
       ...Array.from({ length: 7 }, (_, i) => `suite-${i}`),

@@ -217,6 +217,9 @@ function hasNormalAlias(stanzas) {
   );
 }
 
+// The root Dune stanzas verified below exclude these paths from alias discovery.
+const outsideNormalTraversal = /^(\.github|website|scratch)\//;
+
 /** Inventory normal direct alias owners, while auditing every tracked Dune file.
  * @param {{path: string, text: string}[]} files */
 export function inventoryFromFiles(files) {
@@ -224,6 +227,7 @@ export function inventoryFromFiles(files) {
   const directories = new Set(),
     owners = new Set();
   let rootSeen = false;
+  let ciDataOnlySeen = false;
   for (const file of files) {
     assert.ok(
       typeof file.path === "string" &&
@@ -231,7 +235,7 @@ export function inventoryFromFiles(files) {
         file.path.split("/").every((part) => part !== "." && part !== ".."),
       "Unsafe Dune source path",
     );
-    if (/^(website|scratch)\//.test(file.path)) continue;
+    if (outsideNormalTraversal.test(file.path)) continue;
     const owner = path.posix.dirname(file.path);
     assert.ok(!directories.has(owner), "Duplicate Dune source owner");
     directories.add(owner);
@@ -244,11 +248,19 @@ export function inventoryFromFiles(files) {
       if (owner === "." && stanza[0] === "dirs") {
         assert.deepEqual(
           stanza,
-          ["dirs", ":standard", "\\", "website", "scratch"],
+          ["dirs", ":standard", ".github", "\\", "website", "scratch"],
           "Root Dune traversal changed; review normal coverage",
         );
         assert.ok(!rootSeen, "Duplicate root Dune traversal");
         rootSeen = true;
+      } else if (owner === "." && stanza[0] === "data_only_dirs") {
+        assert.deepEqual(
+          stanza,
+          ["data_only_dirs", ".github"],
+          "Unexpected data-only directories",
+        );
+        assert.ok(!ciDataOnlySeen, "Duplicate root data-only directories");
+        ciDataOnlySeen = true;
       } else {
         assert.ok(
           !restricted.has(stanza[0]),
@@ -263,7 +275,7 @@ export function inventoryFromFiles(files) {
     checkNormalClosure(stanzas, file.path);
     if (hasNormalAlias(stanzas)) owners.add(owner);
   }
-  assert.ok(rootSeen, "Missing authoritative root Dune traversal");
+  assert.ok(rootSeen && ciDataOnlySeen, "Missing authoritative root Dune traversal");
   return [...owners].sort().map((id) => ({ id, alias: `@@${id}/runtest` }));
 }
 
@@ -293,7 +305,7 @@ export function discoverInventory(root = ".") {
   const inventory = inventoryFromFiles(files);
   const owners = new Set(inventory.map(({ id }) => id));
   for (const name of tracked) {
-    if (/^(website|scratch)\//.test(name)) continue;
+    if (outsideNormalTraversal.test(name)) continue;
     // Cram files can introduce runtest aliases without a Dune file in their own
     // directory. Require an explicit normal owner so the plan cannot omit them.
     if (name.endsWith(".t"))
