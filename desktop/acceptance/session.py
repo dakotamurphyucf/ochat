@@ -340,7 +340,7 @@ def exercise_alternate_create_rejection(mac, child, run_dir):
     if find(mac, attempted, "AXButton"):
         raise RuntimeError("The host catalog admitted the unavailable alternate definition")
     mac.press(TITLE, NAME)
-    wait(lambda: transcript_contains(mac, "Pinned agent definition") and transcript_contains(mac, "workspace-ok"),
+    wait(lambda: transcript_contains(mac, "Pinned agent definition") and transcript_contains(mac, HELD_MESSAGE),
          "the original session after the alternate source rejection", child)
 
 
@@ -591,7 +591,9 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         connect_local(mac, restored, restore_workspace, restore_definition)
         mac.press(TITLE, NAME)
         wait(lambda: find(mac, "Message", "AXTextArea"), "the reattached retained session", restored)
-        wait(lambda: transcript_contains(mac, "workspace-ok"), "the restored same-session transcript", restored)
+        # Native transcript rows outside the restored viewport need not be mounted.
+        # This original authored message is in the visible, retained tail.
+        wait(lambda: transcript_contains(mac, HELD_MESSAGE), "the restored same-session transcript", restored)
         wait(lambda: transcript_contains(mac, "Pinned agent definition"), "the retained definition identity", restored)
         if pressure:
             wait(lambda: transcript_contains(mac, "Workspace wsi_"), "the exact retained workspace identity", restored)
@@ -639,7 +641,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
         finally:
             stop_owned(catalog_check)
     return {"contentSize": list(dimensions), "unicodeSubmit": True, "ownedWindowReopen": True,
-            "streamFailurePreservesDraft": True,
+            "streamFailurePreservesDraft": True, "gracefulStopPreservesActive": True,
+            "explicitRestartWithoutInference": True,
             "scopedTool": True, "exactCancel": True, "lateCompletionRejected": True,
             "draftRetained": True, "windowlessSafeQuit": True, "unsentDraftQuit": True, "confirmedActiveQuit": True,
             "durableReattach": True, "distinctRuntimeSelection": not pressure,

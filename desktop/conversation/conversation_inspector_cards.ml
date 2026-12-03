@@ -234,7 +234,11 @@ let detail_rows ~resources ~activity = function
           [ identified
               ~label:"Session"
               (P.Id.Session.to_string facts.session)
-              (Theme.text ~size:13.5 ~weight:660 "Session state")
+              (View.row
+                 ~style:(style [ Align_items Center; Gap (px 6.) ])
+                 [ Resources.icon resources Power ~size:13. ~color:(Theme.color Muted) ()
+                 ; Theme.text ~size:13.5 ~weight:660 "Session controls"
+                 ])
           ; row "Attachment" (Details.Access.label facts.access)
           ; row "Lifecycle" lifecycle
           ; row "Activity" activity
