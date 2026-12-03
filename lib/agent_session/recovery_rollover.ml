@@ -9,7 +9,33 @@ let revision_json revision = `Number (Int64.to_string revision)
 let invalid message = Error (P.Error.invalid_request message)
 let conflict message = Error (P.Error.create Conflict ~message ~retryable:true ())
 
-module Checkpoint = Recovery_rollover_checkpoint
+module Checkpoint = struct
+  include Recovery_rollover_checkpoint
+
+  type authored_note =
+    { opportunity : P.Id.Operation.t
+    ; selection : Recovery_notes.Catalog.selection
+    ; owner : P.Id.Operation.t
+    ; principal : P.Id.Principal.t
+    ; invocation : P.Id.Invocation.t
+    ; attempt_ordinal : int64
+    }
+
+  let authored_note checkpoint =
+    match recipe checkpoint with
+    | Owner_selection _ | Canonical_only _ -> None
+    | Authored proof ->
+      Option.map proof.soft_note ~f:(fun note ->
+        { opportunity = note.opportunity
+        ; selection = note.created
+        ; owner = proof.operation
+        ; principal = proof.principal
+        ; invocation = proof.invocation
+        ; attempt_ordinal = proof.attempt_ordinal
+        })
+  ;;
+end
+
 module Opportunity = Recovery_checkpoint_opportunity
 module Expected = Checkpoint.Expected
 
