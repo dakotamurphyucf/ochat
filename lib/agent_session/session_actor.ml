@@ -61191,10 +61191,14 @@ let recovery_share_witness observe =
 let recovery_share_management ?(publication = false) t ~access ~check_owner =
   let open Result.Let_syntax in
   let%bind owner = recovery_share_owner t ~check_owner ~publication in
-  let%bind principal, attachment_id =
-    Recovery_note_access.check_management access t.state ~owner
+  let%bind actor, attachment_id = Recovery_note_access.check_management access t.state ~owner in
+  let principal = (Operator_authorization.principal actor).id in
+  let%map () =
+    match t.state.spec.protocol with
+    | { execution_host = Embedded; liveness = Process_bound; _ } ->
+      require_recovery_window_owner t ~actor ~attachment_id
+    | _ -> require_recovery_owner_writer t ~principal ~attachment_id
   in
-  let%map () = require_recovery_owner_writer t ~principal ~attachment_id in
   owner, principal
 ;;
 

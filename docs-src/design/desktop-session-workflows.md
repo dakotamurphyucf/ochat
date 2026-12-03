@@ -210,9 +210,10 @@ A session owner with the host’s grant-management permission can use
 recipient and set an expiry. **Share exact revision** delivers a private
 reference to that recipient. **Revoke share** withdraws future access.
 If the outcome is uncertain, **Check note receipt** uses the original
-request against the same verified session. An ordinary borrowed writer or
-reader can use available read controls; sharing and revocation require an
-eligible owner attachment.
+request against the same verified session. On durable Embedded, the original
+authenticated local session creator can share or revoke through a live owner
+attachment. An ordinary borrowed writer or reader can use the read controls
+their host permits.
 
 ## Codex comparison and open decisions
 

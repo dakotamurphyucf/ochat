@@ -9,6 +9,8 @@ module Fixture = Crash_recovery_fixture
 module Config = Support.Config_fixture
 module Temp = Support.Temporary_environment
 module Wire = P.Recovery_rollover_control
+module Share = P.Recovery_note_share_control
+module Delivery = P.Recovery_note_delivery_control
 
 let ok = Fixture.protocol_ok
 let require = Fixture.require
@@ -18,7 +20,8 @@ let features =
   [ P.Recovery_query.Features.windows
   ; Wire.feature
   ; P.Recovery_note_read.feature
-  ; P.Recovery_note_share_control.feature
+  ; Share.feature
+  ; Delivery.feature
   ]
 ;;
 
@@ -161,10 +164,21 @@ let durable env daemon_options recovery_capacity options =
         P.Recovery_query.Enable.
           { session = reference; attachment_id; expected_generation = session.generation }
       in
+      let share_source attachment_id =
+        Share.Source.create
+          reference
+          ~attachment_id
+          ~expected_generation:session.generation
+        |> ok
+      in
+      let inspect connection attachment_id =
+        Client.Note_shares.inspect connection (share_source attachment_id) ()
+      in
       let ordinary =
         attachment connection session.id ~mode:Read_write ~name:"ordinary-local-writer"
       in
       expect_error (Client.enable connection (request ordinary)) Permission_denied;
+      expect_error (inspect connection ordinary) Permission_denied;
       check_declared_daemon_denied connection ~server_id:initialized.server_id options;
       let fake =
         Operator_authorization.durable_local
@@ -178,7 +192,8 @@ let durable env daemon_options recovery_capacity options =
         let writer =
           attachment other session.id ~mode:Owner_read_write ~name:"foreign-host-proof"
         in
-        expect_error (Client.enable other (request writer)) Permission_denied);
+        expect_error (Client.enable other (request writer)) Permission_denied;
+        expect_error (inspect other writer) Permission_denied);
       let local = Embedded.host_connection_authority host in
       with_context host local (fun original dispatcher context ->
         ignore (initialize original : P.Initialize.Response.t);
@@ -201,19 +216,22 @@ let durable env daemon_options recovery_capacity options =
           Method_not_found;
         expect_error (Client.enable connection selected) Permission_denied;
         let output = prepare dispatcher context (P.Command.Recovery_enable selected) in
-        let source =
-          P.Recovery_note_share_control.Source.create reference
-            ~attachment_id:selected.attachment_id ~expected_generation:session.generation |> ok
-        in
+        let source = share_source writer in
+        expect_error (inspect connection writer) Permission_denied;
         let notes = prepare dispatcher context (Recovery_owned_notes (List source)) in
+        let shares =
+          prepare dispatcher context (Recovery_note_shares (Inspect { source; path = None }))
+        in
         require (Dispatcher.Output.requires_check notes) "owned metadata lost its release proof";
+        require (Dispatcher.Output.requires_check shares) "share metadata lost its release proof";
         require
           (Dispatcher.Output.requires_check output)
           "local enrollment lost its release proof";
         Context.close_authoring context;
-        (match Dispatcher.Output.materialize notes with
-         | Response { outcome = Error _; _ } -> ()
-         | _ -> Fixture.fail "revoked original authority disclosed private note metadata");
+        List.iter [ notes; shares ] ~f:(fun output ->
+          match Dispatcher.Output.materialize output with
+          | Response { outcome = Error _; _ } -> ()
+          | _ -> Fixture.fail "revoked original authority disclosed recovery metadata");
         match Dispatcher.Output.materialize output with
         | Response { outcome = Error failure; _ } ->
           require
@@ -242,16 +260,15 @@ let durable env daemon_options recovery_capacity options =
         (List.length windows.items = 1
          && P.Recovery_window.Scope.equal scope (List.hd_exn windows.items).scope)
         "local retry did not preserve the single accepted window";
-      let share_source =
-        P.Recovery_note_share_control.Source.create
-          reference
-          ~attachment_id:owner
-          ~expected_generation:session.generation
-        |> ok
-      in
-      expect_error
-        (Client.Note_shares.inspect connection share_source ())
-        Permission_denied;
+      let management = inspect connection owner |> ok in
+      require
+        (Int64.equal management.basis.share_revision 0L && Option.is_none management.selection)
+        "the genuine Embedded owner did not verify an empty share ledger";
+      (match
+         Client.Note_delivery.request connection (List_issued (share_source owner)) |> ok
+       with
+       | Issued [] -> ()
+       | _ -> Fixture.fail "fresh Embedded owner returned unexpected issued rows");
       (match
          Agent_client.Connection.request_without_history
            connection
