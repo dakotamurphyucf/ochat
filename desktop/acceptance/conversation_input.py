@@ -316,6 +316,11 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
             assert not (daemon_dir / "expired-marker.txt").exists()
             outcome = {"offeredDenialAndHostDeadlineFallback": True}
         session.dock_quit(Mac, binary, child)
+        if joined_history:
+            wait(lambda: contains("Quit with unsent drafts?")
+                 and focused("Keep OChat open") and session.enabled_button(mac, "Quit OChat"),
+                 "safe Quit confirmation for the retained composer draft", child)
+            press(mac, child, "Quit OChat")
         assert child.wait(timeout=20) == 0
     except Exception:
         if child.poll() is None and not pairing:
