@@ -360,28 +360,10 @@ let attach_observed
       Borrowed_admission.compare_observed ~current:observed ~expected)
   in
   let%bind mode =
-    let principal = initialized_as.P.Initialize.Response.principal in
-    if not (P.Principal.has_scope principal View_session_transcript)
-    then
-      Error
-        (error
-           Permission_denied
-           ~retryable:false
-           "This account cannot view the selected transcript.")
-    else (
-      match t.mode with
-      | Read_only when t.requires_writer ->
-        Error (P.Error.invalid_request "An edit request requires a writer attachment.")
-      | Read_only -> Ok A.Mode.Read_only
-      | Read_write when P.Principal.has_scope principal Send_messages ->
-        Ok A.Mode.Read_write
-      | Read_write when t.requires_writer ->
-        Error
-          (error Permission_denied ~retryable:false "This account cannot attach to edit.")
-      | Read_write -> Ok A.Mode.Read_only
-      | Owner_read_write ->
-        Error
-          (P.Error.invalid_request "A borrowed runtime requires a nonowner attachment."))
+    Borrowed_admission.attachment_mode
+      initialized_as.principal
+      ~requested:t.mode
+      ~require_writer:t.requires_writer
   in
   let%bind key =
     P.Id.Transaction.create ()
@@ -973,6 +955,105 @@ let history_page t ~binding ~position =
   admit_observation t ~binding ~still_current:current ~kind:History_read read
 ;;
 
+type writer_reselection =
+  | Reuse_writer
+  | Reattach_writer
+
+let verify_writer_reselection t ~binding ~expected ~require_writer ~still_selected =
+  let module Lifecycle = P.Session_lifecycle in
+  let open Result.Let_syntax in
+  let reference = Lifecycle.Expected.reference expected in
+  let%bind () = check_binding t binding in
+  let%bind manager, _, _ = ready t in
+  let%bind original =
+    Result.of_option (C.Reconnect.command_observation manager) ~error:(closed ())
+  in
+  let%bind original_incarnation =
+    Result.of_option
+      t.observed
+      ~error:(P.Error.invalid_request "The writer has no verified incarnation.")
+  in
+  let current () =
+    Binding.active binding
+    && still_selected ()
+    && Option.exists t.manager ~f:(phys_equal manager)
+    && Option.exists (C.Reconnect.command_observation manager) ~f:(fun observed ->
+      phys_equal original.initialized_as observed.initialized_as
+      && P.Id.Attachment.equal original.attachment.id observed.attachment.id)
+  in
+  let%bind selected = C.Reconnect.select manager ~still_selected:current in
+  let current () = C.Reconnect.Selected.is_current selected in
+  let read ~is_current _ =
+    let%bind () = verify_admission t in
+    let%bind observed, same_grant =
+      with_connection t (fun connection initialized_as ->
+        let%bind observed, _ =
+          Borrowed_admission.inspect connection ~initialized_as reference
+        in
+        let%bind () = Borrowed_admission.compare_observed ~current:observed ~expected in
+        let%bind () =
+          Borrowed_admission.compare_observed
+            ~current:observed
+            ~expected:original_incarnation
+        in
+        let mode =
+          Borrowed_admission.attachment_mode
+            initialized_as.principal
+            ~requested:Read_write
+            ~require_writer
+        in
+        let writer_mode =
+          match mode with
+          | Ok Read_write ->
+            P.Session.equal_attachment_mode original.attachment.mode Read_write
+          | Ok Read_only | Error _ -> false
+        in
+        Ok
+          ( observed
+          , writer_mode
+            && Borrowed_admission.same_grant original.initialized_as initialized_as ))
+    in
+    let%bind () = verify_admission t in
+    if not (is_current ())
+    then Error (closed ())
+    else if not same_grant
+    then Ok Reattach_writer
+    else (
+      (* The page proves the old attachment still exists. Its payload is not a
+         replacement for the full live projection held by this controller. *)
+      let page = C.Reconnect.history_page manager ~position:Latest in
+      let%bind () = verify_admission t in
+      let%bind page =
+        match page with
+        | Error ({ code = Permission_denied; _ } as failure) when is_current () ->
+          (* The fresh connection proved active admission under this same grant,
+             but the old physical attachment no longer authorizes the read.
+             Keep its receipt custody for the verified reopen. *)
+          fence t ~can_reconnect_verified:true failure;
+          Error failure
+        | result -> result
+      in
+      let fields =
+        C.Reconnect.projection manager
+        |> C.Projection.snapshot
+        |> P.Public.Snapshot.fields
+      in
+      if not (is_current ())
+      then Error (closed ())
+      else if
+        (not (Int.equal page.generation (Lifecycle.Expected.generation observed)))
+        || Int64.(page.revision < Lifecycle.Expected.session_revision observed)
+        || Int64.(page.latest_event_sequence > fields.latest_event_sequence)
+      then
+        Error
+          (conflict "The conversation changed while opening. Select it again in Library.")
+      else if Int64.(page.revision > fields.revision)
+      then Ok Reattach_writer
+      else Ok Reuse_writer)
+  in
+  admit_observation t ~binding ~still_current:current ~kind:Selected_observation read
+;;
+
 let retry_attachment_on t ~binding ~can_dispatch =
   let target () =
     match current t with
@@ -1346,6 +1427,7 @@ module Selected = struct
             outcome))
   ;;
 
+  let await_detach request ~for_binding = Request.await_custody request ~for_binding
   let await_delete request ~for_binding = Request.await_custody request ~for_binding
 
   let delete t ~receipt_binding ~expected_revision ~policy =

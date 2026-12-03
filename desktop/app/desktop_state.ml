@@ -1372,7 +1372,7 @@ let open_named t ~window ~still_selected ~navigate ~failed opening =
              let%bind.Result host, (opened : Borrowed.opened) = opening ~still_selected in
              match Borrowed.destination host opened with
              | Error _ as error ->
-               Desktop_session.close opened.session;
+               Borrowed.close_uninstalled opened;
                error
              | Ok destination ->
                let%map.Result _ = install_named t host opened in

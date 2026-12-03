@@ -2,6 +2,19 @@
     attachment and never start, resume, or restore a session. *)
 module P = Agent_protocol
 
+val attachment_mode
+  :  Agent_protocol.Principal.t
+  -> requested:Agent_protocol.Session.attachment_mode
+  -> require_writer:bool
+  -> ( Agent_protocol.Session_lifecycle.Observed_attach.Mode.t
+       , Agent_protocol.Error.t )
+       result
+
+val same_grant
+  :  Agent_protocol.Initialize.Response.t
+  -> Agent_protocol.Initialize.Response.t
+  -> bool
+
 val inspect
   :  Agent_client.Connection.t
   -> initialized_as:P.Initialize.Response.t
