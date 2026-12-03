@@ -33,6 +33,14 @@ val read_asset
   -> Agent_protocol.Recovery_asset_read.t
   -> (Agent_protocol.Recovery_asset_read.Reply.t, Agent_protocol.Error.t) result
 
+(** Authorized observations of the exact current generation, with an optional
+    committed checkpoint target. Read the returned coordinate through the
+    separately authorized recovery history/text routes. *)
+val context_facts
+  :  Connection.t
+  -> Agent_protocol.Recovery_context_facts.t
+  -> (Agent_protocol.Recovery_context_facts.Reply.t, Agent_protocol.Error.t) result
+
 (** Inspect bounded window and rollover status under current transcript
     authorization. A key selects only this principal's receipt. Supply the
     current connection's writer attachment to request fresh-action availability. *)
@@ -134,6 +142,11 @@ module Selected : sig
     :  t
     -> Agent_protocol.Recovery_asset_read.t
     -> (Agent_protocol.Recovery_asset_read.Reply.t, Agent_protocol.Error.t) result
+
+  val context_facts
+    :  t
+    -> Agent_protocol.Recovery_context_facts.t
+    -> (Agent_protocol.Recovery_context_facts.Reply.t, Agent_protocol.Error.t) result
 
   (** Inspect bounded window and rollover status under current transcript
       authorization. A key selects only this principal's receipt. Supply the

@@ -106,7 +106,7 @@ Recovery methods require their feature to be selected during initialization.
 Use `recovery.windows` for capture and lineage, `recovery.history_query` for
 list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 `recovery.rollover_control` for status and existing checkpoint requests,
-`recovery.checkpoint_rollover` for an explicit canonical checkpoint and cut, and
+`recovery.checkpoint_rollover` for an explicit canonical checkpoint and cut, `recovery.context_facts` for authorized window counts and committed checkpoint targets, and
 `recovery.note_share_control` for source-owner note grants.
 [Window and history operations](operations.md#local-recovery-windows) ·
 [Rollover requests](../development/operator-recovery-rollover.md) ·
@@ -157,6 +157,7 @@ list/search, `recovery.text_range` or `recovery.asset_read` for retrieval,
 | `session.recovery.query` | `Recovery_history_request` | `session.transcript.read` and current source visibility | List or search authorized items in a selected window with bounded results. |
 | `session.recovery.read_text` | `Recovery_text_range` | `session.transcript.read` and current source visibility | Read a bounded UTF-8 range from the exact cited text part. |
 | `session.recovery.read_asset` | `Recovery_asset_read` | `session.transcript.read` and current source visibility | Read a bounded chunk of a retained original image or document. |
+| `session.recovery.context_facts` | `Recovery_context_facts` | `session.transcript.read` and current session visibility | Read current and previous window facts for the exact generation, with the last committed cut and any verified checkpoint target. |
 | `session.recovery.status` | `Recovery_rollover_control.Inspect` | `session.transcript.read` and session visibility | Inspect the current window, capacity evidence, offered actions and transition receipt. |
 | `session.recovery.checkpoint_and_rollover` | `Recovery_rollover_control.Checkpoint_request` | `session.message.send`, transcript visibility and current owner writer | Checkpoint and seal the exact quiescent durable cut without note selections or an automatic capacity policy. Retry with the original cut and key. |
 | `session.recovery.rollover` | `Recovery_rollover_control.Request` | `session.message.send`, transcript visibility and current writer | Submit or retry against an expected window and revision. Forcing a rollover also requires configuration administration. |

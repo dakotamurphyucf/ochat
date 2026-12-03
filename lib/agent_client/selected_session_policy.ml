@@ -193,6 +193,10 @@ let for_command ~session ~attachment_id command =
     select
       (read ~feature:P.Recovery_asset_read.feature ())
       (same_reference (P.Recovery_asset_read.session request))
+  | Recovery_context_facts request ->
+    select
+      (read ~feature:P.Recovery_context_facts.feature ())
+      (same_reference request.session)
   | Recovery_status request ->
     select
       (read ~feature:P.Recovery_rollover_control.feature ())

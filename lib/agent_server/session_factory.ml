@@ -14699,6 +14699,54 @@ module Recovery_history = struct
     | Range of P.Error.t
   [@@deriving sexp_of]
 
+  let source_checkpoint t =
+    let clock = Eio.Stdenv.mono_clock t.env in
+    let started = Eio.Time.Mono.now clock in
+    fun () ->
+      if
+        Mtime.Span.compare
+          (Mtime.span started (Eio.Time.Mono.now clock))
+          (Mtime.Span.of_uint64_ns 5_000_000_000L)
+        >= 0
+      then raise Eio.Time.Timeout
+  ;;
+
+  let context_facts t ~on_release ~authorize (request : P.Recovery_context_facts.t) =
+    let module O = Agent_session.Session_actor.Resource_observation in
+    let module Projection = Agent_session.Recovery_context_facts_projection in
+    let open Result.Let_syntax in
+    let denied () = unavailable Permission_denied "context window facts are unavailable" in
+    let changed () =
+      P.Error.create Conflict ~message:"context window facts changed before release"
+        ~retryable:true ()
+    in
+    let checkpoint = source_checkpoint t in
+    Recovery_source_host.with_observed_source t request.session ~authorize
+      ~f:(fun handle ~observation ~current ~check_owner ->
+        let%map facts, accepted =
+          Projection.read t.store ~handle ~checkpoint ~current
+            ~max_frame_bytes:t.limits.snapshot_payload_limit
+            ~max_payload_bytes:t.limits.max_journal_payload
+            request
+        in
+        let check () =
+          let%bind () = check_owner () |> Result.map_error ~f:(fun _ -> denied ()) in
+          let%bind latest = O.check_recovery_current observation in
+          let%bind () = authorize latest in
+          if phys_equal latest accepted then Ok () else Error (changed ())
+        in
+        on_release check;
+        facts)
+    |> Result.map_error ~f:(function
+      | Source.Denied -> denied ()
+      | Source.Stale -> changed ()
+      | Limit | Budget_exhausted ->
+        unavailable Resource_limit "context window facts exceed source examination limits"
+      | Unavailable | Withdrawn | Expired | Missing | Corrupt | Unsupported ->
+        P.Error.create Interrupted ~message:"context window facts could not be verified"
+          ~retryable:true ())
+  ;;
+
   let inspect_rollover t ~on_release ~checkpoint_control ~actor ~authorize ~authorize_writer ~authorize_force
         (request : P.Recovery_rollover_control.Inspect.t) =
     let module A = Agent_session.Session_actor in
@@ -14815,16 +14863,7 @@ module Recovery_history = struct
       P.Recovery_window.Citation.scope citation |> P.Recovery_window.Scope.session
     in
     let authorize = authorize selection view in
-    let clock = Eio.Stdenv.mono_clock t.env in
-    let started = Eio.Time.Mono.now clock in
-    let checkpoint () =
-      if
-        Mtime.Span.compare
-          (Mtime.span started (Eio.Time.Mono.now clock))
-          (Mtime.Span.of_uint64_ns 5_000_000_000L)
-        >= 0
-      then raise Eio.Time.Timeout
-    in
+    let checkpoint = source_checkpoint t in
     let open Result.Let_syntax in
     let%bind range =
       Recovery_source_host.with_observed_source
