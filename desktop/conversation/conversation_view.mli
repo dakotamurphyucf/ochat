@@ -61,6 +61,13 @@ module Reading : sig
       current history rows still determine whether an anchor can be restored. *)
   val restore : t -> unit
 
+  (** Park the current ordinary viewport while Find owns the track. Ending
+      Find restores that bookmark without accepting intervening viewport
+      reports from the bar or result page. *)
+  val begin_find : t -> unit
+
+  val end_find : t -> unit
+
   (** Place the live view at the canonical tail when an explicit return to
       latest succeeds. *)
   val latest : t -> unit
@@ -91,6 +98,7 @@ val render
   -> ?input:Conversation_input_view.t
   -> ?history_page:Agent_client.Session_handle.history_page
   -> ?checkpoint_history:Workbench.action Gpuio.View.t
+  -> ?find:Conversation_find_view.t
   -> ?inspector:Conversation_inspector.t
   -> ?inspector_rows:Conversation_inspector.section_rows
   -> ?configuration:Conversation_configuration.t

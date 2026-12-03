@@ -8,6 +8,8 @@
   digestif
   gpuio
   jsonaf
+  uucp
+  uutf
   ochat.agent_client
   ochat.agent_protocol
   ochat.markdown_fences

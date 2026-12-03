@@ -209,8 +209,12 @@ let checkpoint_availability : W.Status.checkpoint option -> _ = function
     [ information "This runtime cannot create a durable checkpoint for this window." ]
 ;;
 
-let rows t access ~close_inspector =
+let rows t access ~close_inspector ?find () =
   let presentation = Context.present t access in
+  let find =
+    Option.map find ~f:(fun invoke ->
+      control ~kind:Quiet ~label:"Find in conversation" (invoke ()))
+  in
   let state =
     match presentation.status with
     | Checking -> [ information "Checking recovery windows…" ]
@@ -229,7 +233,9 @@ let rows t access ~close_inspector =
           ]
       ]
     | Available available ->
-      let committed, checkpoint, previous = committed_details t access ~close_inspector available in
+      let committed, checkpoint, previous =
+        committed_details t access ~close_inspector available
+      in
       [ View.row
           ~style:
             (style [ Align_items Center; Justify_content Space_between; Gap (px 5.) ])
@@ -245,18 +251,21 @@ let rows t access ~close_inspector =
              (message_count available.message_count)
              available.current.revision)
       ; actions
-          [ control
-              ~enabled:available.can_review
-              ~label:"Start a new window"
-              (Context.open_review t access)
-          ]
+          (Option.to_list find
+           @ [ control
+                 ~enabled:available.can_review
+                 ~label:"Start a new window"
+                 (Context.open_review t access)
+             ])
       ]
       @ checkpoint_availability available.checkpoint
       @ committed
       @ checkpoint
       @ attempt_details t access ?commit:available.commit presentation
       @ previous
-      @ [ actions [ control ~kind:Quiet ~label:"Refresh context" (Context.refresh t access) ] ]
+      @ [ actions
+            [ control ~kind:Quiet ~label:"Refresh context" (Context.refresh t access) ]
+        ]
       @
       if available.can_load_more
       then [ actions [ control ~label:"More windows" (Context.load_more t access) ] ]
@@ -266,7 +275,9 @@ let rows t access ~close_inspector =
     match presentation.status with
     | Available _ -> state
     | Checking | Unavailable _ | Disabled _ ->
-      state @ attempt_details t access presentation
+      state
+      @ Option.to_list (Option.map find ~f:(fun find -> actions [ find ]))
+      @ attempt_details t access presentation
   in
   let card =
     View.column

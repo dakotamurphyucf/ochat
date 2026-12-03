@@ -18,6 +18,7 @@ module Context_windows = Desktop_context_windows
 module Instructions = Desktop_instructions
 module Runs = Desktop_runs
 module Notes = Desktop_recovery_notes
+module Find = Desktop_conversation_find
 module Input_model = Ochat_desktop_conversation.Conversation_input
 module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
 
@@ -86,6 +87,7 @@ and t =
   ; mutable history_page : C.Session_handle.history_page option
   ; mutable history_reveal : P.History.Window_request.anchor option
   ; mutable history_pending : bool
+  ; find : Find.t
   ; delivery : Desktop_delivery.t
   ; lifecycle : Desktop_lifecycle_control.t
   ; input_workflow : Input_workflow.t
@@ -164,6 +166,7 @@ let mount owned ~window ~sleep ~note_clock ~verify_read ~draft ~expected_generat
     ; history_page = None
     ; history_reveal = None
     ; history_pending = false
+    ; find = Find.create ()
     ; delivery = Desktop_delivery.create ()
     ; lifecycle = Desktop_lifecycle_control.create ()
     ; input_workflow = Input_workflow.create ()
@@ -209,6 +212,8 @@ let retire t =
   Instructions.hide t.instructions;
   Runs.hide t.runs;
   Notes.hide t.notes;
+  Find.discard t.find;
+  Reading.end_find (D.Entry.reading t.draft);
   t.focus_draft <- false;
   t.clear <- None;
   t.pending_clear <- None;
@@ -267,6 +272,8 @@ let suspend_observation t =
   Instructions.hide t.instructions;
   Runs.hide t.runs;
   Notes.hide t.notes;
+  Find.discard t.find;
+  Reading.end_find (D.Entry.reading t.draft);
   match t.observation with
   | Live -> ()
   | Borrowed { state; _ } -> state := None
@@ -278,6 +285,73 @@ let publish_read t ~apply =
   | Borrowed { verify_read; _ } ->
     verify_read ~still_selected:(fun () -> current t) ~apply
 ;;
+
+let find_access t : Find.access =
+  let projection () =
+    Option.bind (state t) ~f:(fun state ->
+      match Controller.State.view state with
+      | Ready { projection; _ } ->
+        Option.map (C.Projection.history_budget projection) ~f:(fun _ -> projection)
+      | Opening
+      | Unattached _
+      | Created_unattached _
+      | Recovering _
+      | Failed _
+      | Access_fenced _
+      | Detached -> None)
+  in
+  let unavailable () =
+    P.Error.create Interrupted ~message:"Find was interrupted." ~retryable:true ()
+  in
+  let request ~still_current action ~deliver =
+    let read position =
+      if still_current ()
+      then
+        Result.bind
+          (Controller.history_page
+             (Desktop_session.controller (local t))
+             ~binding:t.binding
+             ~position)
+          ~f:(fun request ->
+            Option.value
+              (Controller.Request.await request ~for_binding:t.binding)
+              ~default:(Error (unavailable ())))
+      else Error (unavailable ())
+    in
+    let invoke () =
+      let timeout = Eio.Time.Timeout.seconds t.note_clock 4. in
+      try Eio.Time.Timeout.run_exn timeout (fun () -> action read) with
+      | Eio.Time.Timeout -> Error (unavailable ())
+    in
+    let finish reply =
+      if not (still_current ())
+      then deliver (Error (unavailable ()))
+      else
+        publish_read t ~apply:(fun verified ->
+          if still_current ()
+          then deliver (Result.bind verified ~f:(fun () -> reply))
+          else deliver (Error (unavailable ())))
+    in
+    run
+      t.owned
+      ~f:invoke
+      ~deliver:(fun result ->
+        finish (Result.map_error result ~f:(fun _ -> unavailable ()) |> Result.join);
+        Effect.Ignore)
+      ~on_refused:(fun () -> finish (Error (unavailable ())))
+  in
+  let reading = D.Entry.reading t.draft in
+  { projection
+  ; request
+  ; reveal = Reading.reveal reading
+  ; begin_reading_find = (fun () -> Reading.begin_find reading)
+  ; restore_reading = (fun () -> Reading.restore reading)
+  ; end_reading_find = (fun () -> Reading.end_find reading)
+  ; changed = (fun () -> publish t)
+  }
+;;
+
+let find t = t.find, find_access t
 
 let generation t =
   Option.bind (state t) ~f:(fun state ->
@@ -435,7 +509,10 @@ let reconcile_history_page t =
     | Some Awaiting_projection | None -> ())
 ;;
 
-let retire_stale_history = reconcile_history_page
+let retire_stale_history t =
+  reconcile_history_page t;
+  Find.observe t.find (find_access t)
+;;
 
 let queueing t =
   can_show_draft t
@@ -1792,6 +1869,20 @@ let observe_context_windows t =
 ;;
 
 let context_windows t = t.context_windows, context_windows_access t
+
+let open_find t ~close_inspector =
+  let open Effect.Let_syntax in
+  let access = find_access t in
+  let%bind () =
+    Effect.of_thunk (fun () ->
+      if close_inspector && Find.available access && current t
+      then (
+        Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft);
+        observe_recovery_notes t;
+        observe_context_windows t))
+  in
+  Find.open_ t.find access
+;;
 
 let inspector t observation =
   let details =

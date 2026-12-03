@@ -224,7 +224,40 @@ let text_parts ~assistant ~compact ~size value =
   else contents
 ;;
 
-let message ~edit ~resources ~agent ~compact ~author ~parts ~edited ~incomplete =
+let matching_part ~size (fragment : Conversation_find.fragment) =
+  let fragment_text text =
+    if String.is_empty text then [] else [ selectable ~size text ]
+  in
+  let mark =
+    View.text
+      ~style:
+        (style
+           (Theme.text_style ~size ~weight:630 ~tone:Primary
+            @ [ Background (Background.solid (rgb 0x67471f))
+              ; Foreground (rgb 0xffd28b)
+              ; Radius 3.
+              ; User_select true
+              ]))
+      fragment.matched
+  in
+  let before = (if fragment.clipped_before then "…" else "") ^ fragment.before in
+  let after = fragment.after ^ if fragment.clipped_after then "…" else "" in
+  View.row
+    ~style:(style [ Wrap Wrap; Min_width (px 0.); Align_items Center ])
+    (fragment_text before @ [ mark ] @ fragment_text after)
+;;
+
+let message
+      ~edit
+      ~match_fragment
+      ~resources
+      ~agent
+      ~compact
+      ~author
+      ~parts
+      ~edited
+      ~incomplete
+  =
   let user = History_entry.Payload.Role.equal author User in
   let assistant = History_entry.Payload.Role.equal author Assistant in
   let label =
@@ -296,9 +329,20 @@ let message ~edit ~resources ~agent ~compact ~author ~parts ~edited ~incomplete 
   let size = if compact then 14. else 14.5 in
   let parts =
     let visible = List.take parts 12 in
-    List.concat_map visible ~f:(function
-      | Transcript.Text value -> text_parts ~assistant ~compact ~size value
-      | Unavailable label -> [ Theme.text ~size:12. ~tone:Muted label ])
+    let displayed =
+      List.concat_mapi visible ~f:(fun part body ->
+        match match_fragment, body with
+        | Some (index, fragment), Transcript.Text _ when Int.equal index part ->
+          [ matching_part ~size fragment ]
+        | _, Transcript.Text value -> text_parts ~assistant ~compact ~size value
+        | _, Unavailable label -> [ Theme.text ~size:12. ~tone:Muted label ])
+    in
+    let beyond_preview =
+      Option.bind match_fragment ~f:(fun (index, fragment) ->
+        Option.some_if (index >= List.length visible) (matching_part ~size fragment))
+    in
+    displayed
+    @ Option.to_list beyond_preview
     @ Option.to_list
         (Option.some_if
            (List.length parts > 12)
@@ -518,7 +562,7 @@ let tool_group ~resources ~compact ~expanded ~toggle first rest =
   container ~compact ~key:(fst first) card
 ;;
 
-let rows ~edit ~resources ~agent ~compact ~expanded ~toggle entries =
+let rows ~edit ~match_fragment ~resources ~agent ~compact ~expanded ~toggle entries =
   let rec group acc = function
     | [] -> List.rev acc
     | ({ key = identity; content = Message { author; parts; edited; incomplete } } :
@@ -527,6 +571,7 @@ let rows ~edit ~resources ~agent ~compact ~expanded ~toggle entries =
       let message =
         message
           ~edit:(edit identity)
+          ~match_fragment:(match_fragment identity)
           ~resources
           ~agent
           ~compact

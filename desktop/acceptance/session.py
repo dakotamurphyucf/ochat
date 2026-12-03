@@ -839,6 +839,8 @@ def main():
                           help="Run the local three-placement Conversation inspector workflow")
     scenario.add_argument("--context-windows", action="store_true",
                           help="Run the selected checkpoint/rollover with a loopback turn")
+    scenario.add_argument("--find-conversation", action="store_true",
+                          help="Find exact matches in the selected bounded conversation")
     parser.add_argument("--size", action="append",
                         help="Capture one width x height for local review, e.g. 768x700")
     args = parser.parse_args()
@@ -872,6 +874,8 @@ def main():
         from inspector import drive as exercise
         if args.inspector and not args.size:
             dimensions = ((1440, 900), (768, 760), (390, 760))
+    elif args.find_conversation:
+        from conversation_find import drive as exercise
     else:
         exercise = drive_background if args.background else drive
     for size in dimensions:

@@ -102,6 +102,10 @@ val can_reconcile : t -> bool
 val can_read_older : t -> bool
 val history_page : t -> Agent_client.Session_handle.history_page option
 val retire_stale_history : t -> unit
+val find : t -> Desktop_conversation_find.t * Desktop_conversation_find.access
+
+(** Operate only while this exact mount can still read its selected history. *)
+val open_find : t -> close_inspector:bool -> unit Bonsai.Effect.t
 
 val observe_draft
   :  t

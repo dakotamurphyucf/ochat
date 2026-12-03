@@ -54,6 +54,15 @@ type context =
     It preserves shell Back and Forward history and ignores an obsolete
     control after the current Studio origin changes. *)
 
+(** A scoped launcher action supplied by the currently mounted route. Its
+    callback must revalidate the selection when invoked. IDs are unique in the
+    workbench command registry. *)
+type launcher_action =
+  { id : Gpuio.Command.Id.t
+  ; label : string
+  ; invoke : unit -> action
+  }
+
 type sidebar_content =
   { sections : action Gpuio.View.t list
   ; runtime : action Gpuio.View.t option
@@ -87,6 +96,7 @@ val component
        (layout:Layout.t -> resources:Resources.registered -> action Gpuio.View.t option)
          Bonsai.Cont.t
   -> ?studio_expanded:bool Bonsai.Cont.t
+  -> ?launcher_actions:(context -> launcher_action list) Bonsai.Cont.t
   -> app:Gpuio_eio.App.t
   -> resources:Resources.t
   -> window:Gpuio_eio.App.Window.t
