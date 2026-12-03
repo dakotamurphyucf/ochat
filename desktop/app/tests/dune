@@ -34,3 +34,15 @@
   ochat.inference_host ochat.inference_runtime ochat.openai)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))
+
+(executable
+ (name recovery_workspace_acceptance)
+ (modules recovery_workspace_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core eio eio_main mirage-crypto-rng.unix
+  agent_server_test_support ochat_desktop_app ochat_desktop_session
+  agent_client agent_protocol agent_server)
+ (preprocess
+  (pps ppx_jane)))

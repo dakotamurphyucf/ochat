@@ -14,6 +14,7 @@ from qualification import BINARY, REPO, check_host, extract, write_json
 import runtime_hosts
 from send_receipt_relay import fault_link
 import session
+from session_provider import serving
 from smoke import KEY_ESCAPE, TITLE, deny_profile, window_dimensions
 
 
@@ -40,7 +41,8 @@ def user_inputs(path):
     return result
 
 
-def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults, *, recover_into_new):
+def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults,
+          *, recover_into_new, fixture):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -123,19 +125,20 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults, *, rec
         wait(lambda: seen(f"Borrowed host completed operation {index}."),
              f"authoritative transcript result {index}")
 
-    def recover_into_another_session(original):
+    def recover_into_another_session(original, workspace_name):
         target = faults.creations()[0]["workspace"]
 
         def open_chooser(capture_name):
             previous = len(faults.catalog())
             runtime_hosts.invoke_from_focus(mac, child, NEW_SESSION)
             wait(lambda: focus("Session name", "AXTextField"), "New Session focuses its name field")
-            wait(lambda: session.field_equals(mac, "Workspace", "AXPopUpButton", "restart.workspace")
+            wait(lambda: session.field_equals(mac, "Workspace", "AXPopUpButton", workspace_name)
                  and session.find(mac, HOST, "AXStaticText"), "original runtime and workspace are preselected")
             wait(lambda: any("firstPage" in row for row in faults.catalog()[previous:]),
                  "the recovery chooser independently loaded its first catalog page")
             catalog = faults.catalog()[previous:]
-            assert all(target not in row["firstPage"] for row in catalog if "firstPage" in row)
+            assert all(all(target != choice["id"] for choice in page["firstPage"])
+                       for page in catalog if "firstPage" in page)
             assert {"lookup": target, "returned": target} in catalog
             assert len(faults.creations()) == 1 and len(faults.sends()) == 1
             capture(capture_name)
@@ -168,15 +171,33 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults, *, rec
         assert len(faults.sends()) == 1 and len(faults.receipts()) == 2
         assert len(list(daemon_dir.glob("provider-request-*"))) == 1
         capture("original-retained")
+
+        click(NEW_SESSION)
+        wait(lambda: session.field_equals(mac, "Workspace", "AXPopUpButton", workspace_name),
+             "the original approved workspace on a fresh review")
+        session.set_field(mac, "Session name", "AXTextField", "Forbidden replacement creation")
+        choose(mac, child, "Agent definition", "restart.prompt")
+        wait(lambda: enabled("Create session"), "the original approval before replacement")
+        replacement = session.run(fixture, "--repair-approval", env["HOME"], HOST,
+                                  cwd=directory, env=env, timeout=10, capture=True)
+        assert "approved replacement verified de novo" in replacement
+        wait(lambda: seen("The original runtime is no longer verified.")
+             and not session.field_equals(mac, "Workspace", "AXPopUpButton", workspace_name)
+             and not enabled("Create session"), "quiet replacement invalidates the old form")
+        capture("approval-replaced")
+        assert len(faults.creations()) == 2
+        click("Cancel")
         session.dock_quit(Mac, binary, child)
-        wait(lambda: focus("Keep OChat open"), "Quit preserves the original draft by default")
-        click("Quit OChat")
+        wait(lambda: child.poll() is not None or focus("Keep OChat open"),
+             "the stale approval cannot intercept native Quit")
+        if child.poll() is None:
+            click("Quit OChat")
         if child.wait(timeout=20) != 0:
             raise RuntimeError("The packaged app did not quit cleanly")
         return {"requestedContentSize": list(size), "windowDimensions": dimensions,
                 "nativeFocus": focus_checks, "originalWorkspace": target,
                 "independentCreation": True, "originalDraftAndReceiptPreserved": True,
-                "syntheticProviderOnly": True}
+                "replacementFenced": True, "syntheticProviderOnly": True}
 
     paired = False
     try:
@@ -198,7 +219,11 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults, *, rec
             click("New session")
             session.set_field(mac, "Session name", "AXTextField", NAME)
             click("More workspace choices")
-            choose(mac, child, "Workspace", "restart.workspace")
+            wait(lambda: any("laterPage" in page for page in faults.catalog()),
+                 "a later page of real workspace definitions")
+            workspace = next(page["laterPage"][0] for page in faults.catalog() if "laterPage" in page)
+            assert all(workspace not in page["firstPage"] for page in faults.catalog() if "firstPage" in page)
+            choose(mac, child, "Workspace", workspace["name"])
             choose(mac, child, "Agent definition", "restart.prompt")
             click("Create session")
             wait(lambda: seen(NAME) and draft(""), "the actual original named conversation")
@@ -233,7 +258,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults, *, rec
             capture(wire)
 
         if recover_into_new:
-            return recover_into_another_session(original)
+            return recover_into_another_session(original, workspace["name"])
 
         previous = len(faults.history())
         click("Review latest history")
@@ -326,6 +351,28 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults, *, rec
             "nativeFocus": focus_checks}
 
 
+def embedded_new_session(binary, out, size, sandbox, cli):
+    from test_agent_chat import Mac
+
+    with serving() as (endpoint, arrivals):
+        run_dir, env, workspace, definition, _, _ = session.setup_run(
+            out, endpoint, size, "embedded", cli=cli
+        )
+        child = session.launch(binary, run_dir, env, "first", size, sandbox)
+        try:
+            mac = Mac(child.pid, child)
+            session.create_first_session(mac, child, workspace, definition, run_dir)
+            bounds = window_dimensions(mac)
+            assert all(abs(got - expected) <= 2 for got, expected in zip(bounds, size)), bounds
+            assert arrivals.empty(), "native New Session dispatched an inference request"
+            session.dock_quit(Mac, binary, child)
+            if child.wait(timeout=20) != 0:
+                raise RuntimeError("The app did not release its Embedded runtime cleanly")
+        finally:
+            session.stop_owned(child)
+    return {"contentSize": list(size), "workspace": workspace.name, "providerRequests": 0}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
@@ -335,7 +382,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--size", action="append")
     parser.add_argument("--new-session", action="store_true", help="Qualify Recovery to New Session")
+    parser.add_argument("--embedded-cli", type=Path,
+                        help="Exact local CLI to seed the optional packaged Embedded form supplement")
     options = parser.parse_args()
+    if options.embedded_cli and not options.new_session:
+        parser.error("--embedded-cli requires --new-session")
     check_host()
     sys.path.insert(0, str(options.gpuio_scripts.resolve(strict=True)))
     from test_agent_chat import Mac
@@ -361,7 +412,11 @@ def main():
         with runtime_hosts.daemon(fixture, daemon_dir, mode=mode) as (endpoint, _, _):
             with fault_link(endpoint) as (relay, faults):
                 case = drive(binary, run_dir, (width, height), sandbox, relay, daemon_dir, faults,
-                             recover_into_new=options.new_session)
+                             recover_into_new=options.new_session, fixture=fixture)
+        if options.embedded_cli:
+            case["embedded"] = embedded_new_session(
+                binary, output, (width, height), sandbox, options.embedded_cli.resolve(strict=True)
+            )
         cases.append(case)
         write_json(output / f"send-recovery-{width}x{height}.json", case)
     write_json(output / "send-recovery.json", {

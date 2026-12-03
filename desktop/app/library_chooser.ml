@@ -64,8 +64,14 @@ let snapshot pages selected =
   }
 ;;
 
-let workspaces t = snapshot t.workspaces t.workspace
-let agents t = snapshot t.agents t.agent
+let creation_denied t =
+  t.recovery
+  && S.Scope.is_verified t.scope
+  && not (S.Scope.has_scope t.scope P.Scope.Create_sessions)
+;;
+
+let workspaces t = snapshot t.workspaces (if creation_denied t then None else t.workspace)
+let agents t = snapshot t.agents (if creation_denied t then None else t.agent)
 
 let workspace_notice t =
   if t.recovery && not (t.current ())
@@ -73,6 +79,8 @@ let workspace_notice t =
     Some
       "The original runtime is no longer verified. Close this form and review its \
        connection."
+  else if creation_denied t
+  then Some "This account can no longer create sessions on the original runtime."
   else t.workspace_notice
 ;;
 
@@ -252,7 +260,7 @@ let move_agents t direction =
 
 let selection t =
   match t.workspace, t.agent with
-  | Some workspace, Some prompt when t.current () ->
+  | Some workspace, Some prompt when t.current () && not (creation_denied t) ->
     let result = S.Selection.for_create t.scope ~prompt ~workspace in
     (match result with
      | Error { P.Error.code = Workspace_not_found | Workspace_unavailable; _ }
@@ -266,6 +274,8 @@ let selection t =
             "The selected workspace is unavailable. Choose another workspace on this \
              runtime.";
        t.changed ()
+     | Error ({ P.Error.code = Unauthenticated | Permission_denied; _ } as error)
+       when t.recovery && t.current () -> clear t error
      | _ -> ());
     result
   | _ ->

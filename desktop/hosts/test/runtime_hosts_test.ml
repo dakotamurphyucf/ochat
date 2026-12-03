@@ -1243,7 +1243,11 @@ let serve_recovery_chooser env root =
         })
       @ config.workspaces
     in
-    { config with workspaces }
+    let prompts =
+      List.map config.prompts ~f:(fun prompt ->
+        { prompt with allowed_workspaces = List.map workspaces ~f:(fun row -> row.id) })
+    in
+    { config with workspaces; prompts }
   in
   serve_conversation ~configure env root
 ;;

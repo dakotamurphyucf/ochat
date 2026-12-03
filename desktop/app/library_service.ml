@@ -451,6 +451,12 @@ let workspaces scope page =
     |> Result.map ~f:(Offered.page scope))
 ;;
 
+let original_workspace_id (session : P.Session.t) =
+  match session.spec.workspace with
+  | Configured id -> Some id
+  | Current | Local_path _ -> None
+;;
+
 let workspace scope id =
   Scope.read scope (fun connection ->
     let%bind.Result data = C.Catalog.get_workspace connection id in

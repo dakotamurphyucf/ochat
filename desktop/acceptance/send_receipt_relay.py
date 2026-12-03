@@ -91,8 +91,10 @@ class ReceiptFaults:
                 })
             elif method == "workspace.get":
                 self._catalog.append({"lookup": params["workspace_id"], "returned": result["id"]})
-            elif method == "workspace.list" and not params.get("cursor"):
-                self._catalog.append({"firstPage": [row["id"] for row in result["items"]]})
+            elif method == "workspace.list":
+                key = "laterPage" if params.get("cursor") else "firstPage"
+                self._catalog.append({key: [{"id": row["id"], "name": row["name"]}
+                                            for row in result["items"]]})
             elif method == "session.get" and params.get("history"):
                 window = result["canonical_history"]
                 self._history.append({

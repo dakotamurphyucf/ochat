@@ -958,10 +958,7 @@ let recovery_new_session t ~window mounted ~navigate =
       && P.Id.Session.equal fresh.id (P.Session_ref.session_id reference))
   in
   let initial_workspace =
-    Library_chooser.Original
-      (match session.spec.workspace with
-       | Configured id -> Some id
-       | Current | Local_path _ -> None)
+    Library_chooser.Original (Library_service.original_workspace_id session)
   in
   let%bind catalog =
     match named_destination t, local_selection route, t.host with

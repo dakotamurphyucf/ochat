@@ -138,6 +138,10 @@ val workspaces
   -> P.Page.Request.t
   -> (P.Workspace.t Offered.t P.Page.t, P.Error.t) Result.t
 
+(** The original host's configured definition, independent of its display name
+    or concrete workspace instance. *)
+val original_workspace_id : P.Session.t -> P.Id.Workspace_definition.t option
+
 (** Resolve an exact current workspace independently of catalog pagination. *)
 val workspace
   :  Scope.t

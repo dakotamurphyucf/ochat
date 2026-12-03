@@ -371,7 +371,7 @@ def connect_local(mac, child, workspace, definition, *, expected=NAME):
          and enabled_button(mac, expected), "the authorized runtime catalog", child, timeout=30)
 
 
-def setup_run(output, endpoint, dimensions, scenario):
+def setup_run(output, endpoint, dimensions, scenario, *, cli=None):
     width, height = dimensions
     run_dir = output / f"{scenario}-{width}x{height}"
     run_dir.mkdir(mode=0o700)
@@ -392,11 +392,34 @@ def setup_run(output, endpoint, dimensions, scenario):
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
         "API_URL": endpoint, "OPENAI_API_KEY": "desktop-qualification-loopback-only",
     }
-    cli = REPO / "_build/default/bin/main.exe"
+    if cli is None:
+        cli = REPO / "_build/default/bin/main.exe"
     for operation in ("setup", "configure-environment"):
         run(cli, "provider", operation, "-key", f"desktop-{operation}",
             cwd=run_dir, env=environment, timeout=30)
     return run_dir, environment, workspace, definition, alternate_workspace, alternate_definition
+
+
+def create_first_session(mac, child, workspace, definition, run_dir):
+    from test_canvas import screenshot
+
+    wait(lambda: find(mac, "No runtime connected"), "first-launch setup", child)
+    mac.set(mac.app, "AXFrontmost", mac.true)
+    mac.press(TITLE, "New session")
+    wait(lambda: focused(mac, "Session name", "AXTextField"), "session-name initial focus", child)
+    if enabled_button(mac, "Create session"):
+        raise RuntimeError("Creation was enabled without an authorized selection")
+    screenshot(mac, run_dir / "new-session-unconfigured.png", title=TITLE)
+    set_field(mac, "Session name", "AXTextField", NAME)
+    choose(mac, child, workspace, label="Choose workspace…", accept="Choose workspace")
+    choose(mac, child, definition, label="Choose agent definition…", accept="Choose definition")
+    wait(lambda: enabled_button(mac, "Create session"), "the configured creation form", child)
+    screenshot(mac, run_dir / "new-session-configured.png", title=TITLE)
+    mac.press(TITLE, "Create session")
+    wait(lambda: find(mac, NAME), "the exact created conversation", child, timeout=30)
+    wait(lambda: find(mac, "This Mac"), "the verified local host in the workbench", child)
+    wait(lambda: find(mac, "Message", "AXTextArea"), "the mounted native composer", child)
+    screenshot(mac, run_dir / "conversation-new.png", title=TITLE)
 
 
 def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
@@ -414,23 +437,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox):
     child = launch(binary, run_dir, environment, "initial", dimensions, sandbox)
     try:
         mac = Mac(child.pid, child)
-        wait(lambda: find(mac, "No runtime connected"), "first-launch setup", child)
-        mac.set(mac.app, "AXFrontmost", mac.true)
-        mac.press(TITLE, "New session")
-        wait(lambda: focused(mac, "Session name", "AXTextField"), "session-name initial focus", child)
-        if enabled_button(mac, "Create session"):
-            raise RuntimeError("Creation was enabled without an authorized selection")
-        screenshot(mac, run_dir / "new-session-unconfigured.png", title=TITLE)
-        set_field(mac, "Session name", "AXTextField", NAME)
-        choose(mac, child, workspace, label="Choose workspace…", accept="Choose workspace")
-        choose(mac, child, definition, label="Choose agent definition…", accept="Choose definition")
-        wait(lambda: enabled_button(mac, "Create session"), "the configured creation form", child)
-        screenshot(mac, run_dir / "new-session-configured.png", title=TITLE)
-        mac.press(TITLE, "Create session")
-        wait(lambda: find(mac, NAME), "the exact created conversation", child, timeout=30)
-        wait(lambda: find(mac, "This Mac"), "the verified local host in the workbench", child)
-        wait(lambda: find(mac, "Message", "AXTextArea"), "the mounted native composer", child)
-        screenshot(mac, run_dir / "conversation-new.png", title=TITLE)
+        create_first_session(mac, child, workspace, definition, run_dir)
         # Set Unicode through the actual editor, then use native Return and Command+Return.
         set_field(mac, "Message", "AXTextArea", FIRST_LINE)
         wait(lambda: focused(mac, "Message", "AXTextArea"), "the composer focus", child)
@@ -841,7 +848,8 @@ def main():
     if any(root == Path("/") or binary.is_relative_to(root) for root in denied):
         raise ValueError("The native package must run outside the development roots")
     sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(denied)]
-    cli = REPO / "_build/default/bin/main.exe"
+    if cli is None:
+        cli = REPO / "_build/default/bin/main.exe"
     if not cli.is_file():
         run("dune", "build", "--build-dir", "_build", "--no-config", "--cache=disabled",
             "-j", "2", "bin/main.exe", cwd=REPO, timeout=600)
