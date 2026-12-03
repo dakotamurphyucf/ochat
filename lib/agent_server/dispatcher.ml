@@ -580,7 +580,7 @@ module Output = struct
         { id : Agent_protocol.Envelope.Request_id.t
         ; envelope : Agent_protocol.Envelope.t
         ; check : unit -> (unit, Agent_protocol.Error.t) result
-        ; unavailable : unit -> Agent_protocol.Error.t
+        ; unavailable : Agent_protocol.Error.t -> Agent_protocol.Error.t
         }
 
   let immediate envelope = Immediate envelope
@@ -591,8 +591,11 @@ module Output = struct
   ;;
 
   let unavailable () =
-    Agent_protocol.Error.create Permission_denied
-      ~message:"response authority is no longer available" ~retryable:false ()
+    Agent_protocol.Error.create
+      Permission_denied
+      ~message:"response authority is no longer available"
+      ~retryable:false
+      ()
   ;;
 
   let materialize = function
@@ -600,7 +603,7 @@ module Output = struct
     | Checked { id; envelope; check; unavailable } ->
       (match check () with
        | Ok () -> envelope
-       | Error _ -> Agent_protocol.Envelope.failure ~id (unavailable ()))
+       | Error failure -> Agent_protocol.Envelope.failure ~id (unavailable failure))
   ;;
 end
 
@@ -622,9 +625,16 @@ let dispatch_output t ?actor ~context = function
       match !release, envelope with
       | Some check, Agent_protocol.Envelope.Response { outcome = Ok _; id } ->
         let unavailable =
+          let module Recurrence = Agent_protocol.Recurrence_control in
           if recovery_note_shared_read_method value.method_
-          then Agent_protocol.Recovery_note_shared_read.unavailable
-          else Output.unavailable
+          then fun _ -> Agent_protocol.Recovery_note_shared_read.unavailable ()
+          else if
+            List.mem Recurrence.Request.methods value.method_ ~equal:String.equal
+            && Connection_context.feature_selected
+                 context
+                 Recurrence.Features.acknowledgement
+          then fun failure -> Recurrence.Acknowledgement.unavailable failure
+          else fun _ -> Output.unavailable ()
         in
         Output.Checked { id; envelope; check; unavailable }
       | _ -> Output.immediate envelope)

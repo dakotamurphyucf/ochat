@@ -99,6 +99,7 @@ let initialize
          ; Agent_protocol.Goal_operator_input.feature
          ; Agent_protocol.Recurrence_query.Features.inspect
          ; Agent_protocol.Recurrence_control.Features.control
+         ; Agent_protocol.Recurrence_control.Features.acknowledgement
          ]
        @ List.filter_opt
            [ Option.some_if bounded_history Agent_protocol.History_budget.feature

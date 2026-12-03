@@ -1168,8 +1168,12 @@ current visibility, including separate access to the target.
 writer attachment before sending Create, Edit, Enable, Pause or Retire. Create
 leaves a schedule paused. On a lost reply, reconnect as the same principal and
 resubmit the original intent, revisions and key with a current writer attachment.
-The receipt acknowledges the definition change. See the [headless client
-example](recurring-automation.md#inspect-a-controller-from-a-headless-client)
+The receipt acknowledges the definition change. With
+`sessions.recurrence_acknowledgement` also negotiated, a response error can carry
+`data.reason = "recurrence_acknowledgement_unavailable"`. This means the host
+could not verify or disclose the original receipt after processing. Preserve
+the original intent even when the error is nonretryable. See the [headless
+client example](recurring-automation.md#inspect-a-controller-from-a-headless-client)
 for the typed OCaml interface.
 
 ## Retained run inspection

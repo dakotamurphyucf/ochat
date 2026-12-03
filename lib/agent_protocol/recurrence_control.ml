@@ -4,6 +4,21 @@ module W = Recurrence_wire
 
 module Features = struct
   let control = "sessions.recurrence_control"
+  let acknowledgement = "sessions.recurrence_acknowledgement"
+end
+
+module Acknowledgement = struct
+  let reason = "recurrence_acknowledgement_unavailable"
+
+  let unavailable (error : Protocol_error.t) =
+    { error with data = `Object [ "reason", `String reason ] }
+  ;;
+
+  let is_unavailable (error : Protocol_error.t) =
+    match error.data with
+    | `Object [ ("reason", `String original) ] -> String.equal original reason
+    | _ -> false
+  ;;
 end
 
 let method_ = "session.recurrence.command"

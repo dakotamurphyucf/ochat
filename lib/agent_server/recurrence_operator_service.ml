@@ -113,7 +113,8 @@ let check_disclosure t ~actor ~context request =
       failure.code
       ~message:"Recurrence receipt requires a current writer"
       ~retryable:failure.retryable
-      ())
+      ()
+    |> W.Acknowledgement.unavailable)
 ;;
 
 let execute_inner t ~actor ~context (request : W.Request.t) =
@@ -204,32 +205,35 @@ let execute_inner t ~actor ~context (request : W.Request.t) =
   in
   (* The journal write can yield. Recheck the actual current writer before
      disclosing the receipt; an exact reconnect can recover it afterwards. *)
-  let%bind current = Actor.state entry.actor in
-  let%bind () = check current in
-  let verb : W.Verb.t =
-    match receipt.kind with
-    | Create -> Create
-    | Edit -> Edit
-    | Enable -> Enable
-    | Pause -> Pause
-    | Retire -> Retire
-  in
-  let%bind response =
-    W.Receipt.create
-      ~session
-      ~generation:intent.generation
-      ~principal_id:receipt.principal_id
-      ~key:receipt.key
-      ~intent_sha256:receipt.request_sha256
-      ~recurrence_id:receipt.recurrence_id
-      ~verb
-      ~definition_revision:receipt.definition_revision
-      ~control_revision:receipt.control_revision
-      ~catalog_revision:receipt.catalog_revision
-      ~accepted_at:receipt.accepted_at
-  in
-  let%map () = W.Receipt.check_intent response ~session ~principal_id ~intent in
-  response
+  Result.map_error
+    (let open Result.Let_syntax in
+     let%bind current = Actor.state entry.actor in
+     let%bind () = check current in
+     let verb : W.Verb.t =
+       match receipt.kind with
+       | Create -> Create
+       | Edit -> Edit
+       | Enable -> Enable
+       | Pause -> Pause
+       | Retire -> Retire
+     in
+     let%bind response =
+       W.Receipt.create
+         ~session
+         ~generation:intent.generation
+         ~principal_id:receipt.principal_id
+         ~key:receipt.key
+         ~intent_sha256:receipt.request_sha256
+         ~recurrence_id:receipt.recurrence_id
+         ~verb
+         ~definition_revision:receipt.definition_revision
+         ~control_revision:receipt.control_revision
+         ~catalog_revision:receipt.catalog_revision
+         ~accepted_at:receipt.accepted_at
+     in
+     let%map () = W.Receipt.check_intent response ~session ~principal_id ~intent in
+     response)
+    ~f:W.Acknowledgement.unavailable
 ;;
 
 let execute t ~actor ~context request =
@@ -244,5 +248,8 @@ let execute t ~actor ~context request =
       | Persistence_error -> "Recurrence command acknowledgement is unavailable"
       | _ -> "Recurrence control is unavailable for this request"
     in
-    P.Error.create e.code ~message ~retryable:e.retryable ())
+    let failure = P.Error.create e.code ~message ~retryable:e.retryable () in
+    if W.Acknowledgement.is_unavailable e
+    then W.Acknowledgement.unavailable failure
+    else failure)
 ;;
