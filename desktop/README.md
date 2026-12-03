@@ -81,9 +81,14 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 
 The borrowed Conversation drive uses the same loopback daemon and an
 independent Embedded provider fixture. It opens local and named conversations
-through Sessions, sends real requests, replaces a named approval while its
-original connection remains open, and verifies that the daemon completed its
-held operation after OChat quit by reopening the retained conversation.
+through Sessions and sends real requests. It follows Back and Forward between
+two approvals for the same session to check that each keeps its own draft.
+It drops the physical connection and verifies that Reconnect rechecks the
+original approval before restoring the conversation. It replaces a named
+approval while its connection is open and again while only Library search is
+visible. It also reopens the retained read-only conversation to check that its
+daemon operation completed after OChat quit. The output contains window
+captures and `borrowed-conversation.json` for the regular and compact sizes.
 
 ```sh
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \

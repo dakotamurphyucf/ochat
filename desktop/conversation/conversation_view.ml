@@ -342,7 +342,7 @@ let empty_timeline ~resources ~identity ~can_reconnect view =
       , Theme.Secondary )
     | Some (Access_fenced _) when can_reconnect ->
       ( "Connection interrupted"
-      , "Reconnect to the same runtime to view this conversation."
+      , sprintf "Reconnect to %s to view this conversation." identity.host
       , Attention )
     | Some (Access_fenced _) ->
       ( "Session access unavailable"
