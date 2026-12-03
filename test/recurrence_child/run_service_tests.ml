@@ -28,7 +28,7 @@ let row parent intent =
   Frontier.find_execution frontier (Intent.occurrence intent) |> Option.value_exn
 ;;
 
-let selected_run child intent attempt =
+let admitted_run child intent attempt =
   let current = state child in
   let index = Option.value_exn current.run_state in
   let admission =
@@ -44,6 +44,11 @@ let selected_run child intent attempt =
   let origin = A.Run_state.recurrence_origin index run.id |> Option.value_exn in
   A.Recurrence_run_origin.validate origin ~intent ~attempt |> protocol_ok;
   A.Recurrence_run_origin.validate_run origin ~run ~admission |> protocol_ok;
+  current, index, admission, run
+;;
+
+let selected_run child intent attempt =
+  let current, index, admission, run = admitted_run child intent attempt in
   assert (P.Run.Mode.equal run.mode Workflow);
   (match run.lifecycle with
    | Admitted | Active -> ()
@@ -55,6 +60,226 @@ let selected_run child intent attempt =
          P.Id.Run.equal run.id receipt.run_id
          && P.Run_receipt.Kind.equal receipt.kind Terminal)));
   current, admission, run
+;;
+
+let%test_unit "scheduled Single_turn keeps its startup Continue until the actual Turn" =
+  Eio_main.run (fun env ->
+    Mirage_crypto_rng_unix.use_default ();
+    let root = T.temporary_root env in
+    protect_cleanup
+      ~finally:(fun () ->
+        Eio.Path.rmtree ~missing_ok:true Eio.Path.(Eio.Stdenv.fs env / root))
+      (fun () ->
+         let parent_file = Filename.concat root "parent.chatmd" in
+         let worker_file = Filename.concat root "scheduled-worker.chatmd" in
+         List.iter
+           [ ( parent_file
+             , {|<developer>Actual recurrence controller.</developer>
+<script id="controller" language="chatml" kind="moderator" api="extensibility-v1">
+let initial_state = 0
+let on_event ctx state event = Task.pure(state)
+</script>|}
+             )
+           ; ( worker_file
+             , {|<developer>Scheduled Single_turn fixture worker.</developer>
+<script id="scheduled_worker" language="chatml" kind="moderator" api="extensibility-v1">
+type state = [ `Ready | `Reviewing | `Finish_staged ]
+let initial_state : state = `Ready
+let complete = `Object([
+  {key = "kind"; value = `String("finish")},
+  {key = "terminal"; value = `Object([{key = "kind"; value = `String("completed")}])},
+  {key = "relinquish"; value = `Array([])}])
+let on_event ctx state event = match (|state, event|) with
+  | (|`Ready, `Session_start|) -> Task.map(Run.continue(), fun ignored -> `Reviewing)
+  | (|`Reviewing, `Turn_end|) -> Task.map(Run.finish(complete), fun ignored -> `Finish_staged)
+  | _ -> Task.pure(state)
+</script>|}
+             )
+           ]
+           ~f:(fun (path, text) ->
+             Eio.Path.save ~create:(`Exclusive 0o600) Eio.Path.(env#fs / path) text);
+         let counters : Cold.counters = { constructions = ref 0; providers = ref 0 } in
+         let entered, entered_u = Eio.Promise.create () in
+         let release, release_u = Eio.Promise.create () in
+         let release_provider () =
+           if Option.is_none (Eio.Promise.peek release)
+           then Eio.Promise.resolve release_u ()
+         in
+         let policy =
+           T.inference_policy
+             ~default_model:"fixture-model"
+             ~post_stream:(fun ~sw:_ ~inputs ->
+               Int.incr counters.providers;
+               if Int.equal !(counters.providers) 1
+               then (
+                 Eio.Promise.resolve entered_u inputs;
+                 Eio.Promise.await release);
+               Cold.completed_response "Scheduled Single_turn fixture result.")
+         in
+         with_daemon
+           ~policy
+           ~on_runtime_construction:(fun () -> Int.incr counters.constructions)
+           env
+           root
+           (T.config root root parent_file)
+           ~provider_calls:counters.providers
+           (fun sw daemon ->
+              let connection = T.connection daemon principal in
+              protect_cleanup
+                ~finally:(fun () -> Agent_client.Connection.close connection)
+                (fun () ->
+                   T.initialize connection;
+                   let created, _ = T.create_session ~start_immediately:true connection in
+                   let parent = loaded daemon created.id in
+                   start_parent_settled env sw connection parent;
+                   with_planner env sw daemon parent (fun () ->
+                     Cold.with_cold_occurrence
+                       env
+                       daemon
+                       parent
+                       ~root_file:worker_file
+                       ~counters
+                       ~original:proof
+                       (fun ~child ~intent ~attempt ~assert_dormant_effects ->
+                          assert_dormant_effects ();
+                          let service =
+                            Service.create
+                              ~factory:(Daemon.factory daemon)
+                              ~authorize:(fun _ current -> authorize current)
+                              ~automatic_policy:(fun _ _ -> Ok true)
+                          in
+                          let activate () =
+                            Service.activate
+                              service
+                              ~controller:parent
+                              ~controller_actor:proof
+                              ~target:child
+                              ~target_actor:proof
+                              ~intent
+                              ~attempt
+                          in
+                          protect_cleanup ~finally:release_provider (fun () ->
+                            let original = activate () |> activated child in
+                            let _, _, admission, run =
+                              admitted_run child intent attempt
+                            in
+                            assert (P.Run_receipt.equal original admission);
+                            assert (P.Run.Mode.equal run.mode Single_turn);
+                            [%test_eq: P.Run.Lifecycle.t] Active run.lifecycle;
+                            let inputs = Eio.Promise.await entered in
+                            let encoded =
+                              `Array (List.map inputs ~f:Res.Item.jsonaf_of_t)
+                              |> Jsonaf.to_string
+                            in
+                            assert (
+                              String.is_substring
+                                encoded
+                                ~substring:"Scheduled Single_turn fixture worker.");
+                            let current, index, _, run =
+                              admitted_run child intent attempt
+                            in
+                            [%test_eq: P.Run.Lifecycle.t] Active run.lifecycle;
+                            let operation = Option.value_exn current.active_operation in
+                            let operation_work (work : P.Run_work.t) =
+                              P.Run_work.Key.equal work.key (Operation operation.id)
+                              && Int.equal work.generation operation.generation
+                            in
+                            assert (List.exists run.owned_work ~f:operation_work);
+                            let intent_of action index =
+                              List.find_exn (A.Run_state.intents index) ~f:(fun intent ->
+                                P.Id.Run.equal intent.receipt.run_id admission.run_id
+                                && P.Run_action.equal intent.action action)
+                            in
+                            let consumed_by_operation (intent : A.Run_intent.t) =
+                              A.Run_intent.Disposition.equal
+                                intent.disposition
+                                (Consumed (Some operation.id))
+                            in
+                            assert (consumed_by_operation (intent_of Continue index));
+                            assert (List.is_empty run.terminal_work);
+                            release_provider ();
+                            let rec await_terminal () =
+                              let current, index, _, run =
+                                admitted_run child intent attempt
+                              in
+                              match run.lifecycle with
+                              | Terminal (Completed None) -> current, index, run
+                              | Admitted | Active | Waiting _ ->
+                                Eio.Fiber.yield ();
+                                await_terminal ()
+                              | Terminal _ -> raise_s [%sexp (run : P.Run.t)]
+                            in
+                            let current, index, run = await_terminal () in
+                            assert (
+                              List.exists run.terminal_work ~f:(fun terminal ->
+                                operation_work terminal.work
+                                && P.Run_work.Terminal.equal_outcome
+                                     terminal.outcome
+                                     Succeeded));
+                            let finish =
+                              intent_of
+                                (Finish { terminal = Completed None; relinquish = [] })
+                                index
+                            in
+                            assert (consumed_by_operation finish);
+                            let callback =
+                              List.find_exn
+                                current.moderator_executions
+                                ~f:(fun callback ->
+                                  P.Id.Moderator_execution.equal
+                                    callback.context.id
+                                    finish.execution_id)
+                            in
+                            assert (
+                              P.Moderator_execution.equal_phase
+                                callback.context.phase
+                                Turn_end);
+                            assert (
+                              Option.equal
+                                P.Id.Operation.equal
+                                callback.context.operation_id
+                                (Some operation.id));
+                            let module Ledger = A.Inference_ledger in
+                            let row =
+                              match Ledger.rows current.inference_ledger with
+                              | [ row ] -> row
+                              | _ -> failwith "expected one synthetic model attempt"
+                            in
+                            assert (
+                              Option.equal
+                                P.Id.Operation.equal
+                                (Ledger.Handle.operation_id (Ledger.Row.handle row))
+                                (Some operation.id));
+                            (match
+                               Inference.Observation.Attempt_record.state
+                                 (Ledger.Row.record row)
+                             with
+                             | Terminal terminal ->
+                               (match Inference.Event.Terminal.outcome terminal with
+                                | Completed -> ()
+                                | Refused | Incomplete _ | Failed _ ->
+                                  failwith "synthetic model attempt failed")
+                             | Prepared | Running | Interrupted _ ->
+                               failwith "synthetic model attempt did not settle");
+                            let terminal_receipts =
+                              List.filter (A.Run_state.receipts index) ~f:(fun receipt ->
+                                P.Id.Run.equal receipt.run_id run.id
+                                && P.Run_receipt.Kind.equal receipt.kind Terminal)
+                            in
+                            [%test_eq: int] (List.length terminal_receipts) 1;
+                            [%test_eq: int] !(counters.providers) 1;
+                            let counts =
+                              !(counters.constructions), !(counters.providers)
+                            in
+                            match activate () |> protocol_ok with
+                            | Retained retained ->
+                              assert (P.Run_receipt.equal retained.admission original);
+                              retained.reconciliation |> protocol_ok |> ignore;
+                              [%test_eq: int * int]
+                                counts
+                                (!(counters.constructions), !(counters.providers))
+                            | Attempted _ ->
+                              failwith "duplicate scheduled Run reentered startup")))))))
 ;;
 
 let%expect_test "public service activates a distinct captured rich authored Workflow" =
