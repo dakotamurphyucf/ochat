@@ -54,6 +54,32 @@ independently.
 [Session handle](../../lib/agent_client/session_handle.mli) ·
 [Reconnect](../../lib/agent_client/reconnect.mli)
 
+## Queue a follow-up or answer an approval
+
+While a turn is running, choose **After current** to wait until it finishes.
+Choose **At safe boundary** to let the host adopt the message at an eligible
+point in the operation. Then choose **Queue**. The pending card confirms that
+the host has queued the message. Its later appearance in conversation history
+shows that the host adopted it.
+
+Use the pencil on a pending message to change its text. Its timing stays the
+same. The remove action shows the selected message and focuses **Cancel**.
+If another client changed the item, review the host's current queue before
+submitting the retained edit again.
+
+A waiting tool displays the choices its runtime offered. Open **Scope and
+request details** before choosing a broader grant. If someone else answers
+or the deadline passes, the card shows the decision the host recorded.
+
+## Save a conversation transcript
+
+In **Sessions**, open the session’s management menu and select **Export text**
+on the **Transcript** card. Choose a destination in the native Save dialog.
+The ChatMD file contains committed messages visible to your account. Your
+unsent draft stays in the composer. You can also export an authorized archived
+conversation while its runtime is stopped. If access changes before the file
+is published, an existing file at the destination keeps its previous contents.
+
 ## Workflow parity
 
 | Workflow | Current terminal or shared service | Desktop contract |
