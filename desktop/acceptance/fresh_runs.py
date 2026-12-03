@@ -144,7 +144,8 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
 
         def tab_runs():
             if not enabled("Close inspector"):
-                click("Session inspector")
+                runtime_hosts.invoke_from_focus(mac, child, "Session inspector")
+            wait(lambda: enabled("Close inspector"), "the mounted Conversation inspector is open")
             press_tab(mac, "Runs")
             wait(lambda: selected(mac, "Runs") and seen("Managed runs"), "Runs inspector")
 
@@ -293,8 +294,11 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             write_credential(reader, "fixture-daemon-goals-reader")
             pair(READER, endpoint, reader)
             parent_in_library(READER)
-            wait(lambda: seen(READER) and not session.find(mac, "Message", "AXTextArea"),
-                 "same session under the separate read-only approval")
+            wait(lambda: seen("Read-only session")
+                 and seen("Borrowed host completed operation 2.")
+                 and enabled("Session inspector"),
+                 "the parent is mounted under the separate read-only approval")
+            assert not session.find(mac, "Message", "AXTextArea")
             tab_runs()
             assert not enabled("New run") and not enabled("Open child Run")
             assert not enabled("Check fresh Run receipt") and not seen("Original fresh Run")
