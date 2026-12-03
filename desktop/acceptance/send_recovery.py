@@ -148,8 +148,14 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults,
         panel_key(mac, KEY_ESCAPE)
         wait(lambda: not focus("Session name", "AXTextField") and focus(NEW_SESSION),
              "Cancel restores the exact original Recovery action")
-        assert receipt_identity(original) and draft(ORIGINAL)
+        assert receipt_identity(original)
         focus_checks["cancelReturn"] = focused_element()
+        # The compact inspector intentionally replaces the composer in the AX tree.
+        if size[0] <= 660:
+            close_inspector()
+        wait(lambda: draft(ORIGINAL), "Cancel preserves the exact original draft")
+        if size[0] <= 660:
+            open_recovery()
 
         open_chooser("recovery-create")
         session.set_field(mac, "Session name", "AXTextField", RECOVERY_NAME)
@@ -164,7 +170,10 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults,
 
         in_sidebar(mac, child, "Sessions")
         click(NAME)
-        wait(lambda: seen(NAME) and draft(ORIGINAL), "the original exact conversation retains its draft")
+        wait(lambda: seen(NAME), "the original exact conversation is mounted")
+        if size[0] <= 660:
+            close_inspector()
+        wait(lambda: draft(ORIGINAL), "the original exact conversation retains its draft")
         open_recovery()
         wait(lambda: seen("Receipt currently unavailable") and receipt_identity(original),
              "the original receipt remains available to inspect after creating another session")
