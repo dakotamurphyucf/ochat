@@ -143,6 +143,15 @@ standalone ChatML. Unresolved external, approximate and missing sites carry
 only the diagnostic. Consumers can offer a draft edit when that same source,
 digest and editor revision remain current, and recheck after the edit.
 
+In Studio, **Problems** follows the current draft and its selected host and
+environment. Activate a diagnostic to reveal its exact source range when the
+matching document is open. **Quick fix** applies the offered replacement to
+the current draft, selects the replacement and can be undone in one step.
+Saving remains a separate action. When the authoring scan exceeds the native
+foreground limit, Studio keeps the source editable and reports the plain-text
+fallback in Problems.
+
+
 ## 4. Offer local assistance without executing the document
 
 `authoring.lexical` returns shared source-bound language roles, open constructs

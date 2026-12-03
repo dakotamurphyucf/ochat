@@ -157,7 +157,7 @@ let verify app ~clock ~mono ~workspace ~scope ~environment_scope =
       let ready () =
         match latest () with
         | Analysis.Ready receipt -> Some receipt
-        | Idle | Updating -> None
+        | Idle | Updating | Refreshing -> None
         | Unavailable error -> raise_s [%sexp (error : P.Error.t)]
       in
       ignore (until ready : Analysis.receipt);
@@ -167,6 +167,9 @@ let verify app ~clock ~mono ~workspace ~scope ~environment_scope =
       let clean = "(* é 😀 *)\r\nlet main input = Task.pure(`String(Helpers.label))\r\n" in
       ignore (replace doc invalid : Value.Guard.t);
       let old = Eio.Promise.await delay in
+      (match latest () with
+       | Refreshing -> ()
+       | _ -> failwith "last checked evidence survived an unpublished revision");
       let newest_guard = replace doc clean in
       let newest =
         until (fun () ->

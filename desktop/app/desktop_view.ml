@@ -467,7 +467,14 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let studio = State.studio t in
   let studio_changes = Desktop_studio.changes studio in
   let studio_files = Studio_file_view.component studio ~window graph in
-  let studio = Desktop_studio_view.component studio ~window ~files:studio_files graph in
+  let studio =
+    Desktop_studio_view.component
+      studio
+      ~window
+      ~clock:env#mono_clock
+      ~files:studio_files
+      graph
+  in
   let organizer = State.organizer t in
   let organize =
     Library_organizer_view.component

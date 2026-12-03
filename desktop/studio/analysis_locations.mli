@@ -12,6 +12,7 @@ type exact = private
   { source : A.Source.t
   ; bytes : Chatml_source.Location.t
   ; utf16 : Chatml_editor_position.Range.t
+  ; grapheme_column : int
   }
 
 type attribution =

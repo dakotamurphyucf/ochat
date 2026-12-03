@@ -22,7 +22,7 @@ module Draft = struct
 end
 
 type input =
-  | Semantic of A.Analysis.Target.selector
+  | Semantic of A.Analysis.Target.selector * Lexical.View.t
   | Lexical of Lexical.View.t
 
 type diagnostic =
@@ -33,12 +33,162 @@ type diagnostic =
 
 type evidence =
   | Checked of Analyze.t * diagnostic list
-  | Scanned of Lexical.Result.t
+  | Scanned of Lexical.Result.t * P.Error.t option
+
+module Classification = struct
+  type role =
+    | Module
+    | Member
+    | Type
+    | Variant
+
+  type fidelity =
+    | Certified
+    | Syntax_only
+
+  type t =
+    { fidelity : fidelity
+    ; spans : (A.Analysis.Byte_range.t * role) list
+    ; partial : bool
+    }
+
+  let span ~source site role =
+    let open A.Analysis in
+    let selected =
+      match Site.projection site with
+      | None -> Some (Site.native site)
+      | Some (Authored_exact range) -> Some range
+      | Some (External_origin _ | Approximate_declaration _) -> None
+    in
+    Option.bind selected ~f:(fun range ->
+      Option.some_if (A.Source.equal source (Byte_range.source range)) (range, role))
+  ;;
+
+  let syntax ~source sites ~partial =
+    let spans =
+      List.filter_map sites ~f:(fun syntax_site ->
+        let open A.Analysis.Syntax_site in
+        let classification =
+          match role syntax_site with
+          | Module_binder | Module_reference -> Some Module
+          | Type_binder
+          | Type_parameter_binder
+          | Type_reference
+          | Constraint_name
+          | Constraint_parameter_reference -> Some Type
+          | Variant_tag -> Some Variant
+          | Value_reference | Value_binder | Signature_value_binder | Field_label -> None
+        in
+        Option.bind classification ~f:(span ~source (site syntax_site)))
+    in
+    { fidelity = Syntax_only; spans; partial }
+  ;;
+
+  let qualified_identifiers scan contents =
+    List.filter_map (Lexical.Result.spans scan) ~f:(fun span ->
+      match Lexical.Span.role span with
+      | Identifier ->
+        let range = Lexical.Span.range span in
+        let start = Lexical.Range.start_byte range in
+        let stop = Lexical.Range.end_byte range in
+        Option.some_if
+          (start < stop
+           && stop < String.length contents
+           && Char.is_uppercase contents.[start]
+           && Char.equal contents.[stop] '.')
+          start
+      | Keyword
+      | Operator
+      | Punctuation
+      | String_literal
+      | Number_literal
+      | Boolean_literal
+      | Comment
+      | Type_variable
+      | Variant_tag
+      | Tag_name
+      | Attribute_name
+      | Attribute_value
+      | Raw_delimiter
+      | Raw_text
+      | Script_body -> None)
+  ;;
+
+  let certified
+        client
+        ~current
+        ~source
+        ~contents
+        ~lexical
+        ~capture
+        ~snapshot
+        ~validated_graph
+    =
+    let open Option.Let_syntax in
+    let module Query = A.Analysis.Query in
+    let%bind scan = lexical in
+    let%bind points =
+      match Lexical.Result.owner scan with
+      | Chatml _ when current () -> Some (qualified_identifiers scan contents)
+      | Chatml _ | Chatmd _ -> None
+    in
+    (* Sample at most four qualified identifiers per check. Each query only
+       colors the typed sites the host returns. *)
+    let requested, omitted = List.split_n points 4 in
+    let query (spans, partial) byte_offset =
+      if current ()
+      then (
+        let response =
+          let%bind request =
+            Query.Request.create
+              ~evidence:(Certified { capture; snapshot; validated_graph })
+              ~source
+              ~byte_offset
+              ~kind:References
+              ~max_items:64
+            |> Result.ok
+          in
+          Client.query_semantics client request |> Result.ok
+        in
+        match Option.map response ~f:Query.payload with
+        | Some (References_result (Available { items; truncated })) ->
+          let matches =
+            List.filter_map items ~f:(fun item ->
+              let open Query.Item in
+              let role : role option =
+                match reference_target item with
+                | Configured_module _ -> Some Module
+                | Language_type _ -> Some Type
+                | Unlocated_module_member -> Some Member
+                | Symbol _ | Structural_label -> None
+              in
+              Option.bind role ~f:(span ~source (reference_selection item)))
+          in
+          List.rev_append matches spans, partial || truncated
+        | None
+        | Some
+            ( References_result (Unavailable _)
+            | Definitions_result _
+            | Type_result _
+            | Candidates_result _
+            | Configured_modules_result _
+            | Syntax_result _ ) -> spans, true)
+      else spans, true
+    in
+    let spans, partial =
+      List.fold requested ~init:([], not (List.is_empty omitted)) ~f:query
+    in
+    Some { fidelity = Certified; spans; partial }
+  ;;
+end
 
 type t =
   { context : Expected.t
   ; source : A.Source.t
   ; evidence : evidence
+  ; provisional : A.Analysis.Prefix.provisional option
+  ; lexical : Lexical.Result.t option
+  ; classification : Classification.t option
   ; editors : (A.Source.t * A.Source.t) list
   }
 
@@ -46,6 +196,23 @@ let failure code message = Error (P.Error.create code ~message ~retryable:false 
 
 let check current =
   if current () then Ok () else failure Interrupted "The analysis input changed."
+;;
+
+let provisional client ~current ~context ~source target =
+  let module Prefix = A.Analysis.Prefix in
+  let open Option.Let_syntax in
+  let%bind () = Option.some_if (current ()) () in
+  let%bind request =
+    Prefix.Request.create
+      ~context
+      ~target
+      ~source
+      ~cursor_byte:(A.Source.byte_length source)
+    |> Result.ok
+  in
+  match Client.analyze_prefix client request with
+  | Ok (Provisional receipt) -> Some receipt
+  | Ok (Unavailable _) | Error _ -> None
 ;;
 
 let bound (drafts : Draft.t list) =
@@ -196,24 +363,61 @@ let run client ~current ~open_context ~drafts ~input =
       let sources = (source, active) :: rest in
       let context = Expected.of_view !context in
       let%bind () = check current in
-      let%bind evidence =
+      let scan view =
+        let%bind () = check current in
+        let%bind request = Lexical.Request.create ~context ~source ~view in
+        Client.lexical client request
+      in
+      let%bind evidence, lexical, classification, provisional =
         match input with
-        | Semantic target ->
+        | Semantic (target, view) ->
           let drafts =
             List.map sources ~f:(fun (source, (draft : Draft.t)) ->
               source, draft.contents)
           in
-          semantic client ~current ~context ~drafts target
+          (match semantic client ~current ~context ~drafts target with
+           | Error
+               ({ P.Error.code = Interrupted | Server_shutting_down; retryable = true; _ }
+                as error) -> Error error
+           | Error error ->
+             (match scan view with
+              | Ok result -> Ok (Scanned (result, Some error), Some result, None, None)
+              | Error _ -> Error error)
+           | Ok evidence ->
+             let lexical = Result.ok (scan view) in
+             let classification =
+               match evidence with
+               | Checked (Analyze.Failed { syntax; truncated_syntax; _ }, _) ->
+                 Some (Classification.syntax ~source syntax ~partial:truncated_syntax)
+               | Checked (Complete { capture; snapshot; validated_graph; _ }, _) ->
+                 Classification.certified
+                   client
+                   ~current
+                   ~source
+                   ~contents:active.contents
+                   ~lexical
+                   ~capture
+                   ~snapshot
+                   ~validated_graph
+               | Checked (Unavailable _, _) | Scanned _ -> None
+             in
+             let provisional =
+               match target, evidence with
+               | Project, Checked (Failed { phase = Parse { source = parsed; _ }; _ }, _)
+                 when A.Source.equal source parsed ->
+                 provisional client ~current ~context ~source target
+               | _ -> None
+             in
+             Ok (evidence, lexical, classification, provisional))
         | Lexical view ->
-          let%bind request = Lexical.Request.create ~context ~source ~view in
-          let%map result = Client.lexical client request in
-          Scanned result
+          let%map result = scan view in
+          Scanned (result, None), Some result, None, None
       in
       if Client.is_current_context client context && current ()
       then (
         let editors =
           List.map sources ~f:(fun (source, (draft : Draft.t)) -> draft.editor, source)
         in
-        Ok { context; source; evidence; editors })
+        Ok { context; source; evidence; provisional; lexical; classification; editors })
       else failure Interrupted "The analysis context changed.")
 ;;

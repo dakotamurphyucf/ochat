@@ -50,6 +50,7 @@ module Tab = struct
     ; authorized : unit -> bool
     ; mutable status : Value.Status.t
     ; mutable source_guard : Value.Guard.t option
+    ; mutable attachment : Value.Attachment.t option
     ; mutable visible : bool
     ; mutable observation : Scope.Task.t option
     }
@@ -62,6 +63,7 @@ module Tab = struct
   let document t = t.document
   let status t = t.status
   let source_guard t = t.source_guard
+  let attachment t = t.attachment
 end
 
 type close_request =
@@ -240,20 +242,28 @@ let focus_view t window editor ~id ~request =
 
 let read_status snapshot = Value.Snapshot.status (Native.Snapshot.value snapshot)
 
+let observe_snapshot t (tab : Tab.t) snapshot =
+  let value = Native.Snapshot.value snapshot in
+  let status = Value.Snapshot.status value in
+  let source_guard = Some (Value.Snapshot.guard value) in
+  let attachment = Value.Snapshot.attachment value in
+  if
+    (not (Value.Status.equal tab.status status))
+    || (not (Option.equal Value.Guard.equal tab.source_guard source_guard))
+    || not (Option.equal Value.Attachment.equal tab.attachment attachment)
+  then (
+    tab.source_guard <- source_guard;
+    tab.attachment <- attachment;
+    tab.status <- status;
+    publish t)
+;;
+
 let observe t (tab : Tab.t) =
   let rec loop () =
     match await_effect (Native.Changes.resnapshot tab.document) with
     | Error _ -> ()
     | Ok snapshot ->
-      let status = read_status snapshot in
-      let source_guard = Some (Value.Snapshot.guard (Native.Snapshot.value snapshot)) in
-      if
-        (not (Value.Status.equal tab.status status))
-        || not (Option.equal Value.Guard.equal tab.source_guard source_guard)
-      then (
-        tab.source_guard <- source_guard;
-        tab.status <- status;
-        publish t);
+      observe_snapshot t tab snapshot;
       (match
          Native.Changes.await tab.document ~after:(Native.Changes.cursor snapshot)
        with
@@ -355,6 +365,7 @@ let open_document
             ; authorized
             ; status = Clean
             ; source_guard = None
+            ; attachment = None
             ; visible = true
             ; observation = None
             }

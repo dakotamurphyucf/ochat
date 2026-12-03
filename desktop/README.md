@@ -345,11 +345,22 @@ the mounted editor, run the same isolated policy fixture with
 reply while the native document changes, reopens on a different environment,
 and withdraws the retired editor's evidence.
 
-To exercise the installed app, build the sealed app package and CLI and run `desktop/acceptance/studio_analysis.py` with the
-package directory and a fresh evidence directory. It runs the supported local
-Project edit and Problems workflow at 1440 × 900 and 390 × 780, changes the
-Project environment, closes the source tab and checks both unchanged file bytes
-and zero provider calls.
+Build the sealed app package and CLI, then pass the package directory and a
+fresh evidence directory to `desktop/acceptance/studio_analysis.py`. The
+installed app exercises Project Problems at 1440 × 900 and 390 × 760. Use
+pointer and keyboard to reveal an exact source range, apply the checker’s
+offered repair and undo it once. The repair changes the current draft and
+selects the replacement. The fixture verifies unchanged disk bytes and zero
+provider calls.
+
+The same driver changes the Project environment, checks a provisional prefix
+of an unfinished draft, follows an imported diagnostic to another open tab,
+reveals a current ChatMD projection, and
+checks that a discontinuous RAW body stays readable in Problems without an
+exact jump. It records screenshots, native foreground and underline pixels,
+and observed response times for a near-limit dense line and the plain-text
+fallback above the editor’s 4,096-span layer limit. Close the source tab to
+verify the current analysis is withdrawn.
 
 ### Verify Studio local file custody
 

@@ -52,6 +52,10 @@ let location_probe () =
      optional (Int.equal (Position.column (Range.start utf16)) 3);
      optional (Int.equal (Position.column (Range.finish utf16)) 8)
    | _ -> failwith "valid combining and supplementary source lost its exact range");
+  let after_emoji = byte_range 11 11 in
+  (match (project (projection (Some (Authored_exact after_emoji)))).attribution with
+   | Exact { grapheme_column; _ } -> optional (Int.equal grapheme_column 6)
+   | _ -> failwith "the authored grapheme column was unavailable");
   let inside_crlf = byte_range 15 15 in
   (match (project (projection (Some (Authored_exact inside_crlf)))).attribution with
    | Exact_unavailable _ -> ()
