@@ -143,6 +143,7 @@
   run_receipt
   run_input
   run_start
+  fresh_run
   run_query
   goal_text
   goal_budget

@@ -1352,6 +1352,36 @@ val preview_recurrence_authored_target
   -> mode:Agent_protocol.Run.Mode.t
   -> (Agent_session.Recurrence_target.t, Agent_protocol.Error.t) result
 
+(** The configured Factory has the versioned authored runtime available. *)
+val supports_fresh_authored_runs : t -> bool
+
+(** Source offers under the current owned parent writer. Only uses the installed
+    source loan, without constructing a worker or changing either session. *)
+val fresh_run_offers
+  :  t
+  -> Session_registry.entry
+  -> actor:Operator_authorization.t
+  -> parent:Agent_protocol.Fresh_run.Parent.t
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> owns_writer:(unit -> bool)
+  -> (Agent_protocol.Fresh_run.Offer.t list, Agent_protocol.Error.t) result
+
+(** Publish one durably linked, stopped child from an exact immutable offer.
+    Existing keyed admissions cannot enter this creation path. The returned
+    nonyielding guard applies to the exact same original parent/physical writer
+    through the child's separate actor-owned Run admission. [reserving] marks
+    the instant after validation immediately before the possible ledger write. *)
+val create_fresh_run_child
+  :  t
+  -> Session_registry.entry
+  -> actor:Operator_authorization.t
+  -> intent:Agent_protocol.Fresh_run.Intent.t
+  -> attachment_id:Agent_protocol.Id.Attachment.t
+  -> owns_writer:(unit -> bool)
+  -> reserving:(unit -> unit)
+  -> ( Session_registry.entry * (unit -> (unit, Agent_protocol.Error.t) result)
+     , Agent_protocol.Error.t ) result
+
 (** Prepare exact immutable request/policy/deadline before actual Job scope and
     any cold construction. Uses the same Factory policy as installed executor.
     Goal and ordinary routing share the actual Owner executor/result body; this

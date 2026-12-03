@@ -85,6 +85,8 @@ module Non_history = struct
     | Session_send_message _
     | Session_runs _
     | Session_run _
+    | Session_run_fresh_query _
+    | Session_run_fresh_start _
     | Session_pending_inputs _
     | Session_pending_input _
     | Session_cancel_pending_input _

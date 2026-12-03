@@ -788,6 +788,8 @@ let architecture_methods =
   ; "session.stop"
   ; "session.cancel_operation"
   ; "session.run.start"
+  ; "session.run.fresh_query"
+  ; "session.run.start_fresh"
   ; "session.runs"
   ; "session.run"
   ; "session.recovery.context_facts"
@@ -890,7 +892,49 @@ let%expect_test "every architecture method has request and result dispatch" =
           (List.equal String.equal expected (normalize Method_result.supported_methods)
            : bool)
       }];
-  [%expect {| ((method_count 145) (requests true) (results true)) |}]
+  [%expect {| ((method_count 147) (requests true) (results true)) |}]
+;;
+
+let%test_unit "fresh Run requires explicit authored input and binds reserved child evidence" =
+  let module F = Fresh_run in
+  let generator = deterministic_generator () in
+  let server_id = Id.Server.create_with generator in
+  let session name =
+    Session_ref.create ~server_id ~session_id:(Id.Session.of_string name |> ok_or_fail)
+  in
+  let parent = F.Parent.create ~session:(session "ses_fresh_parent") ~generation:2 |> ok_or_fail in
+  let offer mode =
+    let revision = Id.Prompt_revision.create_with generator in
+    F.Offer.create
+      ~parent
+      ~parent_revision:revision
+      ~worker:"researcher"
+      ~capture_revision:revision
+      ~capture_sha256:(String.make 64 'a')
+      ~mode
+    |> ok_or_fail
+  in
+  let key = Idempotency_key.of_string "fresh-client-key" |> ok_or_fail in
+  let intent mode = F.Intent.create ~offer:(offer mode) ~key |> ok_or_fail in
+  let original = intent Workflow in
+  let request = F.Intent.to_json original in
+  assert (F.Intent.equal original (F.Intent.of_json request |> ok_or_fail));
+  let data = match request with `Object fields -> fields | _ -> assert false in
+  let missing_input = `Object (List.Assoc.remove data ~equal:String.equal "input") in
+  assert (Result.is_error (F.Intent.of_json missing_input));
+  let changed = intent Single_turn in
+  assert (not (String.equal (F.Intent.digest original) (F.Intent.digest changed)));
+  let original = F.Receipt_query.of_intent original in
+  let reserved ~child = F.Receipt.create ~original ~child ~phase:Reserved in
+  let child = session "ses_fresh_child" in
+  let receipt = reserved ~child |> ok_or_fail in
+  assert (F.Receipt.equal receipt (F.Receipt.of_json (F.Receipt.to_json receipt) |> ok_or_fail));
+  assert (Result.is_error (reserved ~child:parent.session));
+  assert (Result.is_error (F.Outcome.of_json (F.Outcome.to_json (Admitted receipt))));
+  let another = session "ses_fresh_other" in
+  assert (not (String.equal
+    (F.Receipt_query.child_run_digest original ~child)
+    (F.Receipt_query.child_run_digest original ~child:another)))
 ;;
 
 let%test_unit "checkpoint rollover accepts only the exact ordinary cut" =

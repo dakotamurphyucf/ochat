@@ -36,13 +36,14 @@ let required_scope = function
   | Prompt_list _ | Prompt_get _ -> Some Agent_protocol.Scope.List_prompts
   | Workspace_list _ | Workspace_get _ -> Some List_workspaces
   | Blob_read _ -> Some View_session_transcript
-  | Session_create _ | Session_seed _ -> Some Create_sessions
+  | Session_create _ | Session_seed _ | Session_run_fresh_start _ -> Some Create_sessions
   | Activity_list _
   | Session_work _
   | Session_search _
   | Session_search_navigate _
   | Session_runs _
   | Session_run _
+  | Session_run_fresh_query _
   | Recurrence_query _
   | Recovery_windows _
   | Recovery_context_facts _

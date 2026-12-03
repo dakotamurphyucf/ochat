@@ -2145,6 +2145,8 @@ let compose
       | Session_stop _
       | Session_cancel_operation _
       | Session_run_start _
+      | Session_run_fresh_query _
+      | Session_run_fresh_start _
       | Recurrence_control _
       | Recovery_enable _
       | Recovery_note_shared_read _

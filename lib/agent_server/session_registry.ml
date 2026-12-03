@@ -1088,6 +1088,39 @@ let read_state t ~authorize session_id =
   |> Result.map ~f:fst
 ;;
 
+let read_state_with_release t ~authorize session_id =
+  let module Actor = Agent_session.Session_actor in
+  let module Observation = Actor.Resource_observation in
+  let open Result.Let_syntax in
+  let%map state, observation, _, binding =
+    read_retained
+      t
+      ~authorize
+      ~read_loaded:(fun actor ->
+        let%map observation = Actor.observe_resource_state actor in
+        Observation.state observation, Some observation)
+      ~read_indexed:(read_indexed_state ~observation:None)
+      session_id
+  in
+  let check () =
+    if not (Int.equal t.domain (Stdlib.Domain.self () :> int))
+    then Error (lifecycle_conflict "session response belongs to another Eio domain")
+    else if Atomic.get t.closing
+    then Error (shutting_down ())
+    else if not (read_binding_is_current t session_id binding)
+    then Error (lifecycle_conflict "session response observation changed")
+    else (
+      match binding, observation with
+      | Indexed _, None -> Ok ()
+      | Loaded { entry; _ }, Some observation ->
+        let%bind () = check_retained_owner entry in
+        Observation.check_current observation |> Result.map ~f:ignore
+      | Indexed _, Some _ | Loaded _, None ->
+        Error (lifecycle_conflict "session response observation has a different owner"))
+  in
+  state, check
+;;
+
 let read_state_with_execution t ~authorize session_id =
   read_state_snapshot t ~capture_execution:true ~authorize session_id
 ;;

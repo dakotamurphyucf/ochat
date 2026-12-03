@@ -118,6 +118,18 @@ val read_state
   -> Agent_protocol.Id.Session.t
   -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result
 
+(** Read a retained state and return a nonyielding release check on the owner
+    Eio domain. The proof fences changed loaded resources and indexed bindings.
+    The caller must separately recheck its current authentication and disclosure
+    policy at the actual output boundary. Reading does not activate the session. *)
+val read_state_with_release
+  :  t
+  -> authorize:(Agent_protocol.Session.t -> (unit, Agent_protocol.Error.t) result)
+  -> Agent_protocol.Id.Session.t
+  -> ( Agent_session.Session_state.t * (unit -> (unit, Agent_protocol.Error.t) result)
+     , Agent_protocol.Error.t )
+     result
+
 module Read_origin : sig
   type t =
     | Selected

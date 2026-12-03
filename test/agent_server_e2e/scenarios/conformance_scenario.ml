@@ -4257,6 +4257,48 @@ let test_goal_operator_input env environment =
     then fail "receipt-only process reopen invoked the provider")
 ;;
 
+let test_fresh_authored_run env environment =
+  let fixture =
+    Config_fixture.create
+      ~snapshot_policy:Journal_replay
+      environment
+      ~name:"conformance-fresh-authored-run"
+      ~http_port:(reserve_port env)
+  in
+  Fresh_run_conformance.configure ~env fixture;
+  Eio.Switch.run (fun provider_scope ->
+    let module Provider = Support.Background_provider in
+    let port = reserve_port env in
+    let provider = Provider.start ~sw:provider_scope ~env ~port in
+    let environment_overrides =
+      [ "API_URL", sprintf "http://127.0.0.1:%d" port
+      ; "OPENAI_API_KEY", "e2e-local-provider"
+      ]
+    in
+    let retained =
+      Eio.Switch.run (fun sw ->
+        with_daemon ~sw env fixture ~environment_overrides (fun _daemon _health ->
+          let bootstrap = unix_client ~sw env fixture in
+          let spec =
+            Exn.protect ~finally:bootstrap.close ~f:(fun () ->
+              ignore (initialize bootstrap : Agent_protocol.Initialize.Response.t);
+              session_spec bootstrap)
+          in
+          Fresh_run_conformance.exercise ~sw ~env ~fixture ~provider ~spec))
+    in
+    Eio.Switch.run (fun sw ->
+      with_daemon
+        ~sw
+        env
+        fixture
+        ~environment_overrides
+        ~readiness_seconds:45.
+        (fun daemon _health ->
+          Fresh_run_conformance.check_reopen ~sw ~env ~fixture ~daemon retained));
+    if not (Int.equal (Provider.request_count provider) 1)
+    then fail "receipt-only host reopen invoked the provider")
+;;
+
 let test_recurrence_operator env environment =
   let fixture = fixture env environment "conformance-recurrence-operator" in
   Recurrence_operator_conformance.configure ~env fixture;
@@ -4386,6 +4428,7 @@ let cases =
   ; "conformance.event-order", test_event_order
   ; "conformance.visibility", test_visibility
   ; "conformance.run-admission", test_run_admission
+  ; "conformance.fresh-authored-run", test_fresh_authored_run
   ; "conformance.goal-operator", test_goal_operator
   ; "conformance.goal-input-checkpoint", test_goal_input_checkpoint
   ; "conformance.goal-operator-input", test_goal_operator_input
@@ -4477,6 +4520,8 @@ let method_coverage =
   ; "session.goal.command", "conformance.goal-operator"
   ; "session.goal.start", "conformance.goal-operator"
   ; "session.goal.resume", "conformance.goal-operator"
+  ; "session.run.fresh_query", "conformance.fresh-authored-run"
+  ; "session.run.start_fresh", "conformance.fresh-authored-run"
   ; "session.goal.input_query", "conformance.goal-operator-input"
   ; "session.goal.submit_input", "conformance.goal-operator-input"
   ; "session.recurrences", "conformance.recurrence-operator"

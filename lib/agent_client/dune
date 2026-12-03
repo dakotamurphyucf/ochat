@@ -23,6 +23,7 @@
   activity_views
   run_receipt_guard
   run_views
+  fresh_runs
   recovery_windows
   conversation_search
   blob_download

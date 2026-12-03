@@ -93,6 +93,7 @@ let initialize
          ; Agent_protocol.Recovery_note_share_control.feature
          ; Agent_protocol.Recovery_note_delivery_control.feature
          ; Agent_protocol.Run_wake.Operator_input.feature
+         ; Agent_protocol.Fresh_run.feature
          ; Agent_protocol.Goal_query.Features.inspect
          ; Agent_protocol.Goal_control.Features.control
          ; Agent_protocol.Goal_operator_input.feature
@@ -1392,6 +1393,17 @@ let goals t =
          ())
 ;;
 
+let fresh_runs t =
+  let module P = Agent_protocol in
+  match Connection.initialization t.connection with
+  | None -> Error (P.Error.invalid_request "fresh Runs require an initialized connection")
+  | Some initialized ->
+    let session =
+      P.Session_ref.create ~server_id:initialized.server_id ~session_id:t.session_id
+    in
+    Ok (Fresh_runs.create t.connection ~session ~attachment:(fun () -> (attachment t).id))
+;;
+
 let recurrences t =
   let module P = Agent_protocol in
   match Connection.initialization t.connection with
@@ -1792,6 +1804,12 @@ module Selected = struct
       require_family t [ P.Goal_query.Features.inspect; P.Goal_control.Features.control ]
     in
     Goal_controls.create_selected t.lane ~session:t.reference ~attachment:(fun () ->
+      t.attachment_id)
+  ;;
+
+  let fresh_runs t =
+    let%map.Result () = require_family t [ P.Fresh_run.feature ] in
+    Fresh_runs.create_selected t.lane ~session:t.reference ~attachment:(fun () ->
       t.attachment_id)
   ;;
 
