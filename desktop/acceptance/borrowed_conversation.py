@@ -257,15 +257,22 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             capture("context-connected")
 
         set_online(False)
+        if context_access:
+            wait(lambda: contains(mac, "Disconnected")
+                 and contains(mac, "Verify access to this session to open this section.")
+                 and enabled(mac, "Close inspector"),
+                 "the selected Recovery pane reports lost access", child, timeout=30)
+            assert not contains(mac, "Recovery windows are off")
+            assert not enabled(mac, "Enable recovery windows")
+            assert not enabled(mac, "Show checkpoint in history")
+            assert not contains(mac, "Borrowed host completed operation 1.")
+            capture("context-disconnected")
+            press(mac, child, "Close inspector")
         wait(lambda: enabled(mac, "Reconnect") and not session.find(mac, "Message", "AXTextArea")
              and contains(mac, f"Reconnect to {HOST} to view this conversation.")
              and not contains(mac, "Borrowed host completed operation 1."),
              "a physical link failure withholds the conversation", child, timeout=30)
         capture("disconnected-conversation")
-        if context_access:
-            assert not contains(mac, "Recovery windows are off")
-            assert not enabled(mac, "Enable recovery windows")
-            assert not enabled(mac, "Show checkpoint in history")
         press(mac, child, "Manage connection")
         wait(lambda: contains(mac, HOST) and enabled(mac, "Forget profile")
              and contains(mac, "Reconnect to verify access to this saved runtime."),
@@ -290,6 +297,14 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              and contains(mac, "Borrowed host completed operation 1."),
              "explicit reattachment restores the exact approval's draft and transcript", child)
         capture("reconnected-conversation")
+        if context_access:
+            session.set_field(mac, "Message", "AXTextArea", "")
+            wait(lambda: draft(""), "the fixture draft is explicitly cleared", child)
+            session.dock_quit(Mac, binary, child)
+            assert child.wait(timeout=20) == 0
+            return {"size": list(size), "windows": dimensions,
+                    "recoveryWithheldUntilExplicitReconnect": True,
+                    "exactDraftAndOriginalApproval": True}
 
         send_remote(2, "Keep this remote operation running when OChat closes.")
         session.set_field(mac, "Message", "AXTextArea", REMOTE_DRAFT)
@@ -419,7 +434,6 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "authorizedReadOnlyModelConfiguration": True,
         "openedDetailsAutomatically": size[0] >= 1280,
         "busyPairingRetainedReviewAndRetry": contended_pairing,
-        "recoveryWithheldUntilExplicitReconnect": context_access,
     }
 
 
