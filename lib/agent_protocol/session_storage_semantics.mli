@@ -33,6 +33,7 @@ val recovery_note_shares : string
 val recovery_reminders : string
 val recovery_rollover : string
 val recovery_rollover_commit : string
+val recovery_checkpoint_rollover : string
 val recovery_rollover_batch : string
 val recovery_rollover_continuation : string
 val recovery_rollover_hooks : string

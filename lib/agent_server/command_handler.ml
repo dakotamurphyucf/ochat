@@ -178,6 +178,7 @@ let create
     ; Agent_protocol.Recovery_text_range.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_asset_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_rollover_control.feature, Option.is_some seed_factory
+    ; Agent_protocol.Recovery_rollover_control.checkpoint_feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_followup.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_note_share_control.feature, Option.is_some seed_factory
     ; Agent_protocol.Goal_query.Features.inspect, Option.is_some goal_read
@@ -560,6 +561,7 @@ let idempotency = function
   | Recovery_asset_read _
   | Recovery_status _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
   | Recovery_note_shares _
   | Goal_query _
@@ -3587,6 +3589,7 @@ let prepared_writer_attachment command =
   | Recovery_asset_read _
   | Recovery_status _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
   | Recovery_note_shares _
   | Goal_query _
@@ -3804,6 +3807,18 @@ let dispatch_authorized
       ~attachment_id:request.attachment_id (fun entry ->
         let%map receipt = Recovery_window_operator.rollover service entry ~on_release request in
         Agent_protocol.Method_result.Recovery_rollover receipt)
+  | Recovery_checkpoint_rollover request ->
+    let module P = Agent_protocol in
+    let open Result.Let_syntax in
+    let%bind service = recovery_window_operator t context actor in
+    let session = P.Recovery_rollover_control.Checkpoint_request.session request in
+    with_attached_writer t context
+      ~session_id:(P.Session_ref.session_id session)
+      ~attachment_id:request.attachment_id (fun entry ->
+        let%map receipt =
+          Recovery_window_operator.checkpoint_and_rollover service entry ~on_release request
+        in
+        P.Method_result.Recovery_checkpoint_rollover receipt)
   | Recovery_followup request ->
     let module P = Agent_protocol in
     let open Result.Let_syntax in
@@ -4061,6 +4076,10 @@ let command_session_id = function
     Some
       (Agent_protocol.Recovery_rollover_control.Request.session request
        |> Agent_protocol.Session_ref.session_id)
+  | Recovery_checkpoint_rollover request ->
+    Some
+      (Agent_protocol.Recovery_rollover_control.Checkpoint_request.session request
+       |> Agent_protocol.Session_ref.session_id)
   | Recovery_range request ->
     Some
       (Agent_protocol.Recovery_text_range.session request
@@ -4292,6 +4311,7 @@ let receipt_summary ~session_id result =
   | Recovery_asset_read _
   | Recovery_status _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
   | Recovery_note_shares _
   | Goal_query _
@@ -4963,6 +4983,7 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       | Recovery_asset_read _
       | Recovery_status _
       | Recovery_rollover _
+      | Recovery_checkpoint_rollover _
       | Recovery_followup _
       | Recovery_note_shares _ -> Some "context recovery"
       | Goal_query _ | Goal_control _ -> Some "Goal"
@@ -4982,6 +5003,7 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
            | Recovery_asset_read _
            | Recovery_status _
            | Recovery_rollover _
+           | Recovery_checkpoint_rollover _
            | Recovery_followup _
            | Recovery_note_shares _ )
          , _ ) ->

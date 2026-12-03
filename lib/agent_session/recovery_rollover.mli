@@ -20,6 +20,10 @@ module Requester : sig
         ; key : P.Idempotency_key.t
         ; force : bool
         }
+    | Operator_checkpoint of
+        { principal : P.Id.Principal.t
+        ; key : P.Idempotency_key.t
+        }
     | Native of
         { principal : P.Id.Principal.t
         ; operation : P.Id.Operation.t
@@ -38,25 +42,29 @@ module Intent : sig
     ; expected : Expected.t
     ; requester : Requester.t
     ; admitted_at : P.Timestamp.t
+    ; checkpoint : Recovery_rollover_checkpoint.t option
     }
   [@@deriving equal, sexp_of]
 
   val create
-    :  id:P.Id.Operation.t
+    :  ?checkpoint:Recovery_rollover_checkpoint.t
+    -> id:P.Id.Operation.t
     -> expected:Expected.t
     -> requester:Requester.t
     -> admitted_at:P.Timestamp.t
-    -> t
+    -> unit
+    -> (t, P.Error.t) result
 end
 
 module Checkpoint : sig
   (** Owner-selected note revisions and the exact canonical history they cover.
       Capture alone confers no authority. Publication requires the same proof in
       the current journal ledger and rechecks its history and note revisions. *)
-  type t [@@deriving equal, sexp_of]
+  type t = Recovery_rollover_checkpoint.t [@@deriving equal, sexp_of]
 
   type recipe =
     | Owner_selection of P.Id.Principal.t
+    | Canonical_only of P.Id.Principal.t
     | Authored of Recovery_authored_checkpoint.t
 
   val expected : t -> Expected.t

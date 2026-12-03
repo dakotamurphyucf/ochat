@@ -59,6 +59,13 @@ val rollover
   -> Agent_protocol.Recovery_rollover_control.Request.t
   -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
 
+val checkpoint_and_rollover
+  :  t
+  -> Session_registry.entry
+  -> on_release:(release -> unit)
+  -> Agent_protocol.Recovery_rollover_control.Checkpoint_request.t
+  -> (Agent_protocol.Recovery_rollover_control.Receipt.t, Agent_protocol.Error.t) result
+
 val followup
   :  t
   -> Session_registry.entry

@@ -5645,6 +5645,11 @@ module Recovery_rollover_request = struct
         * authorize
         * P.Recovery_rollover_control.Request.t
         -> P.Recovery_rollover_control.Receipt.t t
+    | Operator_publish_checkpoint :
+        Operator_authorization.t
+        * authorize
+        * P.Recovery_rollover_control.Checkpoint_request.t
+        -> P.Recovery_rollover_control.Receipt.t t
     | Operator_settle :
         Operator_authorization.t
         * P.Id.Attachment.t
@@ -50493,6 +50498,7 @@ let lifecycle_request_allowed : type a. a request -> bool = function
          | Successor_control _
          | Operator_request _
          | Operator_publish _
+         | Operator_publish_checkpoint _
          | Operator_settle _
          | Operator_checkpoint _
          | Capacity_request _ ))
@@ -58645,6 +58651,7 @@ module Soft_checkpoint_host = struct
             ~history:state.conversation.canonical_history
             ~catalog:state.recovery_notes
         | Authored _ -> Recovery_checkpoint_cut.check_checkpoint state checkpoint
+        | Canonical_only _ -> Error (error Conflict "checkpoint belongs to its rollover")
       in
       Option.some_if (Result.is_ok usable) checkpoint)
   ;;
@@ -58969,9 +58976,13 @@ let admit_recovery_rollover
         then Error (error Conflict "the active window has a pending continuation")
         else Ok ()
       in
-      let%bind _ =
-        Result.of_option (current_context_capacity_basis t)
-          ~error:(error Invalid_state "local context mode is disabled")
+      let%bind () =
+        match requester with
+        | Operator_checkpoint _ -> Ok ()
+        | Native _ | Operator _ | Automatic _ ->
+          if Option.is_some (current_context_capacity_basis t)
+          then Ok ()
+          else Error (error Invalid_state "local context mode is disabled")
       in
       let%map _ =
         Result.of_option (active_rollover_window t)
@@ -58982,8 +58993,22 @@ let admit_recovery_rollover
     let%bind () = check_policy () in
     let%bind () = check_basis () in
     let id = P.Id.Operation.create () in
-    let intent =
-      R.Intent.create ~id ~expected ~requester ~admitted_at:(t.services.now ())
+    let%bind checkpoint =
+      match requester with
+      | Operator_checkpoint { principal; _ } ->
+        let%map checkpoint =
+          R.Checkpoint.capture
+            expected
+            ~history:t.state.conversation.canonical_history
+            ~catalog:None
+            ~notes:[]
+            ~recipe:(Canonical_only principal)
+        in
+        Some checkpoint
+      | Native _ | Operator _ | Automatic _ -> Ok None
+    in
+    let%bind intent =
+      R.Intent.create ?checkpoint ~id ~expected ~requester ~admitted_at:(t.services.now ()) ()
     in
     let check_before_commit () =
       let%bind () = check_policy () in
@@ -59136,7 +59161,7 @@ let record_authored_checkpoint t ~access (request : Recovery_authored_checkpoint
        in
        let qualified =
          match C.recipe selected with
-         | Owner_selection _ -> false
+         | Owner_selection _ | Canonical_only _ -> false
          | Authored binding -> Result.is_ok (B.check_metadata prior ~scope binding)
        in
        Ok (if applicable && current && qualified then Accepted else Stale)
@@ -59230,6 +59255,7 @@ let settle_context_rollover_internal
       ?checkpoint_history
       ?check_live_cut
       ?after_commit_install
+      ?(checkpoint_control = false)
       t
       ~check
       ~authorize_force
@@ -59241,21 +59267,30 @@ let settle_context_rollover_internal
   let module R = Recovery_rollover in
   let module Scope = P.Recovery_window.Scope in
   let open Result.Let_syntax in
-  let%bind principal = check () in
+  let%bind (principal : P.Principal.t) = check () in
   let%bind () = require_rollover_recovered t in
   let find () =
     Option.bind t.state.recovery_rollover ~f:(fun ledger -> R.find ledger ~id)
     |> Result.of_option ~error:(error Conflict "rollover intent is unavailable")
   in
   let%bind receipt = find () in
+  let%bind () =
+    match receipt.intent.requester with
+    | Operator_checkpoint request
+      when checkpoint_control && P.Id.Principal.equal request.principal principal.id ->
+      Ok ()
+    | Operator_checkpoint _ ->
+      Error (error Permission_denied "checkpoint rollover requires its original requester")
+    | Native _ | Operator _ | Automatic _ -> Ok ()
+  in
   match receipt.status with
   | Terminal _ -> Ok receipt
   | Pending
     when match receipt.intent.requester, capacity with
          | Automatic { cut; _ }, Some current ->
            not (Recovery_rollover_capacity.equal cut current)
-         | Automatic _, None | (Native _ | Operator _), Some _ -> true
-         | (Native _ | Operator _), None -> false ->
+         | Automatic _, None | (Native _ | Operator _ | Operator_checkpoint _), Some _ -> true
+         | (Native _ | Operator _ | Operator_checkpoint _), None -> false ->
     Error (error Permission_denied "capacity rollover requires its original worker cut")
   | Pending ->
     let previous = t.state in
@@ -59294,26 +59329,37 @@ let settle_context_rollover_internal
       | Cancel -> supersede cancel_reason
       | Publish { checkpoint; retain } ->
         let%bind basis =
-          Result.of_option
-            (current_context_capacity_basis t)
-            ~error:(error Invalid_state "local context mode is disabled")
+          if checkpoint_control
+          then Ok None
+          else
+            Result.of_option
+              (current_context_capacity_basis t)
+              ~error:(error Invalid_state "local context mode is disabled")
+            |> Result.map ~f:Option.some
         in
         let%bind quality =
           match checkpoint with
           | None -> Ok (Error R.Receipt.Checkpoint_missing)
           | Some checkpoint when P.Principal.has_scope principal View_session_transcript
             ->
-            let stored = Option.value_exn previous.recovery_rollover in
-            (match
-               R.check_checkpoint
-                 ?checkpoint_history
-                 ~validate_authored:(Recovery_checkpoint_cut.check_checkpoint ?checkpoint_history previous)
-                 stored
-                 checkpoint
-                 ~expected
-                 ~history:previous.conversation.canonical_history
-                 ~catalog:previous.recovery_notes
-             with
+            let history = previous.conversation.canonical_history in
+            let verify () =
+              match receipt.intent.checkpoint with
+              | Some proof when R.Checkpoint.equal proof checkpoint ->
+                R.Checkpoint.check_contents checkpoint ~history ~catalog:None
+              | Some _ -> Error (error Conflict "rollover checkpoint proof changed")
+              | None ->
+                let stored = Option.value_exn previous.recovery_rollover in
+                R.check_checkpoint
+                  ?checkpoint_history
+                  ~validate_authored:(Recovery_checkpoint_cut.check_checkpoint ?checkpoint_history previous)
+                  stored
+                  checkpoint
+                  ~expected
+                  ~history
+                  ~catalog:previous.recovery_notes
+            in
+            (match verify () with
              | Ok () -> Ok (Ok (R.Receipt.Checkpointed checkpoint))
              | Error _ -> Ok (Error R.Receipt.Checkpoint_unavailable))
           | Some _ ->
@@ -59335,9 +59381,10 @@ let settle_context_rollover_internal
             let%bind () = check_cut () in
             let%bind () =
               if
-                Option.exists
-                  (current_context_capacity_basis t)
-                  ~f:(Configuration_capture.Capacity_basis.equal basis)
+                Option.for_all basis ~f:(fun basis ->
+                  Option.exists
+                    (current_context_capacity_basis t)
+                    ~f:(Configuration_capture.Capacity_basis.equal basis))
               then Ok ()
               else Error (error Conflict "rollover target or policy changed")
             in
@@ -59419,7 +59466,7 @@ let settle_context_rollover_internal
          | Ok quality, _ -> commit quality
          | Error reason, (Operator { force = true; _ } | Automatic _) ->
            commit (Archive_only reason)
-         | Error _, (Operator _ | Native _) -> supersede Checkpoint_required))
+         | Error _, (Operator _ | Operator_checkpoint _ | Native _) -> supersede Checkpoint_required))
 ;;
 
 let publish_operator_rollover
@@ -59427,25 +59474,34 @@ let publish_operator_rollover
       actor
       ~authorize
       ~authorize_force
-      (request : Agent_protocol.Recovery_rollover_control.Request.t)
+      ~checkpoint_control
+      ~attachment_id
+      ~key
+      ~basis:(basis : Agent_protocol.Recovery_rollover_control.Basis.t)
   =
   let module R = Recovery_rollover in
   let open Result.Let_syntax in
-  let attachment_id = request.attachment_id in
   let check () =
     let%bind principal = rollover_operator t actor ~attachment_id ~authorize in
-    let%map () = if request.force then authorize_force t.state else Ok () in
+    let%bind () =
+      if checkpoint_control && not (Agent_protocol.Principal.has_scope principal View_session_transcript)
+      then Error (error Permission_denied "checkpoint requires transcript authority")
+      else Ok ()
+    in
+    let%map () = Option.value_map authorize_force ~default:(Ok ()) ~f:(fun check ->
+      check t.state)
+    in
     principal
   in
   let module Key = Agent_protocol.Idempotency_key in
-  let%bind key = Key.of_string (Key.to_string request.key) in
-  let%bind expected =
-    R.Expected.create request.expected.scope ~revision:request.expected.revision
-  in
+  let%bind key = Key.of_string (Key.to_string key) in
+  let%bind expected = R.Expected.create basis.scope ~revision:basis.revision in
   let%bind principal = check () in
   let%bind () = require_rollover_recovered t in
   let requester =
-    R.Requester.Operator { principal = principal.id; key; force = request.force }
+    if checkpoint_control
+    then R.Requester.Operator_checkpoint { principal = principal.id; key }
+    else R.Requester.Operator { principal = principal.id; key; force = Option.is_some authorize_force }
   in
   let%bind retained = R.previous t.state.recovery_rollover ~requester ~expected in
   let settle (receipt : R.Receipt.t) =
@@ -59476,7 +59532,10 @@ let publish_operator_rollover
            if exact
            then
              R.Settlement.Publish
-               { checkpoint = Option.bind t.state.recovery_rollover ~f:R.checkpoint
+               { checkpoint =
+                   (if checkpoint_control
+                    then receipt.intent.checkpoint
+                    else Option.bind t.state.recovery_rollover ~f:R.checkpoint)
                ; retain = []
                }
            else Cancel
@@ -59485,7 +59544,8 @@ let publish_operator_rollover
            ~cancel_reason:Basis_changed
            t
            ~check
-           ~authorize_force:(Option.some_if request.force authorize_force)
+           ~checkpoint_control
+           ~authorize_force
            ~id:receipt.intent.id
            cut
            settlement)
@@ -59544,7 +59604,7 @@ let settled_rollover_authority t publication (intent : Recovery_rollover.Intent.
       else Error (error Permission_denied "rollover requester authority changed")
     in
     Some (check, None)
-  | Native _ | Automatic _ -> None
+  | Native _ | Automatic _ | Operator_checkpoint _ -> None
 ;;
 
 let successor_expected t scope =
@@ -60574,7 +60634,7 @@ let settle_foreground_tool_batch t (publication : Foreground_publication.t) live
                      let%bind _ = check () in
                      Option.value_map authorize_force ~default:(Ok ()) ~f:(fun check ->
                        check t.state))
-               | Native _ | Automatic _ -> None
+               | Native _ | Automatic _ | Operator_checkpoint _ -> None
              in
              install_rollover_handoff
                t
@@ -60896,7 +60956,14 @@ let handle_recovery_rollover
     in
     admit_recovery_rollover ~after_admit t ~check ~expected
   | Operator_publish (actor, authorize, authorize_force, request) ->
-    publish_operator_rollover t actor ~authorize ~authorize_force request
+    publish_operator_rollover
+      t actor ~authorize ~authorize_force:(Option.some_if request.force authorize_force)
+      ~checkpoint_control:false ~attachment_id:request.attachment_id ~key:request.key
+      ~basis:request.expected
+  | Operator_publish_checkpoint (actor, authorize, request) ->
+    publish_operator_rollover
+      t actor ~authorize ~authorize_force:None ~checkpoint_control:true
+      ~attachment_id:request.attachment_id ~key:request.key ~basis:request.expected
   | Operator_settle (actor, attachment_id, authorize, authorize_force, id, expected, settlement) ->
     let check () = rollover_operator t actor ~attachment_id ~authorize in
     let%map receipt =
@@ -66792,6 +66859,7 @@ let context_checkpoint_native t ~access request =
 ;;
 
 let inspect_context_rollover
+      ?(checkpoint_control = false)
       (observation : Resource_observation.t)
       ~actor
       ~authorize
@@ -66849,24 +66917,48 @@ let inspect_context_rollover
         ~current:capacity_basis
       |> Recovery_rollover_projection.capacity state
     in
-    let rollover =
-      Option.is_some capacity_basis
-      && Result.is_ok (require_rollover_recovered t)
+    let settled =
+      Result.is_ok (require_rollover_recovered t)
       && (not (Session_delta.awaiting_settled_foreground state))
       && (not
             (Option.exists state.recovery_rollover ~f:(fun ledger ->
                Option.is_some (R.pending ledger))))
+    in
+    let writer =
+      Option.exists request.attachment_id ~f:(fun attachment_id ->
+        Result.is_ok (rollover_operator t actor ~attachment_id ~authorize:authorize_writer))
+    in
+    let ready =
+      settled && writer
       && Option.exists request.attachment_id ~f:(fun attachment_id ->
         let check () =
           rollover_operator t actor ~attachment_id ~authorize:authorize_writer
         in
         Result.is_ok (check_rollover_cut t ~previous:state ~expected ~check))
     in
+    let rollover = ready && Option.is_some capacity_basis in
     let force = rollover && Result.is_ok (authorize_force state) in
+    let checkpoint =
+      if not checkpoint_control then None
+      else
+        Some
+          (if not writer then Wire.Status.Writer_required
+           else if not ready then Settled_window_required
+           else if
+             Result.is_error
+               (Recovery_rollover_checkpoint.history_digest state.conversation.canonical_history)
+           then Durable_checkpoint_unavailable
+           else Can_checkpoint)
+    in
     Wire.Status.create
+      ?checkpoint
       request.session
       (Available { current; previous; capacity; receipt; actions = { rollover; force } })
-  | _ -> Wire.Status.create request.session Unavailable
+  | _ ->
+    Wire.Status.create
+      ?checkpoint:(Option.some_if checkpoint_control Wire.Status.Durable_checkpoint_unavailable)
+      request.session
+      Unavailable
 ;;
 
 let publish_context_rollover t ~actor ~authorize ~authorize_force request =
@@ -66874,6 +66966,10 @@ let publish_context_rollover t ~actor ~authorize ~authorize_force request =
     t
     (Context_request
        (Rollover (Operator_publish (actor, authorize, authorize_force, request))))
+;;
+
+let publish_context_checkpoint_rollover t ~actor ~authorize request =
+  call t (Context_request (Rollover (Operator_publish_checkpoint (actor, authorize, request))))
 ;;
 
 let request_context_rollover t ~actor ~attachment_id ~authorize ?authorize_force ~key expected =

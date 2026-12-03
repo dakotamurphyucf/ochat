@@ -134,6 +134,20 @@ let request_rollover_on endpoint request =
   | _ -> Error (P.Error.invalid_request "unexpected recovery rollover result")
 ;;
 
+let checkpoint_and_rollover_on endpoint request =
+  let open Result.Let_syntax in
+  let%bind result =
+    send endpoint ~feature:Control.checkpoint_feature
+      (Control.Checkpoint_request.session request)
+      (Checkpoint_and_rollover request)
+  in
+  match result with
+  | Recovery_checkpoint_rollover receipt ->
+    let%map () = Control.Receipt.validate_checkpoint receipt ~request in
+    receipt
+  | _ -> Error (P.Error.invalid_request "unexpected checkpoint rollover result")
+;;
+
 module Note_shares_on = struct
   module Wire = P.Recovery_note_share_control
   module W = Wire
@@ -196,6 +210,7 @@ let read_text connection = read_text_on (Host connection)
 let read_asset connection = read_asset_on (Host connection)
 let inspect_rollover connection = inspect_rollover_on (Host connection)
 let request_rollover connection = request_rollover_on (Host connection)
+let checkpoint_and_rollover connection = checkpoint_and_rollover_on (Host connection)
 let followup connection = followup_on (Host connection)
 
 module Note_shares = struct
@@ -217,6 +232,7 @@ module Selected = struct
   let read_asset = read_asset_on
   let inspect_rollover = inspect_rollover_on
   let request_rollover = request_rollover_on
+  let checkpoint_and_rollover = checkpoint_and_rollover_on
   let followup = followup_on
 
   module Note_shares = struct

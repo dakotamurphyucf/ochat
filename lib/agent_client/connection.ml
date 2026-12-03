@@ -126,6 +126,7 @@ let has_command_receipt = function
   | Recovery_status _
   | Recovery_note_shares _
   | Recovery_rollover _
+  | Recovery_checkpoint_rollover _
   | Recovery_followup _
   | Goal_query _
   | Recovery_enable _
@@ -1331,6 +1332,7 @@ type recovery_command =
   | Read_asset of P.Recovery_asset_read.t
   | Inspect_rollover of P.Recovery_rollover_control.Inspect.t
   | Request_rollover of P.Recovery_rollover_control.Request.t
+  | Checkpoint_and_rollover of P.Recovery_rollover_control.Checkpoint_request.t
   | Control_followup of P.Recovery_followup.t
   | Note_shares of P.Recovery_note_share_control.Request.t
 
@@ -1342,6 +1344,7 @@ let recovery_command = function
   | Read_asset request -> P.Command.Recovery_asset_read request
   | Inspect_rollover request -> P.Command.Recovery_status request
   | Request_rollover request -> P.Command.Recovery_rollover request
+  | Checkpoint_and_rollover request -> P.Command.Recovery_checkpoint_rollover request
   | Control_followup request -> P.Command.Recovery_followup request
   | Note_shares request -> P.Command.Recovery_note_shares request
 ;;

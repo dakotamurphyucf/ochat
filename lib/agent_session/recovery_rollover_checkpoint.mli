@@ -20,6 +20,7 @@ type t [@@deriving equal, sexp_of]
 
 type recipe =
   | Owner_selection of P.Id.Principal.t
+  | Canonical_only of P.Id.Principal.t
   | Authored of Recovery_authored_checkpoint.t
 
 val capture
