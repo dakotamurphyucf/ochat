@@ -343,15 +343,6 @@ let panel t ~resources ~activity ~section_rows ~configuration =
       ?scroll
       ~config
       (List.map rows ~f:(fun (id, body) ->
-         let body =
-           if Option.exists (State.model_target t.state) ~f:(Key.equal id)
-           then
-             View.focus_scope
-               ~key:(key (sprintf "configuration-target-%d" version))
-               ~config:(Focus_scope.create ~auto_focus:true ())
-               [ body ]
-           else body
-         in
          ( id
          , View.column
              ~style:
@@ -385,7 +376,18 @@ let panel t ~resources ~activity ~section_rows ~configuration =
 let pane t ~width ~resources ~activity ?(section_rows = fun _ -> None) ?configuration () =
   let configuration =
     Option.map configuration ~f:(fun value ->
-      Conversation_configuration.row_key, Conversation_configuration.card ~resources value)
+      let row = Conversation_configuration.row_key in
+      let body = Conversation_configuration.card ~resources value in
+      match value.selection, State.model_target t.state with
+      | Available _, Some target when Key.equal row target ->
+        (* An empty native focus scope would consume the request while the
+           selected host is still reading its options. Mount it with the picker. *)
+        ( row
+        , View.focus_scope
+            ~key:(key (sprintf "configuration-target-%d" (State.pane_version t.state)))
+            ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:false ())
+            [ body ] )
+      | _ -> row, body)
   in
   let placement = placement ~width in
   let width = if equal_placement placement Full_track then width else dock_width in
