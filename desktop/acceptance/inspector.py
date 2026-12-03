@@ -3,7 +3,8 @@
 import ctypes as C
 
 from session import (NAME, connect_local, create_saved, dock_quit, enabled_button, field_equals,
-                     launch, open_saved, retained, scroll_owned, set_field, setup_run, stop_owned)
+                     launch, open_saved, retained, scroll_owned, send_message, set_field, setup_run,
+                     stop_owned, transcript_contains)
 from smoke import KEY_ESCAPE, TITLE, find, verify_focus, wait
 
 TRIGGER = "Session inspector"
@@ -135,7 +136,74 @@ def verify_scroll(mac, child, width, height):
     wait(lambda: selected(mac, "Recovery"), "recovery after the scroll test", child)
 
 
-def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
+def checkpoint_window(mac, child, run_dir, arrivals, *, docked):
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+
+    enable = "Enable recovery windows"
+    start = "Start a new window"
+    confirm = "Checkpoint and roll over"
+    reveal = "Show checkpoint in history"
+    back = "Return to current conversation"
+    checkpoint_text = "The last included checkpoint message."
+    wait(lambda: enabled_button(mac, enable), "verified owner opt-in for recovery windows", child)
+    assert not find(mac, start, "AXButton"), "rollover action entered before opt-in"
+    screenshot(mac, run_dir / "context-opt-in.png", title=TITLE)
+    mac.press(TITLE, enable)
+    wait(lambda: find(mac, start, "AXButton") and find(mac, "Current window 1"),
+         "the initial committed recovery window", child)
+    mac.press(TITLE, CLOSE)
+    wait(lambda: not find(mac, CLOSE, "AXButton"), "uncovered composer for a real turn", child)
+    stream = send_message(mac, child, arrivals, "Use this exact selected recovery window.")
+    stream.perform(lambda output: output.message(checkpoint_text, finalize=True))
+    stream.perform(lambda output: output.complete())
+    stream.perform(None)
+    wait(lambda: find(mac, "Turn completed") and transcript_contains(mac, checkpoint_text),
+         "the committed ordinary conversation message", child, timeout=25)
+    set_field(mac, "Message", "AXTextArea", DRAFT)
+    wait(lambda: field_equals(mac, "Message", "AXTextArea", DRAFT),
+         "saved draft before rollover", child)
+    mac.press(TITLE, TRIGGER)
+    wait(lambda: selected(mac, "Recovery") and enabled_button(mac, start),
+         "review of the settled current window", child)
+    screenshot(mac, run_dir / "context-current.png", title=TITLE)
+    mac.press(TITLE, start)
+    wait(lambda: enabled_button(mac, confirm) and focus_is(mac, "Cancel", "AXButton"),
+         "exact cut review with safe default focus", child)
+    screenshot(mac, run_dir / "context-review.png", title=TITLE)
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not find(mac, confirm, "AXButton") and enabled_button(mac, start)
+         and find(mac, "Current window 1") and not find(mac, reveal, "AXButton"),
+         "Escape kept the original active window", child)
+    mac.press(TITLE, start)
+    wait(lambda: enabled_button(mac, confirm), "renewed review of the exact same cut", child)
+    mac.press(TITLE, confirm)
+    wait(lambda: find(mac, "Current window 2") and find(mac, "Previous window 1", "AXButton"),
+         "the committed cut and its exact history action", child, timeout=25)
+    with retained(mac, mac.wait_find(TITLE, "Previous window 1", "AXButton")) as window:
+        mac.perform(window, "AXPress")
+    wait(lambda: enabled_button(mac, reveal) and find(mac, "2 messages"),
+         "the expanded sealed window and its exact checkpoint action", child)
+    screenshot(mac, run_dir / "context-committed.png", title=TITLE)
+    mac.press(TITLE, reveal)
+    wait(lambda: find(mac, "Checkpoint in history") and find(mac, checkpoint_text)
+         and focus_is(mac, back, "AXButton")
+         and find(mac, CLOSE, "AXButton") == docked,
+         "the exact archived message and history focus", child)
+    assert field_equals(mac, "Message", "AXTextArea", DRAFT)
+    screenshot(mac, run_dir / "context-history.png", title=TITLE)
+    mac.press(TITLE, back)
+    wait(lambda: not find(mac, "Checkpoint in history")
+         and field_equals(mac, "Message", "AXTextArea", DRAFT)
+         and focus_is(mac, "Message", "AXTextArea"),
+         "the live reading track with its original draft", child)
+    if not docked:
+        mac.press(TITLE, TRIGGER)
+        wait(lambda: selected(mac, "Recovery") and find(mac, "Current window 2"),
+             "the current inspector placement after returning from the archive", child)
+
+
+def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None, context=False):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -208,6 +276,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
 
         mac.press(TITLE, TRIGGER)
         wait(lambda: selected(mac, "Recovery"), "the last selected inspector tab", child)
+        if context:
+            checkpoint_window(mac, child, run_dir, arrivals, docked=content_width > 760)
         if width == 1440:
             for next_width in (768, 390, 1440):
                 resize(mac, child, next_width, height)
@@ -248,7 +318,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         return {"contentSize": list(dimensions), "placement": (
             "dock" if content_width > 760 else "overlay" if content_width > 540 else "full-track"),
                 "realEmbedded": True, "exactPin": pin, "sixNativeTabs": True,
-                "keyboardAndDraftRetention": True, "routeResizeAndScroll": width == 1440}
+                "keyboardAndDraftRetention": True, "routeResizeAndScroll": width == 1440,
+                "realCheckpointAndReturn": context}
     except Exception:
         if child.poll() is None:
             mac.dump(TITLE)

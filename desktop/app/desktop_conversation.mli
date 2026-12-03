@@ -139,6 +139,8 @@ val latest : t -> Workbench.action
 val observe_input : t -> unit
 val observe_configuration : ?refresh_on_open:bool -> t -> unit
 val observe_initial_read_only_configuration : t -> unit
+val observe_context_windows : t -> unit
+val context_windows : t -> Desktop_context_windows.t * Desktop_context_windows.access
 val observe_instructions : t -> unit
 val instructions : t -> Desktop_instructions.t * Desktop_instructions.access
 val observe_runs : t -> unit

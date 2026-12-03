@@ -179,6 +179,7 @@ let create
     ; Agent_protocol.Recovery_asset_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_rollover_control.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_rollover_control.checkpoint_feature, Option.is_some seed_factory
+    ; Agent_protocol.Recovery_context_facts.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_followup.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_note_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_note_shared_read.feature, Option.is_some seed_factory
@@ -562,6 +563,7 @@ let idempotency = function
   | Recovery_history _
   | Recovery_range _
   | Recovery_asset_read _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_rollover _
   | Recovery_checkpoint_rollover _
@@ -3593,6 +3595,7 @@ let prepared_writer_attachment command =
   | Recovery_history _
   | Recovery_range _
   | Recovery_asset_read _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_rollover _
   | Recovery_checkpoint_rollover _
@@ -3801,6 +3804,11 @@ let dispatch_authorized
       ~attachment_id:request.attachment_id (fun entry ->
         let%map scope = Recovery_window_operator.enable service entry ~on_release request in
         Agent_protocol.Method_result.Recovery_enable scope)
+  | Recovery_context_facts request ->
+    let open Result.Let_syntax in
+    let%bind service = recovery_window_operator t context actor in
+    let%map facts = Recovery_window_operator.context_facts service ~on_release request in
+    Agent_protocol.Method_result.Recovery_context_facts facts
   | Recovery_status request ->
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
@@ -4113,6 +4121,7 @@ let command_session_id = function
     let source = Agent_protocol.Recovery_note_delivery_control.Request.selected request in
     Some (Agent_protocol.Session_ref.session_id source.session)
   | Recovery_windows request -> Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_context_facts request -> Some (Agent_protocol.Session_ref.session_id request.session)
   | Recovery_status request -> Some (Agent_protocol.Session_ref.session_id request.session)
   | Recovery_followup request ->
     Some (Agent_protocol.Session_ref.session_id (Agent_protocol.Recovery_followup.session request))
@@ -4353,6 +4362,7 @@ let receipt_summary ~session_id result =
   | Recovery_history _
   | Recovery_range _
   | Recovery_asset_read _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_rollover _
   | Recovery_checkpoint_rollover _
@@ -5028,6 +5038,7 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       | Recovery_history _
       | Recovery_range _
       | Recovery_asset_read _
+      | Recovery_context_facts _
       | Recovery_status _
       | Recovery_rollover _
       | Recovery_checkpoint_rollover _
@@ -5055,6 +5066,7 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
            | Recovery_history _
            | Recovery_range _
            | Recovery_asset_read _
+           | Recovery_context_facts _
            | Recovery_status _
            | Recovery_rollover _
            | Recovery_checkpoint_rollover _

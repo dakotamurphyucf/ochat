@@ -34,6 +34,55 @@ let%expect_test "opaque identifiers are typed and deterministic generators are i
     invalid_request |}]
 ;;
 
+let%test_unit "context facts bind the committed cutoff and hide expired anchors" =
+  let module W = Recovery_context_facts in
+  let module R = Recovery_rollover_control in
+  let module Scope = Recovery_window.Scope in
+  let module Citation = Recovery_window.Citation in
+  let generator = deterministic_generator () in
+  let session =
+    Session_ref.create
+      ~server_id:(Id.Server.create_with generator)
+      ~session_id:(Id.Session.create_with generator)
+  in
+  let scope name =
+    Scope.create ~session ~generation:1
+      ~window:(Id.Context_window.of_string name |> ok_or_fail)
+    |> ok_or_fail
+  in
+  let previous = scope "win_previous" in
+  let successor = scope "win_successor" in
+  let request = W.create session ~generation:1 |> ok_or_fail in
+  let expected = R.Basis.create previous ~revision:2L |> ok_or_fail in
+  let basis = R.Basis.create successor ~revision:4L |> ok_or_fail in
+  let receipt =
+    R.Receipt.create expected (Committed { successor; cut_revision = 3L; quality = Checkpointed })
+    |> ok_or_fail
+  in
+  let citation =
+    Citation.create previous
+      ~occurrence:(History.Id.of_string "4:test:1" |> ok_or_fail)
+      ~version:(Recovery_item_version.canonical History.Content_revision.zero)
+    |> ok_or_fail
+  in
+  let target = W.Target.create citation ~ordinal:0 ~excerpt:None |> ok_or_fail in
+  let view ~expired ~count ~target =
+    W.Reply.Available
+      { current = { basis; message_count = Some 0 }
+      ; previous = Some { scope = previous; expired; message_count = count }
+      ; commit = Some { receipt; target }
+      }
+  in
+  let valid = W.Reply.create request (view ~expired:false ~count:(Some 1) ~target:(Some target))
+    |> ok_or_fail in
+  let roundtrip = W.Reply.of_json (W.Reply.to_json valid) |> ok_or_fail in
+  assert (Result.is_ok (W.Reply.validate roundtrip ~request));
+  assert (Result.is_error (W.Reply.create request (view ~expired:true ~count:None ~target:(Some target))));
+  assert (Result.is_error (W.Reply.create request (view ~expired:true ~count:(Some 1) ~target:None)));
+  let foreign = W.create session ~generation:2 |> ok_or_fail in
+  assert (Result.is_error (W.Reply.validate roundtrip ~request:foreign))
+;;
+
 let%test_unit "retained lifecycle validates exact confirmation at every command ingress" =
   let module L = Session_lifecycle in
   let module D = L.Retained_delete in
@@ -741,6 +790,7 @@ let architecture_methods =
   ; "session.run.start"
   ; "session.runs"
   ; "session.run"
+  ; "session.recovery.context_facts"
   ; "session.recovery.enable"
   ; "session.recovery.followup"
   ; "session.recovery.notes.inspect"
@@ -837,7 +887,7 @@ let%expect_test "every architecture method has request and result dispatch" =
           (List.equal String.equal expected (normalize Method_result.supported_methods)
            : bool)
       }];
-  [%expect {| ((method_count 141) (requests true) (results true)) |}]
+  [%expect {| ((method_count 142) (requests true) (results true)) |}]
 ;;
 
 let%test_unit "checkpoint rollover accepts only the exact ordinary cut" =

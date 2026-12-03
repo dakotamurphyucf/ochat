@@ -38,6 +38,7 @@ type t =
   | Recovery_history of (Recovery_history_request.t[@sexp.opaque])
   | Recovery_range of (Recovery_text_range.t[@sexp.opaque])
   | Recovery_asset_read of (Recovery_asset_read.t[@sexp.opaque])
+  | Recovery_context_facts of (Recovery_context_facts.t[@sexp.opaque])
   | Recovery_status of (Recovery_rollover_control.Inspect.t[@sexp.opaque])
   | Recovery_rollover of (Recovery_rollover_control.Request.t[@sexp.opaque])
   | Recovery_checkpoint_rollover of (Recovery_rollover_control.Checkpoint_request.t[@sexp.opaque])

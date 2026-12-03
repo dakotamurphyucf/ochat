@@ -123,6 +123,7 @@ let has_command_receipt = function
   | Recovery_history _
   | Recovery_range _
   | Recovery_asset_read _
+  | Recovery_context_facts _
   | Recovery_status _
   | Recovery_owned_notes _
   | Recovery_note_shared_read _
@@ -1353,6 +1354,7 @@ type recovery_command =
   | Query_history of P.Recovery_history_request.t
   | Read_text of P.Recovery_text_range.t
   | Read_asset of P.Recovery_asset_read.t
+  | Inspect_context_facts of P.Recovery_context_facts.t
   | Inspect_rollover of P.Recovery_rollover_control.Inspect.t
   | Request_rollover of P.Recovery_rollover_control.Request.t
   | Checkpoint_and_rollover of P.Recovery_rollover_control.Checkpoint_request.t
@@ -1366,6 +1368,7 @@ let recovery_command = function
   | Query_history request -> P.Command.Recovery_history request
   | Read_text request -> P.Command.Recovery_range request
   | Read_asset request -> P.Command.Recovery_asset_read request
+  | Inspect_context_facts request -> P.Command.Recovery_context_facts request
   | Inspect_rollover request -> P.Command.Recovery_status request
   | Request_rollover request -> P.Command.Recovery_rollover request
   | Checkpoint_and_rollover request -> P.Command.Recovery_checkpoint_rollover request

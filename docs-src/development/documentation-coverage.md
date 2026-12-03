@@ -161,6 +161,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_client/reconnect.mli` | [contract](../../lib/agent_client/reconnect.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/recovery_windows.mli` | [contract](../../lib/agent_client/recovery_windows.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/recurrence_controls.mli` | [contract](../../lib/agent_client/recurrence_controls.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_client/run_receipt_guard.mli` | [contract](../../lib/agent_client/run_receipt_guard.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/run_views.mli` | [contract](../../lib/agent_client/run_views.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/session_commands.mli` | [contract](../../lib/agent_client/session_commands.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_client/session_handle.mli` | [contract](../../lib/agent_client/session_handle.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -290,6 +291,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_protocol/queue_producer.mli` | [contract](../../lib/agent_protocol/queue_producer.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_asset_read.mli` | [contract](../../lib/agent_protocol/recovery_asset_read.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_attempt_evidence.mli` | [contract](../../lib/agent_protocol/recovery_attempt_evidence.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
+| `lib/agent_protocol/recovery_context_facts.mli` | [contract](../../lib/agent_protocol/recovery_context_facts.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_followup.mli` | [contract](../../lib/agent_protocol/recovery_followup.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_history_page.mli` | [contract](../../lib/agent_protocol/recovery_history_page.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
 | `lib/agent_protocol/recovery_history_request.mli` | [contract](../../lib/agent_protocol/recovery_history_request.mli) | [integration](../agent-server/protocol.md) | Public interface + current host guide. |
@@ -899,6 +901,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_session/recovery_checkpoint_candidate.mli` | [contract](../../lib/agent_session/recovery_checkpoint_candidate.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_checkpoint_cut.mli` | [contract](../../lib/agent_session/recovery_checkpoint_cut.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_checkpoint_opportunity.mli` | [contract](../../lib/agent_session/recovery_checkpoint_opportunity.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_session/recovery_context_facts_projection.mli` | [contract](../../lib/agent_session/recovery_context_facts_projection.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_context_native_tool.mli` | [contract](../../lib/agent_session/recovery_context_native_tool.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_context_service.mli` | [contract](../../lib/agent_session/recovery_context_service.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_session/recovery_effective_archive.mli` | [contract](../../lib/agent_session/recovery_effective_archive.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |

@@ -304,6 +304,12 @@ let features =
     ; P.Recovery_note_share_control.feature
     ; P.Recovery_note_delivery_control.feature
     ; P.Recovery_note_shared_read.feature
+    ; P.Recovery_query.Features.windows
+    ; P.Recovery_rollover_control.feature
+    ; P.Recovery_rollover_control.checkpoint_feature
+    ; P.Recovery_context_facts.feature
+    ; P.Recovery_history_request.feature
+    ; P.Recovery_text_range.feature
     ]
 ;;
 

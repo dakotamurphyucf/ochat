@@ -98,6 +98,7 @@ type recovery_command =
   | Query_history of Agent_protocol.Recovery_history_request.t
   | Read_text of Agent_protocol.Recovery_text_range.t
   | Read_asset of Agent_protocol.Recovery_asset_read.t
+  | Inspect_context_facts of Agent_protocol.Recovery_context_facts.t
   | Inspect_rollover of Agent_protocol.Recovery_rollover_control.Inspect.t
   | Request_rollover of Agent_protocol.Recovery_rollover_control.Request.t
   | Checkpoint_and_rollover of Agent_protocol.Recovery_rollover_control.Checkpoint_request.t

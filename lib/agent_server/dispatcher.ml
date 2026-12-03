@@ -117,6 +117,7 @@ let recovery_method name =
   || String.equal name Agent_protocol.Recovery_history_request.method_name
   || String.equal name Agent_protocol.Recovery_text_range.method_name
   || String.equal name Agent_protocol.Recovery_asset_read.method_name
+  || String.equal name Agent_protocol.Recovery_context_facts.method_name
 ;;
 
 let recovery_control_method name =
@@ -124,6 +125,7 @@ let recovery_control_method name =
   String.equal name R.Inspect.method_name || String.equal name R.Request.method_name
   || String.equal name R.Checkpoint_request.method_name
   || String.equal name Agent_protocol.Recovery_followup.method_name
+  || String.equal name Agent_protocol.Recovery_context_facts.method_name
 ;;
 
 let recovery_note_share_method method_ =

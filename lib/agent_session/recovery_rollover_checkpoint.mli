@@ -41,6 +41,14 @@ val within_member_bound : P.History.entry list -> bool
 (** Bounded fingerprint of the ordered canonical source and its content revisions. *)
 val history_digest : P.History.entry list -> (Chatml_source.Digest.t, P.Error.t) result
 
+(** Verify the exact canonical component of a committed proof independently
+    of the availability of any private note selections. An authored checkpoint
+    attests to its explicitly recorded prefix, not the later receipt suffix. *)
+val verify_archived_history
+  :  t
+  -> P.History.entry list
+  -> (P.History.entry list, P.Error.t) result
+
 val check_contents
   :  t
   -> history:P.History.entry list

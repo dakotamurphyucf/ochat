@@ -247,6 +247,13 @@ let authorize_control_force t _state =
       (error Permission_denied "rollover force requires current configuration authority")
 ;;
 
+let context_facts t ~on_release (request : P.Recovery_context_facts.t) =
+  let feature = P.Recovery_context_facts.feature in
+  let%bind.Result () = require_feature t feature in
+  Session_factory.Recovery_history.context_facts
+    t.factory ~on_release ~authorize:(authorize_control ~feature t request.session) request
+;;
+
 let inspect_rollover t ~on_release (request : Control.Inspect.t) =
   let open Result.Let_syntax in
   let%bind () = require_feature t Control.feature in

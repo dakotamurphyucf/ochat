@@ -34,6 +34,7 @@
   recovery_window
   recovery_query
   recovery_rollover_control
+  recovery_context_facts
   recovery_followup
   recovery_note_share_control
   recovery_note_read

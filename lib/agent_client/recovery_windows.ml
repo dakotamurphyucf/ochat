@@ -104,6 +104,19 @@ let read_asset_on endpoint request =
   | _ -> Error (P.Error.invalid_request "unexpected recovery asset result")
 ;;
 
+let context_facts_on endpoint (request : P.Recovery_context_facts.t) =
+  let module W = P.Recovery_context_facts in
+  let open Result.Let_syntax in
+  let%bind result =
+    send endpoint ~feature:W.feature request.session (Inspect_context_facts request)
+  in
+  match result with
+  | Recovery_context_facts reply ->
+    let%map () = W.Reply.validate reply ~request in
+    reply
+  | _ -> Error (P.Error.invalid_request "unexpected context facts result")
+;;
+
 module Control = P.Recovery_rollover_control
 
 let inspect_rollover_on endpoint (request : Control.Inspect.t) =
@@ -231,6 +244,7 @@ let list connection = list_on (Host connection)
 let query connection = query_on (Host connection)
 let read_text connection = read_text_on (Host connection)
 let read_asset connection = read_asset_on (Host connection)
+let context_facts connection = context_facts_on (Host connection)
 let inspect_rollover connection = inspect_rollover_on (Host connection)
 let request_rollover connection = request_rollover_on (Host connection)
 let checkpoint_and_rollover connection = checkpoint_and_rollover_on (Host connection)
@@ -254,6 +268,7 @@ module Selected = struct
   let query t = query_on (Selected t)
   let read_text t = read_text_on (Selected t)
   let read_asset t = read_asset_on (Selected t)
+  let context_facts t = context_facts_on (Selected t)
   let inspect_rollover t = inspect_rollover_on (Selected t)
   let request_rollover t = request_rollover_on (Selected t)
   let followup t = followup_on (Selected t)

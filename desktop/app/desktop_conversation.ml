@@ -14,6 +14,7 @@ module Reading = Ochat_desktop_conversation.Conversation_view.Reading
 module Details = Ochat_desktop_conversation.Conversation_details
 module Inspector = Ochat_desktop_conversation.Conversation_inspector
 module Input_workflow = Desktop_conversation_input
+module Context_windows = Desktop_context_windows
 module Instructions = Desktop_instructions
 module Runs = Desktop_runs
 module Notes = Desktop_recovery_notes
@@ -57,6 +58,7 @@ type owned =
   ; mutable cancelling : (int * P.Id.Operation.t) option
   ; configuration_owner : Desktop_configuration.owner
   ; prompt_upgrade_owner : Desktop_prompt_upgrade.owner
+  ; context_windows_owner : Context_windows.owner
   ; instructions_owner : Instructions.owner
   ; runs_owner : Runs.owner
   ; notes_owner : Notes.owner
@@ -89,6 +91,7 @@ and t =
   ; input_workflow : Input_workflow.t
   ; configuration : Desktop_configuration.t
   ; prompt_upgrade : Desktop_prompt_upgrade.t
+  ; context_windows : Context_windows.t
   ; instructions : Instructions.t
   ; runs : Runs.t
   ; notes : Notes.t
@@ -126,6 +129,7 @@ let own
   ; cancelling = None
   ; configuration_owner = Desktop_configuration.own ()
   ; prompt_upgrade_owner = Desktop_prompt_upgrade.own ()
+  ; context_windows_owner = Context_windows.own ~reference
   ; instructions_owner = Instructions.own ~principal ~reference
   ; runs_owner = Runs.own ~reference
   ; notes_owner = Notes.own ()
@@ -165,6 +169,7 @@ let mount owned ~window ~sleep ~note_clock ~verify_read ~draft ~expected_generat
     ; input_workflow = Input_workflow.create ()
     ; configuration = Desktop_configuration.mount owned.configuration_owner
     ; prompt_upgrade = Desktop_prompt_upgrade.mount owned.prompt_upgrade_owner
+    ; context_windows = Context_windows.mount owned.context_windows_owner
     ; instructions = Instructions.mount owned.instructions_owner
     ; runs = Runs.mount owned.runs_owner
     ; notes = Notes.mount owned.notes_owner
@@ -200,6 +205,7 @@ let retire t =
     Controller.Binding.close t.binding;
     Option.iter t.pending_clear ~f:clear_saved);
   Desktop_delivery.suspend t.delivery;
+  Context_windows.hide t.context_windows;
   Instructions.hide t.instructions;
   Runs.hide t.runs;
   Notes.hide t.notes;
@@ -257,6 +263,7 @@ let suspend_observation t =
   t.focus_draft <- false;
   Desktop_delivery.suspend t.delivery;
   Desktop_configuration.hide t.configuration;
+  Context_windows.hide t.context_windows;
   Instructions.hide t.instructions;
   Runs.hide t.runs;
   Notes.hide t.notes;
@@ -298,6 +305,7 @@ let has_receipt_custody owned =
   owned.submitting
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
+  || Context_windows.has_receipt_custody owned.context_windows_owner
   || Instructions.has_receipt_custody owned.instructions_owner
   || Notes.has_receipt owned.notes_owner
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
@@ -1399,7 +1407,7 @@ let confirm_prompt_upgrade t form =
     Desktop_prompt_upgrade.confirm model access form)
 ;;
 
-let instruction_projection t =
+let advanced_projection t =
   Option.bind (state t) ~f:(fun observation ->
     match Controller.State.view observation with
     | Ready { projection; mode } ->
@@ -1417,7 +1425,7 @@ let instruction_projection t =
 ;;
 
 let instruction_basis t : Instructions.basis option =
-  Option.bind (instruction_projection t) ~f:(fun (fields, _) ->
+  Option.bind (advanced_projection t) ~f:(fun (fields, _) ->
     Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding:t.binding
     |> Result.ok
     |> Option.filter ~f:Controller.Selected.is_current
@@ -1495,13 +1503,13 @@ let instruction_access t : Instructions.access =
         current t && Inspector_state.section_visible (D.Entry.inspector t.draft) Skills)
   ; writer =
       (fun () ->
-        match instruction_projection t with
+        match advanced_projection t with
         | Some (_, (Read_write | Owner_read_write)) -> true
         | None | Some (_, Read_only) -> false)
   ; idle =
       (fun () ->
         (not t.owned.submitting)
-        && Option.exists (instruction_projection t) ~f:(fun (fields, _) ->
+        && Option.exists (advanced_projection t) ~f:(fun (fields, _) ->
           (not
              (List.exists fields.permissions ~f:(fun permission ->
                 P.Permission.equal_state permission.state Pending)))
@@ -1704,6 +1712,87 @@ let note_access t : Notes.access =
 let observe_recovery_notes t = Notes.observe t.notes (note_access t)
 let recovery_notes t = t.notes, note_access t
 
+let context_windows_access t : Context_windows.access =
+  let visible () =
+    current t && Inspector_state.section_visible (D.Entry.inspector t.draft) Recovery
+  in
+  let basis () =
+    Option.bind (advanced_projection t) ~f:(fun (fields, mode) ->
+      Controller.Selected.acquire (Desktop_session.controller (local t)) ~binding:t.binding
+      |> Result.ok
+      |> Option.filter ~f:Controller.Selected.is_current
+      |> Option.map ~f:(fun selected ->
+        let writer = t.editable && P.Session.equal_attachment_mode mode Owner_read_write in
+        let can_enable =
+          writer
+          && not t.owned.submitting
+          && not (List.exists fields.permissions ~f:(fun permission ->
+            P.Permission.equal_state permission.state Pending))
+          &&
+          match fields.session.observed_state with
+          | Idle | Stopped -> true
+          | _ -> false
+        in
+        { Context_windows.generation = Controller.Selected.generation selected
+        ; attachment = Controller.Selected.attachment_id selected
+        ; revision = fields.revision
+        ; writer
+        ; can_enable
+        }))
+  in
+  let unavailable () =
+    P.Error.create Interrupted ~message:"Recovery window observation was interrupted." ~retryable:true ()
+  in
+  let request ~still_selected action ~deliver =
+    let invoke () =
+      let open Result.Let_syntax in
+      let%bind selected =
+        Controller.Selected.acquire_current
+          (Desktop_session.controller (local t))
+          ~binding:t.binding
+          ~still_selected
+      in
+      let%bind controls = Controller.Selected.recovery_windows selected in
+      action controls
+    in
+    let finish result =
+      if not (still_selected ())
+      then deliver (Error (unavailable ()))
+      else
+        publish_read t ~apply:(fun authorized ->
+          if still_selected ()
+          then deliver (Result.bind authorized ~f:(fun () -> result))
+          else deliver (Error (unavailable ())))
+    in
+    run
+      t.owned
+      ~f:invoke
+      ~deliver:(fun result ->
+        finish (Result.map_error result ~f:(fun _ -> unavailable ()) |> Result.join);
+        Effect.Ignore)
+      ~on_refused:(fun () -> finish (Error (unavailable ())))
+  in
+  { visible
+  ; basis
+  ; changed = (fun () -> publish t)
+  ; open_history = (fun ~close_inspector ->
+      if close_inspector
+      then (
+        Inspector_state.close ~restore_opener:false (D.Entry.inspector t.draft);
+        observe_recovery_notes t))
+  ; restore_history = (fun () ->
+      Reading.restore (D.Entry.reading t.draft);
+      if can_show_draft t then t.focus_draft <- true)
+  ; request
+  }
+;;
+
+let observe_context_windows t =
+  Context_windows.observe t.context_windows (context_windows_access t)
+;;
+
+let context_windows t = t.context_windows, context_windows_access t
+
 let inspector t observation =
   let details =
     Details.observe
@@ -1724,6 +1813,7 @@ let inspector t observation =
       observe_instructions t;
       observe_runs t;
       observe_recovery_notes t;
+      observe_context_windows t;
       publish t)
 ;;
 
