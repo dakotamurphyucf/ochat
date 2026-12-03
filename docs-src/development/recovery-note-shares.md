@@ -112,9 +112,13 @@ idempotency receipt after the staged routing record is durable. An
 interruption before the source commits leaves no discoverable reference.
 A retry uses the existing source receipt or stages the original intent on its
 next valid admission. Discovery reads one bounded recipient inbox and checks
-each referenced source. It does not scan the general session catalog. Both
-views recheck authority before publication. Expired or proven obsolete
-routes can be reclaimed under the existing session owner. When all remaining
+each referenced source without scanning the general session catalog. Cold
+source checks use retained read-only state and leave its runtime dormant. Both
+views recheck authority and source binding before publication. A single
+two-second budget covers each listing scan. Temporary storage failure or
+ownership contention returns a private retryable error for the received list.
+Expired or proven obsolete routes can be reclaimed under the existing session
+owner. When all remaining
 routes are live or their source authority cannot be confirmed, the host
 returns a bounded capacity error and preserves the existing routes.
 

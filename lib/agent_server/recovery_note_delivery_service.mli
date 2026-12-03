@@ -9,9 +9,14 @@ type 'a checked =
 type t
 
 val create
-  :  store:Agent_store.Session_store.t
+  :  env:Eio_unix.Stdenv.base
+  -> store:Agent_store.Session_store.t
   -> registry:Session_registry.t
   -> now:(unit -> Agent_protocol.Timestamp.t)
+  -> recover_target:Session_registry.recovery_loader
+  -> read_indexed:
+       (Agent_store.Session_index.Entry.t
+        -> (Agent_session.Session_state.t, Agent_protocol.Error.t) result)
   -> check_registered_owner:
        (Session_registry.entry
         -> session:Agent_protocol.Session_ref.t

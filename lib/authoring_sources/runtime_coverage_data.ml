@@ -1224,7 +1224,7 @@ let implementation_sources =
   ; ( "lib/agent_server/descendant_accounting_host.ml"
     , "3baff14cf9c606e899c08f95805cc3ca9f070827b46ec531e1c230314820b0fd" )
   ; ( "lib/agent_server/session_factory.ml"
-    , "4f98cddd9cc782911312dac4b46284628de5cbdb9b2adbb500fbada7b97ac2a6" )
+    , "82f703061852010322737487b29e1d0df1123460a5e2f05fbbacd8aafd32257d" )
   ; ( "bin/inference_composition.ml"
     , "1f57451d5543a5fe8f2f23dc0e593374b64946d088cba164acd1c087a7cdce18" )
   ; ( "lib/agent_protocol/developer_command_id.ml"
@@ -1354,7 +1354,7 @@ let implementation_sources =
   ; ( "lib/agent_server/graph_tracking.ml"
     , "166ef8eeecb21c2e592b866532f00f1d0c3daefbf392f4a51421cb92092733fe" )
   ; ( "lib/agent_server/session_registry.ml"
-    , "866867332fe3ccdeba317e26b8331e7c8ee228d09c080b00fd9ee0909614a631" )
+    , "33700d6ab7b1710ab57b793b4b85f1135e17967cde2d55d890256d7e282a865b" )
   ; ( "lib/agent_server/cleanup_original_view.ml"
     , "8dd7c37b5561b6daa2ba6a033a88660cea08a738e027969240d9d03a20883896" )
   ; ( "lib/agent_server/cleanup_original_view.mli"

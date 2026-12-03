@@ -17,9 +17,13 @@ let check condition = if condition then Ok () else unavailable ()
 let wrap result = Result.map_error result ~f:(fun _ -> denial ())
 
 type t =
-  { store : S.t
+  { env : Eio_unix.Stdenv.base
+  ; store : S.t
   ; registry : Session_registry.t
   ; now : unit -> P.Timestamp.t
+  ; recover_target : Session_registry.recovery_loader
+  ; read_indexed :
+      Agent_store.Session_index.Entry.t -> (A.Session_state.t, P.Error.t) result
   ; check_registered_owner :
       Session_registry.entry
       -> session:P.Session_ref.t
@@ -28,8 +32,24 @@ type t =
   ; gate : Eio.Mutex.t
   }
 
-let create ~store ~registry ~now ~check_registered_owner =
-  { store; registry; now; check_registered_owner; gate = Eio.Mutex.create () }
+let create
+      ~env
+      ~store
+      ~registry
+      ~now
+      ~recover_target
+      ~read_indexed
+      ~check_registered_owner
+  =
+  { env
+  ; store
+  ; registry
+  ; now
+  ; recover_target
+  ; read_indexed
+  ; check_registered_owner
+  ; gate = Eio.Mutex.create ()
+  }
 ;;
 
 let session t (entry : Session_registry.entry) =
@@ -102,6 +122,7 @@ let with_target t ~source ~principal ~current ~recipient ?expected ?incarnation 
     check_incarnation state
   in
   Session_registry.with_observed_attach
+    ~recover:t.recover_target
     t.registry
     session_id
     ~check_indexed
@@ -144,21 +165,44 @@ let observe t ~source ~access ~principal ~current expected =
   value, fun () -> Actor.check_target target
 ;;
 
-let check_source t reference ~f =
-  let check (entry : Session_registry.entry) =
-    f entry.actor ~check_owner:(check_owner t entry ~session:reference)
-  in
+let with_participant t reference ~loaded ~indexed =
+  let open Result.Let_syntax in
   let id = P.Session_ref.session_id reference in
   match Session_registry.find t.registry id with
-  | Some entry -> check entry
-  | None -> Session_registry.with_loaded_read ~wait:false t.registry id check
+  | Some entry -> loaded entry.actor ~check_owner:(check_owner t entry ~session:reference)
+  | None ->
+    let%bind state, current =
+      Session_registry.read_indexed_state_with_guard
+        t.registry
+        id
+        ~read_indexed:t.read_indexed
+    in
+    let ledger = state.recovery_note_shares in
+    let%bind () =
+      check
+        (Option.for_all ledger ~f:(fun ledger ->
+           P.Session_ref.equal (Share.owner ledger) reference))
+    in
+    indexed ~state ~ledger ~current
 ;;
 
 let discard_route t ~recipient row =
   let source = Share.Reference.source row.W.Received.reference in
   match
-    check_source t source ~f:(fun actor ~check_owner ->
-      Actor.retains_delivery actor ~check_owner ~recipient row)
+    with_participant
+      t
+      source
+      ~loaded:(fun actor ~check_owner ->
+        Actor.retains_delivery actor ~check_owner ~recipient row)
+      ~indexed:(fun ~state ~ledger ~current ->
+        let%map.Result () = current () in
+        Option.exists ledger ~f:(fun ledger ->
+          Share.retains_delivery
+            ledger
+            ~source_generation:state.identity.generation
+            ~catalog:state.recovery_notes
+            ~recipient
+            row))
   with
   | Ok false | Error { code = Session_not_found; _ } -> true
   | Ok true | Error _ -> false
@@ -254,7 +298,22 @@ let issued t ~(source : Session_registry.entry) ~access =
           let%map () = verify () in
           verify
         in
-        (match check_source t (Share.Incarnation.session recipient) ~f:check_target with
+        let check_indexed ~state ~ledger ~current =
+          let%bind ledger = Result.of_option ledger ~error:(denial ()) in
+          let%bind actual =
+            Share.incarnation ledger ~generation:state.A.Session_state.identity.generation
+          in
+          let%bind () = check (Share.Incarnation.equal actual recipient) in
+          let%map () = current () in
+          current
+        in
+        (match
+           with_participant
+             t
+             (Share.Incarnation.session recipient)
+             ~loaded:check_target
+             ~indexed:check_indexed
+         with
          | Ok verify -> row, Some verify
          | Error _ -> { row with status = Unavailable }, None))
     |> List.unzip
@@ -271,45 +330,95 @@ let issued t ~(source : Session_registry.entry) ~access =
   rows, current
 ;;
 
-let received t ~(recipient : Session_registry.entry) ~access =
+let listing_incomplete () =
+  P.Error.create
+    Persistence_error
+    ~message:"private recovery notes could not be verified"
+    ~retryable:true
+    ()
+;;
+
+let with_listing_budget t f =
+  (* This deadline covers one complete scan, including inbox and cold sources. *)
+  match Eio.Time.with_timeout (Eio.Stdenv.clock t.env) 2. (fun () -> Ok (f ())) with
+  | Ok result -> result
+  | Error `Timeout -> Error (listing_incomplete ())
+;;
+
+let issued t ~source ~access = with_listing_budget t (fun () -> issued t ~source ~access)
+
+let check_received_row t reader row =
   let open Result.Let_syntax in
-  let%bind recipient_ref = session t recipient in
-  let owner = check_owner t recipient ~session:recipient_ref in
-  let%bind reader = Actor.recipient_reader recipient.actor ~access ~check_owner:owner in
-  match reader with
-  | None ->
-    Ok ([], fun () -> Actor.check_recipient recipient.actor ~access ~check_owner:owner)
-  | Some reader ->
-    let%bind incarnation =
-      W.Recipient.of_json (Share.Incarnation.to_json (Actor.reader_incarnation reader))
-    in
-    let%bind handle = Result.of_option recipient.store_handle ~error:(denial ()) in
-    let%bind rows =
-      S.with_recovery_assets t.store ~handle ~f:(fun ~env ->
-        Inbox.list
-          ~env
-          ~directory:(S.Handle.directory handle)
-          ~recipient:incarnation
-          ~now:(t.now ()))
-      |> wrap
-    in
-    let checks =
-      List.filter_map rows ~f:(fun row ->
-        let source = Share.Reference.source row.W.Received.reference in
-        let qualify actor ~check_owner =
-          let current () =
-            let%bind present = Actor.delivered_now actor ~check_owner ~reader row in
-            check present
-          in
-          let%map () = current () in
-          row, current
-        in
-        check_source t source ~f:qualify |> Result.ok)
-    in
-    let current () =
-      let%bind () = Actor.check_reader reader in
-      List.fold_result checks ~init:() ~f:(fun () (_, check) -> check ())
+  let qualify actor ~check_owner =
+    let present () = Actor.delivered_now actor ~check_owner ~reader row in
+    let%map active = present () in
+    Option.some_if active (row, fun () -> Result.bind (present ()) ~f:check)
+  in
+  let qualify_indexed ~state ~ledger ~current =
+    let observed_at = t.now () in
+    let active =
+      Option.exists ledger ~f:(fun ledger ->
+        Share.delivered
+          ledger
+          ~source_generation:state.A.Session_state.identity.generation
+          ~catalog:state.recovery_notes
+          ~recipient:(Actor.reader_incarnation reader)
+          ~now:observed_at
+          row)
     in
     let%map () = current () in
-    List.map checks ~f:fst, current
+    Option.some_if
+      active
+      ( row
+      , fun () ->
+          let%bind () = current () in
+          let now = t.now () in
+          check
+            (P.Timestamp.compare now observed_at >= 0
+             && P.Timestamp.compare now row.expires_at < 0) )
+  in
+  let source = Share.Reference.source row.W.Received.reference in
+  match with_participant t source ~loaded:qualify ~indexed:qualify_indexed with
+  | Ok _ as result -> result
+  | Error { code = Session_not_found | Invalid_state; _ } -> Ok None
+  | Error _ -> Error (listing_incomplete ())
+;;
+
+let received t ~(recipient : Session_registry.entry) ~access =
+  with_listing_budget t (fun () ->
+    let open Result.Let_syntax in
+    let%bind recipient_ref = session t recipient in
+    let owner = check_owner t recipient ~session:recipient_ref in
+    let%bind reader = Actor.recipient_reader recipient.actor ~access ~check_owner:owner in
+    match reader with
+    | None ->
+      Ok ([], fun () -> Actor.check_recipient recipient.actor ~access ~check_owner:owner)
+    | Some reader ->
+      let%bind incarnation =
+        W.Recipient.of_json (Share.Incarnation.to_json (Actor.reader_incarnation reader))
+      in
+      let%bind handle = Result.of_option recipient.store_handle ~error:(denial ()) in
+      let%bind rows =
+        S.with_recovery_assets t.store ~handle ~f:(fun ~env ->
+          Inbox.list
+            ~env
+            ~directory:(S.Handle.directory handle)
+            ~recipient:incarnation
+            ~now:(t.now ()))
+        |> Result.map_error ~f:(fun _ -> listing_incomplete ())
+      in
+      let%bind checks =
+        List.fold_result rows ~init:[] ~f:(fun checks row ->
+          match%map check_received_row t reader row with
+          | Some verified -> verified :: checks
+          | None -> checks)
+      in
+      let checks = List.rev checks in
+      let current () =
+        let%bind () = Actor.check_reader reader in
+        List.fold_result checks ~init:() ~f:(fun () (_, verify) -> verify ())
+        |> Result.map_error ~f:(fun _ -> listing_incomplete ())
+      in
+      let%map () = current () in
+      List.map checks ~f:fst, current)
 ;;

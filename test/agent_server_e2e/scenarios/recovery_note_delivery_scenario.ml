@@ -83,6 +83,58 @@ let read_status connection source reference expected =
     "unexpected issued share status"
 ;;
 
+let assert_indexed client ~server_id session_id =
+  let page = P.Page.Request.create ~limit:8 () |> protocol_ok in
+  let catalog =
+    P.Session.List_request.
+      { organization = P.Session_organization.Query.default
+      ; page
+      ; desired_state = None
+      ; prompt_id = None
+      ; workspace_id = None
+      ; owner_principal_id = None
+      ; creator_principal_id = None
+      ; active_owner_principal_id = None
+      ; sort = P.Session_catalog_query.Sort.default
+      ; archive = Active
+      ; labels = []
+      }
+  in
+  let query =
+    P.Activity_query.create ~server_id ~catalog ~reasons:[] ~scan_limit:8 |> protocol_ok
+  in
+  match Http.request_without_history client (Activity_list query) |> protocol_ok with
+  | Activity_list page ->
+    let row =
+      List.find_exn page.items ~f:(fun activity ->
+        P.Id.Session.equal (P.Session_ref.session_id activity.summary.session) session_id)
+    in
+    (match row.transient with
+     | Unavailable -> ()
+     | Live _ -> F.fail "listing activated the indexed source")
+  | _ -> F.fail "missing source activity observation"
+;;
+
+let expect_incomplete_when_journal_is_unavailable env fixture ~source connection chosen =
+  let journal = Filename.dirname (F.current_journal env fixture source) in
+  let path = F.path env in
+  let live = path journal in
+  let held = path (journal ^ ".held-by-note-delivery-fixture") in
+  Eio.Path.rename live held;
+  Exn.protect
+    ~finally:(fun () -> Eio.Cancel.protect (fun () -> Eio.Path.rename held live))
+    ~f:(fun () ->
+      let failure =
+        Fixture.expect_error
+          (Delivery.request connection (List_received chosen))
+          ~code:Persistence_error
+      in
+      F.require
+        (failure.retryable
+         && String.equal failure.message "private recovery notes could not be verified")
+        "temporarily unavailable source did not return one private retryable error")
+;;
+
 let ack_losing_connection client =
   let lost = ref false in
   let transport =
@@ -308,6 +360,18 @@ let run env environment =
              F.require
                (not (String.is_substring visible ~substring:body))
                "delivery copied a body into the recipient";
+             (match
+                F.request
+                  owner
+                  (Session_stop
+                     { session_id = source.id
+                     ; attachment_id = writer.attachment_id
+                     ; mode = Graceful
+                     ; idempotency_key = F.key "cold-delivery-source-stop"
+                     })
+              with
+              | Session_stop { session = { observed_state = Stopped; _ }; _ } -> ()
+              | _ -> F.fail "could not leave the source indexed on restart");
              source, recipient, original, route))
     in
     Stock.with_stock
@@ -317,30 +381,7 @@ let run env environment =
       ~config_path
       (fun owner connection server_id ->
          initialize connection;
-         let writer =
-           selected
-             server_id
-             source
-             (Stock.reattach owner source "delivery-source-reopened")
-         in
-         let original = { original with W.Request.source = writer } in
-         let deliver request_ =
-           match request connection (Share_and_deliver request_) with
-           | Delivered receipt -> receipt
-           | _ -> F.fail "missing durable delivery receipt"
-         in
-         let receipt = deliver original in
-         F.require
-           (W.Share.Reference.equal receipt.reference route)
-           "restart changed original delivery receipt";
-         let changed_expiry =
-           P.Timestamp.add_ms original.expires_at 1000 |> protocol_ok
-         in
-         code
-           (Delivery.request
-              connection
-              (Share_and_deliver { original with expires_at = changed_expiry }))
-           ~code:Idempotency_conflict;
+         assert_indexed owner ~server_id source.id;
          with_reader (fun reader transport ->
            let chosen =
              selected
@@ -348,6 +389,40 @@ let run env environment =
                recipient
                (attached reader recipient "restart-recipient-read")
            in
+           assert_received transport chosen route;
+           assert_indexed owner ~server_id source.id;
+           expect_incomplete_when_journal_is_unavailable
+             env
+             fixture
+             ~source:source.id
+             transport
+             chosen;
+           assert_received transport chosen route;
+           assert_indexed owner ~server_id source.id;
+           let writer =
+             selected
+               server_id
+               source
+               (Stock.reattach owner source "delivery-source-reopened")
+           in
+           let original = { original with W.Request.source = writer } in
+           let deliver request_ =
+             match request connection (Share_and_deliver request_) with
+             | Delivered receipt -> receipt
+             | _ -> F.fail "missing durable delivery receipt"
+           in
+           let receipt = deliver original in
+           F.require
+             (W.Share.Reference.equal receipt.reference route)
+             "restart changed original delivery receipt";
+           let changed_expiry =
+             P.Timestamp.add_ms original.expires_at 1000 |> protocol_ok
+           in
+           code
+             (Delivery.request
+                connection
+                (Share_and_deliver { original with expires_at = changed_expiry }))
+             ~code:Idempotency_conflict;
            assert_received transport chosen receipt.reference;
            let revoke =
              Shares.revoke

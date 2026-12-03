@@ -15596,31 +15596,6 @@ module Recovery_note_shares = struct
   ;;
 end
 
-module Recovery_note_delivery = struct
-  module W = Agent_protocol.Recovery_note_delivery_control
-  type 'a checked = 'a Recovery_note_delivery_service.checked
-
-  let service t =
-    match t.recovery_note_delivery with
-    | Some service -> service
-    | None ->
-      let service =
-        Recovery_note_delivery_service.create
-          ~store:t.store
-          ~registry:t.registry
-          ~now:(fun () -> now t)
-          ~check_registered_owner:(check_recovery_source_owner t)
-      in
-      t.recovery_note_delivery <- Some service;
-      service
-  ;;
-
-  let observe t = Recovery_note_delivery_service.observe (service t)
-  let deliver t = Recovery_note_delivery_service.deliver (service t)
-  let issued t = Recovery_note_delivery_service.issued (service t)
-  let received t = Recovery_note_delivery_service.received (service t)
-end
-
 let qualify_metadata_target t entry =
   let module S = Agent_store.Session_store in
   let open Result.Let_syntax in
@@ -15931,6 +15906,39 @@ let recover_index_entry_with_selection t ~selection ?before_recovery index_entry
     in
     recover_open_handle_with_selection ~selection ?before_recovery t handle
 ;;
+
+module Recovery_note_delivery = struct
+  module W = Agent_protocol.Recovery_note_delivery_control
+  type 'a checked = 'a Recovery_note_delivery_service.checked
+
+  let service t =
+    match t.recovery_note_delivery with
+    | Some service -> service
+    | None ->
+      let service =
+        Recovery_note_delivery_service.create
+          ~env:t.env
+          ~store:t.store
+          ~registry:t.registry
+          ~now:(fun () -> now t)
+          ~recover_target:
+            (recover_index_entry_with_selection
+               t
+               ~selection:(Explicit_recovery Metadata_target_recovery))
+          ~read_indexed:(fun entry ->
+            with_read_handle t entry (fun handle ->
+              read_owned_session_with_archives ~check_source:false t handle Defer_archive_reads))
+          ~check_registered_owner:(check_recovery_source_owner t)
+      in
+      t.recovery_note_delivery <- Some service;
+      service
+  ;;
+
+  let observe t = Recovery_note_delivery_service.observe (service t)
+  let deliver t = Recovery_note_delivery_service.deliver (service t)
+  let issued t = Recovery_note_delivery_service.issued (service t)
+  let received t = Recovery_note_delivery_service.received (service t)
+end
 
 let recover_registered_session t ?before_recovery index_entry =
   recover_index_entry_with_selection
