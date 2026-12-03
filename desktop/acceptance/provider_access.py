@@ -3,7 +3,7 @@
 
 import argparse
 from contextlib import contextmanager, nullcontext
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -25,6 +25,7 @@ def drop_one_logout_reply(daemon_endpoint):
     if daemon.scheme != "http" or daemon.hostname != "127.0.0.1":
         raise ValueError("The synthetic reply fault requires the fixture loopback daemon")
     dropped = Event()
+    submitted = []
 
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -42,11 +43,12 @@ def drop_one_logout_reply(daemon_endpoint):
                 response = upstream.getresponse()
                 stream = "text/event-stream" in response.getheader("Content-Type", "")
                 result = None if stream else response.read()
-                if self.command == "POST" and body and not dropped.is_set():
+                if self.command == "POST" and body:
                     request = json.loads(body)
                     if isinstance(request, dict) and request.get("method") == "provider.logout":
+                        submitted.append(True)
                         original = json.loads(result)
-                        if isinstance(original, dict) and "result" in original:
+                        if not dropped.is_set() and isinstance(original, dict) and "result" in original:
                             self.close_connection = True
                             dropped.set()
                             return
@@ -63,7 +65,7 @@ def drop_one_logout_reply(daemon_endpoint):
                         self.wfile.flush()
                 elif result:
                     self.wfile.write(result)
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            except (BrokenPipeError, ConnectionResetError, IncompleteRead, TimeoutError):
                 pass  # The fixture intentionally closes per-operation and event lanes.
             finally:
                 upstream.close()
@@ -77,6 +79,7 @@ def drop_one_logout_reply(daemon_endpoint):
         worker.start()
         try:
             yield f"http://127.0.0.1:{relay.server_port}", dropped
+            assert len(submitted) == 1, "the exact logout must not be automatically repeated"
         finally:
             relay.shutdown()
             worker.join(timeout=3)
@@ -198,7 +201,7 @@ def run_case(binary, resources, output, width, height, *, lose_reply):
                 assert (root / "exchanges-named").read_text() == "1"
                 # Both configured templates must remain independent. Select the other
                 # profile draft, configure it, and explicitly move the host default.
-                picker("Provider profile", "first")
+                picker("Provider profile", "last")
                 text("Available to select for this host")
                 begin()
                 text("TEST-ONLY")
