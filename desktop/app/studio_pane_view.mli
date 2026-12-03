@@ -14,6 +14,7 @@ val render
   -> width:float
   -> overlaid:bool
   -> notice:string option
+  -> origin_note:string option
   -> on_selected:(unit -> Ochat_desktop_ui.Workbench.action)
   -> choose_folder:(unit -> Ochat_desktop_ui.Workbench.action)
   -> close:(unit -> Ochat_desktop_ui.Workbench.action)

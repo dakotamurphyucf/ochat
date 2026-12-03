@@ -87,6 +87,17 @@ let render
   let diagnostic =
     Option.first_some (if source_visible then Docs.error docs else None) view.message
   in
+  let compact_local = compact && Option.is_some view.local in
+  let working_copy =
+    match view.local with
+    | Some (name, _) -> Some { Studio_header.name; runtime_name = "Local folder" }
+    | None ->
+      Option.map2 view.root view.endpoint ~f:(fun root endpoint ->
+        { Studio_header.name = root.display_name
+        ; runtime_name = Studio.Endpoint.name endpoint
+        })
+  in
+  let origin_note = Option.map origin ~f:(fun _ -> Studio_header.origin_note working_copy) in
   let open_copy = files.Studio_file_view.open_copy in
   let on_selected () =
     Effect.of_thunk (fun () ->
@@ -113,6 +124,7 @@ let render
       ~width
       ~overlaid
       ~notice:(if explorer_overlay then diagnostic else None)
+      ~origin_note:(if compact_local then origin_note else None)
       ~on_selected
       ~choose_folder
       ~close:(fun () -> hide panes which ~overlaid)
@@ -163,20 +175,12 @@ let render
   in
   let title_detail =
     match view.local_project, view.project, view.root, view.local with
+    | _, _, _, Some (name, _) when compact_local -> name
     | Some project, _, _, _ -> Studio.Saved.project_name project.declaration
     | None, Some project, _, _ -> Sources.Project.name project.declaration
     | None, None, Some root, _ -> root.display_name
     | None, None, None, Some (name, _) -> name
     | None, None, None, None -> "No working copy selected"
-  in
-  let working_copy =
-    match view.local with
-    | Some (name, _) -> Some { Studio_header.name; runtime_name = "Local folder" }
-    | None ->
-      Option.map2 view.root view.endpoint ~f:(fun root endpoint ->
-        { Studio_header.name = root.display_name
-        ; runtime_name = Studio.Endpoint.name endpoint
-        })
   in
   let file_actions, file_commands = files.Studio_file_view.controls ~compact in
   let header =
@@ -186,9 +190,9 @@ let render
       ~title_detail
       ~runtime_selector:(runtime_selector studio view)
       ~file_actions
-      ~open_working_copy:open_copy
+      ~open_working_copy:(Option.some_if (not compact_local) open_copy)
       ~origin
-      ~working_copy
+      ~origin_note:(if compact_local then None else origin_note)
   in
   { Workbench.title = "Agent Studio"
   ; body =

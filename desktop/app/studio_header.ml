@@ -71,19 +71,25 @@ let title
                  ; Shrink 0.
                  ])
             [ Resources.icon resources Terminal ~size:19. ~color:(Theme.color Accent) () ]
-        ; View.column [ heading; Theme.text ~size:12. ~tone:Muted detail ]
+        ; View.column
+            ~style:(css [ Min_width (px 0.) ])
+            [ heading
+            ; View.text
+                ~style:
+                  (css
+                     (Theme.text_style ~size:12. ~weight:500 ~tone:Muted
+                      @ [ White_space No_wrap; Text_overflow Ellipsis ]))
+                detail
+            ]
         ]
     ; View.row
         ~style:(css [ Wrap Wrap; Gap (px 7.); Align_items Center ])
         (Option.to_list runtime_selector
          @ file_actions
-         @ [ Theme.button
-               ~compact
-               ~kind:Quiet
-               ~label:"Open working copy…"
-               ~on_press:open_working_copy
-               ()
-           ])
+         @
+         (Option.map open_working_copy ~f:(fun on_press ->
+            Theme.button ~compact ~kind:Quiet ~label:"Open working copy…" ~on_press ())
+          |> Option.to_list))
     ]
 ;;
 
@@ -128,13 +134,13 @@ let return_link { session_name; return_to_session } =
   |> Or_error.ok_exn
 ;;
 
-let origin_strip ~inset origin working_copy =
-  let note =
-    match working_copy with
-    | None -> "Pinned source unavailable. Choose an authorized working copy."
-    | Some { name; runtime_name } ->
-      sprintf "Pinned source unavailable. Working copy “%s” on %s." name runtime_name
-  in
+let origin_note = function
+  | None -> "Pinned source unavailable. Choose an authorized working copy."
+  | Some { name; runtime_name } ->
+    sprintf "Pinned source unavailable. Working copy “%s” on %s." name runtime_name
+;;
+
+let origin_strip ~inset origin note =
   View.row
     ~key:(key "studio-origin")
     ~style:
@@ -155,14 +161,15 @@ let origin_strip ~inset origin working_copy =
          ; Border_bottom_width 1.
          ; Border_color Theme.line
          ])
-    [ return_link origin
-    ; View.text
-        ~style:
-          (css
-             (Theme.text_style ~size:11. ~weight:500 ~tone:Muted
-              @ [ Min_width (px 0.); Max_width (pct 100.); White_space Normal ]))
-        note
-    ]
+    (return_link origin
+     :: (Option.map note ~f:(fun note ->
+           View.text
+             ~style:
+               (css
+                  (Theme.text_style ~size:11. ~weight:500 ~tone:Muted
+                   @ [ Min_width (px 0.); Max_width (pct 100.); White_space Normal ]))
+             note)
+         |> Option.to_list))
 ;;
 
 let render
@@ -173,7 +180,7 @@ let render
       ~file_actions
       ~open_working_copy
       ~origin
-      ~working_copy
+      ~origin_note
   =
   let compact = Float.(width <= 510.) in
   let inset = if Float.(width <= 940.) then 14. else 22. in
@@ -189,5 +196,5 @@ let render
        ~file_actions
        ~open_working_copy
      :: Option.to_list
-          (Option.map origin ~f:(fun origin -> origin_strip ~inset origin working_copy)))
+          (Option.map origin ~f:(fun origin -> origin_strip ~inset origin origin_note)))
 ;;

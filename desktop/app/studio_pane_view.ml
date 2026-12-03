@@ -541,6 +541,7 @@ let render
       ~width
       ~overlaid
       ~notice
+      ~origin_note
       ~on_selected
       ~choose_folder
       ~close
@@ -550,7 +551,18 @@ let render
     | Explorer ->
       ( explorer studio view resources ~notice ~on_selected ~choose_folder
       , working_copy_footer resources view )
-    | Inspector -> inspected studio view resources, None
+    | Inspector ->
+      let provenance =
+        Option.map origin_note ~f:(fun note ->
+          View.text
+            ~style:
+              (css
+                 (Theme.text_style ~size:11. ~weight:500 ~tone:Muted
+                  @ [ Min_width (px 0.); White_space Normal ]))
+            note)
+        |> Option.to_list
+      in
+      provenance @ inspected studio view resources, None
   in
   let width =
     match pane, overlaid with

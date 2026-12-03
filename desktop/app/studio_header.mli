@@ -14,15 +14,18 @@ type working_copy =
 
 (** Renders Studio's title and, when present, one strip below it for the exact
     origin. The caller supplies verified display metadata and the shell's
-    guarded return. [working_copy] describes the actual source selected in
-    Studio independently of the conversation's pin. *)
+    guarded return. The compact local view can place the provenance in its
+    inspector and keep the chooser in File actions. *)
 val render
   :  Ochat_desktop_ui.Resources.registered
   -> width:float
   -> title_detail:string
   -> runtime_selector:action Gpuio.View.t option
   -> file_actions:action Gpuio.View.t list
-  -> open_working_copy:(unit -> action)
+  -> open_working_copy:(unit -> action) option
   -> origin:origin option
-  -> working_copy:working_copy option
+  -> origin_note:string option
   -> action Gpuio.View.t
+
+(** Describe the actual source independently of the conversation's pin. *)
+val origin_note : working_copy option -> string
