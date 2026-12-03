@@ -552,6 +552,9 @@ val create_recurrence_child
     are committed to the child. Persistence failures remain pending for retry. *)
 val resume_generated_initial_starts : t -> unit
 
+(** Actual host policy shared by update admission and the bounded options read. *)
+val configuration_policy : t -> Agent_session.Configuration_policy.t
+
 (** Reconcile a generated child's acknowledged parent stop and join old work
     before an authorized explicit start. Must run outside runtime-owner locks.
     Current parent policy and linkage are checked before changing child state. *)

@@ -30,6 +30,7 @@ type t =
   | Activity_list of Activity_query.t
   | Session_work of Session_work.Query.t
   | Session_configuration_get of Session_configuration.Get_request.t
+  | Session_configuration_options of Session_configuration_options.Request.t
   | Session_configuration_update of Session_configuration.Update_request.t
   | Instructions of (Instruction_control.Request.t[@sexp.opaque])
   | Recovery_enable of (Recovery_query.Enable.t[@sexp.opaque])
@@ -140,6 +141,7 @@ let method_name = function
   | Activity_list _ -> "activity.list"
   | Session_work _ -> "session.work"
   | Session_configuration_get _ -> "session.configuration_get"
+  | Session_configuration_options _ -> "session.configuration_options"
   | Instructions request -> Instruction_control.Request.method_name request
   | Recovery_enable _ -> Recovery_query.Enable.method_name
   | Recovery_windows _ -> Recovery_query.List_windows.method_name
@@ -246,6 +248,8 @@ let params = function
   | Activity_list request -> Activity_query.to_json request
   | Session_work request -> Session_work.Query.to_json request
   | Session_configuration_get request -> Session_configuration.Get_request.to_json request
+  | Session_configuration_options request ->
+    Session_configuration_options.Request.to_json request
   | Instructions request -> Instruction_control.Request.params request
   | Recovery_enable v -> Recovery_query.Enable.to_json v
   | Recovery_windows v -> Recovery_query.List_windows.to_json v
@@ -402,6 +406,9 @@ let decoders =
   ; ( "session.configuration_get"
     , map Session_configuration.Get_request.of_json (fun x -> Session_configuration_get x)
     )
+  ; ( "session.configuration_options"
+    , map Session_configuration_options.Request.of_json (fun x ->
+        Session_configuration_options x) )
   ; ( "session.configuration_update"
     , map Session_configuration.Update_request.of_json (fun x ->
         Session_configuration_update x) )

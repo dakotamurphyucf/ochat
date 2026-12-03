@@ -41,6 +41,7 @@ module Non_history = struct
     | Session_seed _
     | Session_list _
     | Session_configuration_get _
+    | Session_configuration_options _
     | Session_configuration_update _
     | Instructions _
     | Recovery_enable _

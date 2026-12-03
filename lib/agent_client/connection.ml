@@ -103,6 +103,7 @@ let has_command_receipt = function
   | Session_list _
   | Session_get _
   | Session_configuration_get _
+  | Session_configuration_options _
   | Session_inference_summary _
   | Session_inference_observations _
   | Session_export _

@@ -515,6 +515,7 @@ let config
         ; session_helpers = []
         ; authoring_packages = []
         ; authoring_budget = None
+        ; configuration_choices = None
         ; developer = None
         ; project_sources = None
         ; authoring_project_access = None

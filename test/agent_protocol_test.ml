@@ -728,6 +728,7 @@ let architecture_methods =
   ; "session.update_metadata"
   ; "session.update_organization"
   ; "session.configuration_get"
+  ; "session.configuration_options"
   ; "session.configuration_update"
   ; "session.instructions_get"
   ; "session.instructions_refresh"

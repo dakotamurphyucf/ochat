@@ -1611,6 +1611,70 @@ let parse_recovery_capacity context path sexp =
   | _ -> shape_error context (path ^ ".mode") "off, manual or automatic"
 ;;
 
+let parse_configuration_choices context path sexp =
+  let module Policy = Configuration_choices in
+  let open Result.Let_syntax in
+  let invalid path message =
+    fail
+      context
+      ~code:"config.configuration_choices"
+      ~path
+      ~message
+      ~remediation:
+        "Declare only approved model identifiers and supported reasoning effort."
+  in
+  let choice path sexp =
+    let%bind fields = record context path sexp in
+    let%bind () = ensure_allowed context path fields [ "model"; "reasoning_effort" ] in
+    let%bind model =
+      required context path fields "model" >>= atom context (path ^ ".model")
+    in
+    let%bind effort =
+      match field fields "reasoning_effort" with
+      | None -> Ok None
+      | Some value ->
+        let effort_path = path ^ ".reasoning_effort" in
+        let%bind name = atom context effort_path value in
+        (match Policy.Choice.effort_of_string name with
+         | Ok effort -> Ok (Some effort)
+         | Error error -> invalid effort_path error.message)
+    in
+    match Policy.Choice.create ~model ?effort () with
+    | Ok choice -> Ok choice
+    | Error error -> invalid path error.message
+  in
+  let group sexp =
+    let path = path ^ "[]" in
+    let%bind fields = record context path sexp in
+    let%bind () =
+      ensure_allowed context path fields [ "adapter"; "profile"; "choices" ]
+    in
+    let required_atom name =
+      required context path fields name >>= atom context (path ^ "." ^ name)
+    in
+    let%bind adapter = required_atom "adapter" in
+    let%bind profile = required_atom "profile" in
+    let%bind rows =
+      required context path fields "choices" >>= list context (path ^ ".choices")
+    in
+    let choice_path = path ^ ".choices[]" in
+    let%map choices = Result.all (List.map rows ~f:(choice choice_path)) in
+    { Policy.adapter; profile; choices }
+  in
+  let%bind groups = list context path sexp in
+  let%bind groups = Result.all (List.map groups ~f:group) in
+  match Policy.create groups with
+  | Ok policy -> Ok policy
+  | Error message -> invalid path message
+;;
+
+let configuration_choices context path fields =
+  match field fields "configuration_choices" with
+  | None -> Ok None
+  | Some value ->
+    parse_configuration_choices context path value |> Result.map ~f:Option.some
+;;
+
 let parse_server context sexp =
   let path = "server" in
   let open Result.Let_syntax in
@@ -1627,6 +1691,7 @@ let parse_server context sexp =
     ; "session_helpers"
     ; "authoring_packages"
     ; "authoring_budget"
+    ; "configuration_choices"
     ; "unix_socket"
     ; "http"
     ; "shutdown_grace_ms"
@@ -1719,6 +1784,9 @@ let parse_server context sexp =
     | Some value ->
       parse_authoring_budget context "server.authoring_budget" value
       |> Result.map ~f:Option.some
+  in
+  let%bind configuration_choices =
+    configuration_choices context "server.configuration_choices" fields
   in
   let%bind unix_socket =
     required context path fields "unix_socket"
@@ -1850,6 +1918,7 @@ let parse_server context sexp =
     ; session_helpers
     ; authoring_packages
     ; authoring_budget
+    ; configuration_choices
     ; unix_socket
     ; http
     ; shutdown_grace_ms
@@ -2750,7 +2819,7 @@ module Local_policy_file = struct
   let load_regular ~subject = load_with ~read:(read_regular ~subject)
 end
 
-let load_local_catalog ~env ~path =
+let load_local_catalog_with_choices ~env ~path =
   let open Result.Let_syntax in
   let context = { env; source_file = path; source_directory = Filename.dirname path } in
   let%bind () =
@@ -2770,11 +2839,22 @@ let load_local_catalog ~env ~path =
     Local_policy_file.load_regular ~subject:"local catalog" ~env ~path
   in
   let%bind top = top_fields context forms in
-  let%bind () = ensure_allowed context "$" top [ "workspaces"; "prompts" ] in
-  let%bind workspaces = parse_section_list context top "workspaces" parse_workspace in
-  let%bind prompts = parse_section_list context top "prompts" parse_prompt in
+  let%bind () =
+    ensure_allowed context "$" top [ "workspaces"; "prompts"; "configuration_choices" ]
+  in
+  let%bind choices = configuration_choices context "configuration_choices" top in
+  let parse_rows =
+    if Option.is_some choices then parse_optional_section_list else parse_section_list
+  in
+  let%bind workspaces = parse_rows context top "workspaces" parse_workspace in
+  let%bind prompts = parse_rows context top "prompts" parse_prompt in
   let%map () = validate_workspace_paths context workspaces in
-  workspaces, prompts
+  workspaces, prompts, choices
+;;
+
+let load_local_catalog ~env ~path =
+  load_local_catalog_with_choices ~env ~path
+  |> Result.map ~f:(fun (workspaces, prompts, _) -> workspaces, prompts)
 ;;
 
 let load_recovery_capacity ~env ~path =

@@ -2069,6 +2069,7 @@ let compose
       ~workspace_retained:(Session_factory.workspace_retained factory)
       ~prepare_administration:(Session_factory.prepare_administration factory)
       ~provider_operator
+      ~configuration_choices:config.server.configuration_choices
       ~dependency_administration:(Some dependency_administration)
   in
   let admit command =
@@ -2129,6 +2130,7 @@ let compose
       | Session_seed _
       | Session_get _
       | Session_configuration_get _
+      | Session_configuration_options _
       | Instructions _
       | Session_configuration_update _
       | Session_attach _

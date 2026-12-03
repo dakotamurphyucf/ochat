@@ -27,24 +27,36 @@ type t =
       actor:Operator_authorization.t
       -> P.Command.t
       -> (P.Command_receipt.t, DTO.Error.t) Result.t
+  ; authorize_readiness : actor:Operator_authorization.t -> profile:string -> bool
   ; current_model_bridge : unit -> (Bridge.t, DTO.Error.t) Result.t
   ; close : unit -> unit
   ; close_state : Close_state.t Atomic.t
   ; close_mutex : Eio.Mutex.t
   }
 
-let create_port ~dispatch ~observed_dispatch ~receipt ~current_model_bridge ~close =
+let create_port
+      ~dispatch
+      ~observed_dispatch
+      ~receipt
+      ~current_model_bridge
+      ~authorize_readiness
+      ~close
+  =
   { dispatch
   ; observed_dispatch
   ; receipt
   ; current_model_bridge
+  ; authorize_readiness
   ; close
   ; close_state = Atomic.make Close_state.Open
   ; close_mutex = Eio.Mutex.create ()
   }
 ;;
 
-let create = create_port ~observed_dispatch:None
+let create =
+  create_port ~observed_dispatch:None ~authorize_readiness:(fun ~actor:_ ~profile:_ ->
+    false)
+;;
 
 let create_with_observed ~observed_dispatch =
   create_port ~observed_dispatch:(Some observed_dispatch)
@@ -153,6 +165,53 @@ module Model_selection = struct
     t.context
   ;;
 end
+
+let configuration_readiness t ~actor target =
+  let module Options = P.Session_configuration_options in
+  let principal = Operator_authorization.principal actor in
+  let authorize_owner profile = t.authorize_readiness ~actor ~profile in
+  let principal_id = P.Id.Principal.to_string principal.id in
+  let observe bridge =
+    match
+      Bridge.metadata_readiness bridge ~principal:principal_id ~authorize_owner target
+    with
+    | Ok Configured -> Options.Configured
+    | Ok Unavailable -> Unavailable
+    | Ok Action_required -> Action_required
+    | Error _ -> Unknown
+  in
+  let current () =
+    admission_open t
+    && Operator_authorization.is_current actor
+    && P.Principal.has_scope principal Provider_view
+  in
+  let unknown = Options.Unknown, fun () -> true in
+  if not (current ())
+  then unknown
+  else (
+    match t.current_model_bridge () with
+    | Error _ -> unknown
+    | Ok bridge ->
+      (match
+         Bridge.synchronize_readiness
+           bridge
+           ~principal:principal_id
+           ~authorize_owner
+           target
+       with
+       | Error _ -> unknown
+       | Ok () ->
+         let readiness = observe bridge in
+         let recheck () =
+           current ()
+           &&
+           match t.current_model_bridge () with
+           | Ok latest when phys_equal latest bridge ->
+             Options.equal_readiness readiness (observe bridge)
+           | Ok _ | Error _ -> false
+         in
+         readiness, recheck))
+;;
 
 let select_model t ~actor ~target =
   if not (admission_open t)

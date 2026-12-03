@@ -345,6 +345,10 @@ let operator_port t =
     ~observed_dispatch:(dispatch_observed t)
     ~dispatch:(dispatch t)
     ~receipt:(receipt t)
+    ~authorize_readiness:(fun ~actor ~profile ->
+      match opened t, DTO.Profile_id.of_string profile with
+      | Ok opened, Ok profile -> Service.authorizes_status opened.service ~actor ~profile
+      | Error _, _ | _, Error _ -> false)
     ~current_model_bridge:(fun () -> current_model_bridge t)
     ~close:(fun () -> close t)
 ;;
