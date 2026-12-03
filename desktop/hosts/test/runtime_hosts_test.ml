@@ -1173,7 +1173,7 @@ let serve_prompt_upgrade env root =
        control ())
 ;;
 
-let serve_conversation ?configure ?profile ?prompt_source ?tool_approval env root =
+let serve_conversation ?configure ?profile ?prompt_source ?tool_approval ?hold env root =
   let module Res = Openai.Responses in
   let operation = ref 0 in
   let file name = Eio.Path.(Eio.Stdenv.fs env / root / name) in
@@ -1188,7 +1188,10 @@ let serve_conversation ?configure ?profile ?prompt_source ?tool_approval env roo
     Eio.Path.rename staging admission;
     let rec wait () =
       if
-        (Option.is_none tool_approval || Int.equal operation 1)
+        Option.value_map
+          hold
+          ~default:(Option.is_none tool_approval || Int.equal operation 1)
+          ~f:(fun hold -> hold operation)
         && not (Eio.Path.is_file (file (sprintf "release-%d" operation)))
       then (
         Eio.Time.sleep clock 0.020;
@@ -1310,6 +1313,41 @@ let serve_input_workflow env root =
   serve_conversation ~profile ~prompt_source ~tool_approval env root
 ;;
 
+let serve_managed_runs env root =
+  let profile : Agent_server.Config.Permission_profile.t =
+    { id = "native-run.permission"
+    ; tool_default = Ask
+    ; approval_timeout_ms = Some 45_000
+    ; approval_fallback = Deny
+    ; manifest_authorization = Assume_authorized
+    }
+  in
+  let prompt_source =
+    {|<developer>Exercise managed runs within the isolated fixture workspace.</developer>
+<tool name="append_to_file"><write path="${workspace}"/></tool>
+<script id="native_runs" language="chatml" kind="moderator" api="extensibility-v1">
+let initial_state = false
+let completed = `Object([
+  {key = "kind"; value = `String("finish")},
+  {key = "terminal"; value = `Object([{key = "kind"; value = `String("completed")}])},
+  {key = "relinquish"; value = `Array([])}])
+let on_event ctx state event = match (|state, event|) with
+  | (|false, `Turn_end|) -> Task.map(Run.finish(completed), fun ignored -> true)
+  | _ -> Task.pure(state)
+</script>|}
+  in
+  let issued = ref false in
+  let tool_approval input =
+    if (not !issued) && String.is_substring input ~substring:"Review the managed run."
+    then (
+      issued := true;
+      Some "never-approved-run.txt")
+    else None
+  in
+  let hold operation = Int.equal operation 1 || Int.equal operation 3 in
+  serve_conversation ~profile ~prompt_source ~tool_approval ~hold env root
+;;
+
 (* Acts as another store owner while the packaged app keeps its original live
    client. Readback uses the normal verified daemon path before the new Pair. *)
 let repair_approval env home name =
@@ -1361,6 +1399,8 @@ let () =
       serve_recovery_chooser env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->
       serve_input_workflow env root
+    | [ _; "--serve-managed-runs"; root ] when Filename.is_absolute root ->
+      serve_managed_runs env root
     | [ _; "--serve-prompt-upgrade"; root ] when Filename.is_absolute root ->
       serve_prompt_upgrade env root
     | [ _; "--repair-approval"; home; name ] when Filename.is_absolute home ->
