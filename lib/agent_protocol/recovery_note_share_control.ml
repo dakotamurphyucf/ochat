@@ -145,6 +145,13 @@ module Source = struct
     in
     create session ~attachment_id ~expected_generation
   ;;
+
+  let to_json t = `Object (fields t)
+
+  let of_json json =
+    let%bind.Result fields = W.fields json names in
+    of_fields fields
+  ;;
 end
 
 module Basis = struct

@@ -36,6 +36,7 @@
   recovery_rollover_control
   recovery_followup
   recovery_note_share_control
+  recovery_note_read
   recovery_history_request
   recovery_text_range
   recovery_asset_read
