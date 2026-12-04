@@ -1431,11 +1431,17 @@ let serve_prompt_upgrade env root =
        control ())
 ;;
 
+type provider_function_call =
+  { name : string
+  ; arguments : Jsonaf.t
+  }
+
 let serve_conversation
       ?configure
       ?profile
       ?prompt_source
       ?tool_approval
+      ?provider_call
       ?hold
       ?(history_receipts = fun _ -> [])
       ?control
@@ -1469,17 +1475,40 @@ let serve_conversation
         wait ())
     in
     Eio.Time.with_timeout_exn clock 120. wait;
-    match Option.bind tool_approval ~f:(fun tool -> tool input) with
-    | Some marker ->
+    let tool_call =
+      match Option.bind provider_call ~f:(fun call -> call ~operation inputs) with
+      | Some _ as call -> call
+      | None ->
+        Option.bind tool_approval ~f:(fun tool -> tool input)
+        |> Option.map ~f:(fun marker ->
+          { name = "append_to_file"
+          ; arguments =
+              `Object
+                [ "path", `String marker; "content", `String "unexpected execution" ]
+          })
+    in
+    match tool_call with
+    | Some { name; arguments } ->
       let item_id = sprintf "permission-item-%d" operation in
-      let arguments =
-        Jsonaf.to_string
-          (`Object [ "path", `String marker; "content", `String "unexpected execution" ])
-      in
+      let call_id = sprintf "permission-call-%d" operation in
+      if Option.is_some provider_call
+      then (
+        let staging = file "provider-tool-call.json.next" in
+        let witness =
+          `Object
+            [ "operation", `Number (Int.to_string operation)
+            ; "call_id", `String call_id
+            ; "name", `String name
+            ; "arguments", arguments
+            ]
+        in
+        save staging (Jsonaf.to_string witness);
+        Eio.Path.rename staging (file "provider-tool-call.json"));
+      let arguments = Jsonaf.to_string arguments in
       let call : Res.Function_call.t =
-        { name = "append_to_file"
+        { name
         ; arguments = ""
-        ; call_id = sprintf "permission-call-%d" operation
+        ; call_id
         ; _type = "function_call"
         ; id = Some item_id
         ; status = Some "in_progress"
@@ -1686,6 +1715,7 @@ let on_event ctx state event = match (|state, event|) with
 ;;
 
 let serve_fresh_runs env root =
+  let module Res = Openai.Responses in
   let fixture = Eio.Path.(Eio.Stdenv.fs env / root) in
   let profile : Agent_server.Config.Permission_profile.t =
     { id = "native-fresh-run.permission"
@@ -1706,26 +1736,39 @@ let serve_fresh_runs env root =
 <script id="native_fresh_worker" language="chatml" kind="moderator" api="extensibility-v1">
 let initial_state = 0
 let on_event ctx state event = match event with
-| `Session_start ->
-  let request = `Object([
-    { key = "root"; value = `String("private") },
-    { key = "file"; value = `String("fresh-worker-value.txt") }]) in
-  let* result = Tool.call("read_file", request) in
-  (match result with
-  | `Error(code) -> Task.fail(code)
-  | `Ok(`String(text)) ->
-    (match String.find(text, "OCHAT-FRESH-NATIVE-VALUE") with
-    | `None -> Task.fail(text)
-    | `Some(_) ->
-      Task.map(Run.finish(`Object([
-        { key = "kind"; value = `String("finish") },
-        { key = "terminal"; value = `Object([{ key = "kind"; value = `String("completed") }]) },
-        { key = "relinquish"; value = `Array([]) }])), fun ignored -> state + 1))
-  | `Ok(_) -> Task.fail("private native result was not text"))
+| `Session_start -> Task.map(Run.continue(), fun ignored -> state + 1)
+| `Turn_end ->
+  Task.map(Run.finish(`Object([
+    { key = "kind"; value = `String("finish") },
+    { key = "terminal"; value = `Object([{ key = "kind"; value = `String("completed") }]) },
+    { key = "relinquish"; value = `Array([]) }])), fun ignored -> state + 1)
 | _ -> Task.pure(state)
 </script>|};
   save Eio.Path.(fixture / "fresh-worker-value.txt") "OCHAT-FRESH-NATIVE-VALUE\n";
-  serve_conversation ~profile ~prompt_source ~hold:(Int.equal 2) env root
+  let provider_call ~operation inputs =
+    if Int.equal operation 3
+    then (
+      let child_input =
+        List.exists inputs ~f:(function
+          | Res.Item.Input_message { role = Developer; content; _ } ->
+            List.exists content ~f:(function
+              | Text { text; _ } ->
+                String.equal text "The captured child owns its private workspace read."
+              | Image _ -> false)
+          | _ -> false)
+      in
+      if not child_input then failwith "The isolated Fresh Run child input was not found";
+      Some
+        { name = "read_file"
+        ; arguments =
+            `Object
+              [ "root", `String "private"; "file", `String "fresh-worker-value.txt" ]
+        })
+    else None
+  in
+  (* Keep the parent held. Offer the child's read only after its writable attachment. *)
+  let hold operation = Int.equal operation 2 || Int.equal operation 3 in
+  serve_conversation ~profile ~prompt_source ~provider_call ~hold env root
 ;;
 
 let serve_schedules env root =

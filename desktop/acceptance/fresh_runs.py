@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import suppress
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -10,13 +11,14 @@ from threading import Lock
 
 from borrowed_conversation import write_credential
 from inspector import focus_is, press_tab, selected
-from library import choose, choose_session, in_sidebar, press
+from library import choose, choose_session, in_sidebar, pointer_press, press
 from managed_runs import provider_inputs
 from qualification import BINARY, REPO, check_host, extract, write_json
 import runtime_hosts
 from send_receipt_relay import fault_link
 import session
 from session_provider import serving
+from session_removal import independent_client
 from smoke import KEY_ESCAPE, TITLE, deny_profile, window_dimensions
 
 
@@ -31,8 +33,17 @@ STALE = "a" * 64
 QUERY = "session.run.fresh_query"
 START = "session.run.start_fresh"
 LOOKUP = "session.run"
+ATTACH = "session.attach"
+ATTACH_OBSERVED = "session.attach_observed"
 APPROVE = "permission.respond"
 SEND = "session.send_message"
+CHILD_PROVIDER_PROMPT = "The captured child owns its private workspace read."
+READ_FILE = "fresh-worker-value.txt"
+READ_VALUE = "OCHAT-FRESH-NATIVE-VALUE"
+READ_ARGUMENTS = {"root": "private", "file": READ_FILE}
+READ_CALL_ID = "permission-call-3"
+READ_SCOPE = sha256(b"function\0read_file\0" + json.dumps(READ_ARGUMENTS, separators=(",", ":")).encode()).hexdigest()
+FIXTURE_TOKEN = "fixture-daemon-inputs"
 EMBEDDED_PARENT = f'''<developer>Exercise the embedded authored Run parent.</developer>
 <tool name="{WORKER}" agent="fresh-worker.chatmd" local persistence="optional"/>
 '''
@@ -57,12 +68,13 @@ class FreshFaults:
         self._starts = []
         self._receipts = []
         self._lookups = []
+        self._attachments = []
         self._approvals = []
         self._sends = []
 
     def response(self, request, encoded):
         method = request["method"]
-        if method not in (QUERY, START, LOOKUP, APPROVE, SEND):
+        if method not in (QUERY, START, LOOKUP, ATTACH, ATTACH_OBSERVED, APPROVE, SEND):
             return encoded
         reply = json.loads(encoded)
         result = reply.get("result")
@@ -92,6 +104,13 @@ class FreshFaults:
                     return None
             elif method == LOOKUP:
                 self._lookups.append(exchange)
+            elif method in (ATTACH, ATTACH_OBSERVED):
+                attachment = result["attachment"]
+                expected = (params["session_id"] if method == ATTACH
+                            else params["expected"]["reference"]["session_id"])
+                assert attachment["session_id"] == expected
+                self._attachments.append({"session_id": expected, "attachment_id": attachment["id"],
+                                          "mode": attachment["mode"]})
             elif method == APPROVE:
                 self._approvals.append(exchange)
             elif method == SEND:
@@ -101,7 +120,33 @@ class FreshFaults:
     def facts(self):
         with self._lock:
             return {name: list(getattr(self, "_" + name)) for name in
-                    ("offers", "starts", "receipts", "lookups", "approvals", "sends")}
+                    ("offers", "starts", "receipts", "lookups", "attachments", "approvals", "sends")}
+
+
+def provider_child_request(daemon, operation):
+    source = daemon / f"provider-request-{operation}"
+    if not source.is_file():
+        return None
+    items = json.loads(source.read_text())
+    if not any(item.get("role") == "developer" and any(
+            part.get("text") == CHILD_PROVIDER_PROMPT for part in item["content"]) for item in items):
+        raise AssertionError(f"Provider operation {operation} did not belong to the authored child")
+    assert not provider_inputs(daemon, operation), "authored child received an unexpected user message"
+    return items
+
+
+def exact_read_output(items):
+    output = [item for item in items if item.get("type") == "function_call_output"]
+    if len(output) != 1 or output[0]["call_id"] != READ_CALL_ID:
+        return False
+    return output[0]["output"] == f"{READ_FILE}:1-1:\n[total_lines=1]\n{READ_VALUE}"
+
+
+def verify_read_permission(request, child_id, permission_id, generation, state):
+    assert (request["id"], request["session_id"], request["generation"], request["call_id"],
+            request["tool_name"], request["runtime_identity"], request["state"]) == (
+        permission_id, child_id, generation, READ_CALL_ID, "read_file", READ_SCOPE, state)
+    assert request["operation_id"] and "approve_once" in request["choices"]
 
 
 def drive(binary, output, size, sandbox, endpoint, daemon):
@@ -114,7 +159,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
     home.mkdir(mode=0o700)
     tmp.mkdir(mode=0o700)
     credential = output / "runtime.token"
-    write_credential(credential, "fixture-daemon-inputs")
+    write_credential(credential, FIXTURE_TOKEN)
     env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     faults = FreshFaults()
     captures = {}
@@ -135,6 +180,17 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
         def click(label):
             press(mac, child, label)
 
+        def exact_child_view(child_ref, run_id):
+            for row in reversed(faults.facts()["lookups"]):
+                if (row["params"]["session"] == child_ref and row["params"]["run_id"] == run_id
+                        and row["result"]["kind"] == "available"):
+                    return row["result"]["view"]
+            return {}
+
+        def child_writers(child_id):
+            return [row["attachment_id"] for row in faults.facts()["attachments"]
+                    if row["session_id"] == child_id and row["mode"] in ("read_write", "owner_read_write")]
+
         def capture(name):
             measured = window_dimensions(mac)
             assert measured and all(abs(actual - expected) <= 1
@@ -144,7 +200,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
 
         def tab_runs():
             if not enabled("Close inspector"):
-                runtime_hosts.invoke_from_focus(mac, child, "Session inspector")
+                pointer_press(mac, child, "Session inspector")
             wait(lambda: enabled("Close inspector"), "the mounted Conversation inspector is open")
             press_tab(mac, "Runs")
             wait(lambda: selected(mac, "Runs") and seen("Managed runs"), "Runs inspector")
@@ -163,11 +219,11 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             click("Confirm pairing")
             wait(lambda: seen(f"{name} paired"), f"paired {name}")
 
-        def parent_in_library(host):
+        def parent_in_library(host, mounted):
             in_sidebar(mac, child, "Sessions")
             choose(mac, child, "Runtime host", host)
             click(PARENT)
-            wait(lambda: seen(PARENT), "exact first parent restored")
+            wait(mounted, "exact first parent restored")
 
         def form():
             runtime_hosts.invoke_from_focus(mac, child, "New run")
@@ -224,14 +280,28 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             wait(lambda: seen(actual[:32]) and seen(actual[32:]), "genuine capture in the native form")
             capture("form")
             click("Start run")
-            wait(lambda: enabled("Check fresh Run receipt"), "lost actual admission holds the original")
-            capture("original")
+            wait(lambda: any(row["result"]["kind"] == "admitted" for row in faults.facts()["starts"])
+                 and seen("Disconnected") and seen("Verify access to this session to open this section."),
+                 "the host admitted the child before reply loss and the private Runs view is fenced")
+            assert not enabled("Check fresh Run receipt") and not seen(actual[:32])
+            assert not session.find(mac, "Message", "AXTextArea")
+            if not enabled("Reconnect") and enabled("Close inspector"):
+                click("Close inspector")
+            wait(lambda: enabled("Reconnect"), "the original named host can be verified again")
+            capture("disconnected")
             session.dock_quit(Mac, binary, child)
             wait(lambda: seen("Keep OChat open to check the original session request"),
                  "the named parent still owns the unresolved fresh intent")
             click("Keep OChat open")
-            wait(lambda: seen(PARENT) and enabled("Check fresh Run receipt"),
-                 "keeping the app open preserves the original parent and intent")
+            wait(lambda: enabled("Reconnect"), "keeping OChat open preserves the disconnected parent")
+            assert not faults.facts()["receipts"]
+            click("Reconnect")
+            wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT)
+                 and seen("Borrowed host completed operation 1.") and not seen("Disconnected"),
+                 "the verified writer restores the original parent and draft")
+            tab_runs()
+            wait(lambda: enabled("Check fresh Run receipt"), "only the verified parent can check the original")
+            capture("original")
             click("Check fresh Run receipt")
             wait(lambda: enabled("Open child Run"), "matching original child and Run receipt")
             facts = faults.facts()
@@ -250,32 +320,69 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             assert receipt["child"]["server_id"] == offered["parent"]["session"]["server_id"]
             restored = facts["receipts"][-1]
             assert restored["params"]["original"] == receipt["original"]
-            assert restored["result"]["receipt"] == receipt
+            recovered = restored["result"]["receipt"]
+            assert recovered["original"] == receipt["original"]
+            assert recovered["child"] == receipt["child"]
+            assert recovered["phase"]["admission"] == child_admission
+            assert not recovered["phase"].get("terminal")
             assert seen(parent_id) and seen(child_id) and seen(run_id)
             assert seen(actual[:32]) and seen(actual[32:])
             capture("receipt")
 
+            wait(lambda: provider_child_request(daemon, 3), "the child's own held provider request")
+            source = daemon / READ_FILE
+            source_stat = source.stat()
+            assert source.read_bytes() == (READ_VALUE + "\n").encode()
+            emitted = daemon / "provider-tool-call.json"
             click("Open child Run")
-            wait(lambda: selected(mac, "Runs") and seen(run_id) and enabled("Go to approval")
+            wait(lambda: selected(mac, "Runs") and seen(run_id) and child_writers(child_id)
                  and seen("Fresh run ·") and seen("Manual run · admitted")
                  and focus_is(mac, "Hide Run receipt", "AXButton"),
-                 "exact child's verified Run and genuine pending permission")
+                 "the admitted Run is open on the exact child's writable attachment")
+            child_writer = child_writers(child_id)[-1]
+            assert not enabled("Go to approval") and not emitted.exists()
+            assert not (daemon / "provider-request-4").exists() and not (daemon / "release-2").exists()
+            (daemon / "release-3").touch()
+            wait(lambda: enabled("Go to approval") and emitted.is_file()
+                 and exact_child_view(receipt["child"], run_id).get("current_permission"),
+                 "the exact child Run owns the pending private read")
+            assert json.loads(emitted.read_text()) == {
+                "operation": 3, "call_id": READ_CALL_ID, "name": "read_file", "arguments": READ_ARGUMENTS}
+            permission = exact_child_view(receipt["child"], run_id)["current_permission"]
             assert not seen("Goal episode")
             capture("child-held")
             click("Go to approval")
-            wait(lambda: seen("read_file") and enabled("Allow once"), "child's private read approval")
+            wait(lambda: seen("read_file(<redacted>)") and enabled("Allow once"), "child's private read approval")
+            click("Scope and request details")
+            generation = child_admission["source"]["generation"]
+            wait(lambda: seen(f"Request {permission} · generation {generation}")
+                 and seen(f"Call {READ_CALL_ID}") and enabled("Allow once"),
+                 "visible Allow once is the exact read call and child permission")
+            with independent_client(endpoint, token=FIXTURE_TOKEN, features=()) as rpc:
+                pending, = rpc("permission.list", {"session_id": child_id, "limit": 2, "state": "pending"})["items"]
+            verify_read_permission(pending, child_id, permission, generation, "pending")
+            write_json(output / "fresh-read-pending.json", pending)
+            assert not faults.facts()["approvals"] and not (daemon / "provider-request-4").exists()
+            capture("read-approval")
             click("Allow once")
-            wait(lambda: seen("Tool permission approved"), "child-specific receipt for approval")
-            tab_runs()
-            wait(lambda: seen("Completed"), "the authored child finished and committed its Run")
-            capture("child-terminal")
+            wait(lambda: seen("Tool permission approved") and provider_child_request(daemon, 4)
+                 and seen("Borrowed host completed operation 4."),
+                 "the same child's approved tool output and completed assistant reply")
+            assert exact_read_output(provider_child_request(daemon, 4)), "the exact file contents did not reach the child"
+            after_read = source.stat()
+            assert (after_read.st_ino, after_read.st_size, after_read.st_mtime_ns) == (
+                source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns)
+            assert source.read_bytes() == (READ_VALUE + "\n").encode()
+            assert not (daemon / "release-2").exists()
 
-            parent_in_library(HOST)
+            parent_in_library(HOST, lambda: enabled("Open child Run")
+                              or seen("Borrowed host completed operation 1."))
             if enabled("Close inspector"):
                 click("Close inspector")
             wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
                  "the exact original parent draft survived child work")
-            assert len(list(daemon.glob("provider-request-*"))) == 2
+            assert len(list(daemon.glob("provider-request-*"))) == 4
+            assert not seen("Borrowed host completed operation 2.")
             (daemon / "release-2").touch()
             wait(lambda: seen("Borrowed host completed operation 2."), "only the real parent turn was released")
             tab_runs()
@@ -288,11 +395,26 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             assert not seen("Goal episode")
             facts = faults.facts()
             assert [row["result"]["kind"] for row in facts["starts"]] == ["rejected", "admitted"]
-            assert all(row["params"]["session_id"] == parent_id for row in facts["sends"])
-            assert [row["params"]["session_id"] for row in facts["approvals"]] == [child_id]
-            assert any(row["params"]["session"]["session_id"] == child_id
-                       and row["params"]["run_id"] == run_id for row in facts["lookups"])
+            assert [(row["params"]["session_id"], row["params"]["content"]["text"])
+                    for row in facts["sends"]] == [(parent_id, WARMUP), (parent_id, PARENT_WORK)]
+            approved, = facts["approvals"]
+            params = approved["params"]
+            assert (params["session_id"], params["permission_id"], params["permission_generation"], params["choice"]) == (
+                child_id, permission, generation, "approve_once")
+            assert params["attachment_id"] == child_writer
+            resolved = approved["result"]["permission"]
+            verify_read_permission(resolved, child_id, permission, generation, "approved")
+            assert resolved["resolution"]["choice"] == "approve_once"
+            terminal = exact_child_view(receipt["child"], run_id)
+            assert terminal["run"]["session"] == receipt["child"]
+            assert terminal["admission_receipt"] == child_admission
+            assert terminal["terminal_receipt"]["run_id"] == run_id
+            assert terminal["run"]["lifecycle"]["terminal"]["kind"] == "completed"
+            assert any(work["work"]["key"] == {"kind": "operation", "id": resolved["operation_id"]}
+                       and work["outcome"] == "succeeded" for work in terminal["run"]["terminal_work"])
+            capture("child-terminal")
 
+            click("Hide Run receipt")
             click("Latest runs")
             wait(lambda: seen("Target session ·") and enabled("Run receipt"),
                  "the generic Run list uses neutral target copy")
@@ -305,7 +427,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             # same principal. Only the approval and writer grants change.
             write_credential(reader, "fixture-daemon-goals-reader")
             pair(READER, endpoint, reader)
-            parent_in_library(READER)
+            parent_in_library(READER, lambda: seen("Read-only session"))
             wait(lambda: seen("Read-only session")
                  and seen("Borrowed host completed operation 2.")
                  and enabled("Session inspector"),
