@@ -50,9 +50,11 @@ If the connection drops before you see the result of **Create session**, the
 runtime may already have created it. If Quit asks about the unresolved request,
 choose **Keep OChat open** so you can check it in the running app. If needed,
 choose **Reconnect** in **Runtime hosts** for the original pairing. In **New
-session**, select that runtime and choose **Check creation receipt**. A confirmed
-receipt opens the session. If the outcome is still unknown, check the same
-receipt again before creating another session.
+session**, select that runtime and choose **Check creation receipt**. OChat
+checks whether the runtime created the session, then tries to open that same
+session. If either result is still unknown, reconnect to the original runtime
+as needed and check the receipt again. This continues the original request
+without creating a second session.
 
 See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 [HTTP transport](../agent-server/transports/http.md).
