@@ -91,6 +91,13 @@ type borrowed_labels =
   }
 
 val borrowed_labels : t -> borrowed_labels option
+
+(** A verified Create committed, but its observed incarnation or source no
+    longer matches the original admission, and no command receipt remains
+    outstanding. A caller may release the Create reservation and require a
+    fresh catalog selection. *)
+val creation_requires_selection : t -> Agent_protocol.Error.t option
+
 val observed_incarnation : t -> Agent_protocol.Session_lifecycle.Expected.t option
 val has_receipt_custody : t -> bool
 

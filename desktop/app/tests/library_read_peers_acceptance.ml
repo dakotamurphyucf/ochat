@@ -577,23 +577,26 @@ let verify_embedded_completion env ~root ~scope ~inbox ~named_scope ~session_id 
   | _ -> failwith "the current joined local runtime should retire its own owners"
 ;;
 
-let verify_reviewed_creation env ~scope ~inbox ~authority =
+let verify_reviewed_creation env ~scope ~inbox ~authority ~profile =
   let module Chooser = Library_chooser in
   let module Setup = Desktop_setup in
   let module Effect = Bonsai.Effect in
   let wait = await_inbox env ~inbox in
+  let new_form () =
+    Setup.create ~intent:Create ~navigate:(fun _ -> Effect.Ignore) ~runtimes:None
+  in
+  let form = new_form () in
+  let submission = Setup.submission form in
+  let current () = Setup.current_submission form submission in
   let chooser =
     Chooser.create
       ~scope:authority
       ~app_scope:scope
-      ~current:live
+      ~current
       ~changed:ignore
       ~initial_workspace:No_preference
   in
-  let form =
-    Setup.create ~intent:Create ~navigate:(fun _ -> Effect.Ignore) ~runtimes:None
-  in
-  Setup.use_catalog form chooser;
+  Setup.use_catalog form ~named:{ profile; still_selected = current } chooser;
   let page = P.Page.Request.create ~limit:12 () |> ok in
   let workspace =
     (Library_service.workspaces authority page |> ok).items
@@ -631,7 +634,27 @@ let verify_reviewed_creation env ~scope ~inbox ~authority =
   choose_prompt original;
   ignore
     (Chooser.selection chooser (Chooser.review chooser) |> ok
-     : Library_service.Selection.t)
+     : Library_service.Selection.t);
+  let reviewed = Setup.review form in
+  let _, old_choices = Setup.reviewed_catalog reviewed |> Option.value_exn in
+  assert (Setup.selection_available form && not (Setup.busy form));
+  Setup.finish_creation form;
+  Setup.set_busy form false;
+  assert (Setup.busy form && not (Setup.selection_available form));
+  assert (not (Setup.current_submission form submission));
+  assert (not (Setup.current_review form reviewed));
+  assert (not (Chooser.is_current chooser));
+  assert (Result.is_error (Chooser.selection chooser old_choices));
+  let fields =
+    Setup.fields form ~selected:None ~selecting:false ~checking_creation:false
+  in
+  assert (fields.busy && not fields.selection_available);
+  assert (
+    Option.exists fields.error ~f:(fun message ->
+      String.is_substring message ~substring:(Profile.name profile)
+      && String.is_substring message ~substring:"Select the current session in Sessions."));
+  assert (Setup.selection_available (new_form ()));
+  print_endline "settled named Create invalidates stale form and catalog actions"
 ;;
 
 let test_peers
@@ -761,7 +784,7 @@ let test_peers
       assert (phys_equal chosen.scope a_scope && chosen.current ());
       let workspaces = Library_service.workspaces chosen.scope workspaces |> ok in
       assert (not (List.is_empty workspaces.items));
-      verify_reviewed_creation env ~scope ~inbox ~authority:chosen.scope;
+      verify_reviewed_creation env ~scope ~inbox ~authority:chosen.scope ~profile:a;
       assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
       let sources =
         [ Aggregate.source (Named a) (Some a_scope)

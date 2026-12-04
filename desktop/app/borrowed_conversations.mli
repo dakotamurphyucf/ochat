@@ -127,10 +127,12 @@ val check_current_creation
   :  t
   -> Borrowed_host.Profile.t
   -> still_selected:(unit -> bool)
+  -> on_creation_changed:(unit -> unit)
   -> (Borrowed_host.t * opened, P.Error.t) result
 
 val select
   :  ?require_writer:bool
+  -> ?on_creation_changed:(unit -> unit)
   -> t
   -> Borrowed_host.t
   -> Borrowed_target.t

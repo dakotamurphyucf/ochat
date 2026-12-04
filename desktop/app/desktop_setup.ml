@@ -26,6 +26,7 @@ type t =
   ; mutable agent : string option
   ; mutable error : string option
   ; mutable busy : bool
+  ; mutable creation_finished : bool
   ; mutable chooser : Library_chooser.t option
   ; mutable named_catalog : named_catalog option
   }
@@ -39,15 +40,32 @@ let create ~intent ~navigate ~runtimes =
   ; agent = None
   ; error = None
   ; busy = false
+  ; creation_finished = false
   ; chooser = None
   ; named_catalog = None
   }
 ;;
 
 let intent t = t.intent
-let busy t = t.busy
+let busy t = t.busy || t.creation_finished
 let set_busy t busy = t.busy <- busy
 let set_error t message = t.error <- Some message
+
+let finish_creation t =
+  t.creation_finished <- true;
+  t.submission <- ref ();
+  let runtime =
+    Option.value_map t.named_catalog ~default:"" ~f:(fun named ->
+      " on " ^ Profile.name named.profile)
+  in
+  set_error
+    t
+    ("The session"
+     ^ runtime
+     ^ " was created, but changed before opening. Select the current session in Sessions."
+    )
+;;
+
 let navigate t = t.navigate
 let catalog t = t.chooser
 let runtimes t = t.runtimes
@@ -74,6 +92,8 @@ let current_review t (reviewed : review) =
 let use_named_receipt t named = t.named_catalog <- Some named
 
 let selection_available t =
+  (not t.creation_finished)
+  &&
   match t.chooser with
   | Some chooser -> Library_chooser.is_current chooser
   | None ->
@@ -86,7 +106,7 @@ let named_catalog t = t.named_catalog
 let change_catalog t =
   let submission = ref () in
   t.submission <- submission;
-  t.error <- None;
+  if not t.creation_finished then t.error <- None;
   t.chooser <- None;
   t.named_catalog <- None;
   submission
@@ -121,7 +141,7 @@ let fields form ~selected ~selecting ~checking_creation =
       })
   in
   let workspace_name, agent_name, agent_detail =
-    match available, form.chooser with
+    match available || form.creation_finished, form.chooser with
     | false, _ -> None, None, None
     | true, None ->
       let agent =
@@ -155,23 +175,26 @@ let fields form ~selected ~selecting ~checking_creation =
   ; agent_detail
   ; legacy
   ; locked = Option.is_some selected && Option.is_none form.chooser
-  ; busy = form.busy || selecting
+  ; busy = busy form || selecting
   ; checking_creation = checking_creation && available
   ; selection_available = available
   ; receipt_only
   ; error =
-      List.find_map
-        [ runtime_notice
-        ; Option.some_if
-            (receipt_only && not available)
-            "The original creation receipt is no longer available on this approval."
-        ; Option.bind form.chooser ~f:Library_chooser.workspace_notice
-        ; form.error
-        ; Option.some_if
-            (Option.exists form.chooser ~f:Library_chooser.no_ready_agent)
-            "No ready agent definition is available for this workspace."
-        ]
-        ~f:Fn.id
+      (if form.creation_finished
+       then form.error
+       else
+         List.find_map
+           [ runtime_notice
+           ; Option.some_if
+               (receipt_only && not available)
+               "The original creation receipt is no longer available on this approval."
+           ; Option.bind form.chooser ~f:Library_chooser.workspace_notice
+           ; form.error
+           ; Option.some_if
+               (Option.exists form.chooser ~f:Library_chooser.no_ready_agent)
+               "No ready agent definition is available for this workspace."
+           ]
+           ~f:Fn.id)
   }
 ;;
 
@@ -182,7 +205,7 @@ let pick form window ~can_apply ~changed ~selection ~title ~accept set =
   in
   let open Effect.Let_syntax in
   let%map result = Gpuio_eio.File_dialog.open_ window ~config in
-  if can_apply () && not form.busy
+  if can_apply () && not (busy form)
   then (
     (match result with
      | Ok (Some [ path ]) ->

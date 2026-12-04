@@ -398,7 +398,105 @@ let authenticate_fixture _ token =
          ())
 ;;
 
-let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
+let change_unopened_session env ~endpoint ~archive session_id =
+  Eio.Switch.run (fun sw ->
+    let connection =
+      Agent_transport_http.Client.connect
+        ~sw
+        ~env
+        ~uri:(Uri.of_string endpoint)
+        ~bearer_token:(Some "fixture-creation-lifecycle")
+        ~notification_capacity:8
+      |> ok
+    in
+    Exn.protect
+      ~finally:(fun () -> C.Connection.close connection)
+      ~f:(fun () ->
+        ignore
+          (C.Session_handle.initialize
+             connection
+             ~implementation_name:"creation-recovery-fixture"
+             ~implementation_version:"1"
+           |> ok
+           : P.Initialize.Response.t);
+        let key () =
+          P.Id.Transaction.(create () |> to_string) |> P.Idempotency_key.of_string |> ok
+        in
+        let attachment_id =
+          match
+            C.Connection.request
+              connection
+              (Session_attach
+                 { session_id
+                 ; requested_mode = Owner_read_write
+                 ; subscribe = false
+                 ; after_sequence = None
+                 ; history_budget = None
+                 ; reclaim_token = None
+                 ; idempotency_key = key ()
+                 })
+            |> ok
+          with
+          | Session_attach reply -> reply.attachment.id
+          | _ -> failwith "fixture could not acquire the separate lifecycle attachment"
+        in
+        let observation () =
+          match
+            C.Connection.request connection (Session_get { session_id; history = None })
+            |> ok
+          with
+          | Session_get snapshot -> P.Public.Snapshot.fields snapshot
+          | _ -> failwith "fixture could not read the original session"
+        in
+        let original = (observation ()).session in
+        assert (Int.equal original.generation 0);
+        let command : P.Command.t =
+          if archive
+          then
+            Session_delete
+              { session_id
+              ; attachment_id
+              ; expected_revision = original.revision
+              ; policy = Archive
+              ; confirmation = P.Id.Session.to_string session_id
+              ; idempotency_key = key ()
+              }
+          else
+            Session_reset
+              { session_id
+              ; attachment_id
+              ; expected_revision = original.revision
+              ; keep_history = true
+              ; keep_tasks = true
+              ; keep_cache = true
+              ; keep_workspace = true
+              ; keep_grants = true
+              ; keep_labels = true
+              ; idempotency_key = key ()
+              }
+        in
+        ignore (C.Connection.request connection command |> ok : P.Public.Result.t);
+        let current = observation () in
+        let module L = P.Session_lifecycle in
+        let lifecycle = Option.value_exn current.lifecycle in
+        if archive
+        then (
+          assert (Int.equal current.session.generation 0);
+          assert (L.Result.Status.equal (L.Observation.status lifecycle) Archived);
+          None)
+        else (
+          assert (Int.equal current.session.generation 1);
+          Some (L.Observation.expected lifecycle))))
+;;
+
+type creation_reset =
+  | No_reset
+  | Before_attach
+  | After_lost_attach
+  | Archived_before_attach
+[@@deriving equal, sexp_of]
+
+let exercise_borrowed env ~endpoint ~credential ~store ~profile ~replace_approval =
   let module Controller = Ochat_desktop_session.Session_controller in
   let module Expected = P.Session_lifecycle.Expected in
   let authority = Profile.authority profile in
@@ -432,7 +530,7 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
            ())
     | Error _ as failure -> failure
   in
-  let with_runtime profile ~f =
+  let with_runtime ?intercept profile ~f =
     let initialized =
       Eio.Switch.run (fun sw ->
         let opened = open_physical profile ~sw ~max_inbound_event_bytes:None |> ok in
@@ -444,9 +542,37 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
       ~authority:(Runtime.Authority.of_initialized initialized)
       ~verify:(fun () -> Runtime_profiles.check_current store ~env profile)
       ~connect:(fun ~sw ~max_inbound_event_bytes ->
-        Result.map (open_physical profile ~sw ~max_inbound_event_bytes) ~f:(fun opened ->
+        Result.bind (open_physical profile ~sw ~max_inbound_event_bytes) ~f:(fun opened ->
           last_connection := Some opened.connection;
-          opened.connection))
+          match intercept with
+          | None -> Ok opened.connection
+          | Some intercept ->
+            let wrapped =
+              C.Transport.create
+                ~request:(function
+                  | Protocol_initialize _ ->
+                    P.Public.Result.Non_history.of_internal
+                      (Protocol_initialize opened.initialized)
+                    |> Result.map ~f:(fun result -> P.Public.Result.Non_history result)
+                  | command ->
+                    intercept command ~forward:(fun () ->
+                      C.Connection.request opened.connection command))
+                ~next_notification:(fun () ->
+                  C.Connection.next_notification opened.connection)
+                ~close:(fun () -> C.Connection.close opened.connection)
+              |> C.Connection.create
+            in
+            (match
+               C.Session_handle.initialize_with_features
+                 wrapped
+                 ~implementation_name:"creation-recovery-fixture"
+                 ~implementation_version:"1"
+                 ~features
+             with
+             | Ok _ -> Ok wrapped
+             | Error _ as failure ->
+               C.Connection.close wrapped;
+               failure)))
       ~f:(fun runtime ->
         f runtime ~selected_connection:(fun () -> Option.value_exn !last_connection))
   in
@@ -521,6 +647,154 @@ let exercise_borrowed env ~credential ~store ~profile ~replace_approval =
       ()
     |> ok
   in
+  let check_creation_recovery reset =
+    let creates = ref 0
+    and created = ref None
+    and attaches = ref [] in
+    let change_session ~archive original =
+      change_unopened_session env ~endpoint ~archive original
+    in
+    let lost () =
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"fixture lost the committed reply"
+           ~retryable:true
+           ())
+    in
+    let intercept command ~forward =
+      match command with
+      | P.Command.Session_create _ ->
+        Int.incr creates;
+        (match forward () |> ok with
+         | P.Public.Result.Session_create reply -> created := Some reply.session.id
+         | _ -> failwith "fixture did not observe a successful Create");
+        lost ()
+      | Session_attach_observed request ->
+        let first = List.is_empty !attaches in
+        attaches := request.expected :: !attaches;
+        if
+          first
+          && (equal_creation_reset reset No_reset
+              || equal_creation_reset reset After_lost_attach)
+        then (
+          ignore (forward () |> ok : P.Public.Result.t);
+          lost ())
+        else forward ()
+      | _ -> forward ()
+    in
+    let passed, current =
+      with_runtime ~intercept profile ~f:(fun runtime ~selected_connection:_ ->
+        let prompt_revision = Option.value_exn prompt.current_revision in
+        with_controller
+          runtime
+          (Create_verified { spec; prompt_revision })
+          ~f:(fun owner binding view ->
+            (match view with
+             | Failed _ -> ()
+             | _ -> failwith "fixture did not lose Create reply");
+            let pending () =
+              Controller.Binding.read binding
+              |> Option.value_exn
+              |> Controller.State.pending
+              |> List.hd_exn
+            in
+            let await request =
+              Controller.Request.await request ~for_binding:binding |> Option.value_exn
+            in
+            let reconcile original =
+              Controller.reconcile owner ~binding original |> ok |> await |> ok
+            in
+            let original = Option.value_exn !created in
+            let current =
+              match reset with
+              | Before_attach -> change_session ~archive:false original
+              | Archived_before_attach -> change_session ~archive:true original
+              | No_reset | After_lost_attach -> None
+            in
+            (match reconcile (pending ()) with
+             | Committed (Created_session id) -> assert (P.Id.Session.equal id original)
+             | _ -> failwith "fixture lacked the real committed Create receipt");
+            let retry () = Controller.retry_attachment owner ~binding |> ok |> await in
+            let current =
+              match reset with
+              | Before_attach | Archived_before_attach -> current
+              | No_reset | After_lost_attach ->
+                (match retry () with
+                 | Uncertain original ->
+                   assert (Controller.Pending.is_attachment original)
+                 | _ -> failwith "fixture did not lose the first guarded Attach reply");
+                let current =
+                  if equal_creation_reset reset After_lost_attach
+                  then change_session ~archive:false original
+                  else None
+                in
+                (match reconcile (pending ()) with
+                 | Committed (Attached_session id) ->
+                   assert (P.Id.Session.equal id original)
+                 | _ ->
+                   failwith "fixture lacked the real committed guarded Attach receipt");
+                current
+            in
+            let outcome = retry () in
+            assert (Int.equal !creates 1);
+            let expected_dispatches =
+              match reset with
+              | No_reset -> 2
+              | Before_attach | Archived_before_attach -> 0
+              | After_lost_attach -> 1
+            in
+            let matched =
+              match reset, outcome with
+              | No_reset, Accepted () ->
+                (match wait binding with
+                 | Ready { mode = Read_write; projection } ->
+                   let session =
+                     (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
+                   in
+                   P.Id.Session.equal session.id original
+                   && Int.equal session.generation 0
+                 | _ -> false)
+              | ( (Before_attach | After_lost_attach | Archived_before_attach)
+                , Rejected { code = Conflict; retryable = false; _ } ) ->
+                Option.is_some (Controller.creation_requires_selection owner)
+              | _ -> false
+            in
+            let passed =
+              matched
+              && Int.equal (List.length !attaches) expected_dispatches
+              && List.for_all !attaches ~f:(fun expected ->
+                Int.equal (Expected.generation expected) 0
+                && P.Id.Session.equal
+                     (P.Session_ref.session_id (Expected.reference expected))
+                     original)
+            in
+            passed, current))
+    in
+    Option.iter current ~f:(fun expected ->
+      with_runtime profile ~f:(fun runtime ~selected_connection:_ ->
+        with_controller runtime (Attach_verified expected) ~f:(fun _ _ -> function
+          | Ready { mode = Read_write; projection } ->
+            let session =
+              (P.Public.Snapshot.fields (C.Projection.snapshot projection)).session
+            in
+            assert (Int.equal session.generation 1);
+            assert (
+              P.Id.Session.equal
+                session.id
+                (P.Session_ref.session_id (Expected.reference expected)))
+          | _ ->
+            failwith
+              "an explicit current Library selection did not reopen the reset session")));
+    print_s [%sexp "named Create recovery", (reset : creation_reset), (passed : bool)];
+    passed
+  in
+  assert (
+    List.for_all
+      (List.map
+         [ No_reset; Before_attach; After_lost_attach; Archived_before_attach ]
+         ~f:check_creation_recovery)
+      ~f:Fn.id);
   let expected =
     with_runtime profile ~f:(fun runtime ~selected_connection ->
       let prompt_revision = Option.value_exn prompt.current_revision in
@@ -887,7 +1161,15 @@ let check_http env ~root ~prompt ~sw ~runtime =
        gate := None;
        Eio.Promise.resolve entered ();
        Eio.Promise.await wait);
-    authenticate_fixture request token
+    match token with
+    | Some "fixture-creation-lifecycle" ->
+      Ok
+        (Operator_authorization.trusted_local
+           (principal
+              "pri_named_fixture"
+              "synthetic.bearer"
+              [ View_session_transcript; Send_messages; Own_sessions; Delete_sessions ]))
+    | _ -> authenticate_fixture request token
   in
   let path name = Eio.Path.(Eio.Stdenv.fs env / root / name) in
   save (path "provider.fixture") "synthetic-provider-secret";
@@ -1204,6 +1486,7 @@ let check_http env ~root ~prompt ~sw ~runtime =
     check_library_observation ~previous:a_approval ~replacement:b_approval;
     exercise_borrowed
       env
+      ~endpoint
       ~credential:(path "daemon.fixture")
       ~store
       ~profile:b_approval
