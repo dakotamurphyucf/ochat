@@ -1,10 +1,11 @@
 """Private, bounded signed-in desktop input for installed Studio acceptance."""
 
-from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import ctypes
 from enum import Enum
 import io
 import json
+from os import devnull
 from pathlib import Path
 import secrets
 import signal
@@ -124,7 +125,14 @@ class ImeStage(Enum):
     SOURCE_READ = "source-read"
     RECOVERY_PREPARE = "recovery-prepare"
     SOURCE_SELECT = "source-select"
-    COMPLETION_OFFER = "completion-offer"
+    INPUT_ROUTE = "input-route"
+    EDITOR_AFTER_SOURCE_SELECT = "editor-after-source-select"
+    COMPLETION_MENU = "completion-menu"
+    COMPLETION_COMMAND = "completion-command"
+    COMPLETION_LIST = "completion-list"
+    COMPLETION_CARET_NOT_VISIBLE = "completion-caret-not-visible"
+    COMPLETION_UNAVAILABLE = "completion-unavailable"
+    COMPLETION_MEMBER = "completion-member"
     MARKED_TEXT = "marked-text"
     MARKED_OWNERSHIP = "marked-ownership"
     COMPOSITION_FINISH = "composition-finish"
@@ -298,9 +306,54 @@ def clipboard_phase(binary, dimensions, candidate, parent):
     return _quiet_phase(binary, dimensions, candidate.cli, parent, "clipboard", prepare, edit)
 
 
+def _ime_completion(mac, child, progress, probe, prefix, offset):
+    """Open one real Assistance offer with content-free failure stages."""
+    from mac_input_source import foreground_keys
+    import session
+    from smoke import TITLE, find, wait
+    import studio_workspace as studio
+
+    with progress.at(ImeStage.INPUT_ROUTE):
+        foreground_keys(mac)
+    with progress.at(ImeStage.EDITOR_AFTER_SOURCE_SELECT):
+        # The IME source transition can change the editor's focus eligibility.
+        # Re-establish exactly the same caret before invoking the menu.
+        probe.settle(prefix, offset, focus=True)
+        wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE),
+             "the fixture source editor after the input-source change", child)
+
+    for stage, label in ((ImeStage.COMPLETION_MENU, "Assistance"),
+                         (ImeStage.COMPLETION_COMMAND, "Show completions")):
+        with progress.at(stage):
+            with session.retained(mac, wait(lambda: mac.find(TITLE, label), label, child)) as item:
+                mac.perform(item, "AXPress")
+
+    with progress.at(ImeStage.COMPLETION_LIST):
+        try:
+            wait(lambda: find(mac, "Completions"), "the native completion list", child)
+        except RuntimeError:
+            if child.poll() is None:
+                refusals = (
+                    (ImeStage.COMPLETION_CARET_NOT_VISIBLE,
+                     ("Place the caret in the visible source to open completions.",)),
+                    (ImeStage.COMPLETION_UNAVAILABLE,
+                     ("Completions are unavailable at this position.",
+                      "No completions at this position.",
+                      "The source editor is unavailable.")),
+                )
+                for stage, messages in refusals:
+                    if any(find(mac, message, "AXStaticText") for message in messages):
+                        with progress.at(stage):
+                            raise
+            raise
+    with progress.at(ImeStage.COMPLETION_MEMBER):
+        wait(lambda: find(mac, "Completions") and find(mac, "normalize"),
+             "the visible normalize completion", child)
+
+
 def ime_phase(binary, dimensions, cli, parent):
     """Check that native marked text retires a visible offer in an unrecorded app."""
-    from mac_input_source import MODE, PARENT, Sources, foreground_keys
+    from mac_input_source import MODE, PARENT, Sources
     import session
     from smoke import COMMAND, KEY_ESCAPE, find, wait
     import studio_analysis as analysis
@@ -340,9 +393,7 @@ def ime_phase(binary, dimensions, cli, parent):
             name = "x".join(map(str, dimensions))
             with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE,
                                   progress=progress):
-                with progress.at(ImeStage.COMPLETION_OFFER):
-                    foreground_keys(mac)
-                    probe.present("normalize", menu=True)
+                _ime_completion(mac, child, progress, probe, prefix, offset)
                 try:
                     with progress.at(ImeStage.MARKED_TEXT):
                         for key in (45, 34):
@@ -403,7 +454,13 @@ def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, progre
                 sleep(.05)
 
     try:
-        with controlled_interrupts() as guard, ExitStack() as resources:
+        with (
+            open(devnull, "w") as silent,
+            redirect_stdout(silent),
+            redirect_stderr(silent),
+            controlled_interrupts() as guard,
+            ExitStack() as resources,
+        ):
             try:
                 with at(ImeStage.FIXTURE_RUN):
                     temporary = resources.enter_context(TemporaryDirectory(dir=parent, prefix=".input-"))
