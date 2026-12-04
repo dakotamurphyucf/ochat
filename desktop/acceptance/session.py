@@ -43,18 +43,18 @@ def set_value(mac, node, text):
         mac.release(value)
 
 
-def navigate_to_field(mac):
-    """Find the exact native text field in the nested AppKit Go to Folder sheet."""
+def picker_element(mac, window, role, *, sheet_depth, label=None):
+    """Find a control in the outer AppKit picker or its nested Go to Folder sheet."""
     def nested(node, depth):
-        role = mac.text(node, "AXRole")
-        if role == "AXTextField" and depth == 2:
-            return mac.retain(node)
-        if role in ("AXBrowser", "AXOutline", "AXTable"):
-            return None
-        children = mac.children(node)
+        values, children = mac.node_values(node)
+        node_role = values[0]
         try:
+            if depth == sheet_depth and node_role == role and (label is None or label in values[1:]):
+                return mac.retain(node)
+            if node_role in ("AXBrowser", "AXOutline", "AXTable"):
+                return None
             for child in children:
-                result = nested(child, depth + (role == "AXSheet"))
+                result = nested(child, depth + (node_role == "AXSheet"))
                 if result:
                     return result
         finally:
@@ -62,39 +62,58 @@ def navigate_to_field(mac):
                 mac.release(child)
         return None
 
-    window = mac.window(TITLE)
-    if window:
-        try:
-            return nested(window, 0)
-        finally:
-            mac.release(window)
-    return None
+    return nested(window, 0)
 
 
 def choose(mac, child, path, *, label, accept):
     from test_gallery_desktop_macos import panel_key
 
+    def locate(role, *, sheet_depth, label=None):
+        with retained(mac, mac.window(TITLE)) as window:
+            return window and picker_element(mac, window, role, sheet_depth=sheet_depth, label=label)
+
+    def accept_button(*, require_enabled=False):
+        node = locate("AXButton", sheet_depth=1, label=accept)
+        if node and require_enabled and not enabled(mac, node):
+            mac.release(node)
+            return None
+        return node
+
+    def go_to_field():
+        return locate("AXTextField", sheet_depth=2)
+
+    def picker_closed():
+        with retained(mac, mac.window(TITLE)) as window:
+            if window:
+                with retained(mac, picker_element(mac, window, "AXSheet", sheet_depth=0)) as sheet:
+                    return not sheet
+        return False
+
     # Bring forward the actual OChat window before AppKit owns its modal sheet.
     mac.set(mac.app, "AXFrontmost", mac.true)
     mac.press(TITLE, label)
-    mac.release(mac.wait_find(TITLE, accept, "AXButton"))
+    mac.release(wait(accept_button, f"AppKit picker action {accept!r}", child))
     time.sleep(0.5)
     panel_key(mac, 5, COMMAND | (1 << 17))  # Command+Shift+G.
-    entry = wait(lambda: navigate_to_field(mac), "the native path chooser", child)
+    entry = wait(go_to_field, "the native path chooser", child)
     try:
         set_value(mac, entry, str(path))
     finally:
         mac.release(entry)
     panel_key(mac, RETURN)
     def location_selected():
-        node = navigate_to_field(mac)
+        node = go_to_field()
         if node:
             mac.release(node)
             return False
         return True
     wait(location_selected, "the chosen workspace or file", child)
     mac.release(mac.wait_find(TITLE, path.name, contains=True, search_files=True))
-    mac.press(TITLE, accept)
+    # The workbench can expose a same-named action behind the native sheet.
+    with retained(mac, wait(lambda: accept_button(require_enabled=True),
+                            f"enabled AppKit picker action {accept!r}", child)) as button:
+        mac.perform(button, "AXPress")
+    wait(picker_closed, f"AppKit picker dismissal after {accept!r}", child)
 
 
 def set_field(mac, label, role, text):
