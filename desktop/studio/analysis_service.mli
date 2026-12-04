@@ -153,9 +153,15 @@ module Assistance : sig
     -> byte_offset:int
     -> (Query.Display.t Query.selected option, P.Error.t) result
 
+  type navigation_position =
+    | Editor_byte of int
+    | Compiled_script_byte of int
+
+  (** [Editor_byte] uses the checked editor's authored or native coordinates.
+      [Compiled_script_byte] uses the selected script from this same receipt. *)
   val navigate
     :  checked
-    -> byte_offset:int
+    -> position:navigation_position
     -> purpose:Query.navigation_purpose
     -> after:P.Page.Cursor.t option
     -> max_items:int
