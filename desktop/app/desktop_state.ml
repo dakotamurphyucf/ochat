@@ -1472,6 +1472,32 @@ let check_named_creation t ~window ~profile ~still_selected ~navigate ~failed =
     (Borrowed.check_current_creation t.borrowed profile)
 ;;
 
+let current_embedded_route
+      t
+      (admission : Library_service.Selection.admission)
+      ~reference
+      ~generation
+  =
+  let module Runtime = Ochat_desktop_session.Session_runtime in
+  let open Option.Let_syntax in
+  let%bind route_ref, _ = local_selection t.route in
+  let%bind host = t.host in
+  let%bind mounted = active t reference in
+  let authority = Runtime.authority (Local_host.runtime host) in
+  let principal = Runtime.Authority.principal authority in
+  let%bind owner =
+    Pool.find t.owned ~origin:local_origin ~principal:principal.id reference
+  in
+  Option.some_if
+    (P.Session_ref.equal route_ref reference
+     && P.Id.Server.equal admission.server_id (Runtime.Authority.server_id authority)
+     && P.Id.Principal.equal admission.principal_id principal.id
+     && String.equal admission.authentication_kind principal.authentication_kind
+     && phys_equal owner (Conversation.owner mounted)
+     && Option.exists (Conversation.generation mounted) ~f:(Int.equal generation))
+    t.route
+;;
+
 let open_admitted_selection
       t
       ~window
@@ -1501,12 +1527,12 @@ let open_admitted_selection
     in
     (match admission.approval with
      | Embedded ->
+       let reference = P.Session_lifecycle.Expected.reference expected in
+       let generation = P.Session_lifecycle.Expected.generation expected in
        navigate
-         (Selected_conversation
-            { reference = P.Session_lifecycle.Expected.reference expected
-            ; generation = P.Session_lifecycle.Expected.generation expected
-            ; approval = None
-            })
+         (Option.value
+            (current_embedded_route t admission ~reference ~generation)
+            ~default:(Selected_conversation { reference; generation; approval = None }))
      | Named profile ->
        activate_named
          t
