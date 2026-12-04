@@ -15,6 +15,16 @@ val same_grant
   -> Agent_protocol.Initialize.Response.t
   -> bool
 
+(** Read a coherent lifecycle bound to this physical connection and exact
+    session, including positively confirmed non-automatic states. *)
+val observe
+  :  Agent_client.Connection.t
+  -> initialized_as:P.Initialize.Response.t
+  -> P.Session_ref.t
+  -> (P.Session_lifecycle.Observation.t * P.Session.t, P.Error.t) result
+
+val automatic : P.Session_lifecycle.Observation.t -> bool
+
 val inspect
   :  Agent_client.Connection.t
   -> initialized_as:P.Initialize.Response.t
@@ -43,4 +53,8 @@ val check_catalog
   -> prompt_revision:P.Id.Prompt_revision.t
   -> (unit, P.Error.t) result
 
-val check_created : expected:P.Session.Spec.t -> P.Session.t -> (unit, P.Error.t) result
+val check_created
+  :  expected:P.Session.Spec.t
+  -> prompt_revision:P.Id.Prompt_revision.t
+  -> P.Session.t
+  -> (unit, P.Error.t) result

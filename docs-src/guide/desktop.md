@@ -56,6 +56,10 @@ session. If either result is still unknown, reconnect to the original runtime
 as needed and check the receipt again. This continues the original request
 without creating a second session.
 
+If OChat confirms the creation but the session changed before opening, close
+**New session** and select the current session in **Sessions** under the same
+runtime. The original creation has already finished.
+
 See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 [HTTP transport](../agent-server/transports/http.md).
 

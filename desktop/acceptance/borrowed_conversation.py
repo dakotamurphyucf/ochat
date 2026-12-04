@@ -2,7 +2,7 @@
 """Qualify borrowed Conversation with an isolated Embedded app and loopback daemon."""
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import fcntl
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ import runtime_hosts
 from inspector import press_tab, selected
 from loopback_link import interruptible_link
 from qualification import BINARY, REPO, check_host, extract, run, write_json
+from send_receipt_relay import NamedCreationRecovery, fault_link
 import session
 from session_provider import serving
 from smoke import (COMMAND, KEY_K, TITLE, brand_visible, deny_profile,
@@ -48,7 +49,8 @@ def probe_write_lease(file):
 
 
 def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, set_online,
-          provider_endpoint, arrivals, *, cli=None, contended_pairing=False, context_access=False):
+          provider_endpoint, arrivals, *, cli=None, contended_pairing=False, context_access=False,
+          creation_faults=None):
     from library import (activate, choose, choose_session, export_sandbox, in_sidebar,
                          open_shortcut, press, reveal_control, save_transcript)
     from test_agent_chat import Mac
@@ -291,15 +293,36 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         assert contains(mac, HOST)
         capture("named-new-session")
         press(mac, child, "Create session")
+        if creation_faults is not None:
+            def check_ready(steps, notice):
+                return (creation_faults.reached(steps)
+                        and contains(mac, HOST) and contains(mac, notice)
+                        and enabled(mac, "Check creation receipt")
+                        and not enabled(mac, "Create session")
+                        and not session.find(mac, "Message", "AXTextArea"))
+
+            wait(lambda: check_ready(1, "Creation outcome unknown"),
+                 "committed Create reply lost and Check creation receipt available", child)
+            capture("named-create-receipt")
+            press(mac, child, "Check creation receipt")
+            wait(lambda: check_ready(3, "The host could not confirm the original attachment"),
+                 "original Create receipt and lost guarded Attach remain on the same form", child)
+            capture("named-attachment-receipt")
+            press(mac, child, "Check creation receipt")
         wait(lambda: contains(mac, REMOTE)
              and session.find(mac, "Message", "AXTextArea"), "verified borrowed create", child)
         verify_named_identity()
         capture("named-ready")
+        if creation_faults is not None:
+            assert creation_faults.reached(5), "Conversation opened before exact Attach recovery"
+            assert not enabled(mac, "Check creation receipt"), "Recovered form is still open"
         assert not (daemon_dir / "provider-request-1").exists()
         send_remote(1, "Send exactly this borrowed message from cafés 🧪.")
         release_remote(1)
         wait(lambda: contains(mac, "Borrowed host completed operation 1."),
              "authoritative borrowed transcript", child)
+        if creation_faults is not None:
+            creation_faults.evidence(finish=True)
         session.set_field(mac, "Message", "AXTextArea", REMOTE_DRAFT)
         capture("named-conversation")
 
@@ -578,8 +601,10 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         raise
     finally:
         session.stop_owned(child)
+        if creation_faults is not None:
+            write_json(run_dir / "named-create-recovery-wire.json", creation_faults.evidence())
 
-    return {
+    case = {
         "requestedContentSize": list(size), "windowDimensions": dimensions,
         "guardedBorrowedCreateAndOpen": True, "localTurnAndDraft": True,
         "physicalLinkLossAndExplicitReconnect": True, "liveRevocationAndFreshReader": True,
@@ -594,6 +619,9 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "busyPairingRetainedReviewAndRetry": contended_pairing,
         "busySendRetriedAfterReconnect": busy_send_retried,
     }
+    if creation_faults is not None:
+        case["namedCreateAndAttachmentReceipts"] = creation_faults.evidence()
+    return case
 
 
 def main():
@@ -610,6 +638,8 @@ def main():
                         help="Hold the real profile read lease through the first alternate confirmation")
     parser.add_argument("--context-access", action="store_true",
                         help="Check named Recovery status before link loss and after reconnect")
+    parser.add_argument("--lost-create-and-attach", action="store_true",
+                        help="Check the original named Create and Attach receipts through a loopback fault")
     args = parser.parse_args()
     check_host()
     sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
@@ -632,13 +662,20 @@ def main():
     cases = []
     for size in sizes:
         daemon_dir = output / f"daemon-{size[0]}x{size[1]}"
-        with (runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-conversation") as
-              (daemon_endpoint, _server_id, _shutdown),
-              interruptible_link(daemon_endpoint) as (endpoint, set_online),
-              serving() as (provider_endpoint, arrivals)):
+        with ExitStack() as resources:
+            daemon_endpoint, server_id, _ = resources.enter_context(
+                runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-conversation"))
+            faults = None
+            if args.lost_create_and_attach:
+                faults = NamedCreationRecovery(name=REMOTE, server_id=server_id)
+                daemon_endpoint, _ = resources.enter_context(
+                    fault_link(daemon_endpoint, faults=faults, reject=faults.reject))
+            endpoint, set_online = resources.enter_context(interruptible_link(daemon_endpoint))
+            provider_endpoint, arrivals = resources.enter_context(serving())
             cases.append(drive(binary, fixture, output, size, sandbox, endpoint, daemon_dir,
                                set_online, provider_endpoint, arrivals, cli=args.embedded_cli,
-                               contended_pairing=args.contended_pairing, context_access=args.context_access))
+                               contended_pairing=args.contended_pairing, context_access=args.context_access,
+                               creation_faults=faults))
     write_json(output / "borrowed-conversation.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

@@ -2053,6 +2053,7 @@ let open_named t ~window ~still_selected ~navigate ~failed opening =
 ;;
 
 let select_named
+      ?on_creation_changed
       t
       ~profile
       ~server_id
@@ -2086,10 +2087,11 @@ let select_named
     let%bind.Result () =
       Borrowed.preflight t.borrowed host ~reference:(Borrowed_target.reference target)
     in
-    Borrowed.select t.borrowed host target ~still_selected)
+    Borrowed.select ?on_creation_changed t.borrowed host target ~still_selected)
 ;;
 
-let activate_named
+let activate_named_observing_creation
+      ?on_creation_changed
       t
       ~window
       ~profile
@@ -2107,8 +2109,17 @@ let activate_named
     ~still_selected
     ~navigate
     ~failed
-    (select_named t ~profile ~server_id ~principal_id ~authentication_kind ~subject)
+    (select_named
+       ?on_creation_changed
+       t
+       ~profile
+       ~server_id
+       ~principal_id
+       ~authentication_kind
+       ~subject)
 ;;
+
+let activate_named = activate_named_observing_creation ?on_creation_changed:None
 
 let open_previous_named t ~window target profile ~navigate =
   let route_epoch = Pool.Selection.capture t.route_epoch in
@@ -2261,14 +2272,26 @@ let cold_studio_origin t ~navigate =
   | _ -> None
 ;;
 
-let check_named_creation t ~window ~profile ~still_selected ~navigate ~failed =
+let check_named_creation_observing_conflict
+      t
+      ~window
+      ~profile
+      ~still_selected
+      ~navigate
+      ~failed
+      ~on_creation_changed
+  =
   open_named
     t
     ~window
     ~still_selected
     ~navigate
     ~failed
-    (Borrowed.check_current_creation t.borrowed profile)
+    (Borrowed.check_current_creation t.borrowed profile ~on_creation_changed)
+;;
+
+let check_named_creation t =
+  check_named_creation_observing_conflict t ~on_creation_changed:ignore
 ;;
 
 let current_embedded_route
@@ -3217,12 +3240,14 @@ let navigate_from_form t form route =
   Setup.navigate form route
 ;;
 
-let refuse_form t form error =
+let refuse_form ?(creation_changed = fun () -> false) t form error =
   Effect.of_thunk (fun () ->
     if current_form t form
     then (
       Setup.set_busy form false;
-      Setup.set_error form (format_error error);
+      if creation_changed ()
+      then Setup.finish_creation form
+      else Setup.set_error form (format_error error);
       publish t))
 ;;
 
@@ -3256,7 +3281,9 @@ let create_named t form reviewed ~window (named : Setup.named_catalog) ~name =
                  ; authentication_kind
                  ; subject = New_session { prompt; workspace }
                  }) ->
-            activate_named
+            let creation_changed = ref false in
+            activate_named_observing_creation
+              ~on_creation_changed:(fun () -> creation_changed := true)
               t
               ~window
               ~profile
@@ -3266,7 +3293,7 @@ let create_named t form reviewed ~window (named : Setup.named_catalog) ~name =
               ~subject:(New_session { prompt; workspace; name = Some name })
               ~still_selected
               ~navigate:(navigate_from_form t form)
-              ~failed:(refuse_form t form)
+              ~failed:(refuse_form ~creation_changed:(fun () -> !creation_changed) t form)
           | Ok (Error error) -> refuse_form t form error
           | Ok (Ok _) | Error _ ->
             refuse_form
@@ -3315,14 +3342,17 @@ let submit_form t ~window reviewed raw_name =
           | Connect, _ -> proceed_local None
           | Create, Some named when named.still_selected () ->
             if named_creation_pending t ~profile:named.profile
-            then
-              check_named_creation
+            then (
+              let creation_changed = ref false in
+              check_named_creation_observing_conflict
                 t
                 ~window
                 ~profile:named.profile
                 ~still_selected:named.still_selected
                 ~navigate:(navigate_from_form t form)
-                ~failed:(refuse_form t form)
+                ~failed:
+                  (refuse_form ~creation_changed:(fun () -> !creation_changed) t form)
+                ~on_creation_changed:(fun () -> creation_changed := true))
             else with_name (fun name -> create_named t form reviewed ~window named ~name)
           | Create, Some _ -> Effect.Ignore
           | Create, None ->

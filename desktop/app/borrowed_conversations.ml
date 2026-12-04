@@ -533,11 +533,19 @@ let finish_creation t host pending (recovered : Creation.recovered) ~still_selec
       Error (original_attachment_unconfirmed ())
 ;;
 
-let check_creation t host pending ~still_selected =
+let check_creation t host pending ~still_selected ~on_creation_changed =
   let current () = Option.exists (pending_create t host) ~f:(phys_equal pending) in
   let finish recovered =
     pending.outcome <- Committed recovered;
-    finish_creation t host pending recovered ~still_selected
+    let result = finish_creation t host pending recovered ~still_selected in
+    let controller = Desktop_session.controller recovered.session in
+    match result, Controller.creation_requires_selection controller with
+    | Error _, Some failure when current () ->
+      clear_creation t host pending;
+      close t recovered.session;
+      on_creation_changed ();
+      Error failure
+    | _ -> result
   in
   match pending.outcome with
   | Committed recovered -> finish recovered
@@ -555,16 +563,25 @@ let check_creation t host pending ~still_selected =
       | Unknown failure -> Error failure)
 ;;
 
-let check_current_creation t profile ~still_selected =
+let check_current_creation t profile ~still_selected ~on_creation_changed =
   with_profile t profile ~still_selected ~f:(fun host ->
     let%bind.Result () = admission still_selected () in
     match pending_create t host with
-    | Some pending -> check_creation t host pending ~still_selected
+    | Some pending -> check_creation t host pending ~still_selected ~on_creation_changed
     | None ->
       Error (P.Error.invalid_request "There is no original creation on this pairing."))
 ;;
 
-let open_choice t host ~still_selected ~selection ~reference ~agent ~workspace =
+let open_choice
+      ?(on_creation_changed = Fn.ignore)
+      t
+      host
+      ~still_selected
+      ~selection
+      ~reference
+      ~agent
+      ~workspace
+  =
   let origin = Borrowed_host.origin host in
   let open Result.Let_syntax in
   let%bind () = admission still_selected () in
@@ -573,7 +590,7 @@ let open_choice t host ~still_selected ~selection ~reference ~agent ~workspace =
   match pending with
   | Some pending
     when Option.exists create_selection ~f:(Create_selection.equal pending.selection) ->
-    check_creation t host pending ~still_selected
+    check_creation t host pending ~still_selected ~on_creation_changed
   | Some _ ->
     Error
       (P.Error.invalid_request
@@ -644,12 +661,19 @@ let open_choice t host ~still_selected ~selection ~reference ~agent ~workspace =
                 match open_session () with
                 | Error _ as failure -> failure
                 | Ok (Selected (session, reference)) ->
-                  let agent, workspace = labels session in
-                  let recovered : Creation.recovered =
-                    { session; reference; agent; workspace }
-                  in
-                  let%map () = keep session (Committed recovered) in
-                  created slot recovered
+                  let controller = Desktop_session.controller session in
+                  (match Controller.creation_requires_selection controller with
+                   | Some failure ->
+                     close t session;
+                     on_creation_changed ();
+                     Error failure
+                   | None ->
+                     let agent, workspace = labels session in
+                     let recovered : Creation.recovered =
+                       { session; reference; agent; workspace }
+                     in
+                     let%map () = keep session (Committed recovered) in
+                     created slot recovered)
                 | Ok (Pending (session, pending)) ->
                   let original = Creation.original session pending ~agent ~workspace in
                   let%bind () = keep session (Checking original) in
@@ -758,7 +782,7 @@ let try_retain_writer t host expected ~require_writer ~still_selected ~agent ~wo
      | _ -> Ok None)
 ;;
 
-let select ?(require_writer = false) t host target ~still_selected =
+let select ?(require_writer = false) ?on_creation_changed t host target ~still_selected =
   let%bind.Result { Borrowed_target.selection; agent; workspace } =
     Borrowed_target.choice target
   in
@@ -785,7 +809,16 @@ let select ?(require_writer = false) t host target ~still_selected =
          open_choice t host ~still_selected ~selection ~reference ~agent ~workspace
        in
        ready_or_pending t opened)
-  | _ -> open_choice t host ~still_selected ~selection ~reference ~agent ~workspace
+  | _ ->
+    open_choice
+      ?on_creation_changed
+      t
+      host
+      ~still_selected
+      ~selection
+      ~reference
+      ~agent
+      ~workspace
 ;;
 
 let reopen
