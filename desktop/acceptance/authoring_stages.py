@@ -128,21 +128,26 @@ def assert_known_pin(mac, child, pin):
         pass
 
 
-def reveal_conversation(mac, child, width):
-    """Dismiss the compact inspector before using the Conversation track."""
-    if width > 540:
-        return
+def conversation_ready(mac):
+    return (session.field_equals(mac, "Message", "AXTextArea", DRAFT)
+            and session.transcript_contains(mac, LATEST))
 
-    def surface():
-        if session.enabled_button(mac, "Close inspector"):
-            return "inspector"
-        if session.enabled_button(mac, "Session inspector"):
-            return "conversation"
-        return None
 
-    if wait(surface, "the returned compact Conversation", child) == "inspector":
-        library.press(mac, child, "Close inspector")
-        wait(lambda: surface() == "conversation", "the uncovered Conversation track", child)
+def wait_for_conversation(mac, child, width, ready, description, *, timeout=15):
+    """Wait for the expected track, dismissing an actual compact inspector if presented."""
+    closing = False
+
+    def track_ready():
+        nonlocal closing
+        if width <= 540 and session.enabled_button(mac, "Close inspector"):
+            if not closing:
+                library.press(mac, child, "Close inspector")
+                closing = True
+            return False
+        closing = False
+        return ready()
+
+    wait(track_ready, description, child, timeout=timeout)
 
 
 def selected_scripts(mac, child, output, contents, external, wire, *, admitted_document, server):
@@ -716,14 +721,19 @@ def verify_published_runs(mac, child, output, local, wire):
 def reconnect(mac, child, output, set_online, pins, pin, *, cut_link, width):
     from test_canvas import screenshot
 
+    def fenced():
+        return (session.enabled_button(mac, "Reconnect")
+                and not find(mac, "Message", "AXTextArea")
+                and not session.transcript_contains(mac, LATEST))
+
+    def ready():
+        return conversation_ready(mac)
+
     checkpoint = pins.checkpoint()
     if cut_link:
         set_online(False)
-    reveal_conversation(mac, child, width)
-    wait(lambda: session.enabled_button(mac, "Reconnect")
-         and not find(mac, "Message", "AXTextArea")
-         and not session.transcript_contains(mac, LATEST),
-         "real connection loss fences the exact named Conversation", child, timeout=30)
+    wait_for_conversation(mac, child, width, fenced,
+                          "real connection loss fences the exact named Conversation", timeout=30)
     library.press(mac, child, "Manage connection")
     wait(lambda: session.transcript_contains(mac, HOST)
          and session.enabled_button(mac, "Forget profile"),
@@ -731,18 +741,16 @@ def reconnect(mac, child, output, set_online, pins, pin, *, cut_link, width):
     image = "manage-named-connection.png" if cut_link else "manage-publish-grant.png"
     screenshot(mac, output / image, title=TITLE)
     library.in_sidebar(mac, child, "Go back")
-    reveal_conversation(mac, child, width)
-    wait(lambda: session.enabled_button(mac, "Reconnect"), "return to the original route", child)
+    wait_for_conversation(mac, child, width, fenced, "return to the original fenced route")
     set_online(True)
     library.press(mac, child, "Reconnect")
-    wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT)
-         and session.transcript_contains(mac, LATEST),
-         "same named Conversation and draft after reconnect", child, timeout=30)
+    wait_for_conversation(mac, child, width, ready,
+                          "same named Conversation and draft after reconnect", timeout=30)
     assert_known_pin(mac, child, pin)
     pins.unchanged_after(checkpoint)
     image = "named-reconnected.png" if cut_link else "publish-grant-reconnected.png"
     screenshot(mac, output / image, title=TITLE)
-    reveal_conversation(mac, child, width)
+    wait_for_conversation(mac, child, width, ready, "the original Conversation after reading its pin")
 
 
 def quit_confirmed(mac, child, output):
