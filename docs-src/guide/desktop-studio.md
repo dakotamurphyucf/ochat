@@ -7,6 +7,12 @@ inspector** → **Details** → **Open Agent Studio** to work on its source.
 authorized on that runtime. A local Developer policy or a named runtime's
 account grants determine which source and execution actions are available.
 
+Opening Studio from a conversation selects that conversation’s runtime. To
+return to a local working copy you already opened in this app session, choose
+**Open working copy…**, select its name under **Working copy source**, and
+choose **Open**. Its existing tabs reopen. You can also select it from
+**Local working copy** in Explorer. Saving there writes to the local folder.
+
 ## Read and edit source files
 
 Open authorized files in **Explorer**. The source editor accepts UTF-8 text
