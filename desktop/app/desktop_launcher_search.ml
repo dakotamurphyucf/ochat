@@ -50,6 +50,32 @@ let line ~size ~weight ~tone value =
     value
 ;;
 
+let shorten_label text ~max_bytes =
+  if String.length text <= max_bytes
+  then text
+  else (
+    let ellipsis = "…" in
+    (* The result and workspace names are validated UTF-8 before presentation. *)
+    let rec boundary index =
+      if Char.to_int text.[index] land 0xc0 = 0x80 then boundary (index - 1) else index
+    in
+    String.prefix text (boundary (max_bytes - String.length ellipsis)) ^ ellipsis)
+;;
+
+let all_hosts_label ~prefix ~title ~host ~workspace =
+  let source =
+    Option.value_map workspace ~default:host ~f:(fun workspace ->
+      shorten_label workspace ~max_bytes:1024 ^ " · " ^ host)
+  in
+  (* Command labels allow 4096 bytes. Keep the complete verified host name
+     so long, colliding session titles remain distinguishable across hosts. *)
+  let suffix = " · " ^ source in
+  let title =
+    shorten_label title ~max_bytes:(4096 - String.length prefix - String.length suffix)
+  in
+  prefix ^ title ^ suffix
+;;
+
 let row ~resources request index ~enabled ~label ~title ~detail ~icon ~invoke =
   let px = Length.px_exn in
   let style = Style.create_exn in
@@ -193,31 +219,32 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
           | Single (item, selection) -> item, Library_hosts.display_name selection
           | All_hosts item -> Search.result item, Search.origin item
         in
-        let accessible_title =
-          match item with
-          | Single _ -> Results.title result
-          | All_hosts _ -> Results.title result ^ " · " ^ host
-        in
+        let title = Results.title result in
         let excerpt = Results.excerpt result in
+        let workspace =
+          Results.workspace_name result ~embedded:request.catalog.embedded_workspace
+        in
         let detail =
-          let embedded = request.catalog.embedded_workspace in
           match item, excerpt with
           | _, None ->
-            Results.workspace_name result ~embedded
-            |> Option.value_map ~default:host ~f:(fun workspace ->
+            Option.value_map workspace ~default:host ~f:(fun workspace ->
               workspace ^ " · " ^ host)
           | Single _, Some excerpt -> excerpt
           | All_hosts _, Some excerpt -> host ^ " · " ^ excerpt
+        in
+        let prefix = if Option.is_some excerpt then "Open message in " else "Open session " in
+        let label =
+          match item with
+          | Single _ -> prefix ^ title
+          | All_hosts _ -> all_hosts_label ~prefix ~title ~host ~workspace
         in
         row
           ~resources
           request
           index
           ~enabled:true
-          ~label:
-            ((if Option.is_some excerpt then "Open message in " else "Open session ")
-             ^ accessible_title)
-          ~title:(Results.title result)
+          ~label
+          ~title
           ~detail
           ~icon:(if Option.is_some excerpt then Messages else Sessions)
           ~invoke:(open_item item))

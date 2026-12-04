@@ -299,15 +299,13 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             capture("all-hosts")
             press(mac, child, LAUNCHER)
             session.set_field(mac, LAUNCHER, "AXComboBox", COLLISION)
-            alpha_result = f"Open session {COLLISION} · {ALPHA}"
-            beta_result = f"Open session {COLLISION} · {BETA}"
-            wait(lambda: session.find(mac, alpha_result) and session.find(mac, beta_result),
-                 "launcher distinguishes colliding names by verified source")
-            wait(lambda: contains(f"restart.workspace · {ALPHA}")
-                 and contains(f"restart.workspace · {BETA}"),
-                 "the authorized workspace and host subtitles for both matches")
+            alpha_result = f"Open session {COLLISION} · restart.workspace · {ALPHA}"
+            beta_result = f"Open session {COLLISION} · restart.workspace · {BETA}"
+            wait(lambda: session.find(mac, alpha_result, "AXStaticText")
+                 and session.find(mac, beta_result, "AXStaticText"),
+                 "launcher options name the authorized workspace and host of each match")
             capture("all-hosts-launcher")
-            with session.retained(mac, mac.wait_find(TITLE, alpha_result)) as result:
+            with session.retained(mac, mac.wait_find(TITLE, alpha_result, "AXStaticText")) as result:
                 mac.perform(result, "AXPress")
             wait(lambda: contains(COLLISION) and session.find(mac, "Message", "AXTextArea"),
                  "the selected named result mounted a composer")
@@ -331,11 +329,12 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             session.set_field(mac, LAUNCHER, "AXComboBox", query)
             more = "See results and runtime status in Library"
             wait(lambda: session.field_equals(mac, LAUNCHER, "AXComboBox", query)
-                 and contains(first_result),
+                 and session.find(mac, f"Open session {first} · restart.workspace · {ALPHA}",
+                                  "AXStaticText"),
                  "the first actual matching launcher page")
             panel_key(mac, 126)  # Up wraps to the More result below the bounded suggestions.
-            wait(lambda: session.find(mac, f"{more}. Highlighted command", "AXButton"),
-                 "the keyboard-selected overflow result")
+            wait(lambda: session.find(mac, more, "AXStaticText"),
+                 "the native launcher overflow option after Up")
             capture("launcher-more")
             panel_key(mac, session.RETURN)
 
