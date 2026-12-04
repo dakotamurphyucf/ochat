@@ -37,6 +37,7 @@ type row = private
   }
 
 val row_key : row -> string
+val activity : row -> Library_service.Catalog_activity.t
 val permission : row -> P.Id.Permission.t option
 
 (** Read admission is tied to the exact captured physical peer and selection. *)
@@ -73,6 +74,11 @@ val read : cursor -> page
     the async replacement page has not yet completed. *)
 val current : page -> presentation
 
+(** An authenticated cursor conflict invalidates ordering for the next page.
+    Keep the previous authorized rows available for ordinary rechecked opening
+    until the operator refreshes. Lost authority always withdraws its rows. *)
+val preserve_on_conflict : previous:page -> attempted:page -> page option
+
 module Search : sig
   type item
   type scope
@@ -97,6 +103,7 @@ module Search : sig
   val first : scope -> term:P.Search_term.t -> cursor
   val read : cursor -> page
   val current : page -> presentation
+  val preserve_on_conflict : previous:page -> attempted:page -> page option
   val is_readable : item -> bool
   val key : item -> string
   val origin : item -> string

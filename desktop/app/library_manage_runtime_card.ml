@@ -2,6 +2,7 @@ open! Core
 open Gpuio
 open Ochat_desktop_ui
 module P = Agent_protocol
+module Activity = Library_service.Catalog_activity
 module Theme = Desktop_theme
 module Runtime = Library_manage_runtime
 module Status = Library_manage_status
@@ -47,17 +48,18 @@ let session_text (row : P.Session_catalog.t) =
     | Stopped -> "Stopped", Secondary)
 ;;
 
-let activity_text (session : P.Session.t) =
-  match session.observed_state with
-  | Waiting_for_permission _ -> "Waiting for approval", Theme.Attention
-  | Running_turn _ -> "Turn running", Success
-  | Compacting _ -> "Compacting", Success
-  | Queued_for_slot -> "Queued for capacity", Attention
-  | Starting -> "Starting", Attention
-  | Recovering -> "Recovering", Attention
-  | Stopping -> "Stopping", Attention
-  | Failed _ -> "Needs attention", Attention
-  | Idle | Stopped ->
+let activity_text (session : P.Session.t) ~view_security_state =
+  match Activity.project ~view_security_state session with
+  | Activity.Active -> "Work active", Theme.Success
+  | Observed (Waiting_for_permission _) -> "Waiting for approval", Theme.Attention
+  | Observed (Running_turn _) -> "Turn running", Success
+  | Observed (Compacting _) -> "Compacting", Success
+  | Observed Queued_for_slot -> "Queued for capacity", Attention
+  | Observed Starting -> "Starting", Attention
+  | Observed Recovering -> "Recovering", Attention
+  | Observed Stopping -> "Stopping", Attention
+  | Observed (Failed _) -> "Needs attention", Attention
+  | Observed (Idle | Stopped) ->
     if Option.is_some session.active_operation
     then "Turn running", Success
     else "Idle", Primary
@@ -91,7 +93,14 @@ let fact label (value, tone) ~last =
     ]
 ;;
 
-let view resources runtime (state : Status.presentation) ~compact ~local =
+let view
+      resources
+      runtime
+      (state : Status.presentation)
+      ~compact
+      ~local
+      ~view_security_state
+  =
   let message =
     match state.connection with
     | Disconnected -> "Reconnect to edit these details."
@@ -146,7 +155,10 @@ let view resources runtime (state : Status.presentation) ~compact ~local =
               ])
          [ fact "Connection" (connection_text state.connection) ~last:false
          ; fact "Session" (session_text state.row) ~last:false
-         ; fact "Activity" (activity_text state.row.session) ~last:true
+         ; fact
+             "Activity"
+             (activity_text state.row.session ~view_security_state)
+             ~last:true
          ]
      ; copy message
      ]

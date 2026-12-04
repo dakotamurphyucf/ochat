@@ -184,9 +184,9 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
         ~label:("Recent session: " ^ title)
         ~text:title
         ~needs_input:
-          (match s.observed_state with
-           | Waiting_for_permission _ -> true
-           | _ -> false)
+          (Library_service.Catalog_activity.for_scope authority s
+           |> Library_service.Catalog_activity.pending
+           |> Option.is_some)
         ~icon:Messages
         ~tone:0xc5b0f5
         ~selected

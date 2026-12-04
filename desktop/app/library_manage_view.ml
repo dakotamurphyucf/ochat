@@ -279,7 +279,13 @@ let view organizer form runtime ~library ~window ~layout ~resources ~name ~tags 
         ~tags
     in
     let runtime_card =
-      Library_manage_runtime_card.view resources runtime state ~compact ~local
+      Library_manage_runtime_card.view
+        resources
+        runtime
+        state
+        ~compact
+        ~local
+        ~view_security_state:(Form.allows form View_security_state)
     in
     let transcript =
       Library_transcript_card.view

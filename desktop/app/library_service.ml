@@ -97,7 +97,15 @@ module Scope = struct
   ;;
 
   let server_id (t : t) = t.server_id
-  let is_current t = t.current ()
+
+  let is_current t =
+    t.current ()
+    &&
+    match !(t.admission) with
+    | Fenced -> false
+    | Unverified | Verified _ -> true
+  ;;
+
   let restrict t ~current = { t with current = (fun () -> t.current () && current ()) }
 
   let verified t f =
@@ -137,12 +145,7 @@ module Scope = struct
 
   let publish t f =
     let retired () = denied "This library selection is no longer authorized." in
-    if
-      (not (is_current t))
-      ||
-      match !(t.admission) with
-      | Fenced -> true
-      | Unverified | Verified _ -> false
+    if not (is_current t)
     then Error (retired ())
     else (
       let applied = ref false in
@@ -271,6 +274,41 @@ module Scope = struct
         let open Result.Let_syntax in
         let%bind () = C.Connection.adopt_pending connection [ pending.command ] in
         C.Connection.reconcile connection pending.command)
+  ;;
+end
+
+module Catalog_activity = struct
+  type t =
+    | Active
+    | Observed of P.Session.observed_state
+
+  let project ~view_security_state (session : P.Session.t) =
+    match session.observed_state with
+    | (Running_turn _ | Waiting_for_permission _) when not view_security_state -> Active
+    | state -> Observed state
+  ;;
+
+  let for_scope scope =
+    project ~view_security_state:(Scope.has_scope scope View_security_state)
+  ;;
+
+  let require_security scope =
+    let check () =
+      if Scope.has_scope scope View_security_state
+      then Ok ()
+      else Error (denied "This account cannot view pending requests.")
+    in
+    if Scope.is_verified scope then check () else Scope.read scope (fun _ -> check ())
+  ;;
+
+  let is_running = function
+    | Active | Observed (Running_turn _) -> true
+    | Observed _ -> false
+  ;;
+
+  let pending = function
+    | Observed (Waiting_for_permission id) -> Some id
+    | Active | Observed _ -> None
   ;;
 end
 

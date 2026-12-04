@@ -84,6 +84,21 @@ module Scope : sig
   val reconcile : t -> pending -> (P.Command_receipt.t, P.Error.t) Result.t
 end
 
+module Catalog_activity : sig
+  type t = private
+    | Active
+    | Observed of P.Session.observed_state
+
+  (** Current accounts without the security grant have the same catalog
+      activity for a running turn and a turn waiting on approval. *)
+  val project : view_security_state:bool -> P.Session.t -> t
+
+  val for_scope : Scope.t -> P.Session.t -> t
+  val require_security : Scope.t -> (unit, P.Error.t) Result.t
+  val is_running : t -> bool
+  val pending : t -> P.Id.Permission.t option
+end
+
 (** Verify the exact indexed/active lifecycle using a bounded non-activating
     observation. Transcript data from the response is not retained. *)
 val session_status

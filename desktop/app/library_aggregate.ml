@@ -2,6 +2,7 @@ open! Core
 module P = Agent_protocol
 module Service = Library_service
 module Authority = Service.Scope
+module Activity = Service.Catalog_activity
 module Profile = Library_hosts.Profile
 
 type workspace =
@@ -122,30 +123,24 @@ let approval_visible t =
     Authority.has_scope authority View_security_state)
 ;;
 
+let activity row =
+  Activity.project
+    ~view_security_state:(active row.source && approval_visible row.source)
+    row.summary.session
+;;
+
 let require_filter_grant (filter : Library_browser.filter) authority =
   match filter with
   | All | Running | Archived -> Ok ()
-  | Needs_input ->
-    let check () =
-      if Authority.has_scope authority View_security_state
-      then Ok ()
-      else Error (denied ~message:"This account cannot view pending requests." ())
-    in
-    if Authority.is_verified authority
-    then check ()
-    else Authority.read authority (fun _ -> check ())
+  | Needs_input -> Activity.require_security authority
 ;;
 
 let permission row =
   if
     row.summary.archived
-    || (not (P.Session_lifecycle.Result.Admission.equal row.summary.admission Automatic))
-    || not (active row.source && approval_visible row.source)
+    || not (P.Session_lifecycle.Result.Admission.equal row.summary.admission Automatic)
   then None
-  else (
-    match row.summary.session.observed_state with
-    | Waiting_for_permission id -> Some id
-    | _ -> None)
+  else Activity.pending (activity row)
 ;;
 
 let admit row ~still_selected =
@@ -209,9 +204,16 @@ let first sources ~workspace ~filter =
   { lanes; workspace; filter }
 ;;
 
-let running row =
-  match row.summary.session.observed_state with
-  | Running_turn _ -> true
+let running row = Activity.is_running (activity row)
+
+let cursor_conflict (error : P.Error.t) =
+  P.Error.equal_code error.code Conflict
+  &&
+  match error.data with
+  | `Object fields ->
+    (match List.Assoc.find fields ~equal:String.equal "refresh_required" with
+     | Some `True -> true
+     | _ -> false)
   | _ -> false
 ;;
 
@@ -289,11 +291,12 @@ let can_refill lane =
   | End | Failed _ -> false
 ;;
 
-let fence lane =
+let fence lane = if active lane.source then lane else fail lane (unavailable ())
+
+let lane_conflict lane =
   match lane.progress with
-  | Failed _ -> lane
-  | _ when active lane.source -> lane
-  | _ -> fail lane (unavailable ())
+  | Failed error -> cursor_conflict error
+  | First | Next _ | End -> false
 ;;
 
 let read t =
@@ -340,9 +343,11 @@ let read t =
 let current (page : page) =
   let lanes = List.map page.cursor.lanes ~f:fence in
   let readable lane =
+    active lane.source
+    &&
     match lane.progress with
-    | Failed _ -> false
-    | _ -> active lane.source
+    | Failed error -> cursor_conflict error
+    | First | Next _ | End -> true
   in
   let valid = List.filter lanes ~f:readable in
   let complete lane =
@@ -351,7 +356,10 @@ let current (page : page) =
     | _ -> false
   in
   let count ~eligible ~f =
-    let total = List.sum (module Int) (List.filter valid ~f:eligible) ~f in
+    let counted =
+      List.filter valid ~f:(fun lane -> eligible lane && not (lane_conflict lane))
+    in
+    let total = List.sum (module Int) counted ~f in
     if List.for_all lanes ~f:(fun lane -> complete lane && eligible lane)
     then Complete total
     else At_least total
@@ -373,10 +381,30 @@ let current (page : page) =
         | _ -> None)
   ; next =
       Option.some_if
-        (List.exists valid ~f:(fun lane ->
+        ((not (List.exists lanes ~f:lane_conflict))
+         && List.exists valid ~f:(fun lane ->
            can_refill lane || not (List.is_empty lane.pending)))
         { page.cursor with lanes }
   }
+;;
+
+let preserve_on_conflict ~previous ~attempted =
+  let attempted = List.map attempted.cursor.lanes ~f:fence in
+  Option.some_if
+    (List.exists attempted ~f:lane_conflict)
+    { previous with
+      cursor =
+        { previous.cursor with
+          lanes =
+            List.map previous.cursor.lanes ~f:(fun lane ->
+              match
+                List.find attempted ~f:(fun candidate ->
+                  phys_equal candidate.source lane.source)
+              with
+              | Some { progress = Failed error; _ } -> fail lane error
+              | _ -> lane)
+        }
+    }
 ;;
 
 module Search = struct
@@ -463,14 +491,15 @@ module Search = struct
       Int.equal session.generation (Results.generation item.result)
       && Lifecycle.Result.Status.equal (Lifecycle.Observation.status lifecycle) Active
       &&
-        (match item.filter, session.observed_state with
-        | Running, Running_turn _ -> true
-        | Needs_input, Waiting_for_permission _ ->
-          approval_visible item.source
-          && Lifecycle.Result.Admission.equal
-               (Lifecycle.Observation.admission lifecycle)
-               Automatic
-        | _ -> false)
+      let activity = Activity.for_scope item.authority session in
+      (match item.filter with
+       | Running -> Activity.is_running activity
+       | Needs_input ->
+         Option.is_some (Activity.pending activity)
+         && Lifecycle.Result.Admission.equal
+              (Lifecycle.Observation.admission lifecycle)
+              Automatic
+       | All | Archived -> false)
   ;;
 
   let first scope ~term =
@@ -561,7 +590,21 @@ module Search = struct
 
   let current (page : page) =
     let lanes = List.map page.lanes ~f:fence in
-    { items = List.filter page.items ~f:is_readable
+    let lane_conflict (lane : lane) =
+      match lane.progress with
+      | Error error -> cursor_conflict error
+      | First | Next _ | Done -> false
+    in
+    let visible (item : item) =
+      is_readable item
+      && List.exists lanes ~f:(fun lane ->
+        phys_equal lane.source item.source
+        &&
+        match lane.progress with
+        | Error error -> cursor_conflict error
+        | First | Next _ | Done -> true)
+    in
+    { items = List.filter page.items ~f:visible
     ; transcript_restricted =
         List.filter_map lanes ~f:(fun lane ->
           Option.some_if (lane.transcript_restricted && active lane.source) lane.source)
@@ -572,7 +615,8 @@ module Search = struct
           | _ -> None)
     ; next =
         Option.some_if
-          (List.exists lanes ~f:(fun lane ->
+          ((not (List.exists lanes ~f:lane_conflict))
+           && List.exists lanes ~f:(fun lane ->
              (not (List.is_empty lane.pending))
              ||
              match lane.progress with
@@ -580,6 +624,28 @@ module Search = struct
              | _ -> false))
           { page.origin with lanes }
     }
+  ;;
+
+  let preserve_on_conflict ~(previous : page) ~(attempted : page) =
+    let attempted = List.map attempted.lanes ~f:fence in
+    let has_conflict =
+      List.exists attempted ~f:(fun lane ->
+        match lane.progress with
+        | Error error -> cursor_conflict error
+        | First | Next _ | Done -> false)
+    in
+    Option.some_if
+      has_conflict
+      { previous with
+        lanes =
+          List.map previous.lanes ~f:(fun lane ->
+            match
+              List.find attempted ~f:(fun candidate ->
+                phys_equal candidate.source lane.source)
+            with
+            | Some ({ progress = Error _; _ } as failed) -> failed
+            | _ -> lane)
+      }
   ;;
 
   let admit item ~still_selected =

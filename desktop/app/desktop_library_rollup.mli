@@ -38,6 +38,7 @@ val restore : t -> view -> snapshot -> unit
 val refresh_attention : t -> unit
 val presentation : t -> view -> presentation
 val attention : t -> Library_aggregate.count
+val attention_has_more : t -> bool
 val attention_rows : t -> Library_aggregate.row list
 val capture : t -> view -> current:(unit -> bool) -> Library_aggregate.Search.scope
 val submit : ?origin:Library_aggregate.Search.scope -> t -> view -> string -> unit

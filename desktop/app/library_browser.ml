@@ -296,11 +296,20 @@ let base_query s =
     ~archive
 ;;
 
-let matching filter (row : P.Session_catalog.t) =
-  match filter, row.session.observed_state with
-  | Running, Running_turn _ | Needs_input, Waiting_for_permission _ -> true
-  | All, _ | Archived, _ -> true
-  | _ -> false
+let require_filter_grant filter authority =
+  match filter with
+  | Needs_input -> Service.Catalog_activity.require_security authority
+  | All | Running | Archived -> Ok ()
+;;
+
+let matching filter authority admission session =
+  let activity = Service.Catalog_activity.for_scope authority session in
+  match filter with
+  | All | Archived -> true
+  | Running -> Service.Catalog_activity.is_running activity
+  | Needs_input ->
+    P.Session_lifecycle.Result.Admission.equal admission Automatic
+    && Option.is_some (Service.Catalog_activity.pending activity)
 ;;
 
 let load_sessions s direction =
@@ -308,13 +317,16 @@ let load_sessions s direction =
   let filter = s.filter in
   let term = s.term in
   load s s.sessions direction ~read:(fun cursor ->
+    let open Result.Let_syntax in
     let query = { base with page = { base.page with cursor } } in
-    Result.map (Service.sessions s.authority query) ~f:(fun page ->
-      { page with
-        items =
-          List.filter page.items ~f:(fun row ->
-            matching filter row && Service.matches_name_or_tag row ~term)
-      }))
+    let%bind () = require_filter_grant filter s.authority in
+    let%map page = Service.sessions s.authority query in
+    { page with
+      items =
+        List.filter page.items ~f:(fun row ->
+          matching filter s.authority row.admission row.session
+          && Service.matches_name_or_tag row ~term)
+    })
 ;;
 
 let load_results s direction =
@@ -323,11 +335,36 @@ let load_results s direction =
   s.notice <- None;
   match s.search with
   | Some search ->
+    let filter = s.filter in
     load s s.hits direction ~read:(fun cursor ->
-      Result.map (Service.Search.page search cursor) ~f:(fun page ->
-        { P.Page.items = P.Search_page.hits page
-        ; next_cursor = P.Search_page.next_cursor page
-        }))
+      let open Result.Let_syntax in
+      let%bind () = require_filter_grant filter s.authority in
+      let%bind page = Service.Search.page search cursor in
+      let hits = P.Search_page.hits page in
+      let%map items =
+        match filter with
+        | All | Archived -> Ok hits
+        | Running | Needs_input ->
+          let module Lifecycle = P.Session_lifecycle in
+          List.map hits ~f:(fun hit ->
+            let%map session, lifecycle =
+              Service.session_status s.authority (P.Search_hit.session hit)
+            in
+            Option.some_if
+              (Int.equal session.generation (P.Search_hit.generation hit)
+               && Lifecycle.Result.Status.equal
+                    (Lifecycle.Observation.status lifecycle)
+                    Active
+               && matching
+                    filter
+                    s.authority
+                    (Lifecycle.Observation.admission lifecycle)
+                    session)
+              hit)
+          |> Result.all
+          |> Result.map ~f:List.filter_opt
+      in
+      { P.Page.items; next_cursor = P.Search_page.next_cursor page })
   | None -> load_sessions s direction
 ;;
 
@@ -572,7 +609,9 @@ let launcher_catalog t =
            (Option.map s.workspace ~f:fst)
     in
     Option.some_if
-      (current () && Service.Scope.is_verified s.authority)
+      (current ()
+       && Service.Scope.is_verified s.authority
+       && Result.is_ok (require_filter_grant filter s.authority))
       (Service.Scope.restrict s.authority ~current, base_query s))
 ;;
 

@@ -320,9 +320,24 @@ let move t view direction =
           state
           ~f:(fun () -> read cursor)
           ~apply:(fun page ->
+            let preserved : page option =
+              match current.page, page with
+              | Sessions previous, Sessions attempted ->
+                Option.map
+                  (Aggregate.preserve_on_conflict ~previous ~attempted)
+                  ~f:(fun page -> (Sessions page : page))
+              | Matches previous, Matches attempted ->
+                Option.map
+                  (Search.preserve_on_conflict ~previous ~attempted)
+                  ~f:(fun page -> (Matches page : page))
+              | _ -> None
+            in
             state.pages
-            <- { page; before; number = current.number + 1 }
-               :: List.take state.pages maximum_previous))
+            <- (match preserved with
+                | Some page -> [ { current with page } ]
+                | None ->
+                  { page; before; number = current.number + 1 }
+                  :: List.take state.pages maximum_previous)))
     | Next, _ | Previous, _ -> ())
 ;;
 
@@ -363,6 +378,10 @@ let badge t =
 let attention t =
   Option.value_map (badge t) ~default:(Aggregate.At_least 0) ~f:(fun page ->
     page.needs_input)
+;;
+
+let attention_has_more t =
+  Option.exists (badge t) ~f:(fun page -> Option.is_some page.next)
 ;;
 
 let attention_rows t = Option.value_map (badge t) ~default:[] ~f:(fun page -> page.rows)

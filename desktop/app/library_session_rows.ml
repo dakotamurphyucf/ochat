@@ -2,6 +2,7 @@ open! Core
 open Gpuio
 open Ochat_desktop_ui
 module P = Agent_protocol
+module Activity = Library_service.Catalog_activity
 module Browser = Library_browser
 module Theme = Desktop_theme
 module Pages = Library_pages
@@ -16,23 +17,24 @@ let heading = Library_style.heading
 let paragraph = Library_style.paragraph
 let button = Library_style.button
 
-let status (row : P.Session_catalog.t) =
+let status (row : P.Session_catalog.t) ~activity =
   if row.archived
   then Theme.Secondary, "Archived"
   else if
     P.Session_lifecycle.Result.Admission.equal row.admission Explicit_resume_required
   then Theme.Attention, "Resume required"
   else (
-    match row.session.observed_state with
-    | Running_turn _ -> Theme.Success, "Running"
-    | Waiting_for_permission _ -> Attention, "Needs input"
-    | Queued_for_slot -> Secondary, "Queued"
-    | Starting | Recovering -> Secondary, "Starting"
-    | Idle -> Success, "Ready"
-    | Compacting _ -> Secondary, "Compacting"
-    | Stopping -> Secondary, "Stopping"
-    | Stopped -> Secondary, "Stopped"
-    | Failed _ -> Danger, "Failed")
+    match activity with
+    | Activity.Active -> Theme.Success, "Work active"
+    | Observed (Running_turn _) -> Theme.Success, "Running"
+    | Observed (Waiting_for_permission _) -> Attention, "Needs input"
+    | Observed Queued_for_slot -> Secondary, "Queued"
+    | Observed (Starting | Recovering) -> Secondary, "Starting"
+    | Observed Idle -> Success, "Ready"
+    | Observed (Compacting _) -> Secondary, "Compacting"
+    | Observed Stopping -> Secondary, "Stopping"
+    | Observed Stopped -> Secondary, "Stopped"
+    | Observed (Failed _) -> Danger, "Failed")
 ;;
 
 let session_name (session : P.Session.t) =
@@ -65,6 +67,7 @@ let table_header () =
 
 let session_row
       ?qualified_key
+      ~activity
       ~metadata
       ~compact
       ~resources
@@ -82,7 +85,7 @@ let session_row
     | Some _ -> name ^ " · " ^ host_name
   in
   let id = Option.value qualified_key ~default:(P.Id.Session.to_string session.id) in
-  let tone, label = status row in
+  let tone, label = status row ~activity in
   let title =
     View.text
       ~style:
@@ -246,6 +249,7 @@ let session_row
 
 let permission_request
       t
+      ~authority
       ~resources
       ~host_name
       ~open_session
@@ -254,7 +258,10 @@ let permission_request
   match state.filter, state.results, open_session, state.sessions with
   | Browser.All, Sessions_page, Some open_session, Pages.Ready page ->
     let waiting =
-      List.filter page.items ~f:(fun row -> String.equal (snd (status row)) "Needs input")
+      List.filter page.items ~f:(fun row ->
+        (not row.archived)
+        && P.Session_lifecycle.Result.Admission.equal row.admission Automatic
+        && Option.is_some (Activity.pending (Activity.for_scope authority row.session)))
     in
     (match waiting with
      | [] -> None

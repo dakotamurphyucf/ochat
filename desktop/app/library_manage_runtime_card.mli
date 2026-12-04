@@ -6,4 +6,5 @@ val view
   -> Library_manage_status.presentation
   -> compact:bool
   -> local:bool
+  -> view_security_state:bool
   -> Workbench.action Gpuio.View.t

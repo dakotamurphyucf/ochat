@@ -261,6 +261,7 @@ let render
         let session_rows =
           List.map (page_items state.sessions) ~f:(fun (row : P.Session_catalog.t) ->
             Library_session_rows.session_row
+              ~activity:(Library_service.Catalog_activity.for_scope authority row.session)
               ~metadata:(Library_labels.session state)
               ~compact
               ~resources
@@ -346,6 +347,7 @@ let render
       let featured =
         Library_session_rows.permission_request
           t
+          ~authority
           ~resources
           ~host_name
           ~open_session

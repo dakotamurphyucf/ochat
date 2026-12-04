@@ -22,7 +22,11 @@ let count = function
 ;;
 
 let attention_control ~compact ~resources value on_click =
-  let amount = count value in
+  let amount =
+    match value with
+    | Aggregate.At_least 0 -> None
+    | Complete _ | At_least _ -> Some (count value)
+  in
   let fill color = Style.Property.Background (Background.solid (rgb color)) in
   let base =
     Style.merge
@@ -40,7 +44,10 @@ let attention_control ~compact ~resources value on_click =
   let icon =
     Resources.icon resources Shield_alert ~size:14. ~color:(Theme.color Attention) ()
   in
-  let name = "Needs input · " ^ amount in
+  let name =
+    Option.value_map amount ~default:"Needs input" ~f:(fun amount ->
+      "Needs input · " ^ amount)
+  in
   View.button_with_content
     ~key:(key "needs-input-toolbar")
     ~style:base
@@ -53,7 +60,7 @@ let attention_control ~compact ~resources value on_click =
            ~size:12.
            ~weight:700
            ~tone:Attention
-           (if compact then amount else name)
+           (if compact then Option.value amount ~default:name else name)
        ])
   |> Or_error.ok_exn
 ;;
@@ -320,6 +327,7 @@ let render
             else callback open_row row ~review:attention
           in
           Library_session_rows.session_row
+            ~activity:(Aggregate.activity row)
             ~metadata:workspace
             ~compact
             ~resources
@@ -333,7 +341,12 @@ let render
       let empty =
         if not (List.is_empty rows)
         then []
-        else if attention && List.is_empty page.unavailable && Option.is_none page.next
+        else if
+          attention
+          &&
+          match page.needs_input with
+          | Complete 0 -> true
+          | Complete _ | At_least _ -> false
         then
           [ paragraph "You’re caught up. There are no pending requests."
           ; button ~kind:Quiet ~label:"Show all sessions" show_all
@@ -382,7 +395,8 @@ let render
           then
             "Needs input", "Pending requests across authorized workspaces", "Needs input"
           else "Search results", "Conversation and session matches", "Search results"))
-    ~new_session
+    ~new_session:
+      (if attention || not (String.is_empty model.term) then None else new_session)
     (Option.to_list featured
      @ [ View.row
            ~style:(style [ Gap (px 8.); Align_items Center ])

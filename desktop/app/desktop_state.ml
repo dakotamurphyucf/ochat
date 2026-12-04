@@ -1176,8 +1176,10 @@ let named_profile t mounted =
 ;;
 
 let attention_badge t (route : Route.t) =
-  let count = Rollup.attention (rollup t) in
-  let requests = Rollup.attention_rows (rollup t) in
+  let rollup = rollup t in
+  let count = Rollup.attention rollup in
+  let has_more = Rollup.attention_has_more rollup in
+  let requests = Rollup.attention_rows rollup in
   let same_request a b =
     String.equal (Aggregate.row_key a) (Aggregate.row_key b)
     && Aggregate.same_source a.source b.source
@@ -1188,7 +1190,8 @@ let attention_badge t (route : Route.t) =
   in
   let includes_all rows =
     match count with
-    | (Aggregate.Complete total | At_least total) when List.length requests = total ->
+    | (Aggregate.Complete total | At_least total)
+      when (not has_more) && List.length requests = total ->
       List.for_all requests ~f:(fun request -> List.exists rows ~f:(same_request request))
     | Complete _ | At_least _ -> false
   in
@@ -1196,7 +1199,7 @@ let attention_badge t (route : Route.t) =
     match route, t.rollup_view with
     | Library, Some Attention -> true
     | Library, Some Catalog ->
-      let view = Rollup.presentation (rollup t) Catalog in
+      let view = Rollup.presentation rollup Catalog in
       Option.exists view.page ~f:(fun page ->
         let waiting =
           List.filter page.rows ~f:(fun row -> Option.is_some (Aggregate.permission row))
@@ -1208,7 +1211,7 @@ let attention_badge t (route : Route.t) =
         | Archived | Running -> false)
     | (Conversation _ | Selected_conversation _), _ ->
       (match count, requests, mounted t with
-       | (Complete 1 | At_least 1), [ row ], Some conversation ->
+       | (Complete 1 | At_least 1), [ row ], Some conversation when not has_more ->
          let same_host =
            match Aggregate.selection row.source, named_profile t conversation with
            | This_mac, None -> true
@@ -1233,7 +1236,8 @@ let attention_badge t (route : Route.t) =
     | _ -> false
   in
   match count with
-  | Complete 0 | At_least 0 -> None
+  | Complete 0 -> None
+  | At_least 0 -> Option.some_if (has_more && not already_presented) count
   | Complete _ | At_least _ -> Option.some_if (not already_presented) count
 ;;
 
