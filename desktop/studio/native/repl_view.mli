@@ -33,7 +33,7 @@ type trace_target =
     in every placement and supplies exactly one controller-backed input. *)
 val render
   :  placement:Repl_placement.t
-  -> focus_request:int
+  -> focus_header:int option
   -> width:float
   -> resources:Ochat_desktop_ui.Resources.registered
   -> snapshot:Service.Snapshot.t
