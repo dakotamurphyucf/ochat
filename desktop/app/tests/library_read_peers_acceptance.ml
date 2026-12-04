@@ -498,8 +498,21 @@ let verify_embedded_completion env ~root ~scope ~inbox ~named_scope ~session_id 
   let named_origin = Pool.Origin.named_approval () in
   let local_owner = ref () in
   let named_owner = ref () in
-  Pool.add pool ~origin:local_origin ~principal:principal_id reference local_owner;
-  Pool.add pool ~origin:named_origin ~principal:principal_id reference named_owner;
+  let install origin owner =
+    match
+      Pool.reserve
+        pool
+        ~origin
+        ~principal:principal_id
+        ~reference:(Some reference)
+        ~is_busy:(fun _ -> true)
+    with
+    | Place { slot; reclaim = None } ->
+      assert (Result.is_ok (Pool.commit pool slot reference owner))
+    | Place _ | Full -> assert false
+  in
+  install local_origin local_owner;
+  install named_origin named_owner;
   let launch = Launch.create () in
   let replacement = Launch.create () in
   let prove_named_unchanged () =
