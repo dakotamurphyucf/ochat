@@ -351,6 +351,47 @@ let hover_probe scope ~path ~baseline =
          List.iter spans ~f:(fun span ->
            optional Int64.(span.end_byte <= of_int (String.length expected_type)))
        | _ -> failwith "checked record and variant display lost its foreground runs");
+      let module D = Assistance.Query.Display in
+      let prefix =
+        "(" ^ String.concat ~sep:" * " (List.init 512 ~f:(fun _ -> "int")) ^ " * {"
+      in
+      let suffix = ": json})" in
+      let display_bytes = A.Analysis.Limits.max_display_bytes in
+      let field =
+        String.make (display_bytes - String.length prefix - String.length suffix) 'a'
+      in
+      let dense_text = prefix ^ field ^ suffix in
+      let dense_display =
+        D.create
+          ~format:Chatml_display_v1
+          ~kind:Type
+          ~completeness:Complete
+          ~text:dense_text
+        |> get
+      in
+      let script_id = String.make 256 's' in
+      let environment_label = String.make 1024 'e' in
+      let dense_hover =
+        Studio_assistance_values.hover
+          ~source
+          ~byte_offset:long_byte
+          ~occurrence:long_occurrence
+          ~environment:environment_label
+          ~script_id
+          dense_display
+        |> Option.value_exn
+      in
+      (match Gpuio.Editor_information.Expert.to_wire dense_hover.content with
+       | Styled_hover { text; spans } ->
+         optional
+           (String.equal
+              text
+              (dense_text ^ "\nChecked · " ^ script_id ^ " · " ^ environment_label));
+         optional (List.length spans = Gpuio.Editor_information.Hover.max_spans);
+         List.iter spans ~f:(fun span ->
+           optional Int64.(span.end_byte <= of_int display_bytes))
+       | _ ->
+         failwith "maximum checked display lost its exact text or bounded foregrounds");
       let make_hover ~source ~byte_offset =
         Studio_assistance_values.hover
           ~source

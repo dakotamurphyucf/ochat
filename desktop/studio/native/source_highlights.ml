@@ -46,7 +46,7 @@ let classified_color : Classification.role -> Rgba.t = function
 
 module Display = Language_highlighting.Highlight_snapshot
 
-let hover_limit = Gpuio.Editor_information.Hover.max_text_bytes
+let hover_limit = A.Analysis.Limits.max_display_bytes
 let hover_span_limit = Gpuio.Editor_information.Hover.max_spans
 
 let display_source =
