@@ -52,6 +52,11 @@ def open_project(mac, child, width, workspace):
     files.open_local(mac, child, workspace)
     studio.reopen_explorer(mac, child, compact=compact)
     library.press(mac, child, "Select Project chatml.project.json")
+    if not compact:
+        # The declaration is loaded asynchronously. The root listing remains
+        # visible while Studio replaces its actions for the selected Project.
+        wait(lambda: session.enabled_button(mac, "Capture saved sources"),
+             "the selected local Project before browsing its sources", child)
     if compact and find(mac, "Hide Explorer", "AXButton"):
         files.close_pane(mac, child, "Explorer", "Toggle Explorer")
     studio.reopen_explorer(mac, child, compact=compact)

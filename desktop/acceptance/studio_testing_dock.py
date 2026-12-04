@@ -135,6 +135,11 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
         reveal(label, "AXButton")
         library.press(mac, child, label)
 
+    def open_from_keyboard(label):
+        reveal(label, "AXButton")
+        studio.focus(mac, child, label, "AXButton")
+        panel_key(mac, studio.SPACE)
+
     def checkpoint(name, **facts):
         write_json(checkpoints / f"{name}.json", facts)
 
@@ -236,7 +241,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     press("Run check")
     wait(lambda: session.enabled_button(mac, "View receipt") and find(mac, "Passed"),
          "the completed Check receipt", child)
-    press("View receipt")
+    open_from_keyboard("View receipt")
     wait(lambda: find(mac, "Check receipt") and session.enabled_button(mac, "Done"),
          "the opened Check receipt sheet", child)
     check_id, basis = wait_receipt(lambda: receipt_sheet(mac), "full receipt and capture in the Check sheet",
@@ -309,7 +314,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     session.set_field(mac, INPUT, "AXTextArea", LIVE_INPUT)
     wait(lambda: session.field_equals(mac, INPUT, "AXTextArea", LIVE_INPUT), "exact Live input", child)
     press("Apply input")
-    press("Review Live run")
+    open_from_keyboard("Review Live run")
     wait(lambda: focused("Cancel", "AXButton")
          and find(mac, f"Saved {basis[:12]}")
          and find(mac, "Prompt embedded.prompt · Workspace embedded.workspace")
