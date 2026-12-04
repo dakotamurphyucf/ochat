@@ -88,7 +88,9 @@ let observe_approval t = Borrowed_runtimes.observe_approval t.runtimes
 
 let watch t ~revoked ~confirmed ~unavailable ~failed =
   let release host ~retain =
-    Pool.retire_origin t.pool ~origin:(Borrowed_host.origin host) ~retain
+    let origin = Borrowed_host.origin host in
+    Receipts.remove t.pending_creates ~origin;
+    Pool.retire_origin t.pool ~origin ~retain
   in
   Borrowed_runtimes.watch
     t.runtimes
@@ -97,7 +99,6 @@ let watch t ~revoked ~confirmed ~unavailable ~failed =
       then (
         (* A removed or replaced approval cannot recover its old connection
            attachment. Preserve receipts for any durable commands. *)
-        Receipts.remove t.pending_creates ~origin:(Borrowed_host.origin host);
         release host ~retain:Conversation.has_receipt_custody_after_revocation;
         revoked host))
     ~confirmed
