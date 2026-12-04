@@ -13,7 +13,7 @@ import session
 import studio_files
 import studio_workspace as studio
 from qualification import BINARY, REPO, digest, extract, run, write_json
-from smoke import COMMAND, KEY_Q, TITLE, find, verify_focus, wait
+from smoke import COMMAND, TITLE, find, verify_focus, wait
 
 ENTRY = "src/review.chatml"
 ORIGINAL = ("(* é 😀 *)\r\nlet result = Review_policy.normalize\r\n"
@@ -371,7 +371,6 @@ def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
-    from test_gallery_desktop_macos import panel_key
 
     output.mkdir(mode=0o700)
     working, policy = prepare_fixture(output)
@@ -399,8 +398,7 @@ def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
         session.create_saved(mac, child, studio.NAME)
         interactions = exercise_studio(mac, child, output, dimensions[0], working)
         if finish is None:
-            panel_key(mac, KEY_Q, COMMAND)
-            library.press(mac, child, "Quit OChat")
+            studio_files.quit_fixture(mac, child)
         else:
             finish(mac, child, output)
         assert child.wait(timeout=20) == 0

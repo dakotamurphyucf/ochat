@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+from time import monotonic
 
 import library
 import session
@@ -74,6 +75,25 @@ def prepare_source_kinds(workspace, policy):
     outside = workspace.parent / "Unshared/private-instruction.md"
     outside.write_text("This instruction is outside the local working copy.\n")
     (folder / "unshared.md").symlink_to(outside)
+
+
+def quit_fixture(mac, child):
+    """A clean Studio may quit immediately. Unsent work opens a review first."""
+    from test_gallery_desktop_macos import panel_key
+
+    panel_key(mac, KEY_Q, COMMAND)
+    deadline = monotonic() + 10
+    while child.poll() is None:
+        if session.enabled_button(mac, "Quit OChat"):
+            library.press(mac, child, "Quit OChat")
+            break
+        if monotonic() >= deadline:
+            raise TimeoutError("Studio neither exited nor offered its Quit review")
+        try:
+            child.wait(timeout=0.05)
+        except subprocess.TimeoutExpired:
+            pass
+    assert child.wait(timeout=20) == 0
 
 
 def exercise_source_kinds(mac, child, output, width, workspace):
@@ -341,7 +361,6 @@ def drive(binary, path, dimensions, endpoint, arrivals):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
-    from test_gallery_desktop_macos import panel_key
 
     path.mkdir(mode=0o700)
     workspace, policy = studio.fixture(path)
@@ -374,10 +393,7 @@ def drive(binary, path, dimensions, endpoint, arrivals):
         result = exercise_files(mac, child, folder, path, dimensions[0])
         exercise_capture(mac, child, workspace, dimensions[0])
         screenshot(mac, path / "captured.png", title=TITLE)
-        panel_key(mac, KEY_Q, COMMAND)
-        if child.poll() is None and session.enabled_button(mac, "Quit OChat"):
-            library.press(mac, child, "Quit OChat")
-        assert child.wait(timeout=20) == 0
+        quit_fixture(mac, child)
         assert arrivals.empty()
         return {"requested": dimensions, "actual": measured, **result,
                 "saved_capture_member_count": 3, "authorized_run_capture": True, "provider_calls": 0}
