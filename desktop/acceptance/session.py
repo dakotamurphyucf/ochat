@@ -252,6 +252,22 @@ def scroll_owned(mac, point, delta):
         mouse.post(0, event)
 
 
+def reveal_in_timeline(mac, child, predicate, description, direction):
+    from test_gallery import element_rect
+
+    if predicate():
+        return
+    with retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
+        x, y, width, height = element_rect(mac, timeline)
+    point = (x + width / 2, y + height / 2)
+    for _ in range(12):
+        scroll_owned(mac, point, direction * round(height / 2))
+        time.sleep(0.08)
+        if predicate():
+            return
+    wait(predicate, description, child)
+
+
 def scroll_to_history_controls(mac, child, label):
     from test_gallery import element_rect
 

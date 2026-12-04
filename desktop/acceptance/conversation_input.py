@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 import re
 import sys
-import time
 import traceback
 
 import runtime_hosts
@@ -77,7 +76,6 @@ def reselect(mac, child):
 
 def qualify_adopted_history(mac, child, daemon_dir, capture):
     from library import press
-    from test_gallery import element_rect
 
     wait = session.wait
     before = provider_requests(daemon_dir)
@@ -93,17 +91,7 @@ def qualify_adopted_history(mac, child, daemon_dir, capture):
         return session.transcript_contains(mac, text)
 
     def reveal(predicate, description, direction):
-        if predicate():
-            return
-        with session.retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
-            x, y, width, height = element_rect(mac, timeline)
-        point = (x + width / 2, y + height / 2)
-        for _ in range(12):
-            session.scroll_owned(mac, point, direction * round(height / 2))
-            time.sleep(0.08)
-            if predicate():
-                return
-        wait(predicate, description, child)
+        session.reveal_in_timeline(mac, child, predicate, description, direction)
 
     wait(lambda: contains(suffix_reply) and session.enabled_button(mac, "Send"),
          "adopted operation finishes and its exact assistant reply is saved", child)

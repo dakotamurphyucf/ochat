@@ -21,9 +21,10 @@ def qualify(mac, child, arrivals, run_dir):
             stream.perform(lambda s: (s.message(text, finalize=True), s.complete()))
         finally:
             stream.perform(None)
-        session.wait(lambda: stream.finished.is_set() and session.transcript_contains(mac, text),
-                     "completed canonical assistant reply", child)
+        session.wait(stream.finished.is_set, "the provider finished the assistant reply", child)
         assert stream.error is None
+        session.reveal_in_timeline(mac, child, lambda: session.transcript_contains(mac, text),
+                                   "the completed canonical assistant reply", -1)
 
     complete(session.send_message(mac, child, arrivals, prefix), "Earlier answer stays.")
     complete(session.send_message(mac, child, arrivals, target), suffix)
