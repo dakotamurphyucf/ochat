@@ -16,3 +16,6 @@ val observe : t -> Agent_server.Daemon.t -> unit
 (** [read-offer] observes the exact pending offer and its parent operation.
     [read-terminal] exports the corresponding committed events after app exit. *)
 val control : t -> string -> unit
+
+(** Export the single named authoring session and its durable terminal events. *)
+val write_authoring_terminal : t -> display_name:string -> unit

@@ -1573,28 +1573,9 @@ let serve_studio_authoring env root ~upload =
     ~before_listening:(fun ~sw:_ -> Runtime_command_center_fixture.observe witnesses)
     ~control:(function
       | "read-terminal" ->
-        let rows =
-          Runtime_command_center_fixture.entries witnesses
-          |> List.filter_map ~f:(fun entry ->
-            let session =
-              Agent_session.Session_state.summary
-                (Runtime_command_center_fixture.actor_state entry)
-            in
-            if
-              Option.equal
-                String.equal
-                session.spec.display_name
-                (Some Fixture.authoring_session)
-            then Some (Runtime_command_center_fixture.terminal_row entry)
-            else None)
-        in
-        (match rows with
-         | [ session ] ->
-           Runtime_command_center_fixture.write_report
-             witnesses
-             ~name:"authoring-terminal.json"
-             session
-         | _ -> failwith "Expected one exact authoring fixture session")
+        Runtime_command_center_fixture.write_authoring_terminal
+          witnesses
+          ~display_name:Fixture.authoring_session
       | _ -> failwith "Invalid authoring fixture witness request")
     env
     root

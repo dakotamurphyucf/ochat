@@ -80,8 +80,7 @@ let read_offer t =
   | _ -> failwith "Expected exactly one pending command-center tool offer"
 ;;
 
-let terminal_row (entry : Registry.entry) =
-  let summary = State.summary (actor_state entry) in
+let terminal_row (entry : Registry.entry) summary =
   let log = entry.durable_events in
   let events =
     match Events.latest_sequence log with
@@ -106,10 +105,26 @@ let terminal_row (entry : Registry.entry) =
   `Object [ "session", P.Session.to_json summary; "events", `Array receipt ]
 ;;
 
+let write_authoring_terminal t ~display_name =
+  let matches =
+    List.filter_map (entries t) ~f:(fun entry ->
+      let summary = State.summary (actor_state entry) in
+      if Option.equal String.equal summary.spec.display_name (Some display_name)
+      then Some (terminal_row entry summary)
+      else None)
+  in
+  match matches with
+  | [ row ] -> write_report t ~name:"authoring-terminal.json" row
+  | _ -> failwith "Expected one exact authoring fixture session"
+;;
+
 let control t = function
   | "read-offer" -> read_offer t
   | "read-terminal" ->
-    let rows = List.map (entries t) ~f:terminal_row in
+    let rows =
+      List.map (entries t) ~f:(fun entry ->
+        terminal_row entry (State.summary (actor_state entry)))
+    in
     let denied_tool_executed = Eio.Path.is_file Eio.Path.(t.root / marker) in
     write_report
       t
