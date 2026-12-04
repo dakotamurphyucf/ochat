@@ -295,9 +295,12 @@ def exercise_history(mac, child, arrivals):
 def exercise_draft_pressure(mac, child, arrivals):
     original = "Keep this draft through the draft capacity limit."
     set_field(mac, "Message", "AXTextArea", original)
+    # A freshly restored conversation has no earlier Library visit in this process.
+    open_library(mac, child)
     for index in range(1, 8):
-        mac.press(TITLE, "Go back")
-        wait(lambda: enabled_button(mac, "New session"), "the local Sessions library", child)
+        if index > 1:
+            mac.press(TITLE, "Go back")
+            wait(lambda: enabled_button(mac, "New session"), "the local Sessions library", child)
         mac.press(TITLE, "New session")
         wait(lambda: focused(mac, "Session name", "AXTextField"), "the new session name", child)
         name = f"Saved draft {index}"
@@ -326,8 +329,7 @@ def exercise_draft_pressure(mac, child, arrivals):
 
 def exercise_alternate_create_rejection(mac, child, run_dir):
     attempted = "An unavailable definition cannot create a session"
-    mac.press(TITLE, "Go back")
-    wait(lambda: enabled_button(mac, "New session"), "the restored Sessions library", child)
+    open_library(mac, child)
     mac.press(TITLE, "New session")
     wait(lambda: focused(mac, "Session name", "AXTextField"), "the alternate creation form", child)
     set_field(mac, "Session name", "AXTextField", attempted)
