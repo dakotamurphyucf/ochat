@@ -330,7 +330,7 @@ let form_sheet t form ~compact ~visible resources =
     ()
 ;;
 
-let render t ~width ~visible resources =
+let render t ?focus_request ~width ~visible resources =
   let state = t.state in
   let shown_source = Studio.view state.studio in
   let source_action f = Studio.act state.studio shown_source f in
@@ -508,6 +508,7 @@ let render t ~width ~visible resources =
     ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.) ])
     (Testing.render
        ?configure
+       ?focus_request
        ~live_names
        model
        ~resources

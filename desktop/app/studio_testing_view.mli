@@ -15,6 +15,7 @@ val close_review : t -> unit Bonsai.Effect.t
 
 val render
   :  t
+  -> ?focus_request:int
   -> width:float
   -> visible:(unit -> bool)
   -> Ochat_desktop_ui.Resources.registered

@@ -526,6 +526,7 @@ let review_sheet t ~compact ~host_name ~live_names ~on_action =
 
 let render
       ?configure
+      ?focus_request
       ?(live_names = fun _ _ -> None)
       t
       ~resources
@@ -534,12 +535,22 @@ let render
       ~receipt_action
       ~on_action
   =
+  let mode = mode_chooser t ~on_action in
+  let mode =
+    Option.value_map focus_request ~default:mode ~f:(fun request ->
+      (* Native auto-focus runs on scope entry. Only the mode selector gets a
+         new placement for an explicit opener, leaving editors and modals retained. *)
+      View.focus_scope
+        ~key:(key ("testing-mode-focus-" ^ Int.to_string request))
+        ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:true ())
+        [ mode ])
+  in
   let controls =
     wrapped_row
       ~key:(key "testing-controls")
       ~properties:
         [ Justify_content Space_between; Margin_bottom (px 8.); Column_gap (px 10.) ]
-      [ mode_chooser t ~on_action; render_run t ~compact ~on_action ]
+      [ mode; render_run t ~compact ~on_action ]
   in
   let details =
     View.column
