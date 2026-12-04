@@ -5,7 +5,7 @@ type completion_kind =
   | Checked_template
 
 type command =
-  | Completions of completion_kind
+  | Completions of completion_kind * Gpuio_eio.Editor_document.Completion.Appearance.t
   | Symbol_information
   | Go_to_definition
   | Find_references
