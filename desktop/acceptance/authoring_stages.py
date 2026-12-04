@@ -1,12 +1,15 @@
 """Checked source and working-copy steps for a single installed Studio run."""
 
+from __future__ import annotations
+
 from contextlib import suppress
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
 from time import monotonic
 
-from authoring_fixture import EXTERNAL_SCRIPT, HOST, SOURCE_READ, terminal
+from authoring_fixture import EXTERNAL_SCRIPT, HOST, SOURCE_READ, read_session_state, terminal
 from conversation_input import provider_requests, request_users
 from qualification import digest
 
@@ -28,6 +31,13 @@ CANCEL = "Hold this authoring turn for cancellation."
 DRAFT = "Retain this conversation draft through Studio and reconnect."
 LATEST = "Authoring history receipt 33."
 OLDEST = "Authoring history receipt 01."
+
+
+@dataclass(frozen=True)
+class NamedTurns:
+    recovered_send: dict | None
+    stream_seconds: float
+    holding_since: float
 
 
 def prepare_fixture(output):
@@ -316,7 +326,7 @@ def recover_original_send(mac, child, output, pin, send_fault):
     return {**recovered, "session": original["session"], "operationId": original["operationId"]}
 
 
-def named_turns(mac, child, output, path, pin, control, *, send_fault=None):
+def named_turns(mac, child, output, path, pin, *, send_fault=None):
     from test_canvas import screenshot
 
     def submit(number, text):
@@ -354,11 +364,43 @@ def named_turns(mac, child, output, path, pin, control, *, send_fault=None):
     library.press(mac, child, "Jump to latest")
     wait(lambda: session.transcript_contains(mac, LATEST)
          and not session.enabled_button(mac, "Jump to latest"), "the restored tail", child)
+    holding_since = monotonic()
     submit(2, CANCEL)
+    return NamedTurns(recovered, stream_seconds, holding_since)
+
+
+def running_named_capture(path, pin, control, child, *, name):
+    data = read_session_state(path, pin, control, child, name=name)
+    summary = data["session"]
+    events = data["events"]
+    assert [event["kind"] for event in events] == [
+        "operation.started", "operation.completed", "operation.started"
+    ], events
+    first, completed, held = [event["payload"]["id"] for event in events]
+    assert first == completed and first != held
+    operation = summary["active_operation"]
+    assert summary["observed_state"] == {"type": "running_turn", "operation_id": held}
+    assert operation["id"] == held and operation["state"]["type"] == "running"
+    assert operation["generation"] == summary["generation"] == events[2]["payload"]["generation"]
+    assert operation["kind"] == {"type": "turn", "reason": "user_submit"}
+    requests = provider_requests(path)
+    assert set(requests) == {"provider-request-1", "provider-request-2"}
+    assert list(request_users(requests["provider-request-2"]))[-1] == CANCEL
+    assert not (path / "release-2").exists(), "The original provider request was released early"
+    return {"session": pin.session, "principal": pin.principal, "revision": pin.revision,
+            "operation": held, "generation": operation["generation"],
+            "completedOperation": first, "startedSequence": events[2]["sequence"],
+            "providerRequestSha256": digest(path / "provider-request-2")}
+
+
+def cancel_named_turn(mac, child, output, path, pin, control, turns, *, send_fault=None, capture=None):
+    from test_canvas import screenshot
+
     library.press(mac, child, "Cancel operation")
     wait(lambda: session.transcript_contains(mac, "Turn cancelled")
          and not session.enabled_button(mac, "Cancel operation"),
          "the exact held Conversation operation cancelled", child)
+    held_seconds = monotonic() - turns.holding_since
     screenshot(mac, output / "named-turn-cancelled.png", title=TITLE)
     (path / "release-2").touch(exist_ok=False)
     observed = terminal(path, pin, control, child, name="authoring-terminal-before.json")
@@ -369,19 +411,30 @@ def named_turns(mac, child, output, path, pin, control, *, send_fault=None):
     first, completed, second, cancelled = [event["payload"]["id"] for event in events]
     assert first == completed and second == cancelled and first != second
     assert set(provider_requests(path)) == {"provider-request-1", "provider-request-2"}
+    if capture is not None:
+        assert (first, second, events[2]["sequence"]) == (
+            capture["completedOperation"], capture["operation"], capture["startedSequence"])
+        assert observed["session"]["generation"] == capture["generation"]
+        assert events[3]["payload"]["generation"] == capture["generation"]
+        assert digest(path / "provider-request-2") == capture["providerRequestSha256"]
+    recovered = turns.recovered_send
     if recovered is not None:
         wait(lambda: len(send_fault.sends()) == 2, "the two exact named Send responses", child)
         sent, cancelled_send = send_fault.sends()
         assert recovered["operationId"] == first and cancelled_send["operationId"] == second
         assert not cancelled_send["replyLost"] and cancelled_send["session"] == pin.session
         assert cancelled_send["text"] == CANCEL and cancelled_send["key"] != sent["key"]
-    session.set_field(mac, "Message", "AXTextArea", DRAFT)
-    wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
-         "the private Conversation draft", child)
     return observed, {"completedOperation": first, "cancelledOperation": second,
                       "recoveredSend": recovered,
                       "older": OLDEST, "latest": LATEST, "providerCalls": 2,
-                      "streamSeconds": round(stream_seconds, 3)}
+                      "streamSeconds": round(turns.stream_seconds, 3),
+                      "heldSecondsThroughCancel": round(held_seconds, 3)}
+
+
+def set_named_draft(mac, child):
+    session.set_field(mac, "Message", "AXTextArea", DRAFT)
+    wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
+         "the private Conversation draft", child)
 
 
 def local_edits(mac, child, output, width, workspace):

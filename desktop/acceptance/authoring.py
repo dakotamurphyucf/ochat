@@ -38,6 +38,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
     from test_canvas import screenshot
 
     daemon_root, server, control, allow_upload = runtime
+    wide = width > 510
     local = stages.local_edits(mac, child, output, width, workspace)
     write_json(output / "local-source.json", local)
     credential = output / "authoring.token"
@@ -48,8 +49,15 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
                         "the saved named Studio authority", child)
         pin = wire.pins.initial()
         assert pin.principal == PRINCIPAL
-        before_turns, turns = stages.named_turns(mac, child, output, daemon_root, pin, control,
-                                                send_fault=wire.send_fault)
+        pending = stages.named_turns(mac, child, output, daemon_root, pin, send_fault=wire.send_fault)
+        running_capture = None
+        if wide:
+            admitted = stages.running_named_capture(
+                daemon_root, pin, control, child, name="authoring-running-admitted.json")
+        else:
+            before_turns, turns = stages.cancel_named_turn(
+                mac, child, output, daemon_root, pin, control, pending, send_fault=wire.send_fault)
+        stages.set_named_draft(mac, child)
         checkpoint = wire.pins.checkpoint()
         source = stages.named_sources(mac, child, output, width, daemon_root, pin, wire, server=server)
         copy, saved = stages.save_named_copy(mac, child, output, width, daemon_root)
@@ -57,7 +65,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
         write_json(output / "named-source.json", {"source": source, "copy": saved, "pin": asdict(pin)})
 
         denied = None
-        if width <= 510:
+        if not wide:
             files.editor_text(mac, publication.NEWER)
             studio.expect_editor(mac, child, publication.NEWER)
             publication.review_publish(mac, child)
@@ -80,8 +88,15 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
             studio.expect_editor(mac, child, publication.NEWER)
 
         publication.publish(mac, child, output, screenshot, wire.publication,
-                            lose_begin=width <= 510, allow_rebind=None, host=HOST)
+                            lose_begin=not wide, allow_rebind=None, host=HOST)
         published = wire.verified_publication(server=server, members=saved_upload)
+        if wide:
+            rebound = stages.running_named_capture(
+                daemon_root, pin, control, child, name="authoring-running-rebound.json")
+            assert admitted == rebound, "Publication changed the running agent's original capture"
+            assert saved["originalMembers"][publication.ROOT] != saved["savedMembers"][publication.ROOT]
+            running_capture = {"admitted": admitted, "afterRebind": rebound, "bundle": published["bundle"]}
+            write_json(output / "running-capture.json", running_capture)
         assert all(digest(daemon_root / "project" / member) == sha
                    for member, sha in saved["originalMembers"].items())
         assert all(digest(copy / member) == sha for member, sha in saved["savedMembers"].items())
@@ -103,6 +118,11 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
              and session.transcript_contains(mac, stages.LATEST),
              "the original Conversation and its unsubmitted draft", child)
         stages.assert_known_pin(mac, child, pin)
+        if wide:
+            before_turns, turns = stages.cancel_named_turn(
+                mac, child, output, daemon_root, pin, control, pending,
+                send_fault=wire.send_fault, capture=running_capture["afterRebind"])
+            assert session.field_equals(mac, "Message", "AXTextArea", stages.DRAFT)
         stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=True)
         wire.pins.unchanged_after(checkpoint)
         assert profile_identity(output / "home", server, endpoint) == approval
@@ -115,6 +135,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
                 "uploadDenied": denied, "publication": published, "testing": runs, "repl": repl,
                 "sessionPin": asdict(pin), "server": server, "approval": approval,
                 "originalTurns": turns, "reconnected": asdict(pin),
+                "runningCapture": running_capture,
                 "terminalCursor": after_turns["session"]["latest_event_sequence"]}
     finally:
         credential.unlink(missing_ok=True)
@@ -195,13 +216,23 @@ def validate_journeys(results):
         assert seen["publication"]["lostMethod"] == (publication.COMMIT if wide else publication.BEGIN)
         assert seen["sessionPin"] == seen["reconnected"]
         assert seen["originalTurns"]["providerCalls"] == 2 and seen["terminalCursor"]
+        assert 0 <= seen["originalTurns"]["heldSecondsThroughCancel"] < 120
         recovered = seen["originalTurns"]["recoveredSend"]
+        running = seen["runningCapture"]
         if wide:
             assert recovered["session"] == seen["sessionPin"]["session"]
             assert recovered["operationId"] == seen["originalTurns"]["completedOperation"]
             assert recovered["key"] and recovered["historyId"] and recovered["hostStatus"] == "committed"
+            assert running["bundle"] == seen["publication"]["bundle"]
+            retained = running["admitted"]
+            assert retained == running["afterRebind"]
+            assert all(retained[key] == value for key, value in seen["sessionPin"].items())
+            assert retained["operation"] == seen["originalTurns"]["cancelledOperation"]
+            assert retained["completedOperation"] == recovered["operationId"]
+            assert int(retained["startedSequence"]) > 0
+            assert re.fullmatch(r"[0-9a-f]{64}", retained["providerRequestSha256"])
         else:
-            assert recovered is None
+            assert recovered is None and running is None
         assert seen["testing"]["check"] != seen["testing"]["fixture"]
         assert seen["testing"]["exactSource"]["end_byte"] > seen["testing"]["exactSource"]["start_byte"]
         assert seen["testing"]["overlaySha256"] != seen["testing"]["exactSource"]["digest"]

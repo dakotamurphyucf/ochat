@@ -572,21 +572,27 @@ def profile_identity(home, server, endpoint):
     return profile["approval"]
 
 
-def terminal(path, pin, control, child, *, name="authoring-terminal.json"):
+def read_session_state(path, pin, control, child, *, name):
     report = path / "authoring-terminal.json"
     saved = path / name
     assert not report.exists() and not saved.exists()
     control("read-terminal")
-    wait(report.is_file, "the host's independent authoring terminal record", child)
+    wait(report.is_file, "the host's independent authoring session and journal record", child)
     data = json.loads(report.read_text())
     report.rename(saved)
     summary = data["session"]
     assert SessionPin.of_summary(summary) == pin
-    assert summary["observed_state"]["type"] == "idle" and "active_operation" not in summary
     events = data["events"]
     assert all(event["session_id"] == pin.session for event in events)
     assert all(int(a["sequence"]) < int(b["sequence"]) for a, b in zip(events, events[1:]))
     assert int(events[-1]["sequence"]) <= int(summary["latest_event_sequence"])
+    return data
+
+
+def terminal(path, pin, control, child, *, name="authoring-terminal.json"):
+    data = read_session_state(path, pin, control, child, name=name)
+    summary = data["session"]
+    assert summary["observed_state"]["type"] == "idle" and "active_operation" not in summary
     return data
 
 
