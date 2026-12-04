@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 
 @contextmanager
-def interruptible_link(endpoint):
+def interruptible_link(endpoint, *, on_accept=None):
+    """Observe new local connections before attempting the upstream relay."""
     destination = urlsplit(endpoint)
     if (destination.scheme, destination.hostname) != ("http", "127.0.0.1"):
         raise ValueError("The acceptance link requires a local HTTP fixture")
@@ -25,6 +26,8 @@ def interruptible_link(endpoint):
         writers.add(writer)
         upstream = None
         try:
+            if on_accept is not None:
+                on_accept()
             if not online:
                 return
             source, upstream = await asyncio.open_connection(

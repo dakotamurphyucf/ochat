@@ -1,6 +1,7 @@
 """Exercise two independently authorized catalogs in the existing Library driver."""
 
 import json
+from threading import Event
 
 from borrowed_conversation import write_credential
 from command_center import APPROVAL, PRINCIPAL, TOOL
@@ -109,9 +110,11 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
     write_credential(alpha_credential, "fixture-daemon-inputs")
     write_credential(beta_credential, "fixture-daemon-conversation")
     mode = "--serve-library-all-hosts"
+    alpha_link_accepted = Event()
     with runtime_hosts.daemon(fixture, alpha, mode=mode) as (alpha_url, alpha_server, alpha_ctl), \
             runtime_hosts.daemon(fixture, beta, mode=mode) as (beta_url, beta_server, beta_ctl), \
-            interruptible_link(alpha_url) as (alpha_link, set_alpha_online):
+            interruptible_link(alpha_url, on_accept=alpha_link_accepted.set) as (
+                alpha_link, set_alpha_online):
         assert alpha_server != beta_server
         # The provider's post-denial response is request 2 in this scenario.
         (alpha / "release-2").touch()
@@ -533,6 +536,34 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  and session.find(mac, "Message", "AXTextArea"),
                  "explicit Create opened the new conversation on Beta")
             capture("new-session-beta-created")
+
+            # Keep the Alpha relay online: only the user retires this catalog connection.
+            runtime_hosts.activate(mac, child)
+            press(mac, child, ALPHA)
+            wait(lambda: enabled("Disconnect catalog") and enabled("Browse sessions"),
+                 "the connected Alpha catalog offers explicit disconnect")
+            alpha_link_accepted.clear()
+            press(mac, child, "Disconnect catalog")
+            wait(lambda: contains("Disconnected") and enabled("Reconnect")
+                 and not enabled("Disconnect catalog") and not enabled("Browse sessions"),
+                 "explicit disconnect leaves Alpha saved and withdraws its catalog actions")
+            enter_library("All hosts", "Search all hosts")
+            wait(lambda: enabled(recovery) and not enabled(alpha_catalog) and enabled(beta_catalog),
+                 "All hosts withdraws the disconnected Alpha only")
+            session.set_field(mac, "Search all hosts", "AXTextField", COLLISION)
+            panel_key(mac, session.RETURN)
+            wait(lambda: enabled(recovery) and not enabled(alpha_result) and enabled(beta_result),
+                 "a fresh authorized search still uses Beta without reconnecting Alpha")
+            assert approvals() == replacement
+            capture("explicit-catalog-disconnect")
+            press(mac, child, recovery)
+            wait(lambda: contains("Disconnected") and enabled("Reconnect"),
+                 "Alpha's saved profile still requires an explicit reconnect")
+            assert not alpha_link_accepted.is_set(), "catalog browse or search silently dialed Alpha"
+            press(mac, child, "Reconnect")
+            wait(lambda: alpha_link_accepted.is_set() and enabled("Browse sessions"),
+                 "explicit reconnect opens a new Alpha link using the retained pairing")
+            assert approvals() == replacement
             assert arrivals.empty()
             session.dock_quit(Mac, binary, child)
             assert child.wait(timeout=20) == 0
@@ -562,5 +593,6 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                 "sessionsLeavesAttention": True, "explicitCreationHostAndCancel": True,
                 "workspaceSelectionAndHistory": True, "retiredWorkspaceChoicesWithheld": True,
                 "retiredCreationHostWithNameRetained": True,
+                "explicitCatalogDisconnectWithoutAutoReconnect": True,
                 "retainedBetaApproval": replacement[BETA] == original[BETA],
                 "explicitAlphaRepair": replacement[ALPHA] != original[ALPHA]}
