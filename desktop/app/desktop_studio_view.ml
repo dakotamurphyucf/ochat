@@ -129,6 +129,12 @@ let render
   in
   let open_copy = files.Studio_file_view.open_copy in
   let on_selected () =
+    let open Effect.Let_syntax in
+    let%bind () =
+      match Repl.current_placement repl with
+      | Editor_tab | Expanded _ -> Repl.place repl Hidden
+      | Hidden | Docked -> Effect.Ignore
+    in
     Effect.of_thunk (fun () ->
       let current = Var.get panes in
       if
@@ -400,9 +406,11 @@ let component studio ~window ~clock ~files graph =
       then Effect.Ignore
       else (
         match placement with
-        | Placement.Docked when not (Dock.Panel.equal (Var.get dock).panel Repl) ->
-          select_panel testing repl trace Repl
-        | Docked -> Effect.Ignore
+        | Placement.Docked ->
+          let current = Var.get dock in
+          if Dock.Panel.equal current.panel Repl && current.expanded
+          then Effect.Ignore
+          else select_panel testing repl trace Repl
         | Hidden | Editor_tab | Expanded _ ->
           Effect.Many
             [ (if Placement.expanded placement
