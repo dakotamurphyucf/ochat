@@ -18,6 +18,7 @@ COMPOSER = "ChatML expression"
 SOURCE = "Saved ChatML source"
 DRAFT = "Task.pure(17)"
 SHIFT = 1 << 17
+CONTROL = 1 << 18
 PRIMARY = 1 << 20
 
 
@@ -74,6 +75,34 @@ def native_input(log, *, text=None, marked=False, focused=True, selection=None):
 
     return wait_for(matches, f"Expected composer state text={text!r} marked={marked} "
                              f"focused={focused} selection={selection}; last={latest(log, 'composer')}")
+
+
+def reach_composer(mac, log):
+    for _ in range(20):
+        if latest(log, "composer").get("focused"):
+            return
+        focused = mac.attr(mac.app, "AXFocusedUIElement")
+        try:
+            flags = CONTROL if focused and mac.text(focused, "AXRole") == "AXTextArea" else 0
+            mac.key(48, flags=flags)
+            if focused:
+                equal = mac.cf.CFEqual
+                equal.restype, equal.argtypes = C.c_bool, [C.c_void_p, C.c_void_p]
+
+                def advanced():
+                    current = mac.attr(mac.app, "AXFocusedUIElement")
+                    if not current:
+                        return False
+                    try:
+                        return not equal(current, focused)
+                    finally:
+                        mac.release(current)
+
+                wait_for(advanced, "Native Tab did not advance REPL focus")
+        finally:
+            if focused:
+                mac.release(focused)
+    raise AssertionError("The composer was unreachable by keyboard")
 
 
 def submit(mac, log, expression):
@@ -180,6 +209,8 @@ def exercise(mac, log, output, width, height):
     press(mac, "Agent Studio")
     press(mac, "REPL", "AXRadioButton")
     press(mac, "Create REPL")
+    mac.release(mac.wait_find(TITLE, COMPOSER, "AXTextField"))
+    reach_composer(mac, log)
     native_input(log, text="")
     submit(mac, log, "21 + 21")
     mac.wait_text(TITLE, "int = 42")
@@ -194,6 +225,7 @@ def exercise(mac, log, output, width, height):
     scrolled = source_pixels(mac, output / "source-pre-move.png")
     assert scrolled != unscrolled, "Source did not actually scroll"
 
+    reach_composer(mac, log)
     draft(mac, DRAFT)
     mac.key(124, flags=PRIMARY)  # End of the single-line draft.
     for _ in range(3):

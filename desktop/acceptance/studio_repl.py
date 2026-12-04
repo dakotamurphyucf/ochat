@@ -7,12 +7,13 @@ import session
 import studio_workspace as studio
 from inspector import selected
 from qualification import write_json
-from smoke import COMMAND, KEY_ESCAPE, KEY_K, TITLE, find, wait, window_dimensions
+from smoke import COMMAND, KEY_ESCAPE, KEY_K, TITLE, find, verify_focus, wait, window_dimensions
 
 COMPOSER = "ChatML expression"
 LAUNCHER = "Search or run a command"
 RECEIPT = "Execution receipt"
 RADIO = "AXRadioButton"
+TAB, CONTROL = 48, 1 << 18
 DRAFT = "Task.pure(17)"
 DRAFT_RANGE = (5, 4)
 TRACE_LABEL = re.compile(r"([0-9a-f]{8}) · (Statement|Task) · ([0-9a-f]{8})")
@@ -102,6 +103,23 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
     def text(value):
         return session.transcript_contains(mac, value)
 
+    def reach_composer():
+        for steps in range(33):
+            if session.focused(mac, COMPOSER, "AXTextField"):
+                return steps
+            if steps == 32:
+                break
+            flags = CONTROL if session.focused(mac, studio.EDITOR, studio.ROLE) else 0
+            with session.retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as previous:
+                panel_key(mac, TAB, flags)
+
+                def advanced():
+                    with session.retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as node:
+                        return node and (not previous or not verify_focus(mac, previous))
+
+                wait(advanced, "native Tab advances to the next focus owner", child, timeout=2)
+        raise AssertionError("The installed composer was unreachable by keyboard")
+
     def submit(value, result):
         session.set_field(mac, COMPOSER, "AXTextField", value)
         wait(lambda: session.field_equals(mac, COMPOSER, "AXTextField", value)
@@ -167,6 +185,7 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
     press("Use target")
     press("Create REPL")
     facts["identity"] = wait(lambda: instance(mac), "the exact admitted REPL instance and epoch", child)
+    facts["composerKeyboardSteps"] = reach_composer()
     record("identity")
 
     submit("21 + 21", "int = 42")
@@ -179,6 +198,7 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
     press("Run Task 1")
     wait(lambda: text("Task succeeded 8"), "the explicitly run Task settled", child)
 
+    reach_composer()
     session.set_field(mac, COMPOSER, "AXTextField", DRAFT)
     wait(lambda: session.field_equals(mac, COMPOSER, "AXTextField", DRAFT),
          "the new retained REPL draft", child)
