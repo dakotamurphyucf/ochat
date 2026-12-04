@@ -22,13 +22,17 @@ type progress =
   | Next of P.Page.Cursor.t
   | Done
 
+type position =
+  { names : progress
+  ; passages : progress
+  }
+
 type cursor =
   { scope : Service.Scope.t
   ; catalog : P.Session.List_request.t
   ; term : P.Search_term.t
   ; search : Service.Search.t
-  ; names : progress
-  ; passages : progress
+  ; position : position
   }
 
 type t =
@@ -47,6 +51,21 @@ let generation t =
   match t.target with
   | Catalog { generation; _ } -> generation
   | Passage (_, hit) -> P.Search_hit.generation hit
+;;
+
+let locator t =
+  let target =
+    match t.target with
+    | Catalog _ -> Sexp.Atom "catalog"
+    | Passage (_, hit) ->
+      [%sexp
+        "passage"
+      , (P.Search_hit.session_revision hit : int64)
+      , (P.Search_hit.history_id hit : P.History.Id.t)
+      , (P.Search_hit.content_revision hit : P.History.Content_revision.t)
+      , (P.Search_hit.part_index hit : int)]
+  in
+  [%sexp (t.reference : P.Session_ref.t), (generation t : int), (target : Sexp.t)]
 ;;
 
 let excerpt t =
@@ -80,7 +99,7 @@ let fetch progress ~read ~items ~next =
 
 let page (cursor : cursor) =
   let open Result.Let_syntax in
-  let { scope; catalog; term; search; names; passages } = cursor in
+  let { scope; catalog; term; search; position = { names; passages } } = cursor in
   let limit = 13 in
   let%bind page = P.Page.Request.create ~limit () in
   let query cursor = { catalog with page = { page with cursor } } in
@@ -155,14 +174,21 @@ let page (cursor : cursor) =
   let next =
     match next_names, next_passages with
     | Done, Done -> None
-    | _ -> Some { cursor with names = next_names; passages = next_passages }
+    | _ ->
+      Some { cursor with position = { names = next_names; passages = next_passages } }
   in
   Ok { items; more = Option.is_some next; next; transcript_restricted }
 ;;
 
-let start scope catalog ~term =
+let position cursor = cursor.position
+
+let resume scope catalog ~term position =
   let%map.Result search = Service.Search.create scope catalog ~term in
-  { scope; catalog; term; search; names = First; passages = First }
+  { scope; catalog; term; search; position }
+;;
+
+let start scope catalog ~term =
+  resume scope catalog ~term { names = First; passages = First }
 ;;
 
 let read scope catalog ~term =

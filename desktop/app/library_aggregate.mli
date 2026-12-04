@@ -47,6 +47,13 @@ val admit
   -> (Library_service.Selection.admission, P.Error.t) Result.t
 
 type cursor
+type position
+
+(** Detach a page position from its rows, seen counts and physical authorities.
+    Resume with current peers; an unavailable or changed lane remains distinct. *)
+val position : cursor -> position
+
+val resume : position -> source list -> cursor
 
 type count =
   | Complete of int
@@ -83,7 +90,13 @@ module Search : sig
   type item
   type scope
   type cursor
+  type position
   type page
+
+  (** Preserve independent name/passage cursors and the buffered item's offset. *)
+  val position : cursor -> position
+
+  val resume : scope -> position -> cursor
 
   type presentation =
     { items : item list

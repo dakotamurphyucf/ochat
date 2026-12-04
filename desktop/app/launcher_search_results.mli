@@ -16,7 +16,21 @@ val excerpt : item -> string option
     visible as metadata when this account cannot open its conversation. *)
 val can_open : item -> bool
 
+(** Identity-only fingerprint input for an in-memory Library checkpoint. *)
+val locator : item -> Sexp.t
+
 type cursor
+type position
+
+(** Paired opaque catalog and passage cursors, detached from any actual connection. *)
+val position : cursor -> position
+
+val resume
+  :  Service.Scope.t
+  -> P.Session.List_request.t
+  -> term:P.Search_term.t
+  -> position
+  -> (cursor, P.Error.t) result
 
 type t = private
   { items : item list

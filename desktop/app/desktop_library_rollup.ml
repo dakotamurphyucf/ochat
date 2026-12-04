@@ -17,21 +17,33 @@ type cursor =
   | Sessions of Aggregate.cursor
   | Matches of Search.cursor
 
-type history =
-  { page : page
+type anchor =
+  | Session_page of Aggregate.position
+  | Search_page of Search.position
+
+type position =
+  { anchor : anchor
   ; before : int
   ; number : int
+  }
+
+type history =
+  { page : page
+  ; position : position
   }
 
 type snapshot =
   { workspace : Aggregate.workspace
   ; filter : Library_browser.filter
   ; term : Agent_protocol.Search_term.t option
-  ; position : int
+  ; trail : position list
   }
 
 type browsing =
   { mutable pages : history list
+  ; mutable earlier : position list
+  ; mutable restoring : position option
+  ; mutable follow_history : bool
   ; mutable task : Scope.Task.t option
   ; mutable request : unit ref
   ; mutable term : Agent_protocol.Search_term.t option
@@ -66,7 +78,15 @@ type presentation =
   }
 
 let browsing () =
-  { pages = []; task = None; request = ref (); term = None; notice = None }
+  { pages = []
+  ; earlier = []
+  ; restoring = None
+  ; follow_history = false
+  ; task = None
+  ; request = ref ()
+  ; term = None
+  ; notice = None
+  }
 ;;
 
 let create ~scope ~changed =
@@ -154,8 +174,54 @@ let size (page : page) =
   | Matches page -> List.length (Search.current page).items
 ;;
 
-let first ?(position = 1) ?origin t view =
+let position (cursor : cursor) ~before ~number =
+  let anchor =
+    match cursor with
+    | Sessions cursor -> Session_page (Aggregate.position cursor)
+    | Matches cursor -> Search_page (Search.position cursor)
+  in
+  { anchor; before; number }
+;;
+
+let read_position t view position ~apply =
   let state = store t view in
+  let sources = t.sources in
+  let search_scope = capture t view ~current:(fun () -> true) in
+  state.restoring <- Some position;
+  load
+    t
+    state
+    ~f:(fun () : page ->
+      match position.anchor with
+      | Session_page saved -> Sessions (Aggregate.read (Aggregate.resume saved sources))
+      | Search_page saved -> Matches (Search.read (Search.resume search_scope saved)))
+    ~apply:(fun page ->
+      state.restoring <- None;
+      apply { page; position })
+;;
+
+let restore_trail t view = function
+  | [] -> ()
+  | position :: earlier ->
+    let state = store t view in
+    state.earlier <- earlier;
+    read_position t view position ~apply:(fun page -> state.pages <- [ page ])
+;;
+
+let trail state =
+  let positions =
+    match state.pages with
+    | [] -> Option.to_list state.restoring
+    | pages -> List.map pages ~f:(fun history -> history.position)
+  in
+  List.take (positions @ state.earlier) (maximum_previous + 1)
+;;
+
+let first ?origin t view =
+  let state = store t view in
+  state.earlier <- [];
+  state.restoring <- None;
+  state.follow_history <- false;
   let cursor : cursor =
     match state.term with
     | None ->
@@ -168,19 +234,12 @@ let first ?(position = 1) ?origin t view =
       in
       Matches (Search.first origin ~term)
   in
-  let rec replay cursor remaining number before pages =
-    let page = read cursor in
-    let pages = { page; before; number } :: pages in
-    match next page with
-    | Some cursor when remaining > 1 ->
-      replay cursor (remaining - 1) (number + 1) (before + size page) pages
-    | _ -> pages
-  in
+  let position = position cursor ~before:0 ~number:1 in
   load
     t
     state
-    ~f:(fun () -> replay cursor position 1 0 [])
-    ~apply:(fun pages -> state.pages <- pages)
+    ~f:(fun () -> read cursor)
+    ~apply:(fun page -> state.pages <- [ { page; position } ])
 ;;
 
 let refresh_attention t =
@@ -194,7 +253,11 @@ let refresh_attention t =
       t.badge
       ~f:(fun () -> Aggregate.read cursor)
       ~apply:(fun page ->
-        t.badge.pages <- [ { page = Sessions page; before = 0; number = 1 } ]))
+        t.badge.pages
+        <- [ { page = Sessions page
+             ; position = position (Sessions cursor) ~before:0 ~number:1
+             }
+           ]))
 ;;
 
 let sources t sources =
@@ -205,7 +268,9 @@ let sources t sources =
     stop t.catalog;
     stop t.attention;
     stop t.badge;
-    Option.iter t.visible ~f:(first t);
+    Option.iter t.visible ~f:(fun view ->
+      let state = store t view in
+      if state.follow_history then restore_trail t view (trail state) else first t view);
     refresh_attention t;
     t.changed ())
 ;;
@@ -242,12 +307,7 @@ let enter t view =
 
 let snapshot t view =
   let state = store t view in
-  { workspace = t.workspace
-  ; filter = t.filter
-  ; term = state.term
-  ; position =
-      Option.value_map (List.hd state.pages) ~default:1 ~f:(fun page -> page.number)
-  }
+  { workspace = t.workspace; filter = t.filter; term = state.term; trail = trail state }
 ;;
 
 let restore t view (snapshot : snapshot) =
@@ -258,16 +318,12 @@ let restore t view (snapshot : snapshot) =
   state.pages <- [];
   state.term <- snapshot.term;
   t.visible <- Some view;
-  if snapshot.position <= maximum_previous + 1
-  then first ~position:snapshot.position t view
-  else (
-    first t view;
-    state.notice
-    <- Some
-         (Agent_protocol.Error.invalid_request
-            "This catalog reopened at the first page. The search and filters were \
-             restored.");
-    t.changed ())
+  state.earlier <- [];
+  state.restoring <- None;
+  state.follow_history <- true;
+  match snapshot.trail with
+  | [] -> first t view
+  | trail -> restore_trail t view trail
 ;;
 
 let filter t filter =
@@ -312,9 +368,21 @@ let move t view direction =
     | Previous, _ :: (_ :: _ as previous) ->
       state.pages <- previous;
       t.changed ()
+    | Previous, [ _ ] when not (List.is_empty state.earlier) ->
+      (match state.earlier with
+       | [] -> ()
+       | position :: earlier ->
+         read_position t view position ~apply:(fun page ->
+           state.pages <- [ page ];
+           state.earlier <- earlier))
     | Next, current :: _ ->
       Option.iter (next current.page) ~f:(fun cursor ->
-        let before = current.before + size current.page in
+        let position =
+          position
+            cursor
+            ~before:(current.position.before + size current.page)
+            ~number:(current.position.number + 1)
+        in
         load
           t
           state
@@ -332,12 +400,12 @@ let move t view direction =
                   ~f:(fun page -> (Matches page : page))
               | _ -> None
             in
-            state.pages
-            <- (match preserved with
-                | Some page -> [ { current with page } ]
-                | None ->
-                  { page; before; number = current.number + 1 }
-                  :: List.take state.pages maximum_previous)))
+            match preserved with
+            | Some page -> state.pages <- [ { current with page } ]
+            | None ->
+              state.pages <- { page; position } :: List.take state.pages maximum_previous;
+              state.earlier
+              <- List.take state.earlier (maximum_previous + 1 - List.length state.pages)))
     | Next, _ | Previous, _ -> ())
 ;;
 
@@ -345,6 +413,7 @@ let presentation t view =
   let state = store t view in
   let current = List.hd state.pages in
   let _, filter = scope t view in
+  let previous = List.length state.pages > 1 || not (List.is_empty state.earlier) in
   { filter
   ; page =
       Option.bind current ~f:(fun history ->
@@ -360,12 +429,12 @@ let presentation t view =
   ; notice = state.notice
   ; loading = Option.is_some state.task
   ; restart =
-      List.length state.pages = 1
-      && Option.exists current ~f:(fun page -> page.number > 1)
-  ; previous = List.length state.pages > 1
+      (not previous) && Option.exists current ~f:(fun page -> page.position.number > 1)
+  ; previous
   ; has_next =
       Option.exists current ~f:(fun history -> Option.is_some (next history.page))
-  ; first_row = Option.value_map current ~default:1 ~f:(fun history -> history.before + 1)
+  ; first_row =
+      Option.value_map current ~default:1 ~f:(fun history -> history.position.before + 1)
   }
 ;;
 

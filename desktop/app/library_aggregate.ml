@@ -35,15 +35,41 @@ let is_local t =
   | Named _ -> false
 ;;
 
+let same_selection (a : Library_hosts.selection) (b : Library_hosts.selection) =
+  match a, b with
+  | Library_hosts.This_mac, This_mac -> true
+  | Named a, Named b ->
+    Result.equal Bool.equal (fun _ _ -> false) (Profile.same_approval a b) (Ok true)
+  | _ -> false
+;;
+
 let same_source t other =
-  let approval =
-    match t.selection, other.selection with
-    | This_mac, This_mac -> true
-    | Named a, Named b ->
-      Result.equal Bool.equal (fun _ _ -> false) (Profile.same_approval a b) (Ok true)
-    | _ -> false
-  in
-  approval && Option.equal phys_equal t.authority other.authority
+  same_selection t.selection other.selection
+  && Option.equal phys_equal t.authority other.authority
+;;
+
+type 'token point =
+  | Start
+  | Token of 'token
+  | Exhausted
+  | Lost
+
+type 'token saved_lane =
+  { selection : Library_hosts.selection
+  ; identity : Authority.identity option
+  ; point : 'token point
+  ; lookahead : 'token option Library_lookahead.position option
+  }
+
+let detach (source : source) point ~loaded ~remaining =
+  { selection = source.selection
+  ; identity = Option.map source.authority ~f:Authority.identity
+  ; point
+  ; lookahead =
+      (if remaining = 0
+       then None
+       else Option.map loaded ~f:(fun page -> Library_lookahead.position page ~remaining))
+  }
 ;;
 
 let unavailable () =
@@ -59,6 +85,19 @@ let denied ?(message = "This account cannot read the requested catalog.") () =
 ;;
 
 let active t = t.still_current () && Option.exists t.authority ~f:Authority.is_current
+
+let rebound (saved : _ saved_lane) sources =
+  let current =
+    List.find sources ~f:(fun (source : source) ->
+      same_selection saved.selection source.selection && active source)
+  in
+  match current, saved.identity with
+  | Some source, Some identity ->
+    if Option.exists source.authority ~f:(fun a -> Authority.matches_identity a identity)
+    then Ok source
+    else Error (denied ~message:"The original catalog account is no longer available." ())
+  | _ -> Error (unavailable ())
+;;
 
 let catalog t ~workspace ~archive =
   let open Result.Let_syntax in
@@ -167,6 +206,8 @@ type lane =
   { source : source
   ; pending : row list
   ; progress : progress
+  ; loaded : P.Page.Cursor.t option Library_lookahead.t option
+  ; counts_complete : bool
   ; total : int
   ; running : int
   ; needs_input : int
@@ -174,6 +215,12 @@ type lane =
 
 type cursor =
   { lanes : lane list
+  ; workspace : workspace
+  ; filter : Library_browser.filter
+  }
+
+type position =
+  { lanes : P.Page.Cursor.t saved_lane list
   ; workspace : workspace
   ; filter : Library_browser.filter
   }
@@ -196,12 +243,45 @@ type presentation =
   ; next : cursor option
   }
 
-let first sources ~workspace ~filter =
+let lane source progress ~counts_complete =
+  { source
+  ; pending = []
+  ; progress
+  ; loaded = None
+  ; counts_complete
+  ; total = 0
+  ; running = 0
+  ; needs_input = 0
+  }
+;;
+
+let first sources ~workspace ~filter : cursor =
+  { lanes = List.map sources ~f:(fun source -> lane source First ~counts_complete:true)
+  ; workspace
+  ; filter
+  }
+;;
+
+let position (cursor : cursor) : position =
   let lanes =
-    List.map sources ~f:(fun source ->
-      { source; pending = []; progress = First; total = 0; running = 0; needs_input = 0 })
+    List.map cursor.lanes ~f:(fun lane ->
+      let point =
+        match lane.progress with
+        | First -> Start
+        | Next token -> Token token
+        | End -> Exhausted
+        | Failed _ -> Lost
+      in
+      detach lane.source point ~loaded:lane.loaded ~remaining:(List.length lane.pending))
   in
-  { lanes; workspace; filter }
+  { lanes; workspace = cursor.workspace; filter = cursor.filter }
+;;
+
+let row_locator row =
+  [%sexp
+    (row.reference : P.Session_ref.t)
+  , (row.summary.session.generation : int)
+  , (row.summary.session.updated_at : P.Timestamp.t)]
 ;;
 
 let running row = Activity.is_running (activity row)
@@ -217,7 +297,7 @@ let cursor_conflict (error : P.Error.t) =
   | _ -> false
 ;;
 
-let fail lane error = { lane with pending = []; progress = Failed error }
+let fail lane error = { lane with pending = []; loaded = None; progress = Failed error }
 
 let refill lane ~workspace ~(filter : Library_browser.filter) progress =
   let read () =
@@ -248,6 +328,7 @@ let refill lane ~workspace ~(filter : Library_browser.filter) progress =
           | Running -> List.filter rows ~f:running
           | Needs_input -> List.filter rows ~f:waiting
         in
+        let loaded = Library_lookahead.loaded progress pending ~locator:row_locator in
         let progress =
           match page.next_cursor with
           | None -> End
@@ -262,6 +343,7 @@ let refill lane ~workspace ~(filter : Library_browser.filter) progress =
         := { lane with
              pending
            ; progress
+           ; loaded = Some loaded
            ; total = lane.total + List.length rows
            ; running = lane.running + List.count rows ~f:running
            ; needs_input = lane.needs_input + List.count rows ~f:waiting
@@ -272,6 +354,56 @@ let refill lane ~workspace ~(filter : Library_browser.filter) progress =
   match read () with
   | Ok result -> result
   | Error error -> fail lane error
+;;
+
+let resume (saved : position) sources : cursor =
+  let lanes =
+    Eio.Fiber.List.map
+      (fun (previous : _ saved_lane) ->
+         match rebound previous sources with
+         | Error error ->
+           lane (source previous.selection None) (Failed error) ~counts_complete:false
+         | Ok source ->
+           let progress =
+             match previous.point with
+             | Start -> First
+             | Token token -> Next token
+             | Exhausted -> End
+             | Lost -> Failed (unavailable ())
+           in
+           let cursor =
+             lane
+               source
+               progress
+               ~counts_complete:
+                 (match progress with
+                  | First -> true
+                  | _ -> false)
+           in
+           (match previous.lookahead with
+            | None -> cursor
+            | Some position ->
+              let refreshed =
+                refill
+                  cursor
+                  ~workspace:saved.workspace
+                  ~filter:saved.filter
+                  (Library_lookahead.request position)
+              in
+              (match refreshed.progress with
+               | Failed _ -> refreshed
+               | First | Next _ | End ->
+                 (match
+                    Library_lookahead.resume
+                      position
+                      refreshed.pending
+                      ~locator:row_locator
+                  with
+                  | Ok pending -> { refreshed with pending }
+                  | Error error -> fail refreshed error))))
+      saved.lanes
+  in
+  { lanes; workspace = saved.workspace; filter = saved.filter }
 ;;
 
 let compare_rows a b =
@@ -299,7 +431,7 @@ let lane_conflict lane =
   | First | Next _ | End -> false
 ;;
 
-let read t =
+let read (t : cursor) =
   (* A sparse filter cannot scan an unbounded host catalog in one action. An
      empty frontier with an unseen head ends this page before a lower-ranked
      row from another host is emitted. The next action resumes exact cursors. *)
@@ -352,7 +484,7 @@ let current (page : page) =
   let valid = List.filter lanes ~f:readable in
   let complete lane =
     match lane.progress with
-    | End -> true
+    | End -> lane.counts_complete
     | _ -> false
   in
   let count ~eligible ~f =
@@ -420,7 +552,7 @@ module Search = struct
 
   type progress =
     | First
-    | Next of Results.cursor
+    | Next of Results.position
     | Done
     | Error of P.Error.t
 
@@ -429,6 +561,7 @@ module Search = struct
     ; progress : progress
     ; pending : item list
     ; transcript_restricted : bool
+    ; loaded : Results.position option Library_lookahead.t option
     }
 
   type scope =
@@ -442,6 +575,13 @@ module Search = struct
     { scope : scope
     ; term : P.Search_term.t
     ; lanes : lane list
+    }
+
+  type position =
+    { workspace : workspace
+    ; filter : Library_browser.filter
+    ; term : P.Search_term.t
+    ; lanes : Results.position saved_lane list
     }
 
   type page =
@@ -502,16 +642,38 @@ module Search = struct
        | All | Archived -> false)
   ;;
 
+  let lane source progress =
+    { source; progress; pending = []; transcript_restricted = false; loaded = None }
+  ;;
+
+  let item_locator item = Results.locator item.result
+
   let first scope ~term =
-    { scope
-    ; term
-    ; lanes =
-        List.map scope.sources ~f:(fun source ->
-          { source; progress = First; pending = []; transcript_restricted = false })
+    { scope; term; lanes = List.map scope.sources ~f:(fun source -> lane source First) }
+  ;;
+
+  let position (cursor : cursor) : position =
+    let lanes =
+      List.map cursor.lanes ~f:(fun lane ->
+        let point =
+          match lane.progress with
+          | First -> Start
+          | Next token -> Token token
+          | Done -> Exhausted
+          | Error _ -> Lost
+        in
+        detach lane.source point ~loaded:lane.loaded ~remaining:(List.length lane.pending))
+    in
+    { workspace = cursor.scope.workspace
+    ; filter = cursor.scope.filter
+    ; term = cursor.term
+    ; lanes
     }
   ;;
 
-  let refill t (lane : lane) =
+  let fail lane error = { lane with progress = Error error; pending = []; loaded = None }
+
+  let refill t (lane : lane) progress =
     let read () =
       let open Result.Let_syntax in
       let filter = t.scope.filter in
@@ -526,10 +688,9 @@ module Search = struct
       let authority = Authority.restrict authority ~current:t.scope.current in
       let%bind () = require_filter_grant filter authority in
       let%bind cursor =
-        match lane.progress with
-        | First -> Results.start authority query ~term:t.term
-        | Next cursor -> Ok cursor
-        | Done | Error _ -> assert false
+        match progress with
+        | None -> Results.start authority query ~term:t.term
+        | Some saved -> Results.resume authority query ~term:t.term saved
       in
       let%bind page = Results.page cursor in
       let items =
@@ -545,18 +706,59 @@ module Search = struct
       { lane with
         pending
       ; transcript_restricted = page.transcript_restricted
-      ; progress = Option.value_map page.next ~default:Done ~f:(fun token -> Next token)
+      ; progress =
+          Option.value_map page.next ~default:Done ~f:(fun token ->
+            Next (Results.position token))
+      ; loaded = Some (Library_lookahead.loaded progress pending ~locator:item_locator)
       }
     in
     match read () with
     | Ok lane -> lane
-    | Error error -> { lane with progress = Error error; pending = [] }
+    | Error error -> fail lane error
+  ;;
+
+  let resume (scope : scope) (saved : position) : cursor =
+    let scope = { scope with workspace = saved.workspace; filter = saved.filter } in
+    let cursor = { scope; term = saved.term; lanes = [] } in
+    let lanes =
+      Eio.Fiber.List.map
+        (fun (previous : _ saved_lane) ->
+           match rebound previous scope.sources with
+           | Error error -> lane (source previous.selection None) (Error error)
+           | Ok source ->
+             let progress =
+               match previous.point with
+               | Start -> First
+               | Token token -> Next token
+               | Exhausted -> Done
+               | Lost -> Error (unavailable ())
+             in
+             let lane = lane source progress in
+             (match previous.lookahead with
+              | None -> lane
+              | Some position ->
+                let refreshed = refill cursor lane (Library_lookahead.request position) in
+                (match refreshed.progress with
+                 | Error _ -> refreshed
+                 | First | Next _ | Done ->
+                   (match
+                      Library_lookahead.resume
+                        position
+                        refreshed.pending
+                        ~locator:item_locator
+                    with
+                    | Ok pending -> { refreshed with pending }
+                    | Error error -> fail refreshed error))))
+        saved.lanes
+    in
+    { cursor with lanes }
   ;;
 
   let fence (lane : lane) =
-    if active lane.source
-    then lane
-    else { lane with progress = Error (unavailable ()); pending = [] }
+    match lane.progress with
+    | Error _ -> lane
+    | _ when active lane.source -> lane
+    | _ -> fail lane (unavailable ())
   ;;
 
   let read (t : cursor) =
@@ -565,7 +767,8 @@ module Search = struct
         (fun lane ->
            let lane = fence lane in
            match lane.progress, lane.pending with
-           | (First | Next _), [] -> refill t lane
+           | First, [] -> refill t lane None
+           | Next token, [] -> refill t lane (Some token)
            | _ -> lane)
         t.lanes
     in
