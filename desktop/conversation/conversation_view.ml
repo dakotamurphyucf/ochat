@@ -521,6 +521,7 @@ let timeline
       ~actions
       ~page
       ~found
+      ~copy_history
       ~edit_history
       ~continue_history
       ~(input : Conversation_input_view.t)
@@ -550,6 +551,14 @@ let timeline
       match page, view with
       | None, Some (Controller.State.Ready _) -> Some (Projection.live projection)
       | _ -> None
+    in
+    let copies =
+      Option.value_map copy_history ~default:String.Map.empty ~f:(fun allow ->
+        let offer = allow projection in
+        List.filter_map window.entries ~f:(fun entry ->
+          Option.map (offer entry) ~f:(fun run ->
+            Transcript_view.history_key entry.id, run))
+        |> Map.of_alist_exn (module String))
     in
     let edit_history =
       match
@@ -607,6 +616,7 @@ let timeline
       let rows =
         ((key "conversation-history-divider", header)
          :: Conversation_rows.rows
+              ~copy:(Map.find copies)
               ~edit:(Map.find edits)
               ~match_fragment:(fun key ->
                 Option.bind found ~f:(fun result ->
@@ -1054,6 +1064,7 @@ let render
       ~notice
       ?(delivery_actions = [])
       ?stop_session
+      ?copy_history
       ?edit_history
       ?continue_history
       ?(input = Conversation_input_view.empty)
@@ -1160,6 +1171,7 @@ let render
                         ~reading
                         ~compact
                         ~actions
+                        ~copy_history
                         ~edit_history
                         ~continue_history
                         ~page:history_page

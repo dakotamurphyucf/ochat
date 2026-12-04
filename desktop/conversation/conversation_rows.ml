@@ -248,6 +248,7 @@ let matching_part ~size (fragment : Conversation_find.fragment) =
 ;;
 
 let message
+      ~copy
       ~edit
       ~match_fragment
       ~resources
@@ -291,7 +292,7 @@ let message
           ()
       ]
   in
-  let edit_label =
+  let context_label action =
     match parts with
     | Transcript_view.Text text :: _ ->
       let excerpt, _ = preview text ~bytes:64 in
@@ -301,30 +302,31 @@ let message
           | char -> char)
         |> String.strip
       in
-      if String.is_empty excerpt
-      then "Edit saved message"
-      else "Edit saved message: " ^ excerpt
-    | _ -> "Edit saved message"
+      if String.is_empty excerpt then action else action ^ ": " ^ excerpt
+    | _ -> action
+  in
+  let action label icon =
+    Option.map ~f:(fun on_click ->
+      View.button_with_content
+        ~accessible_name:(context_label label)
+        ~style:(Theme.button_style ~kind:Quiet ~compact)
+        ~on_click
+        (Resources.icon resources icon ~size:14. ~color:(Theme.color Secondary) ())
+      |> Or_error.ok_exn)
   in
   let identity =
     View.row
       ~style:(style [ Min_height (px 25.); Align_items Center; Gap (px 8.) ])
       ([ Theme.text ~size:13. ~weight:660 label ]
        @ Option.to_list
-           (Option.map edit ~f:(fun on_click ->
-              View.button_with_content
-                ~accessible_name:edit_label
-                ~style:(Theme.button_style ~kind:Quiet ~compact)
-                ~on_click
-                (Resources.icon
-                   resources
-                   Pencil
-                   ~size:14.
-                   ~color:(Theme.color Secondary)
-                   ())
-              |> Or_error.ok_exn))
-       @ Option.to_list
-           (Option.some_if edited (Theme.text ~size:11.5 ~tone:Muted "Edited")))
+           (Option.some_if edited (Theme.text ~size:11.5 ~tone:Muted "Edited"))
+       @ [ View.row
+             ~style:(style [ Grow 1.; Align_items Center; Justify_content End ])
+             (List.filter_opt
+                [ action "Copy message to draft" Copy copy
+                ; action "Edit saved message" Pencil edit
+                ])
+         ])
   in
   let size = if compact then 14. else 14.5 in
   let parts =
@@ -562,7 +564,7 @@ let tool_group ~resources ~compact ~expanded ~toggle first rest =
   container ~compact ~key:(fst first) card
 ;;
 
-let rows ~edit ~match_fragment ~resources ~agent ~compact ~expanded ~toggle entries =
+let rows ~copy ~edit ~match_fragment ~resources ~agent ~compact ~expanded ~toggle entries =
   let rec group acc = function
     | [] -> List.rev acc
     | ({ key = identity; content = Message { author; parts; edited; incomplete } } :
@@ -570,6 +572,7 @@ let rows ~edit ~match_fragment ~resources ~agent ~compact ~expanded ~toggle entr
       :: rest ->
       let message =
         message
+          ~copy:(copy identity)
           ~edit:(edit identity)
           ~match_fragment:(match_fragment identity)
           ~resources

@@ -148,6 +148,16 @@ val observe_draft
   -> Input.Event.t
   -> Workbench.action
 
+(** Offer a local composer edit from this exact authorized history projection.
+    The selected read binding, draft lease and text revision must still match
+    when the native edit runs. This does not send a host command. *)
+val copy_history_action
+  :  t
+  -> editor:Gpuio_eio.Text_input.t
+  -> Agent_client.Projection.t
+  -> Agent_protocol.Public.History.t
+  -> (unit -> Workbench.action) option
+
 val submit : t -> Input.Submission.t -> window:Gpuio_eio.App.Window.t -> Workbench.action
 val start : t -> Workbench.action
 val cancel_action : t -> (unit -> Workbench.action) option

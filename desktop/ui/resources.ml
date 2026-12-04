@@ -36,6 +36,7 @@ module Icon = struct
     | Shield_alert
     | Shield_check
     | List_end
+    | Copy
     | Pencil
     | Unplug
     | Refresh_cw
@@ -81,6 +82,7 @@ module Icon = struct
     | Shield_alert -> "shield-alert.svg"
     | Shield_check -> "shield-check.svg"
     | List_end -> "list-end.svg"
+    | Copy -> "copy.svg"
     | Pencil -> "pencil.svg"
     | Unplug -> "unplug.svg"
     | Refresh_cw -> "refresh-cw.svg"

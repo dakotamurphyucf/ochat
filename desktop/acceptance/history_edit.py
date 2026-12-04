@@ -6,12 +6,14 @@ import session
 def qualify(mac, child, arrivals, run_dir):
     from library import press
     from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection, utf16
 
     prefix = "Keep the earlier user message."
-    target = "Replace this saved instruction."
+    target = "Replace this saved instruction for cafés 🧪."
     updated = "Revised instruction for cafés 🧪.\nUse the saved text."
     suffix = "The reply that should leave the active history."
-    draft = "Keep this unsent composer draft."
+    draft = "👋 Keep this unsent café draft."
     edit = "Edit saved message: " + target
 
     def complete(stream, text):
@@ -25,7 +27,40 @@ def qualify(mac, child, arrivals, run_dir):
 
     complete(session.send_message(mac, child, arrivals, prefix), "Earlier answer stays.")
     complete(session.send_message(mac, child, arrivals, target), suffix)
+    copy = "Copy message to draft: " + target
+    selection = Selection(mac)
+
+    def copied(expected):
+        press(mac, child, copy)
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", expected)
+                     and session.focused(mac, "Message", "AXTextArea"),
+                     "the exact saved text in the focused draft", child)
+        with session.retained(mac, mac.wait_find(session.TITLE, "Message", "AXTextArea")) as editor:
+            assert selection.read(editor) == [utf16(expected), 0]
+
+    def undo(expected):
+        panel_key(mac, 6, session.COMMAND)  # Cmd-Z.
+        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", expected),
+                     "one Undo restores the original draft", child)
+
+    session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", ""),
+                 "the second admitted send has cleared its composer", child)
+    copied(target)
+    undo("")
+    selected = "café"
+    start = utf16(draft[:draft.index(selected)])
+    length = utf16(selected)
     session.set_field(mac, "Message", "AXTextArea", draft)
+    with session.retained(mac, mac.wait_find(session.TITLE, "Message", "AXTextArea")) as editor:
+        selection.set(editor, start, length)
+        selection.expect(editor, selected, start, length)
+    copied(draft + "\n\n" + target)
+    screenshot(mac, run_dir / "copied-message-to-draft.png", title=session.TITLE)
+    undo(draft)
+    with session.retained(mac, mac.wait_find(session.TITLE, "Message", "AXTextArea")) as editor:
+        selection.expect(editor, selected, start, length)
+    assert session.transcript_contains(mac, target) and session.transcript_contains(mac, suffix)
+    assert arrivals.empty()
     press(mac, child, edit)
     session.wait(lambda: session.field_equals(mac, "Saved message text", "AXTextArea", target)
                  and session.transcript_contains(mac, "1 later entry"), "edit basis and consequence", child)
@@ -59,5 +94,7 @@ def qualify(mac, child, arrivals, run_dir):
     assert arrivals.empty()
     assert session.field_equals(mac, "Message", "AXTextArea", draft)
     session.set_field(mac, "Message", "AXTextArea", "")
-    return {"saveOnlyPreservesPrefix": True, "providerCallsDuringSave": 0,
+    return {"copyEmptyDraft": True, "copyRestoresDraftAndSelectionWithOneUndo": True,
+            "providerCallsDuringCopy": 0,
+            "saveOnlyPreservesPrefix": True, "providerCallsDuringSave": 0,
             "explicitContinuationRequests": 1, "draftAndCancelPreserved": True}
