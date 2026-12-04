@@ -578,9 +578,35 @@ let verify_independent_repl ~env ~root ~clock host =
             (not (List.is_empty (Repl_transcript.entries transcript)))
             "Independent REPL returned no checked statement receipt";
           repl_action repl (Close (repl_instance repl));
-          Run_capture.close capture |> F.ok)
+          Run_capture.close capture |> F.ok;
+          if not testing
+          then (
+            let module Client = Agent_client in
+            let original = Services.authoring binding in
+            let initialization =
+              Client.Connection.initialization connection |> Option.value_exn
+            in
+            ignore
+              (Client.Session_handle.initialize_with_features
+                 connection
+                 ~implementation_name:"Studio service generation fixture"
+                 ~implementation_version:"1"
+                 ~features:initialization.enabled_features
+               |> F.ok
+               : P.Initialize.Response.t);
+            F.require
+              ((not (Client.Authoring.is_on_connection original connection))
+               && (not (Services.is_current binding))
+               && Result.is_error (Repl.create ~authoring:original connection))
+              "A superseded Initialize retained authorization on the same connection";
+            let current = Client.Authoring.create connection |> F.ok in
+            F.require
+              (Client.Authoring.is_on_connection current connection)
+              "The current Initialize did not establish its own wrapper"))
       in
-      ()))
+      ()));
+  printf
+    "OCH-872 verified partial grants, saved capture selection, and generation fencing\n%!"
 ;;
 
 let verify_publication_custody ~env ~root ~clock host =
