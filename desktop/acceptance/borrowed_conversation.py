@@ -426,8 +426,14 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
 
         child = session.launch(binary, run_dir, env, "reopen", size, sandbox)
         mac = Mac(child.pid, child)
-        # This fresh process has no borrowed Conversation. Only the visible
-        # Library owns this read access and must stop displaying it when idle.
+        wait(lambda: contains(mac, "Previous conversation") and enabled(mac, "Reconnect")
+             and not contains(mac, "Borrowed host completed operation 1.")
+             and not session.find(mac, "Message", "AXTextArea"),
+             "cold Named restoration waits for the original approval's explicit connection", child)
+        capture("cold-named-recovery")
+        # Keep this process's Library-only revocation test independent of any
+        # borrowed Conversation. The final relaunch takes the reconnect action.
+        press(mac, child, "Dismiss")
         host(HOST, in_library=True)
         press(mac, child, f"Manage {REMOTE}")
         wait(lambda: contains(mac, "Browsing only on this host.")
@@ -495,6 +501,30 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         capture("retained-after-quit")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
+
+        previous_pid = child.pid
+        child = session.launch(binary, run_dir, env, "cold-named", size, sandbox)
+        mac = Mac(child.pid, child)
+        wait(lambda: contains(mac, "Previous conversation") and enabled(mac, "Reconnect")
+             and not contains(mac, "Borrowed host completed operation 2.")
+             and not session.find(mac, "Message", "AXTextArea"),
+             "the original conversation is fenced on the fresh process", child)
+        assert child.pid != previous_pid
+        press(mac, child, "Reconnect")
+        wait(lambda: contains(mac, REMOTE)
+             and contains(mac, "Borrowed host completed operation 2.")
+             and enabled(mac, "Session inspector")
+             and not session.find(mac, "Message", "AXTextArea")
+             and not enabled(mac, "Send"),
+             "explicit reconnect opens the exact retained Named conversation without write access",
+             child, timeout=25)
+        assert not contains(mac, REMOTE_DRAFT)
+        assert {path.name for path in daemon_dir.glob("provider-request-*")} == {
+            "provider-request-1", "provider-request-2",
+        }, "Cold Named replay started an unexpected operation"
+        capture("cold-named-read-only")
+        session.dock_quit(Mac, binary, child)
+        assert child.wait(timeout=20) == 0
     except Exception:
         if child.poll() is None and not pairing:
             try:
@@ -514,7 +544,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "physicalLinkLossAndExplicitReconnect": True, "liveRevocationAndFreshReader": True,
         "manageOriginalProfileAndReturn": True, "revokedSidebarFenced": True,
         "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
-        "retiredLibraryHistoryRejected": True,
+        "retiredLibraryHistoryRejected": True, "coldNamedReconnect": True,
         "borrowedOperationSurvivedQuit": True, "readOnlyTranscriptExport": True,
         "readOnlyManageAndQuietApprovalFence": True,
         "authorizedReadOnlyModelConfiguration": True,

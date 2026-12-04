@@ -360,7 +360,7 @@ def launch(binary, launch_dir, environment, suffix, dimensions, sandbox, extra_a
         log.close()
 
 
-def connect_local(mac, child, workspace, definition, *, expected=NAME):
+def configure_local(mac, child, workspace, definition):
     wait(lambda: find(mac, "Connect This Mac"), "the explicit fresh-process runtime connection", child)
     mac.set(mac.app, "AXFrontmost", mac.true)
     mac.press(TITLE, "Connect This Mac")
@@ -368,6 +368,10 @@ def connect_local(mac, child, workspace, definition, *, expected=NAME):
     choose(mac, child, definition, label="Choose agent definition…", accept="Choose definition")
     wait(lambda: enabled_button(mac, "Connect"), "the configured local runtime", child)
     mac.press(TITLE, "Connect")
+
+
+def connect_local(mac, child, workspace, definition, *, expected=NAME):
+    configure_local(mac, child, workspace, definition)
     wait(lambda: find(mac, "This Mac") and not find(mac, "Connect", "AXButton")
          and enabled_button(mac, expected), "the authorized runtime catalog", child, timeout=30)
 
@@ -616,9 +620,19 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     restored = launch(binary, run_dir, environment, "restored", dimensions, sandbox)
     try:
         mac = Mac(restored.pid, restored)
-        connect_local(mac, restored, restore_workspace, restore_definition)
-        mac.press(TITLE, NAME)
-        wait(lambda: find(mac, "Message", "AXTextArea"), "the reattached retained session", restored)
+        wait(lambda: transcript_contains(mac, "Saved history")
+             and transcript_contains(mac, HELD_MESSAGE)
+             and enabled_button(mac, "Connect This Mac")
+             and not find(mac, "Message", "AXTextArea")
+             and not enabled_button(mac, "Send"),
+             "automatic cold restoration of the exact read-only Embedded conversation", restored)
+        if restored.pid == child.pid or not arrivals.empty():
+            raise RuntimeError("Cold restoration needs a new process and must be free of provider work")
+        screenshot(mac, run_dir / "conversation-cold-read-only.png", title=TITLE)
+        configure_local(mac, restored, restore_workspace, restore_definition)
+        wait(lambda: find(mac, "Message", "AXTextArea")
+             and not transcript_contains(mac, "Saved history"),
+             "explicit connection opens the same saved conversation", restored)
         # Native transcript rows outside the restored viewport need not be mounted.
         # This original authored message is in the visible, retained tail.
         wait(lambda: transcript_contains(mac, HELD_MESSAGE), "the restored same-session transcript", restored)
@@ -659,6 +673,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         catalog_check = launch(binary, run_dir, environment, "after-capacity", dimensions, sandbox)
         try:
             mac = Mac(catalog_check.pid, catalog_check)
+            open_library(mac, catalog_check)
             connect_local(mac, catalog_check, workspace, definition)
             wait(lambda: enabled_button(mac, "Saved draft 7"), "the retained host catalog", catalog_check)
             if find(mac, BLOCKED_NAME, "AXButton"):
@@ -673,7 +688,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
             "explicitRestartWithoutInference": True,
             "scopedTool": True, "exactCancel": True, "lateCompletionRejected": True,
             "draftRetained": True, "windowlessSafeQuit": True, "unsentDraftQuit": True, "confirmedActiveQuit": True,
-            "durableReattach": True, "distinctRuntimeSelection": not pressure,
+            "coldSavedHistory": True, "durableReattach": True, "distinctRuntimeSelection": not pressure,
             "alternateCreationRejected": not pressure, "boundedHistory": True,
             "draftPressure": pressure}
 
@@ -815,6 +830,7 @@ def drive_background(binary, output, endpoint, arrivals, dimensions, sandbox, *,
     restored = launch(binary, run_dir, environment, "restored", dimensions, sandbox)
     try:
         mac = Mac(restored.pid, restored)
+        open_library(mac, restored)
         connect_local(mac, restored, workspace, definition)
         if enabled_button(mac, cancelled_name):
             raise RuntimeError("The dismissed name survived in the durable catalog")
