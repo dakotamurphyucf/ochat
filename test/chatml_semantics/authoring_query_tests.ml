@@ -348,22 +348,30 @@ let%expect_test "checked type covers escaped and multiline Unicode string bytes"
         source
         ~byte_offset
         ~kind:W.Query.Type_at
-        ~max_items:1
+        ~max_items:16
         ~limits:(limits ())
     with
-    | W.Query.Type_result (Selected display) -> Some (W.Query.Display.text display)
-    | W.Query.Type_result (Missing _) -> None
-    | _ -> failwithf "unexpected type result at byte %d" byte_offset ()
+    | W.Query.Type_result selection -> selection
+    | _ -> failwithf "unexpected type response at byte %d" byte_offset ()
+  in
+  let selected_type offset =
+    match type_at offset with
+    | Selected display -> W.Query.Display.text display
+    | _ -> failwithf "expected a unique type at byte %d" offset ()
   in
   let opening = String.length prefix in
   let closing = opening + String.length literal - 1 in
   for byte_offset = opening to closing do
-    [%test_eq: string option] (type_at byte_offset) (Some "string")
+    [%test_eq: string] (selected_type byte_offset) "string"
   done;
-  assert (not (Option.equal String.equal (type_at (closing + 1)) (Some "string")));
-  [%test_eq: string option]
-    (type_at (String.substr_index_exn entry ~pattern:"42"))
-    (Some "int")
+  let contains_literal display = String.equal (W.Query.Display.text display) "string" in
+  (match type_at (closing + 1) with
+   | Missing _ -> ()
+   | Selected display -> assert (not (contains_literal display))
+   | Ambiguous page ->
+     assert (not page.truncated);
+     assert (not (List.exists page.items ~f:contains_literal)));
+  [%test_eq: string] (selected_type (String.substr_index_exn entry ~pattern:"42")) "int"
 ;;
 
 let%expect_test "source-owned semantic payloads retain selected public view" =
