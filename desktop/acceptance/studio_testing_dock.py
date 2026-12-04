@@ -101,7 +101,9 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     checkpoints = output / "testing-checkpoints"
     checkpoints.mkdir(mode=0o700)
     selector = Selection(mac)
+    compact = width <= 510
     origin = f"Back to {studio.NAME}"
+    working_copy = f'Pinned source unavailable. Working copy “{workspace.name}” on Local folder.'
     saved_file = workspace / member
     draft = saved_text + "let unfinished_testing_draft ="
     position = utf16(draft[:draft.index("normalize")])
@@ -132,6 +134,11 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     def focus_mode(label):
         wait(lambda: selected(mac, "Testing") and selected(mac, label) and focused(label),
              f"the selected {label} mode owns native focus", child)
+
+    def expect_working_copy(location):
+        wait(lambda: find(mac, working_copy, "AXStaticText"),
+             f"local working-copy provenance in the {location}", child)
+        checkpoint("working-copy", source="Local folder", location=location)
 
     def expect_draft():
         studio.expect_editor(mac, child, draft)
@@ -165,10 +172,10 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
          "ordinary Studio opens on Problems", child)
     assert session.enabled_button(mac, origin)
     studio.expect_editor(mac, child, saved_text)
-    wait(lambda: session.transcript_contains(mac, f'Working copy “{workspace.name}” on Local folder.')
-         and runtime_footer(mac, "This Mac"),
-         "local working-copy provenance and This Mac in the Studio shell status strip", child)
-    checkpoint("shell-runtime", host="This Mac", working_copy="Local folder")
+    wait(lambda: runtime_footer(mac, "This Mac"), "This Mac in the Studio shell status strip", child)
+    checkpoint("shell-runtime", host="This Mac")
+    if not compact:
+        expect_working_copy("Studio header")
     files.editor_text(mac, draft)
     with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
         selector.set(editor, position, len("normalize"))
@@ -177,9 +184,13 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     capture = "Capture saved sources"
     if not find(mac, capture, "AXButton"):
         press("Toggle agent definition")
+    if compact:
+        wait(lambda: find(mac, "Hide Agent definition", "AXButton"),
+             "the compact Agent definition inspector", child)
+        expect_working_copy("Agent definition inspector")
     press(capture)
     wait(lambda: find(mac, "Saved capture"), "captured saved Project", child)
-    if width <= 510:
+    if compact:
         files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
 
     # Roving inside the tab strip must not perform the explicit opener's autofocus.
@@ -291,7 +302,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
          "the exact Live capture, target, grant and draft exclusion", child)
     sheet_bounds("Cancel", "Run Live")
     snapshot("live-review", capture=basis, prompt="embedded.prompt", workspace="embedded.workspace")
-    if width <= 510:
+    if compact:
         panel_key(mac, KEY_ESCAPE)
     else:
         library.pointer_press(mac, child, "Cancel")
@@ -301,7 +312,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
                  "the exact Fixture receipt survived Cancel", f"{basis[:12]} · ")
     expect_draft()
     checkpoint("live-dismissal", policy="canceled before dispatch", receipt=fixture_id,
-               dismiss="Escape" if width <= 510 else "pointer Cancel")
+               dismiss="Escape" if compact else "pointer Cancel")
     return {"captures": evidence, "saved_capture": basis, "check": check_id, "fixture": fixture_id,
             "header_and_palette_repeat_focus": True, "tab_roving": True,
             "editor_draft_and_selection_retained": True, "conversation_origin": origin,
