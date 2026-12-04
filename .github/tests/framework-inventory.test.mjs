@@ -77,6 +77,23 @@ test("support libraries, executable fixtures and opt-in qualification aliases do
   }
 });
 
+test("desktop-only test stanzas stay out of the normal plan", () => {
+  const gate = "(enabled_if (= %{env:OCHAT_DESKTOP=false} true))";
+  const desktop = `
+    (library (name native_checks) ${gate} (inline_tests))
+    (test (name native_fixture) ${gate})
+  `;
+  assert.deepEqual(inventoryFromFiles(files(desktop, "desktop/tests")), []);
+  for (const additional of [
+    "(test (name ordinary))",
+    "(test (name ordinary) (enabled_if (= %{env:OCHAT_DESKTOP=true} true)))",
+  ]) {
+    assert.deepEqual(inventoryFromFiles(files(desktop + additional, "desktop/tests")), [
+      { id: "desktop/tests", alias: "@@desktop/tests/runtest" },
+    ]);
+  }
+});
+
 test("plural rule aliases own normal tests and participate in reachable dependency closure", () => {
   assert.deepEqual(
     inventoryFromFiles(
