@@ -1632,7 +1632,7 @@ let cold_studio_origin t ~navigate =
             Route.equal t.route (Studio { origin = None })
             && Recovery.return_to_origin t.recovery target)
         in
-        if current then navigate Library else Effect.Ignore)
+        if current then navigate Route.Library else Effect.Ignore)
   | _ -> None
 ;;
 
