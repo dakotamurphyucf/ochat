@@ -4,6 +4,30 @@ module Display = Language_highlighting.Highlight_snapshot
 module Native = Gpuio.Editor_document
 module Lexical = Agent_protocol.Authoring.Assistance.Lexical
 
+module Paint = struct
+  module Revision = Gpuio.Text_input.Revision
+
+  type quality =
+    | Preview
+    | Checked
+
+  type t = Revision.t
+
+  let initial = Revision.of_int64 0L |> Or_error.ok_exn
+
+  let admits t ~revision ~quality =
+    let order = Revision.compare revision t in
+    order > 0
+    || (order = 0
+        &&
+        match quality with
+        | Checked -> true
+        | Preview -> false)
+  ;;
+
+  let accepted revision = revision
+end
+
 (* Initial paint is bounded independently of analysis. Use the entire immutable
    source for token boundaries; the scanner stops at the last complete token
    when its work or span budget runs out. *)
@@ -177,4 +201,23 @@ let%test_unit "Studio paints the admitted authored syntax and preserves byte ran
   assert (
     Option.is_none
       (scan (id "agent.chatmd") ~expected_digest:(Some digest) ~contents:text))
+;;
+
+let%test_unit "lexical preview cannot replace accepted paint at the same revision" =
+  let revision next = Gpuio.Text_input.Revision.of_int64 next |> Or_error.ok_exn in
+  let admits paint next quality = Paint.admits paint ~revision:(revision next) ~quality in
+  let accepted next = Paint.accepted (revision next) in
+  assert (not (admits Paint.initial 0L Preview));
+  assert (admits Paint.initial 1L Preview);
+  (* An unavailable placement keeps the previous paint, so its unpainted
+     revision can be seeded when a native attachment becomes available. *)
+  let detached = Paint.initial in
+  assert (admits detached 1L Preview);
+  let partial = accepted 1L in
+  assert (not (admits partial 1L Preview));
+  assert (admits partial 1L Checked);
+  let complete = accepted 1L in
+  assert (not (admits complete 1L Preview));
+  assert (not (admits complete 0L Checked));
+  assert (admits complete 2L Preview)
 ;;

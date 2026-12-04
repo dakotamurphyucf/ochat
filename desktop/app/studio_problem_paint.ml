@@ -104,7 +104,8 @@ let paint t receipt editor ~current =
   match read editor with
   | Some snapshot when current () ->
     (match Analysis.highlights receipt with
-     | Colored { spans; _ } -> replace_layer editor snapshot ~layer:Lexical ~spans
+     | Colored { spans; _ } ->
+       Analysis.Documents.paint_checked_lexical editor.tab snapshot ~current ~spans
      | Plain_at_limit | Unavailable -> ());
     if current ()
     then (

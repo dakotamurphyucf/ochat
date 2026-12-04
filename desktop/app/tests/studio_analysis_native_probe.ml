@@ -86,6 +86,7 @@ let verify app ~clock ~mono ~workspace ~scope ~environment_scope =
   let analysis = Analysis.For_testing.create app ~clock:mono ~after_response in
   let docs = Docs.create app ~clock:mono in
   let current = Var.create (Some scope, 1) in
+  let show_source = Var.create true in
   let read_request () =
     let selected, authority_epoch = Var.get current in
     Option.bind selected ~f:(fun scope ->
@@ -102,10 +103,14 @@ let verify app ~clock ~mono ~workspace ~scope ~environment_scope =
       (fun window graph ->
          let open Cont.Let_syntax in
          let views =
-           let%arr _documents = Docs.changes docs in
-           Docs.mountable_tabs docs
-           |> List.map ~f:(fun tab -> Docs.Tab.id tab, Docs.Tab.document tab)
-           |> Map.of_alist_exn (module Int)
+           let%arr _documents = Docs.changes docs
+           and visible = Var.value show_source in
+           if visible
+           then
+             Docs.mountable_tabs docs
+             |> List.map ~f:(fun tab -> Docs.Tab.id tab, Docs.Tab.document tab)
+             |> Map.of_alist_exn (module Int)
+           else Int.Map.empty
          in
          let config =
            Gpuio.Text_input.Config.create ~mode:Source_code ~label:"Analysis source" ()
@@ -211,9 +216,55 @@ let verify app ~clock ~mono ~workspace ~scope ~environment_scope =
       assert (
         String.equal
           (Eio.Path.load Eio.Path.(directory / "src/main.chatml"))
-          "let main input = Task.pure(`String(Helpers.label))\n")));
+          "let main input = Task.pure(`String(Helpers.label))\n");
+      Docs.select_copy docs (Some 1);
+      Var.set show_source false;
+      let detached =
+        until (fun () ->
+          let snapshot = await (Native.read doc) |> native_ok in
+          Option.some_if
+            (Option.is_none (Value.Snapshot.attachment (Native.Snapshot.value snapshot)))
+            snapshot)
+      in
+      let contents = Value.Contents.of_string clean |> Or_error.ok_exn in
+      let reloaded =
+        await
+          (Native.reload
+             doc
+             ~if_unchanged:(Native.Snapshot.guard detached)
+             ~policy:Discard_local
+             ~contents
+             ~backing:(Option.value_exn (Docs.Tab.local tab) |> Docs.backing))
+        |> native_ok
+      in
+      let value = Native.Snapshot.value reloaded in
+      let revision = Value.Guard.revision (Value.Snapshot.guard value) in
+      assert (Option.is_none (Value.Snapshot.attachment value));
+      ignore
+        (until (fun () ->
+           Option.filter
+             (Docs.Tab.pending_lexical tab)
+             ~f:(Gpuio.Text_input.Revision.equal revision))
+         : Gpuio.Text_input.Revision.t);
+      Var.set show_source true;
+      await
+        (Docs.refresh_lexical docs retained tab ~current:(fun () -> Var.get show_source));
+      let remounted =
+        until (fun () ->
+          let snapshot = await (Native.read doc) |> native_ok |> Native.Snapshot.value in
+          Option.some_if
+            (Option.is_some (Value.Snapshot.attachment snapshot)
+             && Option.is_none (Docs.Tab.pending_lexical tab))
+            snapshot)
+      in
+      assert (
+        Gpuio.Text_input.Revision.equal
+          revision
+          (Value.Guard.revision (Value.Snapshot.guard remounted)));
+      assert (String.equal clean (Value.Contents.text (Value.Snapshot.contents remounted)))));
   printf
     "Mounted GPUIO editor delivered a new exact reply before the old one, changed \
-     environment and withdrew retired evidence.\n\
+     environment, withdrew retired evidence and painted the exact detached reload on \
+     remount.\n\
      %!"
 ;;

@@ -39,6 +39,8 @@ module Tab : sig
   (** Latest observed placement from a native snapshot. A source journal
       interval need not report a remount at the same revision. *)
   val attachment : t -> Gpuio.Editor_document.Attachment.t option
+
+  val pending_lexical : t -> Gpuio.Text_input.Revision.t option
 end
 
 val create : Gpuio_eio.App.t -> clock:_ Eio.Time.Mono.t -> t
@@ -112,6 +114,24 @@ val update_status : t -> Tab.t -> Native.Snapshot.t -> unit
 (** Reconcile an admitted, fresh read with the existing journal observation.
     Use at a known placement boundary, for which the journal has no event. *)
 val observe_snapshot : t -> Tab.t -> Native.Snapshot.t -> unit
+
+(** The source journal does not wake on a same-revision remount. Reconcile a
+    selected tab that still needs lexical paint when its Studio view returns. *)
+val refresh_lexical
+  :  t
+  -> Gpuio_eio.App.Window.t
+  -> Tab.t
+  -> current:(unit -> bool)
+  -> unit Bonsai.Effect.t
+
+(** Send the checked lexical layer with the same acknowledged-paint owner as
+    the local preview. The supplied predicate must still admit the receipt. *)
+val paint_checked_lexical
+  :  Tab.t
+  -> Native.Snapshot.t
+  -> current:(unit -> bool)
+  -> spans:Gpuio.Editor_document.Highlight.Spans.t
+  -> unit
 
 (** Show only the given authorized copy, retaining other drafts. *)
 val select_copy : t -> int option -> unit

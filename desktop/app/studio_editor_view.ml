@@ -770,6 +770,28 @@ let component studio ~window graph =
     | None -> Effect.Ignore
   in
   Cont.Edge.on_change focus ~equal:[%equal: (int * int) option] ~callback:on_focus graph;
+  let lexical_placement =
+    let%arr _documents = Docs.changes docs
+    and _studio = Studio.changes studio in
+    if Studio.visible studio
+    then
+      Option.map (Docs.current docs) ~f:(fun tab ->
+        let detached = Option.is_none (Tab.attachment tab) in
+        Tab.id tab, if detached then Tab.pending_lexical tab else None)
+    else None
+  in
+  let refresh = function
+    | None -> Effect.Ignore
+    | Some (id, _) ->
+      Option.filter (Docs.current docs) ~f:(fun tab -> Int.equal id (Tab.id tab))
+      |> Option.value_map ~default:Effect.Ignore ~f:(fun tab ->
+        Docs.refresh_lexical docs window tab ~current:(fun () -> Studio.visible studio))
+  in
+  Cont.Edge.on_change
+    lexical_placement
+    ~equal:[%equal: (int * Gpuio.Text_input.Revision.t option) option]
+    ~callback:(Cont.return refresh)
+    graph;
   editors
 ;;
 

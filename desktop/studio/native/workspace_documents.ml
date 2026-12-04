@@ -8,6 +8,7 @@ module Effect = Bonsai.Effect
 module Var = Bonsai.Cont.Expert.Var
 module Expected = Sources.A.Context.Expected
 module Preview = Studio_source_highlighting.Source_preview
+module Lexical_paint = Preview.Paint
 module Files = Studio_workspace_files.Workspace_files
 
 let backing observation =
@@ -64,6 +65,8 @@ module Tab = struct
     ; mutable attachment : Value.Attachment.t option
     ; mutable visible : bool
     ; mutable observation : Scope.Task.t option
+    ; lexical_lock : Eio.Mutex.t
+    ; mutable lexical : Lexical_paint.t
     }
 
   let id t = t.id
@@ -75,6 +78,12 @@ module Tab = struct
   let status t = t.status
   let source_guard t = t.source_guard
   let attachment t = t.attachment
+
+  let pending_lexical t =
+    Option.map t.source_guard ~f:Value.Guard.revision
+    |> Option.filter ~f:(fun revision ->
+      Lexical_paint.admits t.lexical ~revision ~quality:Preview)
+  ;;
 end
 
 type close_request =
@@ -303,52 +312,93 @@ let observe_snapshot t (tab : Tab.t) snapshot =
     publish t)
 ;;
 
+let lexical_revision value = Value.Snapshot.guard value |> Value.Guard.revision
+
+let paint_lexical (tab : Tab.t) snapshot ~quality ~current spans =
+  let value = Native.Snapshot.value snapshot in
+  let revision = lexical_revision value in
+  Eio.Mutex.use_rw ~protect:true tab.lexical_lock (fun () ->
+    if
+      current ()
+      && tab.authorized ()
+      && Lexical_paint.admits tab.lexical ~revision ~quality
+      && Option.is_some (Value.Snapshot.attachment value)
+      && Option.is_none (Value.Snapshot.composition value)
+    then (
+      (* A replacement becomes durable in the native draft once acknowledged,
+         including across detach/remount. Serialize both producers through that
+         acknowledgement so a delayed preview cannot overwrite checked paint. *)
+      let settled =
+        match spans () with
+        | None -> true
+        | Some spans ->
+          await_effect
+            (Native.set_highlights
+               tab.document
+               ~if_current:snapshot
+               ~layer:Lexical
+               ~spans)
+          |> Result.is_ok
+      in
+      if settled then tab.lexical <- Lexical_paint.accepted revision))
+;;
+
+let paint_checked_lexical tab snapshot ~current ~spans =
+  paint_lexical tab snapshot ~quality:Checked ~current (fun () -> Some spans)
+;;
+
+let paint_preview tab snapshot ~current =
+  paint_lexical tab snapshot ~quality:Preview ~current (fun () ->
+    let contents =
+      Native.Snapshot.value snapshot |> Value.Snapshot.contents |> Value.Contents.text
+    in
+    Preview.scan (Sources.A.Source.id tab.source) ~expected_digest:None ~contents)
+;;
+
+let refresh_lexical t window (tab : Tab.t) ~current:visible =
+  Effect.of_thunk (fun () ->
+    let current_tab () = visible () && Option.exists (current t) ~f:(phys_equal tab) in
+    let needs_paint () = current_tab () && Option.is_some (Tab.pending_lexical tab) in
+    let rec wait_for_attachment remaining =
+      if needs_paint ()
+      then (
+        match await_effect (Native.read tab.document) with
+        | Ok snapshot when needs_paint () ->
+          let value = Native.Snapshot.value snapshot in
+          if Option.is_some (Value.Snapshot.attachment value)
+          then paint_preview tab snapshot ~current:current_tab
+          else if remaining > 0
+          then (
+            Eio.Time.Mono.sleep t.clock 0.025;
+            wait_for_attachment (remaining - 1))
+        | Ok _ | Error _ -> ())
+    in
+    if needs_paint ()
+    then
+      Scope.start
+        (App.Window.scope window)
+        ~f:(fun () -> wait_for_attachment 20)
+        ~on_result:(fun _ -> Effect.Ignore)
+      |> ignore)
+;;
+
 let observe t (tab : Tab.t) =
-  let rec loop previous_revision =
+  let rec loop () =
     match await_effect (Native.Changes.resnapshot tab.document) with
     | Error _ -> ()
     | Ok snapshot ->
-      let value = Native.Snapshot.value snapshot in
-      let guard = Value.Snapshot.guard value in
-      let revision = Value.Guard.revision guard in
-      let changed =
-        not
-          (Option.exists previous_revision ~f:(Gpuio.Text_input.Revision.equal revision))
-      in
       observe_snapshot t tab snapshot;
       (* The native open already painted revision zero. Later committed edits
          invalidate the native layers and wake this existing source observer.
          No checked-analysis debounce or second journal reader is involved. *)
-      if
-        changed
-        && Int64.(Gpuio.Text_input.Revision.to_int64 revision > 0L)
-        && Option.is_some (Value.Snapshot.attachment value)
-        && Option.is_none (Value.Snapshot.composition value)
-        && tab.authorized ()
-      then (
-        let contents = Value.Contents.text (Value.Snapshot.contents value) in
-        Option.iter
-          (Preview.scan (Sources.A.Source.id tab.source) ~expected_digest:None ~contents)
-          ~f:(fun spans ->
-            ignore
-              (await_effect
-                 (Native.set_highlights
-                    tab.document
-                    ~if_current:snapshot
-                    ~layer:Lexical
-                    ~spans)
-               : (_, _) result)));
+      paint_preview tab snapshot ~current:(fun () -> true);
       (match
          Native.Changes.await tab.document ~after:(Native.Changes.cursor snapshot)
        with
        | Error _ -> ()
-       | Ok (Advanced _ | Resnapshot_required) -> loop (Some revision))
+       | Ok (Advanced _ | Resnapshot_required) -> loop ())
   in
-  Result.ok
-    (Scope.start
-       (App.scope t.app)
-       ~f:(fun () -> loop None)
-       ~on_result:(fun _ -> Effect.Ignore))
+  Result.ok (Scope.start (App.scope t.app) ~f:loop ~on_result:(fun _ -> Effect.Ignore))
 ;;
 
 let invalid_source contents =
@@ -456,6 +506,8 @@ let open_document
             ; attachment = None
             ; visible = true
             ; observation = None
+            ; lexical_lock = Eio.Mutex.create ()
+            ; lexical = Lexical_paint.initial
             }
           in
           t.entries <- Map.set t.entries ~key:serial ~data:tab;
