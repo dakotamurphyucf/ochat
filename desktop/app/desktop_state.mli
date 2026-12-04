@@ -98,6 +98,7 @@ val search_rollup
   :  t
   -> window:Gpuio_eio.App.Window.t
   -> visit:Workbench.Visit.Id.t
+  -> editor:Desktop_library_rollup.Search_editor_id.t
   -> Desktop_library_rollup.view
   -> string
   -> Workbench.action

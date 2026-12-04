@@ -4,6 +4,7 @@ module Authority = Library_service.Scope
 module Search = Aggregate.Search
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
+module Search_editor_id = Unique_id.Int ()
 
 type view =
   | Catalog
@@ -49,6 +50,7 @@ type browsing =
   ; mutable task : Scope.Task.t option
   ; mutable request : unit ref
   ; mutable term : Agent_protocol.Search_term.t option
+  ; mutable search_editor_id : Search_editor_id.t
   ; mutable notice : Agent_protocol.Error.t option
   }
 
@@ -88,6 +90,7 @@ let browsing () =
   ; task = None
   ; request = ref ()
   ; term = None
+  ; search_editor_id = Search_editor_id.create ()
   ; notice = None
   }
 ;;
@@ -115,6 +118,7 @@ let store t = function
   | Attention -> t.attention
 ;;
 
+let search_editor_id t view = (store t view).search_editor_id
 let selected t view = Option.exists t.visible ~f:(equal_view view)
 let workspace t = t.workspace
 
@@ -301,6 +305,7 @@ let select_workspace t (workspace : Aggregate.workspace) ~source =
     t.view_scope <- ref ();
     t.catalog.pages <- [];
     t.catalog.term <- None;
+    t.catalog.search_editor_id <- Search_editor_id.create ();
     t.filter <- All;
     if selected t Catalog then first t Catalog)
 ;;
@@ -320,6 +325,7 @@ let enter t view =
     let state = store t view in
     state.pages <- [];
     state.term <- None;
+    state.search_editor_id <- Search_editor_id.create ();
     first t view)
 ;;
 
@@ -341,6 +347,7 @@ let restore t view (snapshot : snapshot) =
   let state = store t view in
   state.pages <- [];
   state.term <- snapshot.term;
+  state.search_editor_id <- Search_editor_id.create ();
   t.visible <- Some view;
   state.earlier <- [];
   state.restoring <- None;
@@ -376,7 +383,9 @@ let submit ?origin t view raw =
       t.changed ()
     | Ok term ->
       t.selection <- ref ();
-      if Option.is_none origin then t.view_scope <- ref ();
+      (match origin with
+       | None -> t.view_scope <- ref ()
+       | Some _ -> state.search_editor_id <- Search_editor_id.create ());
       state.pages <- [];
       state.term <- term;
       first ?origin t view)

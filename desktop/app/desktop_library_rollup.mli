@@ -9,6 +9,13 @@ type view =
 
 type snapshot
 
+module Search_editor_id : Unique_id.Id
+
+(** Keep the native field, including an unsubmitted draft, across ordinary
+    submissions and page updates. A newly seeded scope or launcher handoff owns
+    a new field. *)
+val search_editor_id : t -> view -> Search_editor_id.t
+
 type presentation =
   { filter : Library_browser.filter
   ; page : Library_aggregate.presentation option

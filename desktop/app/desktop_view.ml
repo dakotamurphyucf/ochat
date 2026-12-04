@@ -67,19 +67,31 @@ let library_searches t window changes graph =
     graph
 ;;
 
+module Rollup = Desktop_library_rollup
+
+module Rollup_search_key = struct
+  module T = struct
+    type t = Workbench.Visit.Id.t * Rollup.Search_editor_id.t
+    [@@deriving compare, sexp_of]
+  end
+
+  include T
+  include Comparator.Make (T)
+end
+
 let rollup_searches t window changes graph =
-  let module Id = Workbench.Visit.Id in
-  let module Rollup = Desktop_library_rollup in
   let scope =
     Cont.map changes ~f:(fun _ ->
       match State.last_route t, State.library_visit t, State.rollup_view t with
-      | Library, Some id, Some view -> Map.singleton (module Id) id view
-      | _ -> Map.empty (module Id))
+      | Library, Some visit, Some view ->
+        let editor = Rollup.search_editor_id (State.rollup t) view in
+        Map.singleton (module Rollup_search_key) (visit, editor) view
+      | _ -> Map.empty (module Rollup_search_key))
   in
   Cont.assoc
-    (module Id)
+    (module Rollup_search_key)
     scope
-    ~f:(fun visit view graph ->
+    ~f:(fun key view graph ->
       let open Cont.Let_syntax in
       let config =
         let%arr view = view in
@@ -95,10 +107,16 @@ let rollup_searches t window changes graph =
         |> Or_error.ok_exn
       in
       let on_submit =
-        let%arr visit = visit
+        let%arr visit, editor = key
         and view = view in
         fun submission ->
-          State.search_rollup t ~window ~visit view (Text.Submission.text submission)
+          State.search_rollup
+            t
+            ~window
+            ~visit
+            ~editor
+            view
+            (Text.Submission.text submission)
       in
       Input.create window ~config ~on_submit graph)
     graph
@@ -633,13 +651,16 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~controls:[]
           |> with_recovery
         | Some view, _ ->
-          let editor = Map.find rollup_search context.visit_id in
-          let text = (Desktop_library_rollup.presentation (State.rollup t) view).term in
+          let rollup = State.rollup t in
+          let id = Rollup.search_editor_id rollup view in
+          let editor = Map.find rollup_search (context.visit_id, id) in
+          let text = (Rollup.presentation rollup view).term in
           let clear_search =
             Option.map editor ~f:(fun input () ->
               let open Effect.Let_syntax in
               let current () =
                 State.library_visit_current t context.visit_id
+                && Rollup.Search_editor_id.equal id (Rollup.search_editor_id rollup view)
                 && Option.exists
                      (State.rollup_view t)
                      ~f:(Desktop_library_rollup.equal_view view)
@@ -657,7 +678,13 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 (match result with
                  | Ok _ when current () ->
                    let%bind () =
-                     State.search_rollup t ~window ~visit:context.visit_id view ""
+                     State.search_rollup
+                       t
+                       ~window
+                       ~visit:context.visit_id
+                       ~editor:id
+                       view
+                       ""
                    in
                    Effect.map (Input.focus input) ~f:ignore
                  | Ok _ | Error _ -> Effect.Ignore))

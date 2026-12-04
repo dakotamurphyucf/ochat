@@ -2381,12 +2381,13 @@ let open_rollup_match t ~window context view item =
     ~permission:None
 ;;
 
-let search_rollup t ~window ~visit view term =
+let search_rollup t ~window ~visit ~editor view term =
   Effect.of_thunk (fun () ->
     if
       Windows.is_current t.windows window
       && library_visit_current t visit
       && Route.equal t.route Library
+      && Rollup.Search_editor_id.equal editor (Rollup.search_editor_id (rollup t) view)
     then Rollup.submit (rollup t) view term)
 ;;
 

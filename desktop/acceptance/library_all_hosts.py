@@ -321,10 +321,18 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                 return f"{query}{frontier['created'].index(id) + 1:02d}"
 
             first = frontier_name(frontier["first"][0])
-            second = frontier_name(frontier["second"][-1])
+            # Aggregate search takes 12 from Alpha's 13-row read. Next shows the
+            # retained 13th match before advancing Alpha's cursor on a later page.
+            second = frontier_name(frontier["second"][2])
+            later = frontier_name(frontier["second"][-1])
             first_result = f"Open session {first} · {ALPHA}"
             second_result = f"Open session {second} · {ALPHA}"
+            later_result = f"Open session {later} · {ALPHA}"
             enter_library("All hosts", field)
+            draft = "unsubmitted Library search"
+            session.set_field(mac, field, "AXTextField", draft)
+            wait(lambda: session.field_equals(mac, field, "AXTextField", draft),
+                 "retained unsubmitted Library search before the launcher handoff")
             launcher.open_launcher(mac, child)
             session.set_field(mac, LAUNCHER, "AXComboBox", query)
             more = "See results and runtime status in Library"
@@ -339,18 +347,27 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             panel_key(mac, session.RETURN)
 
             wait(lambda: not session.find(mac, LAUNCHER, "AXComboBox")
-                 and session.field_equals(mac, field, "AXTextField", query)
-                 and enabled("Next") and enabled(first_result) and not enabled(second_result),
-                 "the same query in Library with a next page")
+                 and session.field_equals(mac, field, "AXTextField", query),
+                 "the launcher query displayed in the Library search field")
+            wait(lambda: enabled("Next") and enabled(first_result) and not enabled(second_result),
+                 "the first authorized results page with a next page")
             capture("launcher-more-library")
             press(mac, child, "Next")
             wait(lambda: session.field_equals(mac, field, "AXTextField", query)
-                 and enabled("Previous") and enabled(second_result) and not enabled(first_result),
+                 and enabled("Previous") and enabled("Next") and enabled(second_result)
+                 and not enabled(first_result) and not enabled(later_result),
                  "new authorized matches on the next Library page with the same query")
             capture("launcher-more-next")
+            press(mac, child, "Next")
+            wait(lambda: session.field_equals(mac, field, "AXTextField", query)
+                 and enabled("Previous") and enabled(later_result)
+                 and not enabled(first_result) and not enabled(second_result),
+                 "the later authorized match after advancing the runtime cursor")
+            capture("launcher-more-later")
             write_json(run / "launcher-overflow.json",
                        {"query": query, "workspaceHost": f"restart.workspace · {ALPHA}",
-                        "firstPageWitness": first, "nextPageWitness": second})
+                        "firstPageWitness": first, "nextPageWitness": second,
+                        "laterPageWitness": later})
 
             enter_library(BETA, "Search this runtime")
             wait(lambda: enabled(GLOBAL_ATTENTION),
