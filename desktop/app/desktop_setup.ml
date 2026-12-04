@@ -12,6 +12,11 @@ type named_catalog =
 
 type submission = unit ref
 
+type review =
+  { submission : submission
+  ; catalog : (Library_chooser.t * Library_chooser.review) option
+  }
+
 type t =
   { intent : New_session.intent
   ; navigate : Workbench.Route.t -> Workbench.action
@@ -48,6 +53,24 @@ let catalog t = t.chooser
 let runtimes t = t.runtimes
 let submission t = t.submission
 let current_submission t submission = phys_equal submission t.submission
+let reviewed_catalog review = review.catalog
+
+let review t =
+  { submission = t.submission
+  ; catalog =
+      Option.map t.chooser ~f:(fun chooser -> chooser, Library_chooser.review chooser)
+  }
+;;
+
+let current_review t (reviewed : review) =
+  current_submission t reviewed.submission
+  && Option.equal
+       (fun (chooser, choices) (previous, expected) ->
+          phys_equal chooser previous && Library_chooser.equal_review choices expected)
+       (review t).catalog
+       reviewed.catalog
+;;
+
 let use_named_receipt t named = t.named_catalog <- Some named
 
 let selection_available t =

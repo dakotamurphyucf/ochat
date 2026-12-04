@@ -438,6 +438,73 @@ let verify_positions sources a b first second ~other_authority ~workspace ~term 
     | _ -> false)
 ;;
 
+let verify_reviewed_creation env ~scope ~inbox ~authority =
+  let module Chooser = Library_chooser in
+  let module Setup = Desktop_setup in
+  let module Effect = Bonsai.Effect in
+  let wait predicate =
+    Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 4. (fun () ->
+      let rec loop () =
+        List.iter (Gpuio_eio.Inbox.take_turn inbox) ~f:(fun callback -> callback ());
+        if not (predicate ())
+        then (
+          Gpuio_eio.Inbox.await inbox;
+          loop ())
+      in
+      loop ())
+  in
+  let chooser =
+    Chooser.create
+      ~scope:authority
+      ~app_scope:scope
+      ~current:live
+      ~changed:ignore
+      ~initial_workspace:No_preference
+  in
+  let form =
+    Setup.create ~intent:Create ~navigate:(fun _ -> Effect.Ignore) ~runtimes:None
+  in
+  Setup.use_catalog form chooser;
+  let page = P.Page.Request.create ~limit:12 () |> ok in
+  let workspace =
+    (Library_service.workspaces authority page |> ok).items
+    |> List.find_exn ~f:(fun offered ->
+      Option.exists (Library_service.Offered.row offered) ~f:(fun row ->
+        String.equal row.name "restart.workspace"))
+  in
+  Chooser.select_workspace chooser workspace |> Effect.Expert.handle;
+  wait (fun () ->
+    Option.exists (Chooser.workspaces chooser).selected ~f:(phys_equal workspace));
+  let prompt () =
+    (Library_service.prompts authority page |> ok).items
+    |> List.find_exn ~f:(fun offered ->
+      Option.exists (Library_service.Offered.row offered) ~f:(fun row ->
+        String.equal row.name "restart.prompt"))
+  in
+  let choose_prompt row =
+    Chooser.select_agent chooser row |> Effect.Expert.handle;
+    wait (fun () -> Option.exists (Chooser.agents chooser).selected ~f:(phys_equal row))
+  in
+  let original = prompt () in
+  choose_prompt original;
+  let reviewed = Setup.review form in
+  let _, review = Setup.reviewed_catalog reviewed |> Option.value_exn in
+  ignore (Chooser.selection chooser review |> ok : Library_service.Selection.t);
+  choose_prompt (prompt ());
+  choose_prompt original;
+  assert (not (Setup.current_review form reviewed));
+  (match Chooser.selection chooser review with
+   | Error error -> assert (P.Error.equal_code error.code Invalid_request)
+   | Ok _ -> failwith "A superseded workspace and agent selection was accepted");
+  let reviewed = Setup.review form in
+  Chooser.move_agents chooser Refresh |> Effect.Expert.handle;
+  assert (not (Setup.current_review form reviewed));
+  choose_prompt original;
+  ignore
+    (Chooser.selection chooser (Chooser.review chooser) |> ok
+     : Library_service.Selection.t)
+;;
+
 let test_peers
       env
       sw
@@ -558,6 +625,7 @@ let test_peers
       assert (phys_equal chosen.scope a_scope && chosen.current ());
       let workspaces = Library_service.workspaces chosen.scope workspaces |> ok in
       assert (not (List.is_empty workspaces.items));
+      verify_reviewed_creation env ~scope ~inbox ~authority:chosen.scope;
       assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
       let sources =
         [ Aggregate.source (Named a) (Some a_scope)

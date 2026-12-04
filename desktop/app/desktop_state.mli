@@ -198,7 +198,7 @@ val pick_definition : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbenc
 val submit_form
   :  t
   -> window:Gpuio_eio.App.Window.t
-  -> Desktop_setup.submission
+  -> Desktop_setup.review
   -> string
   -> Workbench.action
 

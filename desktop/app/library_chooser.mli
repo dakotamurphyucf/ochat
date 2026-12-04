@@ -4,6 +4,7 @@ module P = Agent_protocol
 module S = Library_service
 
 type t
+type review
 
 type initial_workspace =
   | No_preference
@@ -45,5 +46,12 @@ val move_workspaces : t -> Library_pages.direction -> Workbench.action
 val move_agents : t -> Library_pages.direction -> Workbench.action
 val refresh : t -> unit
 
-(** Re-fetch both displayed IDs at submit and compare the displayed revision. *)
-val selection : t -> (S.Selection.t, P.Error.t) Result.t
+(** Identifies the exact local workspace and agent selection, including its
+    lifetime across a replacement, Reset, or deselect/reselect. *)
+val review : t -> review
+
+val equal_review : review -> review -> bool
+
+(** Re-fetch both reviewed IDs and compare the displayed revision. A review
+    superseded before or during that lookup cannot be used. *)
+val selection : t -> review -> (S.Selection.t, P.Error.t) Result.t

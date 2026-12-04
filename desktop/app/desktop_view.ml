@@ -27,7 +27,7 @@ let name_field state window changes graph =
   in
   let on_submit =
     Cont.map changes ~f:(fun _ ->
-      let selection = Option.map (State.form state) ~f:Desktop_setup.submission in
+      let selection = Option.map (State.form state) ~f:Desktop_setup.review in
       fun submission ->
         Option.value_map selection ~default:Effect.Ignore ~f:(fun selection ->
           State.submit_form state ~window selection (Text.Submission.text submission)))
@@ -832,6 +832,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       | None, Some form ->
         let fields = State.form_fields t form in
         let submission = Desktop_setup.submission form in
+        let reviewed = Desktop_setup.review form in
         let runtime_picker =
           Option.map (Desktop_setup.runtimes form) ~f:(fun runtimes ->
             ( Desktop_creation_hosts.config runtimes ~busy:fields.busy
@@ -845,7 +846,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               (fun () ->
                 match fields.intent, fields.checking_creation with
                 | New_session.Create, false -> ignore_result (Input.submit name)
-                | (Connect | Create), _ -> State.submit_form t ~window submission "")
+                | (Connect | Create), _ -> State.submit_form t ~window reviewed "")
           }
         in
         Some

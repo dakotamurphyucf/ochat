@@ -4,6 +4,7 @@ module Controller = Desktop_session.Controller
 
 type t
 type submission
+type review
 
 type named_catalog =
   { profile : Ochat_desktop_hosts.Runtime_profile.t
@@ -37,6 +38,12 @@ val runtimes : t -> Desktop_creation_hosts.t option
 val selection_available : t -> bool
 val submission : t -> submission
 val current_submission : t -> submission -> bool
+
+(** The host and exact chooser state reviewed at native Create/Enter. *)
+val review : t -> review
+
+val current_review : t -> review -> bool
+val reviewed_catalog : review -> (Library_chooser.t * Library_chooser.review) option
 
 (** Retire the old selection before a new chooser starts any catalog reads. *)
 val change_catalog : t -> submission

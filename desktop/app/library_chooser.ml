@@ -19,6 +19,8 @@ type 'a choices =
   ; next : bool
   }
 
+type review = unit ref
+
 type t =
   { scope : S.Scope.t
   ; app_scope : Scope.t
@@ -28,6 +30,7 @@ type t =
   ; agents : P.Prompt.t S.Offered.t Pages.t
   ; mutable workspace : P.Workspace.t S.Offered.t option
   ; mutable agent : P.Prompt.t S.Offered.t option
+  ; mutable review : review
   ; mutable prefer_legacy : bool
   ; recovery : bool
   ; mutable workspace_notice : string option
@@ -37,13 +40,13 @@ let workspace_usable (row : P.Workspace.t) =
   P.Workspace.equal_availability row.availability Available
 ;;
 
-let agent_problem t (row : P.Prompt.t) =
+let agent_problem_for (workspace : P.Workspace.t S.Offered.t option) (row : P.Prompt.t) =
   match row.enabled, row.current_revision, row.availability with
   | false, _, _ -> Some "Disabled on this runtime"
   | _, _, Unavailable { reason } -> Some reason
   | true, None, Available -> Some "No prepared revision"
   | true, Some _, Available ->
-    (match Option.bind t.workspace ~f:S.Offered.row with
+    (match Option.bind workspace ~f:S.Offered.row with
      | None -> Some "Choose the workspace first"
      | Some workspace ->
        if
@@ -53,6 +56,21 @@ let agent_problem t (row : P.Prompt.t) =
            ~equal:P.Id.Workspace_definition.equal
        then None
        else Some "Unavailable for the selected workspace")
+;;
+
+let agent_problem t = agent_problem_for t.workspace
+let review t = t.review
+let equal_review = phys_equal
+
+let set_selection t ~workspace ~agent =
+  if
+    not
+      (Option.equal phys_equal t.workspace workspace
+       && Option.equal phys_equal t.agent agent)
+  then (
+    t.workspace <- workspace;
+    t.agent <- agent;
+    t.review <- ref ())
 ;;
 
 let snapshot pages selected =
@@ -113,8 +131,7 @@ let no_ready_agent t =
 ;;
 
 let clear t error =
-  t.workspace <- None;
-  t.agent <- None;
+  set_selection t ~workspace:None ~agent:None;
   Pages.fence t.workspaces error;
   Pages.fence t.agents error;
   t.changed ()
@@ -130,17 +147,20 @@ let find_ready pages ~f =
 let choose_legacy t =
   if t.prefer_legacy
   then (
-    t.workspace
-    <- Option.first_some
-         t.workspace
-         (find_ready t.workspaces ~f:(fun row ->
-            String.equal row.name "embedded.workspace" && workspace_usable row));
-    t.agent
-    <- Option.first_some
-         t.agent
-         (find_ready t.agents ~f:(fun row ->
-            String.equal row.name "embedded.prompt"
-            && Option.is_none (agent_problem t row))))
+    let workspace =
+      Option.first_some
+        t.workspace
+        (find_ready t.workspaces ~f:(fun row ->
+           String.equal row.name "embedded.workspace" && workspace_usable row))
+    in
+    let agent =
+      Option.first_some
+        t.agent
+        (find_ready t.agents ~f:(fun row ->
+           String.equal row.name "embedded.prompt"
+           && Option.is_none (agent_problem_for workspace row)))
+    in
+    set_selection t ~workspace ~agent)
 ;;
 
 let publish t apply =
@@ -159,10 +179,13 @@ let publish t apply =
     | Error _ -> clear t (P.Error.invalid_request "The app is closing."))
 ;;
 
-let fetch t pages read direction =
+let fetch ?(before_refresh = fun () -> ()) t pages read direction =
   if t.current ()
   then
     Option.iter (Pages.open_page pages direction) ~f:(fun request ->
+      (match direction with
+       | Refresh -> before_refresh ()
+       | First | Previous | Next -> ());
       let f () =
         read t.scope { P.Page.Request.limit = 12; cursor = Pages.cursor request }
       in
@@ -189,8 +212,7 @@ let fetch t pages read direction =
 ;;
 
 let refresh t =
-  t.workspace <- None;
-  t.agent <- None;
+  set_selection t ~workspace:None ~agent:None;
   fetch t t.workspaces S.workspaces First;
   fetch t t.agents S.prompts First
 ;;
@@ -208,7 +230,7 @@ let preselect_original t workspace_id =
           (match result with
            | Ok (Ok offered)
              when Option.exists (S.Offered.row offered) ~f:workspace_usable ->
-             t.workspace <- Some offered
+             set_selection t ~workspace:(Some offered) ~agent:t.agent
            | Ok (Ok _ | Error _) | Error _ -> t.workspace_notice <- Some unavailable);
           t.changed ())))
   in
@@ -239,6 +261,7 @@ let create ~scope ~app_scope ~current ~changed ~initial_workspace =
     ; agents = Pages.create ()
     ; workspace = None
     ; agent = None
+    ; review = ref ()
     ; prefer_legacy
     ; recovery
     ; workspace_notice
@@ -260,11 +283,13 @@ let select_workspace t offered =
       then (
         t.prefer_legacy <- false;
         t.workspace_notice <- None;
-        t.workspace <- Some offered;
-        t.agent
-        <- Option.filter t.agent ~f:(fun offered ->
-             Option.exists (S.Offered.row offered) ~f:(fun row ->
-               Option.is_none (agent_problem t row)));
+        let workspace = Some offered in
+        let agent =
+          Option.filter t.agent ~f:(fun offered ->
+            Option.exists (S.Offered.row offered) ~f:(fun row ->
+              Option.is_none (agent_problem_for workspace row)))
+        in
+        set_selection t ~workspace ~agent;
         t.changed ())))
 ;;
 
@@ -274,38 +299,56 @@ let select_agent t offered =
       if Option.is_none (agent_problem t row)
       then (
         t.prefer_legacy <- false;
-        t.agent <- Some offered;
+        set_selection t ~workspace:t.workspace ~agent:(Some offered);
         t.changed ())))
 ;;
 
 let move_workspaces t direction =
-  Effect.of_thunk (fun () -> fetch t t.workspaces S.workspaces direction)
+  Effect.of_thunk (fun () ->
+    fetch
+      ~before_refresh:(fun () -> set_selection t ~workspace:None ~agent:None)
+      t
+      t.workspaces
+      S.workspaces
+      direction)
 ;;
 
 let move_agents t direction =
-  Effect.of_thunk (fun () -> fetch t t.agents S.prompts direction)
+  Effect.of_thunk (fun () ->
+    fetch
+      ~before_refresh:(fun () -> set_selection t ~workspace:t.workspace ~agent:None)
+      t
+      t.agents
+      S.prompts
+      direction)
 ;;
 
-let selection t =
+let selection t reviewed =
+  let changed () =
+    Error
+      (P.Error.invalid_request
+         "The workspace or agent changed. Review the current selection.")
+  in
   match t.workspace, t.agent with
-  | Some workspace, Some prompt when t.current () && not (creation_denied t) ->
+  | _ when not (equal_review reviewed (review t)) -> changed ()
+  | Some workspace, Some prompt when is_current t ->
     let result = S.Selection.for_create t.scope ~prompt ~workspace in
-    (match result with
-     | Error { P.Error.code = Workspace_not_found | Workspace_unavailable; _ }
-       when t.recovery
-            && t.current ()
-            && Option.exists t.workspace ~f:(phys_equal workspace) ->
-       t.workspace <- None;
-       t.agent <- None;
-       t.workspace_notice
-       <- Some
-            "The selected workspace is unavailable. Choose another workspace on this \
-             runtime.";
-       t.changed ()
-     | Error ({ P.Error.code = Unauthenticated | Permission_denied; _ } as error)
-       when t.recovery && t.current () -> clear t error
-     | _ -> ());
-    result
+    if not (equal_review reviewed (review t))
+    then changed ()
+    else (
+      (match result with
+       | Error { P.Error.code = Workspace_not_found | Workspace_unavailable; _ }
+         when t.recovery && t.current () ->
+         set_selection t ~workspace:None ~agent:None;
+         t.workspace_notice
+         <- Some
+              "The selected workspace is unavailable. Choose another workspace on this \
+               runtime.";
+         t.changed ()
+       | Error ({ P.Error.code = Unauthenticated | Permission_denied; _ } as error)
+         when t.recovery && t.current () -> clear t error
+       | _ -> ());
+      result)
   | _ ->
     Error
       (P.Error.invalid_request

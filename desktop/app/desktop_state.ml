@@ -2911,17 +2911,18 @@ let complete_creation t form = function
     else Effect.Ignore
 ;;
 
-let create_with_host t form ~name host =
+let create_with_host t form reviewed ~name host =
   let source = Local_host.source host in
-  let submission = Setup.submission form in
-  let catalog = Setup.catalog form in
+  let catalog = Setup.reviewed_catalog reviewed in
   let can_dispatch () =
     if
       current_form t form
-      && Setup.current_submission form submission
+      && Setup.current_review form reviewed
       && same host t.host
       && Option.is_some (creation_runtime host)
-    then Option.value_map catalog ~default:(Ok ()) ~f:Library_chooser.check
+    then
+      Option.value_map catalog ~default:(Ok ()) ~f:(fun (chooser, _) ->
+        Library_chooser.check chooser)
     else Error (P.Error.invalid_request "The session form is no longer current.")
   in
   choose
@@ -2935,15 +2936,15 @@ let create_with_host t form ~name host =
       let%bind defaults = Local_host.new_session host ~name in
       let legacy_agent = Local_host.Source.agent_name source in
       let legacy_workspace = Local_host.Source.workspace_name source in
-      match Setup.catalog form with
+      match catalog with
       | None ->
         Ok
           { selection = Controller.Selection.Create defaults
           ; agent = legacy_agent
           ; workspace = legacy_workspace
           }
-      | Some chooser ->
-        let%bind selection = Library_chooser.selection chooser in
+      | Some (chooser, review) ->
+        let%bind selection = Library_chooser.selection chooser review in
         let%bind spec = Library_service.Selection.create_spec selection ~defaults ~name in
         (match Library_service.Selection.subject selection with
          | Ok (New_session { prompt; workspace }) ->
@@ -2998,7 +2999,7 @@ let check_creation t form host pending =
   Effect.Ignore
 ;;
 
-let connect_and_create t form ~name source =
+let connect_and_create t form reviewed ~name source =
   if t.host_opening
   then Effect.Ignore
   else (
@@ -3027,7 +3028,8 @@ let connect_and_create t form ~name source =
             if current_form t form
             then (
               match name with
-              | Some name -> Effect.Expert.handle (create_with_host t form ~name host)
+              | Some name ->
+                Effect.Expert.handle (create_with_host t form reviewed ~name host)
               | None ->
                 t.form <- None;
                 publish t;
@@ -3085,18 +3087,19 @@ let refuse_form t form error =
       publish t))
 ;;
 
-let create_named t form ~window (named : Setup.named_catalog) ~name =
-  Option.iter (Setup.catalog form) ~f:(fun chooser ->
+let create_named t form reviewed ~window (named : Setup.named_catalog) ~name =
+  let still_selected () = named.still_selected () && Setup.current_review form reviewed in
+  Option.iter (Setup.reviewed_catalog reviewed) ~f:(fun (chooser, review) ->
     Setup.set_busy form true;
     publish t;
     run
       t
       ~f:(fun () ->
         let open Result.Let_syntax in
-        let%bind selection = Library_chooser.selection chooser in
+        let%bind selection = Library_chooser.selection chooser review in
         Library_service.Selection.admission selection)
       ~deliver:(fun result ->
-        if not (named.still_selected ())
+        if not (still_selected ())
         then (
           if current_form t form
           then (
@@ -3122,7 +3125,7 @@ let create_named t form ~window (named : Setup.named_catalog) ~name =
               ~principal_id
               ~authentication_kind
               ~subject:(New_session { prompt; workspace; name = Some name })
-              ~still_selected:named.still_selected
+              ~still_selected
               ~navigate:(navigate_from_form t form)
               ~failed:(refuse_form t form)
           | Ok (Error error) -> refuse_form t form error
@@ -3134,24 +3137,24 @@ let create_named t form ~window (named : Setup.named_catalog) ~name =
   Effect.Ignore
 ;;
 
-let submit_form t ~window submission raw_name =
+let submit_form t ~window reviewed raw_name =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match t.form with
        | Some form
          when Windows.is_current t.windows window
-              && Setup.current_submission form submission
+              && Setup.current_review form reviewed
               && Setup.selection_available form
               && not (Setup.busy form || t.selecting) ->
          let proceed_local name =
            match t.host with
            | Some host ->
              (match name with
-              | Some name -> create_with_host t form ~name host
+              | Some name -> create_with_host t form reviewed ~name host
               | None -> dismiss_form t form)
            | None ->
              (match Setup.source form ~env:t.env with
-              | Some (Ok source) -> connect_and_create t form ~name source
+              | Some (Ok source) -> connect_and_create t form reviewed ~name source
               | Some (Error message) ->
                 Setup.set_error form message;
                 publish t;
@@ -3181,7 +3184,7 @@ let submit_form t ~window submission raw_name =
                 ~still_selected:named.still_selected
                 ~navigate:(navigate_from_form t form)
                 ~failed:(refuse_form t form)
-            else with_name (fun name -> create_named t form ~window named ~name)
+            else with_name (fun name -> create_named t form reviewed ~window named ~name)
           | Create, Some _ -> Effect.Ignore
           | Create, None ->
             (match t.host, t.pending_creation with
