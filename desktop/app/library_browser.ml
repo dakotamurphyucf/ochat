@@ -119,7 +119,7 @@ type t =
   { purpose : purpose
   ; mutable scope : view_scope option
   ; mutable change_scope : (unit -> unit) -> unit
-  ; mutable restore_error : P.Error.t option
+  ; mutable restore_error : (snapshot * P.Error.t) option
   }
 
 let create_for purpose =
@@ -151,8 +151,11 @@ let workspace_label ~legacy (workspace : P.Workspace.t) =
 ;;
 
 let snapshot t =
-  Option.map t.scope ~f:(fun scope ->
-    Option.value_or_thunk scope.restoration ~default:(fun () -> snapshot_scope scope))
+  match t.scope with
+  | None -> Option.map t.restore_error ~f:fst
+  | Some scope ->
+    Some
+      (Option.value_or_thunk scope.restoration ~default:(fun () -> snapshot_scope scope))
 ;;
 
 let clear t =
@@ -161,12 +164,12 @@ let clear t =
   t.restore_error <- None
 ;;
 
-let unavailable_restore t error =
+let unavailable_restore t snapshot error =
   clear t;
-  t.restore_error <- Some error
+  t.restore_error <- Some (snapshot, error)
 ;;
 
-let restore_error t = t.restore_error
+let restore_error t = Option.map t.restore_error ~f:snd
 
 let retire_context s =
   s.context_request <- ref ();

@@ -91,7 +91,7 @@ val workspace_label : legacy:legacy_labels option -> P.Workspace.t -> string
 val snapshot_approval : snapshot -> Library_service.Scope.approval
 val set_scope_navigation : t -> ((unit -> unit) -> unit) -> unit
 val navigate_scope : t -> (unit -> unit) -> unit
-val unavailable_restore : t -> P.Error.t -> unit
+val unavailable_restore : t -> snapshot -> P.Error.t -> unit
 val restore_error : t -> P.Error.t option
 
 val select_host

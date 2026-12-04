@@ -284,25 +284,30 @@ let render
              else [ Library_session_rows.table_header () ])
           @ session_rows
         | Browser.Search_page ->
+          let restart_names =
+            state.name_restart
+            ||
+            match state.sessions with
+            | Failed _ -> true
+            | Unloaded | Loading _ | Ready _ -> false
+          in
           [ heading 15. "Session name and tags" ]
           @ page_feedback
               ~empty:"No matching session names or tags on this page."
               state.sessions
           @ session_rows
-          @ (if state.name_restart || state.name_previous || state.name_next
+          @ (if restart_names || state.name_previous || state.name_next
              then
                [ View.row
                    ~style:(style [ Gap (px 7.); Wrap Wrap ])
                    [ button
-                       ~disabled:(not (state.name_restart || state.name_previous))
+                       ~disabled:(not (restart_names || state.name_previous))
                        ~label:
-                         (if state.name_restart
+                         (if restart_names
                           then "First session names"
                           else "Previous session names")
                        (fun () ->
-                          Browser.move_names
-                            t
-                            (if state.name_restart then First else Previous))
+                          Browser.move_names t (if restart_names then First else Previous))
                    ; button
                        ~disabled:(not state.name_next)
                        ~label:"More session names"
