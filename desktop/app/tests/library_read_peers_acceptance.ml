@@ -86,7 +86,9 @@ let start_host env sw ~root ~name scopes =
   let disconnect = ref None in
   let authenticate flow _ =
     Int.incr opened;
-    disconnect := Some (fun () -> Eio.Flow.close flow);
+    (* The server's parked read holds the descriptor until the socket shuts
+       down. Signal EOF to the client and let the server own the close. *)
+    disconnect := Some (fun () -> Eio.Flow.shutdown flow `All);
     Ok (Operator_authorization.trusted_local principal)
   in
   let serve =
