@@ -19,7 +19,7 @@ DRAFT = "<developer>Keep this exact draft.</developer>\n"
 EXTERNAL = "<developer>Written by another editor.</developer>\n"
 FORM_FIELD = "File name"
 FILE_ACTIONS = "File actions"
-RETURN, SAVE, CLOSE, SPACE, KEY_X = 36, 1, 13, 49, 7
+RETURN, SAVE, CLOSE, SPACE, KEY_X, KEY_2 = 36, 1, 13, 49, 7, 19
 
 
 def action(mac, child, label):
@@ -136,20 +136,29 @@ def exercise_source_kinds(mac, child, output, width, workspace):
         wait(lambda: find(mac, f"UTF-8 · {label}", "AXStaticText"), f"{label} status", child)
         paint = check_paint(name, contents, samples)
         evidence[name] = {"language": label, "sha256": digest(path), "glyphColorPixels": paint}
-        if name == "AGENTS.md":
+        if name in ("AGENTS.md", "helpers.py"):
+            token = '"ready"' if name == "helpers.py" else ""
+            offset = contents.index(token) if token else len(contents)
+            replacement = "2" if token else "x"
+            edited = contents[:offset] + replacement + contents[offset + len(token):]
             studio.focus(mac, child, studio.EDITOR, studio.ROLE)
             with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
                 selector = Selection(mac)
-                selector.set(editor, utf16(contents), 0)
-                selector.expect(editor, "", utf16(contents), 0)
-            panel_key(mac, KEY_X)
-            studio.expect_editor(mac, child, contents + "x")
+                start, length = utf16(contents[:offset]), utf16(token)
+                selector.set(editor, start, length)
+                selector.expect(editor, token, start, length)
+            panel_key(mac, KEY_2 if token else KEY_X)
+            studio.expect_editor(mac, child, edited)
+            if token:
+                evidence[name]["editedNumberPixels"] = check_paint("python-edit", edited, [("2", number)])["2"]
             panel_key(mac, studio.UNDO, COMMAND)
             studio.expect_editor(mac, child, contents)
             wait(lambda: find(mac, "Opened source", "AXStaticText"), "clean source after Undo", child)
             close_member(member)
             open_file(mac, child, member, narrow=narrow)
             studio.expect_editor(mac, child, contents)
+            if token:
+                evidence[name]["restoredStringPixels"] = check_paint("python-reopen", contents, [(token, string)])[token]
             assert path.read_bytes() == original
             evidence[name]["editUndoReopen"] = True
         if name != "instructions":
