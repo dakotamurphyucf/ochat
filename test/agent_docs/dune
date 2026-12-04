@@ -34,8 +34,10 @@
   ../../.github/workflows/website.yml
   ../../.github/scripts/desktop-policy.mjs
   ../../.github/scripts/release-gate.mjs
+  ../../.github/tests/desktop-ci.test.mjs
   ../../desktop/README.md
   ../../desktop/pins.json
+  ../../desktop/qualification.py
   ../../desktop/controller/session_controller.mli
   ../../desktop/controller/session_runtime.mli
   ../../desktop/studio/trace_service.mli
