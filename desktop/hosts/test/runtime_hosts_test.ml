@@ -795,6 +795,87 @@ let exercise_borrowed env ~endpoint ~credential ~store ~profile ~replace_approva
          [ No_reset; Before_attach; After_lost_attach; Archived_before_attach ]
          ~f:check_creation_recovery)
       ~f:Fn.id);
+  let check_confirmed_create_prompt_pin () =
+    let module L = P.Session_lifecycle in
+    let module Public = P.Public.Result in
+    let installed_revision = Option.value_exn prompt.current_revision in
+    let reviewed_revision =
+      P.Id.Prompt_revision.of_string "prv_reviewed_before_reload" |> ok
+    in
+    assert (not (P.Id.Prompt_revision.equal reviewed_revision installed_revision));
+    let reviewed = ref false in
+    let created = ref None in
+    let observed_birth = ref false in
+    let attempted_attach = ref false in
+    let check_installed_pin (session : P.Session.t) =
+      assert (Int.equal session.generation 0);
+      assert (
+        Option.equal
+          P.Id.Prompt_revision.equal
+          session.prompt_revision
+          (Some installed_revision))
+    in
+    let intercept (command : P.Command.t) ~forward =
+      match command with
+      | Session_attach _ | Session_attach_observed _ ->
+        attempted_attach := true;
+        Error (P.Error.invalid_request "fixture blocked an unexpected Attach")
+      | _ ->
+        let reply = forward () |> ok in
+        (match command, reply with
+         | Prompt_get _, Public.Non_history result ->
+           (match Public.Non_history.value result with
+            | Prompt_get row ->
+              assert (P.Id.Prompt_definition.equal row.id prompt.id);
+              (* The last catalog read still sees the reviewed pin. Create and
+                 its retained observation come unchanged from the daemon. *)
+              reviewed := true;
+              Public.Non_history.of_internal
+                (Prompt_get { row with current_revision = Some reviewed_revision })
+              |> Result.map ~f:(fun result -> Public.Non_history result)
+            | _ -> failwith "missing prompt catalog read before Create")
+         | Session_create _, Public.Session_create { session; attachment = None; _ } ->
+           assert !reviewed;
+           assert (Option.is_none !created);
+           check_installed_pin session;
+           created
+           := Some
+                (P.Session_ref.create ~server_id:authority.server ~session_id:session.id);
+           Ok reply
+         | Session_get { session_id; _ }, Public.Session_get snapshot ->
+           let fields = P.Public.Snapshot.fields snapshot in
+           let lifecycle = Option.value_exn fields.lifecycle in
+           let expected = L.Observation.expected lifecycle in
+           let original = Option.value_exn !created in
+           check_installed_pin fields.session;
+           assert (P.Id.Session.equal (P.Session_ref.session_id original) session_id);
+           assert (L.Observation.matches_session lifecycle fields.session);
+           assert (P.Session_ref.equal (Expected.reference expected) original);
+           assert (L.Revision.equal (Expected.lifecycle_revision expected) L.Revision.zero);
+           assert (L.Result.Status.equal (L.Observation.status lifecycle) Active);
+           assert (L.Result.Admission.equal (L.Observation.admission lifecycle) Automatic);
+           observed_birth := true;
+           Ok reply
+         | _ -> Ok reply)
+    in
+    with_runtime ~intercept profile ~f:(fun runtime ~selected_connection:_ ->
+      with_controller
+        runtime
+        (Create_verified { spec; prompt_revision = reviewed_revision })
+        ~f:(fun owner _ view ->
+          if !attempted_attach
+          then failwith "Create dispatched Attach for a different prompt revision";
+          match view with
+          | Created_unattached (reference, Some { code = Conflict; retryable = false; _ })
+            ->
+            assert !observed_birth;
+            assert (P.Session_ref.equal reference (Option.value_exn !created));
+            assert (Option.is_some (Controller.creation_requires_selection owner))
+          | _ ->
+            failwith "confirmed Create did not require selection after the pin changed"));
+    print_endline "confirmed named Create refused Attach for a changed prompt revision"
+  in
+  check_confirmed_create_prompt_pin ();
   let expected =
     with_runtime profile ~f:(fun runtime ~selected_connection ->
       let prompt_revision = Option.value_exn prompt.current_revision in
