@@ -1,12 +1,14 @@
 (library
  (name studio_source_highlighting)
- (modules source_highlights)
+ (modules source_highlights source_ink source_preview)
+ (private_modules source_ink)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
   core
   gpuio
   ochat.agent_protocol
   ochat.chatml_source
+  ochat.chatmd_source_input
   ochat.language_highlighting
   studio_analysis_backend)
  (inline_tests)
@@ -72,6 +74,7 @@
   ochat.agent_protocol
   ochat.chatml_source
   ochat.source
+  studio_source_highlighting
   studio_workspace_files
   studio_workspace_sources)
  (preprocess
