@@ -479,6 +479,7 @@ let restore_library t previous =
          | None ->
            Library_browser.unavailable_restore
              t.library
+             snapshot
              (P.Error.invalid_request
                 "The original This Mac runtime is unavailable. Open it or choose another \
                  runtime."))
@@ -2174,6 +2175,7 @@ let bind_window t window =
     retire_view t;
     stop_library_observation t;
     Library_organizer.hide (organizer t);
+    t.requested_catalog <- None;
     Library_history.clear t.library_history;
     Library_browser.set_scope_navigation t.library (fun _ -> ());
     Library_browser.clear t.library;
@@ -2311,7 +2313,12 @@ let connect_and_create t form ~name source =
             t.host <- Some host;
             t.host_opening <- false;
             (match Library_hosts.selection t.library_hosts with
-             | This_mac -> show_local_library t host
+             | This_mac ->
+               let restore =
+                 Option.bind (Library_browser.restore_error t.library) ~f:(fun _ ->
+                   Library_browser.snapshot t.library)
+               in
+               show_local_library ?restore t host
              | Named _ -> ());
             if current_form t form
             then (
