@@ -230,6 +230,22 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                         and not enabled(f"{COLLISION} · {BETA}")
                         and contains(f"{BETA} · This account cannot view pending requests."))
 
+            creation_picker = "Runtime host for new session"
+            press(mac, child, "New session")
+            wait(lambda: session.find(mac, creation_picker, "AXPopUpButton")
+                 and not enabled("Continue"),
+                 "cross-host creation requires an explicit runtime choice")
+            choose(mac, child, creation_picker, BETA)
+            press(mac, child, "Continue")
+            wait(lambda: session.focused(mac, "Session name", "AXTextField")
+                 and session.find(mac, BETA, "AXStaticText") and enabled("Close new session"),
+                 "the standard new-session sheet for the chosen Beta grant")
+            capture("attention-new-session-beta")
+            panel_key(mac, session.KEY_ESCAPE)
+            wait(lambda: not enabled("Close new session") and second_attention_page(),
+                 "cancelling creation returns to the same Attention page")
+            assert arrivals.empty()
+
             in_sidebar(mac, child, "Runtime hosts")
             wait(lambda: enabled("Pair runtime"), "the actual Runtime hosts route")
             in_sidebar(mac, child, "Go back")
@@ -239,6 +255,13 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             wait(lambda: enabled("Pair runtime"), "Forward restores Runtime hosts")
             in_sidebar(mac, child, "Go back")
             wait(second_attention_page, "Back restores the same page after Forward")
+
+            in_sidebar(mac, child, "Sessions")
+            wait(lambda: session.find(mac, "Search all hosts", "AXTextField")
+                 and session.find(mac, "Runtime host", "AXPopUpButton"),
+                 "Sessions leaves Attention for the All hosts overview")
+            in_sidebar(mac, child, "Go back")
+            wait(second_attention_page, "Back restores Attention after explicitly opening Sessions")
 
             press(mac, child, f"{COLLISION} · {ALPHA}")
             wait(lambda: enabled("Deny") and contains(TOOL),
@@ -260,7 +283,8 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             session.set_field(mac, "Search all hosts", "AXTextField", ALPHA_APPROVAL)
             panel_key(mac, session.RETURN)
             alpha_message = f"Open message in {COLLISION} · {ALPHA}"
-            wait(lambda: enabled(alpha_message) and not enabled("Search results")
+            wait(lambda: enabled(alpha_message) and enabled("New session")
+                 and not enabled("Search results")
                  and not enabled(f"Open message in {COLLISION} · {BETA}"),
                  "only Alpha owns the canonical passage across matching names")
             press(mac, child, alpha_message)
@@ -335,5 +359,6 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
         return {"size": list(size), "measuredWindows": windows, "alphaServer": alpha_server,
                 "betaServer": beta_server, "terminal": receipt, "normalExit": True,
                 "restoredSecondAttentionPage": True,
+                "sessionsLeavesAttention": True, "explicitCreationHostAndCancel": True,
                 "retainedBetaApproval": replacement[BETA] == original[BETA],
                 "explicitAlphaRepair": replacement[ALPHA] != original[ALPHA]}

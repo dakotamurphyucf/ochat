@@ -758,6 +758,7 @@ let render
       ~window
       ~extra_overlay
       ~studio_expanded
+      ~open_sessions
       ~launcher_actions
       ~launcher_search
       ~attention
@@ -800,6 +801,10 @@ let render
     ; return_to_origin
     }
   in
+  let navigate_destination = function
+    | Route.Library -> open_sessions context
+    | route -> navigate route
+  in
   let content = render_route context in
   let launcher_actions = launcher_actions ~resources context in
   let toggle () = dispatch (Model.Toggle_sidebar { compact }) in
@@ -821,7 +826,10 @@ let render
         | Library -> [ "1" ]
         | Conversation _ | Selected_conversation _ | Studio _ | Runtime_hosts -> []
       in
-      current (Route.id route), Route.section route, shortcuts, fun () -> navigate route)
+      ( current (Route.id route)
+      , Route.section route
+      , shortcuts
+      , fun () -> navigate_destination route ))
   in
   let controller = Option.map launcher_search ~f:(fun _ -> controller) in
   let observed =
@@ -934,7 +942,7 @@ let render
       layout
       ~drawer
       ~visit_id:model.destination.id
-      ~nav:navigate
+      ~nav:navigate_destination
       ~close:close_overlay
       ~history
   in
@@ -1053,6 +1061,7 @@ let render
 let component
       ?(initial_route = Route.Library)
       ?(on_visit = fun _ ~open_library_scope:_ -> Effect.Ignore)
+      ?(open_sessions = fun context -> context.navigate Library)
       ?(overlay = Cont.return (fun ~layout:_ ~resources:_ -> None))
       ?(studio_expanded = Cont.return false)
       ?launcher_search
@@ -1165,6 +1174,7 @@ let component
       ~app
       ~window
       ~studio_expanded
+      ~open_sessions
       ~launcher_actions
       ~launcher_search
       ~attention

@@ -121,11 +121,14 @@ type slots =
     in that route's surface. A slot with a specific surviving focus target can use
     its widget's public focus controller once mounted. Modal focus restoration
     uses GPUIO's native policy. The Library sidebar slot can dismiss the compact
-    drawer when it selects a scope or opens its own sheet. [studio_expanded] temporarily hides the sidebar
+    drawer when it selects a scope or opens its own sheet. [open_sessions]
+    handles explicit Sessions destination actions, including the shortcut.
+    [studio_expanded] temporarily hides the sidebar
     and its toggle on the Studio route without changing saved sidebar state. *)
 val component
   :  ?initial_route:Route.t
   -> ?on_visit:(Visit.t -> open_library_scope:(unit -> action) -> action)
+  -> ?open_sessions:(context -> action)
   -> ?overlay:
        (layout:Layout.t -> resources:Resources.registered -> action Gpuio.View.t option)
          Bonsai.Cont.t

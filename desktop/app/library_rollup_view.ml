@@ -389,10 +389,9 @@ let render
          (attention || not (String.is_empty model.term))
          (if attention
           then
-            "Needs input", "Pending requests across authorized workspaces", "Needs input"
-          else "Search results", "Conversation and session matches", "Search results"))
-    ~new_session:
-      (if attention || not (String.is_empty model.term) then None else new_session)
+            "Needs input", "Pending requests across authorized workspaces", "New session"
+          else "Search results", "Conversation and session matches", "New session"))
+    ~new_session
     (Option.to_list featured
      @ [ View.row
            ~style:(style [ Gap (px 8.); Align_items Center ])
