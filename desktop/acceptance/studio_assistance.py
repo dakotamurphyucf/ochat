@@ -264,9 +264,26 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     caret(authored_call + 2)
     panel_key(mac, F12)
     wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE), "projected source focus", child)
-    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as node:
-        wait(lambda: selection.read(node) == [authored_declaration, len("decode")],
-             "exact authored declaration projection", child)
+    expected = [authored_declaration, len("decode")]
+    last_range = None
+
+    def at_definition():
+        nonlocal last_range
+        # A native reveal can replace the accessibility element for the editor.
+        # Read the current editor each time, without changing focus or selection.
+        with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as node:
+            if not node or mac.text(node, "AXValue") != DEPENDENCY:
+                return False
+            last_range = selection.read(node)
+            return last_range == expected and mac.text(node, "AXSelectedText") == "decode"
+
+    try:
+        wait(at_definition, "exact authored declaration projection", child)
+    except RuntimeError:
+        write_json(output / "authored-definition-selection.json",
+                   {"call": authored_call, "expected": expected, "observed": last_range,
+                    "focused": session.focused(mac, studio.EDITOR, studio.ROLE)})
+        raise
     screenshot(mac, output / "projected-definition.png", title=TITLE)
     files.editor_text(mac, APPROXIMATE)
     expect_editor(APPROXIMATE)
