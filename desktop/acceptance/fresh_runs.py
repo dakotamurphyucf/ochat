@@ -504,8 +504,8 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             assert not enabled("Allow once")
             capture("foreign-approval")
             session.dock_quit(Mac, binary, child)
-            if enabled("Quit OChat"):
-                click("Quit OChat")
+            wait(lambda: enabled("Quit OChat"), "safe Quit for the retained named parent draft")
+            click("Quit OChat")
             assert child.wait(timeout=25) == 0
         except Exception:
             if child.poll() is None:
