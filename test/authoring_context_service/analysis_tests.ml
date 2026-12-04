@@ -84,6 +84,36 @@ let%test_unit "failed syntax projection stops at first omitted site" =
   [%test_eq: bool] truncated false
 ;;
 
+let project_build_limits () =
+  Chatml_project_build.Limits.create
+    ~max_work_steps:1_000_000
+    ~max_input_bytes:(Some 64_000)
+    ~document:Document_schema.Limits.default
+  |> Or_error.ok_exn
+;;
+
+let analysis_limits () =
+  Analyze.Limits.create
+    ~max_document_bundle_files:4
+    ~max_document_bundle_bytes:2048
+    ~max_parser_work_steps:100_000
+    ~max_diagnostic_work_steps:100_000
+    ~max_selection_rows:32
+    ~max_retained_selection_source_bytes:(16 * 1024 * 1024)
+    ~max_retained_selection_input_bytes:(16 * 1024 * 1024)
+    ~max_selection_work_steps:1_000_000
+  |> Or_error.ok_exn
+;;
+
+let prefix_limits () =
+  Analyze.Prefix_limits.create
+    ~max_document_bundle_files:4
+    ~max_document_bundle_bytes:2048
+    ~max_parser_work_steps:100_000
+    ~max_host_work_steps:100_000
+  |> Or_error.ok_exn
+;;
+
 let analyzer ?(script_selection = None) owner env =
   Analyze.create
     ~owner
@@ -91,31 +121,10 @@ let analyzer ?(script_selection = None) owner env =
     ~document_dir:(Eio.Stdenv.cwd env)
     ~script_selection
     ~project_metadata:None
-    ~project_build_limits:
-      (Chatml_project_build.Limits.create
-         ~max_work_steps:1_000_000
-         ~max_input_bytes:(Some 64_000)
-         ~document:Document_schema.Limits.default
-       |> Or_error.ok_exn)
-    ~limits:
-      (Analyze.Limits.create
-         ~max_document_bundle_files:4
-         ~max_document_bundle_bytes:2048
-         ~max_parser_work_steps:100_000
-         ~max_diagnostic_work_steps:100_000
-         ~max_selection_rows:32
-         ~max_retained_selection_source_bytes:(16 * 1024 * 1024)
-         ~max_retained_selection_input_bytes:(16 * 1024 * 1024)
-         ~max_selection_work_steps:1_000_000
-       |> Or_error.ok_exn)
+    ~project_build_limits:(project_build_limits ())
+    ~limits:(analysis_limits ())
     ~query_limits:(query_limits ())
-    ~prefix_limits:
-      (Analyze.Prefix_limits.create
-         ~max_document_bundle_files:4
-         ~max_document_bundle_bytes:2048
-         ~max_parser_work_steps:100_000
-         ~max_host_work_steps:100_000
-       |> Or_error.ok_exn)
+    ~prefix_limits:(prefix_limits ())
 ;;
 
 let selected_build
@@ -280,9 +289,11 @@ let%expect_test "only a negotiated, exact miss of one configured export offers a
     |}]
 ;;
 
-let%expect_test
-    "navigation is negotiated and preserves discontinuous declaration evidence"
-  =
+let%expect_test "Initialize negotiates navigation and preserves checked site provenance" =
+  let module Support = Agent_server_test_support in
+  let module Daemon = Agent_server.Daemon in
+  let module Policy = Agent_server.Authoring_installation.Host_policy in
+  let module Client = Agent_client.Authoring in
   let compiled = "let main input = let ignored = Imported.value in Task.pure(input)" in
   let authored =
     String.substr_replace_first compiled ~pattern:"main input" ~with_:"main inRAW|put|RAW"
@@ -291,111 +302,212 @@ let%expect_test
     sprintf {|<script id="s" language="chatml" kind="tool">%s</script>|} authored
   in
   let _, selected = selected_build compiled in
-  List.iter [ false; true ] ~f:(fun feature ->
-    let allowed = ref true in
-    let selection =
-      Selection.Policy.create
-        ~select_script:
-          (fun
-            ~original_actor:_ ~actor:_ ~current:_ ~parsed:_ ~declaration:_ ~metadata:_ ->
-          Option.some_if !allowed selected)
+  let allowed = ref true in
+  let selection =
+    Selection.Policy.create
+      ~select_script:
+        (fun
+          ~original_actor:_ ~actor:_ ~current:_ ~parsed:_ ~declaration:_ ~metadata:_ ->
+        Option.some_if !allowed selected)
+  in
+  let qualify connection ~navigation_selected =
+    let core_and_semantic =
+      [ P.Authoring.Features.core; P.Authoring.Features.semantic ]
     in
-    Foundation_tests.with_supplied_owner
-      ~contents
-      ~result_bytes:65_536
-      ~extra_features:
-        (if feature then [ P.Authoring.Features.binding_navigation ] else [])
-      ~analysis_policy:
-        (Service_tests.analysis_policy
-           ~compilation:{ wall_seconds = 10.; max_source_bytes = 512 * 1024 }
-           ())
-      (fun owner actor connection expected env ->
-         let semantic = analyzer ~script_selection:(Some selection) owner env in
-         let evidence, source, compiled_source =
-           match
-             Analyze.analyze
-               semantic
-               ~actor
-               ~connection
-               (A.Analyze.Request.create
-                  ~context:expected
-                  ~target:(A.Target.selected_script "s" |> ok)
-                |> ok)
-             |> ok
-           with
-           | Complete { capture; snapshot; validated_graph; _ } ->
-             (match A.Capture.target capture with
-              | Script_input target ->
-                ( Q.Certified { capture; snapshot; validated_graph }
-                , A.Target.document_source target
-                , A.Target.selected_script_source target )
-              | Project_input -> failwith "selected script lost its source")
-           | _ -> failwith "navigation fixture did not check"
-         in
-         let authored_query pattern skip =
-           Q.Request.create
-             ~evidence
-             ~source
-             ~byte_offset:(String.substr_index_exn contents ~pattern + String.length skip)
-             ~kind:
-               (Navigate
-                  { purpose = Declaration; coordinates = Authored_document; after = None })
-             ~max_items:1
-           |> ok
-         in
-         let authored_use = authored_query "Task.pure(input)" "Task.pure(" in
-         if not feature
-         then (
-           (match Analyze.query semantic ~actor ~connection authored_use with
-            | Error Core_owner.Error.Unselected_feature -> ()
-            | _ -> failwith "unselected navigation feature responded");
-           let legacy =
-             Q.Request.create
-               ~evidence
-               ~source:compiled_source
-               ~byte_offset:
-                 (String.substr_index_exn compiled ~pattern:"Task.pure(input)"
-                  + String.length "Task.pure(")
-               ~kind:References
-               ~max_items:1
-             |> ok
-           in
-           (match Analyze.query semantic ~actor ~connection legacy |> ok |> Q.payload with
-            | References_result (Available { items = [ _ ]; truncated = false }) -> ()
-            | _ -> failwith "legacy point lookup required navigation feature");
-           print_endline "legacy point lookup remains available")
-         else (
-           (match
-              Analyze.query semantic ~actor ~connection authored_use |> ok |> Q.payload
-            with
-            | Navigation_result (Navigation_page { items = [ site ]; next_cursor = None })
-              ->
-              (match A.Site.projection site with
-               | Some (Approximate_declaration _) -> ()
-               | _ -> failwith "discontinuous declaration lost its attribution")
-            | _ -> failwith "expected the compiler-owned parameter declaration");
-           let imported = authored_query "Imported.value" "Imported." in
-           (match
-              Analyze.query semantic ~actor ~connection imported |> ok |> Q.payload
-            with
-            | Navigation_result (Navigation_page { items = [ site ]; next_cursor = None })
-              ->
-              let destination =
-                A.Site.native site |> A.Byte_range.source |> P.Authoring.Source.id
+    let navigation = P.Authoring.Features.binding_navigation in
+    let features =
+      if navigation_selected then navigation :: core_and_semantic else core_and_semantic
+    in
+    let initialized =
+      Agent_client.Session_handle.initialize_with_features
+        connection
+        ~implementation_name:"authoring-navigation-test"
+        ~implementation_version:"1"
+        ~features
+      |> Support.protocol_ok
+    in
+    let has_feature = List.mem initialized.enabled_features ~equal:String.equal in
+    assert (List.for_all core_and_semantic ~f:has_feature);
+    [%test_eq: bool] (has_feature navigation) navigation_selected;
+    let client = Client.create connection |> Support.protocol_ok in
+    let context =
+      P.Authoring.Context.Open_request.create_supplied_document
+        ~member:"draft.chatmd"
+        ~default_environment:None
+        ~contents
+      |> Support.protocol_ok
+      |> Client.open_context client
+      |> Support.protocol_ok
+      |> P.Authoring.Context.Expected.of_view
+    in
+    let analysis =
+      A.Analyze.Request.create
+        ~context
+        ~target:(A.Target.selected_script "s" |> Support.protocol_ok)
+      |> Support.protocol_ok
+    in
+    let evidence, authored_source, compiled_source =
+      match Client.analyze client analysis |> Support.protocol_ok with
+      | Complete { capture; snapshot; validated_graph; _ } ->
+        (match A.Capture.target capture with
+         | Script_input target ->
+           ( Q.Certified { capture; snapshot; validated_graph }
+           , A.Target.document_source target
+           , A.Target.selected_script_source target )
+         | Project_input -> failwith "public Analyze lost its selected script")
+      | _ -> failwith "public Analyze did not obtain checked evidence"
+    in
+    let query_request ~source ~byte_offset kind =
+      Q.Request.create ~evidence ~source ~byte_offset ~kind ~max_items:1
+      |> Support.protocol_ok
+    in
+    let authored_declaration pattern prefix =
+      query_request
+        ~source:authored_source
+        ~byte_offset:(String.substr_index_exn contents ~pattern + String.length prefix)
+        (Navigate { purpose = Declaration; coordinates = Authored_document; after = None })
+    in
+    let use_offset =
+      String.substr_index_exn compiled ~pattern:"Task.pure(input)"
+      + String.length "Task.pure("
+    in
+    (match
+       query_request ~source:compiled_source ~byte_offset:use_offset Q.References
+       |> Client.query_semantics client
+       |> Support.protocol_ok
+       |> Q.payload
+     with
+     | References_result (Available { items = [ reference ]; truncated = false }) ->
+       let native = Q.Item.reference_selection reference |> A.Site.native in
+       assert (P.Authoring.Source.equal (A.Byte_range.source native) compiled_source);
+       [%test_eq: int * int]
+         (A.Byte_range.start_byte native, A.Byte_range.end_byte native)
+         (use_offset, use_offset + String.length "input")
+     | _ -> failwith "legacy References lost the checked use");
+    let parameter = authored_declaration "Task.pure(input)" "Task.pure(" in
+    if navigation_selected
+    then (
+      let one_destination = function
+        | Q.Navigation_result (Navigation_page { items = [ site ]; next_cursor = None })
+          -> site
+        | _ -> failwith "Navigate did not return exactly one checked declaration"
+      in
+      let parameter =
+        Client.query_semantics client parameter
+        |> Support.protocol_ok
+        |> Q.payload
+        |> one_destination
+      in
+      let native = A.Site.native parameter in
+      let start =
+        String.substr_index_exn compiled ~pattern:"main input" + String.length "main "
+      in
+      assert (P.Authoring.Source.equal (A.Byte_range.source native) compiled_source);
+      [%test_eq: int * int]
+        (A.Byte_range.start_byte native, A.Byte_range.end_byte native)
+        (start, start + String.length "input");
+      (match A.Site.projection parameter with
+       | Some (Approximate_declaration _) -> ()
+       | _ -> failwith "discontinuous declaration lost its attribution");
+      let imported = authored_declaration "Imported.value" "Imported." in
+      let destination =
+        Client.query_semantics client imported
+        |> Support.protocol_ok
+        |> Q.payload
+        |> one_destination
+        |> A.Site.native
+      in
+      let source = A.Byte_range.source destination in
+      let id = P.Authoring.Source.id source in
+      [%test_eq: string] (Captured.Id.package_namespace id) "lib";
+      [%test_eq: string] (Captured.Id.relative_path id) "src/util.chatml";
+      let implementation = "let value = 1" in
+      let declaration_start = String.substr_index_exn implementation ~pattern:"value" in
+      assert (
+        Captured.Digest.equal
+          (P.Authoring.Source.digest source)
+          (Captured.Digest.of_contents implementation ~checkpoint:ignore));
+      [%test_eq: int * int]
+        (A.Byte_range.start_byte destination, A.Byte_range.end_byte destination)
+        (declaration_start, declaration_start + String.length "value");
+      allowed := false;
+      (match Client.query_semantics client imported with
+       | Error error ->
+         [%test_eq: P.Authoring.Failure.reason]
+           (P.Authoring.Failure.classify error)
+           Environment_unavailable
+       | Ok _ -> failwith "revoked script navigation returned source evidence");
+      print_endline "selected navigation preserved declarations and current authority")
+    else (
+      (* The typed client rejects this request locally when navigation was not
+         selected. Send it through the initialized connection to test the server. *)
+      (match
+         Agent_client.Connection.request_without_history
+           connection
+           (Authoring (Query parameter))
+       with
+       | Error { code = Method_not_found; message; _ } ->
+         [%test_eq: string] message "authoring method unavailable"
+       | Error error -> raise_s [%sexp (error : P.Error.t)]
+       | Ok _ -> failwith "unselected navigation returned source evidence");
+      print_endline "unselected navigation was unavailable; References worked")
+  in
+  Eio_main.run (fun env ->
+    let root = Support.temporary_root env in
+    let directory = Eio.Path.(env#fs / root) in
+    Exn.protect
+      ~finally:(fun () -> Eio.Path.rmtree directory)
+      ~f:(fun () ->
+        let prompt = "authoring.chatmd" in
+        Eio.Path.save
+          ~create:(`Exclusive 0o600)
+          Eio.Path.(directory / prompt)
+          "<developer>Authoring negotiation fixture.</developer>";
+        let defaults = { Daemon.default_options with startup_mode = Operator_only } in
+        let semantic =
+          Policy.Semantic.create
+            ~script_selection:(Some selection)
+            ~project_metadata:None
+            ~project_build_limits:(project_build_limits ())
+            ~limits:(analysis_limits ())
+            ~prefix_limits:(prefix_limits ())
+            ~query_limits:(query_limits ())
+            ~document_dir:directory
+        in
+        let authoring =
+          Policy.basic_supplied ~initialize_limits:defaults.protocol_limits
+          |> Support.protocol_ok
+          |> Policy.with_semantic ~semantic
+          |> Support.protocol_ok
+        in
+        Eio.Switch.run (fun sw ->
+          let daemon =
+            Daemon.start
+              ~sw
+              ~env
+              ~config:(Support.config root root (Filename.concat root prompt))
+              ~tool_dir:root
+              ~home:root
+              ~process_start_identity:None
+              ~options:{ defaults with authoring = Some authoring }
+              ()
+            |> Support.protocol_ok
+          in
+          Exn.protect
+            ~finally:(fun () -> Daemon.shutdown daemon |> Support.protocol_ok)
+            ~f:(fun () ->
+              let principal =
+                Support.principal_with_scopes "pri_authoring_navigation" P.Scope.Set.empty
               in
-              [%test_eq: string] (Captured.Id.package_namespace destination) "lib";
-              [%test_eq: string] (Captured.Id.relative_path destination) "src/util.chatml"
-            | _ -> failwith "expected the checked imported member declaration");
-           allowed := false;
-           (match Analyze.query semantic ~actor ~connection imported with
-            | Error Core_owner.Error.Selection_unavailable -> ()
-            | _ -> failwith "revoked script navigation returned source evidence");
-           print_endline
-             "approximate authored declaration, checked import, and selection revocation")));
+              List.iter [ false; true ] ~f:(fun navigation_selected ->
+                let connection = Support.connection daemon principal in
+                Exn.protect
+                  ~finally:(fun () -> Agent_client.Connection.close connection)
+                  ~f:(fun () -> qualify connection ~navigation_selected))))));
   [%expect
     {|
-    legacy point lookup remains available
-    approximate authored declaration, checked import, and selection revocation
+    unselected navigation was unavailable; References worked
+    selected navigation preserved declarations and current authority
     |}]
 ;;
 

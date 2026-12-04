@@ -1668,7 +1668,9 @@ let%test_unit "host root read is fresh while project context remains captured" =
                    && ((not !revoke_on_final_check) || !selection_calls = 1)
                  then
                    Some
-                     (if String.equal script_id "lib:t" then selected_second else selected)
+                     (match script_id with
+                      | "lib:t" | "lib:external" -> selected_second
+                      | _ -> selected)
                  else None)
            in
            let selected_analyze_with_rows
@@ -2304,7 +2306,10 @@ let%test_unit "host root read is fresh while project context remains captured" =
               </script>\n\
               <script id=\"u\" language=\"chatml\" kind=\"tool\" \
               project=\"./missing.json\">let main input = Task.pure(input)\n\
-              </script>"
+              </script>\n\
+              <script id=\"external\" language=\"chatml\" kind=\"tool\" \
+              src=\"second.chatml\" project=\"./second.project.json\" \
+              environment=\"other\"/>"
            in
            Eio.Path.save
              ~create:(`Or_truncate 0o600)
@@ -2383,7 +2388,7 @@ let%test_unit "host root read is fresh while project context remains captured" =
                 ~expected:imported_expected
                 ~checkpoint:ignore
             with
-            | Ok state -> [%test_eq: int] state.selection_rows 3
+            | Ok state -> [%test_eq: int] state.selection_rows 4
             | Error _ -> failwith "imported declaration rows unavailable");
            let imported_offset =
              String.substr_index_exn imported_part ~pattern:"Task.pure(input)"
@@ -2569,6 +2574,84 @@ let%test_unit "host root read is fresh while project context remains captured" =
                     failwith "second selected project lost imported authored provenance")
                | _ -> failwith "second selected environment lost its checked reference")
             | Error _ -> failwith "second selected environment query failed");
+           let module A = P.Authoring.Analysis in
+           let external_request =
+             A.Analyze.Request.create
+               ~context:imported_expected
+               ~target:(A.Target.selected_script "lib:external" |> ok)
+             |> ok
+           in
+           let external_capture, external_snapshot, external_graph =
+             match
+               S.Semantic.analyze selected_analyze ~actor ~connection external_request
+             with
+             | Ok (A.Analyze.Complete { capture; snapshot; validated_graph; _ }) ->
+               capture, snapshot, validated_graph
+             | Ok result -> failwith (Sexp.to_string_hum (A.Analyze.sexp_of_t result))
+             | Error error ->
+               failwith (P.Error.code_to_string (S.Error.to_protocol error).code)
+           in
+           let external_source =
+             match A.Capture.target external_capture with
+             | Script_input target -> A.Target.selected_script_source target
+             | Project_input -> failwith "external capture lost its script target"
+           in
+           let declaration_start =
+             String.substr_index_exn second_body ~pattern:"main input"
+             + String.length "main "
+           in
+           let declaration_end = declaration_start + String.length "input" in
+           let body_digest =
+             Chatml_source.Digest.of_contents second_body ~checkpoint:ignore
+           in
+           let external_navigation =
+             Q.Request.create
+               ~evidence:
+                 (Q.Certified
+                    { capture = external_capture
+                    ; snapshot = external_snapshot
+                    ; validated_graph = external_graph
+                    })
+               ~source:external_source
+               ~byte_offset:
+                 (String.substr_index_exn second_body ~pattern:"Task.pure(input)"
+                  + String.length "Task.pure(")
+               ~kind:
+                 (Navigate
+                    { purpose = Declaration; coordinates = Compiled_source; after = None })
+               ~max_items:1
+             |> ok
+           in
+           (match
+              S.Semantic.query selected_analyze ~actor ~connection external_navigation
+              |> ok
+              |> Q.payload
+            with
+            | Navigation_result (Navigation_page { items = [ site ]; next_cursor = None })
+              ->
+              let native = A.Site.native site in
+              let source = A.Byte_range.source native in
+              assert (P.Authoring.Source.equal source external_source);
+              [%test_eq: string]
+                (Chatml_source.Id.relative_path (P.Authoring.Source.id source))
+                "second.chatml";
+              assert (
+                Chatml_source.Digest.equal (P.Authoring.Source.digest source) body_digest);
+              [%test_eq: int * int]
+                (A.Byte_range.start_byte native, A.Byte_range.end_byte native)
+                (declaration_start, declaration_end);
+              (match A.Site.projection site with
+               | Some
+                   (External_origin
+                      { member; body_digest = actual_digest; start_byte; end_byte }) ->
+                 [%test_eq: string] member "second.chatml";
+                 assert (Chatml_source.Digest.equal actual_digest body_digest);
+                 [%test_eq: int * int]
+                   (start_byte, end_byte)
+                   (declaration_start, declaration_end)
+               | None | Some (Authored_exact _ | Approximate_declaration _) ->
+                 failwith "external declaration lost its original member provenance")
+            | _ -> failwith "external use did not resolve to exactly one declaration");
            (match
               S.Semantic.analyze
                 selected_analyze
