@@ -25,6 +25,8 @@ SOURCE_READ = "authoring.source.read"
 SCRIPT_ANALYSIS = "authoring.analysis"
 QUERY = "authoring.query"
 TRACE_PAGE = "developer.trace.page"
+TESTING_SUBMIT = "developer.submit"
+TESTING_OBSERVE = "developer.observe"
 EXTERNAL_SCRIPT = "external-authoring.chatml"
 SCRIPT_ENVIRONMENTS = {"embedded": "embedded-review", "external": "external-review"}
 TASK_RECEIPTS = ("developer.repl.task.submit", "developer.repl.task.await_terminal")
@@ -216,7 +218,7 @@ class AuthoringWire:
         bundle_methods = (publication.BEGIN, publication.READ_BEGIN, publication.COMMIT,
                           publication.STATUS)
         observed = (*bundle_methods, CONTEXT_OPEN, HOST_READ, SOURCE_READ, SCRIPT_ANALYSIS,
-                    QUERY, TRACE_PAGE, *TASK_RECEIPTS)
+                    QUERY, TRACE_PAGE, TESTING_SUBMIT, TESTING_OBSERVE, *TASK_RECEIPTS)
         if method in observed:
             reply = json.loads(encoded)
             result = reply.get("result") or {}
@@ -302,6 +304,31 @@ class AuthoringWire:
                     navigation = payload["result"]
                     report["purpose"] = kind["purpose"]
                     report["sites"] = navigation["page"]["items"] if navigation["status"] == "available" else []
+            elif method in (TESTING_SUBMIT, TESTING_OBSERVE):
+                command = result if method == TESTING_SUBMIT else result.get("view")
+                if not command:
+                    return encoded
+                owner = command["owner"]
+                lookup = {"run_id": owner["run_id"], "key": command["key"]}
+                assert all(params[field] == value for field, value in lookup.items())
+                report = {"command": command["command_id"], "lookup": lookup, "owner": owner,
+                          "kind": command["kind"], "submission": command["request_fingerprint"],
+                          "capture": command["capture_fingerprint"]}
+                if method == TESTING_SUBMIT:
+                    assert params["kind"] == command["kind"]
+                    report["route"] = params["route"]
+                    report["target"] = (params["target"], params["entrypoint"])
+                    report["input"] = capture_digest({"input": params["input"],
+                                                      "fixtures": params.get("fixtures")})
+                phase = command["phase"]
+                if phase["state"] == "terminal":
+                    receipt = phase["receipt"]
+                    assert receipt["kind"] == command["kind"]
+                    report["state"] = receipt["state"]
+                    report["outcome"] = (receipt.get("outcome") or {}).get("kind")
+                    if command["kind"] == "fixture_run" and report["outcome"] == "succeeded":
+                        report["value"] = capture_digest(receipt["outcome"]["value"])
+                        report["graph"] = receipt["graph_fingerprint"]
             elif method in TASK_RECEIPTS and result:
                 report = {"command": result["command_id"], "key": result["key"],
                           "run": result["owner"]["run_id"],
@@ -465,7 +492,39 @@ class AuthoringWire:
                                        "start_byte": start, "end_byte": end}, site
         return {**query, "root": checked["root"]}
 
-    def trace(self, kind, label):
+    def testing_receipt(self, kind, basis, *, after, fixture_input=None):
+        submits = self.reports(TESTING_SUBMIT, after=after)
+        if not submits:
+            return None
+        submit, = submits
+        assert submit["kind"] == kind and submit["target"] == ("one_off_v1", "main")
+        route = submit["route"]
+        assert route["kind"] == "authoring_project"
+        expected = route["expected"]
+        assert expected["basis_fingerprint"] == basis and expected["generation"] == 0
+        host = expected["host"]
+        assert (submit["owner"]["host_id"], submit["owner"]["principal_id"]) == (host, PRINCIPAL)
+        published = [row["published"] for method in (publication.COMMIT, publication.STATUS)
+                     for row in self.reports(method) if row["published"]]
+        assert published and all(row == published[0] for row in published)
+        origin = {"kind": "uploaded_project", "bundle": published[0]["bundle_id"]}
+        assert published[0]["owner"] == {"host": host, "principal": PRINCIPAL}
+        assert any(row["expected"] == expected and row["origin"] == origin and row["environment"] == "default"
+                   for row in self.reports(CONTEXT_OPEN))
+        assert submit["input"] == capture_digest(fixture_input or {"input": None, "fixtures": None})
+        for row in [submit, *self.reports(TESTING_OBSERVE, after=after)]:
+            if row["lookup"] != submit["lookup"] or "state" not in row:
+                continue
+            assert all(row[field] == submit[field] for field in ("command", "owner", "kind", "submission", "capture"))
+            if kind == "check":
+                assert row["state"] == "ready", row
+            else:
+                assert (row["state"], row["outcome"], row.get("value")) == (
+                    "completed", "succeeded", capture_digest("Saved dependency π")), row
+            return {**submit, **row}
+        return None
+
+    def trace(self, kind, label, *, fixture=None):
         locator_kind = {"Fixture": "command", "Statement": "repl_statement", "Task": "repl_task"}[kind]
         traces = [row for row in self.reports(TRACE_PAGE)
                   if row["locator"]["kind"] == locator_kind]
@@ -473,6 +532,11 @@ class AuthoringWire:
         row = traces[-1]
         assert row["state"]["kind"] == "complete", row["state"]
         assert row["state"]["terminal"]["disposition"]["kind"] == "succeeded"
+        if kind == "Fixture":
+            assert row["locator"]["lookup"] == fixture["lookup"]
+            assert row["header"]["submission_fingerprint"] == fixture["submission"]
+            assert row["header"]["graph_fingerprint"] == fixture["graph"]
+            assert label.startswith(sha256(fixture["command"].encode()).hexdigest()[:8] + " · Fixture · ")
         if kind == "Statement":
             key = row["locator"]["key"].encode("utf-8")
             assert label.startswith(sha256(key).hexdigest()[:8] + " · Statement · ")

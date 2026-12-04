@@ -56,8 +56,8 @@ def runtime_footer(mac, label):
         return visit(window, y + height)
 
 
-def receipt_label(mac, fragment):
-    with session.retained(mac, mac.find(TITLE, fragment, "AXStaticText", contains=True)) as node:
+def receipt_label(mac, fragment, *, contains=True):
+    with session.retained(mac, mac.find(TITLE, fragment, "AXStaticText", contains=contains)) as node:
         if node:
             return {attribute: (mac.text(node, attribute) or "")[:320]
                     for attribute in ("AXTitle", "AXValue", "AXDescription", "AXHelp")}
@@ -78,17 +78,22 @@ def receipt_sheet(mac):
     return (command, basis) if command and basis else None
 
 
-def receipt_row(mac, basis):
+def receipt_row(mac, basis, *, command=None):
     prefix = f"{basis[:12]} · "
-    label = receipt_label(mac, prefix)
+    # The published capture caption also contains this prefix. Use the exact
+    # abbreviated label when the authenticated host supplied the command ID.
+    fragment = prefix + command[:12] if command is not None else prefix
+    label = receipt_label(mac, fragment, contains=command is None)
     # AccessKit projects descriptions as AXHelp on macOS. The title/value
     # contains the short visible label, which must agree with the full ID.
     help_id = RECEIPT_ID.fullmatch(label.get("AXHelp", ""))
     if help_id:
-        command = help_id[1]
-        if any(label.get(attribute) == prefix + command[:12]
-               for attribute in ("AXTitle", "AXValue", "AXDescription")):
-            return command
+        observed = help_id[1]
+        visible = prefix + observed[:12]
+        if (command is None or command == observed) and any(
+            label.get(attribute) == visible for attribute in ("AXTitle", "AXValue", "AXDescription")
+        ):
+            return observed
     return None
 
 

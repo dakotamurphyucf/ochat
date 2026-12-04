@@ -1,6 +1,7 @@
 """Checked source and working-copy steps for a single installed Studio run."""
 
 from hashlib import sha256
+import json
 from pathlib import Path
 from time import monotonic
 
@@ -341,7 +342,9 @@ def local_edits(mac, child, output, width, workspace):
 
 
 def verify_published_runs(mac, child, output, local, wire):
+    from contextlib import suppress
     from test_canvas import screenshot
+    from test_gallery import element_rect
     from test_macos_text_selection import Selection, utf16
 
     word = "Imported"
@@ -353,11 +356,15 @@ def verify_published_runs(mac, child, output, local, wire):
     library.press(mac, child, "Run & test")
     wait(lambda: session.enabled_button(mac, "Run check")
          and find(mac, "Draft edits excluded"), "published capture Check with a newer draft", child)
+    before_check = wire.mark()
     library.press(mac, child, "Run check")
     wait(lambda: session.enabled_button(mac, "View receipt") and find(mac, "Passed"),
          "the real compiler receipt", child)
     library.press(mac, child, "View receipt")
     check, basis = wait(lambda: testing.receipt_sheet(mac), "the exact Check receipt and revision", child)
+    checked = wait(lambda: wire.testing_receipt("check", basis, after=before_check),
+                   "the terminal Check for the verified publication", child)
+    assert checked["command"] == check
     assert find(mac, "Check receipt") and not session.enabled_button(mac, "View trace")
     screenshot(mac, output / "check.png", title=TITLE)
     library.press(mac, child, "Done")
@@ -369,13 +376,43 @@ def verify_published_runs(mac, child, output, local, wire):
     wait(lambda: session.field_equals(mac, testing.INPUT, "AXTextArea", testing.FIXTURE_INPUT),
          "the deterministic fixture input", child)
     library.press(mac, child, "Apply input")
+    before_fixture = wire.mark()
     library.press(mac, child, "Run fixture")
+    fixture_input = json.loads(testing.FIXTURE_INPUT)
+    execution = wait(lambda: wire.testing_receipt("fixture_run", basis, after=before_fixture,
+                                                 fixture_input=fixture_input),
+                     "the terminal Fixture for the verified publication", child)
+    fixture = execution["command"]
+    assert fixture != check and execution["route"] == checked["route"]
 
-    def fixture_receipt():
-        receipt = testing.receipt_row(mac, basis)
-        return receipt if receipt and receipt != check and find(mac, "Passed") else None
+    wait(lambda: session.enabled_button(mac, "View trace"), "the Fixture result action", child)
+    with session.retained(mac, mac.wait_find(TITLE, "View trace", "AXButton")) as action:
+        with suppress(RuntimeError):
+            mac.perform(action, "AXScrollToVisible")
+    # The compact dock has its own scroll viewport below the fixed tab strip.
+    with session.retained(mac, mac.window(TITLE)) as window:
+        x, y, width, height = element_rect(mac, window)
+    with session.retained(mac, mac.wait_find(TITLE, "Hide developer panel", "AXButton")) as toggle:
+        _, top, _, toggle_height = element_rect(mac, toggle)
+    dock_top = top + toggle_height
+    dock_bottom = y + height - (26 if width <= 660 else 28)
+    scroll_point = (x + width / 2, (dock_top + dock_bottom) / 2)
 
-    fixture = wait(fixture_receipt, "a separate Fixture receipt for the same published basis", child)
+    def visible_trace_action():
+        with session.retained(mac, mac.find(TITLE, "View trace", "AXButton")) as action:
+            if not action:
+                return False
+            _, top, _, height = element_rect(mac, action)
+        return dock_top <= top and top + height <= dock_bottom and height >= 24
+
+    for _ in range(5):
+        if visible_trace_action():
+            break
+        session.scroll_owned(mac, scroll_point, -80)
+    wait(visible_trace_action, "the revealed Fixture action inside the developer dock", child)
+    wait(lambda: testing.receipt_row(mac, basis, command=fixture) == fixture and find(mac, "Passed"),
+         "the separate matching native Fixture result", child)
+    screenshot(mac, output / "fixture-result.png", title=TITLE)
     library.press(mac, child, "View trace")
     badge = sha256(fixture.encode("utf-8")).hexdigest()[:8]
     label = f"{badge} · Fixture · {basis[:8]}"
@@ -388,7 +425,7 @@ def verify_published_runs(mac, child, output, local, wire):
     screenshot(mac, output / "fixture-trace.png", title=TITLE)
     for page_number in range(1, 9):
         wait(lambda: find(mac, f"Page {page_number}"), "the mounted Fixture trace page", child)
-        wire_trace = wire.trace("Fixture", label)
+        wire_trace = wire.trace("Fixture", label, fixture=execution)
         sites = [site for site in wire_trace["sites"] if site["source"]["member"] == publication.ROOT]
         if sites:
             break
@@ -409,7 +446,8 @@ def verify_published_runs(mac, child, output, local, wire):
               f"{site['start_byte']}–{site['end_byte']}")
     assert session.transcript_contains(mac, intent)
     reads = wire.reports(SOURCE_READ)[previous_reads:]
-    assert any(read["source"] == site["source"] and read["digest"] == site["digest"]
+    assert any(read["context"] == execution["route"]["expected"]
+               and read["source"] == site["source"] and read["digest"] == site["digest"]
                and read["bytes"] == len(saved) for read in reads)
     screenshot(mac, output / "exact-captured-source.png", title=TITLE)
     library.press(mac, child, "Done")
@@ -419,6 +457,7 @@ def verify_published_runs(mac, child, output, local, wire):
     with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
         overlay_selection = selector.expect(editor, word, start, utf16(word))
         overlay = sha256(mac.text(editor, "AXValue").encode("utf-8")).hexdigest()
+    assert saved_file.read_bytes() == saved
     assert overlay != site["digest"]
     return {"check": check, "fixture": fixture, "basis": basis, "overlaySha256": overlay,
             "overlaySelection": overlay_selection, "fixtureTrace": wire_trace, "exactSource": site}
