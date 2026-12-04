@@ -271,7 +271,7 @@ let with_reconciled_close host service connection f =
 
 let verify env ~root =
   Eio.Switch.run (fun sw ->
-    F.with_host ~repl:true ~source:Fixture.source ~sw ~env ~root ~live:false (fun host ->
+    F.with_host ~repl:true ~source:Fixture.source ~sw ~env ~root ~live:true (fun host ->
       let delivered = ref [] in
       let wait_for = ref None in
       let drop = ref false in
@@ -661,7 +661,7 @@ let native ~root ~width ~height ~resources =
           ~sw
           ~env
           ~root
-          ~live:false
+          ~live:true
           (fun host ->
              let connection = Fixture.connect host in
              close connection (fun () ->
