@@ -79,6 +79,11 @@ type t =
       -> current:(unit -> bool)
       -> byte_offset:int
       -> (symbol option, Agent_protocol.Error.t) result
+  ; hover :
+      Analysis.request
+      -> current:(unit -> bool)
+      -> byte_offset:int
+      -> (Values.hover option, Agent_protocol.Error.t) result
   ; navigation :
       Analysis.request
       -> current:(unit -> bool)
@@ -168,18 +173,34 @@ let create studio ~window ~clock analysis =
         let%map answer = Service.complete source ~byte_offset ~max_items:16 in
         Values.completions ~source:metadata answer)
   in
-  let information input ~current ~byte_offset =
+  let with_checked input ~current ~f =
     Analysis.with_source ~clock input ~current ~f:(fun source ->
       let open Result.Let_syntax in
       let%bind checked = Service.check source in
       match checked with
       | None -> Ok None
-      | Some checked ->
-        let%map selected = Service.type_at checked ~byte_offset in
-        (match selected with
-         | Some (Selected display) ->
-           Some { display; environment = Service.environment checked }
-         | Some (Missing _ | Ambiguous _) | None -> None))
+      | Some checked -> f source checked)
+  in
+  let information input ~current ~byte_offset =
+    with_checked input ~current ~f:(fun _ checked ->
+      let open Result.Let_syntax in
+      let%map selected = Service.type_at checked ~byte_offset in
+      match selected with
+      | Some (Selected display) ->
+        Some { display; environment = Service.environment checked }
+      | Some (Missing _ | Ambiguous _) | None -> None)
+  in
+  let hover input ~current ~byte_offset =
+    with_checked input ~current ~f:(fun source checked ->
+      let open Result.Let_syntax in
+      let%map hovered = Service.hover_at checked ~byte_offset in
+      Option.bind hovered ~f:(fun (display, occurrence) ->
+        Values.hover
+          ~source:(Service.source source)
+          ~byte_offset
+          ~occurrence
+          ~environment:(Service.environment checked)
+          display))
   in
   let navigation input ~current ~byte_offset ~references =
     Analysis.with_source ~clock input ~current ~f:(fun source ->
@@ -192,6 +213,7 @@ let create studio ~window ~clock analysis =
   ; pause_mount = (fun () -> Eio.Time.Mono.sleep clock 0.025)
   ; complete
   ; information
+  ; hover
   ; navigation
   ; message = Var.create None
   ; popover = Var.create None
@@ -398,37 +420,28 @@ let query t placement request intent ~pointer =
          tell (error_message error)
        | Ok (Values.Candidates _) -> ())
     | Command Symbol_information ->
-      (match t.information placement.request ~current ~byte_offset with
-       | Ok (Some symbol) when current () && Option.is_none pointer ->
-         show (Symbol symbol)
-       | Ok (Some symbol) when current () ->
-         let anchor =
-           Option.bind pointer ~f:(fun offset ->
-             Assistance.Range.create ~byte_start:offset ~byte_end:offset |> Result.ok)
-           |> Option.value_map ~default:Gpuio.Editor_anchor.Target.Caret ~f:(fun range ->
-             Gpuio.Editor_anchor.Target.Range range)
-         in
-         (match Values.information ~environment:symbol.environment symbol.display with
-          | Some information ->
+      (match pointer with
+       | None ->
+         (match t.information placement.request ~current ~byte_offset with
+          | Ok (Some symbol) when current () -> show (Symbol symbol)
+          | Ok (Some _) -> ()
+          | Ok None ->
+            release ();
+            tell (Some "Place the caret on a checked symbol to show its type.")
+          | Error error ->
+            release ();
+            tell (error_message error))
+       | Some _ ->
+         (match t.hover placement.request ~current ~byte_offset with
+          | Ok (Some { anchor; content }) when current () ->
             (match
                await
-                 (Native.Information.present
-                    native
-                    ~if_current:request
-                    ~anchor
-                    information)
+                 (Native.Information.present native ~if_current:request ~anchor content)
              with
              | Ok _ when current () -> placement.offered <- true
              | Ok _ | Error _ -> ())
-          | None -> release ())
-       | Ok None ->
-         release ();
-         if Option.is_none pointer
-         then tell (Some "Place the caret on a checked symbol to show its type.")
-       | Error error ->
-         release ();
-         if Option.is_none pointer then tell (error_message error)
-       | Ok (Some _) -> ())
+          | Ok (Some _) -> ()
+          | Ok None | Error _ -> release ()))
     | Command Go_to_definition ->
       (match t.navigation placement.request ~current ~byte_offset ~references:false with
        | Ok (Definition destination) when current () -> reveal Definition destination

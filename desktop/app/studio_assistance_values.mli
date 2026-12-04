@@ -15,9 +15,17 @@ val members
   -> Studio_analysis_backend.Analysis_service.Assistance.member list
   -> completions
 
-(** The service currently supplies a checked type display. No active argument is
-    constructed by the desktop without actual compiler evidence. *)
-val information
-  :  environment:string
+type hover = private
+  { anchor : Gpuio.Editor_anchor.Target.t
+  ; content : Gpuio.Editor_information.t
+  }
+
+(** Native pointer hover requires an exact, nonempty occurrence containing the
+    original pointer byte. [display] is checked text, including function types. *)
+val hover
+  :  source:A.Source.t
+  -> byte_offset:int
+  -> occurrence:A.Analysis.Byte_range.t
+  -> environment:string
   -> A.Analysis.Query.Display.t
-  -> Gpuio.Editor_information.t option
+  -> hover option

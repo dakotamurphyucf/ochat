@@ -153,6 +153,14 @@ module Assistance : sig
     -> byte_offset:int
     -> (Query.Display.t Query.selected option, P.Error.t) result
 
+  (** Match checked information to the containing lexical symbol on the exact
+      same authored source. A pointer on the end-exclusive boundary or outside
+      the admitted scan does not acquire an occurrence. *)
+  val hover_at
+    :  checked
+    -> byte_offset:int
+    -> ((Query.Display.t * A.Analysis.Byte_range.t) option, P.Error.t) result
+
   type navigation_position =
     | Editor_byte of int
     | Compiled_script_byte of int
