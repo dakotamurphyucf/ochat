@@ -16,21 +16,27 @@ choose **Open**. Its existing tabs reopen. You can also select it from
 ## Read and edit source files
 
 Open authorized files in **Explorer**. The source editor accepts UTF-8 text
-without NUL bytes, up to 256 KiB per file. It highlights these formats:
+without NUL bytes, up to 256 KiB per file. To work in a ChatML Project, choose
+**Select** beside its Project JSON file. Choose the file name to edit its JSON.
+Studio highlights these formats:
 
 - ChatML implementations (`.chatml`), interfaces (`.chatmli`), and ChatMD
-  definitions with embedded scripts.
+  definitions (`.chatmd`), including their embedded scripts.
 - S-expressions such as `server.sexp`, JSON such as `chatml.project.json`
   and `authoring.lock`, and JSON Lines (`.jsonl`, `.ndjson`).
 - Markdown (`.md` and `.markdown`), including project readmes, `AGENTS.md`,
-  and `SKILL.md`. In the editable source, colors distinguish headings, list
-  markers, links, inline code, fenced blocks, and front matter.
+  `SKILL.md`, and standalone `.chat.md` files. In the editable source, colors
+  distinguish headings, list markers, links, inline code, fenced blocks, and
+  front matter.
 - OCaml, Python, JavaScript, TypeScript, JSX, TSX, and Rust.
 
 Authorized files in unrecognized text formats remain editable as plain text.
-Large or dense files can have colors only at the beginning. Checked
-diagnostics and navigation require a selected ChatMD script or ChatML Project
-and current authoring access, even when Studio can color the source.
+Studio can show syntax colors as ChatML, ChatMD, JSON, JSON Lines, S-expression,
+and Markdown files open. The common-language grammars color source in the
+background. Large or dense files can have colors only at the beginning.
+Checked diagnostics, types, and navigation are separate from syntax colors.
+They require a selected ChatMD script or ChatML Project and current authoring
+access.
 
 To complete a module member in a ChatML working copy, place the caret after
 the dot (for example, `Helpers.`) and press **Control-Space** or choose
@@ -60,9 +66,12 @@ Open the editable ChatMD working copy. Use **Assistance** → **Select ChatMD
 script** to find a script by ID. In embedded code, place the caret on a symbol
 and choose **Assistance** → **Show symbol info**. For example, the checked
 string decoder in `decode(Embedded.value)` shows `fun(string) -> string` with
-the selected script and environment. **F12** goes to the checked definition
-when the runtime can map the location exactly. Markup and ambiguous source
-positions have no checked type at the caret.
+the selected script and environment. **F12** or **Assistance** → **Go to
+definition** goes to the checked definition when Studio can map the location
+exactly. A position in a RAW block's code can have an exact mapping. On a RAW
+delimiter, Studio leaves the caret in place and reports **This position has
+no exact authored script mapping.** Move the caret onto the code to try again.
+Markup and ambiguous source positions have no checked type at the caret.
 
 While editing a `src` value, use **Show completions** to suggest files and
 folders from the selected root. Eligible suggestions are labeled **Authorized
@@ -118,13 +127,14 @@ original revisions.
   alongside the runtime and environment.
 
 If Studio shows **Publish outcome unknown**, choose **Check status** to ask the
-same runtime about the original request. An **Upload staged** result can offer
-**Resume publication**. If the original session context has expired and Studio
-can establish that it never sent a commit, it can instead offer **Review new
-publication…**. Check the saved Project and destination in the sheet. Choose
-**Publish standalone revision** only if you want a bundle independent of the
-original session. **Check original status** remains available for the earlier
-request.
+same runtime about the original request. If disconnected, use **Reconnect** in
+**Runtime hosts** with the original pairing, then return to the same working
+copy. An **Upload staged** result can offer **Resume publication**. When Studio
+can establish that it sent no Commit, it can offer **Review new publication…**,
+including after the original session context expires. Check the saved Project
+and destination in the sheet. Choose **Publish standalone revision** only if
+you want a bundle independent of the original session. **Check original status**
+remains available for the earlier request.
 
 Open **Testing**, choose **Run & test** in the header, or choose **Open Testing**
 from **⌘K**. **Run check** compiles the capture without executing initializers.

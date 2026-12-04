@@ -46,12 +46,13 @@ writable attachment with the host's current grant. If disconnected, use
 again. Quitting the desktop app releases its connection to a named runtime.
 Work that runtime owns can continue.
 
-If the host loses its connection while creating a session, it may already have
-created it. Choose **Keep OChat open** if you are prompted to quit. Reconnect
-to the original pairing in **Runtime hosts**, then select that runtime in
-**New session** and choose **Check creation receipt**. A confirmed receipt
-opens the session. If the outcome is still unknown, you can check the same
-receipt again.
+If the connection drops before you see the result of **Create session**, the
+runtime may already have created it. If Quit asks about the unresolved request,
+choose **Keep OChat open** so you can check it in the running app. If needed,
+choose **Reconnect** in **Runtime hosts** for the original pairing. In **New
+session**, select that runtime and choose **Check creation receipt**. A confirmed
+receipt opens the session. If the outcome is still unknown, check the same
+receipt again before creating another session.
 
 See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 [HTTP transport](../agent-server/transports/http.md).
