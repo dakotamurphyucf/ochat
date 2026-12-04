@@ -22,6 +22,10 @@ val busy : t -> bool
 val set_busy : t -> bool -> unit
 val set_error : t -> string -> unit
 
+(** Display the result of a committed Create whose current incarnation needs
+    explicit selection. This form can still be dismissed. *)
+val finish_creation : t -> unit
+
 val source
   :  t
   -> env:Eio_unix.Stdenv.base

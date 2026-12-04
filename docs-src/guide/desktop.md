@@ -54,6 +54,10 @@ session**, select that runtime and choose **Check creation receipt**. A confirme
 receipt opens the session. If the outcome is still unknown, check the same
 receipt again before creating another session.
 
+If OChat confirms the creation but the session changed before opening, close
+**New session** and select the current session in **Sessions** under the same
+runtime. The original creation has already finished.
+
 See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 [HTTP transport](../agent-server/transports/http.md).
 

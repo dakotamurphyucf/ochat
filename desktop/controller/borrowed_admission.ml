@@ -46,7 +46,11 @@ let same_grant (before : P.Initialize.Response.t) (now : P.Initialize.Response.t
        (String.Set.of_list now.enabled_features)
 ;;
 
-let inspect connection ~(initialized_as : P.Initialize.Response.t) reference =
+let review_in_library () =
+  conflict "Review the current session incarnation in Library before opening it."
+;;
+
+let observe connection ~(initialized_as : P.Initialize.Response.t) reference =
   let open Result.Let_syntax in
   let current_link () =
     P.Id.Server.equal initialized_as.server_id (P.Session_ref.server_id reference)
@@ -78,13 +82,21 @@ let inspect connection ~(initialized_as : P.Initialize.Response.t) reference =
            && L.Observation.matches_session lifecycle fields.session
            && P.Session_ref.equal
                 (L.Expected.reference (L.Observation.expected lifecycle))
-                reference
-           && L.Result.Status.equal (L.Observation.status lifecycle) Active
-           && L.Result.Admission.equal (L.Observation.admission lifecycle) Automatic ->
-      Ok (L.Observation.expected lifecycle, fields.session)
-    | Some _ | None ->
-      Error
-        (conflict "Review the current session incarnation in Library before opening it."))
+                reference -> Ok (lifecycle, fields.session)
+    | Some _ | None -> Error (review_in_library ()))
+;;
+
+let automatic lifecycle =
+  L.Result.Status.equal (L.Observation.status lifecycle) Active
+  && L.Result.Admission.equal (L.Observation.admission lifecycle) Automatic
+;;
+
+let inspect connection ~initialized_as reference =
+  let open Result.Let_syntax in
+  let%bind lifecycle, session = observe connection ~initialized_as reference in
+  if automatic lifecycle
+  then Ok (L.Observation.expected lifecycle, session)
+  else Error (review_in_library ())
 ;;
 
 type labels =
@@ -150,7 +162,7 @@ let check_catalog connection (spec : P.Session.Spec.t) ~prompt_revision =
     Error (P.Error.invalid_request "Remote creation requires host-issued catalog IDs.")
 ;;
 
-let check_created ~(expected : P.Session.Spec.t) (session : P.Session.t) =
+let check_created ~(expected : P.Session.Spec.t) ~prompt_revision (session : P.Session.t) =
   match expected.prompt, expected.workspace, session.spec with
   | ( Catalog prompt
     , Configured workspace
@@ -163,7 +175,10 @@ let check_created ~(expected : P.Session.Spec.t) (session : P.Session.t) =
       } )
     when P.Id.Prompt_definition.equal prompt admitted_prompt
          && P.Id.Workspace_definition.equal workspace admitted_workspace
-         && Option.is_some session.prompt_revision -> Ok ()
+         && Option.equal
+              P.Id.Prompt_revision.equal
+              session.prompt_revision
+              (Some prompt_revision) -> Ok ()
   | _ ->
     Error (P.Error.invalid_request "The host returned another session configuration.")
 ;;

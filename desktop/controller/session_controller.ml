@@ -48,8 +48,20 @@ type borrowed_labels = Borrowed_admission.labels =
   ; workspace : string option
   }
 
+type creation_admission =
+  | Awaiting_birth_observation
+  | Captured of P.Session_lifecycle.Expected.t
+  | Changed of P.Error.t
+
+type verified_creation =
+  { spec : P.Session.Spec.t
+  ; prompt_revision : P.Id.Prompt_revision.t
+  ; mutable admission : creation_admission
+  }
+
 type t =
   { runtime : Session_runtime.t
+  ; mutable verified_creation : verified_creation option
   ; clock : clock
   ; mode : P.Session.attachment_mode
   ; requires_writer : bool
@@ -344,6 +356,69 @@ let projection = function
   | _ -> None
 ;;
 
+let check_creation_observation creation lifecycle session =
+  let module L = P.Session_lifecycle in
+  let open Result.Let_syntax in
+  let observed = L.Observation.expected lifecycle in
+  let check () =
+    let%bind () =
+      if Borrowed_admission.automatic lifecycle
+      then Ok ()
+      else
+        Error
+          (P.Error.invalid_request
+             "the created session is no longer automatically attachable")
+    in
+    let%bind () =
+      match creation.admission with
+      | Changed failure -> Error failure
+      | Captured expected ->
+        Borrowed_admission.compare_observed ~current:observed ~expected
+      | Awaiting_birth_observation ->
+        (* The exact committed Session_create receipt identifies a newly
+           allocated ID. The daemon starts that ID at generation and lifecycle
+           revision zero, even when this client never saw the Create result. *)
+        if
+          Int.equal (L.Expected.generation observed) 0
+          && L.Revision.equal (L.Expected.lifecycle_revision observed) L.Revision.zero
+        then Ok ()
+        else Error (P.Error.invalid_request "the original session incarnation changed")
+    in
+    Borrowed_admission.check_created
+      ~expected:creation.spec
+      ~prompt_revision:creation.prompt_revision
+      session
+  in
+  match check () with
+  | Ok () -> Ok ()
+  | Error _ ->
+    let failure =
+      error
+        Conflict
+        ~retryable:false
+        "The session was created, but it changed before opening. Select the current \
+         session in Sessions."
+    in
+    creation.admission <- Changed failure;
+    Error failure
+;;
+
+let observe_for_attach t connection ~initialized_as reference =
+  let open Result.Let_syntax in
+  match t.verified_creation with
+  | None ->
+    let%map expected, _ =
+      Borrowed_admission.inspect connection ~initialized_as reference
+    in
+    expected
+  | Some creation ->
+    let%bind lifecycle, session =
+      Borrowed_admission.observe connection ~initialized_as reference
+    in
+    let%map () = check_creation_observation creation lifecycle session in
+    P.Session_lifecycle.Observation.expected lifecycle
+;;
+
 let attach_observed
       t
       ~can_dispatch
@@ -358,9 +433,7 @@ let attach_observed
   let module A = P.Session_lifecycle.Observed_attach in
   let open Result.Let_syntax in
   let (Clock clock) = t.clock in
-  let%bind observed, _ =
-    Borrowed_admission.inspect connection ~initialized_as reference
-  in
+  let%bind observed = observe_for_attach t connection ~initialized_as reference in
   let%bind () =
     Option.value_map t.observed ~default:(Ok ()) ~f:(fun expected ->
       Borrowed_admission.compare_observed ~current:observed ~expected)
@@ -385,6 +458,12 @@ let attach_observed
       ~history_budget:t.history_budget
       ~idempotency_key:key
   in
+  (* A physical failure can leave a committed Attach and no reply. Keep the
+     admission used for that request, even when the manager never opens. *)
+  Option.iter t.verified_creation ~f:(fun creation ->
+    match creation.admission with
+    | Awaiting_birth_observation -> creation.admission <- Captured observed
+    | Captured _ | Changed _ -> ());
   let%bind manager =
     C.Reconnect.attach_observed_initialized
       ~sw:client_scope
@@ -417,9 +496,7 @@ let attach_observed
           ~principal:initialized_as.P.Initialize.Response.principal
           fields.session
       in
-      let%bind current, _ =
-        Borrowed_admission.inspect connection ~initialized_as reference
-      in
+      let%bind current = observe_for_attach t connection ~initialized_as reference in
       let%bind () =
         Borrowed_admission.compare_observed
           ~current
@@ -512,6 +589,7 @@ let attach t ?(can_dispatch = fun () -> Ok ()) ~client_scope reference =
            | Accepted manager ->
              transferred := true;
              t.manager <- Some manager;
+             t.verified_creation <- None;
              refresh t manager (C.Reconnect.projection manager);
              Outcome.Accepted ()
            | Rejected failure ->
@@ -551,10 +629,6 @@ let create t ?prompt_revision ~can_dispatch spec =
     let result =
       match C.Connection.request connection command with
       | Ok (Session_create { session; attachment = None; _ }) ->
-        let%bind () =
-          Option.value_map prompt_revision ~default:(Ok ()) ~f:(fun _ ->
-            Borrowed_admission.check_created ~expected:spec session)
-        in
         let target = reference t session.id in
         t.reference <- Some target;
         set_view t Opening;
@@ -744,6 +818,11 @@ let open_session
   let joined, finish = Eio.Promise.create () in
   let t =
     { runtime
+    ; verified_creation =
+        (match selection with
+         | Selection.Create_verified { spec; prompt_revision } ->
+           Some { spec; prompt_revision; admission = Awaiting_birth_observation }
+         | _ -> None)
     ; clock = Clock clock
     ; mode
     ; requires_writer =
@@ -773,6 +852,14 @@ let open_session
     Session_runtime.supervise runtime (run t ~finish selection ~can_dispatch)
   in
   t
+;;
+
+let creation_requires_selection t =
+  Session_view.check_domain t.view;
+  Option.bind t.verified_creation ~f:(fun creation ->
+    match creation.admission with
+    | Changed failure when not (has_receipt_custody t) -> Some failure
+    | Awaiting_birth_observation | Captured _ | Changed _ -> None)
 ;;
 
 let observed_incarnation t =
