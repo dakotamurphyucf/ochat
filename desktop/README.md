@@ -8,6 +8,12 @@ On first launch OChat opens **Sessions**. After quitting, open OChat again to re
 
 While OChat is open, it remembers drafts and reading positions for up to eight writable conversations across This Mac and named runtimes. Returning to a conversation under the same verified access restores its draft. If all eight have unsent text or unfinished message edits, return to one of them and send or clear the draft, or finish or dismiss the edit, to make room for another conversation.
 
+### Find a session or a saved message
+
+Open **Sessions** to browse a connected runtime. To narrow the list, click the workspace name or **Select workspace** at the top of the sidebar. The **Workspaces** sheet marks the current workspace. Select a row to open its sessions, or press Escape to keep your current view. A count such as “At least 3 sessions” means the runtime has returned three matches and there are more catalog entries to check.
+
+To search across paired runtimes, choose **All hosts** in the session library. Results show the host so you can distinguish conversations with the same name. Select a matching message to open its place in the saved history. **Jump to latest** returns to the live end of that conversation. **Back** takes you to your search. A disconnected host offers a link to **Runtime hosts**, where you can reconnect explicitly.
+
 ### Run a command in the selected conversation
 
 Use **⌘K** for the launcher or open **Session commands** next to the message field. You can also type a one-line slash command. For example, `/find Review` opens Find in the selected conversation with `Review` as its query. Command names ignore case, and arguments keep the text you entered. Use the arrow keys and Return to choose an available command. To get back to your message, press Escape or click **Close** beside the launcher’s search field. Both restore your draft and its text selection. You can also reach **Close** with Tab from the search field.
