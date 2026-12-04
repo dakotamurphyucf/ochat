@@ -128,6 +128,23 @@ def assert_known_pin(mac, child, pin):
         pass
 
 
+def reveal_conversation(mac, child, width):
+    """Dismiss the compact inspector before using the Conversation track."""
+    if width > 540:
+        return
+
+    def surface():
+        if session.enabled_button(mac, "Close inspector"):
+            return "inspector"
+        if session.enabled_button(mac, "Session inspector"):
+            return "conversation"
+        return None
+
+    if wait(surface, "the returned compact Conversation", child) == "inspector":
+        library.press(mac, child, "Close inspector")
+        wait(lambda: surface() == "conversation", "the uncovered Conversation track", child)
+
+
 def selected_scripts(mac, child, output, contents, external, wire, *, admitted_document, server):
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -696,12 +713,13 @@ def verify_published_runs(mac, child, output, local, wire):
             "sourceFocusReturn": focus_return}
 
 
-def reconnect(mac, child, output, set_online, pins, pin, *, cut_link):
+def reconnect(mac, child, output, set_online, pins, pin, *, cut_link, width):
     from test_canvas import screenshot
 
     checkpoint = pins.checkpoint()
     if cut_link:
         set_online(False)
+    reveal_conversation(mac, child, width)
     wait(lambda: session.enabled_button(mac, "Reconnect")
          and not find(mac, "Message", "AXTextArea")
          and not session.transcript_contains(mac, LATEST),
@@ -713,6 +731,7 @@ def reconnect(mac, child, output, set_online, pins, pin, *, cut_link):
     image = "manage-named-connection.png" if cut_link else "manage-publish-grant.png"
     screenshot(mac, output / image, title=TITLE)
     library.in_sidebar(mac, child, "Go back")
+    reveal_conversation(mac, child, width)
     wait(lambda: session.enabled_button(mac, "Reconnect"), "return to the original route", child)
     set_online(True)
     library.press(mac, child, "Reconnect")
@@ -723,6 +742,7 @@ def reconnect(mac, child, output, set_online, pins, pin, *, cut_link):
     pins.unchanged_after(checkpoint)
     image = "named-reconnected.png" if cut_link else "publish-grant-reconnected.png"
     screenshot(mac, output / image, title=TITLE)
+    reveal_conversation(mac, child, width)
 
 
 def quit_confirmed(mac, child, output):

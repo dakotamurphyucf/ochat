@@ -147,7 +147,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
             online(False)
             library.press(mac, child, f"Back to {NAME}")
             control = allow_upload()
-            stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=False)
+            stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=False, width=width)
             assert profile_identity(output / "home", server, endpoint) == approval
             studio.enter_studio(mac, child, NAME, expect_pinned_fallback=False)
             studio.expect_editor(mac, child, publication.NEWER)
@@ -185,6 +185,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
              and not studio_repl.instance(mac), "the original REPL closed", child)
 
         library.press(mac, child, f"Back to {NAME}")
+        stages.reveal_conversation(mac, child, width)
         wait(lambda: session.field_equals(mac, "Message", "AXTextArea", stages.DRAFT)
              and session.transcript_contains(mac, stages.LATEST),
              "the original Conversation and its unsubmitted draft", child)
@@ -194,7 +195,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
                 mac, child, output, daemon_root, pin, control, pending,
                 send_fault=wire.send_fault, capture=running_capture["afterRebind"])
             assert session.field_equals(mac, "Message", "AXTextArea", stages.DRAFT)
-        stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=True)
+        stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=True, width=width)
         wire.pins.unchanged_after(checkpoint)
         assert profile_identity(output / "home", server, endpoint) == approval
         after_turns = terminal(daemon_root, pin, control, child, name="authoring-terminal-after.json")
