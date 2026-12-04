@@ -105,6 +105,22 @@ module Route = struct
   ;;
 end
 
+module Visit = struct
+  module Id = Unique_id.Int ()
+
+  type kind =
+    | Opened
+    | Library_scope
+    | Revisited
+
+  type t =
+    { id : Id.t
+    ; route : Route.t
+    ; kind : kind
+    ; retained : Id.t list
+    }
+end
+
 type content =
   { title : string
   ; body : action View.t
@@ -115,6 +131,7 @@ type content =
 type context =
   { layout : Layout.t
   ; route : Route.t
+  ; visit_id : Visit.Id.t
   ; navigate : Route.t -> action
   ; return_to_origin : (unit -> action) option
   }
@@ -162,16 +179,23 @@ module Model = struct
     | Launcher
   [@@deriving equal]
 
+  type entry =
+    { id : Visit.Id.t
+    ; route : Route.t
+    }
+
   type t =
-    { destination : Route.t
-    ; back : Route.t list
-    ; ahead : Route.t list
+    { destination : entry
+    ; kind : Visit.kind
+    ; back : entry list
+    ; ahead : entry list
     ; sidebar_visible : bool
     ; overlay : overlay
     }
 
   type intent =
     | Navigate of Route.t
+    | Open_library_scope of Visit.Id.t
     | Return_to_origin of Route.selection
     | Back
     | Forward
@@ -180,8 +204,11 @@ module Model = struct
     | Close_overlay
     | Layout_changed of Layout.t
 
-  let initial =
-    { destination = Library
+  let entry route = { id = Visit.Id.create (); route }
+
+  let initial route =
+    { destination = entry route
+    ; kind = Visit.Opened
     ; back = []
     ; ahead = []
     ; sidebar_visible = true
@@ -189,30 +216,58 @@ module Model = struct
     }
   ;;
 
+  let open_route t route kind =
+    { t with
+      destination = entry route
+    ; kind
+    ; back = List.take (t.destination :: t.back) 30
+    ; ahead = []
+    ; overlay = None_open
+    }
+  ;;
+
+  let visit t : Visit.t =
+    { id = t.destination.id
+    ; route = t.destination.route
+    ; kind = t.kind
+    ; retained = List.map (t.destination :: (t.back @ t.ahead)) ~f:(fun entry -> entry.id)
+    }
+  ;;
+
   let rec apply t intent =
     match intent, t.back, t.ahead with
     | Return_to_origin selected, back, _ ->
-      (match t.destination with
+      (match t.destination.route with
        | Studio { origin = Some origin } when Route.equal_selection selected origin ->
          let destination = Route.Selected_conversation selected in
          (match back with
-          | previous :: _ when Route.equal previous destination -> apply t Back
+          | previous :: _ when Route.equal previous.route destination -> apply t Back
           | _ -> apply t (Navigate destination))
        | _ -> t)
     | Navigate destination, _, _ ->
-      if Route.equal destination t.destination
+      if Route.equal destination t.destination.route
       then { t with overlay = None_open }
-      else
-        { t with
-          destination
-        ; back = List.take (t.destination :: t.back) 30
-        ; ahead = []
-        ; overlay = None_open
-        }
+      else open_route t destination Opened
+    | Open_library_scope from, _, _ ->
+      if Visit.Id.equal from t.destination.id && Route.equal t.destination.route Library
+      then open_route t Library Library_scope
+      else t
     | Back, destination :: back, _ ->
-      { t with destination; back; ahead = t.destination :: t.ahead; overlay = None_open }
+      { t with
+        destination
+      ; kind = Revisited
+      ; back
+      ; ahead = t.destination :: t.ahead
+      ; overlay = None_open
+      }
     | Forward, _, destination :: ahead ->
-      { t with destination; ahead; back = t.destination :: t.back; overlay = None_open }
+      { t with
+        destination
+      ; kind = Revisited
+      ; ahead
+      ; back = t.destination :: t.back
+      ; overlay = None_open
+      }
     | (Back | Forward), _, _ -> t
     | Toggle_sidebar { compact = true }, _, _ ->
       { t with overlay = (if equal_overlay t.overlay Drawer then None_open else Drawer) }
@@ -426,7 +481,18 @@ let title_controls resources layout breadcrumb ~sidebar_available ~toggle ~launc
      @ [ location; search ])
 ;;
 
-let sidebar resources slots destinations destination layout ~drawer ~nav ~close ~history =
+let sidebar
+      resources
+      slots
+      destinations
+      destination
+      layout
+      ~drawer
+      ~visit_id
+      ~nav
+      ~close
+      ~history
+  =
   let compact = Layout.compact layout in
   let workspace =
     View.row
@@ -530,7 +596,7 @@ let sidebar resources slots destinations destination layout ~drawer ~nav ~close 
     match slots.sidebar, destination with
     | Some show, (Route.Library | Conversation _ | Selected_conversation _) ->
       show
-        { layout; route = destination; navigate = nav; return_to_origin = None }
+        { layout; route = destination; visit_id; navigate = nav; return_to_origin = None }
         ~dismiss_drawer
     | _ -> { sections = []; runtime = None }
   in
@@ -694,8 +760,8 @@ let render
   let compact = Layout.compact layout in
   let destinations = destinations slots in
   let destination, render_route =
-    match content_for slots model.Model.destination with
-    | Some render -> model.destination, render
+    match content_for slots model.Model.destination.route with
+    | Some render -> model.destination.route, render
     | None -> Route.Library, slots.library
   in
   let navigate route =
@@ -718,6 +784,7 @@ let render
   let context =
     { layout = Layout.for_route layout ~rail_docked
     ; route = destination
+    ; visit_id = model.destination.id
     ; navigate
     ; return_to_origin
     }
@@ -855,6 +922,7 @@ let render
       destination
       layout
       ~drawer
+      ~visit_id:model.destination.id
       ~nav:navigate
       ~close:close_overlay
       ~history
@@ -972,7 +1040,7 @@ let render
 
 let component
       ?(initial_route = Route.Library)
-      ?(on_route = fun _ -> Effect.Ignore)
+      ?(on_visit = fun _ ~open_library_scope:_ -> Effect.Ignore)
       ?(overlay = Cont.return (fun ~layout:_ ~resources:_ -> None))
       ?(studio_expanded = Cont.return false)
       ?launcher_search
@@ -997,15 +1065,20 @@ let component
   in
   let model, dispatch =
     Cont.state_machine0
-      ~default_model:{ Model.initial with destination = initial_route }
+      ~default_model:(Model.initial initial_route)
       ~apply_action:(fun _ model action -> Model.apply model action)
       graph
   in
-  let route =
-    let%arr model = model in
-    model.Model.destination
-  in
-  Cont.Edge.on_change ~equal:Route.equal route ~callback:(Cont.return on_route) graph;
+  let visit = Cont.map model ~f:Model.visit in
+  Cont.Edge.on_change
+    visit
+    ~equal:(fun a b -> Visit.Id.equal a.Visit.id b.Visit.id)
+    ~callback:
+      (let%arr dispatch = dispatch in
+       fun visit ->
+         on_visit visit ~open_library_scope:(fun () ->
+           dispatch (Model.Open_library_scope visit.Visit.id)))
+    graph;
   let registered, publish = Cont.state Resources.empty graph in
   let on_activate =
     let%arr publish = publish
@@ -1038,7 +1111,7 @@ let component
   let watch =
     let%arr model = model
     and controller = controller in
-    ( model.Model.destination
+    ( model.Model.destination.route
     , if Model.equal_overlay model.overlay Launcher
       then Picker.snapshot controller
       else None )

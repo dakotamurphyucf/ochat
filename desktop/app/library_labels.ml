@@ -14,10 +14,7 @@ let legacy_name legacy name ~reserved ~label =
   else name
 ;;
 
-let workspace_name ~legacy (workspace : P.Workspace.t) =
-  legacy_name legacy workspace.name ~reserved:"embedded.workspace" ~label:(fun labels ->
-    labels.Library_browser.workspace_name)
-;;
+let workspace_name = Library_browser.workspace_label
 
 let agent_name ~legacy (prompt : P.Prompt.t) =
   legacy_name legacy prompt.name ~reserved:"embedded.prompt" ~label:(fun labels ->

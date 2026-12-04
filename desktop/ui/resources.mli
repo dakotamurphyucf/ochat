@@ -40,6 +40,7 @@ module Icon : sig
     | Shield_alert
     | Shield_check
     | List_end
+    | Copy
     | Pencil
     | Unplug
     | Refresh_cw

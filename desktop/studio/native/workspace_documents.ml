@@ -7,6 +7,7 @@ module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 module Var = Bonsai.Cont.Expert.Var
 module Expected = Sources.A.Context.Expected
+module Preview = Studio_source_highlighting.Source_preview
 module Files = Studio_workspace_files.Workspace_files
 
 let backing observation =
@@ -303,18 +304,51 @@ let observe_snapshot t (tab : Tab.t) snapshot =
 ;;
 
 let observe t (tab : Tab.t) =
-  let rec loop () =
+  let rec loop previous_revision =
     match await_effect (Native.Changes.resnapshot tab.document) with
     | Error _ -> ()
     | Ok snapshot ->
+      let value = Native.Snapshot.value snapshot in
+      let guard = Value.Snapshot.guard value in
+      let revision = Value.Guard.revision guard in
+      let changed =
+        not
+          (Option.exists previous_revision ~f:(Gpuio.Text_input.Revision.equal revision))
+      in
       observe_snapshot t tab snapshot;
+      (* The native open already painted revision zero. Later committed edits
+         invalidate the native layers and wake this existing source observer.
+         No checked-analysis debounce or second journal reader is involved. *)
+      if
+        changed
+        && Int64.(Gpuio.Text_input.Revision.to_int64 revision > 0L)
+        && Option.is_some (Value.Snapshot.attachment value)
+        && Option.is_none (Value.Snapshot.composition value)
+        && tab.authorized ()
+      then (
+        let contents = Value.Contents.text (Value.Snapshot.contents value) in
+        Option.iter
+          (Preview.scan (Sources.A.Source.id tab.source) ~expected_digest:None ~contents)
+          ~f:(fun spans ->
+            ignore
+              (await_effect
+                 (Native.set_highlights
+                    tab.document
+                    ~if_current:snapshot
+                    ~layer:Lexical
+                    ~spans)
+               : (_, _) result)));
       (match
          Native.Changes.await tab.document ~after:(Native.Changes.cursor snapshot)
        with
        | Error _ -> ()
-       | Ok (Advanced _ | Resnapshot_required) -> loop ())
+       | Ok (Advanced _ | Resnapshot_required) -> loop (Some revision))
   in
-  Result.ok (Scope.start (App.scope t.app) ~f:loop ~on_result:(fun _ -> Effect.Ignore))
+  Result.ok
+    (Scope.start
+       (App.scope t.app)
+       ~f:(fun () -> loop None)
+       ~on_result:(fun _ -> Effect.Ignore))
 ;;
 
 let invalid_source contents =
@@ -391,7 +425,13 @@ let open_document
     let contents = Value.Contents.of_string bytes |> Or_error.ok_exn in
     let id = Value.Id.of_string (sprintf "studio.tab.%d" serial) |> Or_error.ok_exn in
     let%bind result =
-      Native.open_document t.app ~id ~contents ~backing:(Version backing)
+      let initial_lexical =
+        Preview.scan
+          (Sources.A.Source.id source)
+          ~expected_digest:(Some (Sources.A.Source.digest source))
+          ~contents:bytes
+      in
+      Native.open_document ?initial_lexical t.app ~id ~contents ~backing:(Version backing)
     in
     let%bind disposition =
       Effect.of_thunk (fun () ->

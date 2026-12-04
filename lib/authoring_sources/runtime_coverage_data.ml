@@ -1227,7 +1227,7 @@ let implementation_sources =
   ; ( "lib/agent_server/embedded_local_template.ml"
     , "93691f37b0b11d3b5ef3303d2d6f35d7bdffe2ea2eb360db9d007ab841210e3e" )
   ; ( "lib/agent_server/embedded.ml"
-    , "3e9fc188eb70c2fdafb4a4592138f28207c50137918a91fd3722d9bb7da51742" )
+    , "40f7d4d26e23a04af7a416bcef8e516981e414ac26f8cc35f077af9ec326e45e" )
   ; ( "bin/ochat_agent_stdio.ml"
     , "8073971f80cc5cacc975ea12c13fba9630dc70a5e20f5ea1fce8f7579561943f" )
   ; ( "lib/agent_server/native_resource_authority.ml"
@@ -1317,7 +1317,7 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_model_job_runner.ml"
     , "7604ff6140540e3b53720515526242e7bc1014c97d6895aacadbfb2909bda718" )
   ; ( "lib/agent_server/daemon.ml"
-    , "013002721b4eeaf32fa2e5705f1a3edbfd21be576382642f634224e7696a09cf" )
+    , "9ed622f4f19e6fbdbda288cc7af871327f3c6b5a76003de45a3ad998691b6306" )
   ; ( "lib/agent_session/developer_claimed_resource_owner.ml"
     , "fb251c6e022f9880820b15807018adc5cf240500050a0424321d7507d3e2bc41" )
   ; ( "lib/agent_server/developer_claim_deadline.ml"

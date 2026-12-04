@@ -38,6 +38,11 @@ type row =
 
 val history_key : Agent_protocol.History.Id.t -> string
 
+(** Canonical plain user text that fits the native composer, including a visible
+    projection when every part is text. Redacted, oversized and mixed content
+    cannot be copied as a complete turn. *)
+val saved_user_text : Agent_protocol.Public.History.t -> string option
+
 val rows
   :  Agent_protocol.Public.History.Window.t
   -> live:Agent_client.Live_projection.t option

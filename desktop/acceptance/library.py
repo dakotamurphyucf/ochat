@@ -296,6 +296,62 @@ def qualify_organizer(mac, child, run_dir, first, *others):
                  "visible Organizer Cancel restores focus to the collection action", child)
 
 
+def qualify_route_history(mac, child, run_dir, search_shortcut):
+    from test_canvas import screenshot
+
+    search = "Search this runtime"
+    other_query = "route history unmatched query"
+
+    def current_filter(label):
+        with session.retained(mac, mac.find(session.TITLE, label, "AXButton")) as control:
+            return bool(control and mac.text(control, "AXHelp") == "Current filter")
+
+    def restored_collection():
+        return (session.find(mac, "Collection sessions")
+                and session.field_equals(mac, search, "AXTextField", SEARCH)
+                and session.focused(mac, search, "AXTextField")
+                and current_filter("All"))
+
+    def restored_workspace():
+        return (session.find(mac, "Writing-workspace · This Mac")
+                and session.field_equals(mac, search, "AXTextField", other_query)
+                and current_filter("Archived")
+                and session.find(mac, "No matches on this page."))
+
+    def original_conversation():
+        return (session.transcript_contains(mac, SEARCH)
+                and session.field_equals(mac, "Message", "AXTextArea", ""))
+
+    pointer_press(mac, child, "Go forward")
+    session.wait(original_conversation, "Forward returns to the original conversation", child)
+    enter_library(mac, child)
+    in_sidebar(mac, child, "Writing-workspace")
+    session.wait(lambda: session.find(mac, "Writing-workspace · This Mac")
+                 and session.enabled_button(mac, SECOND)
+                 and not session.enabled_button(mac, FIRST),
+                 "the second Library entry is bound to the writing workspace", child)
+    press(mac, child, "Archived")
+    session.set_field(mac, search, "AXTextField", other_query)
+    search_shortcut()
+    session.wait(restored_workspace, "the separate workspace query is committed", child)
+
+    def round_trip(direction, destination, description):
+        pointer_press(mac, child, direction)
+        session.wait(destination, description, child)
+
+    # The workspace was chosen from a distinct Library entry reached from the
+    # conversation. Traverse those actual intermediate entries in both directions.
+    round_trip("Go back", restored_collection, "the Library entry before changing workspace")
+    round_trip("Go back", original_conversation, "the intervening original conversation")
+    round_trip("Go back", restored_collection, "Back restores the first Library search")
+    screenshot(mac, run_dir / "library-history-back.png", title=session.TITLE)
+    round_trip("Go forward", original_conversation, "Forward restores the intervening conversation")
+    round_trip("Go forward", restored_collection, "Forward restores the original collection scope")
+    round_trip("Go forward", restored_workspace, "Forward restores the second Library search")
+    screenshot(mac, run_dir / "library-history-forward.png", title=session.TITLE)
+    round_trip("Go back", restored_collection, "return to the collection for the remaining journey")
+
+
 def qualify_lifecycle(mac, child, run_dir):
     from test_canvas import screenshot
 
@@ -605,6 +661,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
                      and session.focused(mac, "Search this runtime", "AXTextField"),
                      "Back restores the same scoped query and native search focus", child)
         screenshot(mac, run_dir / "restored-search.png", title=session.TITLE)
+        qualify_route_history(mac, child, run_dir, lambda: panel_key(mac, session.RETURN))
         session.set_field(mac, "Search this runtime", "AXTextField", "")
         panel_key(mac, session.RETURN)
         press(mac, child, SECOND)
@@ -637,7 +694,8 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
         session.dock_quit(Mac, app, child)
         assert child.wait(timeout=20) == 0
         return {"size": list(dimensions), "measuredWindow": measured, "crossWorkspaceCollection": True,
-                "recentSessionDisclosure": True, "restoredQueryAndDraft": True, "exactCanonicalHit": True, "providerCalls": 1,
+                "recentSessionDisclosure": True, "restoredQueryAndDraft": True, "exactCanonicalHit": True,
+                "distinctLibraryHistoryEntries": True, "providerCalls": 1,
                 "revisionedNameAndTag": True, "backgroundQuitGuard": True,
                 "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,
                 "sheetPointerActionsAndFocus": True}

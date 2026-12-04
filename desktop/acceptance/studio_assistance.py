@@ -23,8 +23,11 @@ ENTRY = ("(* é 😀 *)\r\n"
          "let second = Review_policy.normalize(`String(first))\r\n"
          "let main input = Task.pure(`String(second))\r\n")
 PREFIX = ENTRY.replace("Review_policy.normalize", "Review_policy.", 1)
+SIGNATURE_INPUT = "{mode: [`Pass | `Review(string)]; request: {context: json; title: string}}"
+LONG_SIGNATURE = f"fun({SIGNATURE_INPUT}) -> string"
 HELPERS = ("let fallback : json -> string = fun input -> Json.stringify(input)\n"
-           "let normalize : json -> string = fun input -> Json.stringify(input)\n")
+           "let normalize : json -> string = fun input -> Json.stringify(input)\n"
+           f"let render_signature : {SIGNATURE_INPUT} -> string = fun input -> input.request.title\n")
 DEPENDENCY = analysis.EXACT_DOCUMENT.replace(
     "let main input = Task.pure(missing)",
     'let decode thing = thing\r\nlet main input = Task.pure(`String(decode("ready")))')
@@ -95,6 +98,33 @@ def open_project(mac, child, width, workspace):
     library.press(mac, child, f"Open {analysis.ENTRY}")
     studio.expect_editor(mac, child, ENTRY)
     library.press(mac, child, "Open developer panel")
+
+
+def hover_color_pixels(mac, screenshot_path, window, panel):
+    from math import ceil, floor
+
+    from window_pixels import read_png
+
+    pixels = read_png(mac, screenshot_path)
+    wx, wy, ww, wh = window
+    x, y, width, height = panel
+    sx, sy = pixels.width / ww, pixels.height / wh
+    # Exclude the tooltip border and the editor outside its painted bounds.
+    left = max(0, ceil((x - wx + 2) * sx))
+    right = min(pixels.width, floor((x - wx + width - 2) * sx))
+    top = max(0, ceil((y - wy + 2) * sy))
+    bottom = min(pixels.height, floor((y - wy + height - 2) * sy))
+    assert left < right and top < bottom, (window, panel)
+    colors = {"keyword": (203, 181, 250), "type": (163, 196, 255),
+              "variant": (240, 173, 214)}
+    matches = dict.fromkeys(colors, 0)
+    for py in range(top, bottom):
+        for px in range(left, right):
+            red, green, blue = pixels.rgb(px, py)[:3]
+            for role, (r, g, b) in colors.items():
+                if max(abs(red - r), abs(green - g), abs(blue - b)) <= 14:
+                    matches[role] += 1
+    return matches
 
 
 def exercise_assistance(mac, child, output, width, workspace, *, ime):
@@ -193,7 +223,8 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     mouse.check_owner(symbol_point)
     mouse.send(5, symbol_point)
     hover_type = "fun(json) -> string"
-    wait(lambda: belongs(hover_type, contains=True), "checked pointer hover", child)
+    hover_label = hover_type + "\nChecked · review"
+    wait(lambda: belongs(hover_label), "exact checked pointer hover", child)
     screenshot(mac, output / "hover.png", title=TITLE)
     x, y, card_width, card_height = geometry("Hover information")
     source_x, source_y = symbol_point
@@ -206,7 +237,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     def hover_move(target, leg):
         mouse.check_owner(target)
         mouse.send(5, target)
-        visible = belongs(hover_type, contains=True)
+        visible = belongs(hover_label)
         travel["moves"].append({"point": target, "leg": leg, "visible": visible})
         assert visible, f"hover disappeared {leg}"
 
@@ -229,7 +260,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     expect_editor_focus()
     selected("", start + 3, 0)
     panel_key(mac, KEY_ESCAPE)
-    wait(lambda: not belongs(hover_type, contains=True), "dismissed hover", child)
+    wait(lambda: not belongs(hover_label), "dismissed hover", child)
 
     menu("Show symbol info")
     wait(lambda: belongs("Definition", "AXButton") and belongs("References", "AXButton"),
@@ -255,6 +286,31 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     expect_editor_focus()
     selected("normalize", utf16(HELPERS[:HELPERS.index("normalize")]), len("normalize"))
     screenshot(mac, output / "definition.png", title=TITLE)
+    long_label = LONG_SIGNATURE + "\nChecked · review"
+    long_caret = utf16(HELPERS[:HELPERS.index("render_signature")]) + 4
+    caret(long_caret)
+    long_point = point_at(long_caret)
+    require_pointer_owner(mac, child.pid, long_point)
+    mouse.send(5, long_point)
+    wait(lambda: belongs(long_label), "complete attributed record and variant hover", child)
+    long_panel = geometry("Hover information")
+    with session.retained(mac, mac.window(TITLE)) as window:
+        window_bounds = element_rect(mac, window)
+    editor_bounds = geometry(studio.EDITOR, studio.ROLE)
+    assert contains_rect(window_bounds, long_panel) and contains_rect(editor_bounds, long_panel), (
+        window_bounds, editor_bounds, long_panel)
+    assert long_panel[3] > card_height and long_panel[3] <= 181, (long_panel, card_height)
+    long_screenshot = output / "hover-long-signature.png"
+    screenshot(mac, long_screenshot, title=TITLE)
+    colors = hover_color_pixels(mac, long_screenshot, window_bounds, long_panel)
+    assert all(count > 0 for count in colors.values()), colors
+    expect_editor(HELPERS)
+    expect_editor_focus()
+    selected("", long_caret, 0)
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not belongs(long_label), "dismissed attributed hover", child)
+    expect_editor_focus()
+    selected("", long_caret, 0)
     library.press(mac, child, f"Close {analysis.HELPERS}")
     expect_editor(ENTRY)
     caret(start + 3)
@@ -333,12 +389,12 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     expected = [authored_declaration, len("decode")]
     last_range = None
 
-    def at_definition():
+    def at_definition(text=DEPENDENCY):
         nonlocal last_range
         # A native reveal can replace the accessibility element for the editor.
         # Read the current editor each time, without changing focus or selection.
         with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as node:
-            if not node or mac.text(node, "AXValue") != DEPENDENCY:
+            if not node or mac.text(node, "AXValue") != text:
                 return False
             last_range = selection.read(node)
             return last_range == expected and mac.text(node, "AXSelectedText") == "decode"
@@ -411,12 +467,19 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
 
     files.editor_text(mac, APPROXIMATE)
     expect_editor(APPROXIMATE)
-    approximate_caret = utf16(APPROXIMATE[:APPROXIMATE.index("code|RAW")]) + 2
-    caret(approximate_caret)
+    # RAW markup splits the range of the use "decode", but the "code"
+    # payload still has exact authored bytes. The delimiter itself does not.
+    payload_caret = utf16(APPROXIMATE[:APPROXIMATE.index("code|RAW")]) + 2
+    caret(payload_caret)
+    panel_key(mac, F12)
+    wait(lambda: at_definition(APPROXIMATE),
+         "the exact declaration from the mapped RAW payload", child)
+    delimiter_caret = utf16(APPROXIMATE[:APPROXIMATE.index("RAW|code")]) + 1
+    caret(delimiter_caret)
     panel_key(mac, F12)
     wait(lambda: belongs("This position has no exact authored script mapping."),
-         "honest approximate projection without navigation", child)
-    selected("", approximate_caret, 0)
+         "the RAW delimiter to report that it has no script position", child)
+    selected("", delimiter_caret, 0)
     assert (workspace / analysis.DOCUMENT).read_bytes() == DEPENDENCY.encode("utf-8")
     assert (workspace / analysis.HELPERS).read_bytes() == HELPERS.encode("utf-8")
     return {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
@@ -424,6 +487,9 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
             "authorized_path": {"rowBounds": row_bounds, "editorBounds": editor_bounds,
                                 "acceptedRangeUtf16": accepted_range, "undoRangeUtf16": undo_range},
             "hover_signature": hover_type,
+            "attributed_hover": {"shortLabel": hover_label, "shortBounds": travel["panel"],
+                                 "longLabel": long_label, "longBounds": long_panel,
+                                 "editorBounds": editor_bounds, "colorPixels": colors},
             "symbol": "checked details and both focused actions", "references": "focused admitted rows",
             "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",
             "destination_refused": destination_result, "ime": ime_result, "source_unchanged": True}

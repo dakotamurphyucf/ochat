@@ -52,6 +52,7 @@ val cold_studio_origin
   -> (unit -> Workbench.action) option
 
 val library : t -> Library_browser.t
+val library_visit_current : t -> Workbench.Visit.Id.t -> bool
 val sidebar : t -> Desktop_sidebar.t
 val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action
 val organizer : t -> Library_organizer.t
@@ -161,7 +162,14 @@ val check_named_creation
 
 val select_current : t -> window:Gpuio_eio.App.Window.t -> Workbench.action
 val last_route : t -> Workbench.Route.t
-val visit : t -> window:Gpuio_eio.App.Window.t -> Workbench.Route.t -> Workbench.action
+
+val visit
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Workbench.Visit.t
+  -> open_library_scope:(unit -> Workbench.action)
+  -> Workbench.action
+
 val bind_window : t -> Gpuio_eio.App.Window.t -> unit
 
 val request_quit

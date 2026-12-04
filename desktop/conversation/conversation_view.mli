@@ -97,6 +97,10 @@ val render
   -> ?delivery_actions:(string * (unit -> Workbench.action)) list
   -> ?saved_projection:Agent_client.Projection.t
   -> ?stop_session:(unit -> Workbench.action)
+  -> ?copy_history:
+       (Agent_client.Projection.t
+        -> Agent_protocol.Public.History.t
+        -> (unit -> Workbench.action) option)
   -> ?edit_history:(History_edit_offer.t -> (unit -> Workbench.action) option)
   -> ?continue_history:(unit -> Workbench.action)
   -> ?input:Conversation_input_view.t

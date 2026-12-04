@@ -17,6 +17,7 @@ module Borrowed = Borrowed_conversations
 module Checkpoint = Desktop_route_checkpoint
 module Route_store = Desktop_route_store
 module Recovery = Desktop_route_recovery
+module Library_history = Desktop_library_history
 
 let local_origin = Pool.Origin.embedded
 
@@ -41,6 +42,7 @@ type t =
   ; sidebar : Desktop_sidebar.t
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
+  ; library_history : (Library_browser.snapshot * bool) Library_history.t
   ; library_read_peers : Library_read_peers.t Lazy.t
   ; mutable requested_catalog :
       (App.Window.t * Library_hosts.selection * Library_browser.search_handoff option)
@@ -93,6 +95,7 @@ let create ~env ~app ~local_startup =
     ; host_opening = false
     ; sidebar = Desktop_sidebar.create ()
     ; library
+    ; library_history = Library_history.create ()
     ; library_hosts
     ; library_read_peers =
         lazy
@@ -175,6 +178,7 @@ let mounted t = Option.filter t.active ~f:Conversation.current
 let local_host t = t.host
 let provider_receipts t = t.provider_receipts
 let library t = t.library
+let library_visit_current t id = Library_history.is_current t.library_history id
 let sidebar t = t.sidebar
 
 let toggle_sidebar_section t section =
@@ -259,9 +263,10 @@ let local_status t =
 ;;
 
 let catalog t =
-  if t.host_opening
-  then Session_library.Loading
-  else
+  match Library_browser.restore_error t.library with
+  | Some error -> Session_library.Unavailable error.message
+  | None when t.host_opening -> Loading
+  | None ->
     Unavailable "Choose a local workspace and a ChatMD agent definition to open This Mac."
 ;;
 
@@ -285,10 +290,11 @@ let library_sidebar t =
   | _ -> Desktop_sidebar.clear t.sidebar
 ;;
 
-let show_local_library ?search t host =
+let show_local_library ?search ?restore t host =
   let source = Local_host.source host in
   Library_browser.select_host
     ?search
+    ?restore
     t.library
     ~app_scope:(App.scope t.app)
     ~label:"This Mac"
@@ -356,9 +362,10 @@ let refresh_library_hosts t =
     ~unavailable:(fence_library t)
 ;;
 
-let show_named_library ?search t profile =
+let show_named_library ?search ?restore t profile =
   Library_browser.select_host
     ?search
+    ?restore
     t.library
     ~app_scope:(App.scope t.app)
     ~label:(Library_hosts.Profile.name profile)
@@ -394,7 +401,10 @@ let observe_library_approval t profile =
               (Scope.Expert.try_enqueue (App.scope t.app) (fun () ->
                  if still_visible ()
                  then (
-                   show_named_library t profile;
+                   show_named_library
+                     ?restore:(Library_browser.snapshot t.library)
+                     t
+                     profile;
                    refresh_library_hosts t)))
         | Changed replacement ->
           Library_hosts.retire t.library_hosts profile ~replacement;
@@ -442,7 +452,55 @@ let select_catalog ?search t target =
       publish t))
 ;;
 
-let select_library_host t target = select_catalog t target
+let select_library_host t (target : Library_hosts.selection) =
+  Effect.of_thunk (fun () ->
+    let already_selected =
+      match target, Library_hosts.selection t.library_hosts with
+      | This_mac, This_mac -> Library_hosts.has_explicit_selection t.library_hosts
+      | Named selected, Named _ ->
+        Library_hosts.selected_approval t.library_hosts selected
+      | This_mac, Named _ | Named _, This_mac -> false
+    in
+    let admitted =
+      Option.exists
+        (Library_browser.authority t.library)
+        ~f:Library_service.Scope.is_verified
+    in
+    if Route.equal t.route Library && not (already_selected && admitted)
+    then
+      Library_browser.navigate_scope t.library (fun () ->
+        Effect.Expert.handle (select_catalog t target)))
+;;
+
+let restore_library t previous =
+  stop_library_observation t;
+  Desktop_sidebar.clear t.sidebar;
+  (match previous with
+   | None ->
+     Library_browser.clear t.library;
+     Library_hosts.use_overview t.library_hosts;
+     Option.iter t.host ~f:(show_local_library t)
+   | Some (snapshot, explicit_host) ->
+     (match Library_browser.snapshot_approval snapshot with
+      | Embedded ->
+        if explicit_host
+        then Library_hosts.use t.library_hosts This_mac
+        else Library_hosts.use_overview t.library_hosts;
+        (match t.host with
+         | Some host -> show_local_library ~restore:snapshot t host
+         | None ->
+           Library_browser.unavailable_restore
+             t.library
+             snapshot
+             (P.Error.invalid_request
+                "The original This Mac runtime is unavailable. Open it or choose another \
+                 runtime."))
+      | Named profile ->
+        Library_hosts.use t.library_hosts (Named profile);
+        show_named_library ~restore:snapshot t profile;
+        observe_library_approval t profile));
+  refresh_library_hosts t
+;;
 
 let browse_catalog_from_hosts t ~window ~navigate selection =
   Effect.bind
@@ -2129,7 +2187,12 @@ let bind_window t window =
     retire_view t;
     stop_library_observation t;
     Library_organizer.hide (organizer t);
-    Library_browser.hide t.library;
+    t.requested_catalog <- None;
+    Library_history.clear t.library_history;
+    Library_browser.set_scope_navigation t.library (fun _ -> ());
+    Library_browser.clear t.library;
+    Library_hosts.use_overview t.library_hosts;
+    Desktop_sidebar.clear t.sidebar;
     t.form <- None;
     t.search_target <- None;
     t.run_target <- None;
@@ -2138,7 +2201,9 @@ let bind_window t window =
   match t.route with
   | Conversation _ | Selected_conversation _ ->
     Effect.Expert.handle (select_current t ~window)
-  | Library -> show_library t
+  | Library ->
+    restore_library t None;
+    publish t
   | _ -> ()
 ;;
 
@@ -2260,7 +2325,12 @@ let connect_and_create t form ~name source =
             t.host <- Some host;
             t.host_opening <- false;
             (match Library_hosts.selection t.library_hosts with
-             | This_mac -> show_local_library t host
+             | This_mac ->
+               let restore =
+                 Option.bind (Library_browser.restore_error t.library) ~f:(fun _ ->
+                   Library_browser.snapshot t.library)
+               in
+               show_local_library ?restore t host
              | Named _ -> ());
             if current_form t form
             then (
@@ -2423,60 +2493,94 @@ let submit_form t ~window raw_name =
     ~f:Fn.id
 ;;
 
-let visit t ~window route =
+let visit t ~window (arrival : Workbench.Visit.t) ~open_library_scope =
   let open Effect.Let_syntax in
-  let%bind current =
+  let route = arrival.route in
+  let%bind transition =
     Effect.of_thunk (fun () ->
-      let current = Windows.is_current t.windows window in
-      if current && not (Workbench.Route.equal t.route route)
-      then (
-        if Workbench.Route.equal t.route Library
+      if not (Windows.is_current t.windows window)
+      then None
+      else (
+        let transition =
+          Library_history.visit t.library_history arrival ~capture:(fun () ->
+            Option.map (Library_browser.snapshot t.library) ~f:(fun snapshot ->
+              snapshot, Library_hosts.has_explicit_selection t.library_hosts))
+        in
+        Library_browser.set_scope_navigation t.library (fun apply ->
+          if Windows.is_current t.windows window
+          then
+            Library_history.change_scope t.library_history ~enter:open_library_scope apply);
+        let scope_change =
+          match transition with
+          | Change_scope _ -> true
+          | Open | Restore _ -> false
+        in
+        let changes_view =
+          match transition with
+          | Open -> not (Route.equal t.route route)
+          | Restore _ | Change_scope _ -> true
+        in
+        if changes_view
         then (
-          stop_library_observation t;
-          Library_organizer.hide (organizer t);
-          Library_browser.hide t.library);
-        retire_chooser t;
-        t.search_target
-        <- Option.filter t.search_target ~f:(fun (target, _) -> Route.equal route target);
-        t.run_target
-        <- Option.filter t.run_target ~f:(fun (target, _) -> Route.equal route target);
-        retire_view t;
-        t.route <- route;
-        Option.iter
-          (Recovery.visit t.recovery route ~selection:(checkpoint_selection t))
-          ~f:(remember_checkpoint t);
-        if not (Route.equal route Library)
-        then (
-          t.requested_catalog <- None;
-          Desktop_sidebar.cancel_collection t.sidebar);
-        Pool.Selection.invalidate t.route_epoch;
-        t.notice <- None;
-        publish t);
-      current)
+          if Route.equal t.route Library
+          then (
+            Library_organizer.hide (organizer t);
+            if not scope_change
+            then (
+              stop_library_observation t;
+              Library_browser.hide t.library));
+          retire_chooser t;
+          t.search_target
+          <- Option.filter t.search_target ~f:(fun (target, _) ->
+               Route.equal route target);
+          t.run_target
+          <- Option.filter t.run_target ~f:(fun (target, _) -> Route.equal route target);
+          if not scope_change then retire_view t;
+          t.route <- route;
+          Option.iter
+            (Recovery.visit t.recovery route ~selection:(checkpoint_selection t))
+            ~f:(remember_checkpoint t);
+          if not (Route.equal route Library)
+          then (
+            t.requested_catalog <- None;
+            Desktop_sidebar.cancel_collection t.sidebar);
+          Pool.Selection.invalidate t.route_epoch;
+          t.notice <- None);
+        (match transition with
+         | Open -> ()
+         | Restore previous ->
+           t.requested_catalog <- None;
+           Desktop_sidebar.cancel_collection t.sidebar;
+           restore_library t previous
+         | Change_scope apply -> apply ());
+        publish t;
+        Some transition))
   in
-  if not current
-  then Effect.Ignore
-  else (
+  match transition with
+  | None -> Effect.Ignore
+  | Some transition ->
     let%bind () = visit_studio t route in
-    match route with
-    | Workbench.Route.Conversation _ | Selected_conversation _ -> select_current t ~window
-    | Library ->
-      let requested =
-        Option.bind t.requested_catalog ~f:(fun (owner, selection, search) ->
-          Option.some_if (Windows.is_current t.windows owner) (selection, search))
-      in
-      t.requested_catalog <- None;
-      (match requested, Desktop_sidebar.take_collection t.sidebar with
-       | Some (selection, search), _ ->
-         let%bind () = select_catalog ?search t selection in
-         Effect.of_thunk (fun () -> refresh_library_hosts t)
-       | None, None -> Effect.of_thunk (fun () -> show_library t)
-       | None, Some (selection, from, id) ->
-         let%bind () = select_library_host t selection in
-         Effect.of_thunk (fun () ->
-           if Windows.is_current t.windows window && Route.equal t.route Library
-           then Library_browser.open_collection t.library ~from id))
-    | Runtime_hosts | Studio _ -> Effect.Ignore)
+    (match route, transition with
+     | (Workbench.Route.Conversation _ | Selected_conversation _), _ ->
+       select_current t ~window
+     | Library, (Change_scope _ | Restore _) -> Effect.Ignore
+     | Library, Open ->
+       let requested =
+         Option.bind t.requested_catalog ~f:(fun (owner, selection, search) ->
+           Option.some_if (Windows.is_current t.windows owner) (selection, search))
+       in
+       t.requested_catalog <- None;
+       (match requested, Desktop_sidebar.take_collection t.sidebar with
+        | Some (selection, search), _ ->
+          let%bind () = select_catalog ?search t selection in
+          Effect.of_thunk (fun () -> refresh_library_hosts t)
+        | None, None -> Effect.of_thunk (fun () -> show_library t)
+        | None, Some (selection, from, id) ->
+          let%bind () = select_catalog t selection in
+          Effect.of_thunk (fun () ->
+            if Windows.is_current t.windows window && Route.equal t.route Library
+            then Library_browser.open_collection t.library ~from id))
+     | (Runtime_hosts | Studio _), _ -> Effect.Ignore)
 ;;
 
 let has_owned_work t =

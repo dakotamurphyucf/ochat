@@ -7,14 +7,14 @@ module Effect = Bonsai.Effect
 module Scope = Gpuio_eio.Scope
 module View_id = Unique_id.Int ()
 
-type filter =
+type filter = Library_history_view.filter =
   | All
   | Running
   | Needs_input
   | Archived
 [@@deriving equal]
 
-type group =
+type group = Library_history_view.group =
   | Sessions
   | Project of P.Id.Project.t
   | Collection of P.Id.Collection.t
@@ -77,8 +77,12 @@ type presentation =
   ; legacy_labels : legacy_labels option
   }
 
+type snapshot = Library_history_view.t
+
+let snapshot_approval (snapshot : snapshot) = snapshot.authority.approval
+
 type view_scope =
-  { id : View_id.t
+  { mutable id : View_id.t
   ; authority : Service.Scope.t
   ; live : bool ref
   ; app_scope : Scope.t
@@ -104,6 +108,7 @@ type view_scope =
   ; mutable visible : bool
   ; mutable presented : bool
   ; mutable notice : P.Error.t option
+  ; mutable restoration : snapshot option
   }
 
 type purpose =
@@ -113,15 +118,58 @@ type purpose =
 type t =
   { purpose : purpose
   ; mutable scope : view_scope option
+  ; mutable change_scope : (unit -> unit) -> unit
+  ; mutable restore_error : (snapshot * P.Error.t) option
   }
 
-let create () = { purpose = Library; scope = None }
-let create_sidebar () = { purpose = Sidebar; scope = None }
+let create_for purpose =
+  { purpose; scope = None; change_scope = (fun apply -> apply ()); restore_error = None }
+;;
+
+let create () = create_for Library
+let create_sidebar () = create_for Sidebar
+let set_scope_navigation t change_scope = t.change_scope <- change_scope
+let navigate_scope t apply = t.change_scope apply
+
+let snapshot_scope (s : view_scope) =
+  Library_history_view.create
+    ~authority:(Service.Scope.identity s.authority)
+    ~filter:s.filter
+    ~group:s.group
+    ~workspace:(Option.map s.workspace ~f:fst)
+    ~term:s.term
+    ~sessions:(Pages.position s.sessions)
+    ~hits:(Pages.position s.hits)
+;;
+
+let workspace_label ~legacy (workspace : P.Workspace.t) =
+  if String.equal workspace.name "embedded.workspace"
+  then
+    Option.value_map legacy ~default:workspace.name ~f:(fun labels ->
+      labels.workspace_name)
+  else workspace.name
+;;
+
+let snapshot t =
+  match t.scope with
+  | None -> Option.map t.restore_error ~f:fst
+  | Some scope ->
+    Some
+      (Option.value_or_thunk scope.restoration ~default:(fun () -> snapshot_scope scope))
+;;
 
 let clear t =
   Option.iter t.scope ~f:(fun s -> s.live := false);
-  t.scope <- None
+  t.scope <- None;
+  t.restore_error <- None
 ;;
+
+let unavailable_restore t snapshot error =
+  clear t;
+  t.restore_error <- Some (snapshot, error)
+;;
+
+let restore_error t = Option.map t.restore_error ~f:snd
 
 let retire_context s =
   s.context_request <- ref ();
@@ -129,6 +177,8 @@ let retire_context s =
 ;;
 
 let fence s error =
+  if s.presented && Option.is_none s.restoration
+  then s.restoration <- Some (snapshot_scope s);
   Pages.fence s.sessions error;
   Pages.fence s.hits error;
   Pages.fence s.projects error;
@@ -290,7 +340,71 @@ let load_prompt_names s direction =
     Service.prompts s.authority { P.Page.Request.limit = 24; cursor })
 ;;
 
-let select_host ?search t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
+let load_initial t s direction =
+  load_results s direction;
+  if Option.is_some s.search then load_sessions s direction;
+  load_collections s First;
+  match t.purpose with
+  | Sidebar -> ()
+  | Library ->
+    load_projects s First;
+    load_workspaces s First;
+    load_prompt_names s First
+;;
+
+let configure_search s =
+  if String.is_empty s.term
+  then Ok None
+  else
+    let open Result.Let_syntax in
+    let%bind term = P.Search_term.create s.term in
+    let%map search = Service.Search.create s.authority (base_query s) ~term in
+    Some search
+;;
+
+let restore t (s : view_scope) (snapshot : snapshot) =
+  s.presented <- false;
+  s.restoration <- Some snapshot;
+  s.changed ();
+  run
+    s
+    ~f:(fun () -> Library_history_view.recheck snapshot ~authority:s.authority)
+    ~deliver:(function
+      | Error error ->
+        s.live := false;
+        fence
+          s
+          { error with message = "Could not restore this Library view. " ^ error.message }
+      | Ok (workspace, title) ->
+        s.workspace
+        <- Option.map workspace ~f:(fun row ->
+             row.id, workspace_label ~legacy:s.legacy_labels row);
+        s.group <- snapshot.group;
+        s.group_title <- title;
+        s.filter <- snapshot.filter;
+        s.term <- snapshot.term;
+        s.sessions <- Pages.create ~position:snapshot.sessions ();
+        s.hits <- Pages.create ~position:snapshot.hits ();
+        (match configure_search s with
+         | Error error -> fence s error
+         | Ok search ->
+           s.search <- search;
+           s.presented <- true;
+           s.restoration <- None;
+           load_initial t s Refresh))
+;;
+
+let select_host
+      ?search
+      ?restore:previous
+      t
+      ~app_scope
+      ~label
+      ~local
+      ~legacy_labels
+      ~authority
+      ~changed
+  =
   clear t;
   let live = ref true in
   let authority = authority ~current:(fun () -> !live) in
@@ -321,35 +435,30 @@ let select_host ?search t ~app_scope ~label ~local ~legacy_labels ~authority ~ch
     ; visible = true
     ; presented = true
     ; notice = None
+    ; restoration = None
     }
   in
   t.scope <- Some scope;
-  let initial_search =
-    match search with
-    | None -> Ok None
-    | Some handoff when not (Service.Scope.same_approval handoff.from authority) ->
-      Error (P.Error.invalid_request "The original search runtime changed.")
-    | Some handoff ->
-      scope.workspace
-      <- Option.map handoff.workspace ~f:(fun id ->
-           id, P.Id.Workspace_definition.to_string id);
-      scope.term <- P.Search_term.text handoff.term;
-      Service.Search.create authority (base_query scope) ~term:handoff.term
-      |> Result.map ~f:Option.some
-  in
-  match initial_search with
-  | Error error -> deny t error
-  | Ok initial ->
-    scope.search <- initial;
-    load_results scope First;
-    if Option.is_some scope.search then load_sessions scope First;
-    load_collections scope First;
-    (match t.purpose with
-     | Sidebar -> ()
-     | Library ->
-       load_projects scope First;
-       load_workspaces scope First;
-       load_prompt_names scope First)
+  match previous with
+  | Some previous -> restore t scope previous
+  | None ->
+    let initial_search =
+      match search with
+      | None -> Ok None
+      | Some handoff when not (Service.Scope.same_approval handoff.from authority) ->
+        Error (P.Error.invalid_request "The original search runtime changed.")
+      | Some handoff ->
+        scope.workspace
+        <- Option.map handoff.workspace ~f:(fun id ->
+             id, P.Id.Workspace_definition.to_string id);
+        scope.term <- P.Search_term.text handoff.term;
+        configure_search scope
+    in
+    (match initial_search with
+     | Error error -> deny t error
+     | Ok initial ->
+       scope.search <- initial;
+       load_initial t scope First)
 ;;
 
 let refresh t =
@@ -414,7 +523,10 @@ let verified_host t =
 ;;
 
 let authority t = Option.map t.scope ~f:(fun s -> s.authority)
-let id t = Option.map t.scope ~f:(fun s -> s.id)
+
+let id t =
+  Option.bind t.scope ~f:(fun s -> Option.some_if (s.presented && !(s.live)) s.id)
+;;
 
 let launcher_catalog t =
   Option.bind t.scope ~f:(fun s ->
@@ -508,13 +620,7 @@ let restart s =
   s.notice <- None;
   s.sessions <- Pages.create ();
   s.hits <- Pages.create ();
-  s.search
-  <- (if String.is_empty s.term
-      then None
-      else
-        Result.bind (P.Search_term.create s.term) ~f:(fun term ->
-          Service.Search.create s.authority (base_query s) ~term)
-        |> Result.ok);
+  s.search <- configure_search s |> Result.ok |> Option.join;
   load_results s First;
   if Option.is_some s.search then load_sessions s First
 ;;
@@ -562,10 +668,13 @@ let filter t filter =
 let group t ~authority group ~title =
   change t (fun s ->
     if phys_equal authority s.authority && not (equal_group s.group group)
-    then (
-      s.group <- group;
-      s.group_title <- title;
-      restart s))
+    then
+      t.change_scope (fun () ->
+        if Option.exists t.scope ~f:(phys_equal s) && !(s.live) && s.visible
+        then (
+          s.group <- group;
+          s.group_title <- title;
+          restart s)))
 ;;
 
 let open_collection t ~from id =
@@ -625,10 +734,24 @@ let move_workspaces t direction = change t (fun s -> load_workspaces s direction
 
 let workspace t ~authority workspace =
   change t (fun s ->
-    if phys_equal authority s.authority
-    then (
-      s.workspace <- workspace;
-      restart s))
+    if
+      phys_equal authority s.authority
+      && not
+           (Option.equal
+              P.Id.Workspace_definition.equal
+              (Option.map s.workspace ~f:fst)
+              (Option.map workspace ~f:fst))
+    then
+      t.change_scope (fun () ->
+        if Option.exists t.scope ~f:(phys_equal s) && !(s.live) && s.visible
+        then (
+          s.workspace <- workspace;
+          s.group <- Sessions;
+          s.group_title <- "Sessions";
+          s.filter <- All;
+          s.term <- "";
+          s.id <- View_id.create ();
+          restart s)))
 ;;
 
 let group_paging t kind =

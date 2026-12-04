@@ -143,8 +143,16 @@ let hover ~source ~byte_offset ~occurrence ~environment ?script_id display =
   let provenance =
     String.concat ~sep:" · " ((detail :: Option.to_list script_id) @ [ environment ])
   in
+  let type_text = D.text display in
+  let styled =
+    Studio_source_highlighting.Source_highlights.hover_content ~type_text ~provenance
+    |> Result.bind ~f:(Information.Hover.create_styled ~theme:Gpuio.Theme.default)
+  in
   let%map hover =
-    Information.Hover.create ~text:(D.text display ^ "\n" ^ provenance) |> Result.ok
+    match styled with
+    | Ok hover -> Some hover
+    | Error _ ->
+      Information.Hover.create ~text:(type_text ^ "\n" ^ provenance) |> Result.ok
   in
   { anchor = Range range; content = Hover hover }
 ;;

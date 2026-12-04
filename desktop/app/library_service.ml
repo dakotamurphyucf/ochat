@@ -119,7 +119,7 @@ module Scope = struct
 
   let is_verified t = verified t (fun _ -> true)
 
-  let same_approval (left : t) (right : t) =
+  let matches_identity (left : t) (right : identity) =
     P.Id.Server.equal left.server_id right.server_id
     && P.Id.Principal.equal left.principal_id right.principal_id
     && String.equal left.authentication_kind right.authentication_kind
@@ -132,6 +132,8 @@ module Scope = struct
        | Error _ -> false)
     | Embedded, Named _ | Named _, Embedded -> false
   ;;
+
+  let same_approval left right = matches_identity left (identity right)
 
   let publish t f =
     let retired () = denied "This library selection is no longer authorized." in

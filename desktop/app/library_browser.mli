@@ -5,14 +5,14 @@ module View_id : Unique_id.Id
 
 type t
 
-type filter =
+type filter = Library_history_view.filter =
   | All
   | Running
   | Needs_input
   | Archived
 [@@deriving equal]
 
-type group =
+type group = Library_history_view.group =
   | Sessions
   | Project of P.Id.Project.t
   | Collection of P.Id.Collection.t
@@ -82,8 +82,21 @@ val create : unit -> t
     uses the same observed-incarnation and runtime approval as the Library. *)
 val create_sidebar : unit -> t
 
+(** A process-local query and its committed page locators. This value contains
+    no loaded rows, live connection or authority lease. *)
+type snapshot
+
+val snapshot : t -> snapshot option
+val workspace_label : legacy:legacy_labels option -> P.Workspace.t -> string
+val snapshot_approval : snapshot -> Library_service.Scope.approval
+val set_scope_navigation : t -> ((unit -> unit) -> unit) -> unit
+val navigate_scope : t -> (unit -> unit) -> unit
+val unavailable_restore : t -> snapshot -> P.Error.t -> unit
+val restore_error : t -> P.Error.t option
+
 val select_host
   :  ?search:search_handoff
+  -> ?restore:snapshot
   -> t
   -> app_scope:Gpuio_eio.Scope.t
   -> label:string

@@ -420,6 +420,8 @@ let conversation
       ?stop_session:(Mounted.stop_action mounted)
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
+      ?copy_history:
+        (Option.map editor ~f:(fun editor -> Mounted.copy_history_action mounted ~editor))
       ~edit_history:(Mounted.history_edit_action mounted)
       ?continue_history:(Mounted.continue_history mounted)
       ?history_page:(Mounted.history_page mounted)
@@ -517,7 +519,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and studio = studio
     and search = search in
     fun ~layout ~resources ->
-      let library (context : Workbench.context) =
+      let mounted_library (context : Workbench.context) =
         let browser = State.library t in
         let workspace = State.workspace t in
         let profiles = State.library_hosts t in
@@ -601,6 +603,19 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                else Option.to_list host_picker)
           |> with_recovery
       in
+      let library (context : Workbench.context) =
+        if not (State.library_visit_current t context.visit_id)
+        then
+          Session_library.render
+            ~layout
+            ~resources
+            ~workspace:None
+            ~catalog:Loading
+            ~configure:None
+            ~new_session:None
+            ~controls:[]
+        else mounted_library context
+      in
       { Workbench.library
       ; conversation =
           Some
@@ -636,7 +651,21 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 ~browse:
                   (State.browse_catalog_from_hosts t ~window ~navigate:context.navigate)
                 ~setup_local:(fun () -> State.configure t ~navigate:context.navigate))
-      ; sidebar = Some (Desktop_sidebar_view.render t ~hosts ~window ~resources)
+      ; sidebar =
+          Some
+            (fun context ~dismiss_drawer ->
+              if
+                Workbench.Route.equal context.route Library
+                && not (State.library_visit_current t context.visit_id)
+              then { Workbench.sections = []; runtime = None }
+              else
+                Desktop_sidebar_view.render
+                  t
+                  ~hosts
+                  ~window
+                  ~resources
+                  context
+                  ~dismiss_drawer)
       ; status = State.status t
       }
   in
@@ -821,10 +850,10 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     ~window
     ~resources
     ~initial_route:(State.last_route t)
-    ~on_route:(fun route ->
+    ~on_visit:(fun (arrival : Workbench.Visit.t) ~open_library_scope ->
       let open Effect.Let_syntax in
-      let%bind () = runtimes.visit route in
-      State.visit t ~window route)
+      let%bind () = runtimes.visit arrival.route in
+      State.visit t ~window arrival ~open_library_scope)
     ~initial_width:width
     ~initial_height:height
     ~slots

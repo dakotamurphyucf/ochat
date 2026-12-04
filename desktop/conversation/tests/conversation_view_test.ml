@@ -139,6 +139,57 @@ let%expect_test "visible and redacted body selection retains exact admitted UTF-
   | _ -> failwith "Incorrect public history presentation"
 ;;
 
+let%expect_test "reusing a saved user turn requires complete readable text" =
+  let plain text = Payload.Content.Text { text; annotations = []; logprobs = Absent } in
+  let user content =
+    Semantic.Message { form = Input; role = User; content; phase = Absent }
+  in
+  let visible sequence content =
+    let projected =
+      Public.Visible.of_semantic (semantics (user content)) |> Option.value_exn
+    in
+    Public.visible (id sequence) ~provenance:Canonical projected |> ok
+  in
+  let parts = [ plain "café 🧪\n"; plain "  keep the indentation\n" ] in
+  let complete = history 0 (user parts) in
+  let incomplete =
+    visible
+      2
+      (parts @ [ Unknown { kind = "private-extension"; raw = `String "withheld" } ])
+  in
+  let redacted =
+    Public.redacted
+      (id 3)
+      ~provenance:Canonical
+      (Public.Redaction.create ~disclosed_header:None)
+    |> ok
+  in
+  let oversized = Public.oversized complete ~encoded_bytes:300_000 |> ok in
+  let text = Some "café 🧪\n  keep the indentation\n" in
+  List.iter
+    [ "full", complete, text
+    ; "visible", visible 1 parts, text
+    ; "redacted part", incomplete, None
+    ; "redacted turn", redacted, None
+    ; "oversized", oversized, None
+    ; "empty", history 4 (user [ plain "" ]), None
+    ]
+    ~f:(fun (label, entry, expected) ->
+      printf
+        "%s: %b\n"
+        label
+        (Option.equal String.equal (View.saved_user_text entry) expected));
+  [%expect
+    {|
+    full: true
+    visible: true
+    redacted part: true
+    redacted turn: true
+    oversized: true
+    empty: true
+    |}]
+;;
+
 let%expect_test "Conversation placement and fresh inspector visibility use content width" =
   let module Inspector = Ochat_desktop_conversation.Conversation_inspector in
   let module State = Ochat_desktop_conversation.Conversation_inspector_state in

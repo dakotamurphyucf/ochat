@@ -476,7 +476,7 @@ let window ~app ~env ~root ~resources ~width ~height local =
          ~window
          ~resources
          ~initial_route:Runtime_hosts
-         ~on_route:mounts.visit
+         ~on_visit:(fun arrival ~open_library_scope:_ -> mounts.visit arrival.route)
          ~initial_width:width
          ~initial_height:height
          ~slots

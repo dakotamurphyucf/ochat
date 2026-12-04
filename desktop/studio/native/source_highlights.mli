@@ -16,3 +16,10 @@ val lexical
 (** Exact classified byte ranges are a second foreground layer. Syntax-only
     classifications retain their evidence kind in the analysis receipt. *)
 val classified : Studio_analysis_backend.Analysis_service.Classification.t -> t
+
+(** Presentation-only foreground hints for a canonical displayed type. The exact
+    string is [type_text ^ "\n" ^ provenance]. The provenance is unstyled. *)
+val hover_content
+  :  type_text:string
+  -> provenance:string
+  -> Gpuio.Text_content.t Core.Or_error.t

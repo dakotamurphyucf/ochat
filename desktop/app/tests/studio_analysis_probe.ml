@@ -272,6 +272,8 @@ let completion_after_undo_probe scope ~path ~baseline =
 let hover_probe scope ~path ~baseline =
   let contents =
     "(* é *)\r\n\
+     let render_signature : {mode: [`Pass | `Review(string)]; request: {context: json; \
+     title: string}} -> string = fun input -> input.request.title\r\n\
      let main input = Task.pure(`String(Helpers.normalize(`String(\"😀\"))))\r\n"
   in
   let draft ~contents ~editor_revision =
@@ -307,6 +309,89 @@ let hover_probe scope ~path ~baseline =
         Assistance.hover_at checked ~scan ~lexical ~byte_offset |> get |> Option.value_exn
       in
       let environment = Assistance.environment checked in
+      let long_byte = String.substr_index_exn contents ~pattern:"render_signature" + 4 in
+      let long_display, long_occurrence =
+        Assistance.hover_at checked ~scan ~lexical ~byte_offset:long_byte
+        |> get
+        |> Option.value_exn
+      in
+      let long =
+        Studio_assistance_values.hover
+          ~source
+          ~byte_offset:long_byte
+          ~occurrence:long_occurrence
+          ~environment
+          long_display
+        |> Option.value_exn
+      in
+      let expected_type =
+        "fun({mode: [`Pass | `Review(string)]; request: {context: json; title: string}}) \
+         -> string"
+      in
+      (match Gpuio.Editor_information.Expert.to_wire long.content with
+       | Styled_hover { text; spans } ->
+         let expected = expected_type ^ "\nChecked · " ^ environment in
+         if not (String.equal text expected)
+         then failwithf "Expected exact checked hover %S, got %S" expected text ();
+         List.iter
+           [ "fun", 0xcbb5faffL
+           ; "json", 0xa3c4ffffL
+           ; "`Pass", 0xf0add6ffL
+           ; "request", 0xabc7fbffL
+           ; "->", 0xe4a7c9ffL
+           ]
+           ~f:(fun (token, foreground) ->
+             let start_byte = String.substr_index_exn expected_type ~pattern:token in
+             let end_byte = start_byte + String.length token in
+             optional
+               (List.exists spans ~f:(fun span ->
+                  Int64.equal span.start_byte (Int64.of_int start_byte)
+                  && Int64.equal span.end_byte (Int64.of_int end_byte)
+                  && Int64.equal span.foreground foreground)));
+         List.iter spans ~f:(fun span ->
+           optional Int64.(span.end_byte <= of_int (String.length expected_type)))
+       | _ -> failwith "checked record and variant display lost its foreground runs");
+      let module D = Assistance.Query.Display in
+      let prefix =
+        "(" ^ String.concat ~sep:" * " (List.init 512 ~f:(fun _ -> "int")) ^ " * {"
+      in
+      let suffix = ": json})" in
+      let display_bytes = A.Analysis.Limits.max_display_bytes in
+      let field =
+        String.make (display_bytes - String.length prefix - String.length suffix) 'a'
+      in
+      let dense_text = prefix ^ field ^ suffix in
+      let dense_display =
+        D.create
+          ~format:Chatml_display_v1
+          ~kind:Type
+          ~completeness:Complete
+          ~text:dense_text
+        |> get
+      in
+      let script_id = String.make 256 's' in
+      let environment_label = String.make 1024 'e' in
+      let dense_hover =
+        Studio_assistance_values.hover
+          ~source
+          ~byte_offset:long_byte
+          ~occurrence:long_occurrence
+          ~environment:environment_label
+          ~script_id
+          dense_display
+        |> Option.value_exn
+      in
+      (match Gpuio.Editor_information.Expert.to_wire dense_hover.content with
+       | Styled_hover { text; spans } ->
+         optional
+           (String.equal
+              text
+              (dense_text ^ "\nChecked · " ^ script_id ^ " · " ^ environment_label));
+         optional (List.length spans = Gpuio.Editor_information.Hover.max_spans);
+         List.iter spans ~f:(fun span ->
+           optional Int64.(span.end_byte <= of_int display_bytes))
+       | _ ->
+         failwith "maximum checked display lost its exact text or bounded foregrounds");
       let make_hover ~source ~byte_offset =
         Studio_assistance_values.hover
           ~source
@@ -317,10 +402,11 @@ let hover_probe scope ~path ~baseline =
       in
       let hover = make_hover ~source ~byte_offset |> Option.value_exn in
       (match hover.anchor, Gpuio.Editor_information.Expert.to_wire hover.content with
-       | Range range, Hover text ->
+       | Range range, Styled_hover content ->
          optional (Int.equal (Range.byte_start range) byte_start);
          optional (Int.equal (Range.byte_end range) byte_end);
-         optional (String.equal text ("fun(json) -> string\nChecked · " ^ environment))
+         optional
+           (String.equal content.text ("fun(json) -> string\nChecked · " ^ environment))
        | _ -> failwith "checked pointer display lost its native hover lease");
       optional (Option.is_none (make_hover ~source ~byte_offset:byte_end));
       let module Byte_range = A.Analysis.Byte_range in
@@ -630,13 +716,15 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
       |> Option.value_exn
     in
     (match hover.anchor, Gpuio.Editor_information.Expert.to_wire hover.content with
-     | Range range, Hover value ->
+     | Range range, Styled_hover content ->
        let module Range = Gpuio.Editor_assistance.Range in
        optional (Int.equal (Range.byte_start range) (embedded_use - 2));
        optional
          (Int.equal (Range.byte_end range) (embedded_use - 2 + String.length "decode"));
        optional
-         (String.equal value (text selected ^ "\nChecked · review-source · alternate"))
+         (String.equal
+            content.text
+            (text selected ^ "\nChecked · review-source · alternate"))
      | _ -> failwith "the authored hover lost its editor-point range");
     let site = declaration checked (Editor_byte embedded_use) in
     let revealed =

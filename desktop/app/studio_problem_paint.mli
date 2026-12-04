@@ -2,8 +2,9 @@ type t
 
 val create : window:Gpuio_eio.App.Window.t -> Studio_analysis.t -> t
 
-(** Retire the previous attachment's foreground paint before painting the latest
-    receipt at its active placement. [None] only retires. *)
+(** Replace verified foregrounds in their respective layers. Losing checked
+    evidence retires only its semantic paint; lexical colors belong to the
+    exact source revision and survive semantic refreshes and hover. *)
 val update : t -> Studio_analysis.receipt option -> unit Bonsai.Effect.t
 
 (** Exact diagnostics for the same receipt, published by the editor's retained

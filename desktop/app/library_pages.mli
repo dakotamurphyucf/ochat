@@ -5,6 +5,10 @@ module P = Agent_protocol
     exact host authority and filter combination. Read tickets are one-shot. *)
 type 'a t
 
+(** The last completed page's cursor and bounded cursor trail. It carries no
+    rows or in-flight request and is meaningful only under the same query. *)
+type position
+
 type request
 
 type direction =
@@ -22,7 +26,8 @@ type 'a state =
       ; last_authorized : 'a P.Page.t option
       }
 
-val create : unit -> 'a t
+val create : ?position:position -> unit -> 'a t
+val position : 'a t -> position
 val state : 'a t -> 'a state
 val number : 'a t -> int
 val can_previous : 'a t -> bool

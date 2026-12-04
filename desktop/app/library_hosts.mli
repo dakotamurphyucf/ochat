@@ -17,6 +17,7 @@ val selection : t -> selection
 val has_explicit_selection : t -> bool
 
 val use : t -> selection -> unit
+val use_overview : t -> unit
 val selected_approval : t -> Profile.t -> bool
 val retire : t -> Profile.t -> replacement:Profile.t option -> unit
 val needs_reselection : t -> bool
