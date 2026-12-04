@@ -262,8 +262,8 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         with session.retained(mac, schedule_node(label, "AXButton")) as node:
             return bool(node)
 
-    def schedule_text(label):
-        with session.retained(mac, schedule_node(label, "AXStaticText", contains=True)) as node:
+    def schedule_text(label, *, contains=True):
+        with session.retained(mac, schedule_node(label, "AXStaticText", contains=contains)) as node:
             return bool(node)
 
     def verify_button_bounds(owner, label, *, min_width, min_height, max_height=None):
@@ -511,7 +511,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         fill(EDITOR, ORIGINAL, "AXTextArea")
         wait(lambda: enabled("Save paused"), "valid interval and exact multiline input")
 
-    def refresh_when(predicate, visible, detail):
+    def refresh_when(predicate, visible, detail, *, direction=-1):
         x, y, width, height = panel_rect()
         assert width > 30 and height > 30, (x, y, width, height)
         point = (x + width / 2, y + height / 2)
@@ -526,7 +526,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                 return True
             if not reading and monotonic() >= next_action:
                 if ready:
-                    session.scroll_owned(mac, point, -140)
+                    session.scroll_owned(mac, point, direction * 140)
                 elif not press_schedule("Refresh schedules"):
                     session.scroll_owned(mac, point, 140)
                 next_action = monotonic() + 0.3
@@ -900,9 +900,11 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         def stopped_history():
             return observed_history().get("entry", {}).get("control") == stopped_control
 
-        refresh_when(stopped_history,
-                     lambda: schedule_text("The controller is stopped.") and seen("Paused"),
-                     "matching host and visible automatic pause after controller Stop")
+        refresh_when(stopped_history, lambda: schedule_text("The controller is stopped."),
+                     "matching host and visible automatic pause reason after controller Stop", direction=1)
+        capture("controller-stopped-reason")
+        reveal_schedule(lambda: schedule_text("Paused", contains=False),
+                        "visible paused definition after controller Stop", direction=1)
         assert not enabled("Pause")
         history = facts.snapshot()["observations"][HISTORY]["value"]
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
