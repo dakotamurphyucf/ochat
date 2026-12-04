@@ -338,6 +338,21 @@ let authenticate_fixture _ token =
       Runtime_prompt_upgrade_fixture.principal_id
       "synthetic.bearer"
       Runtime_prompt_upgrade_fixture.scopes
+  | Some token when String.equal token Runtime_studio_publication_fixture.authoring_token
+    ->
+    actor
+      "pri_named_fixture"
+      "synthetic.bearer"
+      [ List_prompts
+      ; List_workspaces
+      ; Create_sessions
+      ; View_session_transcript
+      ; Send_messages
+      ; Developer_check
+      ; Developer_fixture_run
+      ; Developer_live_run
+      ; Developer_repl
+      ]
   | Some "fixture-daemon-publication" ->
     actor
       "pri_named_fixture"
@@ -1536,6 +1551,55 @@ let serve_conversation
     root
 ;;
 
+let serve_studio_authoring env root ~upload =
+  let module Fixture = Runtime_studio_publication_fixture in
+  let project_root = Fixture.prepare_authoring env root in
+  let configure =
+    Fixture.configure ~joined_authoring:true ~upload ~project_root ~rebind:upload
+  in
+  let witnesses =
+    Runtime_command_center_fixture.create ~root:Eio.Path.(Eio.Stdenv.fs env / root)
+  in
+  serve_conversation
+    ~configure
+    ~prompt_source:Fixture.authoring_prompt
+    ~hold:(Int.equal 2)
+    ~history_receipts:(fun operation ->
+      if Int.equal operation 1
+      then
+        List.init 33 ~f:(fun index ->
+          sprintf "Authoring history receipt %02d." (index + 1))
+      else [])
+    ~before_listening:(fun ~sw:_ -> Runtime_command_center_fixture.observe witnesses)
+    ~control:(function
+      | "read-terminal" ->
+        let rows =
+          Runtime_command_center_fixture.entries witnesses
+          |> List.filter_map ~f:(fun entry ->
+            let session =
+              Agent_session.Session_state.summary
+                (Runtime_command_center_fixture.actor_state entry)
+            in
+            if
+              Option.equal
+                String.equal
+                session.spec.display_name
+                (Some Fixture.authoring_session)
+            then Some (Runtime_command_center_fixture.terminal_row entry)
+            else None)
+        in
+        (match rows with
+         | [ session ] ->
+           Runtime_command_center_fixture.write_report
+             witnesses
+             ~name:"authoring-terminal.json"
+             session
+         | _ -> failwith "Expected one exact authoring fixture session")
+      | _ -> failwith "Invalid authoring fixture witness request")
+    env
+    root
+;;
+
 let serve_command_center env root =
   let module Fixture = Runtime_command_center_fixture in
   let fixture = Fixture.create ~root:Eio.Path.(Eio.Stdenv.fs env / root) in
@@ -1769,6 +1833,10 @@ let () =
       serve_studio_publication env root ~rebind:true
     | [ _; "--serve-studio-publication-denied-rebind"; root ]
       when Filename.is_absolute root -> serve_studio_publication env root ~rebind:false
+    | [ _; "--serve-studio-authoring"; root ] when Filename.is_absolute root ->
+      serve_studio_authoring env root ~upload:true
+    | [ _; "--serve-studio-authoring-denied-upload"; root ] when Filename.is_absolute root
+      -> serve_studio_authoring env root ~upload:false
     | [ _; "--serve-skills"; root ] when Filename.is_absolute root ->
       serve_skills env root
     | [ _; "--serve-conversation"; root ] when Filename.is_absolute root ->

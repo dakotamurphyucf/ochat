@@ -183,7 +183,7 @@ def exercise_project_and_bounds(mac, child, workspace, output):
     expect_editor(mac, child, LOCAL_DRAFT)
 
 
-def enter_studio(mac, child, name=NAME):
+def enter_studio(mac, child, name=NAME, *, expect_pinned_fallback=True):
     from test_gallery import element_rect
 
     if not session.enabled_button(mac, "Close inspector"):
@@ -191,8 +191,9 @@ def enter_studio(mac, child, name=NAME):
     library.press(mac, child, "Open Agent Studio")
     label = f"Back to {name}"
     wait(lambda: session.enabled_button(mac, label), "the exact Studio origin", child)
-    wait(lambda: session.transcript_contains(mac, "Pinned source unavailable"),
-         "the pinned-source fallback", child)
+    if expect_pinned_fallback:
+        wait(lambda: session.transcript_contains(mac, "Pinned source unavailable"),
+             "the pinned-source fallback", child)
     assert not find(mac, "Return to session", "AXButton"), "Studio shows a second Return control"
     with session.retained(mac, mac.wait_find(TITLE, "Studio")) as title:
         _, heading_y, _, heading_height = element_rect(mac, title)

@@ -26,6 +26,7 @@ FIXTURE_TARGET = "bin/main.exe"
 FIXTURE_CLI = "fixture/ochat"
 SESSION_FIXTURE_TARGET = "desktop/hosts/test/runtime_hosts_test.exe"
 SESSION_FIXTURE = "fixture/runtime-hosts"
+AUTHORING_WORKFLOW = "installed-authoring"
 BRIDGE = "lib/gpuio/native/default/libgpuio_native.a"
 
 
@@ -288,9 +289,11 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
             verified_fixture(package_dir, package_receipt, "fixtureCli", FIXTURE_CLI)
             fixture = ["--embedded-cli", cli]
             environment = {**os.environ, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
-        if session_fixture is not None and scenario == "session":
+        if session_fixture is not None and scenario != "smoke":
             verified_fixture(package_dir, package_receipt, "sessionFixture", SESSION_FIXTURE)
-            fixture.extend(["--command-center", "--runtime-fixture", session_fixture])
+            fixture.extend(["--runtime-fixture", session_fixture])
+            if scenario == "session":
+                fixture.append("--command-center")
         run(sys.executable, "-B", script, "--package", package_dir,
             "--gpuio-scripts", gpuio_source / "scripts", "--gpuio-prefix", prefix,
             "--output", evidence, *fixture, env=environment, timeout=900)
@@ -301,10 +304,11 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
         if (cli is not None and scenario != "smoke"
                 and receipt.get("fixtureCliSha256") != package_receipt["fixtureCli"]["sha256"]):
             raise ValueError(f"The {scenario} receipt did not identify the packaged OChat CLI")
-        if (session_fixture is not None and scenario == "session"
-                and (receipt.get("workflow"), receipt.get("runtimeFixtureSha256"))
-                != ("command-center", package_receipt["sessionFixture"]["sha256"])):
-            raise ValueError("The session receipt did not qualify the packaged command center and runtime fixture")
+        if session_fixture is not None and scenario != "smoke":
+            workflow = "command-center" if scenario == "session" else AUTHORING_WORKFLOW
+            if (receipt.get("workflow"), receipt.get("runtimeFixtureSha256")) != (
+                    workflow, package_receipt["sessionFixture"]["sha256"]):
+                raise ValueError(f"The {scenario} receipt did not qualify its installed workflow and runtime fixture")
     if digest(package_dir / "OChat.app.zip") != artifact:
         raise ValueError("Native candidate archive changed after qualification")
     outputs = {"profile": profile, "revision": revision, "artifactSha256": artifact,
