@@ -76,7 +76,7 @@ let is_chatmd tab = String.is_suffix (Tab.label tab) ~suffix:".chatmd"
 let eligible tab =
   let path = Tab.label tab in
   (match Tab.origin tab with
-   | Working_copy -> true
+   | Working_copy | Script_capture _ -> true
    | Captured _ -> false)
   && (String.is_suffix path ~suffix:".chatml"
       || String.is_suffix path ~suffix:".chatmli"
@@ -102,13 +102,19 @@ let request documents ~scope ~authority_epoch ~authority_current =
   let%bind tab = Documents.current documents in
   let%bind active = observe tab in
   let candidates =
-    match scope with
-    | (Authority.Local_project _ | Host { project = Some _; _ }) when not (is_chatmd tab)
-      ->
+    match scope, Tab.origin tab with
+    | _, Script_capture _ -> []
+    | (Authority.Local_project _ | Host { project = Some _; _ }), _
+      when not (is_chatmd tab) ->
       Documents.tabs documents
       |> List.filter ~f:(fun tab ->
-        (not (phys_equal active.tab tab)) && eligible tab && not (is_chatmd tab))
-    | Local_document _ | Local_project _ | Host _ -> []
+        (not (phys_equal active.tab tab))
+        && (match Tab.origin tab with
+            | Working_copy -> true
+            | Captured _ | Script_capture _ -> false)
+        && eligible tab
+        && not (is_chatmd tab))
+    | (Local_document _ | Local_project _ | Host _), _ -> []
   in
   let%map related = List.map candidates ~f:observe |> Option.all in
   { documents
@@ -155,6 +161,13 @@ let current input =
 ;;
 
 let request_is_current = current
+let request_scope_current (input : request) = input.authority_current ()
+
+let captured_script input =
+  match Tab.origin input.active.tab with
+  | Script_capture capture -> Some (input.active.baseline, capture.fingerprint)
+  | Captured _ | Working_copy -> None
+;;
 
 let request_authority_current (input : request) =
   input.authority_current ()
@@ -249,10 +262,75 @@ let with_observed_sources ~clock input ~current:latest ~f =
   else Error stale
 ;;
 
-let with_source ~clock input ~current ~f =
+let with_source ?script ~clock input ~current ~f =
   with_observed_sources ~clock input ~current ~f:(fun ~current ~active ~related ->
-    Authority.with_source input.scope ~current ~active ~related ~f)
+    match Tab.origin input.active.tab with
+    | Working_copy | Captured _ ->
+      Authority.with_source ?script input.scope ~current ~active ~related ~f
+    | Script_capture capture ->
+      let open Result.Let_syntax in
+      let%bind owner =
+        Documents.tabs input.documents
+        |> List.find ~f:(fun tab -> Int.equal (Tab.id tab) capture.owner)
+        |> Option.bind ~f:observe
+        |> Result.of_option
+             ~error:
+               (P.Error.create
+                  Conflict
+                  ~message:
+                    "Reopen the external script from its current ChatMD declaration."
+                  ~retryable:false
+                  ())
+      in
+      let%bind snapshot =
+        await_effect (Native.read (Tab.document owner.tab))
+        |> Result.map_error ~f:(fun _ -> stale)
+      in
+      let value = Native.Snapshot.value snapshot in
+      let owner_current () =
+        current ()
+        && request_authority_current input
+        && Option.exists (observe owner.tab) ~f:(fun now ->
+          Value.Guard.equal owner.guard now.guard)
+      in
+      let%bind () =
+        if
+          owner_current ()
+          && Value.Guard.equal owner.guard capture.owner_guard
+          && Value.Guard.equal owner.guard (Value.Snapshot.guard value)
+          && Option.is_none (Value.Snapshot.composition value)
+        then Ok ()
+        else
+          Error
+            (P.Error.create
+               Conflict
+               ~message:"Reopen the external script from its current ChatMD declaration."
+               ~retryable:false
+               ())
+      in
+      let%bind active = member owner value in
+      Authority.with_source
+        ~script:(External_named capture.script_id)
+        input.scope
+        ~current:owner_current
+        ~active
+        ~related:[]
+        ~f)
   |> Result.map ~f:fst
+;;
+
+let script_choices ~clock input ~current =
+  with_observed_sources ~clock input ~current ~f:(fun ~current:_ ~active ~related:_ ->
+    Studio_document_scripts.parse ~path:active.path ~contents:active.contents
+    |> Result.map ~f:Studio_document_scripts.declarations
+    |> Result.map_error ~f:Studio_document_scripts.unavailable_error)
+  |> Result.map ~f:fst
+;;
+
+let authored_request input =
+  match Tab.origin input.active.tab with
+  | Working_copy | Captured _ -> true
+  | Script_capture _ -> false
 ;;
 
 let perform ~clock ~after_response input ~current =
@@ -346,6 +424,7 @@ let refreshing t input =
 ;;
 
 let submit t input =
+  let input = Option.filter input ~f:authored_request in
   Effect.of_thunk (fun () ->
     if not (Option.equal equal_request t.latest input)
     then (
@@ -357,6 +436,7 @@ let submit t input =
 ;;
 
 let state t input =
+  let input = Option.filter input ~f:authored_request in
   match input, t.worker_error with
   | None, _ -> Idle
   | Some _, Some error -> Unavailable error

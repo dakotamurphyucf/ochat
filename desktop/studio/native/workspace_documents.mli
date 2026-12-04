@@ -8,9 +8,18 @@ module Files = Studio_workspace_files.Workspace_files
 
 type t
 
+type script_capture = private
+  { owner : int
+  ; owner_guard : Gpuio.Editor_document.Guard.t
+  ; script_id : string
+  ; environment : string
+  ; fingerprint : Chatml_source.Digest.t
+  }
+
 type origin =
   | Working_copy
   | Captured of Sources.A.Context.Expected.t
+  | Script_capture of script_capture
 
 module Tab : sig
   type t
@@ -59,6 +68,22 @@ val open_source
   -> still_current:(unit -> bool)
   -> authorized:(unit -> bool)
   -> on_selected:(unit -> unit Bonsai.Effect.t)
+  -> unit Bonsai.Effect.t
+
+(** Mount a verified read-only script in the authorized declaring tab's copy.
+    The caller provides the checked original and member read. The declaration's
+    guard fences later semantic requests. The copy grant fences display. *)
+val open_script
+  :  t
+  -> owner:Tab.t
+  -> guard:Gpuio.Editor_document.Guard.t
+  -> script_id:string
+  -> environment:string
+  -> fingerprint:Chatml_source.Digest.t
+  -> source:Agent_protocol.Authoring.Source.t
+  -> contents:string
+  -> still_current:(unit -> bool)
+  -> authorized:(unit -> bool)
   -> unit Bonsai.Effect.t
 
 (** Admit an explicitly observed local file with its opaque persisted backing.

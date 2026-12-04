@@ -118,7 +118,7 @@ let repair t receipt location (repair : A.Diagnostic.Repair.t) =
   let%bind () =
     match Tab.origin editor.tab with
     | Working_copy when active t editor.tab -> Some ()
-    | Working_copy | Captured _ -> None
+    | Working_copy | Captured _ | Script_capture _ -> None
   in
   let range = A.Diagnostic.Repair.range repair in
   let start, stop = endpoints location in

@@ -89,9 +89,12 @@ type drafts =
     bytes to exact captured source members. [workspace] maps a canonical ID
     to the selected working copy using that same authorized capture. Use
     [prepared] only inside [f].
-    [current] is checked before each new RPC and at delivery. *)
+    [current] is checked before each new RPC and at delivery. An optional
+    [admit_script] checks the resolved declaration belongs to this exact
+    authored selection before any semantic result can be used. *)
 val with_source
-  :  Agent_client.Authoring.t
+  :  ?admit_script:(document:A.Source.t -> A.Analysis.Target.script_stamp -> bool)
+  -> Agent_client.Authoring.t
   -> current:(unit -> bool)
   -> open_context:(unit -> (A.Context.t * 'basis, P.Error.t) result)
   -> drafts:(A.Context.t -> 'basis -> (drafts, P.Error.t) result)
@@ -145,6 +148,7 @@ module Assistance : sig
   val check : prepared -> (checked option, P.Error.t) result
 
   val environment : checked -> string
+  val script_id : checked -> string option
 
   (** The legacy type query requires a compiler-owned point. An authored
       position without an exact compiler mapping carries no type result. *)
@@ -177,6 +181,28 @@ module Assistance : sig
     -> max_items:int
     -> (Query.navigation, P.Error.t) result
 
+  type external_script = private
+    { script_id : string
+    ; environment : string
+    ; fingerprint : Chatml_source.Digest.t
+    ; source : A.Source.t
+    ; contents : string
+    }
+
+  (** Independently read the selected native script in the current document's
+      admitted root. It must have this same certificate's exact compiled bytes.
+      Call only for an exact authored declaration with an external source. *)
+  val external_script : checked -> (external_script, P.Error.t) result
+
+  (** Bind a mounted external source's native point to this current checked
+      script. A different digest, member identity, or captured revision fails. *)
+  val external_position
+    :  checked
+    -> source:A.Source.t
+    -> fingerprint:Chatml_source.Digest.t
+    -> byte_offset:int
+    -> (navigation_position, P.Error.t) result
+
   (** The selected workspace member bound to the exact checked location.
       [member] is a root-relative path admitted by the current capture; [location]
       retains the full source identity, bytes and checked editor coordinates. *)
@@ -194,5 +220,12 @@ module Assistance : sig
     ; reveal : reveal option
     }
 
-  val destination : checked -> A.Analysis.Site.t -> (destination, P.Error.t) result
+  val destination
+    :  ?native_script:bool
+    -> checked
+    -> A.Analysis.Site.t
+    -> (destination, P.Error.t) result
+
+  (** Resolve the checked authored declaration's start in the current editor. *)
+  val declaration_destination : checked -> (destination, P.Error.t) result
 end

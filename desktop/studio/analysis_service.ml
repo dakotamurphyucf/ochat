@@ -230,6 +230,7 @@ type prepared =
   { client : Client.t
   ; current : unit -> bool
   ; input : input
+  ; admit_script : (document:A.Source.t -> A.Analysis.Target.script_stamp -> bool) option
   ; context : Expected.t
   ; source : A.Source.t
   ; active : Draft.t
@@ -315,10 +316,21 @@ let replace client ~current ~context (draft : Draft.t) =
       else failure Conflict "The host acknowledged different draft bytes."))
 ;;
 
-let semantic client ~current ~context ~drafts target =
+let validate_script admit_script ~source (result : Analyze.t) =
+  match admit_script, result with
+  | None, _ | Some _, Unavailable _ -> Ok ()
+  | Some admits, (Complete { capture; _ } | Failed { capture; _ }) ->
+    (match A.Analysis.Capture.target capture with
+     | Script_input stamp when admits ~document:source stamp -> Ok ()
+     | Project_input | Script_input _ ->
+       failure Conflict "The host checked a different ChatMD declaration.")
+;;
+
+let semantic client ~current ~context ~source ~admit_script ~drafts target =
   let open Result.Let_syntax in
   let%bind request = Analyze.Request.create ~context ~target in
-  let%map result = Client.analyze client request in
+  let%bind result = Client.analyze client request in
+  let%map () = validate_script admit_script ~source result in
   let diagnostics =
     match result with
     | Analyze.Complete { diagnostics; _ } | Failed { diagnostics; _ } -> diagnostics
@@ -391,7 +403,7 @@ let semantic client ~current ~context ~drafts target =
   Checked (result, diagnostics)
 ;;
 
-let with_source client ~current ~open_context ~drafts ~input ~f =
+let with_source ?admit_script client ~current ~open_context ~drafts ~input ~f =
   let open Result.Let_syntax in
   let%bind () = check_current current in
   let%bind initial, basis = open_context () in
@@ -426,6 +438,7 @@ let with_source client ~current ~open_context ~drafts ~input ~f =
           { client
           ; current
           ; input
+          ; admit_script
           ; context
           ; source
           ; active
@@ -439,7 +452,7 @@ let with_source client ~current ~open_context ~drafts ~input ~f =
       else failure Interrupted "The analysis context changed.")
 ;;
 
-let analyze { client; current; input; context; source; active; sources; _ } =
+let analyze { client; current; input; admit_script; context; source; active; sources; _ } =
   let open Result.Let_syntax in
   let scan view =
     let%bind () = check_current current in
@@ -452,7 +465,7 @@ let analyze { client; current; input; context; source; active; sources; _ } =
       let drafts =
         List.map sources ~f:(fun (source, (draft : Draft.t)) -> source, draft.contents)
       in
-      (match semantic client ~current ~context ~drafts target with
+      (match semantic client ~current ~context ~source ~admit_script ~drafts target with
        | Error
            ({ P.Error.code = Interrupted | Server_shutting_down; retryable = true; _ } as
             error) -> Error error
@@ -558,7 +571,8 @@ module Assistance = struct
     | Lexical _ -> Ok None
     | Semantic (target, _) ->
       let%bind request = Analyze.Request.create ~context:prepared.context ~target in
-      let%map answer = Client.analyze prepared.client request in
+      let%bind answer = Client.analyze prepared.client request in
+      let%map () = validate_script prepared.admit_script ~source:prepared.source answer in
       (match answer with
        | Complete { capture; snapshot; validated_graph; _ } ->
          Some
@@ -574,6 +588,12 @@ module Assistance = struct
   ;;
 
   let environment checked = A.Analysis.Capture.environment checked.capture
+
+  let script_id checked =
+    match A.Analysis.Capture.target checked.capture with
+    | Script_input stamp -> Some (A.Analysis.Target.script_id stamp)
+    | Project_input -> None
+  ;;
 
   type member =
     { name : string
@@ -935,6 +955,70 @@ module Assistance = struct
       index
   ;;
 
+  type external_script =
+    { script_id : string
+    ; environment : string
+    ; fingerprint : Bytes.Digest.t
+    ; source : A.Source.t
+    ; contents : string
+    }
+
+  let read_external checked source =
+    let prepared = checked.prepared in
+    let open Result.Let_syntax in
+    let%bind () = check_current prepared.current in
+    let%bind root =
+      match prepared.document_root with
+      | Some root -> Ok root
+      | None ->
+        failure
+          Workspace_unavailable
+          "Open this ChatMD from an authorized Project to open its external script."
+    in
+    let member = Bytes.Id.relative_path (A.Source.id source) in
+    let%bind () =
+      if checked.remaining_reads > 0 && A.Source.byte_length source <= 256 * 1024
+      then Ok ()
+      else failure Resource_limit "The external script exceeds an assistance limit."
+    in
+    checked.remaining_reads <- checked.remaining_reads - 1;
+    let module Read = A.Source_read in
+    let%bind request = Read.Host_read_request.create ~root ~member in
+    let%bind read = Client.read_host_member prepared.client request in
+    let contents = Read.Host_read_result.contents read in
+    let%bind () = check_current prepared.current in
+    match Locations.create source ~contents with
+    | None -> failure Conflict "The external script changed. Open it again from ChatMD."
+    | Some index -> Ok (contents, index)
+  ;;
+
+  let external_script checked =
+    let open Result.Let_syntax in
+    match A.Analysis.Capture.target checked.capture with
+    | Project_input -> failure Invalid_request "Select a ChatMD script first."
+    | Script_input script ->
+      let source = A.Analysis.Target.selected_script_source script in
+      let%map contents, _ = read_external checked source in
+      { script_id = A.Analysis.Target.script_id script
+      ; environment = environment checked
+      ; fingerprint = A.Analysis.Capture.input_fingerprint checked.capture
+      ; source
+      ; contents
+      }
+  ;;
+
+  let external_position checked ~source ~fingerprint ~byte_offset =
+    match A.Analysis.Capture.target checked.capture with
+    | Script_input stamp
+      when A.Source.equal source (A.Analysis.Target.selected_script_source stamp)
+           && Bytes.Digest.equal
+                fingerprint
+                (A.Analysis.Capture.input_fingerprint checked.capture) ->
+      Ok (Compiled_script_byte byte_offset)
+    | Project_input | Script_input _ ->
+      failure Conflict "The external script changed. Open it again from ChatMD."
+  ;;
+
   let external_index checked source ~member ~digest =
     let prepared = checked.prepared in
     let identity = A.Source.id source in
@@ -954,29 +1038,12 @@ module Assistance = struct
       match List.Assoc.find checked.external_indexes source ~equal:A.Source.equal with
       | Some index -> index
       | None ->
-        let index =
-          let open Option.Let_syntax in
-          let%bind root = prepared.document_root in
-          let%bind () =
-            Option.some_if
-              (checked.remaining_reads > 0 && A.Source.byte_length source <= 256 * 1024)
-              ()
-          in
-          checked.remaining_reads <- checked.remaining_reads - 1;
-          let module Read = A.Source_read in
-          let%bind request = Read.Host_read_request.create ~root ~member |> Result.ok in
-          let%bind result =
-            Client.read_host_member prepared.client request |> Result.ok
-          in
-          (* Host_read assigns a fresh ID. Index the checked projection's
-             canonical source only after this root read proves its exact bytes. *)
-          Locations.create source ~contents:(Read.Host_read_result.contents result)
-        in
+        let index = Result.ok (read_external checked source) |> Option.map ~f:snd in
         checked.external_indexes <- (source, index) :: checked.external_indexes;
         index)
   ;;
 
-  let destination checked site =
+  let destination ?(native_script = false) checked site =
     let open Result.Let_syntax in
     let prepared = checked.prepared in
     let%bind () =
@@ -996,6 +1063,14 @@ module Assistance = struct
     let reveal =
       match A.Analysis.Site.projection site with
       | Some (Authored_exact range) -> authored range
+      | None when native_script ->
+        let source = A.Analysis.Byte_range.source native in
+        let member = Bytes.Id.relative_path (A.Source.id source) in
+        let index source =
+          external_index checked source ~member ~digest:(A.Source.digest source)
+        in
+        Option.map (Locations.exact_range native ~authored:index) ~f:(fun location ->
+          { member; location })
       | None -> authored native
       | Some (Approximate_declaration _) -> None
       | Some (External_origin _) ->
@@ -1013,5 +1088,21 @@ module Assistance = struct
     if prepared.current ()
     then Ok { site; reveal }
     else failure Interrupted "The source changed."
+  ;;
+
+  let declaration_destination checked =
+    let open Result.Let_syntax in
+    match A.Analysis.Capture.target checked.capture with
+    | Project_input -> failure Invalid_request "Select a ChatMD script first."
+    | Script_input script ->
+      let offset = A.Analysis.Target.declaration_start_byte script in
+      let%bind native =
+        A.Analysis.Byte_range.create
+          ~source:(A.Analysis.Target.document_source script)
+          ~start_byte:offset
+          ~end_byte:offset
+      in
+      let%bind site = A.Analysis.Site.create ~native ~projection:None in
+      destination checked site
   ;;
 end

@@ -308,102 +308,145 @@ let hover_probe scope ~path ~baseline =
   printf "Studio pointer hover retained the exact checked function occurrence.\n%!"
 ;;
 
-let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
+let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
+  let module Assistance = Service.Assistance in
+  let module Scripts = Studio_document_scripts in
   let path = "attached.chatmd" in
   let member = "attachment.chatml" in
   let read member = Eio.Path.load Eio.Path.(workspace / member) in
   let contents = read path in
   let body = read member in
   let client = C.Authoring.create connection |> get in
-  let open_context () =
-    let context =
-      A.Context.Open_request.create_host_document
-        ~root:root.id
-        ~member:path
-        ~default_environment:None
+  let baseline =
+    A.Source_read.Host_read_request.create ~root:root.id ~member:path
+    |> get
+    |> C.Authoring.read_host_member client
+    |> get
+    |> A.Source_read.Host_read_result.source
+  in
+  let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
+  let inspect ~script ~f =
+    Scope.with_source scope ~script ~current:(fun () -> true) ~active ~related:[] ~f
+    |> get
+  in
+  let checked input =
+    match Assistance.check input |> get with
+    | Some checked -> checked
+    | None -> failwith "the exact ChatMD selection had no checked adapter result"
+  in
+  let declaration checked position =
+    match
+      Assistance.navigate checked ~position ~purpose:Declaration ~after:None ~max_items:1
       |> get
-      |> C.Authoring.open_context client
+    with
+    | Navigation_page { items = [ site ]; _ } -> site
+    | _ -> failwith "the fixture did not return its checked declaration"
+  in
+  let embedded_use = String.substr_index_exn contents ~pattern:{|decode("ready")|} + 2 in
+  let embedded_decl = String.substr_index_exn contents ~pattern:"decode thing" in
+  inspect ~script:(Scripts.At_caret embedded_use) ~f:(fun input ->
+    let checked = checked input in
+    optional
+      (Option.equal String.equal (Assistance.script_id checked) (Some "review-source"));
+    optional (String.equal (Assistance.environment checked) "alternate");
+    let site = declaration checked (Editor_byte embedded_use) in
+    let revealed =
+      (Assistance.destination checked site |> get).reveal |> Option.value_exn
+    in
+    let bytes = Chatml_source.Location.span revealed.location.bytes in
+    optional (String.equal revealed.member path);
+    optional (Int.equal bytes.left.offset embedded_decl);
+    optional (Int.equal bytes.right.offset (embedded_decl + String.length "decode"));
+    Ok ());
+  let tag_byte = String.substr_index_exn contents ~pattern:member in
+  inspect ~script:(Scripts.External_at tag_byte) ~f:(fun input ->
+    let checked = checked input in
+    optional (String.equal (Assistance.environment checked) "office");
+    let captured = Assistance.external_script checked |> get in
+    optional (String.equal captured.script_id "attached");
+    optional (String.equal captured.environment "office");
+    optional (String.equal captured.contents body);
+    let navigate position =
+      Assistance.navigate checked ~position ~purpose:Declaration ~after:None ~max_items:1
       |> get
     in
-    Ok (context, ())
-  in
-  let drafts context () =
-    match A.Context.basis context with
-    | Document { source; _ } ->
-      Ok
-        { Service.active =
-            Service.Draft.create ~base:source ~editor:source ~contents ~editor_revision:1
-        ; related = []
-        ; workspace = Service.Workspace.document source ~member:path
-        }
-    | Project _ -> failwith "expected a granted host Document capture"
-  in
-  let selector = A.Analysis.Target.selected_script "attached" |> get in
-  Service.with_source
-    client
-    ~current:(fun () -> true)
-    ~open_context
-    ~drafts
-    ~input:(Semantic (selector, Chatmd_authored))
-    ~f:(fun input ->
-      let module Assistance = Service.Assistance in
-      let checked =
-        match Assistance.check input |> get with
-        | Some checked -> checked
-        | None -> failwith "external fixture had no checked adapter result"
-      in
-      let navigate position =
-        Assistance.navigate
-          checked
-          ~position
-          ~purpose:Declaration
-          ~after:None
-          ~max_items:1
-        |> get
-      in
-      let tag_byte = String.substr_index_exn contents ~pattern:member in
-      (match navigate (Editor_byte tag_byte) with
-       | No_exact_document_point -> ()
-       | _ -> failwith "a ChatMD external tag acquired an exact body position");
-      let use = String.substr_index_exn body ~pattern:"pure(input)" + 5 in
-      let site =
-        match navigate (Compiled_script_byte use) with
-        | Navigation_page { items = [ site ]; _ } -> site
-        | _ -> failwith "external fixture did not return its checked declaration"
-      in
-      let native = A.Analysis.Site.native site in
-      let source = A.Analysis.Byte_range.source native in
-      let first = String.substr_index_exn body ~pattern:"main input" + 5 in
-      let last = first + String.length "input" in
-      let digest = Chatml_source.Digest.of_contents body ~checkpoint:ignore in
-      optional (Chatml_source.Digest.equal (A.Source.digest source) digest);
-      optional (Int.equal (A.Analysis.Byte_range.start_byte native) first);
-      optional (Int.equal (A.Analysis.Byte_range.end_byte native) last);
-      (match A.Analysis.Site.projection site with
-       | Some (External_origin { member = projected; body_digest; start_byte; end_byte })
-         ->
-         optional (String.equal projected member);
-         optional (Chatml_source.Digest.equal body_digest digest);
-         optional (Int.equal start_byte first && Int.equal end_byte last)
-       | _ -> failwith "checked declaration lost its external member projection");
-      let target =
-        (Assistance.destination checked site |> get).reveal |> Option.value_exn
-      in
-      optional
-        (String.equal target.member member && A.Source.equal target.location.source source);
-      let unadmitted = P.Id.Authoring_root.create () in
-      let request =
-        A.Source_read.Host_read_request.create ~root:unadmitted ~member |> get
-      in
-      (match C.Authoring.read_host_member client request with
-       | Error error ->
-         optional (A.Failure.equal_reason (A.Failure.classify error) Source_unavailable)
-       | Ok _ -> failwith "an unadmitted root returned the attached source");
-      Ok ())
-  |> get;
+    (match navigate (Editor_byte tag_byte) with
+     | No_exact_document_point -> ()
+     | _ -> failwith "a ChatMD external tag acquired an exact body position");
+    let use = String.substr_index_exn body ~pattern:"pure(input)" + 5 in
+    let position =
+      Assistance.external_position
+        checked
+        ~source:captured.source
+        ~fingerprint:captured.fingerprint
+        ~byte_offset:use
+      |> get
+    in
+    let site = declaration checked position in
+    let native = A.Analysis.Site.native site in
+    let source = A.Analysis.Byte_range.source native in
+    let first = String.substr_index_exn body ~pattern:"main input" + 5 in
+    let last = first + String.length "input" in
+    let digest = Chatml_source.Digest.of_contents body ~checkpoint:ignore in
+    optional (Chatml_source.Digest.equal (A.Source.digest source) digest);
+    optional (Int.equal (A.Analysis.Byte_range.start_byte native) first);
+    optional (Int.equal (A.Analysis.Byte_range.end_byte native) last);
+    (match A.Analysis.Site.projection site with
+     | Some (External_origin { member = projected; body_digest; start_byte; end_byte }) ->
+       optional (String.equal projected member);
+       optional (Chatml_source.Digest.equal body_digest digest);
+       optional (Int.equal start_byte first && Int.equal end_byte last)
+     | _ -> failwith "checked declaration lost its external member projection");
+    let target =
+      (Assistance.destination checked site |> get).reveal |> Option.value_exn
+    in
+    optional
+      (String.equal target.member member && A.Source.equal target.location.source source);
+    let module Position = Chatml_editor_position in
+    optional
+      (Int.equal (Position.Position.line (Position.Range.start target.location.utf16)) 1);
+    optional
+      (Int.equal
+         (Position.Position.column (Position.Range.start target.location.utf16))
+         9);
+    let references =
+      Assistance.navigate
+        checked
+        ~position
+        ~purpose:Binding_references
+        ~after:None
+        ~max_items:8
+      |> get
+    in
+    (match references with
+     | Navigation_page { items; _ } ->
+       optional
+         (List.exists items ~f:(fun site ->
+            Int.equal (A.Analysis.Byte_range.start_byte (A.Analysis.Site.native site)) use))
+     | _ -> failwith "the verified external member lost its binding references");
+    (match
+       Assistance.external_position
+         checked
+         ~source:captured.source
+         ~fingerprint:
+           (Chatml_source.Digest.of_contents "other project" ~checkpoint:ignore)
+         ~byte_offset:use
+     with
+     | Error { code = Conflict; _ } -> ()
+     | _ -> failwith "a different checked input acquired external coordinates");
+    let unadmitted = P.Id.Authoring_root.create () in
+    let request =
+      A.Source_read.Host_read_request.create ~root:unadmitted ~member |> get
+    in
+    (match C.Authoring.read_host_member client request with
+     | Error error ->
+       optional (A.Failure.equal_reason (A.Failure.classify error) Source_unavailable)
+     | Ok _ -> failwith "an unadmitted root returned the attached source");
+    Ok ());
   printf
-    "Studio resolved the host-returned checked external source through its granted root. \
-     The same typed read refused an unadmitted root.\n\
+    "Studio selected the embedded and external declarations at real authored points, \
+     retained their distinct environments, used the verified external native byte range \
+     and refused an unadmitted root.\n\
      %!"
 ;;
 
@@ -442,7 +485,7 @@ let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project
     Scope.Local_project { runtime; root; saved = (fun () -> Ok saved); project }
   in
   navigation_probe scope ~path ~baseline;
-  external_probe connection ~root ~workspace;
+  external_probe scope connection ~root ~workspace;
   completion_probe scope ~path ~baseline;
   hover_probe scope ~path ~baseline;
   let entered, enter = Eio.Promise.create () in

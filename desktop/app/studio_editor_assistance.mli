@@ -5,6 +5,8 @@ type command =
   | Symbol_information
   | Go_to_definition
   | Find_references
+  | Open_external_script of string option
+  | Select_script of string option
 
 type reference = private
   { kind : Gpuio.Editor_navigation.Kind.t
@@ -20,11 +22,16 @@ type references = private
 type symbol = private
   { display : Agent_protocol.Authoring.Analysis.Query.Display.t
   ; environment : string
+  ; script_id : string option
   }
 
 type content =
   | Symbol of symbol
   | Reference_list of references
+  | Script_choices of
+      { ids : string list
+      ; external_only : bool
+      }
 
 type popover = private
   { content : content
