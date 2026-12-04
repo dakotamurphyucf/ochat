@@ -346,7 +346,7 @@ let verify_publication_custody ~env ~root ~clock host =
     in
     Runtime.with_borrowed
       ~authority
-      ~connect:(fun () -> Ok (F.connect ~bundle:true ~lose_first_submit:drop host))
+      ~connect:(fun () -> Ok (F.open_connection ~lose_first_submit:drop host))
       ~f:(fun runtime ->
         Eio.Switch.run (fun sw ->
           let inbox = Inbox.create ~capacity:32 () in
@@ -392,7 +392,13 @@ let verify_publication_custody ~env ~root ~clock host =
                   "No allowed bundle rebind";
                 Effect.Expert.handle (Owner.open_published owner ~approval_epoch ~current);
                 wait_until (fun () -> not (view ()).busy);
-                Owner.testing owner ~approval_epoch |> Option.value_exn
+                match Owner.testing owner ~approval_epoch with
+                | Some opened -> opened
+                | None ->
+                  failwith
+                    (Option.value
+                       (view ()).message
+                       ~default:"No Testing binding after bundle open")
               in
               let _, service, capture =
                 ignore

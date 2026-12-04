@@ -101,11 +101,16 @@ let error_label (error : P.Error.t) =
   | _ -> "The runtime could not complete this publication step."
 ;;
 
+let testing_online binding testing =
+  Option.is_some (C.initialization binding.connection)
+  && Testing.is_on_connection testing binding.connection
+  && Testing.Snapshot.online (Testing.snapshot testing)
+;;
+
 let ready ?approval_epoch t receipt =
   Option.exists t.ready ~f:(fun current ->
     Option.is_some (C.initialization current.connection)
-    && Option.for_all current.testing ~f:(fun service ->
-      Testing.Snapshot.online (Testing.snapshot service))
+    && Option.for_all current.testing ~f:(testing_online current)
     && Option.for_all approval_epoch ~f:(Int.equal current.approval_epoch)
     && B.Receipt.equal receipt current.receipt)
 ;;
@@ -471,7 +476,6 @@ let check_label snapshot =
   in
   let activity = Testing.Snapshot.activity snapshot in
   match activity with
-  | _ when not (Testing.Snapshot.online snapshot) -> "Connection unavailable"
   | Submitting attempt when is_check attempt -> "Submitting Check…"
   | Rejected (attempt, _) when is_check attempt -> "Check was refused"
   | Submission_unknown { attempt; _ } when is_check attempt ->
@@ -487,9 +491,10 @@ let check_label snapshot =
   | _ -> previous ()
 ;;
 
-let can_check testing =
+let can_check binding testing =
   let snapshot = Testing.snapshot testing in
-  Testing.Snapshot.can_submit snapshot Check
+  testing_online binding testing
+  && Testing.Snapshot.can_submit snapshot Check
   && not (Testing.Activity.blocks_submission (Testing.Snapshot.activity snapshot))
 ;;
 
@@ -510,7 +515,10 @@ let verified t ~approval_epoch =
       Option.value_map
         binding.testing
         ~default:("Check is unavailable on this runtime", false)
-        ~f:(fun testing -> check_label (Testing.snapshot testing), can_check testing)
+        ~f:(fun testing ->
+          if testing_online binding testing
+          then check_label (Testing.snapshot testing), can_check binding testing
+          else "Connection unavailable", false)
     in
     { summary = Run.summary binding.run; can_check = (not t.busy) && can_check; label })
 ;;
@@ -519,7 +527,7 @@ let testing t ~approval_epoch =
   let open Option.Let_syntax in
   let%bind binding = binding t ~approval_epoch in
   let%bind testing = binding.testing in
-  let%map () = Option.some_if (Testing.Snapshot.online (Testing.snapshot testing)) () in
+  let%map () = Option.some_if (testing_online binding testing) () in
   binding.connection, testing, binding.run
 ;;
 
@@ -531,7 +539,7 @@ let check_verified t ~approval_epoch ~current =
     start
       t
       ~current
-      ~eligible:(fun () -> can_check testing)
+      ~eligible:(fun () -> can_check binding testing)
       ~f:(fun authorize ->
         Result.bind (authorize ()) ~f:(fun () ->
           Testing.submit testing ~capture:binding.run Check ~admit:current))
