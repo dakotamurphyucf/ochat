@@ -306,9 +306,7 @@ let features =
       ; "lib/chatml_semantics/chatml_semantic_snapshot.ml"
       ]
     , "chatml.inference"
-    , [ "test/chatml_semantics/authoring_query_tests.ml"
-      ; "docs-src/agent-server/protocol.md"
-      ] )
+    , [ "test/chatml_semantics/authoring_query_tests.ml" ] )
   ; ( "types.module_interfaces"
     , "Transparent interfaces check fixed-arity universal schemes and shared weak types"
     , [ "lib/chatml/chatml_module_signature.ml"

@@ -380,7 +380,6 @@ let shared_features =
     , "runtime.execution"
     , [ "test/authoring_context_service/analysis_tests.ml"
       ; "test/authoring_context_service/service_tests.ml"
-      ; "docs-src/agent-server/protocol.md"
       ] )
   ; ( "execution.trace"
     , "Optional bounded source-owned event prefix, final outcome custody and unchanged \
