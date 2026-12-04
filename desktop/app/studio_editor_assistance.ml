@@ -21,6 +21,40 @@ let eligible_context context =
   && Option.is_none (Assistance.Context.composition context)
 ;;
 
+module Feedback = struct
+  type t =
+    | Message of string
+    | Definition_refusal of
+        { text : string
+        ; context : Assistance.Context.t
+        ; still_requested : unit -> bool
+        }
+
+  let message text = Message text
+
+  let definition_refusal text ~context ~still_requested =
+    Definition_refusal { text; context; still_requested }
+  ;;
+
+  let text = function
+    | Message text | Definition_refusal { text; _ } -> text
+  ;;
+
+  let survives_observation t ~active ~trigger context =
+    match t with
+    | Message _ -> false
+    | Definition_refusal { context = saved; still_requested; _ } ->
+      let open Assistance.Context in
+      Assistance.Trigger.equal trigger Pointer_left
+      && eligible_context saved
+      && eligible_context context
+      && Gpuio.Text_input.Revision.equal (revision saved) (revision context)
+      && Selection.equal (selection saved) (selection context)
+      && active ()
+      && still_requested ()
+  ;;
+end
+
 module First_pointer = struct
   type t =
     | Awaiting_eligibility
@@ -159,7 +193,7 @@ type t =
       -> byte_offset:int
       -> references:bool
       -> (navigation, Agent_protocol.Error.t) result
-  ; message : string option Var.t
+  ; message : Feedback.t option Var.t
   ; popover : popover option Var.t
   ; mutable serial : int64
   ; mutable invocation : int64
@@ -365,7 +399,7 @@ let create studio ~window ~clock analysis =
   }
 ;;
 
-let message t = Var.value t.message
+let message t = Bonsai.Cont.map (Var.value t.message) ~f:(Option.map ~f:Feedback.text)
 let popover t = Var.value t.popover
 
 let current_references t =
@@ -385,7 +419,10 @@ let start t f =
   |> Result.ok
 ;;
 
-let report_unavailable t = Var.set t.message (Some "The source editor is unavailable.")
+let report_unavailable t =
+  Var.set t.message (Some (Feedback.message "The source editor is unavailable."))
+;;
+
 let document placement = Tab.document placement.editor.tab
 
 let active t placement =
@@ -593,7 +630,9 @@ let query t placement request intent ~pointer ~still_requested =
   let navigation ~references =
     t.navigation placement.request ~current ~byte_offset ~references
   in
-  let tell message = if current () then Var.set t.message message in
+  let tell message =
+    if current () then Var.set t.message (Option.map message ~f:Feedback.message)
+  in
   let consume () =
     current () && Result.is_ok (await (Native.Assistance.cancel native request))
   in
@@ -651,7 +690,9 @@ let query t placement request intent ~pointer ~still_requested =
         target
         ~current
         ~changed:(fun () ->
-          Var.set t.message (Some "The destination changed. Look up the binding again."))
+          Var.set
+            t.message
+            (Some (Feedback.message "The destination changed. Look up the binding again.")))
     | None ->
       release ();
       (match A.Analysis.Site.projection destination.site with
@@ -736,7 +777,11 @@ let query t placement request intent ~pointer ~still_requested =
        | Ok (Definition destination) when current () -> reveal Definition destination
        | Ok (Unavailable message) ->
          release ();
-         tell (Some message)
+         if current ()
+         then
+           Var.set
+             t.message
+             (Some (Feedback.definition_refusal message ~context ~still_requested))
        | Error error ->
          release ();
          tell (external_error_message error)
@@ -892,7 +937,15 @@ let route t placement request =
          (match trigger with
           | Initial | Source_changed | Selection_changed -> Var.set t.popover None
           | _ -> ());
-         Var.set t.message None;
+         Option.iter (Var.get t.message) ~f:(fun feedback ->
+           if
+             not
+               (Feedback.survives_observation
+                  feedback
+                  ~active:(fun () -> active t placement)
+                  ~trigger
+                  context)
+           then Var.set t.message None);
          paint_and_admit_pointer ()))
 ;;
 
@@ -1021,6 +1074,9 @@ let invoke t ~view tab intent =
       t.deferred_pointer <- None;
       t.invocation <- Int64.succ t.invocation;
       let invocation = t.invocation in
+      (match Var.get t.message with
+       | Some (Feedback.Definition_refusal _) -> Var.set t.message None
+       | Some (Feedback.Message _) | None -> ());
       Option.iter t.acquiring ~f:Scope.Task.cancel;
       t.acquiring <- None;
       let selected = Analysis.Documents.selection_revision docs in

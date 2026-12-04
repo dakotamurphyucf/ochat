@@ -1103,6 +1103,7 @@ let authoring_admission_probe ~clock scope ~path ~baseline =
 
 let explicit_assistance_probe () =
   let module Explicit = Studio_editor_assistance.Explicit in
+  let module Feedback = Studio_editor_assistance.Feedback in
   let module Assistance = Gpuio.Editor_assistance in
   let module Wire = Assistance.Expert.Wire in
   let selection =
@@ -1116,9 +1117,10 @@ let explicit_assistance_probe () =
     ; available = true
     }
   in
-  let expect ~current context outcome =
-    let context = Assistance.Expert.context_of_wire context |> Or_error.ok_exn in
-    assert (Explicit.equal_admission (Explicit.admit ~current ~selection context) outcome)
+  let context wire = Assistance.Expert.context_of_wire wire |> Or_error.ok_exn in
+  let expect ~current wire outcome =
+    assert (
+      Explicit.equal_admission (Explicit.admit ~current ~selection (context wire)) outcome)
   in
   (* This is the opening ChatMD caret from the installed fixture. No checked
      diagnostics or previous result is needed by the explicit input handoff. *)
@@ -1129,7 +1131,40 @@ let explicit_assistance_probe () =
   expect
     ~current:true
     { focused with composition = Some { anchor = 198L; head = 200L } }
-    Unavailable
+    Unavailable;
+  let live () = true in
+  let refusal ~still_requested =
+    Feedback.definition_refusal
+      "This position has no exact authored script mapping."
+      ~context:(context focused)
+      ~still_requested
+  in
+  let feedback = refusal ~still_requested:live in
+  let survives ?(active = live) feedback trigger wire =
+    Feedback.survives_observation feedback ~active ~trigger (context wire)
+  in
+  if not (survives feedback Pointer_left focused)
+  then failwith "Same-context pointer departure withdrew the definition refusal";
+  assert (
+    not
+      (survives
+         (Feedback.message "The source editor is unavailable.")
+         Pointer_left
+         focused));
+  assert (not (survives ~active:(fun () -> false) feedback Pointer_left focused));
+  assert (not (survives (refusal ~still_requested:(fun () -> false)) Pointer_left focused));
+  List.iter
+    [ { focused with revision = 2L }
+    ; { focused with selection = { anchor = 197L; head = 198L } }
+    ; { focused with selection = { anchor = 198L; head = 199L } }
+    ; { focused with focused = false }
+    ; { focused with available = false }
+    ; { focused with composition = Some { anchor = 198L; head = 200L } }
+    ]
+    ~f:(fun changed -> assert (not (survives feedback Pointer_left changed)));
+  List.iter
+    Assistance.Trigger.[ Initial; Source_changed; Selection_changed; Eligibility_changed ]
+    ~f:(fun trigger -> assert (not (survives feedback trigger focused)))
 ;;
 
 let first_pointer_probe () =
