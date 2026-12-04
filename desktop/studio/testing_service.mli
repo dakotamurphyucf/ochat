@@ -129,6 +129,7 @@ val open_capture_checked
   -> (Run_capture.t, Protocol.Error.t) result
 
 val snapshot : t -> Snapshot.t
+val is_on_connection : t -> Agent_client.Connection.t -> bool
 
 (** Logical receipt-owner identity. Disclosure still requires a new host read. *)
 val receipt_origin : t -> Protocol.Initialize.Response.t

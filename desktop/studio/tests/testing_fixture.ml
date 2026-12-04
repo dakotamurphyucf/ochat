@@ -48,8 +48,12 @@ let policy ~project_root ~live ~repl ~bundle ~uploaded_testing =
     if not bundle
     then ""
     else (
+      let operations =
+        [ "upload_write"; "publish"; "bundle_read" ]
+        @ if uploaded_testing then [ "rebind" ] else []
+      in
       let grants =
-        List.map [ "upload_write"; "publish"; "bundle_read" ] ~f:(fun operation ->
+        List.map operations ~f:(fun operation ->
           sprintf
             "((principal_id Embedded_operator) (authentication_kind embedded.local) \
              (operation %s))"
@@ -177,39 +181,41 @@ let with_host
   |> ok
 ;;
 
-let connect ?lose_first_submit ?(repl = false) ?(bundle = false) host =
+let open_connection ?lose_first_submit host =
   let inner = S.Embedded.connect_host host |> ok in
-  let connection =
-    match lose_first_submit with
-    | None -> inner
-    | Some should_lose ->
-      (* Deliver to the real Embedded dispatcher, then fail exactly the first
-         Submit response at the test transport boundary. *)
-      let request_developer ~bound:_ request =
-        let open Result.Let_syntax in
-        let%bind capabilities = C.Connection.developer_capabilities inner in
-        let limits = D.Capabilities.limits capabilities in
-        let%bind response = C.Connection.request_developer inner ~limits request in
-        match request, !should_lose with
-        | W.Request.Submit _, true ->
-          should_lose := false;
-          Error
-            (P.Error.create
-               Interrupted
-               ~message:"Fixture dropped the Submit reply"
-               ~retryable:true
-               ())
-        | _ -> W.Response.to_json response ~limits
-      in
-      let transport =
-        C.Transport.create_with_developer
-          ~request:(C.Connection.request inner)
-          ~request_developer
-          ~next_notification:(fun () -> C.Connection.next_notification inner)
-          ~close:(fun () -> C.Connection.close inner)
-      in
-      C.Connection.create transport
-  in
+  match lose_first_submit with
+  | None -> inner
+  | Some should_lose ->
+    (* Deliver to the real Embedded dispatcher, then fail exactly the first
+       Submit response at the test transport boundary. *)
+    let request_developer ~bound:_ request =
+      let open Result.Let_syntax in
+      let%bind capabilities = C.Connection.developer_capabilities inner in
+      let limits = D.Capabilities.limits capabilities in
+      let%bind response = C.Connection.request_developer inner ~limits request in
+      match request, !should_lose with
+      | W.Request.Submit _, true ->
+        should_lose := false;
+        Error
+          (P.Error.create
+             Interrupted
+             ~message:"Fixture dropped the Submit reply"
+             ~retryable:true
+             ())
+      | _ -> W.Response.to_json response ~limits
+    in
+    let transport =
+      C.Transport.create_with_developer
+        ~request:(C.Connection.request inner)
+        ~request_developer
+        ~next_notification:(fun () -> C.Connection.next_notification inner)
+        ~close:(fun () -> C.Connection.close inner)
+    in
+    C.Connection.create transport
+;;
+
+let connect ?lose_first_submit ?(repl = false) ?(bundle = false) host =
+  let connection = open_connection ?lose_first_submit host in
   let response =
     C.Session_handle.initialize_with_features
       connection
