@@ -441,7 +441,16 @@ let component studio ~window ~clock ~files graph =
         | Hidden | Editor_tab | Expanded _ ->
           Effect.Many
             [ (if Placement.expanded placement
-               then Studio_trace_view.deactivate trace
+               then
+                 Effect.Many
+                   [ Studio_trace_view.deactivate trace
+                   ; Effect.of_thunk (fun () ->
+                       let current = Var.get panes in
+                       (* Expansion removes the pane toggles. A previous close
+                          must not autofocus its toggle when it remounts. *)
+                       if Option.is_some current.restored
+                       then Var.set panes { current with restored = None })
+                   ]
                else Effect.Ignore)
             ; Studio_repl_view.dismiss repl
             ; Effect.of_thunk (fun () ->
