@@ -43,6 +43,7 @@ type t =
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
   ; library_history : (Library_browser.snapshot * bool) Library_history.t
+  ; library_read_peers : Library_read_peers.t Lazy.t
   ; mutable requested_catalog :
       (App.Window.t * Library_hosts.selection * Library_browser.search_handoff option)
         option
@@ -82,6 +83,8 @@ let create ~env ~app ~local_startup =
   let library = Library_browser.create () in
   let owned = Pool.create ~capacity:Drafts.capacity in
   let drafts = Drafts.create () in
+  let library_hosts = Library_hosts.create ~env () in
+  let borrowed = Borrowed.create ~env ~scope:(App.scope app) ~pool:owned ~drafts in
   let rec t =
     { env
     ; app
@@ -92,8 +95,16 @@ let create ~env ~app ~local_startup =
     ; host_opening = false
     ; sidebar = Desktop_sidebar.create ()
     ; library
-    ; library_hosts = Library_hosts.create ~env
     ; library_history = Library_history.create ()
+    ; library_hosts
+    ; library_read_peers =
+        lazy
+          (Library_read_peers.create
+             ~env
+             ~scope:(App.scope app)
+             ~authority:(Library_hosts.authority library_hosts)
+             ~observe:(fun profile -> Borrowed.observe_approval borrowed ~profile)
+             ~changed:(fun () -> publish t))
     ; requested_catalog = None
     ; stop_library_observer = None
     ; organizer =
@@ -134,7 +145,7 @@ let create ~env ~app ~local_startup =
     ; form = None
     ; selecting = false
     ; pending_creation = None
-    ; borrowed = Borrowed.create ~env ~scope:(App.scope app) ~pool:owned ~drafts
+    ; borrowed
     ; borrowing = false
     ; watching_approvals = false
     ; borrowed_approval_readable = true
@@ -155,6 +166,7 @@ let create ~env ~app ~local_startup =
 
 let changes t = Cont.Expert.Var.value t.changes
 let studio t = t.studio
+let library_read_peers t = Lazy.force t.library_read_peers
 
 let active t reference =
   Option.filter t.active ~f:(fun mounted ->

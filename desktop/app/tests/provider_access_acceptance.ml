@@ -412,11 +412,34 @@ let window ~app ~env ~root ~resources ~width ~height local =
     ~height
     (fun window graph ->
        let open Bonsai.Cont.Let_syntax in
+       let scope = App.scope app in
+       let approvals = Borrowed_runtimes.create ~env ~scope () in
+       let catalog_hosts = Library_hosts.create ~env () in
+       Borrowed_runtimes.watch
+         approvals
+         ~revoked:ignore
+         ~confirmed:ignore
+         ~unavailable:ignore
+         ~failed:(fun _ _ -> ());
+       let catalog_peers =
+         Library_read_peers.create
+           ~env
+           ~scope
+           ~authority:(Library_hosts.authority catalog_hosts)
+           ~observe:(fun profile -> Borrowed_runtimes.observe_approval approvals ~profile)
+           ~changed:ignore
+       in
        let mounts =
          Desktop_runtime_hosts.create
            ~run_recovery:(Bonsai.Cont.return [])
            ~env
-           ~hosts:(Desktop_hosts.create ~env ~app ~window ~approval_changed:ignore)
+           ~hosts:
+             (Desktop_hosts.create
+                ~env
+                ~app
+                ~window
+                ~catalog_peers
+                ~approval_changed:ignore)
            ~window
            ~receipts
            ~selected_local:(Bonsai.Cont.Expert.Var.value local)

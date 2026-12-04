@@ -8,7 +8,7 @@ type selection =
   | This_mac
   | Named of Profile.t
 
-val create : env:Eio_unix.Stdenv.base -> t
+val create : ?home:string option -> env:Eio_unix.Stdenv.base -> unit -> t
 val profiles : t -> Profile.t list
 val selection : t -> selection
 

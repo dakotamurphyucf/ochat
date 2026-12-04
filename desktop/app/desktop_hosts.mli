@@ -35,10 +35,11 @@ val create
   :  env:Eio_unix.Stdenv.base
   -> app:Gpuio_eio.App.t
   -> window:Gpuio_eio.App.Window.t
+  -> catalog_peers:Library_read_peers.t
   -> approval_changed:(unit -> unit)
   -> t
 
-val changes : t -> int Bonsai.Cont.t
+val changes : t -> (int * int) Bonsai.Cont.t
 val visit : t -> Ochat_desktop_ui.Workbench.Route.t -> Ochat_desktop_ui.Workbench.action
 
 (** Enter Hosts and select the original saved approval after current readback.
@@ -57,6 +58,13 @@ val can_pair : t -> bool
 val select_local : t -> Ochat_desktop_ui.Workbench.action
 val select : t -> Profile.t -> Ochat_desktop_ui.Workbench.action
 val reconnect : t -> Profile.t -> Ochat_desktop_ui.Workbench.action
+
+val disconnect
+  :  t
+  -> Profile.t
+  -> P.Initialize.Response.t
+  -> Ochat_desktop_ui.Workbench.action
+
 val review : t -> Profile.t -> Ochat_desktop_ui.Workbench.action
 val pair : t -> Ochat_desktop_ui.Workbench.action
 val forget : t -> Profile.t -> Ochat_desktop_ui.Workbench.action
@@ -98,7 +106,8 @@ val confirm : t -> modal -> step_revision:int -> Ochat_desktop_ui.Workbench.acti
 type verified
 
 (** Obtain an access anchor for the exact verified selection. The anchor retires
-    when selecting, reconnecting or leaving the route. *)
+    when selecting, reconnecting or leaving the route. The catalog socket and
+    any separately verified physical role have independent lifetimes. *)
 val verified : t -> verified option
 
 val verified_profile : verified -> Profile.t

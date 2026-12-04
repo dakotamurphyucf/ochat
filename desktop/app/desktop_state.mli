@@ -57,6 +57,7 @@ val sidebar : t -> Desktop_sidebar.t
 val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action
 val organizer : t -> Library_organizer.t
 val library_hosts : t -> Library_hosts.t
+val library_read_peers : t -> Library_read_peers.t
 val host_run_access : t -> Desktop_host_run_recovery.access
 val select_library_host : t -> Library_hosts.selection -> Workbench.action
 

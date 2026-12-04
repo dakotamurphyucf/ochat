@@ -60,6 +60,7 @@ type t =
   ; scope : Scope.t
   ; app_scope : Scope.t
   ; approval_changed : unit -> unit
+  ; catalog_peers : Library_read_peers.t
   ; home : string option
   ; store : (Runtime_profiles.t, P.Error.t) result
   ; changes : int Cont.Expert.Var.t
@@ -79,12 +80,13 @@ type t =
   ; mutable writing : bool
   }
 
-let create ~env ~app ~window ~approval_changed =
+let create ~env ~app ~window ~catalog_peers ~approval_changed =
   let home = Sys.getenv "HOME" in
   { env
   ; scope = Window.scope window
   ; app_scope = Gpuio_eio.App.scope app
   ; approval_changed
+  ; catalog_peers
   ; home
   ; store = Runtime_profiles.create ~home
   ; changes = Cont.Expert.Var.create 0
@@ -105,9 +107,28 @@ let create ~env ~app ~window ~approval_changed =
   }
 ;;
 
-let changes t = Cont.Expert.Var.value t.changes
+let changes t =
+  let open Cont.Let_syntax in
+  let%arr rows = Cont.Expert.Var.value t.changes
+  and peers = Library_read_peers.changes t.catalog_peers in
+  rows, peers
+;;
+
 let publish t = Cont.Expert.Var.set t.changes (Cont.Expert.Var.get t.changes + 1)
-let selection t = t.selection
+
+let selection t =
+  match t.selection with
+  | This_mac | Named (_, Checking) -> t.selection
+  | Named (profile, state) ->
+    let state =
+      match Library_read_peers.initialization t.catalog_peers profile, state with
+      | Some initialized, _ -> Verified initialized
+      | None, Verified _ -> Saved
+      | None, (Saved | Checking | Identity_changed _ | Offline _) -> state
+    in
+    Named (profile, state)
+;;
+
 let profiles t = t.profiles
 let notice t = t.notice
 let requested_focus t = t.requested_focus
@@ -278,7 +299,15 @@ type verified =
   }
 
 let verified t =
-  match t.selection with
+  let observed =
+    (* The route retains its verified host identity independently of the
+       catalog's physical event lane. Other roles still reverify their own
+       connections and the durable approval before acting. *)
+    match t.selection with
+    | Named (_, Verified _) -> t.selection
+    | _ -> selection t
+  in
+  match observed with
   | Named (profile, Verified _) when active t && not t.writing ->
     let generation = t.generation
     and authority_revision = t.authority_revision in
@@ -290,7 +319,8 @@ let verified t =
             active t
             && (not t.writing)
             && Int.equal generation t.generation
-            && Int.equal authority_revision t.authority_revision)
+            && Int.equal authority_revision t.authority_revision
+            && current_profile t profile)
       }
   | _ -> None
 ;;
@@ -426,7 +456,13 @@ let select t profile =
     if active t && (not t.writing) && List.exists t.profiles ~f:(phys_equal profile)
     then (
       reset t;
-      t.selection <- Named (profile, Saved);
+      let state =
+        Option.value_map
+          (Library_read_peers.initialization t.catalog_peers profile)
+          ~default:Saved
+          ~f:(fun initialized -> Verified initialized)
+      in
+      t.selection <- Named (profile, state);
       publish t))
 ;;
 
@@ -456,13 +492,7 @@ let reconnect t profile =
         ~scope:t.scope
         ~readback:true
         ~f:(fun ~current ~admit:_ ->
-          probe
-            t
-            (Profile.descriptor profile)
-            ~current
-            ~expected:(Profile.authority profile)
-            ~previous:profile
-            ())
+          Library_read_peers.connect t.catalog_peers profile ~still_selecting:current)
         ~on_result:(fun ~current ~admitted:_ ~profiles result ->
           match profiles with
           | Error error ->
@@ -484,6 +514,40 @@ let reconnect t profile =
                t.notice <- Some ("The saved runtime approval changed.", Attention)
              | Retired -> ()));
       publish t))
+;;
+
+let disconnect t profile initialized =
+  Effect.of_thunk (fun () ->
+    let generation = t.generation in
+    let current () =
+      active t
+      && (not t.writing)
+      && Int.equal generation t.generation
+      && current_profile t profile
+      && Option.is_none t.modal
+    in
+    if current ()
+    then
+      ignore
+        (Scope.start
+           t.scope
+           ~f:(fun () ->
+             Library_read_peers.disconnect
+               t.catalog_peers
+               profile
+               initialized
+               ~still_selecting:current)
+           ~on_result:(function
+             | Ok (Error error) when current () ->
+               Effect.of_thunk (fun () ->
+                 if
+                   Option.exists
+                     (Library_read_peers.initialization t.catalog_peers profile)
+                     ~f:(phys_equal initialized)
+                 then (
+                   t.notice <- Some (display_error error, Attention);
+                   publish t))
+             | _ -> Effect.Ignore)))
 ;;
 
 let open_modal t stage =
@@ -659,7 +723,9 @@ let write t ~current ~admit change =
 
 type completion =
   | Identity_changed_during_review
-  | Settled of Runtime_profiles.settlement * P.Initialize.Response.t option
+  | Settled of
+      Runtime_profiles.settlement
+      * (P.Initialize.Response.t Profile.verification, P.Error.t) result option
 
 let retire_obsolete_forget t modal profiles ~current =
   match modal.stage with
@@ -702,7 +768,7 @@ let settle t modal ~current ~admitted ~profiles result =
     then
       modal.error
       <- Some "The host identity changed during review. Close and check it again."
-  | Ok (Settled (settlement, initialized)) ->
+  | Ok (Settled (settlement, connected)) ->
     (match settlement.result with
      | Error error ->
        if current && same_modal t modal then modal.error <- Some (display_error error);
@@ -717,8 +783,11 @@ let settle t modal ~current ~admitted ~profiles result =
            (match Profile_delivery.resolve profiles ~still_current:current original with
             | Current profile ->
               let state =
-                match initialized, durability with
-                | Some initialized, Durable -> Verified initialized
+                match connected, durability with
+                | Some (Ok (Profile.Verified initialized)), Durable ->
+                  Verified initialized
+                | Some (Ok (Mismatch mismatch)), Durable -> Identity_changed mismatch
+                | Some (Error error), Durable -> Offline (display_error error)
                 | None, _ | _, Unconfirmed -> Saved
               in
               t.selection <- Named (profile, state);
@@ -785,5 +854,15 @@ let confirm t modal ~step_revision =
                 ~authority:(Profile.Authority.of_initialize initialized)
             in
             let%map settlement = write t ~current ~admit (Pair { previous; paired }) in
-            Settled (settlement, Some initialized))))
+            let connected =
+              match settlement.result with
+              | Ok { paired = Some profile; durability = Durable } when current () ->
+                Some
+                  (Library_read_peers.connect
+                     t.catalog_peers
+                     profile
+                     ~still_selecting:current)
+              | Ok _ | Error _ -> None
+            in
+            Settled (settlement, connected))))
 ;;
