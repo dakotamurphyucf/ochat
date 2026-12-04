@@ -34,14 +34,21 @@ class RunFaults:
         self._lock = Lock()
         self._admissions = []
         self._receipts = []
+        self._masked_receipts = []
+        self._lookups = []
         self._owned_cancellations = []
         self._permission_answers = []
         self._latest = {}
         self._violation = None
 
+    def stage_unknown_receipts(self):
+        with self._lock:
+            assert not self._receipts and not self._masked_receipts
+            self._masked_receipts = ["pending", "unavailable", "missing"]
+
     def response(self, request, encoded):
         method = request["method"]
-        if method not in (START, RECEIPT, "session.runs", "session.cancel_operation",
+        if method not in (START, RECEIPT, "session.runs", "session.run", "session.cancel_operation",
                           "permission.respond"):
             return encoded
         reply = json.loads(encoded)
@@ -61,7 +68,19 @@ class RunFaults:
                                         "receipt": admission.get("receipt")}}
                 if params["params"] != admission.get("params") or result != expected:
                     self._violation = "The reply did not reconcile the exact original Run admission"
-                self._receipts.append(result)
+                delivered = self._masked_receipts.pop(0) if self._masked_receipts else result["status"]
+                self._receipts.append({"host": result["status"], "delivered": delivered})
+                if delivered != result["status"]:
+                    reply["result"] = {"status": delivered}
+                    if delivered == "pending":
+                        reply["result"].update(accepted_sequence=None, expires_at=None)
+                    return json.dumps(reply).encode()
+            elif method == "session.run" and result.get("kind") == "available":
+                run = result["view"]["run"]
+                if params["session"] != run["session"] or params["run_id"] != run["id"]:
+                    self._violation = "Run lookup did not match its original host, session and Run ID"
+                self._lookups.append({"session": run["session"], "id": run["id"],
+                                      "lifecycle": run["lifecycle"]["kind"]})
             elif method == "session.runs":
                 for row in result["items"]:
                     identity = row["run"]["id"]
@@ -78,7 +97,7 @@ class RunFaults:
         with self._lock:
             if self._violation is not None:
                 raise AssertionError(self._violation)
-            return {"admissions": list(self._admissions), "receipts": list(self._receipts),
+            return {"admissions": list(self._admissions), "lookups": list(self._lookups), "receipts": list(self._receipts),
                     "runs": dict(self._latest), "cancellations": list(self._owned_cancellations),
                     "permissionAnswers": list(self._permission_answers)}
 
@@ -223,11 +242,23 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
             wait(lambda: seen(original_key) and enabled("Check receipt")
                  and seen("Result unknown"), "original managed run on the selected host")
             capture("host-run-unknown")
+            faults.stage_unknown_receipts()
+            for label in ("Pending on host", "Unavailable", "Receipt missing"):
+                click("Check receipt")
+                wait(lambda: session.find(mac, label) and enabled("Check receipt")
+                     and seen(original_key), f"{label} retains the original run request")
+            lookup_start = len(faults.facts()["lookups"])
             click("Check receipt")
             wait(lambda: seen("Committed on host") and seen(first),
                  "host confirms exact run admission independently of its ongoing work")
             assert len(faults.facts()["admissions"]) == 1
-            assert len(faults.facts()["receipts"]) == 1
+            facts = faults.facts()
+            assert [row["delivered"] for row in facts["receipts"]] == [
+                "pending", "unavailable", "missing", "committed"]
+            assert all(row["host"] == "committed" for row in facts["receipts"])
+            assert any(row["id"] == first and row["session"]["session_id"] == facts["admissions"][0]["params"]["session_id"]
+                       and row["lifecycle"] in ("admitted", "active", "waiting")
+                       for row in facts["lookups"][lookup_start:])
             capture("host-run-committed")
             click("Browse sessions")
             click(NAME)

@@ -53,8 +53,9 @@ let selected t entry =
 
 let observe t entry ~f =
   let finish observation =
-    if selected t entry
+    if List.exists t.entries ~f:(phys_equal entry)
     then (
+      let observation = Option.filter observation ~f:(fun _ -> selected t entry) in
       entry.visible <- Option.is_some observation;
       Option.iter observation ~f:(fun status -> entry.status <- status);
       publish t)
