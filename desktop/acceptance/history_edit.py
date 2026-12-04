@@ -52,6 +52,10 @@ def qualify(mac, child, arrivals, run_dir):
     start = utf16(draft[:draft.index(selected)])
     length = utf16(selected)
     session.set_field(mac, "Message", "AXTextArea", draft)
+    # AX resolves the UTF-16 range against its current text snapshot.
+    session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", draft)
+                 and session.focused(mac, "Message", "AXTextArea"),
+                 "the exact seeded draft in the focused composer before selecting", child)
     with session.retained(mac, mac.wait_find(session.TITLE, "Message", "AXTextArea")) as editor:
         selection.set(editor, start, length)
         selection.expect(editor, selected, start, length)
