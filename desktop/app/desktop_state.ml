@@ -203,7 +203,8 @@ let has_named_catalog t =
 
 let rollup_view t =
   match t.rollup_view with
-  | Some Catalog when not (has_named_catalog t) -> None
+  | Some Catalog when not (has_named_catalog t || Rollup.selected (rollup t) Catalog) ->
+    None
   | view -> view
 ;;
 
@@ -539,16 +540,19 @@ let show_single_library t =
   refresh_library_hosts t
 ;;
 
-let show_rollup t view =
+let show_rollup ?restore t view =
   stop_library_observation t;
   Library_hosts.use_overview t.library_hosts;
   t.rollup_view <- Some view;
   sync_rollup t;
-  match rollup_view t with
+  let active_view = if Option.is_some restore then Some view else rollup_view t in
+  match active_view with
   | Some view ->
     Library_browser.hide t.library;
+    (match restore with
+     | Some position -> Rollup.restore (rollup t) view position
+     | None -> Rollup.enter (rollup t) view);
     rollup_sidebar t;
-    Rollup.enter (rollup t) view;
     refresh_library_hosts t
   | None ->
     Rollup.leave (rollup t);
@@ -683,9 +687,7 @@ let restore_library t previous =
    | None ->
      Library_browser.clear t.library;
      show_rollup t Catalog
-   | Some (Rollup (view, state)) ->
-     show_rollup t view;
-     Rollup.restore (rollup t) view state
+   | Some (Rollup (view, state)) -> show_rollup ~restore:state t view
    | Some (Single (snapshot, explicit_host)) ->
      t.rollup_view <- None;
      Rollup.leave (rollup t);
