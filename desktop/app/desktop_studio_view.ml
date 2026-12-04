@@ -211,7 +211,7 @@ let render
   let testing =
     Desktop_theme.button
       ~compact
-      ~kind:Primary
+      ~kind:Primary_button
       ~label:"Run & test"
       ~on_press:(fun () -> Studio.open_testing studio)
       ()
@@ -273,7 +273,12 @@ let component studio ~window ~clock ~files graph =
   in
   let on_open_testing =
     let%arr testing = testing in
-    fun _ -> select_panel testing Testing
+    fun request ->
+      Effect.bind
+        (Effect.of_thunk (fun () -> Studio.take_testing_request studio request))
+        ~f:(function
+          | true -> select_panel testing Testing
+          | false -> Effect.Ignore)
   in
   Cont.Edge.on_change
     (Studio.testing_requests studio)
@@ -354,7 +359,9 @@ let component studio ~window ~clock ~files graph =
             | Traces | Repl -> false)
           ~content
           ~resources
-          ~on_select:(select_panel testing)
+          ~on_select:(function
+            | Testing -> Studio.open_testing studio
+            | panel -> select_panel testing panel)
           ~on_toggle:(fun () ->
             Effect.Many
               [ Studio_testing_view.close_review testing

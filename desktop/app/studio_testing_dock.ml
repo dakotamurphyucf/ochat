@@ -7,6 +7,25 @@ module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 module Var = Bonsai.Cont.Expert.Var
 
+module Open_request = struct
+  type t =
+    { requests : int Var.t
+    ; mutable shown : int
+    }
+
+  let create () = { requests = Var.create 0; shown = 0 }
+  let changes t = Var.value t.requests
+  let issue t = Var.set t.requests (Var.get t.requests + 1)
+
+  let take t request =
+    if request <= t.shown || request <> Var.get t.requests
+    then false
+    else (
+      t.shown <- request;
+      true)
+  ;;
+end
+
 module Access = struct
   type t =
     { scope : Scope.t
@@ -56,7 +75,7 @@ let current_model t access =
 let view t ~access ~fixture ~live =
   match access with
   | Error reason -> Model.create_unavailable reason
-  | Ok access ->
+  | Ok (access : Access.t) ->
     let admission =
       match access.capture with
       | None -> Model.Admission.Unavailable access.capture_reason
@@ -103,18 +122,29 @@ let start (access : Access.t) ~f ~finish =
   | Error _ -> finish (Error (withdrawn ()))
 ;;
 
-let still_selected_receipt access link =
+let receipt_current access link =
   let command = Service.Receipt_link.command_id link in
-  List.exists
-    (Service.Snapshot.recent (snapshot access))
-    ~f:(fun current ->
-      P.Developer_command_id.equal command (Service.Receipt_link.command_id current))
+  still_current access
+  && List.exists
+       (Service.Snapshot.recent (snapshot access))
+       ~f:(fun current ->
+         P.Developer_command_id.equal command (Service.Receipt_link.command_id current))
 ;;
 
-let act t access ~shown ~visible ~verify_live ~on_receipt action =
+let act t access ~shown ~visible ~selection_current ~verify_live ~on_receipt action =
+  let selection_matches () =
+    match action with
+    | Model.Run_selected | Confirm_live _ -> selection_current ()
+    | Select_mode _
+    | Dismiss_live
+    | Cancel _
+    | Read_original _
+    | Retry_original _
+    | Open_receipt _ -> true
+  in
   Effect.bind
     (Effect.of_thunk (fun () ->
-       if visible () && still_current access
+       if visible () && still_current access && selection_matches ()
        then (
          let model =
            Model.select_capture (current_model t access) (Model.admission shown)
@@ -126,7 +156,7 @@ let act t access ~shown ~visible ~verify_live ~on_receipt action =
     ~f:(function
       | None -> Effect.Ignore
       | Some (Show_receipt link) ->
-        if visible () && still_current access && still_selected_receipt access link
+        if visible () && receipt_current access link
         then on_receipt link
         else Effect.Ignore
       | Some (Submit submission) ->
@@ -134,19 +164,22 @@ let act t access ~shown ~visible ~verify_live ~on_receipt action =
           let f () =
             let open Result.Let_syntax in
             let%bind () = authorize access in
+            let%bind () = if selection_current () then Ok () else Error (withdrawn ()) in
             let%bind () = access.verify_capture () in
             let%bind () =
               Option.value_map verify_live ~default:(Ok ()) ~f:(fun verify -> verify ())
             in
-            if still_current access
+            if still_current access && selection_current ()
             then Model.Submission.send submission access.service
             else Error (withdrawn ())
           in
           start access ~f ~finish:(fun result ->
-            let model = current_model t access in
-            let snapshot = snapshot access in
-            let settled = Model.finish_submission model submission ~result ~snapshot in
-            if not (phys_equal settled model) then store t access settled))
+            if Option.exists t.model ~f:(fun (owner, _) -> Access.same_owner owner access)
+            then (
+              let model = current_model t access in
+              let snapshot = snapshot access in
+              let settled = Model.finish_submission model submission ~result ~snapshot in
+              if not (phys_equal settled model) then store t access settled)))
       | Some
           (( Cancel_command lookup
            | Read_original_submit lookup

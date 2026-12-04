@@ -370,6 +370,12 @@ env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH=/usr/bin:/bin \
   "$PWD/_build/default/desktop/app/tests/local_policy_acceptance.exe" "$fixture"
 ```
 
+### Run a saved or published capture in Studio
+
+Open the Testing dock from its tab, **Run & test**, or the command palette.
+See [Testing in Studio](studio/README.md#use-testing-in-studio) for the saved
+and published capture flow, the exact Fixture inputs, and the Live review.
+
 ### Verify latest Studio analysis
 
 The local policy fixture above also uses real authoring contexts to check two

@@ -25,3 +25,10 @@ val open_for_analysis
   -> ( Agent_protocol.Authoring.Context.t * Agent_protocol.Authoring.Source.t list
        , Agent_protocol.Error.t )
        result
+
+(** Retire a replaced saved capture after its exact admitted or uncertain
+    Testing command has settled. *)
+val retire_capture
+  :  Studio_testing.Testing_service.t
+  -> Studio_testing.Run_capture.t
+  -> unit

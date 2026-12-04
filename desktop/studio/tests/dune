@@ -16,8 +16,12 @@
   ochat.agent_protocol
   ochat.agent_server
   ochat.chatml_source
+  ochat.source
+  ochat_desktop_app
   ochat_desktop_ui
+  studio_saved_project
   studio_testing
+  studio_workspace_files
   studio_testing_native
   studio_test_fixture)
  (preprocess

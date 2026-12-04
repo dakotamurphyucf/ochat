@@ -238,17 +238,18 @@ let open_request authoring =
   |> ok
 ;;
 
-let open_capture service connection =
+let open_capture ?saved_capture service connection =
   let authoring = C.Authoring.create connection |> ok in
   let request = open_request authoring in
   let capture =
-    Service.open_capture
-      service
-      ~request
-      ~selection:Project
-      ~target:One_off_v1
-      ~entrypoint:"main"
-    |> ok
+    Option.value_or_thunk saved_capture ~default:(fun () ->
+      Service.open_capture
+        service
+        ~request
+        ~selection:Project
+        ~target:One_off_v1
+        ~entrypoint:"main"
+      |> ok)
   in
   let draft = C.Authoring.open_context authoring request |> ok in
   let expected = A.Context.Expected.of_view draft in

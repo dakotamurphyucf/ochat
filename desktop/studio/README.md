@@ -5,6 +5,33 @@ on the selected host. Keep each runnable context separate from the editor's draf
 context. Changes to the editor, target or host must supply a fresh capture before
 admitting another run. A command keeps the original capture throughout its life.
 
+## Use Testing in Studio
+
+Open the **Testing** dock tab, **Run & test** in the Studio header, or **Open Testing**
+from the command palette. Each opens the same dock. The editor and its draft
+remain in Studio while you choose whether to run.
+
+For a local Project, select the entry and environment, **Capture saved sources**, then
+choose the authorized **Testing source root** on the selected runtime and select
+**Verify saved capture**. The runtime Project must match the saved working copy.
+After changing the saved files, capture and verify the new version before running
+it. Use **Open published bundle** to test a successfully published and verified
+bundle on its original runtime. The dock identifies the capture, host and
+environment and shows when draft edits are excluded.
+
+- **Check** compiles the capture without executing its initializers.
+- **Fixture** uses **Configure fixture…** to set a JSON object such as
+  `{"input":"example"}`. Add `"fixtures":{"steps":[…]}` to supply the host’s
+  expected tool calls. With no `fixtures` field the run expects zero tool calls.
+- **Live** requires an authorized prompt and workspace from that runtime and an
+  explicit JSON input. **Review Live run** shows the exact capture and selected
+  target before **Run Live**. The runtime’s execution and approval policy applies.
+
+After an interrupted connection, reconnect to the selected runtime (or reopen
+the verified bundle) to recover the exact authorized receipt. **Read original**
+checks the original request. **Retry same request** sends that same keyed request.
+Cancel acts on the currently admitted command, even after the editor has changed.
+
 ## Mount into Studio
 
 Enable the desktop target with `OCHAT_DESKTOP=true`. The private

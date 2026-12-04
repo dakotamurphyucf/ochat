@@ -13,9 +13,97 @@ module Effect = Bonsai.Effect
 module Bonsai = Bonsai.Cont
 module Desktop_theme = Ochat_desktop_ui.Desktop_theme
 module Resources = Ochat_desktop_ui.Resources
+module IO = Studio_testing_inputs
+module Open_request = Studio_testing_dock.Open_request
+
+let with_installed_observation ~clock connection service f =
+  let module C = Agent_client.Connection in
+  let lease = C.claim_notifications connection |> F.ok in
+  let retired, retire = Eio.Promise.create () in
+  let changes = ref 0 in
+  F.require
+    (Result.is_error (C.claim_notifications connection))
+    "A second physical Testing reader was permitted";
+  Eio.Fiber.both
+    (fun () ->
+       Studio_testing_observer.run
+         service
+         ~connection
+         ~lease
+         ~clock
+         ~changed:(fun () -> Int.incr changes)
+         ~until:retired
+       |> F.ok)
+    (fun () -> Exn.protect ~finally:(fun () -> Eio.Promise.resolve retire ()) ~f);
+  F.require (!changes > 0) "Testing observer did not publish a snapshot wake";
+  F.require
+    (not (Service.Snapshot.online (Service.snapshot service)))
+    "Retired Testing owner remained available";
+  C.claim_notifications connection |> F.ok |> C.release_notifications
+;;
+
+let verify_open_requests () =
+  let request = Open_request.create () in
+  F.require (not (Open_request.take request 0)) "Ordinary Studio entry opened Testing";
+  Open_request.issue request;
+  F.require (Open_request.take request 1) "The first explicit Testing opener was lost";
+  F.require (not (Open_request.take request 1)) "Reactivation reopened Testing";
+  Open_request.issue request;
+  F.require (Open_request.take request 2) "A subsequent explicit Testing opener was lost"
+;;
+
+let configured_admission connection capture =
+  let fixture = IO.fixture connection {|{"input":"saved fixture result"}|} |> F.ok in
+  F.require
+    (Result.is_error (IO.fixture connection {|{"input":null} {"input":null}|}))
+    "Trailing JSON was accepted as an execution input";
+  let catalog = IO.Catalog.read connection |> F.ok in
+  let prompt = IO.Catalog.prompts catalog |> List.hd_exn in
+  let target = IO.Catalog.targets catalog prompt.id |> List.hd_exn in
+  IO.Live_target.verify target connection |> F.ok;
+  let live = IO.live connection target {|"saved fixture result"|} |> F.ok in
+  Model.Admission.Capture
+    { capture; draft_edits_excluded = true; fixture = Some fixture; live = Some live }
+;;
+
+let prepare_saved ~env ~root service connection =
+  let module Saved = Studio_saved_project.Saved in
+  let module A = Agent_client.Authoring in
+  let project = Eio.Path.(Eio.Stdenv.fs env / root / "project") in
+  let host_root = (A.roots (A.create connection |> F.ok) |> F.ok).roots |> List.hd_exn in
+  let saved =
+    Eio.Path.with_open_dir project (fun directory ->
+      let files =
+        Saved.Files.create directory ~max_bytes:262_144
+        |> Result.map_error ~f:(fun error ->
+          Sexp.to_string_hum ([%sexp_of: Saved.Files.Error.t] error))
+        |> Result.ok_or_failwith
+      in
+      let member =
+        Source.Portable_path.create "testing.project.json" |> Or_error.ok_exn
+      in
+      let declaration = Saved.read_project files member |> Result.ok_or_failwith in
+      Saved.capture files declaration ~entry:(Some "main") ~environment:None
+      |> Result.ok_or_failwith)
+  in
+  let main = Eio.Path.(project / "src" / "main.chatml") in
+  let contents = Eio.Path.load main in
+  let write text = Eio.Path.save ~create:(`Or_truncate 0o600) main text in
+  Exn.protect
+    ~finally:(fun () -> write contents)
+    ~f:(fun () ->
+      write (contents ^ "\nlet newer_saved_source = 1\n");
+      match Studio_saved_project.prepare service ~root:host_root saved with
+      | Error { code = Conflict; _ } -> ()
+      | Error error -> raise_s [%sexp (error : P.Error.t)]
+      | Ok capture ->
+        Run_capture.close capture |> F.ok;
+        failwith "Testing accepted changed saved bytes under the previous capture");
+  Studio_saved_project.prepare service ~root:host_root saved |> F.ok
+;;
 
 let verify_saved ~clock connection service capture =
-  let admission = F.admission connection capture in
+  let admission = configured_admission connection capture in
   let initial = Service.snapshot service in
   let model = Model.create initial |> fun t -> Model.select_capture t admission in
   let submit model action =
@@ -75,8 +163,13 @@ let verify_saved ~clock connection service capture =
   F.require (Option.is_none premature) "Opening Live review handed off a Submit";
   let old = Model.review model |> Option.value_exn in
   let model = Model.select_capture model admission in
+  F.require
+    (Option.exists (Model.review model) ~f:(phys_equal old))
+    "An identical source projection dismissed the exact reviewed Live operation";
+  let model = Model.select_capture model (F.admission ~input:`Null connection capture) in
   let model, stale = Model.update model (Confirm_live old) in
   F.require (Option.is_none stale) "An earlier Live review retargeted changed selection";
+  let model = Model.select_capture model admission in
   let model, _ = Model.update model Run_selected in
   let current = Model.review model |> Option.value_exn in
   ignore (submit model (Confirm_live current) : Model.t);
@@ -152,10 +245,11 @@ let verify_lost_reply ~clock host =
   F.with_connection ~lose_first_submit:drop host (fun original ->
     let service = Service.create original |> F.ok in
     let capture = F.open_capture service original in
-    let result = Service.submit service ~capture Check in
-    F.require
-      ((not !drop) && Result.is_error result)
-      "The real Submit reply was not dropped";
+    with_installed_observation ~clock original service (fun () ->
+      let result = Service.submit service ~capture Check in
+      F.require
+        ((not !drop) && Result.is_error result)
+        "The real Submit reply was not dropped");
     let pending () =
       match Service.Snapshot.activity (Service.snapshot service) with
       | Submission_unknown { attempt; observed; _ } ->
@@ -168,7 +262,7 @@ let verify_lost_reply ~clock host =
       "Unresolved Submit allowed another attempt";
     F.with_connection host (fun fresh ->
       Service.reconnect service ~connection:fresh |> F.ok;
-      F.with_observation ~clock fresh service (fun () ->
+      with_installed_observation ~clock fresh service (fun () ->
         Service.read_original service lookup |> F.ok;
         let _, original_view = pending () in
         let original_view = Option.value_exn original_view in
@@ -195,6 +289,7 @@ let verify_lost_reply ~clock host =
 ;;
 
 let verify ~root =
+  verify_open_requests ();
   Eio_main.run (fun env ->
     let clock = Eio.Stdenv.clock env in
     Eio.Switch.run (fun sw ->
@@ -205,8 +300,9 @@ let verify ~root =
       F.with_host ~sw ~env ~root:granted ~live:true (fun host ->
         F.with_connection host (fun connection ->
           let service = Service.create connection |> F.ok in
-          let capture = F.open_capture service connection in
-          F.with_observation ~clock connection service (fun () ->
+          let saved_capture = prepare_saved ~env ~root:granted service connection in
+          let capture = F.open_capture ~saved_capture service connection in
+          with_installed_observation ~clock connection service (fun () ->
             verify_saved ~clock connection service capture;
             verify_cancel ~clock service capture);
           Run_capture.close capture |> F.ok;
@@ -232,7 +328,8 @@ let verify ~root =
   printf
     "OCH-808 passed saved Check, Fixture/trace, granted/denied Live, stale review, \
      duplicate intent, first wake, cancellation followed by fresh Live, same-key lost \
-     reply and host fence\n\
+     reply after observer retirement, production input/target, one-shot opener and host \
+     fence\n\
      %!"
 ;;
 

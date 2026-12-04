@@ -37,6 +37,7 @@ type form =
   ; initial : string
   ; mode : setup_mode
   ; mutable issue : string option
+  ; mutable revision : int
   }
 
 type state =
@@ -104,6 +105,7 @@ let open_setup t access mode ~visible =
             ; initial = Option.value initial ~default:""
             ; mode = Fixture
             ; issue = None
+            ; revision = 0
             }
         | Live ->
           let initial, prompt, target =
@@ -117,6 +119,7 @@ let open_setup t access mode ~visible =
             ; initial
             ; mode = Live { catalog = None; prompt; target }
             ; issue = None
+            ; revision = 0
             }
       in
       t.form <- form;
@@ -196,6 +199,7 @@ let form_sheet t form ~compact ~visible resources =
       if form_current state form ~visible
       then (
         f ();
+        form.revision <- form.revision + 1;
         form.issue <- None;
         changed state))
   in
@@ -251,22 +255,38 @@ let form_sheet t form ~compact ~visible resources =
     changed state
   in
   let confirm () =
-    Effect.bind (Native_input.read_snapshot t.input) ~f:(fun result ->
-      Effect.of_thunk (fun () ->
-        if form_current state form ~visible
-        then (
-          match result with
-          | Error _ -> issue "The execution input could not be read."
-          | Ok snapshot ->
-            if Option.is_some (Text_input.Snapshot.composition snapshot)
-            then issue "Finish composing the input before applying it."
-            else (
-              match configure t form (Text_input.Snapshot.text snapshot) with
-              | Error error -> issue error.message
-              | Ok plans ->
-                state.plans <- Some plans;
-                state.form <- None;
-                changed state))))
+    Effect.bind
+      (Effect.of_thunk (fun () -> form.revision))
+      ~f:(fun revision ->
+        Effect.bind (Native_input.read_snapshot t.input) ~f:(fun result ->
+          Effect.bind
+            (Effect.of_thunk (fun () ->
+               if
+                 not (form_current state form ~visible && Int.equal revision form.revision)
+               then false
+               else (
+                 match result with
+                 | Error _ ->
+                   issue "The execution input could not be read.";
+                   false
+                 | Ok snapshot ->
+                   if Option.is_some (Text_input.Snapshot.composition snapshot)
+                   then (
+                     issue "Finish composing the input before applying it.";
+                     false)
+                   else (
+                     match configure t form (Text_input.Snapshot.text snapshot) with
+                     | Error error ->
+                       issue error.message;
+                       false
+                     | Ok plans ->
+                       state.plans <- Some plans;
+                       state.form <- None;
+                       changed state;
+                       true))))
+            ~f:(function
+              | true -> Dock.dismiss_live state.dock
+              | false -> Effect.Ignore)))
   in
   let description =
     if live
@@ -283,7 +303,9 @@ let form_sheet t form ~compact ~visible resources =
              t.input
              ~initial_text:form.initial
              ~style:(New_session.input_style ~compact)
-             ~on_event:(fun _ -> Effect.Ignore)
+             ~on_event:(function
+             | Text_input.Event.Changed _ -> change (fun () -> ())
+             | _ -> Effect.Ignore)
          ]
        @ Option.to_list (Option.map form.issue ~f:(Theme.text ~size:12. ~tone:Attention))
       )
@@ -296,7 +318,7 @@ let form_sheet t form ~compact ~visible resources =
   Confirmation_sheet.create_with_content
     ~key:(key "studio-testing-input")
     ~title:(if live then "Configure Live" else "Configure fixture")
-    ~leading:(Studio_widgets.sheet_glyph ~form:true resources)
+    ~leading:(Studio_widgets.sheet_glyph ~form:true resources Flask_conical)
     ~width:440.
     ~content
     ~cancel:(fun () -> change (fun () -> state.form <- None))
@@ -365,6 +387,12 @@ let render t ~width ~visible resources =
                Studio.reconnect_testing state.studio)
            ]
          else [])
+      @ (if setup.can_open_published
+         then
+           [ button ~compact "Open published bundle" (fun () ->
+               Studio.open_published state.studio)
+           ]
+         else [])
       @ Option.to_list (Option.map setup.notice ~f:(Theme.text ~size:12. ~tone:Muted))
   in
   let configure =
@@ -392,12 +420,19 @@ let render t ~width ~visible resources =
     match access with
     | Error _ -> Effect.Ignore
     | Ok access ->
+      let selection_current () =
+        Option.equal phys_equal plans (current_plans state access)
+      in
       let verify_live =
         match action with
         | Model.Confirm_live _ ->
+          let selected =
+            Option.bind plans ~f:(fun plans ->
+              Option.map plans.live ~f:(fun (_, target, _) -> target))
+          in
           Some
             (fun () ->
-              match live_target t access with
+              match selected with
               | Some target -> Inputs.Live_target.verify target access.connection
               | None -> Error (P.Error.invalid_request "Select the reviewed Live target."))
         | _ -> None
@@ -407,6 +442,7 @@ let render t ~width ~visible resources =
         access
         ~shown:model
         ~visible
+        ~selection_current
         ~verify_live
         ~on_receipt:(fun link ->
           Effect.of_thunk (fun () ->
@@ -425,7 +461,7 @@ let render t ~width ~visible resources =
   let receipt =
     let open Option.Let_syntax in
     let%bind access, link = state.receipt in
-    let%map () = Option.some_if (access.current () && visible ()) () in
+    let%map () = Option.some_if (visible () && Dock.receipt_current access link) () in
     let id = Service.Receipt_link.command_id link |> P.Developer_command_id.to_string in
     let basis =
       (Service.Attempt.capture (Service.Receipt_link.attempt link)).basis

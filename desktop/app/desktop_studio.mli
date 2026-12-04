@@ -27,6 +27,10 @@ val changes : t -> int Bonsai.Cont.t
 val open_testing : t -> unit Bonsai.Effect.t
 
 val testing_requests : t -> int Bonsai.Cont.t
+
+(** Consume the current explicit Testing request once, even if the view is remounted. *)
+val take_testing_request : t -> int -> bool
+
 val runtime_status : t -> string
 val documents : t -> Documents.t
 val visit_generation : t -> int
@@ -177,6 +181,7 @@ type testing_setup = private
   ; saved_copy : int option
   ; can_prepare : bool
   ; can_reconnect : bool
+  ; can_open_published : bool
   ; notice : string option
   }
 

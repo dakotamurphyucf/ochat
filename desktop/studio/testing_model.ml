@@ -101,8 +101,7 @@ let create snapshot =
 ;;
 
 let create_unavailable reason =
-  let snapshot : Service.Snapshot.t = Testing_state.Snapshot.create ~allowed:[] in
-  { (create snapshot) with admission = Unavailable reason }
+  { (create Service.Snapshot.unavailable) with admission = Unavailable reason }
 ;;
 
 let select_capture t admission =
