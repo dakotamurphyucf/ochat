@@ -12,6 +12,7 @@ import runtime_hosts
 import session
 import session_commands as launcher
 from qualification import write_json
+from smoke import enabled as ax_enabled
 from smoke import TITLE, window_dimensions
 
 
@@ -127,6 +128,14 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
 
         def enabled(label):
             return session.enabled_button(mac, label)
+
+        def rendered_enabled(label):
+            # A pending render can retire the AX node between lookup and attribute read.
+            with session.retained(mac, mac.find(TITLE, label, "AXButton")) as button:
+                return bool(button and ax_enabled(mac, button, allow_missing=True))
+
+        def has_button(label):
+            return session.find(mac, label, "AXButton")
 
         def contains(text):
             return session.transcript_contains(mac, text)
@@ -299,13 +308,13 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             capture("all-hosts")
             press(mac, child, LAUNCHER)
             session.set_field(mac, LAUNCHER, "AXComboBox", COLLISION)
-            alpha_result = f"Open session {COLLISION} · restart.workspace · {ALPHA}"
-            beta_result = f"Open session {COLLISION} · restart.workspace · {BETA}"
-            wait(lambda: session.find(mac, alpha_result, "AXStaticText")
-                 and session.find(mac, beta_result, "AXStaticText"),
+            alpha_launcher_result = f"Open session {COLLISION} · restart.workspace · {ALPHA}"
+            beta_launcher_result = f"Open session {COLLISION} · restart.workspace · {BETA}"
+            wait(lambda: session.find(mac, alpha_launcher_result, "AXStaticText")
+                 and session.find(mac, beta_launcher_result, "AXStaticText"),
                  "launcher options name the authorized workspace and host of each match")
             capture("all-hosts-launcher")
-            with session.retained(mac, mac.wait_find(TITLE, alpha_result, "AXStaticText")) as result:
+            with session.retained(mac, mac.wait_find(TITLE, alpha_launcher_result, "AXStaticText")) as result:
                 mac.perform(result, "AXPress")
             wait(lambda: contains(COLLISION) and session.find(mac, "Message", "AXTextArea"),
                  "the selected named result mounted a composer")
@@ -349,19 +358,22 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             wait(lambda: not session.find(mac, LAUNCHER, "AXComboBox")
                  and session.field_equals(mac, field, "AXTextField", query),
                  "the launcher query displayed in the Library search field")
-            wait(lambda: enabled("Next") and enabled(first_result) and not enabled(second_result),
+            wait(lambda: rendered_enabled("Next") and rendered_enabled(first_result)
+                 and not has_button(second_result),
                  "the first authorized results page with a next page")
             capture("launcher-more-library")
             press(mac, child, "Next")
             wait(lambda: session.field_equals(mac, field, "AXTextField", query)
-                 and enabled("Previous") and enabled("Next") and enabled(second_result)
-                 and not enabled(first_result) and not enabled(later_result),
+                 and contains("13–13")
+                 and rendered_enabled("Previous") and rendered_enabled("Next")
+                 and rendered_enabled(second_result)
+                 and not has_button(first_result) and not has_button(later_result),
                  "new authorized matches on the next Library page with the same query")
             capture("launcher-more-next")
             press(mac, child, "Next")
             wait(lambda: session.field_equals(mac, field, "AXTextField", query)
-                 and enabled("Previous") and enabled(later_result)
-                 and not enabled(first_result) and not enabled(second_result),
+                 and rendered_enabled("Previous") and rendered_enabled(later_result)
+                 and not has_button(first_result) and not has_button(second_result),
                  "the later authorized match after advancing the runtime cursor")
             capture("launcher-more-later")
             write_json(run / "launcher-overflow.json",
@@ -579,7 +591,11 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  "All hosts withdraws the disconnected Alpha only")
             session.set_field(mac, "Search all hosts", "AXTextField", COLLISION)
             panel_key(mac, session.RETURN)
-            wait(lambda: enabled(recovery) and not enabled(alpha_result) and enabled(beta_result),
+            alpha_library_result = f"Open session {COLLISION} · {ALPHA}"
+            beta_library_result = f"Open session {COLLISION} · {BETA}"
+            wait(lambda: session.field_equals(mac, "Search all hosts", "AXTextField", COLLISION)
+                 and rendered_enabled(recovery) and rendered_enabled(beta_library_result)
+                 and not has_button(alpha_library_result),
                  "a fresh authorized search still uses Beta without reconnecting Alpha")
             assert approvals() == replacement
             capture("explicit-catalog-disconnect")

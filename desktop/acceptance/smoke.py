@@ -53,9 +53,11 @@ def verify_focus(mac, node):
         mac.release(focused)
 
 
-def enabled(mac, node):
+def enabled(mac, node, *, allow_missing=False):
     value = mac.attr(node, "AXEnabled")
     if not value:
+        if allow_missing:
+            return False
         raise RuntimeError("Native button has no AXEnabled state")
     try:
         get_bool = mac.cf.CFBooleanGetValue
