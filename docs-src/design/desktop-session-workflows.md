@@ -137,7 +137,19 @@ requires a fresh review.
 `Agent_client.Session_commands` is the shared contract for the
 [Workbench launcher](desktop-ui/shell.md) and
 [Conversation composer](desktop-ui/conversation.md#commands-in-session-context).
-The launcher lists commands alongside sessions the current host lets you find.
+Press **⌘K** in Conversation or Studio to open the launcher. Leave the field
+empty to browse commands, or enter a phrase from a saved message. For example,
+a search for `release notes` can bring up a conversation whose title is
+unrelated to those words. The excerpt shows where the phrase occurred. Use the
+arrow keys and **Return** to open that passage, or **Escape** to return to
+your editor or unsent draft.
+
+Search uses the current runtime and its workspace selection. In Library it
+also uses the current project or collection. Results are bounded. **See all
+results in Library** carries the phrase into the paginated search. When a
+saved passage has changed, OChat checks the original hit again and opens a
+refreshed search on its runtime if that runtime is still available.
+
 In a conversation, type `/` in the composer to see the ten session commands and
 their availability. For the commands available in the TUI today, see the
 [terminal command dispatcher](../../lib/chat_tui/controller_cmdline.ml).

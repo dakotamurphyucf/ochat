@@ -1828,7 +1828,8 @@ let launcher_catalog t ~window ~hosts route =
       in
       ordinary ?workspace (selection, authority)
   in
-  let more term (context : Workbench.context) =
+  let more term ~still_selected (context : Workbench.context) =
+    let current () = current () && still_selected () in
     Effect.of_thunk (fun () ->
       if current () && Authority.is_current authority
       then

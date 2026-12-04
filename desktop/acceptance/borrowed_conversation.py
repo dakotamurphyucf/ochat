@@ -14,7 +14,7 @@ from loopback_link import interruptible_link
 from qualification import BINARY, REPO, check_host, extract, run, write_json
 import session
 from session_provider import serving
-from smoke import TITLE, deny_profile, window_dimensions
+from smoke import COMMAND, KEY_K, TITLE, deny_profile, window_dimensions
 
 
 HOST = "Build host"
@@ -306,7 +306,29 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             show_context()
             capture("context-connected")
 
+        launcher = "Search or run a command"
+        matched_message = f"Open message in {REMOTE}"
+        if not context_access:
+            panel_key(mac, KEY_K, COMMAND)
+            wait(lambda: session.focused(mac, launcher, "AXComboBox"),
+                 "named search from the original conversation draft", child)
+            for keycode in (14, 7, 0, 8, 17, 37, 16):  # e x a c t l y
+                panel_key(mac, keycode)
+            wait(lambda: session.field_equals(mac, launcher, "AXComboBox", "exactly")
+                 and session.find(mac, matched_message),
+                 "saved message on the original named host", child)
+            capture("named-launcher-original-message")
+
         set_online(False)
+        if not context_access:
+            wait(lambda: not session.find(mac, matched_message),
+                 "disconnect retires the previously visible message result", child, timeout=30)
+            if session.focused(mac, launcher, "AXComboBox"):
+                panel_key(mac, session.RETURN)
+                assert not session.find(mac, matched_message)
+                panel_key(mac, session.KEY_ESCAPE)
+            wait(lambda: not session.find(mac, launcher, "AXComboBox"),
+                 "unavailable result leaves the original conversation recoverable", child)
         if context_access:
             wait(lambda: contains(mac, "Disconnected")
                  and contains(mac, "Verify access to this session to open this section.")

@@ -4,7 +4,11 @@ open Ochat_desktop_ui
 type t =
   { authority : Library_service.Scope.t
   ; query : Agent_protocol.Session.List_request.t
-  ; more : Agent_protocol.Search_term.t -> Workbench.context -> Workbench.action
+  ; more :
+      Agent_protocol.Search_term.t
+      -> still_selected:(unit -> bool)
+      -> Workbench.context
+      -> Workbench.action
   }
 
 (** Capture the selected Studio endpoint, working copy, originating session and
