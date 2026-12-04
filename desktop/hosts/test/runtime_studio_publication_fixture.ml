@@ -4,6 +4,25 @@ module S = Agent_server
 module Project_access = S.Authoring_project_access_configuration
 module Upload_access = S.Authoring_upload_access_configuration
 
+let authoring_token = "fixture-daemon-authoring"
+let authoring_session = "Review the authoring fixture"
+let authoring_document = "authoring.chatmd"
+
+let authoring_prompt =
+  "<developer>Use only the isolated authoring acceptance sources.</developer>\n"
+;;
+
+let document =
+  {|<developer>é 😀 use the captured authoring sources.</developer>
+<script id="embedded" language="chatml" kind="tool" project="publication.project.json">
+let decode value = value
+let main input = Task.pure(decode(input))
+</script>
+<script id="external" language="chatml" kind="tool" src="src/main.chatml"
+        project="publication.project.json"/>
+|}
+;;
+
 let declaration =
   {|{"schema_version":1,"namespace":"studio-publication","source_dirs":["src"],"dependencies":{"dep":{"source":{"kind":"local","path":"packages/utility"},"project":"utility.project.json"}},"default_environment":"default","environments":{"default":{"modules":{"Imported":"dep.Util"}}},"entries":{"main":{"source":"src/main.chatml","target":"one_off_v1"}}}|}
 ;;
@@ -28,7 +47,25 @@ let prepare env root =
   project_root
 ;;
 
-let configure ~project_root ~rebind (config : S.Config.t) =
+let prepare_authoring env root =
+  let project_root = prepare env root in
+  let path = Eio.Path.(Eio.Stdenv.fs env / project_root / authoring_document) in
+  if not (Eio.Path.is_file path)
+  then
+    Eio.Path.save
+      ~create:(`Exclusive 0o600)
+      path
+      (String.substr_replace_all document ~pattern:"\n" ~with_:"\r\n");
+  project_root
+;;
+
+let configure
+      ?(joined_authoring = false)
+      ?(upload = true)
+      ~project_root
+      ~rebind
+      (config : S.Config.t)
+  =
   let principal_id =
     match P.Id.Principal.of_string "pri_named_fixture" with
     | Ok id -> id
@@ -53,7 +90,8 @@ let configure ~project_root ~rebind (config : S.Config.t) =
   let upload_access : Upload_access.t =
     { mode = Augment_core
     ; grants =
-        ([ Upload_access.Grant.Upload_write; Publish; Bundle_read ]
+        ((if upload then [ Upload_access.Grant.Upload_write; Publish ] else [])
+         @ [ Bundle_read ]
          @ if rebind then [ Rebind ] else [])
         |> List.map ~f:(fun operation ->
           { Upload_access.Grant.principal_id; authentication_kind; operation })
@@ -72,16 +110,29 @@ let configure ~project_root ~rebind (config : S.Config.t) =
     let uploaded =
       Dev.Source.Authoring_project (Uploaded_project { environment = "default" })
     in
-    { selections =
-        [ { source = uploaded
-          ; target = One_off_v1
-          ; principals = [ { principal_id; authentication_kind } ]
-          }
-        ]
+    let source_selection source : Dev.Selection.t =
+      { source
+      ; target = One_off_v1
+      ; principals = [ { principal_id; authentication_kind } ]
+      }
+    in
+    let selections =
+      source_selection uploaded
+      ::
+      (if joined_authoring
+       then
+         [ source_selection
+             (Authoring_project
+                (Host_project
+                   { root = project_root; project = "publication.project.json"; request }))
+         ]
+       else [])
+    in
+    { selections
     ; capacity = Dev.Capacity.standard_v1
     ; model = Disabled
     ; approvals = Disabled
-    ; repl = Disabled
+    ; repl = (if joined_authoring then Standard_v1 else Disabled)
     ; portable = true
     ; traces = Trace_full
     }
