@@ -12,7 +12,9 @@ While OChat is open, it remembers drafts and reading positions for up to eight w
 
 Open **Sessions** to browse a connected runtime. To narrow the list, click the workspace name or **Select workspace** at the top of the sidebar. The **Workspaces** sheet marks the current workspace. Select a row to open its sessions, or press Escape to keep your current view. A count such as “At least 3 sessions” means the runtime has returned three matches and there are more catalog entries to check.
 
-To search across paired runtimes, choose **All hosts** in the session library. Results show the host so you can distinguish conversations with the same name. Select a matching message to open its place in the saved history. **Jump to latest** returns to the live end of that conversation. **Back** takes you to your search. A disconnected host offers a link to **Runtime hosts**, where you can reconnect explicitly.
+To search across paired runtimes, choose **All hosts** in the session library. Results show the host so you can distinguish conversations with the same name. Select a matching message to open its place in the saved history. **Jump to latest** returns to the live end of that conversation. **Back** restores the workspace or collection, filter, page and search that you opened the match from. When you return to a search in one runtime, the search field regains keyboard focus. **Forward** reopens the later view. A disconnected host offers a link to **Runtime hosts**, where you can reconnect explicitly.
+
+For a quick lookup from the All hosts view, press **⌘K** and type a session name. When two sessions have the same name, use the host and available workspace label to choose one. For a longer list, choose **See results and runtime status in Library** and use **Next** to browse more matches.
 
 ### Run a command in the selected conversation
 
