@@ -582,21 +582,15 @@ module Assistance = struct
     ; provisional : bool
     }
 
-  let chatml_lexical (prepared : prepared) =
+  let qualifier (prepared : prepared) ~byte_offset =
     let open Result.Let_syntax in
-    let%bind () = check_current prepared.current in
     let%bind request =
       Lexical.Request.create
         ~context:prepared.context
         ~source:prepared.source
         ~view:Chatml
     in
-    Client.lexical prepared.client request
-  ;;
-
-  let qualifier (prepared : prepared) ~byte_offset =
-    let open Result.Let_syntax in
-    let%map scan = chatml_lexical prepared in
+    let%map scan = Client.lexical prepared.client request in
     let identifiers =
       List.filter_map (Lexical.Result.spans scan) ~f:(fun span ->
         match Lexical.Span.role span with
@@ -814,28 +808,54 @@ module Assistance = struct
     | Semantic (_, (Chatmd_authored | Chatmd_effective)) | Lexical _ -> Ok None
   ;;
 
-  let hover_at checked ~byte_offset =
-    let open Result.Let_syntax in
-    let prepared = checked.prepared in
-    let%bind selected = type_at checked ~byte_offset in
-    match selected with
-    | Some (Selected display)
-      when Client.feature_selected prepared.client A.Features.lexical ->
-      let%map scan = chatml_lexical prepared in
+  let lexical_symbol_range scan ~source ~byte_offset =
+    match Lexical.Result.owner scan with
+    | Chatml owner when A.Source.equal source owner ->
       List.find_map (Lexical.Result.spans scan) ~f:(fun span ->
         match Lexical.Span.role span with
         | Identifier | Type_variable | Variant_tag ->
           let range = Lexical.Span.range span in
           let start_byte = Lexical.Range.start_byte range in
           let end_byte = Lexical.Range.end_byte range in
-          if start_byte <= byte_offset && byte_offset < end_byte
-          then
-            A.Analysis.Byte_range.create ~source:prepared.source ~start_byte ~end_byte
-            |> Result.ok
-            |> Option.map ~f:(fun occurrence -> display, occurrence)
-          else None
+          Option.some_if
+            (start_byte <= byte_offset && byte_offset < end_byte)
+            (start_byte, end_byte)
         | _ -> None)
-    | Some _ | None -> Ok None
+    | Chatml _ | Chatmd _ -> None
+  ;;
+
+  let pointer_range contents ~byte_offset =
+    let length = String.length contents in
+    if byte_offset < 0 || byte_offset >= length
+    then None
+    else (
+      match contents.[byte_offset] with
+      | '\n' when byte_offset > 0 && Char.equal contents.[byte_offset - 1] '\r' -> None
+      | '\r' when byte_offset + 1 < length && Char.equal contents.[byte_offset + 1] '\n'
+        -> Some (byte_offset, byte_offset + 2)
+      | _ ->
+        let decoded = Stdlib.String.get_utf_8_uchar contents byte_offset in
+        Option.some_if
+          (Stdlib.Uchar.utf_decode_is_valid decoded)
+          (byte_offset, byte_offset + Stdlib.Uchar.utf_decode_length decoded))
+  ;;
+
+  let hover_at checked ~lexical ~byte_offset =
+    let open Result.Let_syntax in
+    let%map selected = type_at checked ~byte_offset in
+    match selected with
+    | Some (Selected display) ->
+      let { source; active; _ } = checked.prepared in
+      let occurrence =
+        match Option.bind lexical ~f:(lexical_symbol_range ~source ~byte_offset) with
+        | Some _ as symbol -> symbol
+        | None -> pointer_range active.contents ~byte_offset
+      in
+      Option.bind occurrence ~f:(fun (start_byte, end_byte) ->
+        A.Analysis.Byte_range.create ~source ~start_byte ~end_byte
+        |> Result.ok
+        |> Option.map ~f:(fun range -> display, range))
+    | Some (Missing _ | Ambiguous _) | None -> None
   ;;
 
   type navigation_position =

@@ -153,11 +153,13 @@ module Assistance : sig
     -> byte_offset:int
     -> (Query.Display.t Query.selected option, P.Error.t) result
 
-  (** Match checked information to the containing lexical symbol on the exact
-      same authored source. A pointer on the end-exclusive boundary or outside
-      the admitted scan does not acquire an occurrence. *)
+  (** A current lexical scan can supply the containing symbol when it names
+      the same checked source. Otherwise anchor to the exact UTF-8 scalar (or
+      CRLF) at the pointer. Checking the display never depends on lexical
+      feature negotiation or sends another lexical request. *)
   val hover_at
     :  checked
+    -> lexical:A.Assistance.Lexical.Result.t option
     -> byte_offset:int
     -> ((Query.Display.t * A.Analysis.Byte_range.t) option, P.Error.t) result
 

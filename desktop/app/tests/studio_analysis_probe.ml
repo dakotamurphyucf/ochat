@@ -212,9 +212,19 @@ let completion_probe scope ~path ~baseline =
 
 let hover_probe scope ~path ~baseline =
   let contents =
-    "(* é 😀 *)\r\nlet main input = Task.pure(`String(Helpers.normalize(input)))\r\n"
+    "(* é *)\r\n\
+     let main input = Task.pure(`String(Helpers.normalize(`String(\"😀\"))))\r\n"
   in
-  let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
+  let draft ~editor_revision = Scope.member ~path ~baseline ~contents ~editor_revision in
+  let scan active =
+    let { Service.lexical; _ } =
+      Scope.run scope ~current:(fun () -> true) ~active ~related:[] |> get
+    in
+    Some (Option.value_exn lexical)
+  in
+  let active = draft ~editor_revision:1 in
+  let lexical = scan active in
+  let stale_scan = scan (draft ~editor_revision:2) in
   Scope.with_source
     scope
     ~current:(fun () -> true)
@@ -229,7 +239,7 @@ let hover_probe scope ~path ~baseline =
       let byte_end = byte_start + String.length "normalize" in
       let byte_offset = byte_start + 3 in
       let display, occurrence =
-        Assistance.hover_at checked ~byte_offset |> get |> Option.value_exn
+        Assistance.hover_at checked ~lexical ~byte_offset |> get |> Option.value_exn
       in
       let environment = Assistance.environment checked in
       let make_hover ~source ~byte_offset =
@@ -247,8 +257,27 @@ let hover_probe scope ~path ~baseline =
          optional (Int.equal (Range.byte_end range) byte_end);
          optional (String.equal text ("fun(json) -> string\nChecked · " ^ environment))
        | _ -> failwith "checked pointer display lost its native hover lease");
-      optional (Option.is_none (Assistance.hover_at checked ~byte_offset:byte_end |> get));
       optional (Option.is_none (make_hover ~source ~byte_offset:byte_end));
+      let _, fallback =
+        Assistance.hover_at checked ~lexical:stale_scan ~byte_offset
+        |> get
+        |> Option.value_exn
+      in
+      let module Byte_range = A.Analysis.Byte_range in
+      optional (Int.equal (Byte_range.start_byte fallback) byte_offset);
+      optional (Int.equal (Byte_range.end_byte fallback) (byte_offset + 1));
+      let verify_literal ~lexical =
+        let byte_offset = String.substr_index_exn contents ~pattern:"😀" in
+        let display, occurrence =
+          Assistance.hover_at checked ~lexical ~byte_offset |> get |> Option.value_exn
+        in
+        optional (String.equal (Assistance.Query.Display.text display) "string");
+        optional (Int.equal (Byte_range.start_byte occurrence) byte_offset);
+        optional
+          (Int.equal (Byte_range.end_byte occurrence) (byte_offset + String.length "😀"))
+      in
+      verify_literal ~lexical;
+      verify_literal ~lexical:None;
       let stale_source =
         A.Source.create
           ~id:(A.Source.id source)
