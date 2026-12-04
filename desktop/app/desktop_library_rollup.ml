@@ -20,6 +20,7 @@ type cursor =
 type history =
   { page : page
   ; before : int
+  ; number : int
   }
 
 type snapshot =
@@ -58,6 +59,7 @@ type presentation =
   ; term : string
   ; notice : Agent_protocol.Error.t option
   ; loading : bool
+  ; restart : bool
   ; previous : bool
   ; has_next : bool
   ; first_row : int
@@ -81,6 +83,8 @@ let create ~scope ~changed =
   ; view_scope = ref ()
   }
 ;;
+
+let maximum_previous = 32
 
 let store t = function
   | Catalog -> t.catalog
@@ -164,18 +168,18 @@ let first ?(position = 1) ?origin t view =
       in
       Matches (Search.first origin ~term)
   in
-  let rec replay cursor remaining before pages =
+  let rec replay cursor remaining number before pages =
     let page = read cursor in
-    let pages = { page; before } :: pages in
+    let pages = { page; before; number } :: pages in
     match next page with
     | Some cursor when remaining > 1 ->
-      replay cursor (remaining - 1) (before + size page) pages
+      replay cursor (remaining - 1) (number + 1) (before + size page) pages
     | _ -> pages
   in
   load
     t
     state
-    ~f:(fun () -> replay cursor position 0 [])
+    ~f:(fun () -> replay cursor position 1 0 [])
     ~apply:(fun pages -> state.pages <- pages)
 ;;
 
@@ -189,7 +193,8 @@ let refresh_attention t =
       t
       t.badge
       ~f:(fun () -> Aggregate.read cursor)
-      ~apply:(fun page -> t.badge.pages <- [ { page = Sessions page; before = 0 } ]))
+      ~apply:(fun page ->
+        t.badge.pages <- [ { page = Sessions page; before = 0; number = 1 } ]))
 ;;
 
 let sources t sources =
@@ -240,7 +245,8 @@ let snapshot t view =
   { workspace = t.workspace
   ; filter = t.filter
   ; term = state.term
-  ; position = Int.max 1 (List.length state.pages)
+  ; position =
+      Option.value_map (List.hd state.pages) ~default:1 ~f:(fun page -> page.number)
   }
 ;;
 
@@ -252,7 +258,16 @@ let restore t view (snapshot : snapshot) =
   state.pages <- [];
   state.term <- snapshot.term;
   t.visible <- Some view;
-  first ~position:snapshot.position t view
+  if snapshot.position <= maximum_previous + 1
+  then first ~position:snapshot.position t view
+  else (
+    first t view;
+    state.notice
+    <- Some
+         (Agent_protocol.Error.invalid_request
+            "This catalog reopened at the first page. The search and filters were \
+             restored.");
+    t.changed ())
 ;;
 
 let filter t filter =
@@ -287,8 +302,6 @@ let submit ?origin t view raw =
       first ?origin t view)
 ;;
 
-let max_pages = 32
-
 let move t view direction =
   let state = store t view in
   if selected t view && Option.is_none state.task
@@ -299,14 +312,17 @@ let move t view direction =
     | Previous, _ :: (_ :: _ as previous) ->
       state.pages <- previous;
       t.changed ()
-    | Next, current :: _ when List.length state.pages < max_pages ->
+    | Next, current :: _ ->
       Option.iter (next current.page) ~f:(fun cursor ->
         let before = current.before + size current.page in
         load
           t
           state
           ~f:(fun () -> read cursor)
-          ~apply:(fun page -> state.pages <- { page; before } :: state.pages))
+          ~apply:(fun page ->
+            state.pages
+            <- { page; before; number = current.number + 1 }
+               :: List.take state.pages maximum_previous))
     | Next, _ | Previous, _ -> ())
 ;;
 
@@ -328,10 +344,12 @@ let presentation t view =
   ; term = Option.value_map state.term ~default:"" ~f:Agent_protocol.Search_term.text
   ; notice = state.notice
   ; loading = Option.is_some state.task
+  ; restart =
+      List.length state.pages = 1
+      && Option.exists current ~f:(fun page -> page.number > 1)
   ; previous = List.length state.pages > 1
   ; has_next =
-      List.length state.pages < max_pages
-      && Option.exists current ~f:(fun history -> Option.is_some (next history.page))
+      Option.exists current ~f:(fun history -> Option.is_some (next history.page))
   ; first_row = Option.value_map current ~default:1 ~f:(fun history -> history.before + 1)
   }
 ;;

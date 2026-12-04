@@ -16,6 +16,7 @@ type presentation =
   ; term : string
   ; notice : Agent_protocol.Error.t option
   ; loading : bool
+  ; restart : bool
   ; previous : bool
   ; has_next : bool
   ; first_row : int

@@ -167,7 +167,7 @@ let matching_count (filter : Library_browser.filter) (page : Aggregate.presentat
 
 let paging t view (model : Rollup.presentation) ~available =
   let next = model.has_next in
-  if model.previous || next
+  if model.restart || model.previous || next
   then (
     let range =
       if available = 0
@@ -184,9 +184,9 @@ let paging t view (model : Rollup.presentation) ~available =
         [ paragraph range
         ; button
             ~kind:Quiet
-            ~disabled:(model.loading || not model.previous)
-            ~label:"Previous"
-            (move Previous)
+            ~disabled:(model.loading || not (model.restart || model.previous))
+            ~label:(if model.restart then "First" else "Previous")
+            (move (if model.restart then First else Previous))
         ; button
             ~kind:Quiet
             ~disabled:(model.loading || not next)
