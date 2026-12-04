@@ -13,7 +13,7 @@
 (library
  (name instruction_sources_tests)
  (modules project_support support metadata_tests snapshot_tests source_tests runtime_tests fixtures job_fixtures native_runtime_tests)
- (libraries core eio eio.unix eio_main cstruct mirage-crypto-rng.unix
+ (libraries prompt_program_custody_test_support core eio eio.unix eio_main cstruct mirage-crypto-rng.unix
   ochat.instruction_content ochat.chatml_source ochat.document_schema ochat.agent_store
   ochat.agent_client ochat.agent_server ochat.agent_session ochat.agent_protocol source)
  (inline_tests)

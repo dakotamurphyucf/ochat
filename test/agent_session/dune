@@ -219,7 +219,7 @@
   standalone_tests
   root_invocation_tests
   state_tests)
- (libraries session_commit_attempt_test_support goal_root_policy_test_support agent_server_test_support developer_root_owner_test_suite developer_run_store_test_suite inference_fixture ochat.transcript core eio eio_main mirage-crypto-rng.unix ochat.agent_session ochat.recovery_notes ochat.instruction_content ochat.agent_server ochat.agent_store)
+ (libraries prompt_program_custody_test_support session_commit_attempt_test_support goal_root_policy_test_support agent_server_test_support developer_root_owner_test_suite developer_run_store_test_suite inference_fixture ochat.transcript core eio eio_main mirage-crypto-rng.unix ochat.agent_session ochat.recovery_notes ochat.instruction_content ochat.agent_server ochat.agent_store)
  (inline_tests)
  (preprocess
   (pps ppx_jane ppx_expect)))

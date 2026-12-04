@@ -1223,6 +1223,7 @@ let legacy_pending_payload payload =
    rather than replacing it with the separate Single artifact's body identity. *)
 let prepared_legacy_callback_managers ?capability_registry env ~id ~source =
   let module C = Chatml_prompt_programs in
+  let module Custody = Prompt_program_custody_test_support.Prompt_program_custody in
   let module CM = Prompt.Chat_markdown in
   let module M = Chat_response.Moderator_manager in
   let checkpoint = Eio.Fiber.check in
@@ -1235,7 +1236,7 @@ let prepared_legacy_callback_managers ?capability_registry env ~id ~source =
   let dir = Eio.Stdenv.cwd env in
   let sources = [ "callback.chatmd", raw ] in
   let authored =
-    Agent_session.Prompt_program_custody.authored ~root_file:"callback.chatmd" ~sources
+    Custody.authored ~root_file:"callback.chatmd" ~sources
     |> Or_error.ok_exn
   in
   let parsed =
@@ -1295,7 +1296,7 @@ let prepared_legacy_callback_managers ?capability_registry env ~id ~source =
     |> Result.map_error ~f:(fun error -> error.Chatml_prepared_program.Error.message)
     |> Result.ok_or_failwith
   in
-  let limits = Agent_session.Prompt_program_custody.limits () in
+  let limits = Custody.limits () in
   let checked = function
     | Ok value -> value
     | Error _ -> failwith "valid callback program custody rejected"
