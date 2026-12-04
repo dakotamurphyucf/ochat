@@ -3354,7 +3354,8 @@ let has_owned_work t =
 ;;
 
 let has_unresolved_operator_request t =
-  Pool.exists_any t.owned ~f:Conversation.has_unresolved_operator_request
+  Borrowed.has_creation_custody t.borrowed
+  || Pool.exists_any t.owned ~f:Conversation.has_unresolved_operator_request
 ;;
 
 let quit_confirmation t =

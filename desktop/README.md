@@ -80,6 +80,8 @@ A named profile saves the credential file reference and the verified server, pri
 
 In Sessions, open **New session** and enter a name. The form starts on the catalog you opened it from. In **All hosts**, it starts on **This Mac** when that runtime can create a session. Otherwise, choose a connected, approved runtime in **Runtime host**. Switching hosts keeps the typed name and checks the workspace against that runtime's catalog. Choose a workspace if the previous one is unavailable, then select a ready **Agent definition**. **Create session** opens the new conversation. The first message starts a turn.
 
+If Quit asks about an unresolved named creation, choose **Keep OChat open** to keep the original request available in the running app. If disconnected, use **Reconnect** in **Runtime hosts** for the original approved pairing. In **New session**, select that host and choose **Check creation receipt**. This checks the original request and opens the session if the host confirms creation. If the outcome is still unknown, check the same receipt again before creating another session.
+
 A retained conversation opens under the current approval and attachment mode. A read-only attachment includes the authorized transcript. The composer requires the daemon's send grant.
 
 Drafts and unresolved requests belong to the original approval and session. A new pairing cannot open those drafts or adopt those requests. If an approval changes in another process, an open conversation checks for the change once per second while idle and validates the approval separately when publishing new results. **Quit** closes OChat's borrowed connections. The daemon continues to own its running sessions and operations.
