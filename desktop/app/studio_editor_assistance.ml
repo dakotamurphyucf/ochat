@@ -4,8 +4,8 @@ module Var = Bonsai.Cont.Expert.Var
 module Scope = Gpuio_eio.Scope
 module A = Agent_protocol.Authoring
 module Analysis = Studio_analysis
-module Documents = Analysis.Documents
-module Tab = Documents.Tab
+module Tab = Analysis.Documents.Tab
+module External = Studio_external_assistance
 module Scripts = Studio_document_scripts
 module Native = Analysis.Documents.Native
 module Value = Gpuio.Editor_document
@@ -72,13 +72,6 @@ type placement =
   ; mutable painted : Analysis.receipt option
   }
 
-type retained_script =
-  { prepared : Analysis.Service.prepared
-  ; capture : Service.external_script
-  ; current : unit -> bool
-  ; retire : unit -> unit
-  }
-
 type t =
   { studio : Desktop_studio.t
   ; window : Gpuio_eio.App.Window.t
@@ -94,13 +87,7 @@ type t =
       -> current:(unit -> bool)
       -> string
       -> (Service.destination option, Agent_protocol.Error.t) result
-  ; external_script :
-      Analysis.request
-      -> current:(unit -> bool)
-      -> retained:(unit -> bool)
-      -> Scripts.selection
-      -> f:(Analysis.Service.prepared -> Service.external_script -> unit)
-      -> (unit, Agent_protocol.Error.t) result
+  ; external_scripts : External.t
   ; complete :
       Analysis.request
       -> current:(unit -> bool)
@@ -119,7 +106,6 @@ type t =
       -> (Values.hover option, Agent_protocol.Error.t) result
   ; navigation :
       Analysis.request
-      -> retained:retained_script option
       -> current:(unit -> bool)
       -> byte_offset:int
       -> references:bool
@@ -128,7 +114,6 @@ type t =
   ; popover : popover option Var.t
   ; mutable serial : int64
   ; mutable placement : placement option
-  ; mutable retained_script : retained_script option
   ; mutable receipt : Analysis.receipt option
   ; mutable reader : Scope.Task.t option
   ; mutable work : Scope.Task.t option
@@ -252,28 +237,17 @@ let create studio ~window ~clock analysis =
           ~environment:(Service.environment checked)
           display))
   in
-  let navigation input ~retained ~current ~byte_offset ~references =
+  let external_scripts =
+    External.create ~window ~clock (Desktop_studio.documents studio)
+  in
+  let navigation input ~current ~byte_offset ~references =
     let external_capture = Analysis.captured_script input in
     let lookup prepared =
       checked_navigation prepared ~external_capture ~byte_offset ~references
     in
-    match retained, external_capture with
-    | Some owner, Some (source, fingerprint)
-      when owner.current ()
-           && A.Source.equal source owner.capture.source
-           && Chatml_source.Digest.equal fingerprint owner.capture.fingerprint ->
-      Analysis.with_editor ~clock input ~current ~f:(fun ~current ->
-        let result = lookup owner.prepared in
-        if current () && owner.current ()
-        then result
-        else
-          Error
-            (Agent_protocol.Error.create
-               Interrupted
-               ~message:"The source changed."
-               ~retryable:false
-               ()))
-    | (None | Some _), _ ->
+    match External.use external_scripts input ~current ~f:lookup with
+    | Some result -> result
+    | None ->
       Analysis.with_source ~script:(At_caret byte_offset) ~clock input ~current ~f:lookup
   in
   let script_declaration input ~current id =
@@ -285,28 +259,6 @@ let create studio ~window ~clock analysis =
       | Some checked ->
         Result.map (Service.declaration_destination checked) ~f:Option.some)
   in
-  let external_script input ~current ~retained script ~f =
-    Analysis.with_external_source
-      ~script
-      ~clock
-      input
-      ~current
-      ~retained
-      ~f:(fun prepared ->
-        let open Result.Let_syntax in
-        let%bind checked = Service.check prepared in
-        match checked with
-        | Some checked ->
-          let%map capture = Service.external_script checked in
-          f prepared capture
-        | None ->
-          Error
-            (Agent_protocol.Error.create
-               Workspace_unavailable
-               ~message:"The current ChatMD script has no checked external source."
-               ~retryable:false
-               ()))
-  in
   { studio
   ; window
   ; analysis
@@ -315,7 +267,7 @@ let create studio ~window ~clock analysis =
   ; complete
   ; script_choices = Analysis.script_choices ~clock
   ; script_declaration
-  ; external_script
+  ; external_scripts
   ; information
   ; hover
   ; navigation
@@ -323,7 +275,6 @@ let create studio ~window ~clock analysis =
   ; popover = Var.create None
   ; serial = 0L
   ; placement = None
-  ; retained_script = None
   ; receipt = None
   ; reader = None
   ; work = None
@@ -461,96 +412,6 @@ let same_reference (first : reference) (second : reference) =
       && Int.equal a.right.offset b.right.offset))
 ;;
 
-let retire_script t =
-  Option.iter t.retained_script ~f:(fun owner -> owner.retire ());
-  t.retained_script <- None
-;;
-
-let open_external t placement ~current ~consume target =
-  let result, return = Eio.Promise.create () in
-  let stopped, stop = Eio.Promise.create () in
-  let transferred = ref false in
-  let retained () = !transferred && not (Eio.Promise.is_resolved stopped) in
-  let owner_current () =
-    retained () && Analysis.request_authority_current placement.request
-  in
-  let retire () =
-    if not (Eio.Promise.is_resolved stopped) then Eio.Promise.resolve stop ()
-  in
-  let unavailable () =
-    Agent_protocol.Error.create
-      Resource_limit
-      ~message:"The source editor cannot retain another external script."
-      ~retryable:false
-      ()
-  in
-  let run () =
-    Exn.protect
-      ~finally:(fun () ->
-        retire ();
-        if not (Eio.Promise.is_resolved result)
-        then Eio.Promise.resolve return (Error (unavailable ())))
-      ~f:(fun () ->
-        match
-          t.external_script
-            placement.request
-            ~current
-            ~retained
-            target
-            ~f:(fun prepared capture ->
-              Eio.Promise.resolve
-                return
-                (Ok { prepared; capture; current = owner_current; retire });
-              Eio.Promise.await stopped)
-        with
-        | Error error when not (Eio.Promise.is_resolved result) ->
-          Eio.Promise.resolve return (Error error)
-        | Ok () | Error _ -> ())
-  in
-  match start t run with
-  | None -> Error (unavailable ())
-  | Some _ ->
-    Exn.protect
-      ~finally:(fun () -> if not !transferred then retire ())
-      ~f:(fun () ->
-        match Eio.Promise.await result with
-        | Error _ as error -> error
-        | Ok owner when consume () ->
-          let docs = Desktop_studio.documents t.studio in
-          let editor = placement.editor in
-          let script = owner.capture in
-          let installed = ref false in
-          let on_selected () =
-            Effect.of_thunk (fun () ->
-              retire_script t;
-              t.retained_script <- Some owner;
-              installed := true)
-          in
-          let mount () =
-            Exn.protect
-              ~finally:(fun () -> if not !installed then retire ())
-              ~f:(fun () ->
-                await
-                  (Documents.open_script
-                     docs
-                     ~owner:editor.tab
-                     ~guard:editor.guard
-                     ~script_id:script.script_id
-                     ~environment:script.environment
-                     ~fingerprint:script.fingerprint
-                     ~source:script.source
-                     ~contents:script.contents
-                     ~still_current:current
-                     ~authorized:(fun () ->
-                       Analysis.request_scope_current placement.request)
-                     ~on_selected))
-          in
-          transferred := true;
-          if Option.is_none (start t mount) then retire ();
-          Ok ()
-        | Ok _ -> Ok ())
-;;
-
 let query t placement request intent ~pointer =
   let native = document placement in
   let context = Native.Assistance.Request.context request in
@@ -560,12 +421,7 @@ let query t placement request intent ~pointer =
   in
   let current () = active t placement in
   let navigation ~references =
-    t.navigation
-      placement.request
-      ~retained:t.retained_script
-      ~current
-      ~byte_offset
-      ~references
+    t.navigation placement.request ~current ~byte_offset ~references
   in
   let tell message = if current () then Var.set t.message message in
   let consume () =
@@ -726,7 +582,15 @@ let query t placement request intent ~pointer =
         | None -> Scripts.External_at byte_offset
         | Some id -> Scripts.External_named id
       in
-      (match open_external t placement ~current ~consume target with
+      (match
+         External.open_script
+           t.external_scripts
+           placement.request
+           placement.editor
+           ~current
+           ~consume
+           target
+       with
        | Ok () -> ()
        | Error error
          when Option.is_none selected
@@ -785,6 +649,7 @@ let route t placement request =
       placement.intent <- None;
       (match command with
        | Some command ->
+         External.cancel_open t.external_scripts;
          placement.offered <- false;
          start_query command None
        | None -> paint t placement request)
@@ -807,17 +672,7 @@ let route t placement request =
 
 let activate t input =
   Effect.of_thunk (fun () ->
-    Option.iter t.retained_script ~f:(fun retained ->
-      let current = Documents.current (Desktop_studio.documents t.studio) in
-      let is_capture tab =
-        match Tab.origin tab with
-        | Script_capture captured ->
-          A.Source.equal (Tab.source tab) retained.capture.source
-          && Chatml_source.Digest.equal captured.fingerprint retained.capture.fingerprint
-        | Working_copy | Captured _ -> false
-      in
-      if not (retained.current () && Option.exists current ~f:is_capture)
-      then retire_script t);
+    External.observe_selection t.external_scripts;
     let old = t.placement in
     Option.iter t.reader ~f:Scope.Task.cancel;
     Option.iter t.work ~f:Scope.Task.cancel;

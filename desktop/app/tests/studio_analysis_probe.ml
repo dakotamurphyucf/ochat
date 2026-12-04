@@ -369,7 +369,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
     Scope.with_source scope ~script ~current:(fun () -> true) ~active ~related:[] ~f
     |> get
   in
-  let checked input =
+  let require_checked input =
     match Assistance.check input |> get with
     | Some checked -> checked
     | None -> failwith "the exact ChatMD selection had no checked adapter result"
@@ -385,7 +385,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
   let embedded_use = String.substr_index_exn contents ~pattern:{|decode("ready")|} + 2 in
   let embedded_decl = String.substr_index_exn contents ~pattern:"decode thing" in
   inspect ~script:(Scripts.At_caret embedded_use) ~f:(fun input ->
-    let checked = checked input in
+    let checked = require_checked input in
     optional
       (Option.equal String.equal (Assistance.script_id checked) (Some "review-source"));
     optional (String.equal (Assistance.environment checked) "alternate");
@@ -401,7 +401,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
   let tag_byte = String.substr_index_exn contents ~pattern:member in
   let first_external =
     inspect ~script:(Scripts.External_at tag_byte) ~f:(fun input ->
-      let checked = checked input in
+      let checked = require_checked input in
       optional (String.equal (Assistance.environment checked) "office");
       let captured = Assistance.external_script checked |> get in
       optional (String.equal captured.script_id "attached");
@@ -485,7 +485,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
        with
        | Error { code = Conflict; _ } -> ()
        | _ -> failwith "a different checked input acquired external coordinates");
-      let same_owner = checked input in
+      let same_owner = require_checked input in
       let same_capture = Assistance.external_script same_owner |> get in
       optional (A.Source.equal captured.source same_capture.source);
       optional (Chatml_source.Digest.equal captured.fingerprint same_capture.fingerprint);
@@ -510,7 +510,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
         ~finally:(fun () -> write original)
         ~f:(fun () ->
           write changed;
-          let new_owner_graph = checked input in
+          let new_owner_graph = require_checked input in
           let new_capture = Assistance.external_script new_owner_graph |> get in
           optional (String.equal new_capture.contents captured.contents);
           optional (A.Source.equal new_capture.source captured.source);
@@ -537,7 +537,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
       Ok captured)
   in
   inspect ~script:(External_named "attached") ~f:(fun input ->
-    let new_check = checked input in
+    let new_check = require_checked input in
     let second = Assistance.external_script new_check |> get in
     optional (String.equal second.contents first_external.contents);
     optional (not (A.Source.equal second.source first_external.source));
@@ -553,10 +553,10 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
     Ok ());
   let first_project =
     inspect ~script:(External_named "cataloged") ~f:(fun input ->
-      Assistance.external_script (checked input))
+      Assistance.external_script (require_checked input))
   in
   inspect ~script:(External_named "cataloged") ~f:(fun input ->
-    let second = checked input in
+    let second = require_checked input in
     let second_project = Assistance.external_script second |> get in
     optional (A.Source.equal first_project.source second_project.source);
     optional
