@@ -50,7 +50,7 @@
  (modes exe)
  (libraries
   core eio eio_main mirage-crypto-rng.unix
-  agent_server_test_support ochat_desktop_app ochat_desktop_session
+  agent_server_test_support ochat_desktop_app ochat_desktop_hosts ochat_desktop_session
   agent_client agent_protocol agent_server)
  (preprocess
   (pps ppx_jane)))

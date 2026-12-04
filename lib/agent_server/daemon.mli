@@ -794,6 +794,9 @@ val start
        (** The actual Embedded lifetime supplied by the trusted composition.
            Its durable identity is also held by the local authenticators.
            Daemon transports do not mint it. *)
+  -> ?embedded_history_session:Agent_protocol.Id.Session.t
+       (** Internal Embedded reader. Requires an isolated durable Operator_only
+           host and admits only Initialize and the selected bounded history read. *)
   -> unit
   -> (t, Agent_protocol.Error.t) result
 

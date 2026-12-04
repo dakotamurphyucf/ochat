@@ -4,6 +4,8 @@ The workbench is an opt-in native macOS arm64 application with a local Sessions 
 
 The first message can start a new session. Use **Start** explicitly when opening a previously stopped session. Return inserts a newline in the composer. **⌘Return** sends from the focused composer, and **Send** is available from the conversation. Closing the window retains this process’s unsent draft and leaves local work running. The Dock reopens the workbench. Quitting with active local work or an unsent draft asks for confirmation, including after the last window closes.
 
+On first launch OChat opens **Sessions**. After quitting, open OChat again to return to **Sessions**, **Runtime hosts**, or the **Agent Studio** shell. If your last destination was an eligible conversation on **This Mac**, OChat opens its recent saved history in read-only mode. Choose **Connect This Mac** when you are ready to return to the live conversation. For a named runtime, use **Reconnect** in **Previous conversation** to open the same session under its original approved pairing. If that session or pairing is unavailable, stay in Sessions and choose the next destination yourself. Opening saved history starts no turn.
+
 While OChat is open, it remembers drafts and reading positions for up to eight writable conversations across This Mac and named runtimes. Returning to a conversation under the same verified access restores its draft. If all eight have unsent text or unfinished message edits, return to one of them and send or clear the draft, or finish or dismiss the edit, to make room for another conversation.
 
 ### Run a command in the selected conversation

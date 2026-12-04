@@ -78,3 +78,13 @@ val retained
   :  t
   -> Agent_protocol.Session_ref.t
   -> (selected, Agent_protocol.Error.t) Result.t
+
+(** Read the exact onboard store, without selecting a source or opening a
+    live controller. This capability never attaches or starts work. *)
+val read_retained_history
+  :  env:Eio_unix.Stdenv.base
+  -> home:string
+  -> reference:Agent_protocol.Session_ref.t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> generation:int
+  -> (Agent_protocol.Public.Snapshot.t, Agent_protocol.Error.t) result

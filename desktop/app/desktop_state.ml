@@ -14,6 +14,7 @@ module Conversation = Desktop_conversation
 module Drafts = Desktop_drafts
 module Pool = Desktop_session_pool
 module Borrowed = Borrowed_conversations
+module Checkpoint = Desktop_route_checkpoint
 
 let local_origin = Pool.Origin.embedded
 
@@ -26,6 +27,12 @@ type notice = Conversation.notice =
 type session_recovery =
   | Retry_selection
   | Reselect_in_library
+
+type saved_view =
+  { target : Checkpoint.Session.t
+  ; projection : Agent_client.Projection.t
+  ; reading : Ochat_desktop_conversation.Conversation_view.Reading.t
+  }
 
 type t =
   { env : Eio_unix.Stdenv.base
@@ -58,6 +65,15 @@ type t =
   ; windows : Windows.t
   ; mutable route : Workbench.Route.t
   ; route_epoch : Pool.Selection.t
+  ; home : string option
+  ; checkpoint_lock : Eio.Mutex.t
+  ; mutable checkpoint : Checkpoint.t
+  ; mutable saved_view : saved_view option
+  ; mutable previous : Checkpoint.Session.t option
+  ; mutable studio_checkpoint_origin : Checkpoint.Session.t option
+  ; mutable return_checkpoint_origin : Checkpoint.Session.t option
+  ; mutable restoring : bool
+  ; mutable restore_failed : bool
   }
 
 let publish t =
@@ -65,7 +81,32 @@ let publish t =
   Cont.Expert.Var.set t.changes t.revision
 ;;
 
+let local_route target =
+  Route.Selected_conversation
+    { reference = Checkpoint.Session.reference target
+    ; generation = Checkpoint.Session.generation target
+    ; approval = None
+    }
+;;
+
 let create ~env ~app ~local_startup =
+  let home = Sys.getenv "HOME" in
+  let checkpoint = Checkpoint.load ~env ~home in
+  let route, saved_view, previous, studio_checkpoint_origin =
+    match Checkpoint.restore checkpoint ~env ~home with
+    | Sessions_route -> Route.Library, None, None, None
+    | Runtime_hosts_route -> Runtime_hosts, None, None, None
+    | Studio_route origin -> Studio { origin = None }, None, None, origin
+    | Recover_session target -> Library, None, Some target, None
+    | Saved_history (target, snapshot) ->
+      let view =
+        { target
+        ; projection = Agent_client.Projection.install_snapshot snapshot
+        ; reading = Ochat_desktop_conversation.Conversation_view.Reading.create ()
+        }
+      in
+      local_route target, Some view, None, None
+  in
   let library = Library_browser.create () in
   let owned = Pool.create ~capacity:Drafts.capacity in
   let drafts = Drafts.create () in
@@ -129,8 +170,17 @@ let create ~env ~app ~local_startup =
     ; drafts
     ; studio = Desktop_studio.create app ~env
     ; windows = Windows.create ()
-    ; route = Library
+    ; route
     ; route_epoch = Pool.Selection.create ()
+    ; home
+    ; checkpoint_lock = Eio.Mutex.create ()
+    ; checkpoint
+    ; saved_view
+    ; previous
+    ; studio_checkpoint_origin
+    ; return_checkpoint_origin = None
+    ; restoring = false
+    ; restore_failed = false
     }
   in
   t
@@ -164,6 +214,48 @@ let form t = t.form
 let notice t = Option.map t.notice ~f:fst
 let session_unavailable t = t.notice
 let last_route t = t.route
+
+let saved_view t reference =
+  Option.filter t.saved_view ~f:(fun view ->
+    Route.equal t.route (local_route view.target)
+    && P.Session_ref.equal reference (Checkpoint.Session.reference view.target))
+;;
+
+let checkpoint_to_disk t checkpoint =
+  Eio.Mutex.use_rw ~protect:true t.checkpoint_lock (fun () ->
+    if Checkpoint.equal checkpoint t.checkpoint
+    then ignore (Checkpoint.save checkpoint ~env:t.env ~home:t.home : bool))
+;;
+
+let remember_checkpoint t checkpoint =
+  if not (Checkpoint.equal checkpoint t.checkpoint)
+  then (
+    t.checkpoint <- checkpoint;
+    ignore
+      (Scope.start
+         (App.scope t.app)
+         ~f:(fun () -> checkpoint_to_disk t checkpoint)
+         ~on_result:(fun _ -> Effect.Ignore)
+       : (Scope.Task.t, Error.t) Result.t))
+;;
+
+let checkpoint_selection t ({ Route.reference; generation; approval } : Route.selection) =
+  match approval with
+  | None ->
+    Option.bind t.host ~f:(fun host ->
+      Checkpoint.Session.embedded
+        reference
+        ~generation
+        ~principal:(Local_host.principal host))
+  | Some approval ->
+    let open Option.Let_syntax in
+    let%bind destination = Borrowed.find t.borrowed ~approval ~reference ~generation in
+    Checkpoint.Session.named
+      reference
+      ~generation
+      ~profile:(Borrowed_host.profile destination.host)
+;;
+
 let same x = Option.exists ~f:(phys_equal x)
 let current_form t form = same form t.form
 let current_session t mounted = same mounted t.active
@@ -740,6 +832,18 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
     | Error error -> failed t ~title:"Session view unavailable" error
     | Ok mounted ->
       t.active <- Some mounted;
+      t.saved_view <- None;
+      Option.iter (Conversation.generation mounted) ~f:(fun generation ->
+        let target =
+          match borrowed with
+          | None -> Checkpoint.Session.embedded reference ~generation ~principal
+          | Some host ->
+            Checkpoint.Session.named
+              reference
+              ~generation
+              ~profile:(Borrowed_host.profile host)
+        in
+        Option.iter target ~f:(fun target -> remember_checkpoint t (Conversation target)));
       t.notice <- None;
       conversation_sidebar t window mounted borrowed;
       observe ?borrowed t window mounted;
@@ -1400,6 +1504,25 @@ let open_named t ~window ~still_selected ~navigate ~failed opening =
     ~f:Fn.id
 ;;
 
+let select_named
+      t
+      ~profile
+      ~server_id
+      ~principal_id
+      ~authentication_kind
+      ~subject
+      ~still_selected
+  =
+  let%bind.Result target =
+    Borrowed_target.create ~profile ~server_id ~principal_id ~authentication_kind ~subject
+  in
+  Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun host ->
+    let%bind.Result () =
+      Borrowed.preflight t.borrowed host ~reference:(Borrowed_target.reference target)
+    in
+    Borrowed.select t.borrowed host target ~still_selected)
+;;
+
 let activate_named
       t
       ~window
@@ -1412,20 +1535,180 @@ let activate_named
       ~navigate
       ~failed
   =
+  open_named
+    t
+    ~window
+    ~still_selected
+    ~navigate
+    ~failed
+    (select_named t ~profile ~server_id ~principal_id ~authentication_kind ~subject)
+;;
+
+let open_previous_named t ~window target profile ~navigate =
+  let still_selected () =
+    Route.equal t.route Library
+    && Option.exists t.previous ~f:(Checkpoint.Session.equal target)
+    && Checkpoint.Session.matches_profile target profile
+  in
+  let failed _error =
+    Effect.of_thunk (fun () ->
+      if still_selected ()
+      then (
+        t.restore_failed <- true;
+        publish t))
+  in
   open_named t ~window ~still_selected ~navigate ~failed (fun ~still_selected ->
-    let%bind.Result target =
-      Borrowed_target.create
-        ~profile
-        ~server_id
-        ~principal_id
-        ~authentication_kind
-        ~subject
+    let open Result.Let_syntax in
+    let authority =
+      Library_hosts.authority t.library_hosts profile ~current:still_selected
     in
-    Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun host ->
-      let%bind.Result () =
-        Borrowed.preflight t.borrowed host ~reference:(Borrowed_target.reference target)
-      in
-      Borrowed.select t.borrowed host target ~still_selected))
+    let%bind selection =
+      Library_service.Selection.for_retained
+        authority
+        (Checkpoint.Session.reference target)
+    in
+    let%bind admission = Library_service.Selection.admission selection in
+    match admission.subject with
+    | Retained { expected; session }
+      when Int.equal
+             (P.Session_lifecycle.Expected.generation expected)
+             (Checkpoint.Session.generation target)
+           && P.Session.equal_desired_state session.desired_state Running ->
+      select_named
+        t
+        ~profile
+        ~server_id:admission.server_id
+        ~principal_id:admission.principal_id
+        ~authentication_kind:admission.authentication_kind
+        ~subject:(Retained { expected; session })
+        ~still_selected
+    | Retained _ | New_session _ ->
+      Error (P.Error.invalid_request "The previous conversation has changed."))
+;;
+
+let restore_local t host target ~navigate =
+  let runtime = Local_host.runtime host in
+  let authority = Ochat_desktop_session.Session_runtime.authority runtime in
+  let server_id = Ochat_desktop_session.Session_runtime.Authority.server_id authority in
+  let principal = Local_host.principal host in
+  let route = t.route in
+  let window = Windows.current t.windows in
+  let route_epoch = Pool.Selection.capture t.route_epoch in
+  let current () =
+    Route.equal route t.route
+    && Pool.Selection.is_current t.route_epoch route_epoch
+    && Option.exists window ~f:(Windows.is_current t.windows)
+    && same host t.host
+    && (Option.exists t.previous ~f:(Checkpoint.Session.equal target)
+        || Option.exists t.saved_view ~f:(fun view ->
+          Checkpoint.Session.equal target view.target))
+  in
+  let reject () =
+    t.restore_failed <- true;
+    publish t
+  in
+  if t.restoring || not (current ())
+  then Effect.Ignore
+  else if not (Checkpoint.Session.matches_embedded target ~server_id ~principal)
+  then Effect.of_thunk reject
+  else (
+    let reference = Checkpoint.Session.reference target in
+    let scope = Library_service.Scope.embedded runtime ~current in
+    t.restoring <- true;
+    publish t;
+    run
+      t
+      ~f:(fun () -> Library_service.Selection.for_retained scope reference)
+      ~deliver:(fun result ->
+        if not (current ())
+        then Effect.Ignore
+        else (
+          t.restoring <- false;
+          match result with
+          | Ok (Ok selection) ->
+            (match Library_service.Selection.subject selection with
+             | Ok (Retained { expected; session })
+               when Int.equal
+                      (P.Session_lifecycle.Expected.generation expected)
+                      (Checkpoint.Session.generation target)
+                    && P.Session.equal_desired_state session.desired_state Running ->
+               let route = local_route target in
+               if Route.equal t.route route
+               then
+                 Option.value_map
+                   (Windows.current t.windows)
+                   ~default:Effect.Ignore
+                   ~f:(fun window -> select_current t ~window)
+               else navigate route
+             | _ -> Effect.of_thunk reject)
+          | _ -> Effect.of_thunk reject));
+    Effect.Ignore)
+;;
+
+let previous_session t ~window ~navigate =
+  Option.map t.previous ~f:(fun target ->
+    let profile =
+      List.find
+        (Library_hosts.profiles t.library_hosts)
+        ~f:(Checkpoint.Session.matches_profile target)
+    in
+    let action =
+      if t.restoring || t.selecting
+      then None
+      else (
+        match Checkpoint.Session.embedded_principal target, t.host, profile with
+        | Some _, None, _ -> Some ("Connect This Mac", fun () -> configure t ~navigate)
+        | Some _, Some host, _ ->
+          Some
+            ("Open previous conversation", fun () -> restore_local t host target ~navigate)
+        | None, _, Some profile ->
+          Some
+            ("Reconnect", fun () -> open_previous_named t ~window target profile ~navigate)
+        | None, _, None -> None)
+    in
+    let dismiss () =
+      Effect.of_thunk (fun () ->
+        if
+          Route.equal t.route Library
+          && Option.exists t.previous ~f:(Checkpoint.Session.equal target)
+        then (
+          t.previous <- None;
+          t.restore_failed <- false;
+          t.restoring <- false;
+          remember_checkpoint t Sessions;
+          publish t))
+    in
+    let detail =
+      if t.restore_failed
+      then "The previous conversation is unavailable under the current connection."
+      else if t.selecting || t.restoring
+      then "Checking the previous conversation."
+      else if Option.is_none action
+      then
+        "Select a session in Library, or reconnect the original approved runtime when it \
+         is available."
+      else "Connect to the original runtime to open the previous conversation."
+    in
+    detail, action, dismiss)
+;;
+
+let cold_studio_origin t ~navigate =
+  match t.route, t.studio_checkpoint_origin with
+  | Studio { origin = None }, Some target ->
+    Some
+      (fun () ->
+        let open Effect.Let_syntax in
+        let%bind current =
+          Effect.of_thunk (fun () ->
+            match t.route, t.studio_checkpoint_origin with
+            | Studio { origin = None }, Some current
+              when Checkpoint.Session.equal current target ->
+              t.return_checkpoint_origin <- Some target;
+              true
+            | _ -> false)
+        in
+        if current then navigate Library else Effect.Ignore)
+  | _ -> None
 ;;
 
 let check_named_creation t ~window ~profile ~still_selected ~navigate ~failed =
@@ -1717,6 +2000,7 @@ let bind_window t window =
     t.form <- None;
     t.search_target <- None;
     t.run_target <- None;
+    t.restoring <- false;
     Pool.Selection.invalidate t.route_epoch);
   match t.route with
   | Conversation _ | Selected_conversation _ ->
@@ -1851,7 +2135,15 @@ let connect_and_create t form ~name source =
               | Some name -> Effect.Expert.handle (create_with_host t form ~name host)
               | None ->
                 t.form <- None;
-                publish t)
+                publish t;
+                let target =
+                  Option.first_some
+                    t.previous
+                    (Option.map t.saved_view ~f:(fun view -> view.target))
+                in
+                Option.iter target ~f:(fun target ->
+                  Effect.Expert.handle
+                    (restore_local t host target ~navigate:(Setup.navigate form))))
             else publish t))
       ~deliver:(fun result ->
         t.host_opening <- false;
@@ -2021,6 +2313,27 @@ let visit t ~window route =
         <- Option.filter t.run_target ~f:(fun (target, _) -> Route.equal route target);
         retire_view t;
         t.route <- route;
+        let previous =
+          if Route.equal route Library then t.return_checkpoint_origin else None
+        in
+        t.return_checkpoint_origin <- None;
+        t.previous <- previous;
+        t.restore_failed <- false;
+        t.restoring <- false;
+        (match route with
+         | Library ->
+           remember_checkpoint
+             t
+             (Option.value_map previous ~default:Sessions ~f:(fun target ->
+                Conversation target))
+         | Runtime_hosts -> remember_checkpoint t Runtime_hosts
+         | Studio { origin } ->
+           t.studio_checkpoint_origin <- Option.bind origin ~f:(checkpoint_selection t);
+           remember_checkpoint t (Studio t.studio_checkpoint_origin)
+         | Selected_conversation selection ->
+           Option.iter (checkpoint_selection t selection) ~f:(fun target ->
+             remember_checkpoint t (Conversation target))
+         | Conversation _ -> ());
         if not (Route.equal route Library)
         then Desktop_sidebar.cancel_collection t.sidebar;
         Pool.Selection.invalidate t.route_epoch;
@@ -2115,6 +2428,20 @@ let request_quit t ~reveal =
     || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)
     || Library_organizer.in_flight (organizer t)
   in
-  Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->
-    publish t)
+  let%bind decision =
+    Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->
+      publish t)
+  in
+  match decision with
+  | Gpuio.Window.Close_decision.Allow ->
+    Effect.Expert.of_fun ~f:(fun ~callback ->
+      match
+        Scope.start
+          (App.scope t.app)
+          ~f:(fun () -> checkpoint_to_disk t t.checkpoint)
+          ~on_result:(fun _ -> Effect.of_thunk (fun () -> callback decision))
+      with
+      | Ok _ -> ()
+      | Error _ -> callback decision)
+  | Keep_open -> Effect.return decision
 ;;

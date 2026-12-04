@@ -92,6 +92,17 @@ val open_host
   -> unit
   -> (host, Agent_protocol.Error.t) result
 
+(** Read the existing private default store as the original local operator.
+    Returns only an authorized bounded public snapshot for the exact active
+    incarnation. No source, provider, attachment or runtime is opened. *)
+val read_retained_history
+  :  env:Eio_unix.Stdenv.base
+  -> home:string
+  -> reference:Agent_protocol.Session_ref.t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> generation:int
+  -> (Agent_protocol.Public.Snapshot.t, Agent_protocol.Error.t) result
+
 (** Reuse the exact local composition and actual host cleanup owner without
     creating a replacement session. [root_invocation] overrides the trusted daemon
     option for new captures only; omission preserves that option (Ui by default).

@@ -33,6 +33,27 @@ val local_host : t -> Local_host.t option
 val provider_receipts : t -> Provider_receipts.t
 val notice : t -> notice option
 val session_unavailable : t -> (notice * session_recovery) option
+
+type saved_view = private
+  { target : Desktop_route_checkpoint.Session.t
+  ; projection : Agent_client.Projection.t
+  ; reading : Ochat_desktop_conversation.Conversation_view.Reading.t
+  }
+
+val saved_view : t -> Agent_protocol.Session_ref.t -> saved_view option
+
+val previous_session
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> (string * (string * (unit -> Workbench.action)) option * (unit -> Workbench.action))
+       option
+
+val cold_studio_origin
+  :  t
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> (unit -> Workbench.action) option
+
 val library : t -> Library_browser.t
 val sidebar : t -> Desktop_sidebar.t
 val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action

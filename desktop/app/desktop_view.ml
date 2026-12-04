@@ -426,7 +426,56 @@ let conversation
       ?checkpoint_history
       ?find
       ()
-  | None -> context_button t ~window context
+  | None ->
+    (match State.saved_view t reference with
+     | Some saved when Workbench.Route.equal context.route (State.last_route t) ->
+       let composer =
+         { Conversation.editor = (fun ~style:_ -> Gpuio.View.column [])
+         ; has_text = false
+         ; command_line = false
+         ; command_button = None
+         ; command_menu = None
+         ; submitting = false
+         ; cancelling = false
+         }
+       in
+       let actions =
+         { Conversation.overview = (fun () -> context.navigate Library)
+         ; submit = None
+         ; cancel = None
+         ; start = None
+         ; reconnect = None
+         ; manage_connection = None
+         ; reconcile = None
+         ; load_older = None
+         ; jump_to_latest = None
+         }
+       in
+       let notice =
+         { Conversation.title = "Saved history"
+         ; detail = "Connect This Mac to return to the live conversation."
+         ; tone = Muted
+         }
+       in
+       Conversation.render
+         ~layout:context.layout
+         ~resources
+         ~identity:
+           { agent = "Pinned agent definition"
+           ; workspace = "Saved workspace"
+           ; host = "This Mac"
+           }
+         ~state:None
+         ~composer
+         ~actions
+         ~reading:(Conversation.Reading.current saved.reading)
+         ~notice:(Some notice)
+         ~saved_projection:saved.projection
+         ~delivery_actions:
+           [ ("Connect This Mac", fun () -> State.configure t ~navigate:context.navigate)
+           ]
+         ()
+     | Some _ | None -> context_button t ~window context)
 ;;
 
 let component t ~env ~app ~resources ~window ~width ~height graph =
@@ -522,53 +571,83 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           Option.map (Library_browser.authority browser) ~f:(fun authority reference ->
             Library_browser.open_session browser ~authority reference ~activate)
         in
-        match Library_browser.host browser with
-        | Some (host_name, local, _) ->
-          let can_open = local || allow View_session_transcript in
-          let can_create =
-            local
-            || (can_open
-                && allow List_prompts
-                && allow List_workspaces
-                && allow Create_sessions)
-            ||
-            match Library_hosts.selection profiles with
-            | This_mac -> false
-            | Named profile -> State.named_creation_pending t ~profile
+        let content =
+          match Library_browser.host browser with
+          | Some (host_name, local, _) ->
+            let can_open = local || allow View_session_transcript in
+            let can_create =
+              local
+              || (can_open
+                  && allow List_prompts
+                  && allow List_workspaces
+                  && allow Create_sessions)
+              ||
+              match Library_hosts.selection profiles with
+              | This_mac -> false
+              | Named profile -> State.named_creation_pending t ~profile
+            in
+            Library_view.render
+              browser
+              ~resources
+              ~layout
+              ~host_name
+              ~host_picker
+              ~search:(library_search_view t search ~layout ~resources)
+              ~new_session:(if can_create then new_session else None)
+              ~open_session:(if can_open then open_session else None)
+              ~open_at:(Option.some_if can_open activate)
+              ~manage:
+                (if
+                   allow View_session_transcript
+                   || allow Send_messages
+                   || allow Delete_sessions
+                 then
+                   Option.map (Library_browser.authority browser) ~f:(fun authority row ->
+                     Library_organizer.activate organizer ~authority (Manage row))
+                 else None)
+              ~organize:(Some organizer)
+            |> Option.value_exn
+          | None ->
+            Session_library.render
+              ~layout
+              ~resources
+              ~workspace
+              ~catalog:(State.catalog t)
+              ~configure:(Some (fun () -> State.configure t ~navigate:context.navigate))
+              ~new_session
+              ~controls:
+                (if List.is_empty (Library_hosts.profiles profiles)
+                 then []
+                 else Option.to_list host_picker)
+        in
+        match State.previous_session t ~window ~navigate:context.navigate with
+        | None -> content
+        | Some (detail, primary, dismiss) ->
+          let action (label, on_press) =
+            Desktop_theme.button
+              ~kind:Quiet
+              ~compact:(Workbench.Layout.compact layout)
+              ~label
+              ~on_press
+              ()
           in
-          Library_view.render
-            browser
-            ~resources
-            ~layout
-            ~host_name
-            ~host_picker
-            ~search:(library_search_view t search ~layout ~resources)
-            ~new_session:(if can_create then new_session else None)
-            ~open_session:(if can_open then open_session else None)
-            ~open_at:(Option.some_if can_open activate)
-            ~manage:
-              (if
-                 allow View_session_transcript
-                 || allow Send_messages
-                 || allow Delete_sessions
-               then
-                 Option.map (Library_browser.authority browser) ~f:(fun authority row ->
-                   Library_organizer.activate organizer ~authority (Manage row))
-               else None)
-            ~organize:(Some organizer)
-          |> Option.value_exn
-        | None ->
-          Session_library.render
-            ~layout
-            ~resources
-            ~workspace
-            ~catalog:(State.catalog t)
-            ~configure:(Some (fun () -> State.configure t ~navigate:context.navigate))
-            ~new_session
-            ~controls:
-              (if List.is_empty (Library_hosts.profiles profiles)
-               then []
-               else Option.to_list host_picker)
+          let banner =
+            Gpuio.View.column
+              ~key:(key "previous-conversation-recovery")
+              ~style:(style [ Shrink 0.; Padding (px 12.); Gap (px 6.) ])
+              [ Desktop_theme.text ~weight:650 "Previous conversation"
+              ; Desktop_theme.text ~tone:Secondary detail
+              ; Gpuio.View.row
+                  ~style:(style [ Wrap Wrap; Gap (px 8.) ])
+                  (List.map (Option.to_list primary @ [ "Dismiss", dismiss ]) ~f:action)
+              ]
+          in
+          { content with
+            body =
+              Gpuio.View.column
+                ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.) ])
+                [ banner; content.body ]
+          }
       in
       { Workbench.library
       ; conversation =
@@ -586,6 +665,14 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                     { Studio_header.session_name = State.studio_origin_name t origin
                     ; return_to_session
                     })
+              in
+              let origin =
+                Option.first_some
+                  origin
+                  (Option.map
+                     (State.cold_studio_origin t ~navigate:context.navigate)
+                     ~f:(fun return_to_session ->
+                       { Studio_header.session_name = None; return_to_session }))
               in
               studio.render ~origin context resources)
       ; runtime_hosts =

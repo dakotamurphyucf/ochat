@@ -1169,6 +1169,7 @@ let compose
       ~project_catalog
       ~project_sources
       ~local_recovery_host
+      ~embedded_history_session
       store
       built
       prompts
@@ -2072,7 +2073,7 @@ let compose
       ~configuration_choices:config.server.configuration_choices
       ~dependency_administration:(Some dependency_administration)
   in
-  let admit command =
+  let default_admit command =
     if execution_enabled
     then Ok ()
     else (
@@ -2194,6 +2195,25 @@ let compose
              ~retryable:false
              ()))
   in
+  let admit command =
+    match embedded_history_session with
+    | None -> default_admit command
+    | Some session_id ->
+      (match command with
+       | Agent_protocol.Command.Protocol_initialize _ -> Ok ()
+       | Session_get
+           { session_id = requested
+           ; history = Some { position = Tail n; limit; effective = false }
+           }
+         when Agent_protocol.Id.Session.equal session_id requested
+              && n = limit
+              && n > 0
+              && n <= 24 -> Ok ()
+       | _ ->
+         Error
+           (Agent_protocol.Error.invalid_request
+              "The retained reader only reads the selected conversation"))
+  in
   let developer_installation =
     Option.map developer_endpoint ~f:(fun endpoint ->
       Dispatcher.Developer_installation.create ~endpoint ~admit:(fun () ->
@@ -2268,6 +2288,7 @@ let start
       ?before_activation
       ?local_setup
       ?local_recovery_host
+      ?embedded_history_session
       ()
   =
   Mirage_crypto_rng_unix.use_default ();
@@ -2351,6 +2372,17 @@ let start
           Agent_protocol.Error.invalid_request "invalid configured upload grants")
     in
     Ok ()
+  in
+  let%bind () =
+    match embedded_history_session, local_recovery_host with
+    | None, _ -> Ok ()
+    | Some _, Some (Durable _)
+      when equal_startup_mode options.startup_mode Operator_only
+           && not config.server.http.enabled -> Ok ()
+    | Some _, _ ->
+      Error
+        (Agent_protocol.Error.invalid_request
+           "The retained reader requires an isolated embedded host")
   in
   let%bind () =
     match before_activation, local_setup with
@@ -2454,6 +2486,7 @@ let start
       ~project_catalog
       ~project_sources
       ~local_recovery_host
+      ~embedded_history_session
       store
       built
       (Prompt_catalog_host.catalog project_catalog))
