@@ -90,15 +90,16 @@ val forget_removed
 
 val editable : Desktop_conversation.owned -> bool
 
-(** Check pressure without evicting the previous exact owner. *)
+(** Check pressure without evicting an owner. An outstanding Create for this
+    approval can still be checked when its held place fills the pool. *)
 val preflight
   :  t
   -> Borrowed_host.t
   -> reference:P.Session_ref.t option
   -> (unit, P.Error.t) result
 
-(** Install a completed admission. Only this operation may reclaim an older
-    owner after actual verified selection. *)
+(** Install a completed admission. Attach can reclaim an idle, unmounted owner
+    at installation. Create holds its place before dispatch. *)
 val install
   :  t
   -> Borrowed_host.t

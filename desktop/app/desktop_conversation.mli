@@ -62,6 +62,7 @@ val mount
 val id : t -> Mount_id.t
 val retire : t -> unit
 val owner : t -> owned
+val has_mounted_view : owned -> bool
 val session : owned -> Desktop_session.t
 val remember_run : owned -> Agent_protocol.Run_receipt.t -> unit
 val set_editor : t -> Gpuio_eio.Text_input.t -> unit

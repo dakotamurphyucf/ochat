@@ -231,6 +231,14 @@ let owner_busy owned =
   Conversation.may_own_work owned || Conversation.has_receipt_custody owned
 ;;
 
+let unavailable_for_reclaim owned =
+  owner_busy owned || Conversation.has_mounted_view owned
+;;
+
+let pending_create t host =
+  Receipts.find t.pending_creates ~origin:(Borrowed_host.origin host)
+;;
+
 let owner_pressure =
   P.Error.invalid_request "Open conversations are still working or awaiting a receipt."
 ;;
@@ -238,7 +246,9 @@ let owner_pressure =
 let preflight t host ~reference =
   let origin = Borrowed_host.origin host in
   let principal = principal host in
-  if not (Desktop_drafts.can_open t.drafts ~origin ~principal ~reference)
+  if Option.is_none reference && Option.is_some (pending_create t host)
+  then Ok ()
+  else if not (Desktop_drafts.can_open t.drafts ~origin ~principal ~reference)
   then
     Error
       (P.Error.invalid_request
@@ -246,7 +256,7 @@ let preflight t host ~reference =
   else if
     Option.exists reference ~f:(fun reference ->
       Option.is_some (find_owner t host reference))
-    || Pool.can_reserve t.pool ~is_busy:owner_busy
+    || Pool.can_reserve t.pool ~is_busy:unavailable_for_reclaim
   then Ok ()
   else Error owner_pressure
 ;;
@@ -289,10 +299,6 @@ let interrupted () =
     ~message:"The originating Library selection is no longer active."
     ~retryable:false
     ()
-;;
-
-let pending_create t host =
-  Receipts.find t.pending_creates ~origin:(Borrowed_host.origin host)
 ;;
 
 let clear_creation t host pending =
@@ -349,7 +355,7 @@ let install_fresh
               ~origin
               ~principal
               ~reference:(Some opened.reference)
-              ~is_busy:owner_busy
+              ~is_busy:unavailable_for_reclaim
           with
           | Full -> reject owner_pressure
           | Place { slot; reclaim } ->
@@ -562,7 +568,7 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
                   ~origin
                   ~principal:(principal host)
                   ~reference:None
-                  ~is_busy:owner_busy
+                  ~is_busy:unavailable_for_reclaim
               with
               | Full -> Error owner_pressure
               | Place { slot; reclaim } ->

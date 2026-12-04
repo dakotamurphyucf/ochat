@@ -263,6 +263,7 @@ let run ?on_refused owned ~f ~deliver =
 
 let remember_run owned = Runs.remember owned.runs_owner
 let owner t = t.owned
+let has_mounted_view owned = Option.is_some owned.view
 let session owned = owned.local
 let local t = t.owned.local
 
