@@ -84,7 +84,11 @@ let render_page page ~resources ~compact =
 
 let render_catalog catalog ~resources ~compact =
   match catalog with
-  | Unavailable -> [ Theme.text ~tone:Secondary "No verified runtime is available." ]
+  | Unavailable ->
+    [ Theme.text
+        ~tone:Secondary
+        "Select a connected runtime in Sessions that can list workspaces."
+    ]
   | Retired -> [ Theme.text ~tone:Secondary "This runtime changed. Reopen Workspaces." ]
   | Current { host; page; error; navigation } ->
     let navigation =

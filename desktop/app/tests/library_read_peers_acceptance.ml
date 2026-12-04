@@ -669,6 +669,24 @@ let test_peers
       let workspace =
         Option.value_exn (Library_service.original_workspace_id a_session)
       in
+      assert (
+        Option.equal
+          P.Id.Workspace_definition.equal
+          (Some workspace)
+          (Library_service.original_workspace_id b_session));
+      let rollup = Desktop_library_rollup.create ~scope ~changed:ignore in
+      Desktop_library_rollup.select_workspace
+        rollup
+        (Configured workspace)
+        ~source:(Some a_scope);
+      assert (
+        Option.equal
+          P.Id.Workspace_definition.equal
+          (Some workspace)
+          (Desktop_library_rollup.workspace_on rollup a_scope));
+      assert (Option.is_none (Desktop_library_rollup.workspace_on rollup b_scope));
+      let retired = Authority.restrict a_scope ~current:(fun () -> false) in
+      assert (Option.is_none (Desktop_library_rollup.workspace_on rollup retired));
       let restricted =
         Aggregate.first sources ~workspace:(Configured workspace) ~filter:All
         |> Aggregate.read

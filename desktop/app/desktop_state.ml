@@ -684,7 +684,8 @@ let select_rollup t ~window (context : Workbench.context) view =
                       (Option.value_map
                          previous.workspace
                          ~default:Aggregate.Authorized_catalog
-                         ~f:(fun (id, _) -> Configured id)))
+                         ~f:(fun (id, _) -> Configured id))
+                      ~source:(Library_browser.authority t.library))
                 | _ -> ());
                show_rollup t view);
            false)
@@ -2543,13 +2544,14 @@ let workspace_source t ~window ~hosts (context : Workbench.context) =
     match context.route, rollup_view t with
     | Library, Some view ->
       let%map host, scope = t.embedded_catalog in
-      let known =
+      let selected, known =
         match view, Rollup.workspace (rollup t) with
         | Catalog, Embedded_workspace ->
-          Some (Local_host.Source.workspace_name (Local_host.source host))
-        | (Catalog | Attention), _ -> None
+          None, Some (Local_host.Source.workspace_name (Local_host.source host))
+        | Catalog, Configured _ -> Rollup.workspace_on (rollup t) scope, None
+        | (Catalog | Attention), _ -> None, None
       in
-      Library_hosts.This_mac, scope, None, known, None
+      Library_hosts.This_mac, scope, selected, known, None
     | Library, None ->
       let%bind scope = Library_browser.authority t.library in
       let%map view = Library_browser.view t.library in
@@ -2567,12 +2569,24 @@ let workspace_source t ~window ~hosts (context : Workbench.context) =
   let%bind peer, host, legacy, same_runtime =
     match target with
     | This_mac ->
-      let%map local = t.host in
+      let%bind local = t.host in
+      let module Runtime = Ochat_desktop_session.Session_runtime in
+      let principal =
+        Runtime.Authority.principal (Runtime.authority (Local_host.runtime local))
+      in
+      let%map () =
+        Option.some_if (P.Principal.has_scope principal P.Scope.List_workspaces) ()
+      in
       original, "This Mac", Some (local_legacy local), fun () -> same local t.host
     | Named profile ->
       let peers = library_read_peers t in
       let%bind peer = Library_read_peers.authority peers profile in
-      let%map () = Option.some_if (Authority.same_approval original peer) () in
+      let%map () =
+        Option.some_if
+          (Authority.same_approval original peer
+           && Authority.has_scope peer P.Scope.List_workspaces)
+          ()
+      in
       ( peer
       , Library_hosts.Profile.name profile
       , None

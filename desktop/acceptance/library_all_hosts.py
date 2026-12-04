@@ -254,7 +254,8 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             if size[0] <= 660:
                 press(mac, child, "Toggle sidebar")
             runtime_hosts.invoke_from_focus(mac, child, "Choose workspace")
-            wait(lambda: contains("No verified runtime is available.") and enabled("Cancel")
+            wait(lambda: contains("Select a connected runtime in Sessions that can list workspaces.")
+                 and enabled("Cancel")
                  and not contains("restart.workspace"),
                  "fresh Workspaces shows no choices before authorized runtime selection")
             capture("workspaces-no-runtime")

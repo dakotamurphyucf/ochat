@@ -17,12 +17,16 @@ See [Foundation](foundation.md) for native color, typography, layering, focus an
 
 The Workspaces sheet names the runtime that supplied its choices. A named
 runtime uses its current authorized catalog connection. Opening the sheet does
-not reconnect a host. Session counts cover active, non-archived catalog entries
+not reconnect a host. When the current view lacks a runtime that can list
+workspaces, the sheet directs the operator to choose a connected runtime in
+Sessions. Session counts cover active, non-archived catalog entries
 in each workspace. The sheet shows an exact count when the bounded read covers
 the catalog, a lower bound when more entries remain, or an unavailable count
 when it cannot establish a number. A retired runtime withdraws its choices
 and counts. Selecting a workspace opens that runtime’s Library with the group,
 status filter and search reset. Back and Forward keep the previous Library view.
+The checkmark applies only to the runtime and account that supplied the
+selected workspace, even when other runtimes use the same workspace ID.
 
 The toolbar action has the accessible name **Needs input across hosts**. The **Needs input** filter in the Library applies to the selected scope. When the host list is only partly observed, the toolbar announces a known lower bound or leaves the count unspoken.
 

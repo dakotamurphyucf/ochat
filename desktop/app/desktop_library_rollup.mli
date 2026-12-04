@@ -28,8 +28,21 @@ val create : scope:Gpuio_eio.Scope.t -> changed:(unit -> unit) -> t
     resets invalid cursors, but other sources remain visible until refreshed. *)
 val sources : t -> Library_aggregate.source list -> unit
 
-val select_workspace : t -> Library_aggregate.workspace -> unit
+val select_workspace
+  :  t
+  -> Library_aggregate.workspace
+  -> source:Library_service.Scope.t option
+  -> unit
+
 val workspace : t -> Library_aggregate.workspace
+
+(** The configured workspace only when the picker is using the original
+    verified source. Two runtimes can advertise the same workspace ID. *)
+val workspace_on
+  :  t
+  -> Library_service.Scope.t
+  -> Agent_protocol.Id.Workspace_definition.t option
+
 val selected : t -> view -> bool
 val enter : t -> view -> unit
 val leave : t -> unit

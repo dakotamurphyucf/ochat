@@ -1,5 +1,6 @@
 open! Core
 module Aggregate = Library_aggregate
+module Authority = Library_service.Scope
 module Search = Aggregate.Search
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
@@ -34,6 +35,7 @@ type history =
 
 type snapshot =
   { workspace : Aggregate.workspace
+  ; workspace_origin : Authority.identity option
   ; filter : Library_browser.filter
   ; term : Agent_protocol.Search_term.t option
   ; trail : position list
@@ -58,6 +60,7 @@ type t =
   ; badge : browsing
   ; mutable sources : Aggregate.source list
   ; mutable workspace : Aggregate.workspace
+  ; mutable workspace_origin : Authority.identity option
   ; mutable visible : view option
   ; mutable filter : Library_browser.filter
   ; mutable selection : unit ref
@@ -97,6 +100,7 @@ let create ~scope ~changed =
   ; badge = browsing ()
   ; sources = []
   ; workspace = Authorized_catalog
+  ; workspace_origin = None
   ; visible = None
   ; filter = All
   ; selection = ref ()
@@ -113,6 +117,15 @@ let store t = function
 
 let selected t view = Option.exists t.visible ~f:(equal_view view)
 let workspace t = t.workspace
+
+let workspace_on t authority =
+  match t.workspace, t.workspace_origin with
+  | Configured id, Some origin ->
+    Option.some_if
+      (Authority.is_current authority && Authority.matches_identity authority origin)
+      id
+  | Configured _, None | (Authorized_catalog | Embedded_workspace), _ -> None
+;;
 
 let scope t view =
   match view with
@@ -275,7 +288,12 @@ let sources t sources =
     t.changed ())
 ;;
 
-let select_workspace t workspace =
+let select_workspace t (workspace : Aggregate.workspace) ~source =
+  t.workspace_origin
+  <- (match workspace with
+      | Configured _ ->
+        Option.filter source ~f:Authority.is_verified |> Option.map ~f:Authority.identity
+      | Authorized_catalog | Embedded_workspace -> None);
   if not (Aggregate.equal_workspace t.workspace workspace)
   then (
     t.workspace <- workspace;
@@ -307,12 +325,18 @@ let enter t view =
 
 let snapshot t view =
   let state = store t view in
-  { workspace = t.workspace; filter = t.filter; term = state.term; trail = trail state }
+  { workspace = t.workspace
+  ; workspace_origin = t.workspace_origin
+  ; filter = t.filter
+  ; term = state.term
+  ; trail = trail state
+  }
 ;;
 
 let restore t view (snapshot : snapshot) =
   leave t;
   t.workspace <- snapshot.workspace;
+  t.workspace_origin <- snapshot.workspace_origin;
   t.filter <- snapshot.filter;
   let state = store t view in
   state.pages <- [];
