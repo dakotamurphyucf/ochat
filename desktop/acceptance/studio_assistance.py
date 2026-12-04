@@ -345,6 +345,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
                       "popupBounds": popup, "rowBounds": row,
                       "accept": "pointer" if compact else "tab", "acceptedRangeUtf16": accepted,
                       "undoRangeUtf16": restored}
+    write_json(output / "completion-editor-strip.json", strip_evidence)
     files.editor_text(mac, PREFIX)
     expect_editor(PREFIX)
     caret(start)
