@@ -30,6 +30,41 @@ CANCELLED_SESSION = "Cancel after the selected runtime disconnects"
 CREATION_RUNTIME = "Runtime host for new session"
 
 
+def terminal_turn(row, offer, outcome):
+    summary = row["session"]
+    events = row["events"]
+    assert [event["kind"] for event in events] == [
+        "operation.started", "permission.requested", "permission.resolved", f"operation.{outcome}",
+    ], "Unexpected durable operation or permission sequence"
+    assert all(event["session_id"] == summary["id"] for event in events), (
+        "Durable events belong to a different session"
+    )
+    sequences = [int(event["sequence"]) for event in events]
+    assert all(before < after for before, after in zip(sequences, sequences[1:])), (
+        "Durable events are out of order"
+    )
+    operation, permission, resolution, settled = (event["payload"] for event in events)
+    assert offer["session"]["id"] == summary["id"] and permission == offer["permission"], (
+        "The host settled a different permission offer"
+    )
+    admitted = offer["operation"]
+    assert operation["id"] == admitted["id"] == settled["id"] and all(
+        item["generation"] == summary["generation"]
+        for item in (operation, settled, admitted, permission, resolution)
+    ), "The settled operation does not match the admitted operation and generation"
+    assert settled["state"]["type"] == outcome and summary["observed_state"]["type"] == "idle", (
+        "The host did not settle the operation to the expected state"
+    )
+    assert (permission["tool_name"], permission["call_id"], permission["state"]) == (
+        TOOL, "permission-call-1", "pending"
+    ), "The expected tool was not held for approval"
+    assert permission["session_id"] == summary["id"] and all(
+        resolution[key] == permission[key]
+        for key in ("id", "session_id", "generation", "invocation_id", "call_id")
+    ), "The resolution does not match the admitted permission and invocation"
+    return permission, resolution, operation, sequences[1:]
+
+
 def terminal(alpha, beta, offer, beta_offer, frontier):
     alpha_row, = (row for row in alpha["sessions"]
                   if row["session"]["spec"]["display_name"] == COLLISION)
@@ -37,66 +72,69 @@ def terminal(alpha, beta, offer, beta_offer, frontier):
                  if row["session"]["spec"]["display_name"] == COLLISION)
     primary, other = alpha_row["session"], beta_row["session"]
     created, = (row for row in beta["sessions"] if row is not beta_row)
-    assert created["creator"] == PRINCIPAL and not created["events"]
     selected = created["session"]
-    assert not selected["spec"]["start_immediately"]
-    assert selected["id"] != beta_row["session"]["id"]
-    assert selected["spec"]["display_name"] == SWITCHED_SESSION
-    assert all(selected["spec"][field] == other["spec"][field]
-               for field in ("prompt", "workspace"))
-    seeded_rows = [row for row in alpha["sessions"] if row is not alpha_row]
-    assert len(frontier["created"]) == len(set(frontier["created"])) == len(seeded_rows) == 21
-    assert {row["session"]["id"] for row in seeded_rows} == set(frontier["created"])
-    assert len(frontier["first"]) == len(frontier["second"]) == 10
-    assert len(set(frontier["first"] + frontier["second"])) == 20
-    assert set(frontier["first"] + frontier["second"]) <= set(frontier["created"])
-    assert frontier["pending_session"] == primary["id"]
-    assert frontier["pending_permission"] == offer["permission"]["id"]
-    assert all(not row["events"] for row in seeded_rows)
-    assert primary["id"] != other["id"]
-    assert all(row["creator"] == PRINCIPAL and row["spec"]["display_name"] == COLLISION
-               for row in (primary, other))
-    beta_permission, = (event for event in beta_row["events"]
-                        if event["kind"] == "permission.requested")
-    beta_cancelled, = (event for event in beta_row["events"]
-                       if event["kind"] == "operation.cancelled")
-    assert beta_permission["session_id"] == beta_cancelled["session_id"] == other["id"]
-    assert beta_offer["session"]["id"] == other["id"]
-    assert beta_permission["payload"] == beta_offer["permission"]
-    assert beta_cancelled["payload"]["id"] == beta_offer["operation"]["id"]
-    assert int(beta_permission["sequence"]) < int(beta_cancelled["sequence"])
-    assert beta_permission["payload"]["state"] == "pending" and not beta["deniedToolExecuted"]
-    events = alpha_row["events"]
-
-    def one(kind):
-        event, = (event for event in events if event["kind"] == kind)
-        assert event["session_id"] == primary["id"]
-        return event
-
-    pending, resolved = one("permission.requested"), one("permission.resolved")
-    operation = one("operation.started")["payload"]
-    finished = one("operation.completed")
-    permission = pending["payload"]
-    assert offer["session"]["id"] == primary["id"]
-    assert offer["operation"]["id"] == operation["id"] == finished["payload"]["id"]
-    assert permission == offer["permission"]
-    assert operation["generation"] == primary["generation"] == permission["generation"]
-    assert (permission["tool_name"], permission["call_id"], permission["state"]) == (
-        TOOL, "permission-call-1", "pending"
+    assert all(row["creator"] == PRINCIPAL for row in (primary, other, selected)), (
+        "The committed session creator does not match the authenticated fixture principal"
     )
-    decision = resolved["payload"]
-    assert all(decision.get(key) == permission.get(key)
-               for key in ("id", "session_id", "generation", "call_id", "operation_id"))
-    assert decision["state"] == "denied" and decision["resolution"]["principal_id"] == PRINCIPAL
-    sequence = [int(event["sequence"]) for event in (pending, resolved, finished)]
-    assert sequence[0] < sequence[1] < sequence[2]
-    assert primary["observed_state"]["type"] == "idle" and not alpha["deniedToolExecuted"]
+    assert len({primary["id"], other["id"], selected["id"]}) == 3, (
+        "A selected session was substituted across runtimes"
+    )
+    assert selected["spec"]["display_name"] == SWITCHED_SESSION, "Beta admitted an unexpected session"
+    assert (not selected["spec"]["start_immediately"] and not created["events"]
+            and selected["observed_state"]["type"] == "stopped"
+            and int(selected["inference_summary"]["retained_attempts"]) == 0), (
+        "The new Beta session started work or admitted an unexpected operation"
+    )
+    assert all(selected["spec"][field] == other["spec"][field]
+               for field in ("prompt", "workspace", "execution_host")), (
+        "The new session did not use Beta's selected configuration"
+    )
+    seeded_rows = [row for row in alpha["sessions"] if row is not alpha_row]
+    seeded_ids = set(frontier["created"])
+    assert len(frontier["created"]) == len(seeded_ids) == len(seeded_rows) == 21 and {
+        row["session"]["id"] for row in seeded_rows
+    } == seeded_ids and all(not row["events"] for row in seeded_rows), "Unexpected Alpha admissions"
+    leading_ids = set(frontier["first"] + frontier["second"])
+    assert (len(frontier["first"]) == len(frontier["second"]) == 10 and len(leading_ids) == 20
+            and leading_ids <= seeded_ids and frontier["pending_session"] == primary["id"]
+            and frontier["pending_permission"] == offer["permission"]["id"]), (
+        "Alpha's permission is not beyond the two verified catalog pages"
+    )
+    beta_permission, withdrawal, beta_operation, _ = terminal_turn(beta_row, beta_offer, "cancelled")
+    assert withdrawal["state"] == "cancelled" and withdrawal["resolution"].get("principal_id") is None, (
+        "Beta's withheld offer acquired a human decision"
+    )
+    permission, decision, operation, sequence = terminal_turn(alpha_row, offer, "completed")
+    assert (decision["state"] == "denied" and decision["resolution"]["choice"] == "deny"
+            and decision["resolution"]["principal_id"] == PRINCIPAL), (
+        "Alpha's permission was not denied by the authenticated principal"
+    )
+    assert alpha["deniedToolExecuted"] is False and beta["deniedToolExecuted"] is False, (
+        "A denied or withheld tool ran"
+    )
     return {"alphaSession": primary["id"], "betaSession": other["id"],
             "newSessionOnBeta": selected["id"],
+            "newSessionOnBetaCreator": selected["creator"],
             "permission": permission["id"], "operation": operation["id"],
             "decisionSequences": sequence, "frontierSessions": len(frontier["created"]),
-            "betaWithheldPermission": beta_permission["payload"]["id"],
-            "betaCancelledOperation": beta_cancelled["payload"]["id"]}
+            "betaWithheldPermission": beta_permission["id"],
+            "betaCancelledOperation": beta_operation["id"]}
+
+
+def terminal_evidence(alpha, beta, offer, beta_offer, frontier):
+    try:
+        reports = [json.loads((side / "terminal.json").read_bytes()) for side in (alpha, beta)]
+        receipt = terminal(*reports, offer, beta_offer, frontier)
+        alpha_requests, beta_requests = (provider_requests(side) for side in (alpha, beta))
+        assert set(alpha_requests) == {"provider-request-1", "provider-request-2"} and all(
+            list(request_users(request))[-1:] == [ALPHA_APPROVAL] for request in alpha_requests.values()
+        ), "Unexpected Alpha provider admissions"
+        assert set(beta_requests) == {"provider-request-1"} and list(
+            request_users(beta_requests["provider-request-1"])
+        )[-1:] == [BETA_APPROVAL], "Unexpected Beta provider admissions"
+        return receipt
+    except (KeyError, TypeError, ValueError, OSError):
+        raise AssertionError("The stock daemon's terminal evidence is missing or invalid") from None
 
 
 def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
@@ -621,15 +659,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
         beta_ctl("read-terminal")
         alpha_ctl()
         beta_ctl()
-        alpha_report, beta_report = (directory / "terminal.json" for directory in (alpha, beta))
-        receipt = terminal(json.loads(alpha_report.read_text()), json.loads(beta_report.read_text()),
-                           offer, beta_offer, frontier)
-        requests = provider_requests(alpha)
-        assert set(requests) == {"provider-request-1", "provider-request-2"}
-        assert all(list(request_users(request))[-1:] == [ALPHA_APPROVAL] for request in requests.values())
-        beta_requests = provider_requests(beta)
-        assert set(beta_requests) == {"provider-request-1"}
-        assert list(request_users(beta_requests["provider-request-1"]))[-1:] == [BETA_APPROVAL]
+        receipt = terminal_evidence(alpha, beta, offer, beta_offer, frontier)
         return {"size": list(size), "measuredWindows": windows, "alphaServer": alpha_server,
                 "betaServer": beta_server, "terminal": receipt, "normalExit": True,
                 "restoredSecondAttentionPage": True,
