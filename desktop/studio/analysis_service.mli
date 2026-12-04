@@ -118,6 +118,18 @@ module Assistance : sig
     -> max_items:int
     -> (Suggestions.Result.t, P.Error.t) result
 
+  type template_replacement =
+    | Script_body
+    | Project_entry
+
+  (** Explicit opt-in. Analyze and retrieve one checked template within the same
+      admission and prepared context. Only the host's exact replacement range
+      can be used. [None] includes unsupported capabilities or selection. *)
+  val complete_checked_template
+    :  prepared
+    -> byte_offset:int
+    -> ((template_replacement * Suggestions.Suggestion.t) option, P.Error.t) result
+
   type member = private
     { name : string
     ; replace : A.Analysis.Byte_range.t

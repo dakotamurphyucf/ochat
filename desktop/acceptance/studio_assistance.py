@@ -111,6 +111,11 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
         with session.retained(mac, mac.wait_find(TITLE, label)) as node:
             mac.perform(node, "AXPress")
 
+    def expect_completion(label, detail):
+        wait(lambda: belongs("Completions") and belongs(label), label, child)
+        with session.retained(mac, mac.wait_find(TITLE, label)) as node:
+            assert mac.text(node, "AXHelp") == detail
+
     def expect_editor(text):
         studio.expect_editor(mac, child, text)
 
@@ -293,6 +298,53 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
                     "focused": session.focused(mac, studio.EDITOR, studio.ROLE)})
         raise
     screenshot(mac, output / "projected-definition.png", title=TITLE)
+
+    # The explicit opt-in offers a whole selected script body, not a
+    # speculative expansion of the current token or a mutation on open.
+    label = "Checked one-off script example"
+    detail = "Checked template · Replaces the selected script body"
+    caret(authored_call + 2)
+    menu("Show checked script example")
+    expect_completion(label, detail)
+    screenshot(mac, output / "checked-template.png", title=TITLE)
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not belongs("Completions"), "dismissed checked template", child)
+    expect_editor(DEPENDENCY)
+    expect_editor_focus()
+    selected("", authored_call + 2, 0)
+
+    menu("Show checked script example")
+    expect_completion(label, detail)
+    panel_key(mac, TAB)
+    body_start = DEPENDENCY.index(">", DEPENDENCY.index("<script")) + 1
+    body_end = DEPENDENCY.index("</script>", body_start)
+    example = "let main input = Task.pure(input)"
+    expect_editor(DEPENDENCY[:body_start] + example + DEPENDENCY[body_end:])
+    expect_editor_focus()
+    panel_key(mac, studio.UNDO, COMMAND)
+    expect_editor(DEPENDENCY)
+    selected("", authored_call + 2, 0)
+
+    # Put a real partial path in an unsaved authored attribute. The host must
+    # supply the eligible file and the native offer must preserve the rest.
+    prefix = "src/helpe"
+    path_draft = DEPENDENCY + (f'<script id="path-preview" language="chatml" '
+                               f'kind="tool" src="{prefix}"/>\r\n')
+    files.editor_text(mac, path_draft)
+    expect_editor(path_draft)
+    path_caret = utf16(path_draft[:path_draft.index(prefix) + len(prefix)])
+    caret(path_caret)
+    panel_key(mac, studio.SPACE, CONTROL)
+    expect_completion(analysis.HELPERS, "Authorized path")
+    screenshot(mac, output / "authorized-path.png", title=TITLE)
+    x, y, row_width, row_height = geometry(analysis.HELPERS)
+    click((x + row_width / 2, y + row_height / 2))
+    expect_editor(path_draft.replace(prefix, analysis.HELPERS, 1))
+    expect_editor_focus()
+    panel_key(mac, studio.UNDO, COMMAND)
+    expect_editor(path_draft)
+    selected("", path_caret, 0)
+
     files.editor_text(mac, APPROXIMATE)
     expect_editor(APPROXIMATE)
     approximate_caret = utf16(APPROXIMATE[:APPROXIMATE.index("code|RAW")]) + 2
@@ -304,6 +356,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     assert (workspace / analysis.DOCUMENT).read_bytes() == DEPENDENCY.encode("utf-8")
     assert (workspace / analysis.HELPERS).read_bytes() == HELPERS.encode("utf-8")
     return {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
+            "chatmd_completion": "checked body Escape, Tab and Undo; authorized path click and Undo",
             "hover_signature": hover_type,
             "symbol": "checked details and both focused actions", "references": "focused admitted rows",
             "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",

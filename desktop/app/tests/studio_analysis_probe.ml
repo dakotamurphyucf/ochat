@@ -407,6 +407,119 @@ let document_inventory_probe () =
   | Error _ | Ok _ -> failwith "an unsupported selector ID acquired a declaration"
 ;;
 
+let chatmd_completion_probe scope ~path ~baseline ~contents ~root ~member =
+  let module Assistance = Service.Assistance in
+  let module S = Assistance.Suggestions in
+  let module Values = Studio_assistance_values in
+  let inspect ?script ?(revision = 1) contents ~f =
+    let active = Scope.member ~path ~baseline ~contents ~editor_revision:revision in
+    Scope.with_source ?script scope ~current:(fun () -> true) ~active ~related:[] ~f
+    |> get
+  in
+  let check_edit ~source item ~start_byte ~end_byte ~text =
+    let replace = S.Suggestion.replace item in
+    optional (A.Source.equal source (S.Range.source replace));
+    optional (Int.equal start_byte (S.Range.start_byte replace));
+    optional (Int.equal end_byte (S.Range.end_byte replace));
+    optional (String.equal text (S.Suggestion.insert_text item))
+  in
+  let verify_native ~label ~detail ~start_byte ~end_byte ~text = function
+    | Values.Candidates batch ->
+      optional
+        (Option.exists
+           (Gpuio.Editor_completion.Expert.to_described_wire batch)
+           ~f:
+             (List.exists ~f:(fun { candidate; detail = visible_detail } ->
+                String.equal candidate.label label
+                && Option.equal String.equal visible_detail (Some detail)
+                && Int64.equal candidate.edit.start (Int64.of_int start_byte)
+                && Int64.equal candidate.edit.end_ (Int64.of_int end_byte)
+                && String.equal candidate.edit.replacement text)))
+    | Empty | Unavailable -> failwith "ChatMD completion was unavailable to the adapter"
+  in
+  let header_end = {|environment="alternate">|} in
+  let body_start =
+    String.substr_index_exn contents ~pattern:header_end + String.length header_end
+  in
+  let body_end = String.substr_index_exn contents ~pattern:"</script>" in
+  let byte_offset = String.substr_index_exn contents ~pattern:{|decode("ready")|} + 2 in
+  inspect ~script:(Studio_document_scripts.At_caret byte_offset) contents ~f:(fun input ->
+    let source = Assistance.source input in
+    let ordinary = Assistance.complete input ~byte_offset ~max_items:8 |> get in
+    optional
+      (List.for_all (S.Result.items ordinary) ~f:(fun item ->
+         match S.Suggestion.evidence item with
+         | Checked_template _ -> false
+         | _ -> true));
+    let replacement, example =
+      Assistance.complete_checked_template input ~byte_offset |> get |> Option.value_exn
+    in
+    (match replacement, S.Suggestion.evidence example with
+     | Script_body, Checked_template checked ->
+       optional
+         (S.Checked_template.equal_target (S.Checked_template.target checked) One_off_v1)
+     | _ -> failwith "the selected ChatMD script did not yield a checked one-off example");
+    let text = "let main input = Task.pure(input)" in
+    check_edit ~source example ~start_byte:body_start ~end_byte:body_end ~text;
+    verify_native
+      ~label:"Checked one-off script example"
+      ~detail:"Checked template · Replaces the selected script body"
+      ~start_byte:body_start
+      ~end_byte:body_end
+      ~text
+      (Values.checked_template ~source replacement example);
+    Ok ());
+  let prefix = "attachm" in
+  let draft = String.substr_replace_first contents ~pattern:member ~with_:prefix in
+  let path_start = String.substr_index_exn draft ~pattern:("src=\"" ^ prefix) + 5 in
+  let authorized_paths ~revision ~contents ~byte_offset ~f =
+    inspect ~revision contents ~f:(fun input ->
+      let open Result.Let_syntax in
+      let%map suggestions = Assistance.complete input ~byte_offset ~max_items:16 in
+      f input suggestions)
+  in
+  authorized_paths
+    ~revision:2
+    ~contents:draft
+    ~byte_offset:(path_start + String.length prefix)
+    ~f:(fun input suggestions ->
+      let source = Assistance.source input in
+      let item =
+        List.find_exn (S.Result.items suggestions) ~f:(fun item ->
+          String.equal (S.Suggestion.insert_text item) member)
+      in
+      (match S.Suggestion.kind item, S.Suggestion.evidence item with
+       | Path, Host_root admitted -> optional (P.Id.Authoring_root.equal admitted root)
+       | _ -> failwith "the completed path did not come from the admitted host root");
+      check_edit
+        ~source
+        item
+        ~start_byte:path_start
+        ~end_byte:(path_start + String.length prefix)
+        ~text:member;
+      verify_native
+        ~label:member
+        ~detail:"Authorized path"
+        ~start_byte:path_start
+        ~end_byte:(path_start + String.length prefix)
+        ~text:member
+        (Values.completions ~source suggestions));
+  let outside = "../design/no" in
+  let draft = String.substr_replace_first contents ~pattern:member ~with_:outside in
+  authorized_paths
+    ~revision:3
+    ~contents:draft
+    ~byte_offset:(path_start + String.length outside)
+    ~f:(fun _ suggestions ->
+      optional
+        (List.for_all (S.Result.items suggestions) ~f:(fun item ->
+           match S.Suggestion.evidence item with
+           | Host_root _ -> false
+           | _ -> true)));
+  printf
+    "Studio offered one checked ChatMD body replacement and only admitted host paths.\n%!"
+;;
+
 let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
   let module Assistance = Service.Assistance in
   let module Scripts = Studio_document_scripts in
@@ -424,6 +537,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
     |> A.Source_read.Host_read_result.source
   in
   let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
+  chatmd_completion_probe scope ~path ~baseline ~contents ~root:root.id ~member;
   let inspect ~script ~f =
     Scope.with_source scope ~script ~current:(fun () -> true) ~active ~related:[] ~f
     |> get

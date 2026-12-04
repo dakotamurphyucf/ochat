@@ -14,8 +14,12 @@ module Service = Analysis.Service.Assistance
 module Values = Studio_assistance_values
 module Query = A.Analysis.Query
 
+type completion_kind =
+  | Suggestions
+  | Checked_template
+
 type command =
-  | Completions
+  | Completions of completion_kind
   | Symbol_information
   | Go_to_definition
   | Find_references
@@ -92,6 +96,7 @@ type t =
       Analysis.request
       -> current:(unit -> bool)
       -> byte_offset:int
+      -> completion_kind
       -> (Values.completions, Agent_protocol.Error.t) result
   ; information :
       Analysis.request
@@ -187,17 +192,32 @@ let checked_navigation source ~external_capture ~byte_offset ~references =
 ;;
 
 let create studio ~window ~clock analysis =
-  let complete input ~current ~byte_offset =
-    Analysis.with_source analysis ~clock input ~current ~f:(fun source ->
-      let open Result.Let_syntax in
-      let metadata = Service.source source in
-      match Service.qualified_members source ~byte_offset ~max_items:16 with
-      | Ok (Members members) -> Ok (Values.members ~source:metadata members)
-      | Ok Unavailable -> Ok Values.Unavailable
-      | Error error -> Error error
-      | Ok Not_applicable ->
-        let%map answer = Service.complete source ~byte_offset ~max_items:16 in
-        Values.completions ~source:metadata answer)
+  let complete input ~current ~byte_offset = function
+    | Suggestions ->
+      Analysis.with_source analysis ~clock input ~current ~f:(fun source ->
+        let open Result.Let_syntax in
+        let metadata = Service.source source in
+        match Service.qualified_members source ~byte_offset ~max_items:16 with
+        | Ok (Members members) -> Ok (Values.members ~source:metadata members)
+        | Ok Unavailable -> Ok Values.Unavailable
+        | Error error -> Error error
+        | Ok Not_applicable ->
+          let%map answer = Service.complete source ~byte_offset ~max_items:16 in
+          Values.completions ~source:metadata answer)
+    | Checked_template ->
+      Analysis.with_source
+        analysis
+        ~script:(At_caret byte_offset)
+        ~clock
+        input
+        ~current
+        ~f:(fun source ->
+          let open Result.Let_syntax in
+          let%map offer = Service.complete_checked_template source ~byte_offset in
+          match offer with
+          | None -> Values.Unavailable
+          | Some (replacement, suggestion) ->
+            Values.checked_template ~source:(Service.source source) replacement suggestion)
   in
   let with_checked input ~current ~byte_offset ~f =
     Analysis.with_source
@@ -513,8 +533,8 @@ let query t placement request intent ~pointer =
     && Option.is_none (Assistance.Context.composition context)
   then (
     match intent with
-    | Command Completions ->
-      (match t.complete placement.request ~current ~byte_offset with
+    | Command (Completions kind) ->
+      (match t.complete placement.request ~current ~byte_offset kind with
        | Ok (Values.Candidates batch) when current () ->
          (match await (Native.Completion.present native ~if_current:request batch) with
           | Ok _ when current () -> placement.offered <- true
@@ -526,7 +546,13 @@ let query t placement request intent ~pointer =
          tell (Some "No completions at this position.")
        | Ok Unavailable ->
          release ();
-         tell (Some "Completions are unavailable at this position.")
+         let message =
+           match kind with
+           | Suggestions -> "Completions are unavailable at this position."
+           | Checked_template ->
+             "No checked script example is available at this position."
+         in
+         tell (Some message)
        | Error error ->
          release ();
          tell (error_message error)

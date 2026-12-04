@@ -1,6 +1,7 @@
 open! Core
 module A = Agent_protocol.Authoring
 module Suggestions = A.Assistance.Assistance
+module Service = Studio_analysis_backend.Analysis_service.Assistance
 module Completion = Gpuio.Editor_completion
 module Information = Gpuio.Editor_information
 module Value = Gpuio.Editor_document
@@ -53,6 +54,21 @@ let create_batch candidates =
   | Error _ -> Unavailable
 ;;
 
+let suggestion_candidate ~source ~detail item =
+  let module S = Suggestions.Suggestion in
+  let module Range = Suggestions.Range in
+  let range = S.replace item in
+  candidate
+    ~source
+    ~owner:(Range.source range)
+    ~byte_start:(Range.start_byte range)
+    ~byte_end:(Range.end_byte range)
+    ~name:(S.label item)
+    ~insert_text:(S.insert_text item)
+    ~detail
+    ~display:None
+;;
+
 let completions ~source result =
   let module R = Suggestions.Result in
   if not (A.Source.equal source (Suggestions.Request.source (R.request result)))
@@ -62,24 +78,24 @@ let completions ~source result =
     | [], Complete -> Empty
     | [], (Unavailable _ | Truncated _) -> Unavailable
     | items, _ ->
-      let module S = Suggestions.Suggestion in
-      let module Range = Suggestions.Range in
       List.filter_map items ~f:(fun item ->
-        let range = S.replace item in
-        candidate
-          ~source
-          ~owner:(Range.source range)
-          ~byte_start:(Range.start_byte range)
-          ~byte_end:(Range.end_byte range)
-          ~name:(S.label item)
-          ~insert_text:(S.insert_text item)
-          ~detail:(evidence (S.evidence item))
-          ~display:None)
+        let detail = evidence (Suggestions.Suggestion.evidence item) in
+        suggestion_candidate ~source ~detail item)
       |> create_batch)
 ;;
 
+let checked_template ~source (replacement : Service.template_replacement) item =
+  let detail =
+    match replacement with
+    | Script_body -> "Checked template · Replaces the selected script body"
+    | Project_entry -> "Checked template · Replaces the selected Project entry"
+  in
+  match suggestion_candidate ~source ~detail item with
+  | Some row -> create_batch [ row ]
+  | None -> Unavailable
+;;
+
 let members ~source values =
-  let module Service = Studio_analysis_backend.Analysis_service.Assistance in
   match values with
   | [] -> Empty
   | values ->

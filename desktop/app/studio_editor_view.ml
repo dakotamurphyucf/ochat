@@ -316,7 +316,13 @@ let assistance_controls editors assistance active ~compact =
         "complete"
         "Show completions"
         [ complete ]
-        (run Completions)
+        (run (Completions Suggestions))
+    ; command
+        ~admitted:working
+        "checked-template"
+        "Show checked script example"
+        []
+        (run (Completions Checked_template))
     ; command
         ~admitted:working
         "information"

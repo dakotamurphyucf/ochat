@@ -534,6 +534,40 @@ module Assistance = struct
     Client.assist prepared.client request
   ;;
 
+  type template_replacement =
+    | Script_body
+    | Project_entry
+
+  let complete_checked_template (prepared : prepared) ~byte_offset =
+    let open Result.Let_syntax in
+    let%bind () = check_current prepared.current in
+    match prepared.input with
+    | Semantic (target, view)
+      when Client.feature_selected prepared.client A.Features.semantic
+           && Client.feature_selected prepared.client A.Features.assistance ->
+      let%bind request = Analyze.Request.create ~context:prepared.context ~target in
+      let%bind answer =
+        Client.analyze prepared.client (Analyze.Request.with_checked_template request)
+      in
+      let%bind () =
+        validate_script prepared.admit_script ~source:prepared.source answer
+      in
+      (match answer with
+       | Unavailable _ -> Ok None
+       | Complete _ | Failed _ ->
+         let%map suggestions = complete prepared ~byte_offset ~max_items:1 in
+         let replacement =
+           match view with
+           | Chatml -> Project_entry
+           | Chatmd_authored | Chatmd_effective -> Script_body
+         in
+         List.find_map (Suggestions.Result.items suggestions) ~f:(fun suggestion ->
+           match Suggestions.Suggestion.evidence suggestion with
+           | Checked_template _ -> Some (replacement, suggestion)
+           | _ -> None))
+    | Semantic _ | Lexical _ -> Ok None
+  ;;
+
   type checked =
     { prepared : prepared
     ; capture : A.Analysis.Capture.t

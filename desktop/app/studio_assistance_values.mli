@@ -10,6 +10,12 @@ type completions =
     focused placement, selection, committed bytes and Unicode boundaries. *)
 val completions : source:A.Source.t -> Suggestions.Result.t -> completions
 
+val checked_template
+  :  source:A.Source.t
+  -> Studio_analysis_backend.Analysis_service.Assistance.template_replacement
+  -> Suggestions.Suggestion.t
+  -> completions
+
 val members
   :  source:A.Source.t
   -> Studio_analysis_backend.Analysis_service.Assistance.member list

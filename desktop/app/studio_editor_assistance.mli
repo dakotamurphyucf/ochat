@@ -1,7 +1,11 @@
 type t
 
+type completion_kind =
+  | Suggestions
+  | Checked_template
+
 type command =
-  | Completions
+  | Completions of completion_kind
   | Symbol_information
   | Go_to_definition
   | Find_references
