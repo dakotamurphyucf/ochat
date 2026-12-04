@@ -29,6 +29,30 @@ def prepare_policy(path):
     ))
 
 
+def runtime_footer(mac, label):
+    from test_gallery import element_rect
+
+    # This Mac can also appear in the sidebar and capture controls. Read the
+    # exact label inside the real window's bottom status strip.
+    def visit(node, bottom):
+        values, children = mac.node_values(node)
+        try:
+            if label in values[1:]:
+                _, top, _, height = element_rect(mac, node)
+                if height > 0 and bottom - 29 <= top and top + height <= bottom + 2:
+                    return True
+            return any(visit(child, bottom) for child in reversed(children))
+        finally:
+            for child in children:
+                mac.release(child)
+
+    with session.retained(mac, mac.window(TITLE)) as window:
+        if not window:
+            return False
+        _, y, _, height = element_rect(mac, window)
+        return visit(window, y + height)
+
+
 def exercise(mac, child, output, width, workspace, member, saved_text):
     from test_canvas import screenshot
     from test_gallery import element_rect
@@ -103,6 +127,10 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
          "ordinary Studio opens on Problems", child)
     assert session.enabled_button(mac, origin)
     studio.expect_editor(mac, child, saved_text)
+    wait(lambda: session.transcript_contains(mac, f'Working copy “{workspace.name}” on Local folder.')
+         and runtime_footer(mac, "This Mac"),
+         "local working-copy provenance and This Mac in the Studio shell status strip", child)
+    checkpoint("shell-runtime", host="This Mac", working_copy="Local folder")
     files.editor_text(mac, draft)
     with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
         selector.set(editor, position, len("normalize"))

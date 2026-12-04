@@ -1120,7 +1120,10 @@ let source_available t source =
 
 let runtime_status t =
   let host_status host =
-    if host.suspended || not (host.endpoint.current ())
+    if
+      host.suspended
+      || (not (host.endpoint.current ()))
+      || not (List.exists t.available ~f:(Endpoint.equal host.endpoint))
     then "Runtime unavailable"
     else (
       match host.connection with
@@ -1135,10 +1138,7 @@ let runtime_status t =
     if source_available t source && Publication.connection_available source.publication
     then Endpoint.name source.host.endpoint
     else "Runtime unavailable"
-  | None ->
-    if Local.active t.local
-    then "No runtime connected"
-    else Option.value_map t.active ~default:"No runtime connected" ~f:host_status
+  | None -> Option.value_map t.active ~default:"No runtime connected" ~f:host_status
 ;;
 
 let same_import t ~id ~source ~visit =
