@@ -138,6 +138,9 @@ val catalog_query
   -> archive:P.Session_catalog_query.Archive_filter.t
   -> P.Session.List_request.t
 
+(** Same literal matching for names and label keys in Library and the launcher. *)
+val matches_name_or_tag : P.Session_catalog.t -> term:string -> bool
+
 val sessions
   :  Scope.t
   -> P.Session.List_request.t
@@ -191,6 +194,14 @@ module Search : sig
     :  t
     -> P.Search_hit.t
     -> (P.Search_navigation.Response.t, P.Error.t) Result.t
+
+  (** Resolve the original occurrence and admit its exact host and generation.
+      The supplied authority may narrow the originating scope for a UI action. *)
+  val admit_hit
+    :  t
+    -> authority:Scope.t
+    -> P.Search_hit.t
+    -> (Selection.admission * P.History.Window_request.anchor, P.Error.t) Result.t
 
   val anchor : P.Search_hit.t -> P.History.Window_request.anchor
 end

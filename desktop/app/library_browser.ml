@@ -237,21 +237,14 @@ let matching filter (row : P.Session_catalog.t) =
 let load_sessions s direction =
   let base = base_query s in
   let filter = s.filter in
-  let term = String.lowercase s.term in
-  let name_matches (row : P.Session_catalog.t) =
-    if String.is_empty term
-    then true
-    else (
-      let contains value = String.is_substring (String.lowercase value) ~substring:term in
-      Option.exists row.session.spec.display_name ~f:contains
-      || List.exists row.session.spec.labels ~f:(fun (key, _) -> contains key))
-  in
+  let term = s.term in
   load s s.sessions direction ~read:(fun cursor ->
     let query = { base with page = { base.page with cursor } } in
     Result.map (Service.sessions s.authority query) ~f:(fun page ->
       { page with
         items =
-          List.filter page.items ~f:(fun row -> matching filter row && name_matches row)
+          List.filter page.items ~f:(fun row ->
+            matching filter row && Service.matches_name_or_tag row ~term)
       }))
 ;;
 
@@ -681,32 +674,14 @@ let admit s ~read ~activate =
           then fail (P.Error.invalid_request "Could not open the selected session.")))
 ;;
 
-let select_retained authority reference =
-  let open Result.Let_syntax in
-  let%bind selection = Service.Selection.for_retained authority reference in
-  Service.Selection.admission selection
-;;
-
 let open_hit t hit ~activate =
   change t (fun s ->
     Option.iter s.search ~f:(fun query ->
       let read authority =
-        let open Result.Let_syntax in
-        let%bind result = Service.Search.open_hit query hit in
-        let changed () =
-          Error (P.Error.invalid_request "The result changed. Search again to find it.")
+        let%map.Result admission, anchor =
+          Service.Search.admit_hit query ~authority hit
         in
-        match result with
-        | Changed _ | Unavailable -> changed ()
-        | Current { hit; context = _ } ->
-          let%bind admission = select_retained authority (P.Search_hit.session hit) in
-          (match admission.subject with
-           | Retained { expected; session = _ }
-             when Int.equal
-                    (P.Session_lifecycle.Expected.generation expected)
-                    (P.Search_hit.generation hit) ->
-             Ok (admission, Some (Service.Search.anchor hit))
-           | Retained _ | New_session _ -> changed ())
+        admission, Some anchor
       in
       admit s ~read ~activate))
 ;;
