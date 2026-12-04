@@ -673,7 +673,31 @@ let%test_module "actual prompt content custody owners" =
         let contexts =
           Builder.Capture.root capture :: List.map (Builder.Capture.agents capture) ~f:snd
         in
-        let programs = Option.value_exn (Revision.programs parent) in
+        let module Program_custody =
+          Prompt_program_custody_test_support.Prompt_program_custody
+        in
+        let input = CM.Parsed.root_input (Builder.Capture.root capture) in
+        let root_file = Chatmd_parser_input.path input in
+        let authored =
+          Program_custody.authored
+            ~root_file
+            ~sources:
+              ((root_file, Chatmd_parser_input.authored input)
+               :: Builder.Capture.sources capture)
+          |> Or_error.ok_exn
+        in
+        (* Fresh publication shares parser inputs with the captured contexts.
+           Restored inputs incur additional exact-byte comparison work. *)
+        let programs =
+          Program_custody.prepare
+            authored
+            ~parsed_contexts:contexts
+            ~root:input
+            ~supplied:None
+            ~checkpoint:ignore
+          |> ok
+        in
+        assert (phys_equal (Chatml_prompt_programs.root_input programs) input);
         let prepare bounds =
           Agent_session.Prompt_content_custody.prepare
             ~parsed_contexts:contexts
