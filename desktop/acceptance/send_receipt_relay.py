@@ -1,4 +1,4 @@
-"""Lose one real Send reply on loopback and optionally mask receipt reads."""
+"""Exercise receipt recovery by withholding selected real loopback replies."""
 
 from contextlib import contextmanager, suppress
 from http.client import HTTPConnection, IncompleteRead
@@ -107,6 +107,147 @@ class ReceiptFaults:
                     "historyIds": [entry["id"] for entry in window["entries"]],
                 })
         return encoded
+
+
+class NamedCreationRecovery:
+    """Drop the first committed Create and guarded Attach replies for one named session."""
+
+    CREATE = "session.create"
+    ATTACH = "session.attach_observed"
+    STEPS = (CREATE, RECEIPT, ATTACH, RECEIPT, ATTACH, SEND)
+
+    def __init__(self, *, name, server_id):
+        self._name = name
+        self._server_id = server_id
+        self._lock = Lock()
+        self._active = True
+        self._in_flight = None
+        self._error = None
+        self._originals = {}
+        self._session_id = None
+        self._events = []
+
+    @staticmethod
+    def _check(condition, reason):
+        if not condition:
+            raise ValueError(reason)
+
+    def _verify_request(self, method, params, phase):
+        if method != RECEIPT:
+            key = params["idempotency_key"]
+            self._check(isinstance(key, str) and key, "Missing mutation key")
+        if method == self.CREATE:
+            self._check(params["spec"]["display_name"] == self._name, "Wrong Create name")
+        elif method == self.ATTACH:
+            reference = {"server_id": self._server_id, "session_id": self._session_id}
+            expected = params["expected"]
+            self._check(expected["reference"] == reference, "Attach targeted another host or session")
+            generation = expected["generation"]
+            self._check(type(generation) is int and generation >= 0, "Invalid Attach generation")
+            self._check(params["requested_mode"] == "read_write", "Expected a named writer")
+            if phase == 4:
+                self._check(generation == self._events[2]["generation"],
+                            "Attach targeted another generation")
+                self._check(params["idempotency_key"] != self._originals[method]["idempotency_key"],
+                            "The old Attach key was replayed")
+        elif method == RECEIPT:
+            original = self.CREATE if phase == 1 else self.ATTACH
+            self._check(params["method"] == original and params["params"] == self._originals[original],
+                        "Receipt did not name the exact original request")
+        else:
+            self._check(params["session_id"] == self._session_id, "Send targeted another session")
+
+    def reject(self, request):
+        method, params = request["method"], request.get("params")
+        if method == RECEIPT:
+            if isinstance(params, dict) and params.get("method") not in (self.CREATE, self.ATTACH, "session.attach"):
+                return None
+        elif method not in (self.CREATE, self.ATTACH, "session.attach", SEND):
+            return None
+        with self._lock:
+            if not self._active:
+                return None
+            phase = len(self._events)
+            if self._error is None:
+                try:
+                    self._check(self._in_flight is None and phase < len(self.STEPS)
+                                and method == self.STEPS[phase], f"Unexpected request {method}")
+                    self._verify_request(method, params, phase)
+                except (KeyError, TypeError, ValueError) as error:
+                    self._error = f"Named recovery step {phase + 1}: {error}"
+                else:
+                    self._in_flight = request
+                    return None
+            return {"code": "invalid_request", "message": self._error, "retryable": False, "data": {}}
+
+    def response(self, request, encoded):
+        with self._lock:
+            if request is not self._in_flight:
+                return encoded
+            self._in_flight = None
+            method, params = request["method"], request["params"]
+            phase = len(self._events)
+            lost = phase in (0, 2)
+            observed = {"method": method, "replyLost": lost}
+            try:
+                reply = json.loads(encoded)
+                self._check(reply["id"] == request["id"] and "result" in reply,
+                            "Host did not return a successful reply to this request")
+                result = reply["result"]
+                if method == self.CREATE:
+                    self._session_id = result["session"]["id"]
+                    self._check(isinstance(self._session_id, str) and self._session_id
+                                and result.get("attachment") is None,
+                                "Create did not commit an unattached session")
+                elif method == self.ATTACH:
+                    attachment = result["attachment"]
+                    self._check(attachment["mode"] == "read_write"
+                                and attachment["session_id"] == self._session_id,
+                                "Attach did not admit the exact named writer")
+                    attachment_id = attachment["id"]
+                    self._check(isinstance(attachment_id, str) and attachment_id,
+                                "Host returned no attachment identity")
+                    if phase == 4:
+                        self._check(attachment_id != self._events[2]["attachment"],
+                                    "Host replayed the lost attachment")
+                    observed.update({"generation": params["expected"]["generation"],
+                                     "attachment": attachment_id})
+                elif method == RECEIPT:
+                    original = params["method"]
+                    kind = "created_session" if phase == 1 else "attached_session"
+                    summary = result["summary"]
+                    self._check(result["status"] == "committed" and summary["kind"] == kind
+                                and summary["session_id"] == self._session_id,
+                                "Host receipt did not prove the original committed request")
+                    if original == self.ATTACH:
+                        self._check(summary["recovery"] == "reattach_required",
+                                    "Host receipt did not require reattachment")
+                    observed.update({"originalMethod": original, "receipt": kind, "status": "committed"})
+                else:
+                    self._check(result["history_id"], "Recovered session did not admit the Send")
+                if lost:
+                    self._originals[method] = params
+                key_params = params["params"] if method == RECEIPT else params
+                observed.update({"key": key_params["idempotency_key"], "session": self._session_id})
+            except (KeyError, TypeError, ValueError) as error:
+                self._error = f"Named recovery step {phase + 1}: {error}"
+                return encoded
+            self._events.append(observed)
+            return None if lost else encoded
+
+    def reached(self, steps):
+        with self._lock:
+            if self._error:
+                raise AssertionError(self._error)
+            return len(self._events) == steps
+
+    def evidence(self, *, finish=False):
+        with self._lock:
+            if finish:
+                if self._error or len(self._events) != len(self.STEPS) or self._in_flight is not None:
+                    raise AssertionError(self._error or "Did not verify every named recovery step")
+                self._active = False
+            return {"server": self._server_id, "events": list(self._events), "error": self._error}
 
 
 @contextmanager
