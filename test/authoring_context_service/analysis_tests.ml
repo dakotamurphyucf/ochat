@@ -506,8 +506,25 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
               let principal =
                 Support.principal_with_scopes "pri_authoring_navigation" P.Scope.Set.empty
               in
+              let actor = Operator_authorization.trusted_local principal in
               let with_connection f =
-                let connection = Support.connection daemon principal in
+                let context =
+                  Agent_server.Connection_context.create_authenticated
+                    ~actor
+                    ~connection_id:P.Id.Transaction.(create () |> to_string)
+                    ~transport:In_memory
+                    ~publish_notification:ignore
+                    ~max_attachments:8
+                in
+                let connection =
+                  Agent_client.In_memory.create
+                    ~notifications:(Eio.Stream.create 8)
+                    ~request:
+                      (Agent_server.Dispatcher.dispatch_command
+                         (Daemon.dispatcher daemon)
+                         ~context)
+                    ~close:(fun () -> Daemon.close_connection daemon context)
+                in
                 Exn.protect
                   ~finally:(fun () -> Agent_client.Connection.close connection)
                   ~f:(fun () -> f connection)
