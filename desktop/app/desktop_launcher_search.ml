@@ -29,7 +29,7 @@ type page =
   | All_hosts_page of Search.page
 
 let readable = function
-  | Single _ -> true
+  | Single item -> Results.can_open item
   | All_hosts item -> Search.is_readable item
 ;;
 
@@ -173,19 +173,17 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
       let items, broader =
         match page with
         | Single_page (Ok page) ->
-          ( List.map page.Results.items ~f:(fun item -> Single item)
-          , if page.transcript_restricted
-            then Some "See catalog results in Library"
-            else Option.some_if page.more "See all results in Library" )
+          ( List.filter_map page.Results.items ~f:(fun item ->
+              Option.some_if (Results.can_open item) (Single item))
+          , Option.some_if page.more "See all results in Library" )
+        | Single_page (Error { code = Permission_denied | Unauthenticated; _ }) ->
+          [], None
         | Single_page (Error _) -> [], Some "Retry search in Library"
         | All_hosts_page page ->
           let page = Search.current page in
           ( List.map page.items ~f:(fun item -> All_hosts item)
           , Option.some_if
-              (Option.is_some page.next
-               || not
-                    (List.is_empty page.unavailable
-                     && List.is_empty page.transcript_restricted))
+              (Option.is_some page.next || not (List.is_empty page.unavailable))
               "See results and runtime status in Library" )
       in
       List.mapi items ~f:(fun index item ->
@@ -201,27 +199,19 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
           | All_hosts _ -> Results.title result ^ " · " ^ host
         in
         let excerpt = Results.excerpt result in
-        let enabled = Results.can_open result in
         let detail =
-          if not enabled
-          then host ^ " · Session transcript unavailable"
-          else (
-            match item, excerpt with
-            | Single _, _ -> Option.value excerpt ~default:host
-            | All_hosts _, None -> host
-            | All_hosts _, Some excerpt -> host ^ " · " ^ excerpt)
+          match item, excerpt with
+          | Single _, _ -> Option.value excerpt ~default:host
+          | All_hosts _, None -> host
+          | All_hosts _, Some excerpt -> host ^ " · " ^ excerpt
         in
         row
           ~resources
           request
           index
-          ~enabled
+          ~enabled:true
           ~label:
-            ((if not enabled
-              then "Session "
-              else if Option.is_some excerpt
-              then "Open message in "
-              else "Open session ")
+            ((if Option.is_some excerpt then "Open message in " else "Open session ")
              ^ accessible_title)
           ~title:(Results.title result)
           ~detail

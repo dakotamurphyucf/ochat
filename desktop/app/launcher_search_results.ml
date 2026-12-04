@@ -39,13 +39,11 @@ type t =
   { items : item list
   ; more : bool
   ; next : cursor option
-  ; transcript_restricted : bool
   }
 
 let reference t = t.reference
 let title t = t.title
-let has_transcript scope = Service.Scope.has_scope scope View_session_transcript
-let can_open (t : item) = has_transcript t.scope
+let can_open (t : item) = Service.Selection.can_read_transcript t.scope
 
 let generation t =
   match t.target with
@@ -110,16 +108,12 @@ let page (cursor : cursor) =
       ~items:(fun page -> page.P.Page.items)
       ~next:(fun page -> page.P.Page.next_cursor)
   in
-  let transcript_restricted = not (has_transcript scope) in
   let%bind hits, next_passages, _ =
-    if transcript_restricted
-    then Ok ([], Done, None)
-    else
-      fetch
-        passages
-        ~read:(Service.Search.page search)
-        ~items:P.Search_page.hits
-        ~next:P.Search_page.next_cursor
+    fetch
+      passages
+      ~read:(Service.Search.page search)
+      ~items:P.Search_page.hits
+      ~next:P.Search_page.next_cursor
   in
   let%bind () = Service.Scope.check scope in
   let matching_hit (row : P.Session_catalog.t) hit =
@@ -177,7 +171,7 @@ let page (cursor : cursor) =
     | _ ->
       Some { cursor with position = { names = next_names; passages = next_passages } }
   in
-  Ok { items; more = Option.is_some next; next; transcript_restricted }
+  Ok { items; more = Option.is_some next; next }
 ;;
 
 let position cursor = cursor.position
@@ -206,7 +200,7 @@ let admit (item : item) ~still_current =
   let authority = Service.Scope.restrict item.scope ~current:still_current in
   let%bind () = Service.Scope.check authority in
   let%bind () =
-    if has_transcript authority
+    if Service.Selection.can_read_transcript authority
     then Ok ()
     else
       Error

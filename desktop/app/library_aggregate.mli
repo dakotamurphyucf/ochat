@@ -39,6 +39,7 @@ type row = private
 val row_key : row -> string
 val activity : row -> Library_service.Catalog_activity.t
 val permission : row -> P.Id.Permission.t option
+val can_open : row -> bool
 
 (** Read admission is tied to the exact captured physical peer and selection. *)
 val admit
@@ -100,7 +101,6 @@ module Search : sig
 
   type presentation =
     { items : item list
-    ; transcript_restricted : source list
     ; unavailable : (source * P.Error.t) list
     ; next : cursor option
     }

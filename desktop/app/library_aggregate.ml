@@ -182,6 +182,12 @@ let permission row =
   else Activity.pending (activity row)
 ;;
 
+let can_open row =
+  active row.source
+  && Option.exists row.source.authority ~f:(fun authority ->
+    Service.Selection.can_open_catalog_row authority row.summary)
+;;
+
 let admit row ~still_selected =
   let open Result.Let_syntax in
   let%bind authority =
@@ -565,7 +571,6 @@ module Search = struct
     { source : source
     ; progress : progress
     ; pending : item list
-    ; transcript_restricted : bool
     ; loaded : Results.position option Library_lookahead.t option
     }
 
@@ -597,7 +602,6 @@ module Search = struct
 
   type presentation =
     { items : item list
-    ; transcript_restricted : source list
     ; unavailable : (source * P.Error.t) list
     ; next : cursor option
     }
@@ -607,11 +611,7 @@ module Search = struct
   ;;
 
   let is_current t = t.current ()
-
-  let is_readable (item : item) =
-    active item.source && Authority.is_current item.authority
-  ;;
-
+  let is_readable (item : item) = active item.source && Results.can_open item.result
   let origin (item : item) = label item.source
   let result item = item.result
 
@@ -647,10 +647,7 @@ module Search = struct
        | All | Archived -> false)
   ;;
 
-  let lane source progress =
-    { source; progress; pending = []; transcript_restricted = false; loaded = None }
-  ;;
-
+  let lane source progress = { source; progress; pending = []; loaded = None }
   let item_locator item = Results.locator item.result
 
   let first scope ~term =
@@ -710,7 +707,6 @@ module Search = struct
       in
       { lane with
         pending
-      ; transcript_restricted = page.transcript_restricted
       ; progress =
           Option.value_map page.next ~default:Done ~f:(fun token ->
             Next (Results.position token))
@@ -813,9 +809,6 @@ module Search = struct
         | First | Next _ | Done -> true)
     in
     { items = List.filter page.items ~f:visible
-    ; transcript_restricted =
-        List.filter_map lanes ~f:(fun lane ->
-          Option.some_if (lane.transcript_restricted && active lane.source) lane.source)
     ; unavailable =
         List.filter_map lanes ~f:(fun lane ->
           match lane.progress with
@@ -860,9 +853,7 @@ module Search = struct
     let open Result.Let_syntax in
     let authority = Authority.restrict item.authority ~current:still_selected in
     let%bind () = Authority.check authority in
-    let%bind accepted =
-      if Results.can_open item.result then eligible { item with authority } else Ok true
-    in
+    let%bind accepted = eligible { item with authority } in
     if accepted
     then Results.admit item.result ~still_current:still_selected
     else

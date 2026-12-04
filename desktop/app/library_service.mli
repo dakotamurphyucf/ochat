@@ -147,6 +147,12 @@ module Selection : sig
     -> (t, P.Error.t) Result.t
 
   val for_retained : Scope.t -> P.Session_ref.t -> (t, P.Error.t) Result.t
+
+  (** A current transcript reader can open a catalog conversation read-only.
+      Organization, resume review and other management actions use their own grants. *)
+  val can_read_transcript : Scope.t -> bool
+
+  val can_open_catalog_row : Scope.t -> P.Session_catalog.t -> bool
   val for_catalog_row : Scope.t -> P.Session_catalog.t -> (t, P.Error.t) Result.t
   val subject : t -> (subject, P.Error.t) Result.t
 

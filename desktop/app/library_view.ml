@@ -266,7 +266,9 @@ let render
               ~compact
               ~resources
               ~host_name
-              ~open_session
+              ~open_session:
+                (Option.filter open_session ~f:(fun _ ->
+                   Library_service.Selection.can_open_catalog_row authority row))
               ~manage
               ~focus_settings:
                 (Option.exists focus_settings ~f:(P.Id.Session.equal row.session.id))

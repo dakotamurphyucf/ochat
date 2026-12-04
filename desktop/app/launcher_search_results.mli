@@ -36,7 +36,6 @@ type t = private
   { items : item list
   ; more : bool
   ; next : cursor option
-  ; transcript_restricted : bool
   }
 
 (** Read one page of session metadata and, when transcript access is admitted,

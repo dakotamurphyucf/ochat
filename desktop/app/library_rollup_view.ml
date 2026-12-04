@@ -104,11 +104,10 @@ let workspace session =
   | None -> ""
 ;;
 
-let callback open_row row ~review = Some (fun _ -> open_row row ~review)
-
 let waiting_card ~resources ~open_row t rows known =
   let waiting =
-    List.filter rows ~f:(fun row -> Option.is_some (Aggregate.permission row))
+    List.filter rows ~f:(fun row ->
+      Aggregate.can_open row && Option.is_some (Aggregate.permission row))
   in
   match waiting with
   | [] -> None
@@ -258,7 +257,10 @@ let render
   let retry errors =
     Option.to_list
       (Option.some_if
-         (not (List.is_empty errors))
+         (List.exists errors ~f:(fun ((_, error) : Aggregate.source * P.Error.t) ->
+            match error.code with
+            | Permission_denied | Unauthenticated -> false
+            | _ -> true))
          (button ~kind:Quiet ~label:"Refresh" (fun () ->
             action (fun () -> Rollup.move t view Refresh))))
   in
@@ -270,11 +272,8 @@ let render
           let result = Search.result item in
           let name = Launcher_search_results.title result in
           let host = Search.origin item in
-          let can_open = Launcher_search_results.can_open result in
           let label =
-            (if not can_open
-             then "Session "
-             else if Option.is_some (Launcher_search_results.excerpt result)
+            (if Option.is_some (Launcher_search_results.excerpt result)
              then "Open message in "
              else "Open session ")
             ^ name
@@ -284,7 +283,6 @@ let render
           View.button_with_content
             ~key:(key ("library-match-" ^ Search.key item))
             ~accessible_name:label
-            ~disabled:(not can_open)
             ~style:(Theme.button_style ~kind:Quiet ~compact)
             ~on_click:(fun () -> open_match item)
             (View.column
@@ -297,10 +295,6 @@ let render
       in
       failures page.unavailable
       @ retry page.unavailable
-      @ List.map page.transcript_restricted ~f:(fun source ->
-        paragraph
-          (Aggregate.label source
-           ^ " · This account can search session names and tags only."))
       @ rows
       @ (if not (List.is_empty rows && List.is_empty page.unavailable)
          then []
@@ -317,14 +311,8 @@ let render
       let rows =
         List.map page.rows ~f:(fun (row : Aggregate.row) ->
           let open_session =
-            if
-              row.summary.archived
-              || not
-                   (P.Session_lifecycle.Result.Admission.equal
-                      row.summary.admission
-                      Automatic)
-            then None
-            else callback open_row row ~review:attention
+            Option.some_if (Aggregate.can_open row) (fun _ ->
+              open_row row ~review:attention)
           in
           Library_session_rows.session_row
             ~activity:(Aggregate.activity row)

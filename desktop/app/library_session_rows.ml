@@ -259,8 +259,7 @@ let permission_request
   | Browser.All, Sessions_page, Some open_session, Pages.Ready page ->
     let waiting =
       List.filter page.items ~f:(fun row ->
-        (not row.archived)
-        && P.Session_lifecycle.Result.Admission.equal row.admission Automatic
+        Library_service.Selection.can_open_catalog_row authority row
         && Option.is_some (Activity.pending (Activity.for_scope authority row.session)))
     in
     (match waiting with

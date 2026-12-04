@@ -136,7 +136,7 @@ let pair store ~env ?previous (host : host) =
   Option.value_exn published.paired
 ;;
 
-let verify_catalog_only_search env daemon ~hosts ~full ~limited (session : P.Session.t) =
+let verify_catalog_denial env daemon ~hosts ~full ~limited =
   let module Service = Library_service in
   let module Results = Launcher_search_results in
   let principal = Support.principal_with_scopes "pri_catalog_fixture" P.Scope.Set.empty in
@@ -160,7 +160,7 @@ let verify_catalog_only_search env daemon ~hosts ~full ~limited (session : P.Ses
           connection
         |> ok
       in
-      assert (not (Authority.has_scope authority View_session_transcript));
+      assert (not (Service.Selection.can_read_transcript authority));
       let query =
         Service.catalog_query
           ~organization:P.Session_organization.Query.default
@@ -168,53 +168,116 @@ let verify_catalog_only_search env daemon ~hosts ~full ~limited (session : P.Ses
           ~archive:Active
       in
       let term = P.Search_term.create "catalog review" |> ok in
-      let verify result =
-        assert (String.equal (Results.title result) session_name);
-        assert (Option.is_none (Results.excerpt result));
-        assert (not (Results.can_open result));
-        assert (
-          P.Session_ref.equal
-            (Results.reference result)
-            (P.Session_ref.create
-               ~server_id:(Authority.server_id authority)
-               ~session_id:session.id))
+      let denied (error : P.Error.t) =
+        P.Error.equal_code error.code Permission_denied
+        && String.equal error.message "missing scope session.transcript.read"
       in
-      let limited_results = Results.read authority query ~term |> ok in
-      assert limited_results.transcript_restricted;
-      let single = List.hd_exn limited_results.items in
-      verify single;
+      let reject = function
+        | Error error -> assert (denied error)
+        | Ok _ -> failwith "A denied transcript principal received session data"
+      in
+      let passages = Service.Search.create authority query ~term |> ok in
+      Service.sessions authority query |> reject;
+      Service.Search.page passages None |> reject;
+      Results.read authority query ~term |> reject;
       let sources = [ full; Aggregate.source (Named limited) (Some authority) ] in
+      let is_limited source =
+        String.equal (Aggregate.label source) (Profile.name limited)
+      in
+      let verify_unavailable = function
+        | [ (source, error) ] -> assert (is_limited source && denied error)
+        | _ -> failwith "Expected only the denied runtime to be unavailable"
+      in
       let search =
         Search.capture sources ~workspace:Authorized_catalog ~filter:All ~current:live
         |> Search.first ~term
         |> Search.read
         |> Search.current
       in
-      assert (List.length search.items = 2);
-      assert (List.is_empty search.unavailable);
+      verify_unavailable search.unavailable;
+      let full_hit = List.hd_exn search.items in
+      assert (List.length search.items = 1);
+      assert (not (String.equal (Search.origin full_hit) (Profile.name limited)));
+      assert (Results.can_open (Search.result full_hit));
+      let page =
+        Aggregate.first sources ~workspace:Authorized_catalog ~filter:All
+        |> Aggregate.read
+        |> Aggregate.current
+      in
+      verify_unavailable page.unavailable;
+      let visible = List.hd_exn page.rows in
+      assert (List.length page.rows = 1 && not (is_limited visible.source));
+      assert (Aggregate.can_open visible);
+      assert (
+        match page.total, page.needs_input with
+        | At_least 1, At_least 0 -> true
+        | _ -> false);
       assert (
         List.equal
           String.equal
-          (List.map search.transcript_restricted ~f:Aggregate.label)
-          [ Profile.name limited ]);
-      let limited_item =
-        List.find_exn search.items ~f:(fun item ->
-          String.equal (Search.origin item) (Profile.name limited))
+          (List.rev !requests)
+          [ "session.list"
+          ; "session.search"
+          ; "session.list"
+          ; "session.list"
+          ; "session.list"
+          ]))
+;;
+
+let verify_read_only_catalog_attach env daemon row ~authority =
+  let module Handle = Agent_client.Session_handle in
+  let module Attach = P.Session_lifecycle.Observed_attach in
+  assert (not (Authority.has_scope authority Send_messages));
+  assert (Aggregate.can_open row);
+  let admission = Aggregate.admit row ~still_selected:live |> ok in
+  let expected =
+    match admission.subject with
+    | Retained { expected; _ } -> expected
+    | New_session _ -> failwith "Expected the observed retained catalog row"
+  in
+  let principal =
+    Support.principal_with_scopes
+      "pri_catalog_fixture"
+      (P.Scope.Set.singleton View_session_transcript)
+  in
+  let connection = Support.connection daemon principal in
+  Exn.protect
+    ~finally:(fun () -> Agent_client.Connection.close connection)
+    ~f:(fun () ->
+      let initialized =
+        Handle.initialize
+          ~bounded_history:true
+          ~observed_attachment:true
+          connection
+          ~implementation_name:"library-read-only-fixture"
+          ~implementation_version:"dev"
+        |> ok
       in
-      verify (Search.result limited_item);
-      let full_item =
-        List.find_exn search.items ~f:(fun item ->
-          not (String.equal (Search.origin item) (Profile.name limited)))
+      assert (P.Id.Server.equal initialized.server_id admission.server_id);
+      assert (P.Id.Principal.equal initialized.principal.id admission.principal_id);
+      assert (not (P.Principal.has_scope initialized.principal Send_messages));
+      let request =
+        Attach.create
+          ~expected
+          ~mode:Read_only
+          ~history_budget:(P.History_budget.create ~max_entries:8 ~max_bytes:16_384 |> ok)
+          ~idempotency_key:(P.Idempotency_key.of_string "catalog-observed-reader" |> ok)
       in
-      assert (Results.can_open (Search.result full_item));
-      let denied = function
-        | Error (error : P.Error.t) -> P.Error.equal_code error.code Permission_denied
-        | Ok _ -> false
-      in
-      assert (denied (Results.admit single ~still_current:live));
-      assert (denied (Search.admit limited_item ~still_selected:live));
-      assert (
-        List.equal String.equal (List.rev !requests) [ "session.list"; "session.list" ]))
+      Eio.Switch.run (fun sw ->
+        let handle =
+          Handle.attach_observed
+            ~sw
+            ~clock:(Eio.Stdenv.clock env)
+            ~connection
+            ~initialized_as:initialized
+            ~request
+            ()
+          |> ok
+        in
+        let attached = Handle.attachment handle in
+        assert (P.Session.equal_attachment_mode attached.mode Read_only);
+        assert (P.Id.Session.equal attached.session_id row.summary.session.id);
+        Handle.detach handle |> ok))
 ;;
 
 let verify_catalog_conflict peers ~current ~other ~other_initialized other_daemon =
@@ -440,6 +503,7 @@ let test_peers
       assert (not (P.Session_ref.equal a_row.reference b_row.reference));
       assert (P.Id.Session.equal a_row.summary.session.id a_session.id);
       assert (P.Id.Session.equal b_row.summary.session.id b_session.id);
+      verify_read_only_catalog_attach env alpha_daemon a_row ~authority:a_scope;
       assert (
         String.equal
           (Option.value_exn a_row.summary.session.spec.display_name)
@@ -492,13 +556,7 @@ let test_peers
         P.Session_ref.equal
           b_row.reference
           (Launcher_search_results.reference (Search.result b_result)));
-      verify_catalog_only_search
-        env
-        beta_daemon
-        ~hosts
-        ~full:(List.hd_exn sources)
-        ~limited:b
-        b_session;
+      verify_catalog_denial env beta_daemon ~hosts ~full:(List.hd_exn sources) ~limited:b;
       let replied, reply = Eio.Promise.create () in
       let released, release = Eio.Promise.create () in
       Eio.Fiber.both

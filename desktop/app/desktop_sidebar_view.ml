@@ -190,10 +190,7 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
         ~icon:Messages
         ~tone:0xc5b0f5
         ~selected
-        ~enabled:
-          ((not entry.archived)
-           && P.Session_lifecycle.Result.Admission.equal entry.admission Automatic
-           && Authority.has_scope authority View_session_transcript)
+        ~enabled:(Library_service.Selection.can_open_catalog_row authority entry)
         (fun () -> leave (Browser.open_session browser ~authority entry ~activate))
     in
     let collections =

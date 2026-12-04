@@ -398,12 +398,21 @@ module Selection = struct
       })
   ;;
 
+  let can_read_transcript scope = Scope.has_scope scope View_session_transcript
+
+  let available_for_open (row : P.Session_catalog.t) =
+    (not row.archived)
+    && P.Session_lifecycle.Result.Admission.equal row.admission Automatic
+  ;;
+
+  let can_open_catalog_row scope row = can_read_transcript scope && available_for_open row
+
   let for_catalog_row scope (row : P.Session_catalog.t) =
     let open Result.Let_syntax in
     let%bind () = Scope.check scope in
-    if
-      row.archived
-      || not (P.Session_lifecycle.Result.Admission.equal row.admission Automatic)
+    if not (can_read_transcript scope)
+    then Error (denied "This account cannot open session transcripts.")
+    else if not (available_for_open row)
     then
       Error
         (P.Error.invalid_request "Restore or allow resume before opening this session.")
