@@ -168,24 +168,24 @@ let selector t ~all_hosts ~showing_all ~select =
   let id name = Choice.Id.of_string name |> Or_error.ok_exn in
   let local = id "embedded" in
   let all = id "all-hosts" in
-  let named name = id ("named:" ^ name) in
+  let named name =
+    let digest = Digestif.SHA256.(to_hex (digest_string name)) in
+    id ("named:" ^ digest)
+  in
+  let item id label activate =
+    Result.ok (Choice.create ~id ~label ())
+    |> Option.map ~f:(fun choice -> choice, activate)
+  in
   let items =
-    (local, ("This Mac", fun () -> select This_mac))
-    :: List.map t.rows ~f:(fun profile ->
+    List.filter_opt
+      [ Option.bind all_hosts ~f:(item all "All hosts")
+      ; item local "This Mac" (fun () -> select This_mac)
+      ]
+    @ List.filter_map t.rows ~f:(fun profile ->
       let name = Profile.name profile in
-      named name, (name, fun () -> select (Named profile)))
+      item (named name) name (fun () -> select (Named profile)))
   in
-  let items =
-    Option.to_list
-      (Option.map all_hosts ~f:(fun open_all -> all, ("All hosts", open_all)))
-    @ items
-  in
-  let options =
-    List.map items ~f:(fun (id, (label, _)) ->
-      Choice.create ~id ~label () |> Or_error.ok_exn)
-    |> Choice.Collection.create
-    |> Or_error.ok_exn
-  in
+  let options = List.map items ~f:fst |> Choice.Collection.create |> Or_error.ok_exn in
   let selected =
     if showing_all && Option.is_some all_hosts
     then Some all
@@ -193,15 +193,17 @@ let selector t ~all_hosts ~showing_all ~select =
       match selection t with
       | This_mac -> Some local
       | Named profile ->
+        let id = named (Profile.name profile) in
         Option.some_if
           ((not t.reselect)
+           && Option.is_some (Choice.Collection.find options id)
            && List.exists t.rows ~f:(fun row ->
              Result.equal
                Bool.equal
                (fun _ _ -> false)
                (Profile.same_approval profile row)
                (Ok true)))
-          (named (Profile.name profile)))
+          id)
   in
   let style =
     Style.create_exn
@@ -222,8 +224,11 @@ let selector t ~all_hosts ~showing_all ~select =
     ~config:
       (Choice.Config.create ~label:"Runtime host" ~options ~selected () |> Or_error.ok_exn)
     ~on_select:(fun id ->
-      match List.Assoc.find items id ~equal:Choice.Id.equal with
-      | Some (_, activate) -> activate ()
+      match
+        List.find_map items ~f:(fun (choice, activate) ->
+          Option.some_if (Choice.Id.equal (Choice.id choice) id) activate)
+      with
+      | Some activate -> activate ()
       | None -> Effect.Ignore)
     ()
 ;;

@@ -14,63 +14,6 @@ let key = Gpuio.Key.of_string_exn
 let style = Gpuio.Style.create_exn
 let ignore_result operation = Effect.map operation ~f:ignore
 
-let rollup_creation_sheet t creation ~compact =
-  let open Gpuio in
-  let label = function
-    | Library_hosts.This_mac -> "This Mac"
-    | Named profile -> Library_hosts.Profile.name profile
-  in
-  let id = function
-    | Library_hosts.This_mac -> Choice.Id.of_string "embedded" |> Or_error.ok_exn
-    | Named profile ->
-      Choice.Id.of_string ("named:" ^ Library_hosts.Profile.name profile)
-      |> Or_error.ok_exn
-  in
-  let hosts, selected = State.rollup_creation_choices t creation in
-  let items = List.map hosts ~f:(fun (host, choose) -> id host, (label host, choose)) in
-  let options =
-    List.map items ~f:(fun (id, (label, _)) ->
-      Choice.create ~id ~label () |> Or_error.ok_exn)
-    |> Choice.Collection.create
-    |> Or_error.ok_exn
-  in
-  let cancel () = State.dismiss_rollup_creation t creation in
-  let selector =
-    View.select
-      ~key:(key "new-session-runtime")
-      ~style:(Desktop_theme.button_style ~kind:Default ~compact)
-      ~config:
-        (Choice.Config.create
-           ~label:"Runtime host for new session"
-           ~options
-           ~selected:(Option.map selected ~f:id)
-           ()
-         |> Or_error.ok_exn)
-      ~on_select:(fun selected ->
-        match List.Assoc.find items selected ~equal:Choice.Id.equal with
-        | Some (_, choose) -> choose ()
-        | None -> Effect.Ignore)
-      ()
-  in
-  Confirmation_sheet.create_with_content
-    ~key:(key "new-session-runtime-choice")
-    ~title:"Choose a runtime host"
-    ~standard:true
-    ~width:360.
-    ~content:
-      (if List.is_empty hosts
-       then
-         Desktop_theme.text ~tone:Secondary "No connected runtime can create a session."
-       else selector)
-    ~cancel
-    ~confirm_label:"Continue"
-    ~confirm:(fun () -> State.confirm_rollup_creation t creation)
-    ~confirm_enabled:(Option.is_some selected)
-    ~destructive:false
-    ~compact
-    ()
-;;
-
 let name_field state window graph =
   let config =
     Text.Config.create
@@ -760,7 +703,6 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~resources
             ~layout
             ~host_name
-            ~explicit_host:(Library_hosts.has_explicit_selection profiles)
             ~host_picker:(Some host_picker)
             ~search:(library_search_view t search ~layout ~resources)
             ~new_session:(if can_create then new_session else None)
@@ -875,7 +817,9 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and organize = organize in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
-      match State.quit_confirmation t, State.form t, State.rollup_creation t with
+      match
+        State.quit_confirmation t, State.form t, State.rollup_creation_sheet t ~compact
+      with
       | Some (title, description), _, _ ->
         Some
           (Confirmation_sheet.create_with_content
@@ -918,7 +862,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 | Connect -> None)
              ~actions
              ())
-      | None, None, Some creation -> Some (rollup_creation_sheet t creation ~compact)
+      | None, None, Some sheet -> Some sheet
       | None, None, None ->
         let route_sheet =
           match State.last_route t with

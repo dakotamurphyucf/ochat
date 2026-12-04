@@ -215,7 +215,6 @@ let render
       ~resources
       ~layout
       ~host_name
-      ~explicit_host
       ~host_picker
       ~search
       ~new_session
@@ -231,6 +230,7 @@ let render
         ~resources
         ~layout
         ~workspace:None
+        ~heading:(host_name, "Runtime catalog")
         ~new_session:None
         (Option.to_list host_picker @ List.map (Option.to_list state.notice) ~f:error_view)
     else (
@@ -332,18 +332,14 @@ let render
         | None -> Some (host_name ^ " · Runtime catalog")
         | Some (_, name) -> Some (name ^ " · " ^ host_name)
       in
-      let group_title, cover =
+      let group_title, page_heading =
         match state.group with
         | Browser.Sessions ->
-          let heading =
-            Option.some_if
-              (explicit_host && Option.is_none state.workspace)
-              (host_name, "Runtime catalog", "New session")
-          in
-          "Session library", heading
-        | Project _ ->
           ( "Session library"
-          , Some (state.group_title, "Project · " ^ host_name, "New session") )
+          , Option.some_if (Option.is_none state.workspace) (host_name, "Runtime catalog")
+          )
+        | Project _ ->
+          "Session library", Some (state.group_title, "Project · " ^ host_name)
         | Collection _ -> "Collection sessions", None
       in
       let featured =
@@ -497,7 +493,7 @@ let render
         ~resources
         ~layout
         ~workspace
-        ?heading:cover
+        ?heading:page_heading
         ?cover:collection
         ~new_session
         (Option.to_list featured @ empty_workspace @ [ section ] @ context)))

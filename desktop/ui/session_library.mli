@@ -30,12 +30,14 @@ val render
   -> controls:Workbench.action Gpuio.View.t list
   -> Workbench.content
 
-(** Use the shared cover and responsive scroll surface for an admitted catalog. *)
+(** Use the shared scroll surface and standard heading for an explicitly
+    named scope. Without [heading], use the current-workspace cover.
+    [cover] supplies the collection's own presentation. *)
 val render_body
   :  resources:Resources.registered
   -> layout:Workbench.Layout.t
   -> workspace:string option
-  -> ?heading:string * string * string
+  -> ?heading:string * string
   -> ?cover:Workbench.action Gpuio.View.t
   -> new_session:(unit -> Workbench.action) option
   -> Workbench.action Gpuio.View.t list

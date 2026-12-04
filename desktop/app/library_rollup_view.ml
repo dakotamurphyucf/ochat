@@ -380,17 +380,21 @@ let render
     Option.map model.page ~f:(fun page ->
       paragraph (count (matching_count model.filter page)))
   in
+  let page_heading =
+    if attention
+    then Some ("Needs input", "Pending requests across authorized workspaces")
+    else if not (String.is_empty model.term)
+    then Some ("Search results", "Conversation and session matches")
+    else (
+      match Rollup.workspace t with
+      | Authorized_catalog -> Some ("Session overview", "Authorized runtime catalogs")
+      | Configured _ | Embedded_workspace -> None)
+  in
   Session_library.render_body
     ~resources
     ~layout
     ~workspace:workspace_name
-    ?heading:
-      (Option.some_if
-         (attention || not (String.is_empty model.term))
-         (if attention
-          then
-            "Needs input", "Pending requests across authorized workspaces", "New session"
-          else "Search results", "Conversation and session matches", "New session"))
+    ?heading:page_heading
     ~new_session
     (Option.to_list featured
      @ [ View.row

@@ -161,20 +161,7 @@ val new_rollup_session
   -> Desktop_library_rollup.view
   -> (unit -> Workbench.action) option
 
-(** A host choice bound to the current aggregate Library visit. Named choices
-    borrow verified catalog peers and recheck authority before opening a form. *)
-type rollup_creation
-
-val rollup_creation : t -> rollup_creation option
-
-val rollup_creation_choices
-  :  t
-  -> rollup_creation
-  -> (Library_hosts.selection * (unit -> Workbench.action)) list
-     * Library_hosts.selection option
-
-val dismiss_rollup_creation : t -> rollup_creation -> Workbench.action
-val confirm_rollup_creation : t -> rollup_creation -> Workbench.action
+val rollup_creation_sheet : t -> compact:bool -> Workbench.action Gpuio.View.t option
 
 (** Offer the standard chooser from the current receipt's exact conversation
     origin. The callback rechecks this mounted window, session and authority. *)

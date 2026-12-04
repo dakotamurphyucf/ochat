@@ -20,6 +20,7 @@ module Recovery = Desktop_route_recovery
 module Library_history = Desktop_library_history
 module Rollup = Desktop_library_rollup
 module Aggregate = Library_aggregate
+module Rollup_creation = Desktop_rollup_creation
 
 let local_origin = Pool.Origin.embedded
 
@@ -36,20 +37,6 @@ type session_recovery =
 type library_snapshot =
   | Single of Library_browser.snapshot * bool
   | Rollup of Rollup.view * Rollup.snapshot
-
-type catalog_form =
-  { scope : Library_service.Scope.t
-  ; profile : Borrowed_host.Profile.t option
-  ; current : unit -> bool
-  ; initial_workspace : Library_chooser.initial_workspace
-  }
-
-type rollup_creation =
-  { origin_current : unit -> bool
-  ; navigate : Route.t -> Workbench.action
-  ; workspace : P.Id.Workspace_definition.t option
-  ; mutable selected : (Library_hosts.selection * catalog_form) option
-  }
 
 type t =
   { env : Eio_unix.Stdenv.base
@@ -78,7 +65,7 @@ type t =
   ; mutable run_target : (Route.t * P.Id.Run.t) option
   ; mutable notice : (notice * session_recovery) option
   ; mutable form : Setup.t option
-  ; mutable rollup_creation : rollup_creation option
+  ; mutable rollup_creation : Rollup_creation.t option
   ; mutable selecting : bool
   ; mutable pending_creation : Creation.t option
   ; borrowed : Borrowed.t
@@ -752,7 +739,7 @@ let form_fields t form =
   Setup.fields form ~selected:(endpoint t) ~selecting:t.selecting ~checking_creation
 ;;
 
-let show_form t ~intent ~catalog ~navigate =
+let show_form t ~intent ~(catalog : Rollup_creation.catalog option) ~navigate =
   Effect.of_thunk (fun () ->
     if
       Option.is_none t.form
@@ -813,91 +800,45 @@ let new_session t ~authority ~navigate =
     ~f:Fn.id
 ;;
 
-let creation_catalog t (creation : rollup_creation) (target : Library_hosts.selection) =
-  let open Option.Let_syntax in
-  let%bind scope, profile, current =
-    match target with
-    | This_mac ->
-      Option.map t.host ~f:(fun host ->
-        let current () = creation.origin_current () && same host t.host in
-        Library_service.Scope.embedded (Local_host.runtime host) ~current, None, current)
-    | Named profile ->
-      let%bind scope = Library_read_peers.authority (library_read_peers t) profile in
-      let current () =
-        creation.origin_current () && Library_service.Scope.is_current scope
-      in
-      Option.some_if
-        (List.for_all
-           [ P.Scope.View_session_transcript
-           ; List_workspaces
-           ; List_prompts
-           ; Create_sessions
-           ]
-           ~f:(Library_service.Scope.has_scope scope))
-        (scope, Some profile, current)
-  in
-  let initial_workspace =
-    match creation.workspace, profile with
-    | Some id, _ -> Library_chooser.Original (Some id)
-    | None, None -> Embedded_default
-    | None, Some _ -> No_preference
-  in
-  Option.some_if (current ()) { scope; profile; current; initial_workspace }
-;;
-
-let current_rollup_creation t (creation : rollup_creation) =
-  same creation t.rollup_creation && creation.origin_current ()
-;;
-
-let rollup_creation t = Option.filter t.rollup_creation ~f:(current_rollup_creation t)
-
-let rollup_creation_choices t creation =
-  let peers = Library_read_peers.profiles (library_read_peers t) in
-  let choices =
-    Library_hosts.This_mac
-    :: List.map peers ~f:(fun profile -> Library_hosts.Named profile)
-    |> List.filter_map ~f:(fun host ->
-      Option.map (creation_catalog t creation host) ~f:(fun catalog ->
-        let select () =
-          Effect.of_thunk (fun () ->
-            if current_rollup_creation t creation && catalog.current ()
-            then (
-              creation.selected <- Some (host, catalog);
-              publish t))
-        in
-        host, select))
-  in
-  let selected =
-    Option.filter creation.selected ~f:(fun (_, catalog) -> catalog.current ())
-    |> Option.map ~f:fst
-  in
-  choices, selected
-;;
-
-let dismiss_rollup_creation t creation =
-  Effect.of_thunk (fun () ->
-    if current_rollup_creation t creation
-    then (
+let rollup_creation_sheet t ~compact =
+  Option.bind t.rollup_creation ~f:(fun creation ->
+    let active () =
+      same creation t.rollup_creation && Rollup_creation.is_current creation
+    in
+    let dismiss () =
       t.rollup_creation <- None;
-      publish t))
-;;
-
-let confirm_rollup_creation t creation =
-  Effect.bind
-    (Effect.of_thunk (fun () ->
-       if current_rollup_creation t creation
-       then
-         Option.bind creation.selected ~f:(fun (_, catalog) ->
-           if catalog.current ()
-           then (
-             t.rollup_creation <- None;
-             Some catalog)
-           else None)
-       else None))
-    ~f:(function
-      | None -> Effect.Ignore
-      | Some catalog ->
-        show_form t ~intent:Create ~catalog:(Some catalog) ~navigate:creation.navigate)
+      publish t
+    in
+    let cancel () = Effect.of_thunk (fun () -> if active () then dismiss ()) in
+    let confirm () =
+      Effect.bind
+        (Effect.of_thunk (fun () ->
+           if active ()
+           then
+             Option.map (Rollup_creation.selected creation) ~f:(fun catalog ->
+               dismiss ();
+               catalog)
+           else None))
+        ~f:(function
+          | None -> Effect.Ignore
+          | Some catalog ->
+            show_form
+              t
+              ~intent:Create
+              ~catalog:(Some catalog)
+              ~navigate:(Rollup_creation.navigate creation))
+    in
+    if active ()
+    then
+      Some
+        (Rollup_creation.render
+           creation
+           ~compact
+           ~active
+           ~changed:(fun () -> publish t)
+           ~cancel
+           ~confirm)
+    else None)
 ;;
 
 let new_rollup_session t ~window (context : Workbench.context) view =
@@ -912,41 +853,27 @@ let new_rollup_session t ~window (context : Workbench.context) view =
     | Catalog, Configured id -> Some id
     | _ -> None
   in
-  if Rollup.equal_view view Attention || has_named_catalog t
-  then (
-    let creation =
-      { origin_current = current
-      ; navigate = context.navigate
-      ; workspace
-      ; selected = None
-      }
+  let create () =
+    let embedded =
+      Option.map t.host ~f:(fun host ->
+        Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
+          same host t.host))
     in
-    Option.some_if
-      (not (List.is_empty (fst (rollup_creation_choices t creation))))
-      (fun () ->
-         Effect.of_thunk (fun () ->
-           if
-             current ()
-             && Option.is_none t.form
-             && Option.is_none t.rollup_creation
-             && not (List.is_empty (fst (rollup_creation_choices t creation)))
-           then (
-             t.rollup_creation <- Some { creation with selected = None };
-             publish t))))
-  else
-    Option.map t.host ~f:(fun host () ->
-      let current () = current () && same host t.host in
-      let scope = Library_service.Scope.embedded (Local_host.runtime host) ~current in
-      let initial_workspace =
-        match workspace with
-        | Some id -> Library_chooser.Original (Some id)
-        | None -> Embedded_default
-      in
-      show_form
-        t
-        ~intent:Create
-        ~catalog:(Some { scope; profile = None; current; initial_workspace })
-        ~navigate:context.navigate)
+    Rollup_creation.create
+      ~revision:t.revision
+      ~current
+      ~navigate:context.navigate
+      ~workspace
+      ~embedded
+      ~peers:(library_read_peers t)
+  in
+  Option.map (create ()) ~f:(fun _ () ->
+    Effect.of_thunk (fun () ->
+      if current () && Option.is_none t.form && Option.is_none t.rollup_creation
+      then
+        Option.iter (create ()) ~f:(fun creation ->
+          t.rollup_creation <- Some creation;
+          publish t)))
 ;;
 
 let configure t ~navigate = show_form t ~intent:Connect ~catalog:None ~navigate
@@ -1644,12 +1571,12 @@ let recovery_new_session t ~window mounted ~navigate =
              ~f:(P.Principal.has_scope principal)
       then (
         let scope = Library_hosts.authority t.library_hosts profile ~current in
-        Some { scope; profile = Some profile; current; initial_workspace })
+        Some { Rollup_creation.scope; profile = Some profile; current; initial_workspace })
       else None
     | None, Some (expected, _), Some host when P.Session_ref.equal expected reference ->
       let current () = current () && same host t.host in
       let scope = Library_service.Scope.embedded (Local_host.runtime host) ~current in
-      Some { scope; profile = None; current; initial_workspace }
+      Some { Rollup_creation.scope; profile = None; current; initial_workspace }
     | _ -> None
   in
   Some (fun () -> show_form t ~intent:Create ~catalog:(Some catalog) ~navigate)

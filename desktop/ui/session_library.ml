@@ -76,9 +76,7 @@ let cover_lines () =
     bars
 ;;
 
-let header resources ~layout ~workspace ~heading ~new_session =
-  let width = Workbench.Layout.width layout in
-  let compact = Workbench.Layout.compact layout in
+let workspace_header resources ~width ~compact ~text ~create =
   let emblem_size = if compact then 40. else 50. in
   let emblem =
     View.row
@@ -102,31 +100,6 @@ let header resources ~layout ~workspace ~heading ~new_session =
           ()
       ]
   in
-  let headline, support, action =
-    match heading with
-    | None ->
-      "Session overview", Option.value workspace ~default:"OChat workspace", "New session"
-    | Some (headline, support, action) -> headline, support, action
-  in
-  let title =
-    View.text
-      ~style:
-        (style
-           (Theme.text_style
-              ~size:(Float.min 37. (Float.max 28. (0.0285 *. width)))
-              ~weight:680
-              ~tone:Primary
-            @ [ Line_height (pct 112.); Min_width (px 0.); White_space Normal ]))
-      headline
-    |> fun title -> role title (Heading 1)
-  in
-  let text =
-    View.column
-      ~style:(style [ Min_width (px 0.); Gap (px 3.); Grow 1. ])
-      [ title
-      ; View.text ~style:(style [ Font_size 13.; Foreground (rgb 0xc8cce3) ]) support
-      ]
-  in
   let icon_and_text =
     View.row
       ~style:
@@ -135,22 +108,13 @@ let header resources ~layout ~workspace ~heading ~new_session =
   in
   let narrow = Float.(width <= 445.) in
   let create =
-    Option.map new_session ~f:(fun on_press ->
-      let button =
-        Theme.button
-          ~key:(Key.of_string_exn "new-session")
-          ~kind:Primary_button
-          ~compact
-          ~label:action
-          ~on_press
-          ()
-      in
-      if narrow
-      then
+    if narrow
+    then
+      Option.map create ~f:(fun button ->
         View.row
           ~style:(style [ Width (Length.percent_exn 100.); Justify_content End ])
-          [ button ]
-      else button)
+          [ button ])
+    else create
   in
   let cover = if narrow then View.column else View.row in
   cover
@@ -173,6 +137,85 @@ let header resources ~layout ~workspace ~heading ~new_session =
     ((if compact then [] else [ cover_lines () ])
      @ [ icon_and_text ]
      @ Option.to_list create)
+;;
+
+let header resources ~layout ~workspace ~heading ~new_session =
+  let width = Workbench.Layout.width layout in
+  let compact = Workbench.Layout.compact layout in
+  let headline, support =
+    Option.value
+      heading
+      ~default:("Session overview", Option.value workspace ~default:"OChat workspace")
+  in
+  let action = "New session" in
+  let title =
+    View.text
+      ~style:
+        (style
+           (Theme.text_style
+              ~size:(Float.min 37. (Float.max 28. (0.0285 *. width)))
+              ~weight:680
+              ~tone:Primary
+            @ [ Line_height (pct 112.); Min_width (px 0.); White_space Normal ]))
+      headline
+    |> fun title -> role title (Heading 1)
+  in
+  let create =
+    Option.map new_session ~f:(fun on_click ->
+      let key = Key.of_string_exn "new-session" in
+      match heading with
+      | None ->
+        Theme.button
+          ~key
+          ~kind:Primary_button
+          ~compact
+          ~label:action
+          ~on_press:on_click
+          ()
+      | Some _ ->
+        let text ~size label =
+          View.text
+            ~style:(style [ Font_size size; Font_weight 650; Foreground (rgb 0x231a3c) ])
+            label
+        in
+        View.button_with_content
+          ~key
+          ~style:(Theme.button_style ~kind:Primary_button ~compact)
+          ~accessible_name:action
+          ~on_click
+          (View.row
+             ~style:(style [ Gap (px 7.); Align_items Center ])
+             [ text ~size:15. "+"; text ~size:13. action ])
+        |> Or_error.ok_exn)
+  in
+  let support_style, gap =
+    match heading with
+    | None -> [ Style.Property.Font_size 13.; Foreground (rgb 0xc8cce3) ], 3.
+    | Some _ ->
+      ( Theme.text_style ~size:13. ~weight:500 ~tone:Secondary
+        @ [ Line_height (pct 145.); White_space Normal ]
+      , if compact then 4. else 5. )
+  in
+  let text =
+    View.column
+      ~style:(style [ Min_width (px 0.); Gap (px gap); Grow 1. ])
+      [ title; View.text ~style:(style support_style) support ]
+  in
+  match heading with
+  | Some _ ->
+    let create =
+      Option.map create ~f:(fun button ->
+        View.row ~style:(style [ Shrink 0. ]) [ button ])
+    in
+    View.row
+      ~style:
+        (style
+           [ Gap (px (if compact then 10. else 16.))
+           ; Align_items Center
+           ; Margin_bottom (px (if compact then 1. else 6.))
+           ])
+      (text :: Option.to_list create)
+  | None -> workspace_header resources ~width ~compact ~text ~create
 ;;
 
 type row =
