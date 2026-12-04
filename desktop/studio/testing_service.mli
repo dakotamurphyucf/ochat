@@ -88,12 +88,16 @@ type t
 
 (** Requires a host-verified Initialize selecting real authoring and Developer
     features. Does not claim notifications, open resources or change grants. *)
-val create : Agent_client.Connection.t -> (t, Protocol.Error.t) result
+val create
+  :  ?authoring:Agent_client.Authoring.t
+  -> Agent_client.Connection.t
+  -> (t, Protocol.Error.t) result
 
 (** Install a fresh physical connection after verified same-origin reconnect.
     Transfers exact pending Submit custody; sends no Submit or Cancel. *)
 val reconnect
-  :  t
+  :  ?authoring:Agent_client.Authoring.t
+  -> t
   -> connection:Agent_client.Connection.t
   -> (unit, Protocol.Error.t) result
 
@@ -136,6 +140,7 @@ val receipt_origin : t -> Protocol.Initialize.Response.t
 
 val await_after : t -> Snapshot.t -> unit
 val can_submit : t -> Developer.Kind.t -> bool
+val retains_capture : t -> Run_capture.t -> bool
 
 (** The optional synchronous [admit] rechecks the caller's selected owner
     after the service lock is acquired, immediately before recording Submit. *)

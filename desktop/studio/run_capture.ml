@@ -43,7 +43,8 @@ let create ~authoring ~context ~selection ~target ~entrypoint =
   if
     (not (Int.equal expected.generation 0))
     || not (Agent_client.Authoring.is_current_context authoring expected)
-  then conflict "Testing requires a current, unedited capture on its authoring connection"
+  then
+    conflict "Execution requires a current, unedited capture on its authoring connection"
   else
     let open Result.Let_syntax in
     let%bind source, environment =
@@ -89,9 +90,8 @@ let route t ~authoring ~limits =
   if
     (not (phys_equal t.authoring authoring))
     || not (Agent_client.Authoring.is_current_context authoring t.expected)
-  then conflict "The Testing capture is no longer current on this connection"
+  then conflict "The capture is no longer current on this connection"
   else (
-    let limits = Developer.Limits.request limits in
     let expected = t.expected in
     match t.selection with
     | Project -> Developer.Route.authoring_project ~limits ~expected

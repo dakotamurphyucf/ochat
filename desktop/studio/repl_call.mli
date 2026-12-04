@@ -28,6 +28,7 @@ type t
 
 val kind : t -> kind
 val target : t -> target option
+val capture : t -> Studio_testing.Run_capture.Summary.t option
 val send : t -> Client.t -> (reply, Protocol.Error.t) result
 val retry : t -> Client.t -> (unit -> (reply, Protocol.Error.t) result) option
 

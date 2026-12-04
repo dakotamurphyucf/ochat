@@ -64,7 +64,7 @@ val resume
 val open_published
   :  t
   -> connection:Agent_client.Connection.t
-  -> testing:Studio_testing.Testing_service.t option
+  -> authoring:Agent_client.Authoring.t
   -> expected:B.Receipt.t
   -> authorize:(unit -> (unit, P.Error.t) result)
   -> (Studio_testing.Run_capture.t, P.Error.t) result

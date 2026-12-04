@@ -65,9 +65,9 @@ val open_published
   -> current:(unit -> bool)
   -> unit Bonsai.Effect.t
 
-(** Retire active Testing observation when the current local runtime
-    approval is lost. The exact command remains available to authorized recovery. *)
-val retire_testing : t -> unit
+(** Retire observation when the current local runtime approval is lost.
+    Both services retain their pending custody for authorized recovery. *)
+val retire_services : t -> unit
 
 val dismiss : t -> unit Bonsai.Effect.t
 val verified : t -> approval_epoch:int -> verified option
@@ -78,12 +78,9 @@ val check_verified
   -> current:(unit -> bool)
   -> unit Bonsai.Effect.t
 
-(** The precise still-online rebound capture and its existing Testing owner.
+(** The precise still-online rebound capture and its admitted role owner.
     The caller checks the corresponding import and host approval epoch. *)
-val testing
+val execution_capture
   :  t
   -> approval_epoch:int
-  -> (Agent_client.Connection.t
-     * Studio_testing.Testing_service.t
-     * Studio_testing.Run_capture.t)
-       option
+  -> (Studio_host_services.t * Studio_testing.Run_capture.t) option

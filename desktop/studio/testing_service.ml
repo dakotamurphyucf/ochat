@@ -57,24 +57,38 @@ let allowed_kinds endpoint =
       kind)
 ;;
 
-let create_endpoint connection =
+let create_endpoint ?authoring connection =
   let open Result.Let_syntax in
   let%bind initialization =
     Connection.initialization connection
     |> Result.of_option ~error:(unavailable "Testing requires an initialized connection")
   in
-  let%bind authoring = Agent_client.Authoring.create connection in
-  let%map developer = Client.create connection in
-  let events =
-    List.mem initialization.enabled_features Developer.Features.events ~equal:String.equal
-    && Developer.Capabilities.supports (Client.capabilities developer) Watch
+  let%bind authoring =
+    match authoring with
+    | Some authoring -> Ok authoring
+    | None -> Agent_client.Authoring.create connection
   in
-  { connection; initialization; authoring; developer; events; watched = None }
+  let%bind developer = Client.create connection in
+  if
+    Agent_client.Authoring.is_on_connection authoring connection
+    && Option.exists (Connection.initialization connection) ~f:(phys_equal initialization)
+  then (
+    let events =
+      List.mem
+        initialization.enabled_features
+        Developer.Features.events
+        ~equal:String.equal
+      && Developer.Capabilities.supports (Client.capabilities developer) Watch
+    in
+    Ok { connection; initialization; authoring; developer; events; watched = None })
+  else
+    Error
+      (error Lease_stale "The Testing authoring client belongs to another initialization")
 ;;
 
-let create connection =
+let create ?authoring connection =
   let open Result.Let_syntax in
-  let%map endpoint = create_endpoint connection in
+  let%map endpoint = create_endpoint ?authoring connection in
   { mutex = Eio.Mutex.create ()
   ; endpoint
   ; snapshot = Snapshot.create ~allowed:(allowed_kinds endpoint)
@@ -128,7 +142,7 @@ let same_origin (a : Protocol.Initialize.Response.t) (b : Protocol.Initialize.Re
   && String.equal a.principal.authentication_kind b.principal.authentication_kind
 ;;
 
-let reconnect t ~connection =
+let reconnect ?authoring t ~connection =
   with_lock t (fun () ->
     let open Result.Let_syntax in
     let%bind initialization =
@@ -140,7 +154,7 @@ let reconnect t ~connection =
     else if phys_equal t.endpoint.connection connection
     then Error (unavailable "Testing reconnect requires a fresh physical connection")
     else (
-      let%bind next = create_endpoint connection in
+      let%bind next = create_endpoint ?authoring connection in
       let%map () =
         Client.adopt_pending next.developer (Client.pending_submits t.endpoint.developer)
       in
@@ -174,6 +188,16 @@ let open_capture t ~request ~selection ~target ~entrypoint =
 
 let can_submit t kind = Snapshot.can_submit t.snapshot kind
 
+let retains_capture t capture =
+  let activity = Snapshot.activity t.snapshot in
+  Activity.blocks_submission activity
+  &&
+  match activity with
+  | Submitting attempt | Submission_unknown { attempt; _ } | Tracked { attempt; _ } ->
+    Run_capture.Summary.equal (Run_capture.summary capture) (Attempt.capture attempt)
+  | Idle | Rejected _ -> false
+;;
+
 let build_submit t ~capture plan =
   let open Result.Let_syntax in
   let kind = Plan.kind plan in
@@ -186,7 +210,12 @@ let build_submit t ~capture plan =
   in
   let endpoint = t.endpoint in
   let limits = Client.capabilities endpoint.developer |> Developer.Capabilities.limits in
-  let%bind route = Run_capture.route capture ~authoring:endpoint.authoring ~limits in
+  let%bind route =
+    Run_capture.route
+      capture
+      ~authoring:endpoint.authoring
+      ~limits:(Developer.Limits.request limits)
+  in
   let summary = Run_capture.summary capture in
   let input, fixtures, prompt, workspace =
     match plan with

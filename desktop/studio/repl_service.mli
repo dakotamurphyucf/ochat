@@ -21,6 +21,7 @@ module Selection : sig
     -> t
 
   val capture : t -> Capture.Summary.t
+  val uses_capture : t -> Capture.t -> bool
 end
 
 module Instance : sig
@@ -94,7 +95,10 @@ type acknowledgement =
 
 (** The app owns initialization and retirement of this connection. Install
     replacements through [reconnect] rather than reinitializing it in place. *)
-val create : Agent_client.Connection.t -> (t, Protocol.Error.t) result
+val create
+  :  ?authoring:Agent_client.Authoring.t
+  -> Agent_client.Connection.t
+  -> (t, Protocol.Error.t) result
 
 (** Revalidate the retained capture, instance, epoch and revision through the
     same host, principal and authentication kind. The original calls move
@@ -102,7 +106,8 @@ val create : Agent_client.Connection.t -> (t, Protocol.Error.t) result
     until an exact authorized observation or receipt can establish its current
     revision. This transition only reads host state. *)
 val reconnect
-  :  t
+  :  ?authoring:Agent_client.Authoring.t
+  -> t
   -> connection:Agent_client.Connection.t
   -> (unit, Protocol.Error.t) result
 
@@ -126,13 +131,19 @@ val authorized : t -> bool
 val close_supported : t -> bool
 val can_retry : t -> bool
 val can_create : t -> bool
+val blocks_replacement : t -> bool
+val retains_capture : t -> Capture.t -> bool
 
 (** Check admission at the action boundary. Successful Create and Reset bind
     fresh instance/epoch state. Close releases it on authoritative acknowledgement.
     A cancelled waiter leaves its original key intact when custody was acquired.
     Statement semantic rejection preserves the draft and returns its transcript.
     A Need_more receipt saves the exact prefix and acknowledges its draft. *)
-val perform : t -> Action.t -> (acknowledgement, Protocol.Error.t) result
+val perform
+  :  ?admit:(unit -> bool)
+  -> t
+  -> Action.t
+  -> (acknowledgement, Protocol.Error.t) result
 
 (** Deliberately resends only the retained original. Observing a command or
     reconnecting never does this. A caller must retain its exact draft stamp if

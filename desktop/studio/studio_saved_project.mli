@@ -16,6 +16,14 @@ val prepare
   -> Saved.t
   -> (Studio_testing.Run_capture.t, Agent_protocol.Error.t) result
 
+(** Use the admitted role's shared checked authoring client. The caller
+    verifies the selected host and at least one eligible execution service. *)
+val prepare_checked
+  :  Agent_client.Authoring.t
+  -> root:Agent_protocol.Authoring.Source_read.Root.t
+  -> Saved.t
+  -> (Studio_testing.Run_capture.t, Agent_protocol.Error.t) result
+
 (** Open fresh authoring scope and compare the complete saved Project before
     any native draft overlay is supplied. The caller retires the context. *)
 val open_for_analysis
@@ -25,10 +33,3 @@ val open_for_analysis
   -> ( Agent_protocol.Authoring.Context.t * Agent_protocol.Authoring.Source.t list
        , Agent_protocol.Error.t )
        result
-
-(** Retire a replaced saved capture after its exact admitted or uncertain
-    Testing command has settled. *)
-val retire_capture
-  :  Studio_testing.Testing_service.t
-  -> Studio_testing.Run_capture.t
-  -> unit

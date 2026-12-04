@@ -10,10 +10,12 @@ type t = private
   ; initialization : Protocol.Initialize.Response.t
   ; client : Agent_client.Developer_repl_connection.t
   ; authoring : Agent_client.Authoring.t
-  ; developer_limits : Developer.Limits.t
   }
 
-val create : Agent_client.Connection.t -> (t, Protocol.Error.t) result
+val create
+  :  ?authoring:Agent_client.Authoring.t
+  -> Agent_client.Connection.t
+  -> (t, Protocol.Error.t) result
 
 val initialized
   :  Agent_client.Connection.t

@@ -11,6 +11,8 @@ module Var = Cont.Expert.Var
 module Effect = Bonsai.Effect
 module P = Agent_protocol
 module Testing = Studio_testing.Testing_service
+module Repl = Studio_repl.Repl_service
+module Services = Studio_host_services
 module Testing_access = Studio_testing_dock.Access
 module Testing_open = Studio_testing_dock.Open_request
 module Run = Studio_testing.Run_capture
@@ -73,16 +75,16 @@ type copy =
 
 type connection =
   | Connecting
-  | Ready of Agent_client.Connection.t * Sources.t * Read.Root.t list * Testing.t option
+  | Ready of Agent_client.Connection.t * Sources.t * Read.Root.t list * Services.t
   | Unavailable of string
 
 type host =
   { endpoint : Endpoint.t
   ; scope : Scope.t
   ; mutable connection : connection
-  ; mutable testing : Testing.t option
-  ; mutable testing_epoch : int option
-  ; mutable retire_connection : unit Eio.Promise.u option
+  ; mutable services : Services.t option
+  ; mutable services_epoch : int option
+  ; mutable retire_connection : Services.t option
   ; mutable reconnect_requested : bool
   ; mutable copies : copy list
   ; mutable copy : copy option
@@ -292,60 +294,30 @@ let rec connect_host t host =
             let%bind client = Sources.create connection in
             let%bind roots = Sources.roots client in
             let%bind () = Runtime.verify endpoint.runtime in
-            let testing =
-              match
-                Option.filter host.testing ~f:(fun testing ->
-                  not (Testing.Snapshot.online (Testing.snapshot testing)))
-              with
-              | None -> Testing.create connection |> Result.ok
-              | Some testing ->
-                Testing.reconnect testing ~connection
-                |> Result.map ~f:(fun () -> testing)
-                |> Result.ok
-            in
-            Exn.protect
-              ~finally:(fun () ->
-                Option.iter testing ~f:(fun testing ->
-                  Testing.disconnected testing ~connection))
-              ~f:(fun () ->
-                let%bind lease =
-                  Option.value_map testing ~default:(Ok None) ~f:(fun _ ->
-                    Result.map (Connection.claim_notifications connection) ~f:Option.some)
-                in
-                let stop, retire = Eio.Promise.create () in
+            Services.with_connection
+              ?previous:host.services
+              connection
+              ~f:(fun services ->
                 let published =
                   Scope.Expert.try_enqueue scope (fun () ->
                     if
                       endpoint.current ()
                       && (not host.suspended)
                       && Int.equal host.approval_epoch approval_epoch
+                      && Services.is_current services
                     then (
-                      host.testing <- Option.first_some testing host.testing;
-                      host.testing_epoch
-                      <- Option.map testing ~f:(fun _ -> approval_epoch);
-                      host.retire_connection <- Some retire;
-                      host.connection <- Ready (connection, client, roots, testing);
+                      host.services <- Some services;
+                      host.services_epoch <- Some approval_epoch;
+                      host.retire_connection <- Some services;
+                      host.connection <- Ready (connection, client, roots, services);
                       publish t)
-                    else Eio.Promise.resolve retire ())
+                    else Services.retire services)
                 in
                 if published
-                then (
-                  match testing, lease with
-                  | Some testing, Some lease ->
-                    Studio_testing_observer.run
-                      testing
-                      ~connection
-                      ~lease
-                      ~clock:t.clock
-                      ~changed:(fun () ->
-                        Scope.Expert.enqueue scope (fun () -> publish t))
-                      ~until:stop
-                  | _ ->
-                    Eio.Promise.await stop;
-                    Ok ())
-                else (
-                  Option.iter lease ~f:Connection.release_notifications;
-                  Ok ()))))
+                then
+                  Services.observe services ~clock:t.clock ~changed:(fun () ->
+                    Scope.Expert.enqueue scope (fun () -> publish t))
+                else Ok ())))
       ~on_result:(fun outcome ->
         Effect.of_thunk (fun () ->
           let issue =
@@ -372,8 +344,8 @@ let start_host t endpoint =
       { endpoint
       ; scope
       ; connection = Connecting
-      ; testing = None
-      ; testing_epoch = None
+      ; services = None
+      ; services_epoch = None
       ; retire_connection = None
       ; reconnect_requested = false
       ; copies = []
@@ -409,13 +381,9 @@ let suspend_borrowed t =
     then (
       host.suspended <- true;
       host.approval_epoch <- host.approval_epoch + 1;
-      (match host.connection with
-       | Ready (_, _, _, Some _) ->
-         Option.iter host.retire_connection ~f:(fun retire ->
-           ignore (Eio.Promise.try_resolve retire () : bool))
-       | Ready (_, _, _, None) | Connecting | Unavailable _ -> ());
+      Option.iter host.retire_connection ~f:Services.retire;
       Hashtbl.iter t.imports ~f:(fun source ->
-        if phys_equal source.host host then Publication.retire_testing source.publication)));
+        if phys_equal source.host host then Publication.retire_services source.publication)));
   if
     (not (Local.active t.local)) && Option.exists t.active ~f:(fun host -> host.suspended)
   then Documents.select_copy t.documents None;
@@ -540,8 +508,10 @@ let view t =
   ; saved = local.saved
   ; saved_projects =
       (match host, copy with
-       | Some { connection = Ready (_, _, _, Some testing); _ }, Some _
-         when Studio_saved_project.can_prepare testing -> Local.saved_projects t.local
+       | Some { connection = Ready (_, _, _, services); _ }, Some _
+         when Option.exists
+                (Services.testing services)
+                ~f:Studio_saved_project.can_prepare -> Local.saved_projects t.local
        | _ -> [])
   ; prepared =
       Option.bind (Option.both host copy) ~f:(fun (host, copy) ->
@@ -598,10 +568,10 @@ let reconnect_host (t : t) host =
   host.copy <- None;
   if not (Local.active t.local) then Documents.select_copy t.documents None;
   (match host.retire_connection with
-   | Some retire ->
+   | Some services ->
      host.reconnect_requested <- true;
      host.connection <- Connecting;
-     ignore (Eio.Promise.try_resolve retire () : bool)
+     Services.retire services
    | None -> connect_host t host);
   publish t
 ;;
@@ -1255,15 +1225,16 @@ let saved_prepared (t : t) (host : host) (copy : copy) =
 let prepare_saved (t : t) id =
   with_testing_host t (fun host _ _ ->
     match host.connection, host.copy, Local.saved_project t.local id with
-    | Ready (connection, _, _, Some testing), Some copy, Some saved
+    | Ready (_, _, _, services), Some copy, Some saved
       when Studio_saved_project.has_entry saved
-           && Option.equal Int.equal host.testing_epoch (Some host.approval_epoch) ->
+           && Services.can_prepare services
+           && Option.equal Int.equal host.services_epoch (Some host.approval_epoch) ->
       let retire capture = ignore (Run.close capture : (unit, P.Error.t) result) in
       let approval_epoch = host.approval_epoch in
       let still_selected () =
         testing_selected t host
         && (match host.connection with
-            | Ready (current, _, _, _) -> phys_equal connection current
+            | Ready (_, _, _, current) -> phys_equal services current
             | Connecting | Unavailable _ -> false)
         && Option.exists host.copy ~f:(phys_equal copy)
         && Option.for_all (Local.view t.local).active ~f:(fun (_, selected) ->
@@ -1283,15 +1254,14 @@ let prepare_saved (t : t) id =
         host
         ~f:(fun () ->
           if still_selected ()
-          then Studio_saved_project.prepare testing ~root:copy.root saved
+          then Services.prepare_saved services ~root:copy.root saved
           else Error (studio_unavailable "The selected saved capture changed."))
         ~on_ok:(fun capture ->
           Effect.of_thunk (fun () ->
             if still_selected ()
             then (
               Option.iter copy.prepared ~f:(fun previous ->
-                retire_later host (fun () ->
-                  Studio_saved_project.retire_capture testing previous.run));
+                retire_later host (fun () -> Services.retire_saved services previous.run));
               copy.prepared
               <- Some { saved_id = id; saved; run = capture; approval_epoch };
               publish t)
@@ -1309,7 +1279,7 @@ let testing_source_actions t =
   Option.value_map (current_import t) ~default:[] ~f:(fun (_, source) ->
     let available = source_available t source in
     let approval_epoch = source.host.approval_epoch in
-    let published = Publication.testing source.publication ~approval_epoch in
+    let published = Publication.execution_capture source.publication ~approval_epoch in
     match source.testing_source with
     | Saved_copy when available && Option.is_some published -> [ Use_published_capture ]
     | Saved_copy | Published_bundle ->
@@ -1353,7 +1323,7 @@ type testing_setup =
   ; notice : string option
   }
 
-let testing_setup (t : t) =
+let capture_setup (t : t) ~eligible ~can_prepare =
   let source_actions = testing_source_actions t in
   let saved_copy =
     Option.bind (Local.view t.local).active ~f:(fun (_, id) ->
@@ -1364,12 +1334,14 @@ let testing_setup (t : t) =
   | Some host, None ->
     let roots, can_prepare, can_reconnect =
       match host.connection with
-      | Ready (_, _, roots, Some testing)
-        when Option.equal Int.equal host.testing_epoch (Some host.approval_epoch)
-             && Testing.Snapshot.online (Testing.snapshot testing) ->
-        roots, Studio_saved_project.can_prepare testing && not host.busy, false
-      | Unavailable _ | Ready (_, _, _, Some _) -> [], false, true
-      | Connecting | Ready (_, _, _, None) -> [], false, false
+      | Ready (_, _, roots, services)
+        when Services.is_current services
+             && Option.equal Int.equal host.services_epoch (Some host.approval_epoch) ->
+        if eligible services
+        then roots, can_prepare services && not host.busy, false
+        else [], false, false
+      | Unavailable _ | Ready _ -> [], false, true
+      | Connecting -> [], false, false
     in
     { roots
     ; selected_root = Option.map host.copy ~f:(fun copy -> copy.root)
@@ -1390,36 +1362,67 @@ let testing_setup (t : t) =
     }
 ;;
 
+let online_testing services =
+  Option.filter (Services.testing services) ~f:(fun service ->
+    Testing.Snapshot.online (Testing.snapshot service))
+;;
+
+let online_repl services =
+  Option.filter (Services.repl services) ~f:(fun service ->
+    Repl.Snapshot.online (Repl.snapshot service))
+;;
+
+let testing_setup t =
+  capture_setup
+    t
+    ~eligible:(fun services -> Option.is_some (online_testing services))
+    ~can_prepare:(fun services ->
+      Option.exists (online_testing services) ~f:Studio_saved_project.can_prepare)
+;;
+
+let repl_setup t =
+  capture_setup
+    t
+    ~eligible:(fun services -> Option.is_some (online_repl services))
+    ~can_prepare:(fun services -> Option.exists (online_repl services) ~f:Repl.can_create)
+;;
+
 let reconnect_testing (t : t) =
   Effect.of_thunk (fun () ->
-    if (testing_setup t).can_reconnect
+    if (testing_setup t).can_reconnect || (repl_setup t).can_reconnect
     then Option.iter (testing_host t) ~f:(reconnect_host t))
 ;;
 
-let testing_access (t : t) =
+type capture_access =
+  { scope : Scope.t
+  ; services : Services.t
+  ; host_name : string
+  ; capture : Run.t option
+  ; capture_reason : string
+  ; current : unit -> bool
+  ; verify : unit -> (unit, P.Error.t) result
+  ; verify_capture : unit -> (unit, P.Error.t) result
+  }
+
+let capture_access (t : t) ~open_published ~reconnect =
   let private_error = "The selected runtime has no current Studio authorization." in
-  let dirty =
-    List.exists (Documents.tabs t.documents) ~f:(fun tab ->
-      not (Gpuio.Editor_document.Status.equal (Documents.Tab.status tab) Clean))
-  in
   let visit = t.visit_generation in
-  let build host connection service capture ~capture_reason ~current ~verify_capture =
+  let build host services capture ~capture_reason ~current ~verify_capture =
     let epoch = host.approval_epoch in
     let current () =
       Int.equal visit t.visit_generation
       && Int.equal epoch host.approval_epoch
       && (not host.suspended)
       && host.endpoint.current ()
+      && Services.is_current services
       && current ()
     in
     Ok
-      { Testing_access.scope = host.scope
-      ; connection
-      ; service
+      { scope = host.scope
+      ; services
       ; host_name = Endpoint.name host.endpoint
       ; capture
       ; capture_reason
-      ; draft_edits_excluded = dirty
       ; current
       ; verify = (fun () -> Runtime.verify host.endpoint.runtime)
       ; verify_capture
@@ -1431,21 +1434,20 @@ let testing_access (t : t) =
     then Error private_error
     else (
       let approval_epoch = source.host.approval_epoch in
-      match Publication.testing source.publication ~approval_epoch with
-      | None -> Error "Open a verified published capture to test on its host."
-      | Some (connection, service, run) ->
+      match Publication.execution_capture source.publication ~approval_epoch with
+      | None -> Error open_published
+      | Some (services, run) ->
         let current () =
           same_import t ~id ~source ~visit
           && equal_testing_source source.testing_source Published_bundle
           && Option.exists
-               (Publication.testing source.publication ~approval_epoch)
-               ~f:(fun (next, _, selected) ->
-                 phys_equal connection next && Run.equal run selected)
+               (Publication.execution_capture source.publication ~approval_epoch)
+               ~f:(fun (next, selected) ->
+                 phys_equal services next && Run.equal run selected)
         in
         build
           source.host
-          connection
-          service
+          services
           (Some run)
           ~capture_reason:"Open a verified published capture."
           ~current
@@ -1453,16 +1455,16 @@ let testing_access (t : t) =
   | None ->
     (match testing_host t with
      | None -> Error private_error
-     | Some ({ connection = Ready (connection, _, _, Some service); _ } as host)
-       when Option.equal Int.equal host.testing_epoch (Some host.approval_epoch)
-            && Testing.Snapshot.online (Testing.snapshot service) ->
+     | Some ({ connection = Ready (_, _, _, services); _ } as host)
+       when Option.equal Int.equal host.services_epoch (Some host.approval_epoch)
+            && Services.is_current services ->
        let copy = host.copy in
        let prepared = Option.bind copy ~f:(saved_prepared t host) in
        let current () =
          testing_selected t host
          && Option.is_none (selected_publication t)
          && (match host.connection with
-             | Ready (next, _, _, _) -> phys_equal connection next
+             | Ready (_, _, _, next) -> phys_equal services next
              | Connecting | Unavailable _ -> false)
          && Option.equal phys_equal copy host.copy
          && Option.equal
@@ -1483,18 +1485,102 @@ let testing_access (t : t) =
        in
        build
          host
-         connection
-         service
+         services
          (Option.map prepared ~f:(fun prepared -> prepared.run))
          ~capture_reason:
            "Capture a saved Project, then verify it against the selected host root."
          ~current
          ~verify_capture
      | Some { connection = Connecting; _ } -> Error "Connecting to the selected runtime…"
-     | Some { connection = Unavailable _ | Ready (_, _, _, Some _); _ } ->
-       Error "Reconnect the selected runtime to renew Testing."
-     | Some { connection = Ready (_, _, _, None); _ } ->
-       Error "The selected runtime has no authorized Testing service.")
+     | Some { connection = Unavailable _ | Ready _; _ } -> Error reconnect)
+;;
+
+let testing_access (t : t) =
+  let open Result.Let_syntax in
+  let%bind access =
+    capture_access
+      t
+      ~open_published:"Open a verified published capture to test on its host."
+      ~reconnect:"Reconnect the selected runtime to renew Testing."
+  in
+  let%map service =
+    online_testing access.services
+    |> Result.of_option ~error:"The selected runtime has no authorized Testing service."
+  in
+  let draft_edits_excluded =
+    List.exists (Documents.tabs t.documents) ~f:(fun tab ->
+      not (Gpuio.Editor_document.Status.equal (Documents.Tab.status tab) Clean))
+  in
+  { Testing_access.scope = access.scope
+  ; connection = Services.connection access.services
+  ; service
+  ; host_name = access.host_name
+  ; capture = access.capture
+  ; capture_reason = access.capture_reason
+  ; draft_edits_excluded
+  ; current = access.current
+  ; verify = access.verify
+  ; verify_capture = access.verify_capture
+  }
+;;
+
+module Repl_access = struct
+  module Service = Repl
+
+  type t =
+    { scope : Scope.t
+    ; connection : Agent_client.Connection.t
+    ; service : Repl.t
+    ; capture : Run.t option
+    ; capture_reason : string
+    ; current : unit -> bool
+    ; verify : unit -> (unit, P.Error.t) result
+    ; verify_capture : unit -> (unit, P.Error.t) result
+    }
+
+  let perform t action =
+    let open Result.Let_syntax in
+    let%bind () =
+      if t.current ()
+      then Ok ()
+      else Error (studio_unavailable "The selected REPL changed.")
+    in
+    let%bind () = t.verify () in
+    let%bind () =
+      match action with
+      | Repl.Action.Create selection ->
+        if
+          Option.exists t.capture ~f:(fun capture ->
+            Repl.Selection.uses_capture selection capture)
+        then t.verify_capture ()
+        else Error (studio_unavailable "The selected REPL capture changed.")
+      | Submit _ | Run_task _ | Reset _ | Close _ -> Ok ()
+    in
+    Repl.perform ~admit:t.current t.service action
+  ;;
+end
+
+let repl_access t =
+  let open Result.Let_syntax in
+  let%bind access =
+    capture_access
+      t
+      ~open_published:"Open a verified published capture on its host."
+      ~reconnect:"Reconnect the selected runtime to renew Studio access."
+  in
+  let%map service =
+    online_repl access.services
+    |> Result.of_option ~error:"The selected runtime has no authorized REPL service."
+  in
+  { Repl_access.scope = access.scope
+  ; connection = Services.connection access.services
+  ; service
+  ; capture = access.capture
+  ; capture_reason = access.capture_reason
+  ; current = access.current
+  ; verify = access.verify
+  ; verify_capture = access.verify_capture
+  }
 ;;
 
 let open_captured t source_id ~on_selected =
