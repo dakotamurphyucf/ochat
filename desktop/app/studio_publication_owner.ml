@@ -339,7 +339,15 @@ let publish t saved ~(review : Review.t) ~current ~verify_saved =
           Publication.prepare saved ~connection ~parent ~begin_key ~commit_key
         in
         let%bind () = authorize () in
-        let%bind () = if same_review_attempt t review then Ok () else Error changed in
+        let%bind () =
+          if same_review_attempt t review
+          then Ok ()
+          else if execution_blocks_replacement t
+          then
+            Error
+              (error Conflict "Resolve the current Testing operation before publishing.")
+          else Error changed
+        in
         let%bind () =
           match original with
           | None -> Ok ()
