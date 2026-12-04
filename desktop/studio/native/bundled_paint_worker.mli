@@ -11,7 +11,3 @@ val highlight
   -> Bundled_textmate.Kind.t
   -> contents:string
   -> Bundled_textmate.outcome
-
-val native_spans
-  :  Bundled_textmate.Span.t list
-  -> Gpuio.Editor_document.Highlight.Spans.t option

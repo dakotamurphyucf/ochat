@@ -15,6 +15,24 @@ type t =
 
 open Source_ink
 
+let bundled spans =
+  let color : Bundled_textmate.Ink.t -> Rgba.t = function
+    | Keyword | Tag -> keyword
+    | String_literal -> string_literal
+    | Number_literal -> number_literal
+    | Constant -> variant
+    | Type_name -> type_label
+    | Function_name -> module_name
+    | Comment -> comment
+    | Operator -> operator
+    | Attribute -> member
+  in
+  List.map spans ~f:(fun (span : Bundled_textmate.Span.t) ->
+    { start = span.byte_start; stop = span.byte_end; foreground = color span.ink })
+  |> native_spans
+  |> Result.ok
+;;
+
 let classified_color : Classification.role -> Rgba.t = function
   | Module -> module_name
   | Member -> member

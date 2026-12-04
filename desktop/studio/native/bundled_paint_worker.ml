@@ -60,16 +60,3 @@ let highlight t kind ~contents =
              Syntax.Unavailable))
       ~finally:(fun () -> Atomic.set cancelled true)
 ;;
-
-let native_spans spans =
-  let module Native = Gpuio.Editor_document.Highlight in
-  let convert (span : Syntax.Span.t) =
-    let open Result.Let_syntax in
-    let%bind foreground = Gpuio.Color_value.Rgba.of_hex (Syntax.Ink.hex span.ink) in
-    Native.Span.create ~byte_start:span.byte_start ~byte_end:span.byte_end ~foreground
-  in
-  List.map spans ~f:convert
-  |> Or_error.combine_errors
-  |> Result.bind ~f:Native.Spans.create
-  |> Result.ok
-;;

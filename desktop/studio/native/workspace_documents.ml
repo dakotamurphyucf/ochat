@@ -381,7 +381,7 @@ let paint_selected t (tab : Tab.t) snapshot ~current =
        paint_lexical tab snapshot ~quality:Preview ~current (fun () -> None)
      | Complete spans | Prefix { spans; _ } ->
        paint_lexical tab snapshot ~quality:Preview ~current (fun () ->
-         Bundled_paint_worker.native_spans spans))
+         Studio_source_highlighting.Source_highlights.bundled spans))
   | _ -> paint_preview tab snapshot ~current
 ;;
 

@@ -23,3 +23,8 @@ val hover_content
   :  type_text:string
   -> provenance:string
   -> Gpuio.Text_content.t Core.Or_error.t
+
+(** Map bundled grammar roles to the same native palette as other Studio sources. *)
+val bundled
+  :  Bundled_textmate.Span.t list
+  -> Gpuio.Editor_document.Highlight.Spans.t option
