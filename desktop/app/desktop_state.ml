@@ -367,6 +367,18 @@ let library_sidebar t =
   | _ -> Desktop_sidebar.clear t.sidebar
 ;;
 
+let rollup_sidebar t =
+  match t.embedded_catalog, Windows.current t.windows with
+  | Some (_, authority), Some window ->
+    let current () =
+      Route.equal t.route Library
+      && Windows.is_current t.windows window
+      && Option.is_some (rollup_view t)
+    in
+    mount_sidebar t This_mac (Library_service.Scope.restrict authority ~current)
+  | _ -> Desktop_sidebar.clear t.sidebar
+;;
+
 let show_local_library ?search ?restore ?workspace t host =
   let source = Local_host.source host in
   Library_browser.select_host
@@ -535,7 +547,7 @@ let show_rollup t view =
   match rollup_view t with
   | Some view ->
     Library_browser.hide t.library;
-    Desktop_sidebar.clear t.sidebar;
+    rollup_sidebar t;
     Rollup.enter (rollup t) view;
     refresh_library_hosts t
   | None ->
@@ -559,7 +571,7 @@ let catalog_sources_changed t =
       if not (Rollup.selected (rollup t) view)
       then (
         Library_browser.hide t.library;
-        Desktop_sidebar.clear t.sidebar;
+        rollup_sidebar t;
         Rollup.enter (rollup t) view)
     | None ->
       (match Library_hosts.selection t.library_hosts with
