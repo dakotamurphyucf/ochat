@@ -29,16 +29,15 @@ let with_installed_observation ?previous ~clock connection f =
       F.require
         (Result.is_error (C.claim_notifications connection))
         "A second physical Studio reader was permitted";
-      let (), value =
-        Eio.Fiber.both
-          (fun () ->
-             Services.observe binding ~clock ~changed:(fun () -> Int.incr changes) |> F.ok)
-          (fun () ->
-             Exn.protect
-               ~finally:(fun () -> Services.retire binding)
-               ~f:(fun () -> f binding))
-      in
-      Ok (binding, testing, repl, value))
+      let action, finish = Eio.Promise.create () in
+      Eio.Fiber.both
+        (fun () ->
+           Services.observe binding ~clock ~changed:(fun () -> Int.incr changes) |> F.ok)
+        (fun () ->
+           Exn.protect
+             ~finally:(fun () -> Services.retire binding)
+             ~f:(fun () -> Eio.Promise.resolve finish (f binding)));
+      Ok (binding, testing, repl, Eio.Promise.await action))
     |> F.ok
   in
   F.require (!changes > 0) "The installed reader did not publish a snapshot wake";
@@ -400,7 +399,7 @@ let verify_shared_observation ~env ~root ~clock host =
         F.require
           (Repl.Task.active task
            && Service.retains_capture testing capture
-           && Services.blocks_replacement binding)
+           && Services.testing_blocks_replacement binding)
           "Testing and the explicit REPL Task did not overlap on the admitted connection";
         let retired, mark_retired = Eio.Promise.create () in
         Eio.Time.with_timeout_exn clock 12. (fun () ->
@@ -447,7 +446,7 @@ let verify_shared_observation ~env ~root ~clock host =
                in
                await_task ()));
         F.require
-          (not (Services.blocks_replacement binding))
+          (not (Services.testing_blocks_replacement binding))
           "Settled work still blocked retiring the original binding";
         Run_capture.close replacement |> F.ok;
         testing, repl, capture)
@@ -465,6 +464,84 @@ let verify_shared_observation ~env ~root ~clock host =
           repl_action repl (Close (repl_instance repl)))
       in
       ()))
+;;
+
+let verify_held_repl_reply ~env ~root ~clock host =
+  let module C = Agent_client.Connection in
+  let module W = P.Developer_repl_wire in
+  let submitted, mark_submitted = Eio.Promise.create () in
+  let never, _ = Eio.Promise.create () in
+  let after_repl (request : W.Request.t) (response : W.Response.t) =
+    match request, response with
+    | Submit request, Submit receipt ->
+      Eio.Promise.resolve mark_submitted (W.Submit.key request, receipt);
+      Eio.Promise.await never
+    | _ -> Ok ()
+  in
+  Eio.Time.with_timeout_exn clock 12. (fun () ->
+    Eio.Switch.run (fun sw ->
+      F.with_connection ~repl:true ~after_repl host (fun original ->
+        let completed, complete = Eio.Promise.create () in
+        let previous, service =
+          with_installed_observation ~clock original (fun binding ->
+            let service = Services.repl binding |> Option.value_exn in
+            let capture = prepare_saved ~env ~root binding in
+            repl_action service (Create (repl_selection capture));
+            Run_capture.close capture |> F.ok;
+            Eio.Fiber.fork ~sw (fun () ->
+              let result =
+                Services.perform_repl
+                  binding
+                  ~service
+                  ~current:(fun () -> true)
+                  ~admit:(fun () -> true)
+                  ~verify:(fun () -> Ok ())
+                  (Submit { instance = repl_instance service; source = "40 + 2" })
+              in
+              Eio.Promise.resolve complete result);
+            ignore (Eio.Promise.await submitted : P.Idempotency_key.t * W.Submission.t);
+            service)
+        in
+        (* The held reply has reached the actual dispatcher, but cannot return
+           through the old transport. Close and readmit immediately. *)
+        C.close original;
+        F.with_connection ~repl:true host (fun fresh ->
+          ignore
+            (with_installed_observation ~previous ~clock fresh (fun binding ->
+               let key, receipt = Eio.Promise.await submitted in
+               (match Eio.Promise.await completed with
+                | Error { P.Error.code = Interrupted; _ } -> ()
+                | _ -> failwith "The retired local REPL waiter was not interrupted");
+               F.require
+                 (Option.exists (Services.repl binding) ~f:(phys_equal service)
+                  && Repl.can_retry service)
+                 "Immediate reconnect lost the original pending REPL call";
+               F.require
+                 (List.is_empty
+                    (Repl_transcript.entries
+                       (Repl.Snapshot.transcript (Repl.snapshot service))))
+                 "Reconnect implicitly retried or projected the lost Submit";
+               (match Repl.retry service |> F.ok with
+                | Statement { clear_draft = true } -> ()
+                | _ -> failwith "Explicit same-key reconciliation did not finish");
+               let entry =
+                 Repl_transcript.entries
+                   (Repl.Snapshot.transcript (Repl.snapshot service))
+                 |> List.hd_exn
+               in
+               F.require
+                 (P.Idempotency_key.equal (Repl_transcript.Entry.key entry) key
+                  && W.Wire_id.Revision.equal
+                       (Repl.Instance.revision (repl_instance service))
+                       (W.Submission.revision receipt)
+                  && List.exists (Repl_transcript.Entry.output entry) ~f:(function
+                    | Value { value = Some "42"; _ } -> true
+                    | _ -> false))
+                 "The exact held evaluation did not reconcile to its original receipt";
+               repl_action service (Close (repl_instance service)))
+             : Services.t * unit)))));
+  printf
+    "OCH-872 verified held REPL reply, immediate reconnect, and original-key recovery\n%!"
 ;;
 
 let verify_independent_repl ~env ~root ~clock host =
@@ -505,7 +582,32 @@ let verify_publication_custody ~env ~root ~clock host =
   let module A = Agent_client.Authoring in
   let module C = Agent_client.Connection in
   let module Inbox = Gpuio_eio.Inbox in
+  let module W = P.Developer_repl_wire in
   let drop = ref false in
+  let drop_testing_capabilities = ref false in
+  let drop_repl_revision = ref false in
+  let unavailable =
+    Error
+      (P.Error.create
+         Resource_limit
+         ~message:"Fixture interrupted a recovery read"
+         ~retryable:true
+         ())
+  in
+  let after_developer (request : P.Developer_wire.Request.t) =
+    match request with
+    | Capabilities when !drop_testing_capabilities ->
+      drop_testing_capabilities := false;
+      unavailable
+    | _ -> Ok ()
+  in
+  let after_repl (request : W.Request.t) _ =
+    match request with
+    | Complete _ when !drop_repl_revision ->
+      drop_repl_revision := false;
+      unavailable
+    | _ -> Ok ()
+  in
   let published =
     with_local_project ~env ~root (fun files declaration ->
       Studio_portable_project.capture
@@ -538,7 +640,8 @@ let verify_publication_custody ~env ~root ~clock host =
     in
     Runtime.with_borrowed
       ~authority
-      ~connect:(fun () -> Ok (F.open_connection ~lose_first_submit:drop host))
+      ~connect:(fun () ->
+        Ok (F.open_connection ~lose_first_submit:drop ~after_developer ~after_repl host))
       ~f:(fun runtime ->
         Eio.Switch.run (fun sw ->
           let inbox = Inbox.create ~capacity:32 () in
@@ -585,30 +688,26 @@ let verify_publication_custody ~env ~root ~clock host =
                 Effect.Expert.handle (Owner.open_published owner ~approval_epoch ~current);
                 wait_until (fun () -> not (view ()).busy);
                 match Owner.execution_capture owner ~approval_epoch with
-                | Some (binding, capture) ->
-                  let service = Services.testing binding |> Option.value_exn in
-                  Services.connection binding, service, capture
+                | Some (binding, capture) -> binding, capture
                 | None ->
                   failwith
                     (Option.value
                        (view ()).message
                        ~default:"No Testing binding after bundle open")
               in
-              let _, service, capture =
+              let binding, capture =
                 ignore
                   (publish published ~verify_saved:(fun () -> Ok ()) |> published_id
                    : P.Id.Authoring_bundle.t);
                 open_bundle ()
               in
+              let service = Services.testing binding |> Option.value_exn in
               let summary = Run_capture.summary capture in
               let submit_fixture connection capture =
                 let plan =
                   IO.fixture connection {|{"input":"published fixture"}|} |> F.ok
                 in
                 Service.submit service ~capture plan
-              in
-              let binding, _ =
-                Owner.execution_capture owner ~approval_epoch |> Option.value_exn
               in
               let connection = Services.connection binding in
               let repl = Services.repl binding |> Option.value_exn in
@@ -618,7 +717,7 @@ let verify_publication_custody ~env ~root ~clock host =
                    summary
                    (Repl.Instance.captured (repl_instance repl)))
                 "The published REPL Create did not use the selected immutable capture";
-              repl_action repl (Close (repl_instance repl));
+              let original_repl = Repl.Instance.wire (repl_instance repl) in
               submit_fixture connection capture |> F.ok;
               ignore
                 (F.await_receipt ~clock service Fixture_run
@@ -635,7 +734,7 @@ let verify_publication_custody ~env ~root ~clock host =
                   (not (verified ()).can_check)
                   "Check remained enabled during a pending Fixture"
               in
-              let recover connection =
+              let recover connection ~testing_fault =
                 let lookup =
                   match Service.Snapshot.activity (Service.snapshot service) with
                   | Submission_unknown { attempt; _ } -> Service.Attempt.lookup attempt
@@ -644,10 +743,31 @@ let verify_publication_custody ~env ~root ~clock host =
                 C.close connection;
                 wait_until (fun () ->
                   not (Service.Snapshot.online (Service.snapshot service)));
-                let next, owner_service, rebound = open_bundle () in
+                if testing_fault
+                then drop_testing_capabilities := true
+                else drop_repl_revision := true;
+                let binding, rebound = open_bundle () in
+                let next = Services.connection binding in
                 F.require
-                  (phys_equal service owner_service
-                   && Run_capture.Summary.equal summary (Run_capture.summary rebound))
+                  ((not (!drop_testing_capabilities || !drop_repl_revision))
+                   &&
+                   if testing_fault
+                   then
+                     Option.is_none (Services.testing binding)
+                     && Option.exists (Services.repl binding) ~f:(phys_equal repl)
+                   else
+                     Option.exists (Services.testing binding) ~f:(phys_equal service)
+                     && Option.is_none (Services.repl binding))
+                  "One transient recovery read suppressed the independently admitted role";
+                let repaired, checked = open_bundle () in
+                F.require
+                  (phys_equal repaired binding
+                   && Run_capture.equal rebound checked
+                   && Option.exists (Services.testing repaired) ~f:(phys_equal service)
+                   && Option.exists (Services.repl repaired) ~f:(phys_equal repl))
+                  "Explicit same-receipt recovery changed the binding or lost its role";
+                F.require
+                  (Run_capture.Summary.equal summary (Run_capture.summary rebound))
                   "Reopening switched to the newer published capture or discarded the \
                    original Testing service";
                 Service.read_original service lookup |> F.ok;
@@ -684,7 +804,7 @@ let verify_publication_custody ~env ~root ~clock host =
                  && not (Owner.can_review owner ~independent:false))
                 "Review eligibility let a newer source replace a Testing operation \
                  admitted during verification";
-              let connection, rebound = recover connection in
+              let connection, rebound = recover connection ~testing_fault:false in
               let candidate_id =
                 publish candidate ~verify_saved:(fun () -> Ok ()) |> published_id
               in
@@ -696,14 +816,50 @@ let verify_publication_custody ~env ~root ~clock host =
                 (not (Owner.can_open_published owner ~approval_epoch))
                 "An online pending Testing operation allowed a different publication to \
                  open";
-              ignore (recover connection : C.t * Run_capture.t);
-              let _, _, newer = open_bundle () in
+              let _, _ = recover connection ~testing_fault:true in
+              let current, _ =
+                Owner.execution_capture owner ~approval_epoch |> Option.value_exn
+              in
+              let next, newer = open_bundle () in
+              F.require
+                (phys_equal next current
+                 && Option.exists (Services.repl next) ~f:(phys_equal repl))
+                "Opening a newer publication replaced its live original REPL or binding";
               F.require
                 (Run_capture.Source.equal
                    (Run_capture.summary newer).source
                    (Published candidate_id))
                 "The newer bundle could not open after the older Testing operation \
-                 settled"))))
+                 settled";
+              F.require
+                (Result.is_error (Repl.perform repl (Create (repl_selection newer))))
+                "Selecting B allowed its Create while the original console was live";
+              repl_action repl (Reset (repl_instance repl));
+              let reset = Repl.Instance.wire (repl_instance repl) in
+              F.require
+                (W.Wire_id.Instance.equal
+                   (W.View.instance original_repl)
+                   (W.View.instance reset)
+                 && (not
+                       (W.Wire_id.Epoch.equal
+                          (W.View.epoch original_repl)
+                          (W.View.epoch reset)))
+                 && Chatml_source.Digest.equal
+                      (W.View.capture_fingerprint original_repl)
+                      (W.View.capture_fingerprint reset))
+                "Reset on selection B did not retain the original A console and capture";
+              repl_action repl (Close (repl_instance repl));
+              repl_action repl (Create (repl_selection newer));
+              F.require
+                (Run_capture.Summary.equal
+                   (Run_capture.summary newer)
+                   (Repl.Instance.captured (repl_instance repl)))
+                "Explicit Close did not allow Create on selected B";
+              repl_action repl (Close (repl_instance repl));
+              printf
+                "OCH-872 verified same-receipt service repair and A-console continuity \
+                 across B\n\
+                 %!"))))
 ;;
 
 let verify ~root =
@@ -725,6 +881,7 @@ let verify ~root =
         ~uploaded_testing:true
         (fun host ->
            verify_shared_observation ~env ~root:granted ~clock host;
+           verify_held_repl_reply ~env ~root:granted ~clock host;
            F.with_connection host (fun connection ->
              let _, (service, capture) =
                with_installed_observation ~clock connection (fun binding ->

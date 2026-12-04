@@ -241,6 +241,17 @@ let await_after t previous =
   if phys_equal t.snapshot previous then Eio.Promise.await (fst t.changed)
 ;;
 
+let rec await_retired_request t =
+  match t.state with
+  | Idle | Pending _ -> Ok ()
+  | In_flight _ ->
+    if Option.is_some (Connection.initialization t.endpoint.connection)
+    then Error (unavailable "The original REPL connection has not closed")
+    else (
+      await_after t (snapshot t);
+      await_retired_request t)
+;;
+
 let current t = t.snapshot.online && Endpoint.current t.endpoint
 
 let withhold t =
@@ -421,11 +432,13 @@ let blocks_replacement t =
   | Idle -> List.exists t.snapshot.tasks ~f:Task.active
 ;;
 
+let owns_console t = Option.is_some t.snapshot.instance || blocks_replacement t
+
 let retains_capture t capture =
   match t.state with
   | Idle -> false
   | In_flight call | Pending call ->
-    Option.exists (Call.capture call) ~f:(Capture.Summary.equal (Capture.summary capture))
+    Option.exists (Call.capture call) ~f:(Capture.equal capture)
 ;;
 
 let limits (endpoint : Endpoint.t) =
@@ -478,7 +491,7 @@ let build t action =
           ~requested_execution:None
           ~requested_max_output_bytes:None
       in
-      Call.create ~capture request)
+      Call.create ~capture:selection.capture request)
   | Submit { instance; source } ->
     let%bind active = live t in
     if not (Instance.equal active instance)

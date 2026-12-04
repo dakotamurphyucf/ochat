@@ -113,6 +113,10 @@ val reconnect
 
 val disconnected : t -> connection:Agent_client.Connection.t -> unit
 
+(** After physical closure, join the old local request waiter before attempting
+    to adopt its pending ledger. No request is resent by this wait. *)
+val await_retired_request : t -> (unit, Protocol.Error.t) result
+
 val open_capture
   :  t
   -> request:Protocol.Authoring.Context.Open_request.t
@@ -132,6 +136,10 @@ val close_supported : t -> bool
 val can_retry : t -> bool
 val can_create : t -> bool
 val blocks_replacement : t -> bool
+
+(** Includes an idle or withheld evaluator, and a Create with uncertain outcome. *)
+val owns_console : t -> bool
+
 val retains_capture : t -> Capture.t -> bool
 
 (** Check admission at the action boundary. Successful Create and Reset bind

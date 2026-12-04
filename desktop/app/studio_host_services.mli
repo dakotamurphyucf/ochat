@@ -24,7 +24,25 @@ val is_current : t -> bool
 val testing : t -> Testing.t option
 val repl : t -> Repl.t option
 val can_prepare : t -> bool
-val blocks_replacement : t -> bool
+val can_retry_testing : t -> bool
+val can_retry_repl : t -> bool
+val can_retry_admission : t -> bool
+
+(** Revalidate missing retained services independently on this exact live
+    connection without disrupting the installed service or replaying a request. *)
+val retry_admission : t -> (unit, Agent_protocol.Error.t) result
+
+val perform_repl
+  :  t
+  -> service:Repl.t
+  -> current:(unit -> bool)
+  -> admit:(unit -> bool)
+  -> verify:(unit -> (unit, Agent_protocol.Error.t) result)
+  -> Repl.Action.t
+  -> (Repl.acknowledgement, Agent_protocol.Error.t) result
+
+val owns_repl : t -> bool
+val testing_blocks_replacement : t -> bool
 val retire : t -> unit
 val await_retired : t -> unit
 

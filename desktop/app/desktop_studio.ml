@@ -114,6 +114,12 @@ type imported =
   ; mutable testing_source : testing_source
   }
 
+type repl_owner =
+  { host : host
+  ; publication : imported option
+  ; service : Repl.t
+  }
+
 type t =
   { app : App.t
   ; clock : float Eio.Time.clock_ty Eio.Time.clock
@@ -128,6 +134,7 @@ type t =
   ; mutable available : Endpoint.t list
   ; mutable hosts : host list
   ; mutable active : host option
+  ; mutable repl_owner : repl_owner option
   ; next_id : unit -> int
   }
 
@@ -154,6 +161,7 @@ let create app ~env =
   ; available = []
   ; hosts = []
   ; active = None
+  ; repl_owner = None
   ; next_id
   }
 ;;
@@ -1323,7 +1331,7 @@ type testing_setup =
   ; notice : string option
   }
 
-let capture_setup (t : t) ~eligible ~can_prepare =
+let capture_setup (t : t) ~eligible ~can_prepare ~can_retry =
   let source_actions = testing_source_actions t in
   let saved_copy =
     Option.bind (Local.view t.local).active ~f:(fun (_, id) ->
@@ -1339,7 +1347,7 @@ let capture_setup (t : t) ~eligible ~can_prepare =
              && Option.equal Int.equal host.services_epoch (Some host.approval_epoch) ->
         if eligible services
         then roots, can_prepare services && not host.busy, false
-        else [], false, false
+        else [], false, can_retry services
       | Unavailable _ | Ready _ -> [], false, true
       | Connecting -> [], false, false
     in
@@ -1378,23 +1386,64 @@ let testing_setup t =
     ~eligible:(fun services -> Option.is_some (online_testing services))
     ~can_prepare:(fun services ->
       Option.exists (online_testing services) ~f:Studio_saved_project.can_prepare)
+    ~can_retry:Services.can_retry_testing
 ;;
 
-let repl_setup t =
+let selected_repl_setup t =
   capture_setup
     t
     ~eligible:(fun services -> Option.is_some (online_repl services))
     ~can_prepare:(fun services -> Option.exists (online_repl services) ~f:Repl.can_create)
+    ~can_retry:Services.can_retry_repl
+;;
+
+let recover_host_services (t : t) host =
+  match host.connection with
+  | Ready (_, _, _, services) when Services.can_retry_admission services ->
+    let current () =
+      host.endpoint.current ()
+      && (not host.suspended)
+      &&
+      match host.connection with
+      | Ready (_, _, _, next) -> phys_equal next services
+      | Connecting | Unavailable _ -> false
+    in
+    if current ()
+    then
+      ignore
+        (Scope.start
+           host.scope
+           ~f:(fun () ->
+             let open Result.Let_syntax in
+             let%bind () = Runtime.verify host.endpoint.runtime in
+             if current ()
+             then Services.retry_admission services
+             else Error (studio_unavailable "The Studio connection changed."))
+           ~on_result:(fun result ->
+             Effect.of_thunk (fun () ->
+               if current ()
+               then (
+                 host.message
+                 <- (match result with
+                     | Ok (Ok ()) -> None
+                     | Ok (Error error) -> Some (read_failed error)
+                     | Error _ -> Some "Studio service recovery was interrupted.");
+                 publish t)))
+         : (_, _) result)
+  | Connecting -> ()
+  | Ready _ | Unavailable _ -> reconnect_host t host
 ;;
 
 let reconnect_testing (t : t) =
   Effect.of_thunk (fun () ->
-    if (testing_setup t).can_reconnect || (repl_setup t).can_reconnect
-    then Option.iter (testing_host t) ~f:(reconnect_host t))
+    if (testing_setup t).can_reconnect
+    then Option.iter (testing_host t) ~f:(recover_host_services t))
 ;;
 
 type capture_access =
   { scope : Scope.t
+  ; host : host
+  ; publication : imported option
   ; services : Services.t
   ; host_name : string
   ; capture : Run.t option
@@ -1407,7 +1456,7 @@ type capture_access =
 let capture_access (t : t) ~open_published ~reconnect =
   let private_error = "The selected runtime has no current Studio authorization." in
   let visit = t.visit_generation in
-  let build host services capture ~capture_reason ~current ~verify_capture =
+  let build host ?publication services capture ~capture_reason ~current ~verify_capture =
     let epoch = host.approval_epoch in
     let current () =
       Int.equal visit t.visit_generation
@@ -1419,6 +1468,8 @@ let capture_access (t : t) ~open_published ~reconnect =
     in
     Ok
       { scope = host.scope
+      ; host
+      ; publication
       ; services
       ; host_name = Endpoint.name host.endpoint
       ; capture
@@ -1447,6 +1498,7 @@ let capture_access (t : t) ~open_published ~reconnect =
         in
         build
           source.host
+          ~publication:source
           services
           (Some run)
           ~capture_reason:"Open a verified published capture."
@@ -1536,51 +1588,195 @@ module Repl_access = struct
     ; current : unit -> bool
     ; verify : unit -> (unit, P.Error.t) result
     ; verify_capture : unit -> (unit, P.Error.t) result
+    ; dispatch : Repl.Action.t -> (Repl.acknowledgement, P.Error.t) result
     }
 
-  let perform t action =
-    let open Result.Let_syntax in
-    let%bind () =
-      if t.current ()
-      then Ok ()
-      else Error (studio_unavailable "The selected REPL changed.")
-    in
-    let%bind () = t.verify () in
-    let%bind () =
-      match action with
-      | Repl.Action.Create selection ->
-        if
-          Option.exists t.capture ~f:(fun capture ->
-            Repl.Selection.uses_capture selection capture)
-        then t.verify_capture ()
-        else Error (studio_unavailable "The selected REPL capture changed.")
-      | Submit _ | Run_task _ | Reset _ | Close _ -> Ok ()
-    in
-    Repl.perform ~admit:t.current t.service action
-  ;;
+  let perform t = t.dispatch
 end
+
+let repl_owner t =
+  Option.filter t.repl_owner ~f:(fun owner -> Repl.owns_console owner.service)
+;;
+
+let repl_owner_current t owner =
+  route_active t.route
+  && (not owner.host.suspended)
+  && owner.host.endpoint.current ()
+  && List.exists t.available ~f:(Endpoint.equal owner.host.endpoint)
+  && Option.exists (repl_owner t) ~f:(phys_equal owner)
+;;
+
+let repl_owner_services owner =
+  let host = owner.host in
+  match owner.publication with
+  | Some source ->
+    Publication.services source.publication ~approval_epoch:host.approval_epoch
+  | None ->
+    if Option.equal Int.equal host.services_epoch (Some host.approval_epoch)
+    then host.services
+    else None
+;;
+
+let repl_setup t =
+  let selected = selected_repl_setup t in
+  let can_reconnect =
+    match repl_owner t with
+    | Some owner ->
+      repl_owner_current t owner
+      &&
+        (match repl_owner_services owner with
+        | None -> true
+        | Some services ->
+          (not (Services.is_current services)) || Services.can_retry_repl services)
+    | None ->
+      (match selected_publication t with
+       | Some (_, source) ->
+         source_available t source
+         && Publication.can_open_published
+              source.publication
+              ~approval_epoch:source.host.approval_epoch
+       | None -> selected.can_reconnect)
+  in
+  { selected with can_reconnect }
+;;
+
+let reconnect_repl t =
+  match repl_owner t with
+  | Some owner when repl_owner_current t owner ->
+    (match owner.publication with
+     | None ->
+       Effect.of_thunk (fun () ->
+         if repl_owner_current t owner then recover_host_services t owner.host)
+     | Some source ->
+       let approval_epoch = owner.host.approval_epoch in
+       let current () =
+         repl_owner_current t owner && Int.equal approval_epoch owner.host.approval_epoch
+       in
+       (match repl_owner_services owner with
+        | Some services when Services.is_current services ->
+          Publication.retry_services source.publication ~approval_epoch ~current
+        | Some _ | None ->
+          Publication.open_published source.publication ~approval_epoch ~current))
+  | Some _ -> Effect.Ignore
+  | None ->
+    (match selected_publication t with
+     | Some _ -> open_published t
+     | None ->
+       Effect.of_thunk (fun () ->
+         if (repl_setup t).can_reconnect
+         then Option.iter (testing_host t) ~f:(recover_host_services t)))
+;;
 
 let repl_access t =
   let open Result.Let_syntax in
-  let%bind access =
+  let selected =
     capture_access
       t
       ~open_published:"Open a verified published capture on its host."
       ~reconnect:"Reconnect the selected runtime to renew Studio access."
   in
-  let%map service =
-    online_repl access.services
-    |> Result.of_option ~error:"The selected runtime has no authorized REPL service."
+  let build
+        ~host
+        ~services
+        ~service
+        ~capture
+        ~capture_reason
+        ~current
+        ~verify
+        ~verify_capture
+        ~admit
+    =
+    let dispatch (action : Repl.Action.t) =
+      let validate () =
+        let%bind () = verify () in
+        match action with
+        | Create selection ->
+          if Option.exists capture ~f:(Repl.Selection.uses_capture selection)
+          then verify_capture ()
+          else Error (studio_unavailable "The selected REPL capture changed.")
+        | Submit _ | Run_task _ | Reset _ | Close _ -> Ok ()
+      in
+      Services.perform_repl
+        services
+        ~service
+        ~current
+        ~verify:validate
+        ~admit:(fun () -> admit action)
+        action
+    in
+    Ok
+      { Repl_access.scope = host.scope
+      ; connection = Services.connection services
+      ; service
+      ; capture
+      ; capture_reason
+      ; current
+      ; verify
+      ; verify_capture
+      ; dispatch
+      }
   in
-  { Repl_access.scope = access.scope
-  ; connection = Services.connection access.services
-  ; service
-  ; capture = access.capture
-  ; capture_reason = access.capture_reason
-  ; current = access.current
-  ; verify = access.verify
-  ; verify_capture = access.verify_capture
-  }
+  match repl_owner t with
+  | Some owner ->
+    let unavailable = "Reconnect the original runtime to recover its REPL." in
+    let host = owner.host in
+    let epoch = host.approval_epoch in
+    let visit = t.visit_generation in
+    let owner_services () =
+      Option.filter (repl_owner_services owner) ~f:(fun services ->
+        Option.exists (online_repl services) ~f:(phys_equal owner.service))
+    in
+    let%bind services = owner_services () |> Result.of_option ~error:unavailable in
+    let current () =
+      Int.equal epoch host.approval_epoch
+      && Int.equal visit t.visit_generation
+      && repl_owner_current t owner
+      && Option.exists (owner_services ()) ~f:(phys_equal services)
+    in
+    if not (current ())
+    then Error unavailable
+    else (
+      let capture =
+        Result.ok selected
+        |> Option.filter ~f:(fun access -> phys_equal access.services services)
+        |> Option.bind ~f:(fun access -> access.capture)
+      in
+      build
+        ~host
+        ~services
+        ~service:owner.service
+        ~capture
+        ~capture_reason:"Close this REPL before opening the selected capture."
+        ~current
+        ~verify:(fun () -> Runtime.verify host.endpoint.runtime)
+        ~verify_capture:(fun () ->
+          Error (studio_unavailable "Close the original REPL first."))
+        ~admit:(function
+          | Create _ -> false
+          | Submit _ | Run_task _ | Reset _ | Close _ -> true))
+  | None ->
+    let%bind access = selected in
+    let%bind service =
+      online_repl access.services
+      |> Result.of_option ~error:"The selected runtime has no authorized REPL service."
+    in
+    let owner = { host = access.host; publication = access.publication; service } in
+    let admit = function
+      | Repl.Action.Create _ when Option.is_none (repl_owner t) ->
+        t.repl_owner <- Some owner;
+        true
+      | Create _ | Submit _ | Run_task _ | Reset _ | Close _ -> false
+    in
+    build
+      ~host:access.host
+      ~services:access.services
+      ~service
+      ~capture:access.capture
+      ~capture_reason:access.capture_reason
+      ~current:access.current
+      ~verify:access.verify
+      ~verify_capture:access.verify_capture
+      ~admit
 ;;
 
 let open_captured t source_id ~on_selected =

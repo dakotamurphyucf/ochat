@@ -28,14 +28,14 @@ type t
 
 val kind : t -> kind
 val target : t -> target option
-val capture : t -> Studio_testing.Run_capture.Summary.t option
+val capture : t -> Studio_testing.Run_capture.t option
 val send : t -> Client.t -> (reply, Protocol.Error.t) result
 val retry : t -> Client.t -> (unit -> (reply, Protocol.Error.t) result) option
 
 (** Retire only the exact observed Close after a definite host rejection. *)
 val abandon_close : t -> Client.t -> (unit, Protocol.Error.t) result option
 
-val create : capture:Studio_testing.Run_capture.Summary.t -> Wire.Create.t -> t
+val create : capture:Studio_testing.Run_capture.t -> Wire.Create.t -> t
 val submit : Wire.Submit.t -> t
 val run_task : view:Wire.View.t -> task:Repl_transcript.Task.t -> Wire.Task_submit.t -> t
 val reset : Wire.Current_epoch.t -> t

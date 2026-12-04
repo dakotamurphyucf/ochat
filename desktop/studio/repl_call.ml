@@ -25,7 +25,7 @@ type target =
 type t =
   { kind : kind
   ; target : target option
-  ; capture : Studio_testing.Run_capture.Summary.t option
+  ; capture : Studio_testing.Run_capture.t option
   ; send : Client.t -> (reply, Protocol.Error.t) result
   ; retry : Client.t -> (unit -> (reply, Protocol.Error.t) result) option
   ; abandon_close : (Client.t -> (unit, Protocol.Error.t) result) option
@@ -69,7 +69,7 @@ let create ~capture request =
     ~pending:(fun pending -> pending.creates)
     ~send:(fun client -> Client.create_instance client request)
     ~retry:Client.retry_create
-    ~project:(fun view -> Created (capture, view))
+    ~project:(fun view -> Created (Studio_testing.Run_capture.summary capture, view))
     ()
 ;;
 

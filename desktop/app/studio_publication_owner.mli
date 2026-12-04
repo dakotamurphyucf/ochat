@@ -69,6 +69,12 @@ val open_published
     Both services retain their pending custody for authorized recovery. *)
 val retire_services : t -> unit
 
+val retry_services
+  :  t
+  -> approval_epoch:int
+  -> current:(unit -> bool)
+  -> unit Bonsai.Effect.t
+
 val dismiss : t -> unit Bonsai.Effect.t
 val verified : t -> approval_epoch:int -> verified option
 
@@ -84,3 +90,7 @@ val execution_capture
   :  t
   -> approval_epoch:int
   -> (Studio_host_services.t * Studio_testing.Run_capture.t) option
+
+(** The current approval's service owner, including a disconnected binding
+    whose original REPL and Testing receipts are still in custody. *)
+val services : t -> approval_epoch:int -> Studio_host_services.t option
