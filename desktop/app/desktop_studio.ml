@@ -1087,13 +1087,14 @@ module Publication_review = struct
     ; visit : int
     ; source : imported
     ; saved : Saved.t
-    ; independent : bool
+    ; approved_epoch : int
+    ; review : Publication.Review.t
     }
 
   let destination t = Endpoint.name t.source.host.endpoint
   let revision t = Saved.fingerprint t.saved
   let member_count t = List.length (Saved.members t.saved)
-  let independent t = t.independent
+  let original_key t = Publication.Review.original_key t.review
 end
 
 let current_import (t : t) =
@@ -1151,25 +1152,41 @@ let review_publication t ~independent =
   let open Option.Let_syntax in
   let%bind id, source = current_import t in
   let%bind () = Option.some_if (source_available t source) () in
-  let%bind () =
-    Option.some_if (Publication.can_review source.publication ~independent) ()
+  let approved_epoch = source.host.approval_epoch in
+  let%bind review =
+    Publication.review source.publication ~approval_epoch:approved_epoch ~independent
   in
   let%bind saved = Local.saved_project t.local id in
   let%map _ = Saved.portable_lock saved in
-  { Publication_review.id; source; saved; independent; visit = t.visit_generation }
+  { Publication_review.id
+  ; source
+  ; saved
+  ; approved_epoch
+  ; review
+  ; visit = t.visit_generation
+  }
+;;
+
+let publication_review_source_current t (review : Publication_review.t) =
+  same_import t ~id:review.id ~source:review.source ~visit:review.visit
+  && Int.equal review.approved_epoch review.source.host.approval_epoch
+  && Option.exists (Local.saved_project t.local review.id) ~f:(phys_equal review.saved)
 ;;
 
 let publication_review_current t (review : Publication_review.t) =
-  same_import t ~id:review.id ~source:review.source ~visit:review.visit
-  && Option.exists (Local.saved_project t.local review.id) ~f:(phys_equal review.saved)
+  publication_review_source_current t review
+  && Publication.review_current
+       review.source.publication
+       review.review
+       ~approval_epoch:review.source.host.approval_epoch
 ;;
 
 let publish_review t (review : Publication_review.t) =
   Publication.publish
     review.source.publication
     review.saved
-    ~independent:review.independent
-    ~current:(fun () -> publication_review_current t review)
+    ~review:review.review
+    ~current:(fun () -> publication_review_source_current t review)
     ~verify_saved:(fun () ->
       Local.verify_saved t.local ~id:review.id ~expected:review.saved)
 ;;
@@ -1181,6 +1198,16 @@ let publication_view t =
       Option.map
         (Publication.view source.publication ~approval_epoch:source.host.approval_epoch)
         ~f:(fun view -> Endpoint.name source.host.endpoint, view)
+    else None)
+;;
+
+let retained_publication_view t =
+  Option.bind (current_import t) ~f:(fun (_, source) ->
+    if source_available t source
+    then
+      Publication.retained_view
+        source.publication
+        ~approval_epoch:source.host.approval_epoch
     else None)
 ;;
 
@@ -1201,8 +1228,11 @@ let publication_action t run =
     if current () then run source.publication ~approval_epoch ~current else Effect.Ignore
 ;;
 
-let check_publication t =
-  publication_action t (fun owner ~approval_epoch:_ -> Publication.check owner)
+let check_publication t = publication_action t Publication.check
+
+let check_retained_publication t key =
+  publication_action t (fun owner ~approval_epoch:_ ->
+    Publication.check_retained owner ~key)
 ;;
 
 let resume_publication t =

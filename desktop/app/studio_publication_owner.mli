@@ -15,6 +15,14 @@ module View : sig
     | Rejected
     | Expired
 
+  type retained =
+    { stage : stage
+    ; key : P.Idempotency_key.t
+    ; revision : Chatml_source.Digest.t
+    ; message : string option
+    ; busy : bool
+    }
+
   type t =
     { stage : stage
     ; revision : Chatml_source.Digest.t
@@ -44,18 +52,36 @@ val create
   -> t
 
 val view : t -> approval_epoch:int -> View.t option
+val retained_view : t -> approval_epoch:int -> View.retained option
 val connection_available : t -> bool
-val can_review : t -> independent:bool -> bool
+
+module Review : sig
+  type t
+
+  val original_key : t -> P.Idempotency_key.t option
+end
+
+(** The choice applies only to this active attempt and approval epoch. *)
+val review : t -> approval_epoch:int -> independent:bool -> Review.t option
+
+val review_current : t -> Review.t -> approval_epoch:int -> bool
 
 val publish
   :  t
   -> Publication.Saved.t
-  -> independent:bool
+  -> review:Review.t
   -> current:(unit -> bool)
   -> verify_saved:(unit -> (unit, string) result)
   -> unit Bonsai.Effect.t
 
-val check : t -> current:(unit -> bool) -> unit Bonsai.Effect.t
+val check : t -> approval_epoch:int -> current:(unit -> bool) -> unit Bonsai.Effect.t
+
+val check_retained
+  :  t
+  -> key:P.Idempotency_key.t
+  -> current:(unit -> bool)
+  -> unit Bonsai.Effect.t
+
 val resume : t -> current:(unit -> bool) -> unit Bonsai.Effect.t
 val can_open_published : t -> approval_epoch:int -> bool
 

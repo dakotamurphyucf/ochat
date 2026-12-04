@@ -253,6 +253,15 @@ disclosing the original receipt. Read Begin does not open another upload or
 restore an expired parent. Once the upload ID is known, use Status to check the
 outcome.
 
+In Studio, **Check status** observes the original request. If Studio can establish
+that it never sent Commit, a fresh check on the same approved runtime may offer
+**Review new publication…**. The review identifies the saved revision,
+destination and earlier request. **Publish standalone revision** confirms a
+separate request with no original session context. An unavailable lookup leaves
+the earlier outcome unknown. **Check original status** remains available for that
+request and never resumes its upload. An unresolved Commit or validation
+continues to block a new publication.
+
 Upload write, publication, bundle read and rebind are independent grants.
 Acceptance of a commit can precede publication; do not execute it merely because
 a commit request returned. Retrying an uncertain chunk/commit uses its original

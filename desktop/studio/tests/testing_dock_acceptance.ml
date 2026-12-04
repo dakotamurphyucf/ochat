@@ -718,12 +718,38 @@ let verify_publication_custody ~env ~root ~clock host =
               let verified () =
                 Owner.verified owner ~approval_epoch |> Option.value_exn
               in
+              let review () =
+                Owner.review owner ~approval_epoch ~independent:false |> Option.value_exn
+              in
               let publish saved ~verify_saved =
                 Effect.Expert.handle
-                  (Owner.publish owner saved ~independent:false ~current ~verify_saved);
+                  (Owner.publish owner saved ~review:(review ()) ~current ~verify_saved);
                 wait_until (fun () -> not (view ()).busy);
                 view ()
               in
+              let withdrawn = review () in
+              F.require
+                (not
+                   (Owner.review_current
+                      owner
+                      withdrawn
+                      ~approval_epoch:(approval_epoch + 1)))
+                "A publication confirmation survived its approval epoch";
+              let selected = ref true in
+              Effect.Expert.handle
+                (Owner.publish
+                   owner
+                   candidate
+                   ~review:withdrawn
+                   ~current:(fun () -> !selected)
+                   ~verify_saved:(fun () ->
+                     selected := false;
+                     Ok ()));
+              wait_until (fun () -> not (view ()).busy);
+              F.require
+                (Option.is_none (view ()).original_key
+                 && not (Owner.can_open_published owner ~approval_epoch))
+                "A changed selection during confirmation admitted publication";
               let published_id ({ stage; message; _ } : Owner.View.t) =
                 match stage with
                 | Published id -> id
@@ -900,7 +926,7 @@ let verify_publication_custody ~env ~root ~clock host =
                 next, rebound
               in
               F.require
-                (Owner.can_review owner ~independent:false)
+                (Option.is_some (Owner.review owner ~approval_epoch ~independent:false))
                 "Second source was not reviewable";
               let raced =
                 publish candidate ~verify_saved:(fun () ->
@@ -912,7 +938,9 @@ let verify_publication_custody ~env ~root ~clock host =
                    String.equal
                    raced.message
                    (Some "Resolve the current Testing operation before publishing.")
-                 && not (Owner.can_review owner ~independent:false))
+                 && not
+                      (Option.is_some
+                         (Owner.review owner ~approval_epoch ~independent:false)))
                 "Review eligibility let a newer source replace a Testing operation \
                  admitted during verification";
               let connection, rebound = recover connection ~testing_fault:false in

@@ -31,6 +31,7 @@ EDITED_ROOT = "let marker = 42\n" + ROOT_BYTES.decode("utf-8")
 EDITED_UTILITY = 'let value = "Saved dependency π"\n'
 NEWER = EDITED_ROOT + "(* newer local draft *)\n"
 BEGIN = "authoring.bundle.begin"
+CHUNK = "authoring.bundle.chunk"
 COMMIT = "authoring.bundle.commit"
 READ_BEGIN = "authoring.bundle.read_begin"
 STATUS = "authoring.bundle.status"
@@ -220,9 +221,14 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind, *, h
              and session.transcript_contains(mac, "new standalone revision"),
              "the separately reviewed standalone authority", child)
         screenshot(mac, path / "publication-expired-parent-review.png", title=TITLE)
-        library.press(mac, child, "Publish revision")
+        library.press(mac, child, "Publish standalone revision")
     else:
         assert before[BEGIN] == before[COMMIT] == 1
+    finish_publish(mac, child, path, screenshot, faults, 2 if lose_begin else 1,
+                   allow_rebind=allow_rebind, host=host)
+
+
+def finish_publish(mac, child, path, screenshot, faults, expected_begins, *, allow_rebind=None, host=HOST):
     for _ in range(4):
         status = wait(lambda: "published" if session.enabled_button(mac, "Open published bundle")
                       else "validating" if session.transcript_contains(mac, "Validating saved revision")
@@ -233,7 +239,7 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind, *, h
         library.press(mac, child, "Check status")
     assert session.enabled_button(mac, "Open published bundle")
     after = faults.counts()
-    assert (after[BEGIN], after[COMMIT]) == (2 if lose_begin else 1, 1), after
+    assert (after[BEGIN], after[COMMIT]) == (expected_begins, 1), after
     screenshot(mac, path / "publication-verified.png", title=TITLE)
     session.set_field(mac, studio.EDITOR, studio.ROLE, NEWER)
     studio.expect_editor(mac, child, NEWER)
@@ -323,6 +329,10 @@ def drive(binary, path, size, endpoint, daemon_root, fixture_binary, faults, all
         screenshot(mac, path / "local-saved.png", title=TITLE)
 
         publish(mac, child, path, screenshot, faults, lose_begin=compact, allow_rebind=allow_rebind)
+        if compact:
+            library.press(mac, child, "Dismiss")
+            wait(lambda: session.enabled_button(mac, "Check original status"),
+                 "the earlier upload remains in read-only recovery after Dismiss", child)
         assert (local / ROOT).read_text() == EDITED_ROOT, "publishing wrote a newer draft to disk"
         assert (local / UTILITY).read_text() == EDITED_UTILITY
         assert (remote / ROOT).read_bytes() == ROOT_BYTES and (remote / UTILITY).read_bytes() == UTILITY_BYTES

@@ -183,16 +183,23 @@ module Publication_review : sig
   val destination : t -> string
   val revision : t -> Chatml_source.Digest.t
   val member_count : t -> int
-  val independent : t -> bool
+  val original_key : t -> Agent_protocol.Idempotency_key.t option
 end
 
 val review_publication : t -> independent:bool -> Publication_review.t option
 val publication_review_current : t -> Publication_review.t -> bool
 val publish_review : t -> Publication_review.t -> unit Bonsai.Effect.t
 val publication_view : t -> (string * Studio_publication_owner.View.t) option
+val retained_publication_view : t -> Studio_publication_owner.View.retained option
 val has_imported_project : t -> bool
 val publication_unavailable : t -> bool
 val check_publication : t -> unit Bonsai.Effect.t
+
+val check_retained_publication
+  :  t
+  -> Agent_protocol.Idempotency_key.t
+  -> unit Bonsai.Effect.t
+
 val resume_publication : t -> unit Bonsai.Effect.t
 val open_published : t -> unit Bonsai.Effect.t
 val dismiss_publication : t -> unit Bonsai.Effect.t
