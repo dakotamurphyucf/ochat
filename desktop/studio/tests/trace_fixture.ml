@@ -417,12 +417,13 @@ let verify_routed host t links =
     List.find_exn links ~f:(fun receipt -> Receipt.equal_kind kind (Receipt.kind receipt))
   in
   F.with_connection ~repl:true host (fun original_repl_connection ->
+    let testing_connection = ref t.connection in
     let repl_connection = ref original_repl_connection in
     let trace =
       Trace.create_routed ~route:(fun receipt ->
         let owner =
           match Receipt.kind receipt with
-          | Check | Fixture | Live -> fun () -> t.connection
+          | Check | Fixture | Live -> fun () -> !testing_connection
           | Statement | Task -> fun () -> !repl_connection
         in
         let connection = owner () in
@@ -445,6 +446,23 @@ let verify_routed host t links =
     in
     Trace.set_receipts trace ~select:(find Fixture) links;
     require_page Fixture;
+    let sequence, _ = source_site { t with trace } in
+    let _, excerpt = Trace.open_source trace ~sequence |> Option.value_exn in
+    Trace.finish_source trace excerpt Historical;
+    F.with_connection ~repl:true host (fun replacement ->
+      testing_connection := replacement;
+      (* The producer's receipt and outcome survive. A render before the
+         receipt-change callback must still withdraw the old cached page. *)
+      let snapshot = Trace.snapshot trace in
+      require
+        (match Trace.Snapshot.status snapshot, Trace.Snapshot.source snapshot with
+         | Unauthorized, Closed -> true
+         | _ -> false)
+        "An unchanged receipt retained a page or excerpt from a superseded connection";
+      Trace.set_receipts trace links;
+      Trace.select_receipt trace (find Fixture);
+      require_page Fixture);
+    testing_connection := t.connection;
     Trace.select_receipt trace (find Statement);
     require_page Statement;
     Trace.select_receipt trace (find Task);
@@ -453,10 +471,7 @@ let verify_routed host t links =
       host
       ~before_capabilities:Fn.id
       ~map_principal:(fun principal ->
-        let scopes =
-          List.filter principal.scopes ~f:(fun scope ->
-            not (Protocol.Scope.equal scope Developer_repl))
-        in
+        let scopes = Set.remove principal.scopes Protocol.Scope.Developer_repl in
         { principal with scopes })
       (fun reduced ->
          repl_connection := reduced;

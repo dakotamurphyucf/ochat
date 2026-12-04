@@ -308,8 +308,7 @@ let component studio ~window ~clock ~files graph =
     let old = Repl.current_placement workspace in
     let destination =
       match panel, old with
-      | Repl, (Editor_tab | Expanded _) -> old
-      | Repl, (Hidden | Docked) -> Placement.Docked
+      | Repl, _ -> Placement.Docked
       | (Problems | Testing | Traces), (Docked | Expanded _) | Traces, Editor_tab ->
         Hidden
       | (Problems | Testing | Traces), Hidden | (Problems | Testing), Editor_tab -> old

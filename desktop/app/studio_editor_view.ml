@@ -686,13 +686,14 @@ let render
               ; Theme.text ~size:11. (Tab.label tab)
               ]))
      @ [ editor ]
-     @ List.filter
-         [ editor_status
-             docs
-             visible_document
-             ~diagnostic:(Option.first_some diagnostic assistance_message)
-         ]
-         ~f:(fun _ -> not repl_active)
+     @ (if repl_active
+        then []
+        else
+          [ editor_status
+              docs
+              visible_document
+              ~diagnostic:(Option.first_some diagnostic assistance_message)
+          ])
      @ tools)
 ;;
 

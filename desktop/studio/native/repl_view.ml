@@ -574,6 +574,7 @@ let status
 
 let render
       ~placement
+      ~focus_request
       ~width
       ~resources
       ~snapshot
@@ -613,6 +614,26 @@ let render
     authorized && Service.Snapshot.online snapshot && is_idle snapshot && not working
   in
   let has_instance = Option.is_some active in
+  let fallback =
+    focus_request > 0
+    && Repl_placement.visible placement
+    && not (has_instance && authorized && Service.Snapshot.online snapshot)
+  in
+  let focus ~name focus view =
+    if focus
+    then
+      View.focus_scope
+        ~key:(key (sprintf "studio-repl-%s-focus-%d" name focus_request))
+        ~style:(style [ Width (Length.percent_exn 100.) ])
+        ~config:(Focus_scope.create ~auto_focus:true ())
+        [ view ]
+    else view
+  in
+  let focus_create = fallback && enabled && create_available in
+  let focus_setup =
+    fallback && (not focus_create) && (not expanded) && Option.is_some setup
+  in
+  let focus_header = fallback && (not focus_create) && not focus_setup in
   let input_size = if expanded then if Float.(width <= 570.) then 14. else 15. else 13. in
   let input_style =
     style
@@ -796,16 +817,19 @@ let render
                            else 10.))
                    ; Gap (px 5.)
                    ]))
-           ([ header
-                ~placement
-                ~compact
-                ~resources
-                ~active
-                ~capture
-                ~host_name
-                ~enabled
-                ~close_enabled:(enabled && close_supported)
-                ~on_action
+           ([ focus
+                ~name:"header"
+                focus_header
+                (header
+                   ~placement
+                   ~compact
+                   ~resources
+                   ~active
+                   ~capture
+                   ~host_name
+                   ~enabled
+                   ~close_enabled:(enabled && close_supported)
+                   ~on_action)
             ; status
                 ~snapshot
                 ~busy:working
@@ -815,8 +839,8 @@ let render
                 ~notice
                 ~on_action
             ]
-            @ Option.to_list setup
-            @ [ body ]
+            @ Option.to_list (Option.map setup ~f:(focus ~name:"setup" focus_setup))
+            @ [ focus ~name:"create" focus_create body ]
             @ continuation
             @ [ wrapped_row ~key:(key "studio-repl-assistance") ~properties:inert detail
               ; composer

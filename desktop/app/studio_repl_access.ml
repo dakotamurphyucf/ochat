@@ -15,6 +15,8 @@ type binding =
 
 type origin =
   { resolve : unit -> binding option
+  ; permits_offline_view : unit -> bool
+  ; host_name : string
   ; can_reconnect : unit -> bool
   ; reconnect : unit -> unit Bonsai.Effect.t
   }
@@ -67,6 +69,14 @@ let create () = { owner = None }
 let owner t = Option.filter t.owner ~f:(fun owner -> Repl.owns_console owner.service)
 let can_reconnect t = Option.map (owner t) ~f:(fun owner -> owner.origin.can_reconnect ())
 let reconnect t = Option.map (owner t) ~f:(fun owner -> owner.origin.reconnect ())
+
+let offline_view t =
+  Option.bind (owner t) ~f:(fun owner ->
+    Option.some_if
+      (owner.origin.permits_offline_view ()
+       && not (Repl.Snapshot.online (Repl.snapshot owner.service)))
+      (owner.service, owner.origin.host_name))
+;;
 
 let original_trace t (access : Access.t) =
   Option.bind (owner t) ~f:(fun owner ->

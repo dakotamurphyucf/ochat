@@ -73,6 +73,7 @@ type local =
 
 type owner =
   { access : unit -> (Access.t, string) result
+  ; offline : unit -> Service.t option
   ; scope : Scope.t
   ; state : local Bonsai.Expert.Var.t
   ; mutable command : Scope.Task.t option
@@ -107,14 +108,17 @@ let reading_anchor local =
   | None, (None | Some _) -> None
 ;;
 
-let snapshot access =
+let snapshot access offline =
   match access () with
   | Ok (current : Access.t) -> Some current.service, Service.snapshot current.service
-  | Error message -> None, Service.Snapshot.unavailable message
+  | Error message ->
+    (match offline () with
+     | Some service -> Some service, Service.snapshot service
+     | None -> None, Service.Snapshot.unavailable message)
 ;;
 
 let refresh owner =
-  let service, snapshot = snapshot owner.access in
+  let service, snapshot = snapshot owner.access owner.offline in
   update owner ~f:(fun local ->
     match
       Service.Snapshot.withheld local.snapshot, Service.Snapshot.withheld snapshot
@@ -516,11 +520,12 @@ let on_editor owner = function
   | Submitted _ | Search_changed _ -> Effect.Ignore
 ;;
 
-let create_workspace ~window ~access ~changes ~observe ~selected graph =
+let create_workspace ~window ~access ~offline ~changes ~observe ~selected graph =
   let scope = App.Window.scope window in
-  let service, snapshot = snapshot access in
+  let service, snapshot = snapshot access offline in
   let owner =
     { access
+    ; offline
     ; scope
     ; state =
         Bonsai.Expert.Var.create
@@ -606,7 +611,14 @@ let create_workspace ~window ~access ~changes ~observe ~selected graph =
   in
   let on_focus =
     let%arr input = input in
-    fun serial -> if serial > 0 then ignore_reply (Input.focus input) else Effect.Ignore
+    fun serial ->
+      let _, snapshot = snapshot owner.access owner.offline in
+      if
+        serial > 0
+        && Service.Snapshot.online snapshot
+        && Option.is_some (Service.Snapshot.instance snapshot)
+      then ignore_reply (Input.focus input)
+      else Effect.Ignore
   in
   Bonsai.Edge.on_change focus_serial ~equal:Int.equal ~callback:on_focus graph;
   let%arr local = local
@@ -626,14 +638,15 @@ let create ~window ~service ~selected graph =
   create_workspace
     ~window
     ~access:(fun () -> Ok access)
+    ~offline:(fun () -> None)
     ~changes:(Bonsai.return 0)
     ~observe:(Some service)
     ~selected
     graph
 ;;
 
-let create_retained ~window ~access ~changes ~selected graph =
-  create_workspace ~window ~access ~changes ~observe:None ~selected graph
+let create_retained ~window ~access ~offline ~changes ~selected graph =
+  create_workspace ~window ~access ~offline ~changes ~observe:None ~selected graph
 ;;
 
 let placement t = t.local.placement
@@ -752,7 +765,7 @@ let tabs t ~source_label ~resources =
 
 let render_console ?capture ?setup ?(trace = fun _ -> None) t ~width ~resources ~host_name
   =
-  let service, snapshot = snapshot t.owner.access in
+  let service, snapshot = snapshot t.owner.access t.owner.offline in
   let retained =
     Option.is_some service && Option.equal phys_equal service t.local.service
   in
@@ -765,6 +778,7 @@ let render_console ?capture ?setup ?(trace = fun _ -> None) t ~width ~resources 
   let service_allows f = Option.exists service ~f in
   Repl_view.render
     ~placement:t.local.placement
+    ~focus_request:t.local.focus_serial
     ~width
     ~resources
     ~snapshot

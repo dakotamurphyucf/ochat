@@ -15,6 +15,8 @@ type binding =
 
 type origin =
   { resolve : unit -> binding option
+  ; permits_offline_view : unit -> bool
+  ; host_name : string
   ; can_reconnect : unit -> bool
   ; reconnect : unit -> unit Bonsai.Effect.t
   }
@@ -64,6 +66,10 @@ type t
 val create : unit -> t
 val can_reconnect : t -> bool option
 val reconnect : t -> unit Bonsai.Effect.t option
+
+(** Local read-only projection for an authorized original console after an
+    ordinary disconnect. No action or fresh grant is exposed here. *)
+val offline_view : t -> (Repl.t * string) option
 
 (** The capture retained at Create admission, resolved on the current
     original binding. Source selection does not replace this closure. *)

@@ -1626,6 +1626,8 @@ let testing_access (t : t) =
 module Repl_access = Console.Access
 
 let repl_origin (t : t) host (publication : imported option) =
+  let admitted_epoch = host.approval_epoch in
+  let host_name = Endpoint.name host.endpoint in
   let available () =
     route_active t.route
     && (not host.suspended)
@@ -1645,7 +1647,7 @@ let repl_origin (t : t) host (publication : imported option) =
     let visit = t.visit_generation in
     Option.map (services ~approval_epoch) ~f:(fun services ->
       { Console.scope = host.scope
-      ; host_name = Endpoint.name host.endpoint
+      ; host_name
       ; services
       ; current =
           (fun () ->
@@ -1677,7 +1679,13 @@ let repl_origin (t : t) host (publication : imported option) =
          | Some _ | None ->
            Publication.open_published source.publication ~approval_epoch ~current))
   in
-  { Console.resolve; can_reconnect; reconnect }
+  { Console.resolve
+  ; permits_offline_view =
+      (fun () -> available () && Int.equal admitted_epoch host.approval_epoch)
+  ; host_name
+  ; can_reconnect
+  ; reconnect
+  }
 ;;
 
 let repl_setup t =
@@ -1708,6 +1716,8 @@ let reconnect_repl t =
          if (repl_setup t).can_reconnect
          then Option.iter (testing_host t) ~f:(recover_host_services t)))
 ;;
+
+let repl_offline t = Console.offline_view t.console
 
 let repl_access t =
   let selected =
