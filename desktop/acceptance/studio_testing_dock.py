@@ -17,6 +17,8 @@ INPUT = "Execution input JSON"
 LAUNCHER = "Search or run a command"
 FIXTURE_INPUT = '{"input":"Studio Testing fixture","fixtures":{"steps":[]}}'
 LIVE_INPUT = '"Studio Testing review only"'
+RECEIPT_ID = re.compile(r"Receipt ([A-Za-z0-9_-]{13,256})")
+CAPTURE_DIGEST = re.compile(r"Captured revision ([0-9a-f]{64})")
 
 
 def prepare_policy(path):
@@ -51,6 +53,42 @@ def runtime_footer(mac, label):
             return False
         _, y, _, height = element_rect(mac, window)
         return visit(window, y + height)
+
+
+def receipt_label(mac, fragment):
+    with session.retained(mac, mac.find(TITLE, fragment, "AXStaticText", contains=True)) as node:
+        if node:
+            return {attribute: (mac.text(node, attribute) or "")[:320]
+                    for attribute in ("AXTitle", "AXValue", "AXDescription", "AXHelp")}
+    return {}
+
+
+def receipt_sheet(mac):
+    def visible_field(fragment, pattern):
+        label = receipt_label(mac, fragment)
+        for attribute in ("AXTitle", "AXValue", "AXDescription"):
+            match = pattern.fullmatch(label.get(attribute, ""))
+            if match:
+                return match[1]
+        return None
+
+    command = visible_field("Receipt ", RECEIPT_ID)
+    basis = visible_field("Captured revision ", CAPTURE_DIGEST)
+    return (command, basis) if command and basis else None
+
+
+def receipt_row(mac, basis):
+    prefix = f"{basis[:12]} · "
+    label = receipt_label(mac, prefix)
+    # AccessKit projects descriptions as AXHelp on macOS. The title/value
+    # contains the short visible label, which must agree with the full ID.
+    help_id = RECEIPT_ID.fullmatch(label.get("AXHelp", ""))
+    if help_id:
+        command = help_id[1]
+        if any(label.get(attribute) == prefix + command[:12]
+               for attribute in ("AXTitle", "AXValue", "AXDescription")):
+            return command
+    return None
 
 
 def exercise(mac, child, output, width, workspace, member, saved_text):
@@ -101,17 +139,17 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
             selector.expect(editor, "normalize", position, len("normalize"))
         assert saved_file.read_bytes() == saved_text.encode("utf-8"), "Testing saved the draft"
 
-    def attributed_text(fragment, pattern):
-        with session.retained(mac, mac.find(TITLE, fragment, "AXStaticText", contains=True)) as node:
-            if node:
-                for attribute in ("AXDescription", "AXValue", "AXTitle"):
-                    match = re.fullmatch(pattern, mac.text(node, attribute) or "")
-                    if match:
-                        return match[1]
-        return None
-
-    def result_id():
-        return attributed_text("Receipt ", r"Receipt ([A-Za-z0-9_-]+)")
+    def wait_receipt(condition, description, *fragments):
+        try:
+            return wait(condition, description, child)
+        except RuntimeError:
+            if child.poll() is None:
+                with suppress(OSError, RuntimeError):
+                    write_json(output / "testing-receipt-ax.json", {
+                        "expected": description,
+                        "labels": {fragment: receipt_label(mac, fragment) for fragment in fragments},
+                    })
+            raise
 
     def sheet_bounds(*actions):
         with session.retained(mac, mac.window(TITLE)) as window:
@@ -159,7 +197,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     studio.focus(mac, child, studio.EDITOR, studio.ROLE)
     library.pointer_press(mac, child, "Run & test")
     focus_mode("Check")
-    assert not result_id(), "Opening Testing unexpectedly ran a command"
+    assert not find(mac, "View receipt", "AXButton"), "Opening Testing unexpectedly ran a Check"
     if not session.field_equals(mac, "Testing source root", "AXPopUpButton", "Root 1"):
         library.choose(mac, child, "Testing source root", "Root 1")
     press("Verify saved capture")
@@ -171,18 +209,20 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     press("Run check")
     wait(lambda: session.enabled_button(mac, "View receipt") and find(mac, "Passed"),
          "the completed Check receipt", child)
-    check_id = wait(result_id, "full accessible Check command identity", child)
     press("View receipt")
-    wait(lambda: find(mac, "Check receipt") and find(mac, f"Receipt {check_id}"),
-         "the opened exact Check receipt", child)
-    basis = wait(lambda: attributed_text("Captured revision ", r"Captured revision ([0-9a-f]{64})"),
-                 "full saved capture digest", child)
+    wait(lambda: find(mac, "Check receipt") and session.enabled_button(mac, "Done"),
+         "the opened Check receipt sheet", child)
+    check_id, basis = wait_receipt(lambda: receipt_sheet(mac), "full receipt and capture in the Check sheet",
+                                   "Receipt ", "Captured revision ")
     sheet_bounds("Cancel", "Done")
     snapshot("check-receipt", capture=basis, receipt=check_id)
     press("Done")
     wait(lambda: focused("View receipt", "AXButton"), "receipt returns to its opener", child)
+    wait_receipt(lambda: receipt_row(mac, basis) == check_id,
+                 "the same Check receipt in the result row and sheet", f"{basis[:12]} · ")
     wait(lambda: find(mac, f"Saved {basis[:12]}") and find(mac, "This Mac")
          and find(mac, "review"), "the receipt matches the named saved capture", child)
+    checkpoint("check-row", capture=basis, receipt=check_id)
 
     library.activate(mac, "Fixture", RADIO)
     press("Configure fixture…")
@@ -207,7 +247,9 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
          and find(mac, "Open Testing"), "the shared Open Testing command", child)
     panel_key(mac, studio.RETURN)
     focus_mode("Fixture")
-    assert session.enabled_button(mac, origin) and result_id() == check_id
+    assert session.enabled_button(mac, origin)
+    wait_receipt(lambda: receipt_row(mac, basis) == check_id,
+                 "the same Check receipt after reopening Testing", f"{basis[:12]} · ")
     expect_draft()
     checkpoint("explicit-openers", mode="Fixture", focus_restored=True, origin=origin)
     snapshot("fixture-ready", mode="Fixture", capture=basis, previous_check=check_id)
@@ -215,13 +257,13 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     press("Run fixture")
 
     def fixture_receipt():
-        receipt = result_id()
+        receipt = receipt_row(mac, basis)
         if receipt and receipt != check_id and find(mac, "Passed"):
-            if find(mac, f"{basis[:12]} · {receipt[:12]}", "AXStaticText"):
-                return receipt
+            return receipt
         return None
 
-    fixture_id = wait(fixture_receipt, "a separate passing Fixture on the same saved capture", child)
+    fixture_id = wait_receipt(fixture_receipt, "a separate passing Fixture on the same saved capture",
+                              f"{basis[:12]} · ")
     reveal(f"{basis[:12]} · {fixture_id[:12]}", "AXStaticText")
     snapshot("fixture-result", mode="Fixture", capture=basis, receipt=fixture_id)
     press("Hide developer panel")
@@ -229,8 +271,8 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
          "collapse Testing without discarding its selection", child)
     expect_draft()
     press("Open developer panel")
-    wait(lambda: selected(mac, "Fixture") and fixture_receipt() == fixture_id,
-         "the exact Fixture receipt survived hiding and reopening", child)
+    wait_receipt(lambda: selected(mac, "Fixture") and fixture_receipt() == fixture_id,
+                 "the exact Fixture receipt survived hiding and reopening", f"{basis[:12]} · ")
 
     # Check the live review on the catalog-authorized pure fixture. No Live is dispatched.
     library.activate(mac, "Live", RADIO)
@@ -255,7 +297,8 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
         library.pointer_press(mac, child, "Cancel")
     wait(lambda: not find(mac, "Run Live", "AXButton")
          and focused("Review Live run", "AXButton"), "Live review dismisses to its opener", child)
-    assert result_id() == fixture_id, "Cancel replaced the existing Fixture receipt"
+    wait_receipt(lambda: receipt_row(mac, basis) == fixture_id,
+                 "the exact Fixture receipt survived Cancel", f"{basis[:12]} · ")
     expect_draft()
     checkpoint("live-dismissal", policy="canceled before dispatch", receipt=fixture_id,
                dismiss="Escape" if width <= 510 else "pointer Cancel")
