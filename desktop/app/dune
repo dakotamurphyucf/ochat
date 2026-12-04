@@ -57,6 +57,7 @@
  (name ochat_desktop_app)
  (wrapped false)
  (modules (:standard \ desktop_drafts desktop_pending_review desktop_history_review desktop_session_pool local_host library_pages ochat_desktop))
+ (private_modules library_aggregate_source library_aggregate_search)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (foreign_stubs (language c) (names provider_browser_stubs))
  (libraries
