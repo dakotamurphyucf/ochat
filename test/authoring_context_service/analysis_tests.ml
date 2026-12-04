@@ -380,7 +380,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
         ~max_items:1
     in
     let expect_error code = function
-      | Error error -> [%test_eq: P.Error.code] error.code code
+      | Error { P.Error.code = actual; _ } -> [%test_eq: P.Error.code] actual code
       | Ok _ -> failwith "unexpected configured-export success"
     in
     expect_error
