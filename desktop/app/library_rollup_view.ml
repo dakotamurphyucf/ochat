@@ -48,10 +48,18 @@ let attention_control ~compact ~resources value on_click =
     Option.value_map amount ~default:"Needs input" ~f:(fun amount ->
       "Needs input · " ^ amount)
   in
+  let accessible_name =
+    let scope = "Needs input across hosts" in
+    match value with
+    | Aggregate.At_least 0 -> scope
+    | Complete 1 -> scope ^ ", 1 pending request"
+    | Complete total -> sprintf "%s, %d pending requests" scope total
+    | At_least total -> sprintf "%s, %d or more pending requests" scope total
+  in
   View.button_with_content
     ~key:(key "needs-input-toolbar")
     ~style:base
-    ~accessible_name:name
+    ~accessible_name
     ~on_click
     (View.row
        ~style:(style [ Gap (px 5.); Align_items Center ])

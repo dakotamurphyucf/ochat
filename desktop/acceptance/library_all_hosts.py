@@ -5,7 +5,7 @@ import json
 from borrowed_conversation import write_credential
 from command_center import APPROVAL, PRINCIPAL, TOOL
 from conversation_input import provider_requests, request_users
-from library import choose, choose_session, in_sidebar, press
+from library import activate, choose, choose_session, in_sidebar, press
 from loopback_link import interruptible_link
 import runtime_hosts
 import session
@@ -16,7 +16,8 @@ ALPHA = "Alpha catalog fixture"
 BETA = "Beta catalog fixture"
 COLLISION = "Review the shared catalog"
 LAUNCHER = "Search or run a command"
-ATTENTION = "Needs input"
+GLOBAL_ATTENTION = "Needs input across hosts"
+LOCAL_NEEDS_INPUT = "Needs input"
 ALPHA_APPROVAL = APPROVAL + " Verify Alpha’s exact occurrence."
 BETA_APPROVAL = APPROVAL + " This is Beta’s private request."
 FRONTIER_LAST = "library-attention-frontier-21"
@@ -112,6 +113,13 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
         def contains(text):
             return session.transcript_contains(mac, text)
 
+        def global_attention_visible():
+            # Match both count variants of the shell action as well as its uncounted name.
+            with session.retained(
+                mac, mac.find(TITLE, GLOBAL_ATTENTION, "AXButton", contains=True)
+            ) as button:
+                return bool(button)
+
         def capture(name):
             windows[name] = list(window_dimensions(mac))
             screenshot(mac, run / f"{name}.png", title=TITLE)
@@ -168,12 +176,15 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             enter_library(BETA, "Search this runtime")
             wait(lambda: enabled(COLLISION) and contains("Work active"),
                  "named restricted Library projects the pending turn as active work")
-            assert not enabled("Review request") and not enabled(ATTENTION)
+            assert session.find(mac, LOCAL_NEEDS_INPUT, "AXButton")
+            assert not session.find(mac, "Review request", "AXButton")
+            assert not global_attention_visible()
             capture("restricted-named-pending")
             enter_library("All hosts", "Search all hosts")
             wait(lambda: enabled(f"{COLLISION} · {ALPHA}") and enabled(f"{COLLISION} · {BETA}"),
                  "both exact named sources in All hosts")
-            wait(lambda: contains("Work active") and not enabled("Review request"),
+            wait(lambda: contains("Work active")
+                 and not session.find(mac, "Review request", "AXButton"),
                  "aggregate Library uses the same restricted activity projection")
             capture("all-hosts")
             press(mac, child, LAUNCHER)
@@ -195,9 +206,9 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             frontier = json.loads(frontier_path.read_text())
 
             enter_library(BETA, "Search this runtime")
-            wait(lambda: enabled(ATTENTION),
+            wait(lambda: enabled(GLOBAL_ATTENTION),
                  "global attention remains reachable without a known visible pending count")
-            press(mac, child, ATTENTION)
+            activate(mac, GLOBAL_ATTENTION)
             wait(lambda: session.find(mac, "Search pending requests", "AXTextField")
                  and enabled("Next")
                  and contains("No pending requests observed in this page.")
@@ -206,7 +217,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  and contains(f"{BETA} · This account cannot view pending requests."),
                  "the first two Alpha pages have no pending row and Beta’s offer is withheld")
             capture("needs-input-incomplete")
-            assert not enabled(ATTENTION)
+            assert not global_attention_visible()
             press(mac, child, "Next")
             wait(lambda: enabled(f"{COLLISION} · {ALPHA}")
                  and not enabled(f"{COLLISION} · {BETA}"),
