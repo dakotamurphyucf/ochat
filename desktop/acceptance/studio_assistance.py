@@ -156,13 +156,21 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     hover_type = "fun(json) -> string"
     wait(lambda: belongs(hover_type, contains=True), "checked pointer hover", child)
     screenshot(mac, output / "hover.png", title=TITLE)
-    x, y, card_width, card_height = geometry(hover_type, contains=True)
-    panel_point = x + min(12, card_width / 2), y + card_height / 2
-    for step in range(1, 7):
-        target = tuple(a + (b - a) * step / 6 for a, b in zip(symbol_point, panel_point))
+    x, y, card_width, card_height = geometry("Hover information")
+    source_x, source_y = symbol_point
+    assert x < source_x < x + card_width, "hover panel must overlap its source"
+    # Cross the gap over the active occurrence. A diagonal to the far edge of
+    # a compact panel can cross other symbols before ever reaching the card.
+    inside_y = y + card_height / 2
+    for step in range(1, 13):
+        target = source_x, source_y + (inside_y - source_y) * step / 12
+        mouse.check_owner(target)
         mouse.send(5, target)
-        sleep(.038)
-    assert belongs(hover_type, contains=True), "hover disappeared entering its panel"
+        assert belongs(hover_type, contains=True), "hover disappeared crossing its source-to-panel gap"
+    inside = x + min(12, card_width / 2), inside_y
+    mouse.check_owner(inside)
+    mouse.send(5, inside)
+    assert belongs(hover_type, contains=True), "hover disappeared inside its panel"
     expect_editor_focus()
     selected("", start + 3, 0)
     panel_key(mac, KEY_ESCAPE)

@@ -40,7 +40,10 @@ let quick_fix_style =
 
 let describe_error (error : Agent_protocol.Error.t) =
   match error.code, A.Failure.classify error with
-  | Conflict, _ -> "The saved source changed. Reopen it to refresh analysis."
+  | Conflict, Stale_source -> "The source revision used for analysis is out of date."
+  | Conflict, Stale_context | Lease_stale, Context_lease_stale ->
+    "The host analysis context is out of date."
+  | Conflict, _ -> "The host could not verify the current analysis inputs."
   | _, Unauthorized -> "Analysis is unavailable for this account and source."
   | Resource_limit, _ -> "Analysis limit reached."
   | _, Environment_unavailable -> "Project environment unavailable."
