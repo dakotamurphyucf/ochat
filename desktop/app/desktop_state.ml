@@ -21,6 +21,7 @@ module Library_history = Desktop_library_history
 module Rollup = Desktop_library_rollup
 module Aggregate = Library_aggregate
 module Creation_hosts = Desktop_creation_hosts
+module Workspace_switch = Desktop_workspace_switch
 
 let local_origin = Pool.Origin.embedded
 
@@ -37,6 +38,14 @@ type session_recovery =
 type library_snapshot =
   | Single of Library_browser.snapshot * bool
   | Rollup of Rollup.view * Rollup.snapshot
+
+type catalog_request =
+  { window : App.Window.t
+  ; target : Library_hosts.selection
+  ; search : Library_browser.search_handoff option
+  ; workspace : P.Id.Workspace_definition.t option
+  ; still_current : unit -> bool
+  }
 
 type t =
   { env : Eio_unix.Stdenv.base
@@ -55,9 +64,8 @@ type t =
   ; mutable embedded_catalog : (Local_host.t * Library_service.Scope.t) option
   ; mutable requested_attention : App.Window.t option
   ; library_read_peers : Library_read_peers.t Lazy.t
-  ; mutable requested_catalog :
-      (App.Window.t * Library_hosts.selection * Library_browser.search_handoff option)
-        option
+  ; mutable requested_catalog : catalog_request option
+  ; workspace_switch : Workspace_switch.t
   ; mutable stop_library_observer : (unit -> unit) option
   ; organizer : Library_organizer.t Lazy.t
   ; mutable search_target : (Route.t * P.History.Window_request.anchor) option
@@ -122,6 +130,7 @@ let create ~env ~app ~local_startup =
              ~observe:(fun profile -> Borrowed.observe_approval borrowed ~profile)
              ~changed:(fun () -> publish t))
     ; requested_catalog = None
+    ; workspace_switch = Workspace_switch.create ()
     ; stop_library_observer = None
     ; organizer =
         lazy
@@ -601,9 +610,12 @@ let catalog_sources_changed t =
        | Named _ -> ()))
 ;;
 
-let select_catalog ?search ?workspace t target =
+let select_catalog ?search ?workspace ?(still_current = fun () -> true) t target =
   Effect.of_thunk (fun () ->
-    if Route.equal t.route Library && Option.is_some (Windows.current t.windows)
+    if
+      still_current ()
+      && Route.equal t.route Library
+      && Option.is_some (Windows.current t.windows)
     then (
       t.rollup_view <- None;
       Rollup.leave (rollup t);
@@ -723,7 +735,14 @@ let browse_catalog_from_hosts t ~window ~navigate selection =
     (Effect.of_thunk (fun () ->
        if Windows.is_current t.windows window && Route.equal t.route Runtime_hosts
        then (
-         t.requested_catalog <- Some (window, selection, None);
+         t.requested_catalog
+         <- Some
+              { window
+              ; target = selection
+              ; search = None
+              ; workspace = None
+              ; still_current = (fun () -> true)
+              };
          (* Do not present the previous catalog while the new route mounts. *)
          Library_browser.clear t.library;
          true)
@@ -2370,15 +2389,17 @@ let search_rollup t ~window ~visit view term =
     then Rollup.submit (rollup t) view term)
 ;;
 
-let launcher_catalog t ~window ~hosts route =
-  let module Authority = Library_service.Scope in
-  let open Option.Let_syntax in
+let catalog_route_current t ~window route =
   let epoch = Pool.Selection.capture t.route_epoch in
-  let current () =
+  fun () ->
     Windows.is_current t.windows window
     && Route.equal t.route route
     && Pool.Selection.is_current t.route_epoch epoch
-  in
+;;
+
+let single_catalog t ~hosts ~current (route : Route.t) =
+  let module Authority = Library_service.Scope in
+  let open Option.Let_syntax in
   let local () =
     let%map host = t.host in
     let current () = current () && same host t.host in
@@ -2398,6 +2419,58 @@ let launcher_catalog t ~window ~hosts route =
         ~workspace_id:workspace
         ~archive:Active )
   in
+  match route with
+  | Library ->
+    let%map authority, query = Library_browser.launcher_catalog t.library in
+    Library_hosts.selection t.library_hosts, Authority.restrict authority ~current, query
+  | Conversation reference | Selected_conversation { reference; _ } ->
+    let%bind mounted = active t reference in
+    let%bind session, _ = Desktop_session.current (Conversation.local mounted) in
+    let%bind selection = Desktop_sidebar.selection t.sidebar in
+    let%map sidebar = Library_browser.authority (Desktop_sidebar.browser t.sidebar) in
+    let current () =
+      current ()
+      && current_session t mounted
+      && Conversation.current mounted
+      && Option.exists (Conversation.generation mounted) ~f:(Int.equal session.generation)
+    in
+    ordinary
+      ?workspace:(Library_service.original_workspace_id session)
+      (selection, Authority.restrict sidebar ~current)
+  | Runtime_hosts ->
+    (match Desktop_hosts.selection hosts with
+     | This_mac ->
+       let%map selection, scope = local () in
+       ordinary
+         ( selection
+         , Authority.restrict scope ~current:(fun () ->
+             match Desktop_hosts.selection hosts with
+             | This_mac -> true
+             | Named _ -> false) )
+     | Named _ ->
+       let%map verified = Desktop_hosts.verified hosts in
+       ordinary
+         (named (Desktop_hosts.verified_profile verified) ~selected:(fun () ->
+            Desktop_hosts.verified_current verified)))
+  | Studio { origin } ->
+    let%map selection, authority, workspace =
+      Desktop_launcher_origin.studio
+        t.studio
+        ~origin
+        ~local
+        ~named
+        ~host:(fun () -> t.host)
+        ~borrowed:t.borrowed
+        ~approval_readable:(fun () -> t.borrowed_approval_readable)
+        ~session:(studio_origin_session t)
+    in
+    ordinary ?workspace (selection, authority)
+;;
+
+let launcher_catalog t ~window ~hosts route =
+  let module Authority = Library_service.Scope in
+  let open Option.Let_syntax in
+  let current = catalog_route_current t ~window route in
   let%bind () = Option.some_if (current ()) () in
   let embedded_workspace = workspace t in
   match route, rollup_view t with
@@ -2413,58 +2486,7 @@ let launcher_catalog t ~window ~hosts route =
     in
     Some { Desktop_launcher_origin.catalog = All_hosts origin; embedded_workspace; more }
   | _ ->
-    let%map selection, authority, query =
-      match route with
-      | Library ->
-        let%map authority, query = Library_browser.launcher_catalog t.library in
-        ( Library_hosts.selection t.library_hosts
-        , Authority.restrict authority ~current
-        , query )
-      | Conversation reference | Selected_conversation { reference; _ } ->
-        let%bind mounted = active t reference in
-        let%bind session, _ = Desktop_session.current (Conversation.local mounted) in
-        let%bind selection = Desktop_sidebar.selection t.sidebar in
-        let%map sidebar = Library_browser.authority (Desktop_sidebar.browser t.sidebar) in
-        let current () =
-          current ()
-          && current_session t mounted
-          && Conversation.current mounted
-          && Option.exists
-               (Conversation.generation mounted)
-               ~f:(Int.equal session.generation)
-        in
-        ordinary
-          ?workspace:(Library_service.original_workspace_id session)
-          (selection, Authority.restrict sidebar ~current)
-      | Runtime_hosts ->
-        (match Desktop_hosts.selection hosts with
-         | This_mac ->
-           let%map selection, scope = local () in
-           ordinary
-             ( selection
-             , Authority.restrict scope ~current:(fun () ->
-                 match Desktop_hosts.selection hosts with
-                 | This_mac -> true
-                 | Named _ -> false) )
-         | Named _ ->
-           let%map verified = Desktop_hosts.verified hosts in
-           ordinary
-             (named (Desktop_hosts.verified_profile verified) ~selected:(fun () ->
-                Desktop_hosts.verified_current verified)))
-      | Studio { origin } ->
-        let%map selection, authority, workspace =
-          Desktop_launcher_origin.studio
-            t.studio
-            ~origin
-            ~local
-            ~named
-            ~host:(fun () -> t.host)
-            ~borrowed:t.borrowed
-            ~approval_readable:(fun () -> t.borrowed_approval_readable)
-            ~session:(studio_origin_session t)
-        in
-        ordinary ?workspace (selection, authority)
-    in
+    let%map selection, authority, query = single_catalog t ~hosts ~current route in
     let more term ~still_selected (context : Workbench.context) =
       let current () = current () && still_selected () in
       Effect.of_thunk (fun () ->
@@ -2485,13 +2507,17 @@ let launcher_catalog t ~window ~hosts route =
                  | _ ->
                    t.requested_catalog
                    <- Some
-                        ( window
-                        , selection
-                        , Some
-                            { Library_browser.from = authority
-                            ; workspace = query.workspace_id
-                            ; term
-                            } );
+                        { window
+                        ; target = selection
+                        ; search =
+                            Some
+                              { Library_browser.from = authority
+                              ; workspace = query.workspace_id
+                              ; term
+                              }
+                        ; workspace = None
+                        ; still_current = (fun () -> true)
+                        };
                    Library_browser.clear t.library;
                    context.navigate Library)
               | _ -> Effect.Ignore))
@@ -2500,6 +2526,104 @@ let launcher_catalog t ~window ~hosts route =
     ; embedded_workspace
     ; more
     }
+;;
+
+let workspace_source t ~window ~hosts (context : Workbench.context) =
+  let module Authority = Library_service.Scope in
+  let open Option.Let_syntax in
+  let route_current = catalog_route_current t ~window context.route in
+  let current () = route_current () && library_visit_current t context.visit_id in
+  let local_legacy host =
+    let source = Local_host.source host in
+    { Library_browser.workspace_name = Local_host.Source.workspace_name source
+    ; agent_name = Local_host.Source.agent_name source
+    }
+  in
+  let%bind target, original, selected, name, authority_for_reset =
+    match context.route, rollup_view t with
+    | Library, Some view ->
+      let%map host, scope = t.embedded_catalog in
+      let known =
+        match view, Rollup.workspace (rollup t) with
+        | Catalog, Embedded_workspace ->
+          Some (Local_host.Source.workspace_name (Local_host.source host))
+        | (Catalog | Attention), _ -> None
+      in
+      Library_hosts.This_mac, scope, None, known, None
+    | Library, None ->
+      let%bind scope = Library_browser.authority t.library in
+      let%map view = Library_browser.view t.library in
+      ( Library_hosts.selection t.library_hosts
+      , scope
+      , Option.map view.workspace ~f:fst
+      , Option.map view.workspace ~f:snd
+      , Some scope )
+    | _, _ ->
+      let%map target, scope, (query : P.Session.List_request.t) =
+        single_catalog t ~hosts ~current context.route
+      in
+      target, scope, query.workspace_id, None, None
+  in
+  let%bind peer, host, legacy, same_runtime =
+    match target with
+    | This_mac ->
+      let%map local = t.host in
+      original, "This Mac", Some (local_legacy local), fun () -> same local t.host
+    | Named profile ->
+      let peers = library_read_peers t in
+      let%bind peer = Library_read_peers.authority peers profile in
+      let%map () = Option.some_if (Authority.same_approval original peer) () in
+      ( peer
+      , Library_hosts.Profile.name profile
+      , None
+      , fun () ->
+          Option.exists (Library_read_peers.authority peers profile) ~f:(phys_equal peer)
+      )
+  in
+  let scope =
+    Authority.restrict peer ~current:(fun () ->
+      current () && Authority.is_current original && same_runtime ())
+  in
+  let%map () = Option.some_if (Authority.is_current scope) () in
+  let select id label =
+    Effect.bind
+      (Effect.of_thunk (fun () ->
+         if not (Authority.is_current scope)
+         then false
+         else if Route.equal context.route Library
+         then (
+           (match authority_for_reset with
+            | Some authority ->
+              Effect.Expert.handle
+                (Library_browser.workspace t.library ~authority (Some (id, label)))
+            | None ->
+              Library_browser.navigate_scope t.library (fun () ->
+                Effect.Expert.handle
+                  (select_catalog ~workspace:id ~still_current:same_runtime t target)));
+           false)
+         else (
+           t.requested_catalog
+           <- Some
+                { window
+                ; target
+                ; search = None
+                ; workspace = Some id
+                ; still_current = same_runtime
+                };
+           true)))
+      ~f:(fun admitted -> if admitted then context.navigate Library else Effect.Ignore)
+  in
+  { Workspace_switch.scope; host; selected; known_name = name; legacy; select }
+;;
+
+let workspace_picker t ~window ~hosts ~resources (context : Workbench.context) =
+  Workspace_switch.render
+    t.workspace_switch
+    ~app_scope:(App.Window.scope window)
+    ~resources
+    ~layout:context.layout
+    ~source:(workspace_source t ~window ~hosts context)
+    ~changed:(fun () -> publish t)
 ;;
 
 let open_fresh_run t ~window parent (receipt : P.Fresh_run.Receipt.t) ~navigate =
@@ -2727,6 +2851,7 @@ let bind_window t window =
       ~unavailable:(borrowed_unavailable t)
       ~failed:(borrowed_watch_failed t));
   Windows.bind t.windows window ~on_close:(fun () ->
+    Workspace_switch.retire t.workspace_switch;
     Desktop_sidebar.cancel_collection t.sidebar;
     retire_view t;
     stop_library_observation t;
@@ -3099,6 +3224,7 @@ let visit t ~window (arrival : Workbench.Visit.t) ~open_library_scope =
         in
         if changes_view
         then (
+          Workspace_switch.retire t.workspace_switch;
           if Route.equal t.route Library
           then (
             Library_organizer.hide (organizer t);
@@ -3152,13 +3278,20 @@ let visit t ~window (arrival : Workbench.Visit.t) ~open_library_scope =
        in
        t.requested_attention <- None;
        let requested =
-         Option.bind t.requested_catalog ~f:(fun (owner, selection, search) ->
-           Option.some_if (Windows.is_current t.windows owner) (selection, search))
+         Option.filter t.requested_catalog ~f:(fun request ->
+           Windows.is_current t.windows request.window && request.still_current ())
        in
        t.requested_catalog <- None;
        (match requested, Desktop_sidebar.take_collection t.sidebar with
-        | Some (selection, search), _ ->
-          let%bind () = select_catalog ?search t selection in
+        | Some request, _ ->
+          let%bind () =
+            select_catalog
+              ?search:request.search
+              ?workspace:request.workspace
+              ~still_current:request.still_current
+              t
+              request.target
+          in
           Effect.of_thunk (fun () -> refresh_library_hosts t)
         | None, None ->
           Effect.of_thunk (fun () ->

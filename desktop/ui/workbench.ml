@@ -158,6 +158,11 @@ type launcher_search =
       -> launcher_action list
   }
 
+type workspace_controls =
+  { trigger : action View.t
+  ; dialog : action View.t option
+  }
+
 type sidebar_content =
   { sections : action View.t list
   ; runtime : action View.t option
@@ -491,6 +496,63 @@ let title_controls
      @ [ search ])
 ;;
 
+let workspace_plate resources ~compact ~name ~label ~on_press =
+  let on_click = Option.value on_press ~default:(fun () -> Effect.Ignore) in
+  let style =
+    Style.merge
+      [ Theme.button_style ~kind:Quiet ~compact
+      ; style
+          [ Padding (px 8.)
+          ; Radius 9.
+          ; Border_width 1.
+          ; Border_color (rgb 0x444251)
+          ; Width (pct 100.)
+          ; Background (Theme.gradient ~angle:115. 0x302d40 0x252633)
+          ]
+      ]
+  in
+  let tile =
+    View.row
+      ~style:
+        (Style.create_exn
+           [ Width (px 29.)
+           ; Height (px 29.)
+           ; Shrink 0.
+           ; Align_items Center
+           ; Justify_content Center
+           ; Radius 7.
+           ; Background (Theme.gradient ~angle:146. 0x584569 0x3e3450)
+           ])
+      [ Resources.icon resources Workspace ~size:16. ~color:(rgb 0xdecbff) () ]
+  in
+  let content =
+    View.row
+      ~style:
+        (Style.create_exn [ Grow 1.; Min_width (px 0.); Align_items Center; Gap (px 8.) ])
+      [ tile
+      ; View.column
+          ~style:(Style.create_exn [ Grow 1.; Min_width (px 0.); Overflow_x Hidden ])
+          [ View.text
+              ~style:
+                (Style.create_exn
+                   (Theme.text_style ~size:13. ~weight:700 ~tone:Primary
+                    @ [ White_space No_wrap; Text_overflow Ellipsis ]))
+              name
+          ; Theme.text ~size:11. ~tone:Secondary "Workspace"
+          ]
+      ; Theme.text ~size:10. ~tone:Secondary "⌃⌄"
+      ]
+  in
+  View.button_with_content
+    ~key:(key "workspace-selector")
+    ~style
+    ~accessible_name:label
+    ~disabled:(Option.is_none on_press)
+    ~on_click
+    content
+  |> Or_error.ok_exn
+;;
+
 let sidebar
       resources
       slots
@@ -498,6 +560,7 @@ let sidebar
       destination
       layout
       ~drawer
+      ~workspace
       ~visit_id
       ~nav
       ~close
@@ -505,38 +568,14 @@ let sidebar
   =
   let compact = Layout.compact layout in
   let workspace =
-    View.row
-      ~style:
-        (style
-           [ Padding (px 8.)
-           ; Align_items Center
-           ; Gap (px 8.)
-           ; Radius 9.
-           ; Border_width 1.
-           ; Border_color (rgb 0x444251)
-           ; Background (Theme.gradient ~angle:115. 0x302d40 0x252633)
-           ])
-      ([ View.row
-           ~style:
-             (style
-                [ Width (px 29.)
-                ; Height (px 29.)
-                ; Align_items Center
-                ; Justify_content Center
-                ; Radius 7.
-                ; Background (Theme.gradient ~angle:146. 0x584569 0x3e3450)
-                ])
-           [ Resources.icon resources Workspace ~size:16. ~color:(rgb 0xdecbff) () ]
-       ; View.column
-           ~style:(style [ Grow 1. ])
-           [ Theme.text ~size:13. ~weight:700 "OChat"
-           ; Theme.text ~size:11. ~tone:Secondary "Workspace"
-           ]
-       ]
-       @
-       if drawer
-       then [ Theme.button ~compact ~kind:Quiet ~label:"Close" ~on_press:close () ]
-       else [])
+    if drawer
+    then
+      View.row
+        ~style:(style [ Align_items Center; Gap (px 5.) ])
+        [ View.column ~style:(style [ Grow 1.; Min_width (px 0.) ]) [ workspace ]
+        ; Theme.button ~compact ~kind:Quiet ~label:"Close" ~on_press:close ()
+        ]
+    else workspace
   in
   let navigation =
     List.map destinations ~f:(fun entry ->
@@ -759,6 +798,7 @@ let render
       ~extra_overlay
       ~studio_expanded
       ~open_sessions
+      ~workspace_picker
       ~launcher_actions
       ~launcher_search
       ~attention
@@ -809,6 +849,25 @@ let render
   let launcher_actions = launcher_actions ~resources context in
   let toggle () = dispatch (Model.Toggle_sidebar { compact }) in
   let close_overlay () = dispatch Model.Close_overlay in
+  let workspace =
+    let dismiss_drawer () =
+      if Model.equal_overlay model.overlay Drawer then close_overlay () else Effect.Ignore
+    in
+    Option.value_map
+      workspace_picker
+      ~default:(fun () ->
+        { trigger =
+            workspace_plate
+              resources
+              ~compact
+              ~name:"OChat"
+              ~label:"Workspace"
+              ~on_press:None
+        ; dialog = None
+        })
+      ~f:(fun picker () -> picker ~resources context ~dismiss_drawer)
+      ()
+  in
   let open_launcher () = dispatch Model.Open_launcher in
   let go_back () = dispatch Model.Back in
   let go_forward () = dispatch Model.Forward in
@@ -941,6 +1000,7 @@ let render
       destination
       layout
       ~drawer
+      ~workspace:workspace.trigger
       ~visit_id:model.destination.id
       ~nav:navigate_destination
       ~close:close_overlay
@@ -1054,7 +1114,10 @@ let render
        ; ax status ~label:slots.status Status
        ]
        @ overlay
-       @ Option.to_list extra_overlay)
+       @
+       match extra_overlay with
+       | Some overlay -> [ overlay ]
+       | None -> Option.to_list workspace.dialog)
   , publication )
 ;;
 
@@ -1062,6 +1125,7 @@ let component
       ?(initial_route = Route.Library)
       ?(on_visit = fun _ ~open_library_scope:_ -> Effect.Ignore)
       ?(open_sessions = fun context -> context.navigate Library)
+      ?(workspace_picker = Cont.return None)
       ?(overlay = Cont.return (fun ~layout:_ ~resources:_ -> None))
       ?(studio_expanded = Cont.return false)
       ?launcher_search
@@ -1166,6 +1230,7 @@ let component
     and slots = slots
     and overlay = overlay
     and studio_expanded = studio_expanded
+    and workspace_picker = workspace_picker
     and launcher_actions = launcher_actions
     and launcher_search = launcher_search
     and attention = attention
@@ -1175,6 +1240,7 @@ let component
       ~window
       ~studio_expanded
       ~open_sessions
+      ~workspace_picker
       ~launcher_actions
       ~launcher_search
       ~attention

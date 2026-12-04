@@ -988,7 +988,14 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           value
           (fun () -> State.select_rollup t ~window context Attention))
   in
+  let workspace_picker =
+    let%arr _revision = changes
+    and _host = Desktop_hosts.changes hosts
+    and _studio = Desktop_studio.changes (State.studio t) in
+    Some (State.workspace_picker t ~window ~hosts)
+  in
   Workbench.component
+    ~workspace_picker
     ~launcher_search
     ~launcher_actions
     ~attention

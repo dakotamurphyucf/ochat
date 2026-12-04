@@ -802,13 +802,19 @@ let move_workspaces t direction = change t (fun s -> load_workspaces s direction
 
 let workspace t ~authority workspace =
   change t (fun s ->
-    if
-      phys_equal authority s.authority
-      && not
-           (Option.equal
-              P.Id.Workspace_definition.equal
-              (Option.map s.workspace ~f:fst)
-              (Option.map workspace ~f:fst))
+    let same_workspace =
+      Option.equal
+        P.Id.Workspace_definition.equal
+        (Option.map s.workspace ~f:fst)
+        (Option.map workspace ~f:fst)
+    in
+    let at_start =
+      equal_group s.group Sessions
+      && equal_filter s.filter All
+      && String.is_empty s.term
+      && Int.equal (Pages.number s.sessions) 1
+    in
+    if phys_equal authority s.authority && not (same_workspace && at_start)
     then
       t.change_scope (fun () ->
         if Option.exists t.scope ~f:(phys_equal s) && !(s.live) && s.visible

@@ -97,6 +97,19 @@ type launcher_search =
       -> launcher_action list
   }
 
+type workspace_controls =
+  { trigger : action Gpuio.View.t
+  ; dialog : action Gpuio.View.t option
+  }
+
+val workspace_plate
+  :  Resources.registered
+  -> compact:bool
+  -> name:string
+  -> label:string
+  -> on_press:(unit -> action) option
+  -> action Gpuio.View.t
+
 type sidebar_content =
   { sections : action Gpuio.View.t list
   ; runtime : action Gpuio.View.t option
@@ -129,6 +142,13 @@ val component
   :  ?initial_route:Route.t
   -> ?on_visit:(Visit.t -> open_library_scope:(unit -> action) -> action)
   -> ?open_sessions:(context -> action)
+  -> ?workspace_picker:
+       (resources:Resources.registered
+        -> context
+        -> dismiss_drawer:(unit -> action)
+        -> workspace_controls)
+         option
+         Bonsai.Cont.t
   -> ?overlay:
        (layout:Layout.t -> resources:Resources.registered -> action Gpuio.View.t option)
          Bonsai.Cont.t

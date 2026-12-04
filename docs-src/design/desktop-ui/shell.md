@@ -15,6 +15,15 @@ See [Foundation](foundation.md) for native color, typography, layering, focus an
 | Search trigger | Trailing control, 34 high, radius 8, inset 5/7/5/10, `#24262E` and `#41434F`, magnifier and shortcut keycap. | Cmd-K opens the searchable command palette. Escape dismisses. The shortcut is scoped so text composition and an existing modal retain input. |
 | Status bar | 28 high (26 compact), 1-point top divider, 14 horizontal inset, 11 system text, numeric counts use tabular figures. Small 6-point mint connection light plus host names; activity at trailing edge. | Current host summary and work count reflect authorized data. “Interactive preview” identifies the reference only. Do not publish it as a native product status. |
 
+The Workspaces sheet names the runtime that supplied its choices. A named
+runtime uses its current authorized catalog connection. Opening the sheet does
+not reconnect a host. Session counts cover active, non-archived catalog entries
+in each workspace. The sheet shows an exact count when the bounded read covers
+the catalog, a lower bound when more entries remain, or an unavailable count
+when it cannot establish a number. A retired runtime withdraws its choices
+and counts. Selecting a workspace opens that runtime’s Library with the group,
+status filter and search reset. Back and Forward keep the previous Library view.
+
 The toolbar action has the accessible name **Needs input across hosts**. The **Needs input** filter in the Library applies to the selected scope. When the host list is only partly observed, the toolbar announces a known lower bound or leaves the count unspoken.
 
 At 660 or less, collapse navigation into a leading drawer up to min(260, 84% of width), use 44-point targets, 23-point brand mark, 16-point wordmark and icon-only search. Hide the edition below 801. Compact toolbar shortens the attention label, retaining icon and count. Escape or navigation closes the drawer. In expanded REPL, the sidebar/toggle yield their width; returning restores their previous state. The title bar and usable Studio tab strip remain.

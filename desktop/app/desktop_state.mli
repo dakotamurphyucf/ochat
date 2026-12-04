@@ -20,6 +20,16 @@ val create
   -> t
 
 val changes : t -> int Bonsai.Cont.t
+
+val workspace_picker
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> hosts:Desktop_hosts.t
+  -> resources:Resources.registered
+  -> Workbench.context
+  -> dismiss_drawer:(unit -> Workbench.action)
+  -> Workbench.workspace_controls
+
 val studio : t -> Desktop_studio.t
 val studio_origin : t -> Desktop_conversation.t -> Workbench.Route.selection option
 
