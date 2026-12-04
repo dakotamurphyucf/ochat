@@ -262,6 +262,74 @@ let verify_catalog_conflict peers ~current ~other ~other_initialized other_daemo
   assert (Option.is_some (authority current))
 ;;
 
+let verify_positions sources a b first second ~term =
+  let seed_page daemon index =
+    let key = sprintf "detached-page-%02d" index in
+    ignore (seed ~key daemon : P.Session.t)
+  in
+  (* The shorter, newer host and the longer host leave distinct positions in
+     the merge. Always verify against fresh ordinary Next results. *)
+  for index = 1 to 14 do
+    seed_page first index
+  done;
+  for index = 1 to 3 do
+    seed_page second index
+  done;
+  let next =
+    Aggregate.first sources ~workspace:Authorized_catalog ~filter:All
+    |> Aggregate.read
+    |> Aggregate.current
+    |> fun (view : Aggregate.presentation) -> Option.value_exn view.next
+  in
+  let saved = Aggregate.position next in
+  let expected = Aggregate.read next |> Aggregate.current in
+  let reopened = Aggregate.resume saved sources |> Aggregate.read |> Aggregate.current in
+  let keys rows = List.map rows ~f:Aggregate.row_key in
+  assert (not (List.is_empty expected.rows));
+  assert (List.is_empty reopened.unavailable);
+  assert (List.equal String.equal (keys expected.rows) (keys reopened.rows));
+  let scope sources =
+    Search.capture sources ~workspace:Authorized_catalog ~filter:All ~current:live
+  in
+  let next =
+    Search.first (scope sources) ~term
+    |> Search.read
+    |> Search.current
+    |> fun (view : Search.presentation) -> Option.value_exn view.next
+  in
+  let search_position = Search.position next in
+  let expected = Search.read next |> Search.current in
+  let reopened =
+    Search.resume (scope sources) search_position |> Search.read |> Search.current
+  in
+  let keys items = List.map items ~f:Search.key in
+  assert (not (List.is_empty expected.items));
+  assert (List.is_empty reopened.unavailable);
+  assert (List.equal String.equal (keys expected.items) (keys reopened.items));
+  let only_a = List.take sources 1 in
+  let partial =
+    Search.resume (scope only_a) search_position |> Search.read |> Search.current
+  in
+  assert (not (List.is_empty partial.items));
+  assert (
+    List.for_all partial.items ~f:(fun item ->
+      String.equal (Search.origin item) (Profile.name a)));
+  assert (
+    match partial.unavailable with
+    | [ (source, error) ] ->
+      String.equal (Aggregate.label source) (Profile.name b)
+      && P.Error.equal_code error.code Interrupted
+    | _ -> false);
+  seed_page first 15;
+  let changed = Aggregate.resume saved sources |> Aggregate.read |> Aggregate.current in
+  assert (
+    match changed.unavailable with
+    | [ (source, error) ] ->
+      String.equal (Aggregate.label source) (Profile.name a)
+      && P.Error.equal_code error.code Conflict
+    | _ -> false)
+;;
+
 let test_peers
       env
       sw
@@ -270,6 +338,7 @@ let test_peers
       beta
       (a_session : P.Session.t)
       (b_session : P.Session.t)
+      ~alpha_daemon
       ~beta_daemon
   =
   let home = Some root in
@@ -488,6 +557,12 @@ let test_peers
       assert (
         Option.exists (Peers.initialization peers replacement) ~f:(phys_equal repaired));
       assert (!(alpha.opened) = 4 && !(beta.opened) = 1);
+      let sources =
+        [ Aggregate.source (Named replacement) (Some (read replacement))
+        ; Aggregate.source (Named b) (Some b_scope)
+        ]
+      in
+      verify_positions sources replacement b alpha_daemon beta_daemon ~term;
       verify_catalog_conflict
         peers
         ~current:replacement
@@ -533,9 +608,13 @@ let () =
                       beta
                       (seed first)
                       (seed second)
+                      ~alpha_daemon:first
                       ~beta_daemon:second)))));
     print_endline
       "Two stock peers kept exact grants; disconnect, late reply and re-pair never \
        redialed or retired the other peer. An authenticated conflicting catalog cursor \
-       retained the authorized page until refresh; disconnect withdrew its rows.")
+       retained the authorized page until refresh; disconnect withdrew its rows.";
+    print_endline
+      "Detached Catalog and Search resumed the same next page; an unavailable or changed \
+       runtime recovered independently.")
 ;;
