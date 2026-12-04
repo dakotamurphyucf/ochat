@@ -310,13 +310,14 @@ def exercise(mac, child, path, width, working):
     studio_files.editor_text(mac, DENSE_ABOVE_HOST_REPLY)
     show_dense_start(DENSE_ABOVE_HOST_REPLY)
     wait(lambda: evidence("Analysis limit reached")
-         and evidence("Plain text · No current highlighting or diagnostics")
+         and evidence("No current host diagnostics or full-file highlighting")
          and not accessible_button("Reveal Error") and not accessible_button("Quick fix ·"),
          "the explicit host-limit status and withdrawal of Problems actions", child)
     dense_seconds = monotonic() - started
-    plain_pixels = colored_pixels(mac, path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
-                                  "1", (239, 187, 141))
-    assert plain_pixels == 0, plain_pixels
+    local_pixels = wait(
+        lambda: colored_pixels(mac, path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
+                               "1", (239, 187, 141)),
+        "the locally colored prefix after the host rejects the oversized reply", child)
     assert colored_pixels(mac, path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
                           "1", (255, 149, 156), extra_height=4) == 0
     studio.focus(mac, child, studio.EDITOR, studio.ROLE)
@@ -358,7 +359,7 @@ def exercise(mac, child, path, width, working):
             "native_matching_pixels": {"diagnostic": diagnostic_paint, "cleared": clear_pixels,
                                        "certified_module": certified_paint,
                                        "dense_authored": paint_authored,
-                                       "dense_project": paint_project, "dense_plain": plain_pixels},
+                                       "dense_project": paint_project, "dense_local_prefix": local_pixels},
             "seconds": {"type_to_problem": diagnostic_seconds, "fix_to_clear": fix_seconds,
                         "dense_line_to_fallback": dense_seconds}}
 

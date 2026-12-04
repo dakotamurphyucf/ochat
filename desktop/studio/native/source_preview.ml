@@ -106,3 +106,38 @@ let scan id ~expected_digest ~contents =
   in
   Result.ok (native_spans spans)
 ;;
+
+let%test_unit "paint stays bound to these bytes and survives a dense ChatMD body" =
+  let id path =
+    Chatml_source.Id.create ~package_namespace:"studio" ~relative_path:path
+    |> Or_error.ok_exn
+  in
+  let text = "let title = \"é🌿\"\r\n" in
+  let digest = Chatml_source.Digest.of_contents text ~checkpoint:ignore in
+  let has_color spans ~word ~rgb ~text =
+    Native.Expert.highlight_spans_to_wire spans
+    |> List.exists ~f:(fun (span : Native.Expert.Wire.Highlight.Span.t) ->
+      let start = Int64.to_int_exn span.start in
+      let stop = Int64.to_int_exn span.end_ in
+      Int64.equal span.foreground rgb
+      && String.equal word (String.sub text ~pos:start ~len:(stop - start)))
+  in
+  List.iter [ "review.chatml"; "review.chatmli" ] ~f:(fun path ->
+    let scan contents = scan (id path) ~expected_digest:(Some digest) ~contents in
+    let spans = scan text |> Option.value_exn in
+    assert (has_color spans ~word:"let" ~rgb:0xcbb5faL ~text);
+    assert (has_color spans ~word:"\"é🌿\"" ~rgb:0xb6d49bL ~text);
+    assert (Option.is_none (scan (text ^ " "))));
+  let text =
+    "<script language=\"chatml\" kind=\"tool\">\r\nlet dense = "
+    ^ String.concat ~sep:"+" (List.init 1900 ~f:(fun _ -> "1"))
+    ^ "\r\n</script>"
+  in
+  let spans =
+    scan (id "agent.chatmd") ~expected_digest:None ~contents:text |> Option.value_exn
+  in
+  assert (has_color spans ~word:"1" ~rgb:0xefbb8dL ~text);
+  assert (
+    Option.is_none
+      (scan (id "agent.chatmd") ~expected_digest:(Some digest) ~contents:text))
+;;
