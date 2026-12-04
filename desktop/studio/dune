@@ -10,7 +10,8 @@
   jsonaf
   ochat.agent_client
   ochat.agent_protocol
-  ochat.chatml_source)
+  ochat.chatml_source
+  ochat.document_schema)
  (preprocess
   (pps ppx_jane)))
 
