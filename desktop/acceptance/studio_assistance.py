@@ -2,6 +2,7 @@
 """Exercise checked Studio assistance from the packaged retained source editor."""
 
 import argparse
+import ctypes as C
 from functools import partial
 from pathlib import Path
 from time import sleep
@@ -28,6 +29,37 @@ DEPENDENCY = analysis.EXACT_DOCUMENT.replace(
     "let main input = Task.pure(missing)",
     'let decode thing = thing\r\nlet main input = Task.pure(`String(decode("ready")))')
 APPROXIMATE = DEPENDENCY.replace('decode("ready")', 'deRAW|code|RAW("ready")')
+
+
+def require_pointer_owner(mac, pid, point):
+    assert mac.pid == pid, "The pointer probe must use the fixture's application"
+    boolean = mac.cf.CFBooleanGetValue
+    boolean.restype, boolean.argtypes = C.c_bool, [C.c_void_p]
+    with session.retained(mac, mac.attr(mac.app, "AXFrontmost")) as frontmost:
+        assert frontmost and boolean(frontmost), "Studio must own foreground input"
+
+    system = mac.ax.AXUIElementCreateSystemWide
+    system.restype, system.argtypes = C.c_void_p, []
+    hit_at = mac.ax.AXUIElementCopyElementAtPosition
+    hit_at.restype = C.c_int
+    hit_at.argtypes = [C.c_void_p, C.c_float, C.c_float, C.POINTER(C.c_void_p)]
+    get_pid = mac.ax.AXUIElementGetPid
+    get_pid.restype, get_pid.argtypes = C.c_int, [C.c_void_p, C.POINTER(C.c_int)]
+    hit, owner = C.c_void_p(), C.c_int()
+    with session.retained(mac, system()) as root:
+        assert root, "Could not verify pointer ownership"
+        status = hit_at(root, *point, C.byref(hit))
+        # The system-wide hit is used only to verify its process identity.
+        with session.retained(mac, hit.value) as target:
+            assert status == 0 and target and get_pid(target, C.byref(owner)) == 0 and owner.value == pid, (
+                "Studio's completion target is occluded")
+
+
+def contains_rect(outer, inner):
+    left, top, width, height = outer
+    x, y, row_width, row_height = inner
+    return (row_width > 0 and row_height > 0 and left <= x and top <= y
+            and x + row_width <= left + width and y + row_height <= top + height)
 
 
 def fixture(output, *, testing_dock=False):
@@ -84,7 +116,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
             return element_rect(mac, node)
 
     def click(point):
-        mouse.check_owner(point)
+        require_pointer_owner(mac, child.pid, point)
         mouse.send(5, point)
         mouse.send(1, point)
         mouse.send(2, point)
@@ -97,7 +129,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
 
     def selected(text, index, length):
         with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as node:
-            selection.expect(node, text, index, length)
+            return selection.expect(node, text, index, length)["range_utf16"]
 
     def source_bounds(index, length):
         with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as node:
@@ -353,18 +385,29 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
                                f'kind="tool" src="{prefix}"/>\r\n')
     files.editor_text(mac, path_draft)
     expect_editor(path_draft)
-    path_caret = utf16(path_draft[:path_draft.index(prefix) + len(prefix)])
+    path_start = path_draft.index(prefix)
+    path_caret = utf16(path_draft[:path_start + len(prefix)])
     caret(path_caret)
     panel_key(mac, studio.SPACE, CONTROL)
     expect_completion(analysis.HELPERS, "Authorized path")
     screenshot(mac, output / "authorized-path.png", title=TITLE)
-    x, y, row_width, row_height = geometry(analysis.HELPERS)
+    row_bounds = geometry(analysis.HELPERS)
+    editor_bounds = geometry(studio.EDITOR, studio.ROLE)
+    with session.retained(mac, mac.window(TITLE)) as window:
+        window_bounds = element_rect(mac, window)
+    assert contains_rect(editor_bounds, row_bounds) and contains_rect(window_bounds, row_bounds), (
+        "The full path completion row must fit inside its editor and window", row_bounds, editor_bounds)
+    x, y, row_width, row_height = row_bounds
     click((x + row_width / 2, y + row_height / 2))
-    expect_editor(path_draft.replace(prefix, analysis.HELPERS, 1))
+    accepted_caret = utf16(path_draft[:path_start] + analysis.HELPERS)
+    expect_editor(path_draft[:path_start] + analysis.HELPERS + path_draft[path_start + len(prefix):])
     expect_editor_focus()
+    accepted_range = selected("", accepted_caret, 0)
+    assert not belongs("Completions"), "Accepted path completion stayed open"
     panel_key(mac, studio.UNDO, COMMAND)
     expect_editor(path_draft)
-    selected("", path_caret, 0)
+    expect_editor_focus()
+    undo_range = selected("", path_caret, 0)
 
     files.editor_text(mac, APPROXIMATE)
     expect_editor(APPROXIMATE)
@@ -378,6 +421,8 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     assert (workspace / analysis.HELPERS).read_bytes() == HELPERS.encode("utf-8")
     return {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
             "chatmd_completion": "checked body Escape, Tab and Undo; authorized path click and Undo",
+            "authorized_path": {"rowBounds": row_bounds, "editorBounds": editor_bounds,
+                                "acceptedRangeUtf16": accepted_range, "undoRangeUtf16": undo_range},
             "hover_signature": hover_type,
             "symbol": "checked details and both focused actions", "references": "focused admitted rows",
             "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",
