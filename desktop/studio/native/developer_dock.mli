@@ -10,6 +10,10 @@ module Panel : sig
   [@@deriving enumerate, equal, sexp_of]
 end
 
+(** The fixed height of the tab strip in logical points. *)
+val tab_strip_height : float
+
+(** Preferred open height in logical points, before the workspace allocates space. *)
 val height : selected:Panel.t -> width:float -> window_height:float -> float
 
 (** The native tab strip when a retained body is mounted by the caller. *)

@@ -581,5 +581,11 @@ let render
          ; Overflow_y Scroll
          ; fill body
          ])
-    children
+    [ View.column ~style:(style [ Shrink 0. ]) children ]
+  |> fun view ->
+  let accessibility =
+    Accessibility.create ~role:Group ~label:"Testing results and controls" ()
+    |> Or_error.ok_exn
+  in
+  View.with_accessibility view accessibility |> Or_error.ok_exn
 ;;

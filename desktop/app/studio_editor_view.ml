@@ -13,6 +13,7 @@ module Theme = Desktop_theme
 module View = Gpuio.View
 module Assistance = Studio_editor_assistance
 module A = Agent_protocol.Authoring
+module Dock = Studio_testing_native.Developer_dock
 module Repl = Studio_repl_native.Repl_workspace
 module Repl_placement = Studio_repl_native.Repl_placement
 
@@ -563,6 +564,7 @@ let render
       ~leading_tool
       ~trailing_tools
       ~developer_dock
+      ~developer_body_open
       ~repl
       ~console
       ~diagnostic
@@ -580,9 +582,9 @@ let render
     Option.exists active ~f:(fun active -> Tab.id active = Tab.id tab)
   in
   let placement = Repl.placement repl in
-  let compact_dock =
-    Repl_placement.equal placement Docked && Float.(editor_width <= 570.)
-  in
+  let compact_width = Float.(editor_width <= 570.) in
+  let compact_repl = compact_width && Repl_placement.equal placement Docked in
+  let compact_dock = compact_repl || (compact_width && developer_body_open) in
   (* A compact dock and the editor share the space below the actual Studio
      header and optional publication banner. Keep two source lines available
      before allocating the rest to the dock. *)
@@ -619,7 +621,7 @@ let render
          ~style:
            (css
               [ Grow 1.
-              ; Min_height (px 105.)
+              ; source_minimum
               ; Align_items Center
               ; Justify_content Center
               ; Gap (px 9.)
@@ -680,13 +682,10 @@ let render
     match placement with
     | Hidden -> [ Display Hidden ]
     | Docked ->
-      let height =
-        Studio_testing_native.Developer_dock.height
-          ~selected:Repl
-          ~width:editor_width
-          ~window_height
-      in
-      [ Height (px (height -. 42.)); Shrink (if compact_dock then 1. else 0.) ]
+      let height = Dock.height ~selected:Repl ~width:editor_width ~window_height in
+      [ Height (px (height -. Dock.tab_strip_height))
+      ; Shrink (if compact_repl then 1. else 0.)
+      ]
     | Editor_tab | Expanded _ -> [ Grow 1. ]
   in
   (* A placement changes the same console slot's layout. Its input and

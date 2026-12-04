@@ -402,15 +402,24 @@ let render
     else [ toolbar snapshot ~on_select ]
   in
   View.column
-    ~style:
-      (style
-         [ Gap (px 7.)
-         ; Padding_top (px 7.)
-         ; Padding_bottom (px 7.)
-         ; Padding_left (px (if Float.(width <= 570.) then 10. else 14.))
-         ; Padding_right (px (if Float.(width <= 570.) then 10. else 14.))
-         ])
-    (toolbar @ content)
+    ~style:(style [ Grow 1.; Min_height (px 0.); Min_width (px 0.); Overflow_y Scroll ])
+    [ View.column
+        ~style:
+          (style
+             [ Shrink 0.
+             ; Gap (px 7.)
+             ; Padding_top (px 7.)
+             ; Padding_bottom (px 7.)
+             ; Padding_left (px (if Float.(width <= 570.) then 10. else 14.))
+             ; Padding_right (px (if Float.(width <= 570.) then 10. else 14.))
+             ])
+        (toolbar @ content)
+    ]
+  |> fun view ->
+  let accessibility =
+    Accessibility.create ~role:Group ~label:"Trace events and controls" () |> ok
+  in
+  View.with_accessibility view accessibility |> ok
 ;;
 
 let excerpt_content evidence =

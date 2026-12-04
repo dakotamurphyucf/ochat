@@ -92,6 +92,7 @@ let render
       ~choose_folder
       ~origin
       ~force_dock
+      ~developer_body_open
       ~developer_panel
       ~repl
       ~console
@@ -212,6 +213,7 @@ let render
           ~leading_tool
           ~trailing_tools
           ~developer_dock
+          ~developer_body_open:(developer_body_open && Option.is_some developer_dock)
           ~repl
           ~console:(console ~width:editor_width ~resources)
           ~diagnostic:(if explorer_overlay then None else diagnostic)
@@ -522,6 +524,7 @@ let component studio ~window ~clock ~files graph =
       ~assistance_message
       ~assistance_popover
       ~force_dock:(not (Dock.Panel.equal shown_dock.panel Problems))
+      ~developer_body_open:shown_dock.expanded
       ~repl:workspace
       ~console:
         (Studio_repl_view.render repl ~on_trace:(fun receipt ->
@@ -542,6 +545,7 @@ let component studio ~window ~clock ~files graph =
             in
             View.focus_scope
               ~key:(key "studio-testing-dock-focus")
+              ~style:(css [ Display Flex; Direction Column; Grow 1.; Min_height (px 0.) ])
               ~config:(Focus_scope.create ~restore_focus:true ())
               [ Studio_testing_view.render
                   testing

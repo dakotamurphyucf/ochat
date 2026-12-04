@@ -59,6 +59,8 @@ let tab_style (panel : Panel.t) =
     ]
 ;;
 
+let tab_strip_height = 42.
+
 let header_with_count
       ~problems_count
       ~width
@@ -160,7 +162,7 @@ let header_with_count
   View.tab_bar_frame
     ~style:
       (style
-         [ Height (px 42.)
+         [ Height (px tab_strip_height)
          ; Shrink 0.
          ; Padding_left (px inset)
          ; Padding_right (px inset)
@@ -208,7 +210,9 @@ let render_with_count
       ~on_select
       ~on_toggle
   =
-  let height = if expanded then height ~selected ~width ~window_height else 42. in
+  let height =
+    if expanded then height ~selected ~width ~window_height else tab_strip_height
+  in
   let header =
     header_with_count
       ~problems_count
@@ -223,7 +227,13 @@ let render_with_count
   let children = if expanded then [ header; content ] else [ header ] in
   View.column
     ~key:(key "developer-dock")
-    ~style:(style [ Height (px height); Shrink 0.; Min_width (px 0.) ])
+    ~style:
+      (style
+         [ Height (px height)
+         ; Shrink (if expanded then 1. else 0.)
+         ; Min_height (px tab_strip_height)
+         ; Min_width (px 0.)
+         ])
     children
 ;;
 
