@@ -608,6 +608,10 @@ def embedded(binary, output, size, sandbox, cli):
 
             in_sidebar(mac, child, "Sessions")
             press(mac, child, PARENT)
+            wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT)
+                 or (enabled("Close inspector") and enabled("Open child Run")
+                     and (family - child_ids).issubset(ids("ses_")) and shown(run_id)),
+                 "the original embedded parent mounts its draft or retained Run inspector")
             if enabled("Close inspector"):
                 press(mac, child, "Close inspector")
             wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
