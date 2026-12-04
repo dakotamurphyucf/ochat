@@ -669,10 +669,17 @@ let query t placement request intent ~pointer ~still_requested =
     | Command (Completions kind) ->
       (match t.complete placement.request ~current ~byte_offset kind with
        | Ok (Values.Candidates batch) when current () ->
-         (match await (Native.Completion.present native ~if_current:request batch) with
+         (match
+            await
+              (Native.Completion.present_with_placement
+                 native
+                 ~placement:Caret_or_editor_strip
+                 ~if_current:request
+                 batch)
+          with
           | Ok _ when current () -> placement.offered <- true
           | Error View_hidden ->
-            tell (Some "Place the caret in the visible source to open completions.")
+            tell (Some "Focus the editor and leave room for a completion row.")
           | Ok _ | Error _ -> ())
        | Ok Empty ->
          release ();

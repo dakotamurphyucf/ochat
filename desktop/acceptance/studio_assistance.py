@@ -135,6 +135,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     from test_gallery import GalleryMouse, element_rect
     from test_gallery_desktop_macos import panel_key
     from test_macos_text_selection import Geometry, Selection, utf16
+    from studio_sensitive_input import _completion_input_owner, _completion_option
 
     compact = width <= 510
     selection = Selection(mac)
@@ -206,6 +207,112 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     panel_key(mac, studio.UNDO, COMMAND)
     expect_editor(PREFIX)
     selected("", start, 0)
+
+    # Keep the same caret in an ordinary focused editor, but scroll its
+    # source line out of the painted viewport. A positive sentinel range
+    # distinguishes a real scroll from an unpainted or inaccessible editor.
+    sentinel = "(* Scrolled completion witness *)"
+    padding = "(* padding *)\r\n" * 34 + sentinel + "\r\n"
+    partial_member = "normali"
+    clipped_draft = ENTRY.replace("Review_policy.normalize", "Review_policy." + partial_member, 1) + padding
+    head = start + utf16(partial_member)
+    files.editor_text(mac, clipped_draft)
+    expect_editor(clipped_draft)
+    caret(head)
+    expect_editor_focus()
+    sentinel_point = utf16(clipped_draft[:clipped_draft.index(sentinel)])
+    editor_bounds = geometry(studio.EDITOR, studio.ROLE)
+    with session.retained(mac, mac.window(TITLE)) as window:
+        window_bounds = element_rect(mac, window)
+    mouse_point = (editor_bounds[0] + editor_bounds[2] / 2,
+                   editor_bounds[1] + editor_bounds[3] / 2)
+
+    def range_rect(offset, length):
+        bounds = source_bounds(offset, length)
+        return [bounds[key] for key in ("x", "y", "width", "height")]
+
+    def visible_head():
+        x, y, width, height = range_rect(head, 0)
+        left, top, editor_width, editor_height = editor_bounds
+        if width == 0 and height > 0 and left <= x < left + editor_width and (
+                top <= y and y + height <= top + editor_height):
+            return [x, y, width, height]
+        return None
+
+    initial_head = wait(visible_head, "a painted caret in the source editor", child)
+    require_pointer_owner(mac, child.pid, mouse_point)
+    session.scroll_owned(mac, mouse_point, -5000)
+
+    def clipped_geometry():
+        caret_rect = range_rect(head, 0)
+        glyph_rect = range_rect(head - 1, 1)
+        sentinel_bounds = range_rect(sentinel_point, 1)
+        if contains_rect(editor_bounds, sentinel_bounds) and all(
+                rect == [0, 0, 0, 0] or (rect[3] > 0 and rect[1] + rect[3] <= editor_bounds[1])
+                for rect in (caret_rect, glyph_rect)):
+            return {"clippedCaret": caret_rect, "clippedGlyph": glyph_rect,
+                    "visibleSentinel": sentinel_bounds}
+        return None
+
+    def strip_option():
+        with session.retained(mac, mac.find(TITLE, "Completions", "AXList")) as popup, \
+                session.retained(mac, mac.find(TITLE, "normalize", "AXStaticText")) as option, \
+                session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+            if not (_completion_option(mac, option, popup)
+                    and _completion_input_owner(mac, editor, popup, allow_editor=compact)):
+                return None
+            if not compact:
+                with session.retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as focused:
+                    if not focused or not mac.cf.CFEqual(focused, option):
+                        return None
+            assert mac.text(option, "AXHelp") == "Provisional · fun(json) -> string"
+            return element_rect(mac, popup), element_rect(mac, option)
+
+    def observe_strip():
+        popup, row = wait(strip_option, "the exact normalize option in editor-strip completions", child)
+        assert all(contains_rect(bounds, popup) for bounds in (editor_bounds, window_bounds))
+        assert contains_rect(popup, row)
+        # The strip aligns to the editor text clip's upper trailing corner.
+        # Allow its 8-point popup inset and any inner editor/accessibility chrome.
+        assert 0 <= popup[1] - editor_bounds[1] <= 32, (editor_bounds, popup)
+        right_gap = editor_bounds[0] + editor_bounds[2] - popup[0] - popup[2]
+        assert 0 <= right_gap <= 32, (editor_bounds, popup)
+        assert clipped_geometry(), "Opening completions scrolled the source to the caret"
+        expect_editor(clipped_draft)
+        selected("", head, 0)
+        return popup, row
+
+    clipped = wait(clipped_geometry, "the offscreen caret and visible lower source", child)
+    selected("", head, 0)
+    expect_editor_focus()
+    panel_key(mac, studio.SPACE, CONTROL)
+    popup, row = observe_strip()
+    screenshot(mac, output / "completion-editor-strip.png", title=TITLE)
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not belongs("Completions"), "dismissed editor strip completion", child)
+    expect_editor(clipped_draft)
+    expect_editor_focus()
+    selected("", head, 0)
+    panel_key(mac, studio.SPACE, CONTROL)
+    _, repeated_row = observe_strip()
+    if compact:
+        x, y, row_width, row_height = repeated_row
+        click((x + row_width / 2, y + row_height / 2))
+    else:
+        panel_key(mac, TAB)
+    expect_editor(ENTRY + padding)
+    expect_editor_focus()
+    accepted = selected("", start + len("normalize"), 0)
+    panel_key(mac, studio.UNDO, COMMAND)
+    expect_editor(clipped_draft)
+    restored = selected("", head, 0)
+    strip_evidence = {**clipped, "initialCaret": initial_head, "editorBounds": editor_bounds,
+                      "popupBounds": popup, "rowBounds": row,
+                      "accept": "pointer" if compact else "tab", "acceptedRangeUtf16": accepted,
+                      "undoRangeUtf16": restored}
+    files.editor_text(mac, PREFIX)
+    expect_editor(PREFIX)
+    caret(start)
 
     lease_evidence = {}
     if lease_checks:
@@ -463,6 +570,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     assert (workspace / analysis.DOCUMENT).read_bytes() == DEPENDENCY.encode("utf-8")
     assert (workspace / analysis.HELPERS).read_bytes() == HELPERS.encode("utf-8")
     return {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
+            "editorStripCompletion": strip_evidence,
             "chatmd_completion": "checked body Escape, Tab and Undo; authorized path click and Undo",
             "authorized_path": {"rowBounds": row_bounds, "editorBounds": editor_bounds,
                                 "acceptedRangeUtf16": accepted_range, "undoRangeUtf16": undo_range},
