@@ -9,14 +9,33 @@
     Same server/no repeated session. Full inherited targets above callee stay
     separate. References are DATA; actual intermediate authenticity is runtime.
     Complete cause JSON is bounded256KiB/depth72/16384fields/32768nodes. *)
-module Caller_source = Policy_caller_source
+module Caller_source : module type of struct
+  include Policy_caller_source
+end
 
-module Goal_target = Policy_cause_leaf.Goal_target
-module Key = Policy_cause_leaf.Key
-module Member = Policy_cause_leaf.Member
-module Allocation_work = Policy_cause_leaf.Allocation_work
-module Coverage = Policy_cause_leaf.Coverage
-module Bounds = Policy_forwarding.Bounds
+module Goal_target : module type of struct
+  include Policy_cause_leaf.Goal_target
+end
+
+module Key : module type of struct
+  include Policy_cause_leaf.Key
+end
+
+module Member : module type of struct
+  include Policy_cause_leaf.Member
+end
+
+module Allocation_work : module type of struct
+  include Policy_cause_leaf.Allocation_work
+end
+
+module Coverage : module type of struct
+  include Policy_cause_leaf.Coverage
+end
+
+module Bounds : module type of struct
+  include Policy_forwarding.Bounds
+end
 
 module Seed : sig
   type t = Policy_forwarding.Seed.t
@@ -39,7 +58,9 @@ module Forwarding : sig
     val work : t -> Allocation_work.t
   end
 
-  module Route = Policy_forwarding.Route
+  module Route : module type of struct
+    include Policy_forwarding.Route
+  end
 
   module Witness : sig
     type t = Policy_forwarding.Witness.t
