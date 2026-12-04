@@ -99,7 +99,13 @@ val set_receipts : t -> ?select:Trace_receipt.t -> Trace_receipt.t list -> unit
 
 val select : t -> Wire.Locator.t -> unit
 val select_receipt : t -> Trace_receipt.t -> unit
+val active : t -> bool
 val activate : t -> unit
+
+(** Withdraw routed pages and source authority, retaining the exact desired
+    receipt for explicit reopening. Receipt updates while hidden do no I/O. *)
+val deactivate : t -> unit
+
 val previous : t -> unit
 val next : t -> unit
 val resume : t -> unit
@@ -110,6 +116,11 @@ val open_source : t -> sequence:int64 -> (Trace_receipt.t * Trace_source.t) opti
 (** Check this before dispatching the workspace's guarded native navigation.
     Neither a receipt nor an excerpt may reveal after the page changes. *)
 val can_reveal : t -> Trace_source.t -> bool
+
+(** Retain the exact source read's authorization for deferred native focus
+    after [finish_source] closes the projection. A changed receipt, page,
+    authority or activation invalidates the guard. *)
+val navigation_guard : t -> Trace_source.t -> (unit -> bool) option
 
 val finish_source : t -> Trace_source.t -> Source.reveal -> unit
 val dismiss_source : t -> unit

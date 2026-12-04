@@ -86,6 +86,7 @@ type t =
   ; mutable close_requested : close_request option
   ; mutable selection_revision : int
   ; mutable focus_editor : bool
+  ; mutable focus_current : unit -> bool
   }
 
 let create app ~clock =
@@ -101,6 +102,7 @@ let create app ~clock =
   ; close_requested = None
   ; selection_revision = 0
   ; focus_editor = false
+  ; focus_current = (fun () -> true)
   }
 ;;
 
@@ -168,9 +170,10 @@ let confirm_quit t =
   check (Map.data t.entries)
 ;;
 
-let selection_changed t ~focus_editor =
+let selection_changed ?(focus_current = fun () -> true) t ~focus_editor =
   t.selection_revision <- t.selection_revision + 1;
-  t.focus_editor <- focus_editor
+  t.focus_editor <- focus_editor;
+  t.focus_current <- focus_current
 ;;
 
 let select_copy t copy =
@@ -219,11 +222,11 @@ let select_for_trace t tab ~current:allowed =
     else None)
 ;;
 
-let focus_trace t tab ~current:allowed =
+let focus_trace t tab ~current:allowed ~still_selected =
   Effect.of_thunk (fun () ->
     if allowed () && Option.exists (current t) ~f:(phys_equal tab)
     then (
-      selection_changed t ~focus_editor:true;
+      selection_changed ~focus_current:still_selected t ~focus_editor:true;
       publish t))
 ;;
 
@@ -236,7 +239,7 @@ let await_effect request =
 let selection_revision t = t.selection_revision
 
 let focus_request t =
-  if t.focus_editor
+  if t.focus_editor && t.focus_current ()
   then Option.map (current t) ~f:(fun tab -> Tab.id tab, t.selection_revision)
   else None
 ;;

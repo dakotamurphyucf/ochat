@@ -309,6 +309,33 @@ let component studio ~window ~clock ~files graph =
   let testing = Studio_testing_view.component studio ~window graph in
   let repl = Studio_repl_view.component studio ~window graph in
   let trace = Studio_trace_view.component studio ~window ~clock graph in
+  let studio_visible =
+    let%arr _revision = Studio.changes studio in
+    Studio.visible studio
+  in
+  let sync_trace_visibility =
+    let%arr trace = trace
+    and repl = repl in
+    fun visible ->
+      if Bool.equal visible (Studio.visible studio)
+      then (
+        let current = Var.get dock in
+        if
+          visible
+          && current.expanded
+          && Dock.Panel.equal current.panel Traces
+          && not
+               (Placement.expanded
+                  (Repl.current_placement (Studio_repl_view.workspace repl)))
+        then Studio_trace_view.activate trace
+        else Studio_trace_view.deactivate trace)
+      else Effect.Ignore
+  in
+  Cont.Edge.on_change
+    studio_visible
+    ~equal:Bool.equal
+    ~callback:sync_trace_visibility
+    graph;
   let select_panel ?focus_request ?show_trace testing repl trace (panel : Dock.Panel.t) =
     let workspace = Studio_repl_view.workspace repl in
     let old = Repl.current_placement workspace in

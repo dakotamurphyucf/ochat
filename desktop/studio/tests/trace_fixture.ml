@@ -412,13 +412,15 @@ let verify_resume ~clock t =
     printf "TRACE_RESUMED_REAL_LIVE_CANCELLED\n%!")
 ;;
 
-let verify_routed host t links =
+let verify_routed ~clock host t links =
   let find kind =
     List.find_exn links ~f:(fun receipt -> Receipt.equal_kind kind (Receipt.kind receipt))
   in
   F.with_connection ~repl:true host (fun original_repl_connection ->
     let testing_connection = ref t.connection in
     let repl_connection = ref original_repl_connection in
+    let verifications = ref 0 in
+    let before_verify = ref Fn.id in
     let trace =
       Trace.create_routed ~route:(fun receipt ->
         let owner =
@@ -431,7 +433,10 @@ let verify_routed host t links =
           (Trace.Route.create
              connection
              ~current:(fun () -> phys_equal (owner ()) connection)
-             ~verify:(fun () -> Ok ())
+             ~verify:(fun () ->
+               Int.incr verifications;
+               !before_verify ();
+               Ok ())
              ~resolve_capture:(fun () -> Ok t.capture)))
     in
     let require_page kind =
@@ -448,7 +453,9 @@ let verify_routed host t links =
     require_page Fixture;
     let sequence, _ = source_site { t with trace } in
     let _, excerpt = Trace.open_source trace ~sequence |> Option.value_exn in
-    Trace.finish_source trace excerpt Historical;
+    let deferred_focus = Trace.navigation_guard trace excerpt |> Option.value_exn in
+    Trace.finish_source trace excerpt Revealed;
+    require (deferred_focus ()) "Successful reveal abandoned the current focus request";
     F.with_connection ~repl:true host (fun replacement ->
       testing_connection := replacement;
       (* The producer's receipt and outcome survive. A render before the
@@ -459,9 +466,45 @@ let verify_routed host t links =
          | Unauthorized, Closed -> true
          | _ -> false)
         "An unchanged receipt retained a page or excerpt from a superseded connection";
+      require (not (deferred_focus ())) "A superseded route retained deferred focus";
+      Trace.deactivate trace;
+      let previous = !verifications in
       Trace.set_receipts trace links;
-      Trace.select_receipt trace (find Fixture);
-      require_page Fixture);
+      require (Int.equal previous !verifications) "Hidden receipts verified an endpoint";
+      require
+        (List.exists
+           (Trace.Snapshot.receipts (Trace.snapshot trace))
+           ~f:(Receipt.equal (find Fixture)))
+        "Hidden Traces discarded permitted receipt metadata";
+      Trace.activate trace;
+      require_page Fixture;
+      require (!verifications > previous) "Reopening did not verify the fresh endpoint";
+      let entered, enter = Eio.Promise.create () in
+      let released, release = Eio.Promise.create () in
+      (before_verify
+       := fun () ->
+            Eio.Promise.resolve enter ();
+            Eio.Promise.await released);
+      Eio.Time.with_timeout_exn clock 10. (fun () ->
+        Eio.Fiber.both
+          (fun () -> Trace.select_receipt trace (find Statement))
+          (fun () ->
+             Eio.Promise.await entered;
+             Trace.deactivate trace;
+             before_verify := Fn.id;
+             let previous = !verifications in
+             Trace.set_receipts trace links;
+             Eio.Promise.resolve release ();
+             require
+               (Int.equal previous !verifications)
+               "Hidden update reverified a route"));
+      require
+        (match Trace.Snapshot.status (Trace.snapshot trace) with
+         | No_receipt -> true
+         | _ -> false)
+        "A held verification published its page after Traces closed";
+      Trace.activate trace;
+      require_page Statement);
     testing_connection := t.connection;
     Trace.select_receipt trace (find Statement);
     require_page Statement;
@@ -572,7 +615,7 @@ let verify ~root =
        | _ -> failwith "Authorized historical source was not retained");
       verify_resume ~clock t;
       let links = receipts t in
-      verify_routed host t links;
+      verify_routed ~clock host t links;
       Trace.set_receipts t.trace links;
       let select_kind locate =
         let receipt =
