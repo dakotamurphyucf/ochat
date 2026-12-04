@@ -122,8 +122,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         else:
             wait(lambda: contains(mac, HOST), "the native Conversation runtime host", child)
 
-    def open_named_session(name=HOST, *, readonly=False, in_library=False):
-        host(name, in_library=in_library)
+    def open_catalog_conversation(*, readonly):
         press(mac, child, REMOTE)
         wait(lambda: contains(mac, REMOTE) and enabled(mac, "Session inspector"),
              "the exact named conversation", child)
@@ -133,6 +132,10 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         else:
             wait(lambda: session.find(mac, "Message", "AXTextArea"),
                  "the verified named composer", child)
+
+    def open_named_session(name=HOST, *, readonly=False, in_library=False):
+        host(name, in_library=in_library)
+        open_catalog_conversation(readonly=readonly)
 
     def pair(name):
         nonlocal pairing
@@ -402,7 +405,16 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         capture("revoked-conversation")
 
         write_credential(credential, TOKEN_READER)
-        open_named_session(readonly=True)
+        # The replacement approval has no verified catalog connection yet.
+        runtime_hosts.activate(mac, child)
+        press(mac, child, HOST)
+        press(mac, child, "Reconnect")
+        wait(lambda: contains(mac, "Read-only access") and enabled(mac, "Browse sessions"),
+             "the replacement reader verified on the selected host", child)
+        press(mac, child, "Browse sessions")
+        wait(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", HOST)
+             and enabled(mac, REMOTE), "the reverified reader's own catalog", child)
+        open_catalog_conversation(readonly=True)
         wait(lambda: contains(mac, "Borrowed host completed operation 1."),
              "the new reader verifies the retained transcript independently", child)
         assert not contains(mac, REMOTE_DRAFT)
