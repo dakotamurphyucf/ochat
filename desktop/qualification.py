@@ -276,7 +276,7 @@ def run_installed_authoring(command, *, environment, timeout=900, cleanup_grace=
 
     hard_deadline = monotonic() + timeout
     try:
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             handlers[signum] = signal.signal(signum, interrupted)
         child = subprocess.Popen(command, env=environment)
         try:

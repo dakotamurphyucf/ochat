@@ -40,7 +40,7 @@ def controlled_interrupts():
     guard = Interrupts()
     previous = {}
     try:
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             previous[signum] = signal.signal(signum, guard.handler)
         yield guard
         guard.check()
@@ -63,9 +63,18 @@ class Clipboard:
     def count(self):
         return self.board.call(self.board.board, "changeCount", result=ctypes.c_long)
 
-    def expect_original(self):
+    def copy(self, dispatch, await_copy):
         if self.count() != self.original:
             raise RuntimeError("Clipboard changed before the fixture Copy.")
+        try:
+            dispatch()
+            await_copy(self.observe_copy)
+        except BaseException:
+            # A dispatched key can write before the event sender reports failure.
+            # Claim only the stable fixture revision before editor cleanup starts.
+            if self.owned is None:
+                self.observe_copy()
+            raise
 
     def observe_copy(self):
         revision = self.count()
@@ -180,9 +189,10 @@ def clipboard_round_trip(mac, child, member, seed, marker, guard):
             selection.expect(editor, marker, offset, units)
             try:
                 guard.check()
-                clipboard.expect_original()
-                panel_key(mac, 8, COMMAND)
-                wait(clipboard.observe_copy, "the fixture Copy", child, timeout=5)
+                clipboard.copy(
+                    lambda: panel_key(mac, 8, COMMAND),
+                    lambda observed: wait(observed, "the fixture Copy", child, timeout=5),
+                )
                 guard.check()
                 # Paste once at an empty caret. Observe only exact expected text.
                 end = utf16(seed)
