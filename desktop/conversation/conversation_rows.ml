@@ -305,14 +305,31 @@ let message
       if String.is_empty excerpt then action else action ^ ": " ^ excerpt
     | _ -> action
   in
-  let action label icon =
+  let action identity label icon =
     Option.map ~f:(fun on_click ->
       View.button_with_content
+        ~key:(key identity)
         ~accessible_name:(context_label label)
         ~style:(Theme.button_style ~kind:Quiet ~compact)
         ~on_click
         (Resources.icon resources icon ~size:14. ~color:(Theme.color Secondary) ())
       |> Or_error.ok_exn)
+  in
+  let actions =
+    match
+      List.filter_opt
+        [ action "copy-to-draft" "Copy message to draft" Copy copy
+        ; action "edit-saved-message" "Edit saved message" Pencil edit
+        ]
+    with
+    | [] -> None
+    | actions ->
+      View.row_action_strip
+        ~key:(key "message-actions")
+        ~style:(style [ Grow 1.; Align_items Center; Justify_content End ])
+        actions
+      |> Or_error.ok_exn
+      |> Some
   in
   let identity =
     View.row
@@ -320,13 +337,7 @@ let message
       ([ Theme.text ~size:13. ~weight:660 label ]
        @ Option.to_list
            (Option.some_if edited (Theme.text ~size:11.5 ~tone:Muted "Edited"))
-       @ [ View.row
-             ~style:(style [ Grow 1.; Align_items Center; Justify_content End ])
-             (List.filter_opt
-                [ action "Copy message to draft" Copy copy
-                ; action "Edit saved message" Pencil edit
-                ])
-         ])
+       @ Option.to_list actions)
   in
   let size = if compact then 14. else 14.5 in
   let parts =
@@ -371,13 +382,19 @@ let message
     then Theme.text ~size:12. ~tone:Attention "Earlier response text unavailable" :: parts
     else parts
   in
-  View.row
-    ~style:(style [ Gap (px (if compact then 8. else 12.)); Align_items Start ])
-    [ avatar
-    ; View.column
-        ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 4.) ])
-        [ identity; View.column ~style:(style content_style) parts ]
-    ]
+  let row =
+    View.row
+      ~key:(key "message")
+      ~style:(style [ Gap (px (if compact then 8. else 12.)); Align_items Start ])
+      [ avatar
+      ; View.column
+          ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 4.) ])
+          [ identity; View.column ~style:(style content_style) parts ]
+      ]
+  in
+  match actions with
+  | None -> row
+  | Some _ -> View.with_row_actions row ~reveal:Hover_or_focus |> Or_error.ok_exn
 ;;
 
 let tool_target name arguments =

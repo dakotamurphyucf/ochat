@@ -316,9 +316,19 @@ representative flow at the installed boundary where appropriate. Unrelated
 changes add no UI jobs. See the [agent-server scenarios](../../test/agent_server_e2e/scenarios/)
 and [catalog contracts](../../test/session_catalog/).
 
+## Copy a saved user message to a draft
+
+For a complete, authorized saved **You** message, hover the row or use Tab to
+reach **Copy message to draft**. On touch input the action stays visible. OChat
+adds the full message after a blank line in an existing draft, then puts the
+composer caret at the end. One Undo restores the previous text and selection.
+The saved message stays in history, the clipboard is untouched, and no message
+is sent.
+
 ## Edit a saved user message
 
-On an idle conversation, use the pencil beside **You** to edit a saved message.
+In an idle conversation, reveal the message actions and choose **Edit saved
+message** (the pencil beside **You**).
 The sheet starts with the complete original text and explains which later
 entries will leave the active history. **Cancel** preserves the conversation.
 **Save edit** keeps the earlier entries and replaces the selected message. The
