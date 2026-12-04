@@ -79,7 +79,8 @@ module Session : sig
       identity, distinct unquantified variables and lexical recursive binders
       survive presentation. Ordinary closed records, variants, tuples and
       functions use familiar type-help notation; any raw/internal fallback is
-      explicitly marked. Same-spelled distinct IDs in one rendered root get
+      explicitly marked. A recursive type matching the builtin JSON declaration
+      uses its registered public name. Same-spelled distinct IDs in one rendered root get
       deterministic distinct labels. Separate binding schemes may each use
       the familiar ['a] spelling. Cyclic links remain finite.
       Internal Row/Payload/Shape nodes are not alleged source value types.

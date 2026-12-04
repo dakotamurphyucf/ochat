@@ -46,6 +46,7 @@ module Budgeted_labels : sig
   type 'a t
 
   val create : unit -> 'a t
+  val equal : session -> string -> string -> checkpoint:(unit -> unit) -> bool
   val find : 'a t -> string -> session:session -> checkpoint:(unit -> unit) -> 'a option
 
   val find_or_add
