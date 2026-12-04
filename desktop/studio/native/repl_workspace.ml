@@ -69,6 +69,7 @@ type local =
   ; scroll : Virtual_list.Scroll_request.t option
   ; scroll_serial : int64
   ; focus_serial : int
+  ; focus_header : bool
   }
 
 type owner =
@@ -159,7 +160,14 @@ let refresh owner =
 let report owner notice = update owner ~f:(fun local -> { local with notice })
 
 let focus owner =
-  update owner ~f:(fun local -> { local with focus_serial = local.focus_serial + 1 })
+  let _, snapshot = snapshot owner.access owner.offline in
+  let focus_header =
+    not
+      (Service.Snapshot.online snapshot
+       && Option.is_some (Service.Snapshot.instance snapshot))
+  in
+  update owner ~f:(fun local ->
+    { local with focus_serial = local.focus_serial + 1; focus_header })
 ;;
 
 let ok = Or_error.ok_exn
@@ -220,10 +228,7 @@ let finish_command owner input (access : Access.t) result =
     owner.draft <- None;
     report owner None;
     (match acknowledgement, previous with
-     | Service.Applied, _ ->
-       if Option.is_some (Service.Snapshot.instance (Service.snapshot access.service))
-       then focus owner;
-       Effect.Ignore
+     | Service.Applied, _ -> Effect.Ignore
      | Statement { clear_draft = true }, Some sent ->
        Effect.map (Input.clear_if_unchanged input sent) ~f:(function
          | Error Stale_revision
@@ -466,7 +471,20 @@ let dispatch t (action : Repl_view.action) =
     Option.value_map
       (Service.Snapshot.instance t.local.snapshot)
       ~default:Effect.Ignore
-      ~f:(fun instance -> perform (Reset instance))
+      ~f:(fun instance ->
+        with_access owner (fun access ->
+          let open Effect.Let_syntax in
+          (* Restore focus on activation. A late reply has no focus authority. *)
+          let%bind () =
+            if
+              Repl_placement.visible (current owner).placement
+              && Option.is_none owner.command
+            then ignore_reply (Input.focus t.input)
+            else Effect.Ignore
+          in
+          if access.current ()
+          then launch owner t.input access (fun () -> access.perform (Reset instance))
+          else Effect.Ignore))
   | Run_task reference -> perform (Run_task reference)
   | Submit ->
     let open Effect.Let_syntax in
@@ -542,6 +560,7 @@ let create_workspace ~window ~access ~offline ~changes ~observe ~selected graph 
           ; scroll = None
           ; scroll_serial = 0L
           ; focus_serial = 0
+          ; focus_header = false
           }
     ; command = None
     ; draft = None
@@ -615,6 +634,8 @@ let create_workspace ~window ~access ~offline ~changes ~observe ~selected graph 
       let _, snapshot = snapshot owner.access owner.offline in
       if
         serial > 0
+        && Int.equal serial (current owner).focus_serial
+        && (not (current owner).focus_header)
         && Service.Snapshot.online snapshot
         && Option.is_some (Service.Snapshot.instance snapshot)
       then ignore_reply (Input.focus input)
@@ -778,7 +799,7 @@ let render_console ?capture ?setup ?(trace = fun _ -> None) t ~width ~resources 
   let service_allows f = Option.exists service ~f in
   Repl_view.render
     ~placement:t.local.placement
-    ~focus_request:t.local.focus_serial
+    ~focus_header:(Option.some_if t.local.focus_header t.local.focus_serial)
     ~width
     ~resources
     ~snapshot

@@ -572,7 +572,7 @@ let status
 
 let render
       ~placement
-      ~focus_request
+      ~focus_header
       ~width
       ~resources
       ~snapshot
@@ -612,26 +612,14 @@ let render
     authorized && Service.Snapshot.online snapshot && is_idle snapshot && not working
   in
   let has_instance = Option.is_some active in
-  let fallback =
-    focus_request > 0
-    && Repl_placement.visible placement
-    && not (has_instance && authorized && Service.Snapshot.online snapshot)
-  in
-  let focus ~name focus view =
-    if focus
-    then
+  let enter_header view =
+    Option.value_map focus_header ~default:view ~f:(fun request ->
       View.focus_scope
-        ~key:(key (sprintf "studio-repl-%s-focus-%d" name focus_request))
+        ~key:(key (sprintf "studio-repl-header-focus-%d" request))
         ~style:(style [ Width (Length.percent_exn 100.) ])
         ~config:(Focus_scope.create ~auto_focus:true ())
-        [ view ]
-    else view
+        [ view ])
   in
-  let focus_create = fallback && enabled && create_available in
-  let focus_setup =
-    fallback && (not focus_create) && (not expanded) && Option.is_some setup
-  in
-  let focus_header = fallback && (not focus_create) && not focus_setup in
   let input_size = if expanded then if Float.(width <= 570.) then 14. else 15. else 13. in
   let input_style =
     style
@@ -815,9 +803,7 @@ let render
                            else 10.))
                    ; Gap (px 5.)
                    ]))
-           ([ focus
-                ~name:"header"
-                focus_header
+           ([ enter_header
                 (header
                    ~placement
                    ~compact
@@ -837,8 +823,8 @@ let render
                 ~notice
                 ~on_action
             ]
-            @ Option.to_list (Option.map setup ~f:(focus ~name:"setup" focus_setup))
-            @ [ focus ~name:"create" focus_create body ]
+            @ Option.to_list setup
+            @ [ body ]
             @ continuation
             @ [ wrapped_row ~key:(key "studio-repl-assistance") ~properties:inert detail
               ; composer
