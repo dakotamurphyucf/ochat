@@ -34,6 +34,69 @@ import studio_workspace as studio
 SIZES = ((1280, 800), (390, 760))
 
 
+def publish_after_denial(mac, child, output, screenshot, wire, denied):
+    prior_key = denied["key"]
+    before_check = wire.mark()
+    library.press(mac, child, "Check status")
+    wait(lambda: session.enabled_button(mac, "Review new publication…")
+         and session.transcript_contains(mac, "Studio sent no Commit"),
+         "the exact pre-Commit lookup and independent review option", child)
+    wire.original_lookup(denied, after=before_check)
+    assert not session.enabled_button(mac, "Resume publication")
+
+    def review_new():
+        label = "Review new publication…"
+        with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as invoker:
+            mac.set(invoker, "AXFocused", mac.true)
+        wait(lambda: session.focused(mac, label, "AXButton"),
+             "the focused independent-review opener", child)
+        library.press(mac, child, label)
+        wait(lambda: session.focused(mac, "Cancel", "AXButton")
+             and session.transcript_contains(mac, "without the original session context")
+             and session.transcript_contains(mac, prior_key),
+             "the explicit separate saved-publication review and earlier key", child)
+
+    review_new()
+    screenshot(mac, output / "publication-standalone-review.png", title=TITLE)
+    library.press(mac, child, "Cancel")
+    wait(lambda: session.focused(mac, "Review new publication…", "AXButton"),
+         "Cancel returned to the independent review opener", child)
+    assert wire.rejected_upload() == denied
+    review_new()
+    library.press(mac, child, "Publish standalone revision")
+
+    wait(lambda: wire.publication.counts()[publication.BEGIN] == 1
+         and session.transcript_contains(mac, "Earlier publication · Outcome unknown")
+         and session.transcript_contains(mac, "Publish outcome unknown")
+         and session.enabled_button(mac, "Check status"),
+         "one new Begin, its lost reply and still-visible original custody", child)
+    screenshot(mac, output / "publication-two-attempts.png", title=TITLE)
+    assert not session.enabled_button(mac, "Review new publication…")
+    library.press(mac, child, "Check status")
+    wait(lambda: session.transcript_contains(mac, "Upload staged")
+         and session.enabled_button(mac, "Resume publication"),
+         "the exact standalone Begin and its resumable upload", child)
+    assert wire.publication.counts()[publication.COMMIT] == 0
+    assert not session.enabled_button(mac, "Review new publication…")
+    library.press(mac, child, "Resume publication")
+    publication.finish_publish(mac, child, output, screenshot, wire.publication, 1, host=HOST)
+
+    library.press(mac, child, "Dismiss")
+    wait(lambda: not session.transcript_contains(mac, "Bundle ready")
+         and session.enabled_button(mac, "Check original status")
+         and session.transcript_contains(mac, prior_key),
+         "earlier status remains after dismissing the current bundle notice", child)
+    earlier_check = wire.mark()
+    library.press(mac, child, "Check original status")
+    wait(lambda: len(wire.reports(publication.READ_BEGIN, after=earlier_check)) == 1
+         and session.enabled_button(mac, "Check original status")
+         and session.transcript_contains(mac, "Earlier publication · Outcome unknown"),
+         "the read-only original is still checked by exact key", child)
+    wire.original_lookup(denied, after=earlier_check)
+    studio.expect_editor(mac, child, publication.NEWER)
+    screenshot(mac, output / "publication-retained-original.png", title=TITLE)
+
+
 def scenario(mac, child, output, width, workspace, *, runtime, online, wire, endpoint):
     from test_canvas import screenshot
 
@@ -70,15 +133,17 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
             studio.expect_editor(mac, child, publication.NEWER)
             publication.review_publish(mac, child)
             library.press(mac, child, "Publish revision")
-            wait(lambda: session.transcript_contains(mac, "Publication refused")
-                 and session.transcript_contains(mac, "did not authorize this publication step"),
+            wait(lambda: session.transcript_contains(mac, "Publish outcome unknown")
+                 and session.transcript_contains(mac, "did not authorize this publication step")
+                 and session.enabled_button(mac, "Check status"),
                  "the actual narrow named grant refuses upload", child)
             denied = wire.rejected_upload()
+            assert not any((daemon_root / "data" / "authoring-uploads").iterdir())
             studio.expect_editor(mac, child, publication.NEWER)
             assert (copy / publication.ROOT).read_text() == publication.EDITED_ROOT
-            assert not session.enabled_button(mac, "Open published bundle")
+            assert all(not session.enabled_button(mac, label) for label in (
+                "Open published bundle", "Resume publication", "Review new publication…", "Publish…"))
             screenshot(mac, output / "upload-denied.png", title=TITLE)
-            library.press(mac, child, "Dismiss")
             online(False)
             library.press(mac, child, f"Back to {NAME}")
             control = allow_upload()
@@ -87,9 +152,15 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
             studio.enter_studio(mac, child, NAME, expect_pinned_fallback=False)
             studio.expect_editor(mac, child, publication.NEWER)
 
-        publication.publish(mac, child, output, screenshot, wire.publication,
-                            lose_begin=not wide, allow_rebind=None, host=HOST)
-        published = wire.verified_publication(server=server, members=saved_upload)
+        if wide:
+            publication.publish(mac, child, output, screenshot, wire.publication,
+                                lose_begin=False, allow_rebind=None, host=HOST)
+        else:
+            publish_after_denial(mac, child, output, screenshot, wire, denied)
+        published = wire.verified_publication(server=server, members=saved_upload, denied=denied)
+        assert {upload.name for upload in (daemon_root / "data" / "authoring-uploads").iterdir()} == {
+            published["upload"]
+        }
         if wide:
             rebound = stages.running_named_capture(
                 daemon_root, pin, control, child, name="authoring-running-rebound.json")
@@ -234,6 +305,9 @@ def validate_journeys(results):
             assert re.fullmatch(r"[0-9a-f]{64}", retained["providerRequestSha256"])
         else:
             assert recovered is None and running is None
+            earlier = seen["publication"]["retainedOriginal"]
+            assert earlier == {"key": seen["uploadDenied"]["key"], "checks": 3}
+            assert earlier["key"] != seen["publication"]["originalKey"]
         assert seen["testing"]["check"] != seen["testing"]["fixture"]
         assert seen["testing"]["exactSource"]["end_byte"] > seen["testing"]["exactSource"]["start_byte"]
         assert int(seen["testing"]["exactSource"]["sequence"]) > 0

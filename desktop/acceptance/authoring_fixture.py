@@ -219,8 +219,8 @@ class AuthoringWire:
         if self.send_fault is not None and method in (SEND, RECEIPT):
             return self.send_fault.response(request, encoded)
         params = request.get("params", {})
-        bundle_methods = (publication.BEGIN, publication.READ_BEGIN, publication.COMMIT,
-                          publication.STATUS)
+        bundle_methods = (publication.BEGIN, publication.READ_BEGIN, publication.CHUNK,
+                          publication.COMMIT, publication.STATUS)
         observed = (*bundle_methods, CONTEXT_OPEN, HOST_READ, SOURCE_READ, SCRIPT_ANALYSIS,
                     QUERY, TRACE_PAGE, TESTING_SUBMIT, TESTING_OBSERVE, *TASK_RECEIPTS)
         if method in observed:
@@ -233,10 +233,13 @@ class AuthoringWire:
                           "key": params.get("idempotency_key"),
                           "acknowledgedKey": result.get("idempotency_key"),
                           "error": (reply.get("error") or {}).get("code")}
-                if method in (publication.BEGIN, publication.READ_BEGIN) and result:
-                    report["manifest"] = result["manifest_fingerprint"]
-                if method == publication.BEGIN and result:
+                if method in (publication.BEGIN, publication.READ_BEGIN):
+                    report["requestDigest"] = capture_digest(params)
+                    report["parent"] = params.get("parent_context")
                     report["members"] = manifest_members(params["manifest"]["members"])
+                    if result:
+                        assert result.get("parent_context") == report["parent"]
+                        report["manifest"] = result["manifest_fingerprint"]
                 if method == publication.STATUS and result:
                     report["published"] = result["state"].get("receipt")
                 elif method == publication.COMMIT and result:
@@ -372,36 +375,52 @@ class AuthoringWire:
     def rejected_upload(self):
         denied, = self.reports(publication.BEGIN)
         assert denied["error"] == "permission_denied" and denied["upload"] is None, denied
-        assert not self.reports(publication.COMMIT)
+        assert not self.reports(publication.CHUNK) and not self.reports(publication.COMMIT)
         return denied
 
-    def verified_publication(self, *, server, members):
-        begun = [row for row in self.reports(publication.BEGIN) if row["upload"]]
+    def original_lookup(self, original, *, after):
+        readback, = self.reports(publication.READ_BEGIN, after=after)
+        assert readback["error"] == "invalid_request" and not readback["upload"]
+        assert all(readback[field] == original[field]
+                   for field in ("key", "requestDigest", "parent", "members"))
+        return readback
+
+    def verified_publication(self, *, server, members, denied=None):
+        active, = [row for row in self.reports(publication.BEGIN) if row["upload"]]
         commit, = self.reports(publication.COMMIT)
         owner = {"host": server, "principal": PRINCIPAL}
         lost_begin = self._lost_method == publication.BEGIN
-        assert len(begun) == (2 if lost_begin else 1)
-        assert all(row["owner"] == owner and row["members"] == members for row in begun)
-        assert all(row["manifest"] == begun[0]["manifest"] and row["key"] == row["acknowledgedKey"]
-                   for row in begun)
-        active = begun[-1]
+        assert active["owner"] == owner and active["members"] == members
+        assert active["manifest"] and active["key"] == active["acknowledgedKey"]
         assert commit["owner"] == owner and commit["acknowledgedKey"] == commit["key"]
         assert active["key"] and commit["key"] and active["key"] != commit["key"]
         assert active["upload"] == commit["requestedUpload"] == commit["upload"]
+        chunks = self.reports(publication.CHUNK)
+        assert chunks and all(row["owner"] == owner and not row["error"]
+                              and row["requestedUpload"] == row["upload"] == active["upload"]
+                              for row in chunks)
         read_begins = self.reports(publication.READ_BEGIN)
+        denied_reads = []
         if lost_begin:
-            readback, = read_begins
-            original = begun[0]
-            assert readback["owner"] == owner
-            assert readback["key"] == readback["acknowledgedKey"] == original["key"] != active["key"]
-            assert readback["manifest"] == original["manifest"] and readback["members"] == members
-            assert readback["upload"] == original["upload"] != active["upload"]
+            first, second = self.reports(publication.BEGIN)
+            assert first == denied and second == active
+            assert denied["parent"] and denied["key"] != active["key"] and not active["parent"]
+            assert denied["members"] == members
+            denied_reads = [row for row in read_begins if row["key"] == denied["key"]]
+            # Explicit Check, confirmation-time revalidation and retained read-only Check.
+            assert len(denied_reads) == 3
+            assert all(row["error"] == "invalid_request" and row["upload"] is None
+                       and row["requestDigest"] == denied["requestDigest"] for row in denied_reads)
+            readback, = [row for row in read_begins if row["key"] != denied["key"]]
+            assert readback["owner"] == owner and readback["error"] is None
+            assert all(readback[field] == active[field] for field in (
+                "key", "acknowledgedKey", "requestDigest", "upload", "manifest", "members"))
         else:
-            assert not read_begins
+            assert denied is None and len(self.reports(publication.BEGIN)) == 1 and not read_begins
         statuses = self.reports(publication.STATUS)
         assert statuses and all(
-            row["requestedUpload"] == row["upload"] and row["owner"] == owner
-            and row["upload"] in {item["upload"] for item in begun} for row in statuses)
+            row["requestedUpload"] == row["upload"] == active["upload"] and row["owner"] == owner
+            for row in statuses)
         receipts = [row["published"] for row in statuses if row["published"]]
         assert lost_begin or receipts, "The original Commit did not settle through Status"
         if commit["published"]:
@@ -415,11 +434,12 @@ class AuthoringWire:
         assert any(row["origin"] == {"kind": "uploaded_project", "bundle": bundle}
                    and row["host"] == server for row in self.reports(CONTEXT_OPEN))
         dropped, = [row for row in self.publication.events if row["lostReply"]]
-        expected_lost_key = begun[0]["key"] if lost_begin else commit["key"]
+        expected_lost_key = active["key"] if lost_begin else commit["key"]
         assert (dropped["method"], dropped["key"]) == (self._lost_method, expected_lost_key)
         return {"bundle": bundle, "upload": active["upload"], "manifest": active["manifest"],
                 "lostMethod": self._lost_method, "originalKey": expected_lost_key,
-                "originalUpload": begun[0]["upload"], "statusReads": len(statuses), "owner": owner}
+                "originalUpload": active["upload"], "statusReads": len(statuses), "owner": owner,
+                "retainedOriginal": {"key": denied["key"], "checks": len(denied_reads)} if denied else None}
 
     def host_read(self, *, member, digest, byte_count, after, root=None):
         reads = [report for report in self.reports(HOST_READ, after=after) if report["member"] == member]
