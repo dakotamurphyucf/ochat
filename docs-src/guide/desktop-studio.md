@@ -26,6 +26,13 @@ Large or dense files can have colors only at the beginning. Checked
 diagnostics and navigation require a selected ChatMD script or ChatML Project
 and current authoring access, even when Studio can color the source.
 
+To complete a module member in a ChatML working copy, place the caret after
+the dot (for example, `Helpers.`) and press **Control-Space** or choose
+**Assistance** → **Show completions**. The suggestions come from the selected
+Project and environment. Use the arrow keys and **Tab** to insert a suggestion,
+or click its row. **Escape** returns to the editor without changing the draft.
+An accepted completion is one edit you can undo with **⌘Z**.
+
 ## Inspect a ChatMD script
 
 Open the editable ChatMD working copy. Use **Assistance** → **Select ChatMD
