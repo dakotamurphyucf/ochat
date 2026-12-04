@@ -309,12 +309,16 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
 
     # Check the live review on the catalog-authorized pure fixture. No Live is dispatched.
     library.activate(mac, "Live", RADIO)
-    press("Configure Live…")
+    open_from_keyboard("Configure Live…")
     library.choose(mac, child, "Live prompt", "embedded.prompt")
     library.choose(mac, child, "Live workspace", "embedded.workspace")
     session.set_field(mac, INPUT, "AXTextArea", LIVE_INPUT)
     wait(lambda: session.field_equals(mac, INPUT, "AXTextArea", LIVE_INPUT), "exact Live input", child)
     press("Apply input")
+    wait(lambda: not find(mac, "Apply input", "AXButton")
+         and focused("Configure Live…", "AXButton")
+         and session.enabled_button(mac, "Review Live run"),
+         "the Live input sheet returned to its opener with review enabled", child)
     open_from_keyboard("Review Live run")
     wait(lambda: focused("Cancel", "AXButton")
          and find(mac, f"Saved {basis[:12]}")
