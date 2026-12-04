@@ -413,6 +413,7 @@ let transcript
     in
     let traces =
       List.filter_map entry_tasks ~f:(fun reference ->
+        let in_footer = Option.exists main_task ~f:(Transcript.Task.equal reference) in
         match task_result ~size tasks reference with
         | Some result ->
           Some
@@ -420,12 +421,9 @@ let transcript
                (result
                 :: Option.to_list
                      (Option.map
-                        (trace (Task reference))
+                        (if in_footer then None else trace (Task reference))
                         ~f:(button ~quiet:true "View Task trace"))))
-        | None ->
-          if Option.exists main_task ~f:(Transcript.Task.equal reference)
-          then None
-          else Some (render_task reference))
+        | None -> if in_footer then None else Some (render_task reference))
     in
     let inspect =
       if Transcript.Entry.can_inspect_expression entry && enabled

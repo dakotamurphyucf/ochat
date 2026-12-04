@@ -522,14 +522,14 @@ let on_editor owner = function
 
 let create_workspace ~window ~access ~offline ~changes ~observe ~selected graph =
   let scope = App.Window.scope window in
-  let service, snapshot = snapshot access offline in
+  let service, initial_snapshot = snapshot access offline in
   let owner =
     { access
     ; offline
     ; scope
     ; state =
         Bonsai.Expert.Var.create
-          { snapshot
+          { snapshot = initial_snapshot
           ; service
           ; placement = Hidden
           ; has_tab = false
