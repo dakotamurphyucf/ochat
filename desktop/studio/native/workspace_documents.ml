@@ -479,6 +479,7 @@ let open_script
       ~contents
       ~still_current
       ~authorized
+      ~on_selected
   =
   let still_current () =
     authorized ()
@@ -513,7 +514,7 @@ let open_script
     ~local:None
     ~still_current
     ~authorized
-    ~on_selected:(fun () -> Effect.Ignore)
+    ~on_selected
 ;;
 
 let open_local

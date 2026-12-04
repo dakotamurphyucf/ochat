@@ -170,7 +170,17 @@ let captured_script input =
 ;;
 
 let request_authority_current (input : request) =
+  let original_current =
+    match Tab.origin input.active.tab with
+    | Working_copy | Captured _ -> true
+    | Script_capture capture ->
+      List.exists (Documents.tabs input.documents) ~f:(fun owner ->
+        Int.equal capture.owner (Tab.id owner)
+        && Option.exists (observe owner) ~f:(fun now ->
+          Value.Guard.equal capture.owner_guard now.guard))
+  in
   input.authority_current ()
+  && original_current
   && List.for_all (input.active :: input.related) ~f:(fun before ->
     Option.exists (observe before.tab) ~f:(fun now ->
       Value.Guard.equal before.guard now.guard
@@ -316,6 +326,19 @@ let with_source ?script ~clock input ~current ~f =
         ~active
         ~related:[]
         ~f)
+  |> Result.map ~f:fst
+;;
+
+let with_editor ~clock input ~current ~f =
+  with_observed_sources ~clock input ~current ~f:(fun ~current ~active:_ ~related:_ ->
+    f ~current)
+  |> Result.map ~f:fst
+;;
+
+let with_external_source ~clock input ~current ~retained ~script ~f =
+  with_observed_sources ~clock input ~current ~f:(fun ~current ~active ~related:_ ->
+    let live () = current () || (retained () && request_authority_current input) in
+    Authority.with_source ~script input.scope ~current:live ~active ~related:[] ~f)
   |> Result.map ~f:fst
 ;;
 

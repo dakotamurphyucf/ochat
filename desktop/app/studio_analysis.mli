@@ -79,6 +79,27 @@ val with_source
   -> f:(Service.prepared -> ('a, Agent_protocol.Error.t) result)
   -> ('a, Agent_protocol.Error.t) result
 
+(** Fence a retained-source operation against the current mounted editor. *)
+val with_editor
+  :  clock:_ Eio.Time.Mono.t
+  -> request
+  -> current:(unit -> bool)
+  -> f:(current:(unit -> bool) -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
+
+(** Keep the ordinary admitted context for a verified external source after its
+    original editor gives up focus. [retained] is owned by the mounted external
+    placement and retires the context on deselection. The original authored
+    guard and workspace authority must remain current throughout [f]. *)
+val with_external_source
+  :  clock:_ Eio.Time.Mono.t
+  -> request
+  -> current:(unit -> bool)
+  -> retained:(unit -> bool)
+  -> script:Studio_document_scripts.selection
+  -> f:(Service.prepared -> ('a, Agent_protocol.Error.t) result)
+  -> ('a, Agent_protocol.Error.t) result
+
 val script_choices
   :  clock:_ Eio.Time.Mono.t
   -> request

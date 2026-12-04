@@ -227,8 +227,11 @@ let verify ?app env root =
        ; {|let main input = Task.pure(`String(decode("ready")))|}
        ; "</script>"
        ; {|<script id="attached" language="chatml" kind="tool" src="attachment.chatml" project="chatml.project.json"/>|}
+       ; {|<script id="cataloged" language="chatml" kind="tool" src="src/main.chatml" project="chatml.project.json"/>|}
        ]);
-  save "operations/attachment.chatml" "(* é 😀 *)\r\nlet main input = Task.pure(input)\r\n";
+  save
+    "operations/attachment.chatml"
+    "(* é 😀 *)\r\nlet main input = Task.pure(`String(Helpers.normalize(input)))\r\n";
   save "design/private.chatml" "let confidential = 42\n";
   Eio.Path.symlink ~link_to:"../design/private.chatml" (file "operations/outside.chatml");
   save "operations/chatml.project.json" project;
