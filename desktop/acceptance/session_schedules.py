@@ -53,6 +53,7 @@ CANCEL_DATE = "Cancel date"
 FIND_QUERY = "Open this controller"
 DRAFT_SELECTION = (10, 11)
 REMOVAL = ("session.delete", "session.retained_delete")
+DELETE_CONFLICT = "session has a live durable delegation obligation"
 KEY_SHIFT = 1 << 17
 KEY_HOME = 115
 KEY_END = 119
@@ -81,8 +82,9 @@ class ScheduleFacts:
                     return None
             elif method == "session.run" and result and result.get("kind") == "available":
                 self.runs.append(result["view"])
-            elif method in REMOVAL and result:
-                self.removals.append({"method": method, "params": request["params"], "receipt": result})
+            elif method in REMOVAL:
+                self.removals.append({"method": method, "params": request["params"], "receipt": result,
+                                      "error": envelope.get("error")})
             elif result:
                 self.observations[method] = result
         return encoded
@@ -189,7 +191,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
     }
     last_date = "2030-01-13" if wide else None
     stopped_due = "2030-01-06T15:00:01Z" if wide else "2030-01-09T15:00:01Z"
-    deleted_due = "2030-01-07T15:00:01Z" if wide else "2030-01-31T15:00:01Z"
+    later_due = "2030-01-07T15:00:01Z" if wide else "2030-01-31T15:00:01Z"
     grace = "60001" if wide else "60007"
     catch_up = 32 if wide else 1
 
@@ -926,21 +928,28 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         click(f"Manage {NAME}")
         reveal_control(mac, child, "Delete…")
         pointer_press(mac, child, "Delete…")
-        wait(lambda: session.focused(mac, "Cancel", "AXButton"), "safe exact controller Delete review")
+        wait(lambda: seen("Delete session?") and session.focused(mac, "Cancel", "AXButton"),
+             "safe exact controller Delete review")
         pointer_press(mac, child, "Delete session")
-        wait(lambda: bool(facts.snapshot()["removals"]) and not has_button("Delete session")
-             and not has_button(f"Manage {NAME}"),
-             "host-confirmed removal of the stopped controller that owned the schedule")
-        advance(f"advance {deleted_due}")
+        wait(lambda: bool(facts.snapshot()["removals"]) and seen("Delete session?") and seen(DELETE_CONFLICT),
+             "host's live-delegation refusal stays visible in the controller Delete review")
+        removal, = facts.snapshot()["removals"]
+        assert removal["receipt"] is None and removal["error"]["code"] == "conflict", removal
+        assert removal["error"]["message"] == DELETE_CONFLICT and not removal["error"]["retryable"], removal
+        assert removal["params"]["policy"] == "remove"
+        assert removal["params"]["confirmation"] == controller["session_id"]
+        capture("controller-delete-refused")
+        advance(f"advance {later_due}")
         with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
-            removed = observe(HISTORY, schedule)
-        assert removed == {"kind": "unavailable", "session": controller}
-        write_json(directory / "removed-recurrence.json", removed)
+            preserved = observe(STATUS, schedule)
+        assert preserved["kind"] == "available" and preserved["basis"]["session"] == controller, preserved
+        assert preserved["basis"]["availability"] == "stopped", preserved
+        assert preserved["value"]["entry"]["control"] == stopped_control and preserved["value"]["alarm_due_at"] is None
+        write_json(directory / "controller-delete-refused.json", {
+            "controller": controller, "dueCrossed": later_due, "error": removal["error"], "status": preserved,
+        })
 
         proof = facts.snapshot()
-        removal, = proof["removals"]
-        assert removal["params"]["policy"] == "remove"
-        assert removal["params"]["confirmation"] == initial["params"]["session"]["session_id"]
         receipts = [item["receipt"] for item in proof["commands"] if item["receipt"]]
         assert [item["verb"] for item in receipts] == ["create", "create", "enable", "pause", "edit", "enable"]
         assert len({item["recurrence_id"] for item in receipts}) == 1
@@ -967,7 +976,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             "visibleSheetFooterAndPointerSave": True, "exactNumericPolicyDrafts": True,
             "calendarPattern": pattern, "lastDate": last_date, "catchUpLimit": catch_up, "graceMs": grace,
             "findAndComposerSelectionPreserved": wide,
-            "stoppedControllerPaused": True, "stoppedControllerRemoved": True}
+            "stoppedControllerPaused": True, "controllerDeleteRefusedWithLiveDelegation": True}
 
 
 def main():
