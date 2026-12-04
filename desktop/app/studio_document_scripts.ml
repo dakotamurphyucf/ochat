@@ -129,14 +129,15 @@ let parse ~path ~contents =
       |> Digest.of_hex
       |> Result.map_error ~f:(fun _ -> Unavailable_inventory)
     in
-    let%map reversed =
-      List.fold_result nodes ~init:[] ~f:(fun reversed node ->
+    let%map _, reversed =
+      List.fold_result nodes ~init:(0, []) ~f:(fun (count, reversed) node ->
         checkpoint ();
         match Chatmd_located_ast.node node with
+        | Element (Script, _, _) when count = 128 -> Error Unavailable_inventory
         | Element (Script, attributes, _) ->
           let%map declaration = declaration ~fingerprint node attributes in
-          declaration :: reversed
-        | Element _ | Text _ -> Ok reversed)
+          count + 1, declaration :: reversed
+        | Element _ | Text _ -> Ok (count, reversed))
     in
     List.rev reversed
   with
