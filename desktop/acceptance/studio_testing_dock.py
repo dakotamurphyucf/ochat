@@ -275,9 +275,10 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     wait(lambda: focused(LAUNCHER, "AXComboBox"), "native command search", child)
     for key in (17, 14, 1, 17, 34, 45, 5):  # testing
         panel_key(mac, key)
-    wait(lambda: session.field_equals(mac, LAUNCHER, "AXComboBox", "testing")
-         and find(mac, "Open Testing"), "the shared Open Testing command", child)
+    # The palette owns its option nodes. Exercise its selected command through
+    # Return and verify the actual destination and original receipt below.
     panel_key(mac, studio.RETURN)
+    wait(lambda: not find(mac, LAUNCHER, "AXComboBox"), "Testing command closed its launcher", child)
     focus_mode("Fixture")
     assert session.enabled_button(mac, origin)
     wait_receipt(lambda: receipt_row(mac, basis) == check_id,
