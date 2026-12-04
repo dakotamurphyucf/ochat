@@ -1,10 +1,15 @@
 # OChat Desktop
 
-Open `OChat.app` on the Apple Silicon Mac where it was built or provisioned.
-The current development bundle uses native libraries installed on that Mac.
-To build your own copy, follow the [desktop build instructions](https://github.com/dakotamurphyucf/ochat/blob/main/desktop/README.md#build-and-open).
+OChat Desktop is a development beta for Apple Silicon Macs. If you have an
+`OChat.app.zip` package, extract it and open `OChat.app` in Finder on the Mac
+where its native libraries are installed. The build's `package.json` records
+its minimum macOS version. To build and provision your own copy, follow
+[Build and open](https://github.com/dakotamurphyucf/ochat/blob/main/desktop/README.md#build-and-open).
 
-On first launch, OChat opens **Sessions**. Choose **Sessions** in the sidebar at any time.
+On first launch, OChat opens **Sessions**. If the sidebar is hidden, use
+**Toggle sidebar** in the title bar. Choose **Sessions** for conversations,
+**Runtime hosts** to manage connections, or [**Agent Studio**](desktop-studio.md)
+to edit and test source.
 You can run a conversation on **This Mac** or use an account on a named runtime.
 The runtime you choose owns the session, its provider settings and its tool
 permissions.
@@ -38,7 +43,7 @@ Plain HTTP is for literal loopback addresses such as `127.0.0.1` or `[::1]`.
 A local Unix socket is also supported.
 
 Choose **Browse sessions** on the selected runtime to open its catalog, or
-select the paired runtime in **Sessions**.
+select the paired runtime from the **Runtime host** selector in **Sessions**.
 Create a session using a workspace and definition from that runtime's catalog.
 A read-only attachment lets you inspect authorized history. Sending uses a
 writable attachment with the host's current grant. If disconnected, use
@@ -67,16 +72,25 @@ See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 
 To continue a conversation, open its row in **Sessions** under the same
 runtime and account. Use **Start** for a stopped session when the app offers it.
-Press **⌘K** for commands or type words from an earlier message. Use the arrow
-keys and Return to open the matching passage. Escape returns to your draft and
-its selection. In a conversation, **Find** searches that conversation alone.
+
+When available, choose **All hosts** from **Runtime host** and use **Search all
+hosts** to find sessions or saved messages across catalogs you can access. Use
+the host shown with a match to tell conversations with the same name apart.
+Press **⌘K** for commands, or type a session name or words from an earlier
+message. Use the arrow keys and Return to open a result. A message result opens
+at the matching passage. Use **Find** to search just the current conversation.
+Escape closes the launcher and returns to your draft and its selection when
+you opened it from a conversation.
 Use **Back** to return to your previous Library scope, search and page.
 **Organize** groups sessions into projects and collections
 without changing their execution workspace. The row's **Manage session** panel
 offers **Export text** and archive or restore actions where permitted.
 
-Reopening a window while OChat is still running returns to the last view. After
-Quit, OChat can reopen **Sessions**, **Runtime hosts** or the **Agent Studio**
+Reopening a window while OChat is still running returns to the last view.
+**Quit** discards unsent conversation drafts and unsaved Studio edits. Use
+**Save** in Studio to write changes to your working copy before you quit.
+
+After Quit, OChat can reopen **Sessions**, **Runtime hosts** or the **Agent Studio**
 shell. An eligible last conversation on **This Mac** opens recent saved
 history in read-only mode. Choose **Connect This Mac** to return to the live
 conversation. For a named runtime, use **Reconnect** in **Previous conversation**

@@ -20,6 +20,7 @@ test('feature destinations remain visible and onboarding stays in order', async 
     '/docs/start/build-troubleshooting/',
     '/docs/start/first-agent/',
   ]);
+  assert.ok(start.includes('/docs/start/desktop/'));
   for (const label of [
     'Tools and shell access',
     'Subagents and agent teams',
@@ -33,6 +34,7 @@ test('feature destinations remain visible and onboarding stays in order', async 
   assert.deepEqual(
     documentationPaths(entries).map((item) => item.href),
     [
+      '/docs/start/desktop/',
       '/docs/concepts/shell-access/',
       '/docs/guides/subagents/',
       '/docs/concepts/chatml/',
