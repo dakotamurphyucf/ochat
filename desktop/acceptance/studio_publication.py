@@ -237,7 +237,7 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind, *, h
     screenshot(mac, path / "publication-verified.png", title=TITLE)
     session.set_field(mac, studio.EDITOR, studio.ROLE, NEWER)
     studio.expect_editor(mac, child, NEWER)
-    wait(lambda: find(mac, "Saved the earlier revision. Newer edits remain unsaved.", "AXStaticText")
+    wait(lambda: find(mac, studio.SAVED_EARLIER, "AXStaticText")
          and not find(mac, "Saved to disk.", "AXStaticText"),
          "the edited file identifies its earlier disk save", child)
     library.press(mac, child, "Open published bundle")
@@ -251,7 +251,7 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind, *, h
     wait(lambda: session.transcript_contains(mac, "Bundle ready"), "the checked runtime rebind", child)
     wait(lambda: find(mac, host, "AXGroup"), "the rebound Studio host footer", child)
     studio.expect_editor(mac, child, NEWER)
-    assert find(mac, "Saved the earlier revision. Newer edits remain unsaved.", "AXStaticText")
+    assert find(mac, studio.SAVED_EARLIER, "AXStaticText")
     screenshot(mac, path / "bundle-ready.png", title=TITLE)
 
 

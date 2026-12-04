@@ -17,6 +17,8 @@ NAME = "Review the editor recovery flow"
 EDITOR = "Source editor"
 ROLE = "AXTextArea"
 INPUT = "let total = 21 + 21\nlet main input = Task.pure(total)\n"
+LOCAL_FILE_LIMIT = "This item exceeds the working copy's local file limits."
+SAVED_EARLIER = "Saved the earlier revision. Newer edits remain unsaved."
 LOCAL_DRAFT = INPUT + "(* local draft *)\n"
 HELPERS = "let title = \"Studio workspace\"\n"
 ROWS = "".join(f"<!-- source line {line:03d} -->\n" for line in range(160))
@@ -117,7 +119,7 @@ def exercise_project_and_bounds(mac, child, workspace, output):
     for filename, diagnosis in (
             ("broken.chatml", "valid UTF-8"),
             ("binary.chatml", "contains NUL"),
-            ("oversized.chatml", "byte limit")):
+            ("oversized.chatml", LOCAL_FILE_LIMIT)):
         library.press(mac, child, "Open " + filename)
         wait(lambda: session.transcript_contains(mac, diagnosis),
              f"the source admission result for {filename}", child)

@@ -80,11 +80,12 @@ def local_conflict(mac, child, output, member, *, width, saved, draft, replaced)
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
 
+    wait(lambda: find(mac, studio.SAVED_EARLIER, "AXStaticText")
+         and not find(mac, "Saved to disk.", "AXStaticText")
+         and session.field_equals(mac, studio.EDITOR, studio.ROLE, draft),
+         "the earlier disk save and exact newer draft", child)
     if member.is_symlink() or member.read_bytes() != saved.encode("utf-8"):
         raise RuntimeError("The selected local file differs from its saved checkpoint")
-    studio.expect_editor(mac, child, draft)
-    wait(lambda: find(mac, "Unsaved draft", "AXStaticText"),
-         "the document observer's exact unsaved revision", child)
     member.write_bytes(replaced.encode("utf-8"))
     if member.read_bytes() != replaced.encode("utf-8"):
         raise RuntimeError("The isolated external edit did not reach disk")
@@ -448,10 +449,12 @@ def local_edits(mac, child, output, width, workspace):
         count = bounded.stat().st_size
         assert count == 256 * 1024 + 1
         before = digest(bounded)
+        assert not find(mac, studio.LOCAL_FILE_LIMIT, "AXStaticText")
         library.press(mac, child, f"Open {bounded.name}")
-        wait(lambda: session.transcript_contains(mac, "byte limit"),
-             "the native oversized-source admission bound", child)
+        wait(lambda: find(mac, studio.LOCAL_FILE_LIMIT, "AXStaticText"),
+             "the working copy refused the oversized source", child)
         studio.expect_editor(mac, child, assistance.APPROXIMATE)
+        assert not find(mac, bounded.name, studio.TAB_ROLE)
         assert digest(bounded) == before
         screenshot(mac, output / "local-document-bound.png", title=TITLE)
         local["documentBound"] = {"bytes": count, "unchanged": before}
