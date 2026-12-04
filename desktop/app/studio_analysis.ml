@@ -28,6 +28,7 @@ type request =
   ; authority_epoch : int
   ; selection : int
   ; active : observation
+  ; capture_owner : observation option
   ; related : observation list
   }
 
@@ -101,6 +102,14 @@ let request documents ~scope ~authority_epoch ~authority_current =
   let%bind () = Option.some_if (authority_current ()) () in
   let%bind tab = Documents.current documents in
   let%bind active = observe tab in
+  let capture_owner =
+    match Tab.origin tab with
+    | Script_capture capture ->
+      List.find (Documents.tabs documents) ~f:(fun owner ->
+        Int.equal (Tab.id owner) capture.owner)
+      |> Option.bind ~f:observe
+    | Working_copy | Captured _ -> None
+  in
   let candidates =
     match scope, Tab.origin tab with
     | _, Script_capture _ -> []
@@ -123,6 +132,7 @@ let request documents ~scope ~authority_epoch ~authority_current =
   ; authority_epoch
   ; selection = Documents.selection_revision documents
   ; active
+  ; capture_owner
   ; related
   }
 ;;
@@ -141,6 +151,7 @@ let equal_request a b =
   && Int.equal a.authority_epoch b.authority_epoch
   && Authority.equal a.scope b.scope
   && equal_observation a.active b.active
+  && Option.equal equal_observation a.capture_owner b.capture_owner
   && List.equal equal_observation a.related b.related
 ;;
 
@@ -280,9 +291,7 @@ let with_source ?script ~clock input ~current ~f =
     | Script_capture capture ->
       let open Result.Let_syntax in
       let%bind owner =
-        Documents.tabs input.documents
-        |> List.find ~f:(fun tab -> Int.equal (Tab.id tab) capture.owner)
-        |> Option.bind ~f:observe
+        input.capture_owner
         |> Result.of_option
              ~error:
                (P.Error.create
