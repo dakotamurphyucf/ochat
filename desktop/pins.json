@@ -1,11 +1,11 @@
 {
   "gpuio": {
-    "commit": "0d234ceb77970d73b8fad4320c81e50bcdd28075",
-    "tree": "2cc8c6c7c01a848698313fb886bbbbb0a1234e2e",
-    "epoch": 10,
-    "source": "https://codeload.github.com/dakotamurphyucf/gpuio/tar.gz/0d234ceb77970d73b8fad4320c81e50bcdd28075",
-    "directory": "gpuio-0d234ceb77970d73b8fad4320c81e50bcdd28075",
-    "sha256": "afb99927c76e5378ebe0c76cb1a7a121a4c79efe1e5c7c11fc652a3cab679452",
+    "commit": "8752b283f11987ec262d87084375d341dbad2604",
+    "tree": "68bc12b316678d56c3a4382d6a3dfc49d9e6665b",
+    "epoch": 11,
+    "source": "https://codeload.github.com/dakotamurphyucf/gpuio/tar.gz/8752b283f11987ec262d87084375d341dbad2604",
+    "directory": "gpuio-8752b283f11987ec262d87084375d341dbad2604",
+    "sha256": "e67130537bc45f284316d65ba421b74bd6c76aa5817f61c9a9b621598cd8afdf",
     "rust": "1.97.1",
     "vendor": ["abstract_algebra", "bonsai", "incr_dom", "incr_map", "incr_select", "incremental", "ppx_pattern_bind", "virtual_dom"]
   },
