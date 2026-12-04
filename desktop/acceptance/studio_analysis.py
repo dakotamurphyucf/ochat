@@ -390,9 +390,8 @@ def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
         library.press(mac, child, "Quit OChat")
         assert child.wait(timeout=20) == 0
         assert arrivals.empty()
-        return {"requested": dimensions, "actual": measured, "project": "review",
-                "replaced_draft": True, "closed_tab_withdrew_analysis": True, "provider_calls": 0,
-                "source_unchanged": True, "native_interactions": interactions}
+        return {"requested": dimensions, "actual": measured, "provider_calls": 0,
+                "native_interactions": interactions}
     except Exception:
         if mac and child.poll() is None:
             screenshot(mac, output / "failure.png", title=TITLE)
@@ -418,7 +417,9 @@ def main():
     for size in args.size or ["1440x900", "390x760"]:
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
-            results.append(drive(app, output / size, dimensions, endpoint, arrivals, cli=cli))
+            result = drive(app, output / size, dimensions, endpoint, arrivals, cli=cli)
+            results.append({**result, "project": "review", "replaced_draft": True,
+                            "closed_tab_withdrew_analysis": True, "source_unchanged": True})
     write_json(output / "receipt.json",
                {"package": manifest, "binary_sha256": digest(app), "results": results})
 
