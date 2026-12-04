@@ -21,7 +21,7 @@ let evidence = function
   | Host_root _ -> "Authorized path"
 ;;
 
-let candidate ~source ~owner ~byte_start ~byte_end ~name ~insert_text ~detail =
+let candidate ~source ~owner ~byte_start ~byte_end ~name ~insert_text ~detail ~display =
   let open Option.Let_syntax in
   let%bind () = Option.some_if (A.Source.equal owner source) () in
   let%bind replacement = Value.Contents.of_string insert_text |> Result.ok in
@@ -30,11 +30,14 @@ let candidate ~source ~owner ~byte_start ~byte_end ~name ~insert_text ~detail =
   let%bind selection =
     Gpuio.Text_input.Selection.create ~anchor:cursor ~head:cursor |> Result.ok
   in
-  let label = name ^ "  ·  " ^ detail in
-  let make label = Completion.Candidate.create ~label ~edit ~selection |> Result.ok in
-  match make label with
+  let make detail =
+    Completion.Candidate.create_with_detail ~label:name ~detail ~edit ~selection
+    |> Result.ok
+  in
+  let with_display display = make (detail ^ " · " ^ display) in
+  match Option.bind display ~f:with_display with
   | Some value -> Some value
-  | None -> make name
+  | None -> make detail
 ;;
 
 let create_batch candidates =
@@ -70,7 +73,8 @@ let completions ~source result =
           ~byte_end:(Range.end_byte range)
           ~name:(S.label item)
           ~insert_text:(S.insert_text item)
-          ~detail:(evidence (S.evidence item)))
+          ~detail:(evidence (S.evidence item))
+          ~display:None)
       |> create_batch)
 ;;
 
@@ -81,11 +85,6 @@ let members ~source values =
   | values ->
     List.filter_map values ~f:(fun (value : Service.member) ->
       let kind = if value.provisional then "Provisional" else "Captured declaration" in
-      let detail =
-        match value.display with
-        | Some display -> kind ^ " · " ^ A.Analysis.Query.Display.text display
-        | None -> kind
-      in
       let module Range = A.Analysis.Byte_range in
       candidate
         ~source
@@ -94,7 +93,8 @@ let members ~source values =
         ~byte_end:(Range.end_byte value.replace)
         ~name:value.name
         ~insert_text:value.name
-        ~detail)
+        ~detail:kind
+        ~display:(Option.map value.display ~f:A.Analysis.Query.Display.text))
     |> create_batch
 ;;
 

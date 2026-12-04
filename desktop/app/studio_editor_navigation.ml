@@ -9,6 +9,7 @@ module Value = Gpuio.Editor_document
 module Navigation = Gpuio.Editor_navigation
 module Intent = Native.Navigation_intent
 module Locations = Studio_analysis_backend.Analysis_locations
+module Service = Studio_analysis_backend.Analysis_service.Assistance
 
 let await update =
   let value, resolve = Eio.Promise.create () in
@@ -65,16 +66,16 @@ let reveal
       (editor : Analysis.editor)
       request
       ~kind
-      location
+      (target : Service.reveal)
       ~current
       ~changed
   =
   let docs = Desktop_studio.documents studio in
-  let source = location.Locations.source in
-  let member = A.Source.id source |> Chatml_source.Id.relative_path in
+  let location = target.location in
+  let source = location.source in
   let is_member tab =
     match Tab.origin tab with
-    | Working_copy -> String.equal (Tab.label tab) member
+    | Working_copy -> String.equal (Tab.label tab) target.member
     | Captured _ -> false
   in
   let before = Docs.selection_revision docs in
@@ -147,7 +148,7 @@ let reveal
              Effect.Expert.handle
                (Desktop_studio.open_navigation_member
                   studio
-                  source
+                  target
                   ~current:allowed
                   ~on_selected
                   ~on_changed:(fun () -> Effect.of_thunk changed))))

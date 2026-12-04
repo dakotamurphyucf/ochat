@@ -166,8 +166,8 @@ let create studio ~window ~clock analysis =
       let metadata = Service.source source in
       match Service.qualified_members source ~byte_offset ~max_items:16 with
       | Ok (_ :: _ as members) -> Ok (Values.members ~source:metadata members)
-      | Error ({ code = Interrupted; _ } as error) -> Error error
-      | Ok [] | Error _ ->
+      | Error error -> Error error
+      | Ok [] ->
         let%map answer = Service.complete source ~byte_offset ~max_items:16 in
         Values.completions ~source:metadata answer)
   in
@@ -300,11 +300,11 @@ let error_message (error : Agent_protocol.Error.t) =
 
 let same_reference (first : reference) (second : reference) =
   Gpuio.Editor_navigation.Kind.equal first.kind second.kind
-  && Option.exists first.destination.exact ~f:(fun first ->
-    Option.exists second.destination.exact ~f:(fun second ->
-      let a = Chatml_source.Location.span first.bytes in
-      let b = Chatml_source.Location.span second.bytes in
-      A.Source.equal first.source second.source
+  && Option.exists first.destination.reveal ~f:(fun first ->
+    Option.exists second.destination.reveal ~f:(fun second ->
+      let a = Chatml_source.Location.span first.location.bytes in
+      let b = Chatml_source.Location.span second.location.bytes in
+      A.Source.equal first.location.source second.location.source
       && Int.equal a.left.offset b.left.offset
       && Int.equal a.right.offset b.right.offset))
 ;;
@@ -340,8 +340,8 @@ let query t placement request intent ~pointer =
   in
   let reveal kind (destination : Service.destination) =
     Var.set t.popover None;
-    match destination.exact with
-    | Some exact ->
+    match destination.reveal with
+    | Some target ->
       Studio_editor_navigation.reveal
         t.studio
         ~window:t.window
@@ -350,7 +350,7 @@ let query t placement request intent ~pointer =
         placement.editor
         request
         ~kind
-        exact
+        target
         ~current
         ~changed:(fun () ->
           Var.set t.message (Some "The destination changed. Look up the binding again."))
@@ -608,7 +608,7 @@ let reveal_reference t ~view tab list row =
   Effect.of_thunk (fun () ->
     if
       Option.exists (current_references t) ~f:(phys_equal list)
-      && Option.is_some row.destination.exact
+      && Option.is_some row.destination.reveal
     then Effect.Expert.handle (invoke t ~view tab (Reveal_reference (list, row))))
 ;;
 

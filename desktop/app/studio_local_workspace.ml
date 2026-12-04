@@ -297,10 +297,16 @@ let open_member t member ~on_selected =
      | Ok _ | Error _ -> Effect.Ignore)
 ;;
 
-let open_navigation_member t source ~current ~on_selected ~on_changed =
+let open_navigation_member
+      t
+      (target : Studio_analysis_backend.Analysis_service.Assistance.reveal)
+      ~current
+      ~on_selected
+      ~on_changed
+  =
   let module Authored = Agent_protocol.Authoring.Source in
-  let path = Authored.id source |> Chatml_source.Id.relative_path in
-  match selected_local t, Member.create path with
+  let source = target.location.source in
+  match selected_local t, Member.create target.member with
   | Some copy, Ok member when current () ->
     read_local
       t

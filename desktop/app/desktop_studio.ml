@@ -748,19 +748,26 @@ let open_member (t : t) member ~on_selected =
   else open_host_member t member ~on_selected
 ;;
 
-let open_navigation_member t source ~current:operation_current ~on_selected ~on_changed =
+let open_navigation_member
+      t
+      (target : Studio_analysis_backend.Analysis_service.Assistance.reveal)
+      ~current:operation_current
+      ~on_selected
+      ~on_changed
+  =
   let module Authored = P.Authoring.Source in
   if Local.active t.local
   then
     Local.open_navigation_member
       t.local
-      source
+      target
       ~current:operation_current
       ~on_selected
       ~on_changed
   else
     with_copy t (fun host client copy ->
-      let member = Authored.id source |> Chatml_source.Id.relative_path in
+      let member = target.member in
+      let source = target.location.source in
       let current () = is_copy t host copy && operation_current () in
       if current ()
       then

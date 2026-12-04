@@ -36,7 +36,7 @@ val open_member
     it only if its live backing matches the checked source revision. *)
 val open_navigation_member
   :  t
-  -> Agent_protocol.Authoring.Source.t
+  -> Studio_analysis_backend.Analysis_service.Assistance.reveal
   -> current:(unit -> bool)
   -> on_selected:(unit -> unit Bonsai.Effect.t)
   -> on_changed:(unit -> unit Bonsai.Effect.t)

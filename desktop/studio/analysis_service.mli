@@ -65,15 +65,23 @@ type t = private
 
 type prepared
 
+type drafts =
+  { active : Draft.t
+  ; related : Draft.t list
+  ; workspace_member : Chatml_source.Id.t -> string option
+  }
+
 (** The latest context, including any partial overlay admission, is retired
     before return. [open_context] transfers custody before [drafts] binds editor
-    bytes to exact captured source members. Use [prepared] only inside [f].
+    bytes to exact captured source members. [workspace_member] maps a canonical
+    ID to the selected working copy using that same authorized capture. Use
+    [prepared] only inside [f].
     [current] is checked before each new RPC and at delivery. *)
 val with_source
   :  Agent_client.Authoring.t
   -> current:(unit -> bool)
   -> open_context:(unit -> (A.Context.t * 'basis, P.Error.t) result)
-  -> drafts:(A.Context.t -> 'basis -> (Draft.t * Draft.t list, P.Error.t) result)
+  -> drafts:(A.Context.t -> 'basis -> (drafts, P.Error.t) result)
   -> input:input
   -> f:(prepared -> ('a, P.Error.t) result)
   -> ('a, P.Error.t) result
@@ -134,13 +142,19 @@ module Assistance : sig
     -> max_items:int
     -> (Query.navigation, P.Error.t) result
 
-  (** A checked site plus the matching bytes and authorization needed for a
-      precise working-copy reveal. Sites without such a match retain their
-      original projection and are available for display only. At most four
-      uncached working-copy members of up to 256 KiB can be read per query. *)
+  (** The selected workspace member bound to the exact checked location.
+      [member] is a root-relative path admitted by the current capture; [location]
+      retains the full source identity, bytes and checked editor coordinates. *)
+  type reveal = private
+    { member : string
+    ; location : Analysis_locations.exact
+    }
+
+  (** Sites outside the selected working copy, or without exact bytes, remain
+      display-only. Read at most four uncached 256 KiB members per query. *)
   type destination = private
     { site : A.Analysis.Site.t
-    ; exact : Analysis_locations.exact option
+    ; reveal : reveal option
     }
 
   val destination : checked -> A.Analysis.Site.t -> (destination, P.Error.t) result

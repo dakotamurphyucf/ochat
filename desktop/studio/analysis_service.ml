@@ -201,6 +201,13 @@ type prepared =
   ; source : A.Source.t
   ; active : Draft.t
   ; sources : (A.Source.t * Draft.t) list
+  ; workspace_member : Bytes.Id.t -> string option
+  }
+
+type drafts =
+  { active : Draft.t
+  ; related : Draft.t list
+  ; workspace_member : Bytes.Id.t -> string option
   }
 
 let failure code message = Error (P.Error.create code ~message ~retryable:false ())
@@ -209,16 +216,23 @@ let check current =
   if current () then Ok () else failure Interrupted "The analysis input changed."
 ;;
 
-let provisional client ~current ~context ~source ~byte_offset target =
+let check_prefix client ~current ~context ~source ~byte_offset target =
   let module Prefix = A.Analysis.Prefix in
-  let open Option.Let_syntax in
-  let%bind () = Option.some_if (current ()) () in
+  let open Result.Let_syntax in
+  let%bind () = check current in
   let%bind request =
-    Prefix.Request.create ~context ~target ~source ~cursor_byte:byte_offset |> Result.ok
+    Prefix.Request.create ~context ~target ~source ~cursor_byte:byte_offset
   in
-  match Client.analyze_prefix client request with
-  | Ok (Provisional receipt) -> Some receipt
-  | Ok (Unavailable _) | Error _ -> None
+  let%map result = Client.analyze_prefix client request in
+  match result with
+  | Provisional receipt -> Some receipt
+  | Unavailable _ -> None
+;;
+
+let provisional client ~current ~context ~source ~byte_offset target =
+  check_prefix client ~current ~context ~source ~byte_offset target
+  |> Result.ok
+  |> Option.join
 ;;
 
 let bound (drafts : Draft.t list) =
@@ -357,25 +371,26 @@ let with_source client ~current ~open_context ~drafts ~input ~f =
            : (_, _) result)))
     ~f:(fun () ->
       let%bind () = check current in
-      let%bind active, rest = drafts initial basis in
-      let drafts = active :: rest in
-      let%bind () = bound drafts in
+      let%bind { active; related; workspace_member } = drafts initial basis in
+      let%bind () = bound (active :: related) in
       let%bind source = replace client ~current ~context active in
       let%bind rest =
-        List.fold_result rest ~init:[] ~f:(fun captured (draft : Draft.t) ->
+        List.fold_result related ~init:[] ~f:(fun captured (draft : Draft.t) ->
           let%map source = replace client ~current ~context draft in
           (source, draft) :: captured)
       in
       let sources = (source, active) :: rest in
       let context = Expected.of_view !context in
       let%bind () = check current in
-      let result = f { client; current; input; context; source; active; sources } in
+      let result =
+        f { client; current; input; context; source; active; sources; workspace_member }
+      in
       if Client.is_current_context client context && current ()
       then result
       else failure Interrupted "The analysis context changed.")
 ;;
 
-let analyze { client; current; input; context; source; active; sources } =
+let analyze { client; current; input; context; source; active; sources; _ } =
   let open Result.Let_syntax in
   let scan view =
     let%bind () = check current in
@@ -598,15 +613,16 @@ module Assistance = struct
              query checked ~byte_offset:alias_byte ~kind:Configured_modules ~max_items
              |> Result.map ~f:(fun answer -> Some (answer, false))
            | None ->
-             (match
-                provisional
-                  prepared.client
-                  ~current:prepared.current
-                  ~context:prepared.context
-                  ~source:prepared.source
-                  ~byte_offset
-                  A.Analysis.Target.project
-              with
+             let%bind prefix =
+               check_prefix
+                 prepared.client
+                 ~current:prepared.current
+                 ~context:prepared.context
+                 ~source:prepared.source
+                 ~byte_offset
+                 A.Analysis.Target.project
+             in
+             (match prefix with
               | None -> Ok None
               | Some receipt ->
                 let%bind () =
@@ -665,9 +681,14 @@ module Assistance = struct
     | _ -> failure Conflict "The host returned a different navigation result."
   ;;
 
+  type reveal =
+    { member : string
+    ; location : Locations.exact
+    }
+
   type destination =
     { site : A.Analysis.Site.t
-    ; exact : Locations.exact option
+    ; reveal : reveal option
     }
 
   let index checked source =
@@ -683,11 +704,7 @@ module Assistance = struct
           let identity = A.Source.id source in
           let%bind () =
             Option.some_if
-              (checked.remaining_reads > 0
-               && A.Source.byte_length source <= 256 * 1024
-               && String.equal
-                    (Bytes.Id.package_namespace identity)
-                    (Bytes.Id.package_namespace (A.Source.id prepared.source)))
+              (checked.remaining_reads > 0 && A.Source.byte_length source <= 256 * 1024)
               ()
           in
           checked.remaining_reads <- checked.remaining_reads - 1;
@@ -721,12 +738,17 @@ module Assistance = struct
       | None -> Some (A.Analysis.Site.native site)
       | Some (Approximate_declaration _ | External_origin _) -> None
     in
-    let exact =
-      Option.bind range ~f:(fun range ->
-        Locations.exact_range range ~authored:(index checked))
+    let reveal =
+      let open Option.Let_syntax in
+      let%bind range = range in
+      let%bind member =
+        prepared.workspace_member (A.Source.id (A.Analysis.Byte_range.source range))
+      in
+      let%map location = Locations.exact_range range ~authored:(index checked) in
+      { member; location }
     in
     if prepared.current ()
-    then Ok { site; exact }
+    then Ok { site; reveal }
     else failure Interrupted "The source changed."
   ;;
 end

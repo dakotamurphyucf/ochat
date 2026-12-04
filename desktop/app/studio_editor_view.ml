@@ -300,7 +300,7 @@ let references_panel assistance tab view (references : Assistance.references) ~c
             (String.concat ~sep:" · " (role :: Option.to_list accuracy))
         ]
     in
-    match value.destination.exact with
+    match value.destination.reveal with
     | Some _ ->
       View.button_with_content
         ~key:(Key.of_int index)

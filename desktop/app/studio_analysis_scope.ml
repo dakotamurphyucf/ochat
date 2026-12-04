@@ -62,7 +62,13 @@ let context_members members =
 let workspace_drafts ~source_id ~active ~related _context members =
   let inventory = context_members members in
   let resolve member =
-    Option.bind (source_id member) ~f:(fun id -> Map.find inventory id)
+    Option.bind (source_id member.path) ~f:(fun id -> Map.find inventory id)
+  in
+  let workspace_member id =
+    let path = Bytes.Id.relative_path id in
+    Option.some_if
+      (Map.mem inventory id && Option.exists (source_id path) ~f:(Bytes.Id.equal id))
+      path
   in
   let bind member base =
     if same_bytes member.baseline base
@@ -83,11 +89,11 @@ let workspace_drafts ~source_id ~active ~related _context members =
           let%map draft = bind member base in
           draft :: found)
     in
-    active, related
+    { Service.active; related; workspace_member }
 ;;
 
-let source_id ~namespace member =
-  Bytes.Id.create ~package_namespace:namespace ~relative_path:member.path |> Result.ok
+let source_id ~namespace path =
+  Bytes.Id.create ~package_namespace:namespace ~relative_path:path |> Result.ok
 ;;
 
 let is_chatmd member = String.is_suffix member.path ~suffix:".chatmd"
@@ -162,7 +168,10 @@ let with_document client ~current ~request ~active ~validate ~f =
     ~drafts:(fun context () ->
       let%bind base = document_base context in
       let%map () = validate base in
-      to_draft active ~base, [])
+      let workspace_member id =
+        Option.some_if (Bytes.Id.equal id (A.Source.id base)) active.path
+      in
+      { Service.active = to_draft active ~base; related = []; workspace_member })
     ~input:(document_input active)
     ~f
 ;;
@@ -215,11 +224,11 @@ let registered_root client ~(root : Sources.Read.Root.t) ~current =
 let local_project runtime ~root ~saved ~current ~active ~related ~f =
   let open Result.Let_syntax in
   let%bind saved = observe_saved saved in
-  let source_id member =
+  let source_id path =
     let members = Saved.members saved in
     match
       List.filter members ~f:(fun source ->
-        String.equal member.path (Bytes.Id.relative_path (Bytes.id source)))
+        String.equal path (Bytes.Id.relative_path (Bytes.id source)))
     with
     | [ source ] -> Some (Bytes.id source)
     | _ -> None

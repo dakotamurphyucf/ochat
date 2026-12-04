@@ -1,5 +1,5 @@
 module Analysis = Studio_analysis
-module Locations = Studio_analysis_backend.Analysis_locations
+module Service = Studio_analysis_backend.Analysis_service.Assistance
 
 val reveal
   :  Desktop_studio.t
@@ -9,7 +9,7 @@ val reveal
   -> Analysis.editor
   -> Gpuio_eio.Editor_document.Assistance.Request.t
   -> kind:Gpuio.Editor_navigation.Kind.t
-  -> Locations.exact
+  -> Service.reveal
   -> current:(unit -> bool)
   -> changed:(unit -> unit)
   -> unit

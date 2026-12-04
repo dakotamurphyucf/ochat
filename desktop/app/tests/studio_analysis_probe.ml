@@ -90,6 +90,58 @@ let location_probe () =
   | _ -> failwith "external source reused the declaring editor without an authorized read"
 ;;
 
+let navigation_probe scope ~path ~baseline =
+  let contents = "let main input = Task.pure(`String(Helpers.label))\n" in
+  let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
+  Scope.with_source scope ~current:(fun () -> true) ~active ~related:[] ~f:(fun input ->
+    let module Assistance = Service.Assistance in
+    let checked = Assistance.check input |> get |> Option.value_exn in
+    let byte_offset = String.substr_index_exn contents ~pattern:"label" + 1 in
+    let declaration =
+      match
+        Assistance.navigate
+          checked
+          ~byte_offset
+          ~purpose:Declaration
+          ~after:None
+          ~max_items:1
+        |> get
+      with
+      | Navigation_page { items = [ declaration ]; _ } -> declaration
+      | _ -> failwith "closed Project helper had no checked declaration"
+    in
+    let destination = Assistance.destination checked declaration |> get in
+    let { member; location } = Option.value_exn destination.reveal in
+    optional (String.equal member "src/helpers.chatml");
+    let source = location.source in
+    let foreign =
+      let id =
+        Chatml_source.Id.create ~package_namespace:"another-project" ~relative_path:member
+        |> Or_error.ok_exn
+      in
+      A.Source.create
+        ~id
+        ~digest:(A.Source.digest source)
+        ~byte_length:(A.Source.byte_length source)
+        ~editor_revision:(A.Source.editor_revision source)
+      |> get
+    in
+    let range = Chatml_source.Location.span location.bytes in
+    let range =
+      A.Analysis.Byte_range.create
+        ~source:foreign
+        ~start_byte:range.left.offset
+        ~end_byte:range.right.offset
+      |> get
+    in
+    let site = A.Analysis.Site.create ~native:range ~projection:None |> get in
+    let collision = Assistance.destination checked site |> get in
+    optional (Option.is_none collision.reveal);
+    Ok ())
+  |> get;
+  printf "Studio navigation revealed a closed Project helper and rejected a foreign ID with identical path and bytes.\n%!"
+;;
+
 let verify ~clock ~mono runtime connection initialized ~root ~project saved =
   location_probe ();
   let path = "src/main.chatml" in
@@ -124,6 +176,7 @@ let verify ~clock ~mono runtime connection initialized ~root ~project saved =
   let scope =
     Scope.Local_project { runtime; root; saved = (fun () -> Ok saved); project }
   in
+  navigation_probe scope ~path ~baseline;
   let entered, enter = Eio.Promise.create () in
   let concluded, conclude = Eio.Promise.create () in
   let held_first, release_first = Eio.Promise.create () in
