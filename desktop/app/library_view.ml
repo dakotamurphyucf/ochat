@@ -215,6 +215,7 @@ let render
       ~resources
       ~layout
       ~host_name
+      ~explicit_host
       ~host_picker
       ~search
       ~new_session
@@ -325,7 +326,13 @@ let render
       in
       let group_title, cover =
         match state.group with
-        | Browser.Sessions -> "Session library", None
+        | Browser.Sessions ->
+          let heading =
+            Option.some_if
+              (explicit_host && Option.is_none state.workspace)
+              (host_name, "Runtime catalog", "New session")
+          in
+          "Session library", heading
         | Project _ ->
           ( "Session library"
           , Some (state.group_title, "Project · " ^ host_name, "New session") )

@@ -39,6 +39,16 @@ val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action
 val organizer : t -> Library_organizer.t
 val library_hosts : t -> Library_hosts.t
 val select_library_host : t -> Library_hosts.selection -> Workbench.action
+
+(** Open the selected, verified Hosts catalog in this window. Retire the
+    previous Library projection before revealing the new destination. *)
+val browse_catalog_from_hosts
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Library_hosts.selection
+  -> Workbench.action
+
 val named_profile : t -> Desktop_conversation.t -> Borrowed_host.Profile.t option
 
 val open_library_selection

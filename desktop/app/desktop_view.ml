@@ -541,6 +541,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~resources
             ~layout
             ~host_name
+            ~explicit_host:(Library_hosts.has_explicit_selection profiles)
             ~host_picker
             ~search:(library_search_view t search ~layout ~resources)
             ~new_session:(if can_create then new_session else None)
@@ -594,7 +595,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               runtime_content
                 ~layout:context.Workbench.layout
                 ~resources
-                ~browse_local:(fun () -> context.Workbench.navigate Library)
+                ~browse:
+                  (State.browse_catalog_from_hosts t ~window ~navigate:context.navigate)
                 ~setup_local:(fun () -> State.configure t ~navigate:context.navigate))
       ; sidebar = Some (Desktop_sidebar_view.render t ~hosts ~window ~resources)
       ; status = State.status t

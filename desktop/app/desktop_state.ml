@@ -38,6 +38,7 @@ type t =
   ; sidebar : Desktop_sidebar.t
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
+  ; mutable requested_catalog : (App.Window.t * Library_hosts.selection) option
   ; mutable stop_library_observer : (unit -> unit) option
   ; organizer : Library_organizer.t Lazy.t
   ; mutable search_target : (Route.t * P.History.Window_request.anchor) option
@@ -80,6 +81,7 @@ let create ~env ~app ~local_startup =
     ; sidebar = Desktop_sidebar.create ()
     ; library
     ; library_hosts = Library_hosts.create ~env
+    ; requested_catalog = None
     ; stop_library_observer = None
     ; organizer =
         lazy
@@ -381,6 +383,20 @@ let select_library_host t target =
          show_named_library t profile;
          observe_library_approval t profile);
       publish t))
+;;
+
+let browse_catalog_from_hosts t ~window ~navigate selection =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       if Windows.is_current t.windows window && Route.equal t.route Runtime_hosts
+       then (
+         t.requested_catalog <- Some (window, selection);
+         (* Do not present the previous catalog while the new route mounts. *)
+         Library_browser.clear t.library;
+         true)
+       else false))
+    ~f:(fun admitted ->
+      if admitted then navigate Workbench.Route.Library else Effect.Ignore)
 ;;
 
 let form_fields t form =
@@ -2022,7 +2038,9 @@ let visit t ~window route =
         retire_view t;
         t.route <- route;
         if not (Route.equal route Library)
-        then Desktop_sidebar.cancel_collection t.sidebar;
+        then (
+          t.requested_catalog <- None;
+          Desktop_sidebar.cancel_collection t.sidebar);
         Pool.Selection.invalidate t.route_epoch;
         t.notice <- None;
         publish t);
@@ -2035,9 +2053,17 @@ let visit t ~window route =
     match route with
     | Workbench.Route.Conversation _ | Selected_conversation _ -> select_current t ~window
     | Library ->
-      (match Desktop_sidebar.take_collection t.sidebar with
-       | None -> Effect.of_thunk (fun () -> show_library t)
-       | Some (selection, from, id) ->
+      let requested =
+        Option.bind t.requested_catalog ~f:(fun (owner, selection) ->
+          Option.some_if (Windows.is_current t.windows owner) selection)
+      in
+      t.requested_catalog <- None;
+      (match requested, Desktop_sidebar.take_collection t.sidebar with
+       | Some selection, _ ->
+         let%bind () = select_library_host t selection in
+         Effect.of_thunk (fun () -> refresh_library_hosts t)
+       | None, None -> Effect.of_thunk (fun () -> show_library t)
+       | None, Some (selection, from, id) ->
          let%bind () = select_library_host t selection in
          Effect.of_thunk (fun () ->
            if Windows.is_current t.windows window && Route.equal t.route Library

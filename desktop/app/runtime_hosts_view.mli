@@ -6,6 +6,6 @@ val render
   -> local:Local_host.t option
   -> layout:Workbench.Layout.t
   -> resources:Resources.registered
-  -> browse_local:(unit -> Workbench.action)
+  -> browse:(Library_hosts.selection -> Workbench.action)
   -> setup_local:(unit -> Workbench.action)
   -> Workbench.content

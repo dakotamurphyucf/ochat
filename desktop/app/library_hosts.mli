@@ -11,6 +11,11 @@ type selection =
 val create : env:Eio_unix.Stdenv.base -> t
 val profiles : t -> Profile.t list
 val selection : t -> selection
+
+(** An untouched first launch shows the workspace overview. A host chosen by the
+    operator opens that runtime’s catalog across its workspaces. *)
+val has_explicit_selection : t -> bool
+
 val use : t -> selection -> unit
 val selected_approval : t -> Profile.t -> bool
 val retire : t -> Profile.t -> replacement:Profile.t option -> unit

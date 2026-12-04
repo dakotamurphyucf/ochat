@@ -441,7 +441,7 @@ let window ~app ~env ~root ~resources ~width ~height local =
                    content
                      ~layout:context.layout
                      ~resources
-                     ~browse_local:(fun () -> context.navigate Library)
+                     ~browse:(fun _ -> context.navigate Library)
                      ~setup_local:(fun () -> Bonsai.Effect.Ignore))
            ; sidebar = None
            ; status = "Synthetic provider fixture"

@@ -229,6 +229,8 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         wait(lambda: focused(mac, "Build host", "AXButton"), "focus on the newly paired runtime", child)
         wait(lambda: transcript_contains(mac, "has provider view permission"),
              "provider-only grant distinguished from session authority", child)
+        if enabled_button(mac, "Browse sessions"):
+            raise RuntimeError("Provider-only access exposed a session catalog action")
         capture("remote-provider-only")
         if size[0] == 1280:
             pair = mac.wait_find(TITLE, "Pair runtime", "AXButton")
@@ -249,9 +251,29 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         mac.press(TITLE, "Reconnect")
         wait(lambda: transcript_contains(mac, "Read-only access"), "verified read-only grant", child)
         capture("remote-read-only")
+        invoke_from_focus(mac, child, "Browse sessions")
+        wait(lambda: find(mac, "Build host", "AXHeading") and find(mac, "Runtime catalog")
+             and find(mac, "No matching sessions."),
+             "read-only Build host catalog returned its own empty page", child)
+        if enabled_button(mac, "Local work stays on This Mac"):
+            raise RuntimeError("Named catalog exposed the previous embedded session")
+        capture("browsed-named-catalog")
+        activate(mac, child)
+        mac.press(TITLE, "This Mac")
+        wait(lambda: enabled_button(mac, "Browse sessions"), "embedded host selected", child)
+        invoke_from_focus(mac, child, "Browse sessions")
+        wait(lambda: find(mac, "This Mac", "AXHeading") and find(mac, "Runtime catalog")
+             and enabled_button(mac, "Local work stays on This Mac"),
+             "local Browse replaces the still-paired named catalog", child)
+        capture("browsed-local-catalog")
+        activate(mac, child)
+        mac.press(TITLE, "Build host")
+        wait(lambda: enabled_button(mac, "Reconnect"), "saved named profile", child)
         replace_credential(credential, "different")
         mac.press(TITLE, "Reconnect")
         wait(lambda: enabled_button(mac, "Review connection"), "changed account fence", child)
+        if enabled_button(mac, "Browse sessions"):
+            raise RuntimeError("Changed account retained the previous catalog action")
         invoke_from_focus(mac, child, "Review connection")
         wait(lambda: focused(mac, "Close", "AXButton"), "safe identity review focus", child)
         wait(lambda: transcript_contains(mac, "pri_different_fixture"), "actual received account", child)
@@ -267,6 +289,8 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         stop_daemon()
         mac.press(TITLE, "Reconnect")
         wait(lambda: transcript_contains(mac, "Could not verify the runtime"), "named daemon is offline", child)
+        if enabled_button(mac, "Browse sessions"):
+            raise RuntimeError("Disconnected host exposed an online Browse action")
         capture("remote-offline")
 
         invoke_from_focus(mac, child, "Forget profile")
@@ -283,7 +307,8 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
         wait(lambda: focused(mac, "Pair runtime", "AXButton"), "successful removal focuses pairing", child)
 
         mac.press(TITLE, "Browse sessions")
-        wait(lambda: enabled_button(mac, "Local work stays on This Mac"), "authorized local Browse", child)
+        wait(lambda: find(mac, "This Mac", "AXHeading") and find(mac, "Runtime catalog")
+             and enabled_button(mac, "Local work stays on This Mac"), "authorized local Browse", child)
         mac.press(TITLE, "Local work stays on This Mac")
         wait(lambda: enabled_button(mac, "Cancel operation"), "same active local operation after remote inspection", child)
         held.perform(lambda stream: stream.message("Local work remained active.", finalize=True))
@@ -305,7 +330,7 @@ def drive(binary, run_dir, size, sandbox, daemon_endpoint, server_id, stop_daemo
     finally:
         stop_owned(child)
     receipt = {"size": list(size), "localWorkPreserved": True, "nativePairing": True,
-               "restrictedGrant": True, "identityReview": True, "offline": True, "confirmedForget": True,
+               "verifiedNamedAndLocalBrowse": True, "restrictedGrant": True, "identityReview": True, "offline": True, "confirmedForget": True,
                "settledFocus": True, "cancelledFocusRestored": True}
     if size[0] == 1280:
         receipt["resizeRetainedFocus"] = True

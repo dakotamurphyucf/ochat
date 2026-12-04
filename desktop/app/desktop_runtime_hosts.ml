@@ -5,7 +5,7 @@ type t =
   { content :
       (layout:Workbench.Layout.t
        -> resources:Resources.registered
-       -> browse_local:(unit -> Workbench.action)
+       -> browse:(Library_hosts.selection -> Workbench.action)
        -> setup_local:(unit -> Workbench.action)
        -> Workbench.content)
         Bonsai.Cont.t

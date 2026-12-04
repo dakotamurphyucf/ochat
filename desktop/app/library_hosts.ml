@@ -14,7 +14,7 @@ type selection =
 type t =
   { env : Eio_unix.Stdenv.base
   ; store : (Profiles.t, P.Error.t) Result.t
-  ; mutable selected : selection
+  ; mutable selected : selection option
   ; mutable reselect : bool
   ; mutable rows : Profile.t list
   ; mutable request : unit ref
@@ -23,7 +23,7 @@ type t =
 let create ~env =
   { env
   ; store = Profiles.create ~home:(Sys.getenv "HOME")
-  ; selected = This_mac
+  ; selected = None
   ; reselect = false
   ; rows = []
   ; request = ref ()
@@ -31,16 +31,17 @@ let create ~env =
 ;;
 
 let profiles t = t.rows
-let selection t = t.selected
+let selection t = Option.value t.selected ~default:This_mac
+let has_explicit_selection t = Option.is_some t.selected
 
 let use t selection =
   t.request <- ref ();
-  t.selected <- selection;
+  t.selected <- Some selection;
   t.reselect <- false
 ;;
 
 let selected_approval t profile =
-  match t.selected with
+  match selection t with
   | This_mac -> false
   | Named current ->
     (match Profile.same_approval current profile with
@@ -75,17 +76,17 @@ let refresh t ~scope ~current ~changed ~retired ~unavailable =
         match result with
         | Error error ->
           t.rows <- [];
-          (match t.selected with
+          (match selection t with
            | This_mac -> ()
            | Named _ -> unavailable error);
           changed ()
         | Ok profiles ->
           t.rows <- profiles;
-          (match t.selected with
+          (match selection t with
            | This_mac -> ()
            | Named original ->
              (match Delivery.resolve profiles ~still_current:true original with
-              | Current canonical -> t.selected <- Named canonical
+              | Current canonical -> t.selected <- Some (Named canonical)
               | Retired -> ()
               | Replaced _ | Forgotten ->
                 t.reselect <- true;
@@ -96,7 +97,7 @@ let refresh t ~scope ~current ~changed ~retired ~unavailable =
   | Ok _ -> ()
   | Error _ ->
     t.rows <- [];
-    (match t.selected with
+    (match selection t with
      | This_mac -> ()
      | Named _ ->
        unavailable
@@ -174,7 +175,7 @@ let selector t ~select =
     |> Or_error.ok_exn
   in
   let selected =
-    match t.selected with
+    match selection t with
     | This_mac -> Some local
     | Named profile ->
       Option.some_if
