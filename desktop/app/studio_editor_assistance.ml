@@ -36,7 +36,10 @@ module First_pointer = struct
     if eligible_context context then Eligible, awaiting t && current_move else t, false
   ;;
 
-  let owns ~queued ~current = Option.exists current ~f:(phys_equal queued)
+  type move = unit ref
+
+  let new_move () = ref ()
+  let owns ~(queued : move) ~current = Option.exists current ~f:(phys_equal queued)
 end
 
 type completion_kind =
@@ -97,6 +100,12 @@ type navigation =
   | References of references
   | Unavailable of string
 
+type deferred_pointer =
+  { tab : Tab.t
+  ; request : Analysis.request
+  ; move : First_pointer.move
+  }
+
 type placement =
   { request : Analysis.request
   ; editor : Analysis.editor
@@ -156,7 +165,7 @@ type t =
   ; mutable invocation : int64
   ; mutable acquiring : Scope.Task.t option
   ; mutable placement : placement option
-  ; mutable deferred_pointer : (Tab.t * Analysis.request) option
+  ; mutable deferred_pointer : deferred_pointer option
   ; mutable receipt : Analysis.receipt option
   ; mutable reader : Scope.Task.t option
   ; mutable work : Scope.Task.t option
@@ -389,7 +398,10 @@ let start_pointer t placement ~queued =
     match queued with
     | None -> true
     | Some queued ->
-      let current = First_pointer.owns ~queued ~current:t.deferred_pointer in
+      let current_move =
+        Option.map t.deferred_pointer ~f:(fun deferred -> deferred.move)
+      in
+      let current = First_pointer.owns ~queued ~current:current_move in
       if current then t.deferred_pointer <- None;
       current
   in
@@ -426,19 +438,23 @@ let start_pointer t placement ~queued =
 let observe_pointer_eligibility t placement context =
   if active t placement && First_pointer.awaiting placement.first_pointer
   then (
-    let current_move =
-      Option.exists t.deferred_pointer ~f:(fun (tab, original) ->
+    let current =
+      Option.filter t.deferred_pointer ~f:(fun { tab; request; move = _ } ->
         phys_equal tab placement.editor.tab
-        && Analysis.equal_pending_pointer original placement.request)
+        && Analysis.equal_pending_pointer request placement.request)
     in
+    let current_move = Option.map current ~f:(fun deferred -> deferred.move) in
     let state, should_sample =
-      First_pointer.observe placement.first_pointer context ~current_move
+      First_pointer.observe
+        placement.first_pointer
+        context
+        ~current_move:(Option.is_some current_move)
     in
     placement.first_pointer <- state;
     if not (First_pointer.awaiting placement.first_pointer)
     then
       if should_sample
-      then start_pointer t placement ~queued:t.deferred_pointer
+      then start_pointer t placement ~queued:current_move
       else t.deferred_pointer <- None)
 ;;
 
@@ -934,8 +950,8 @@ let set_placement t input ~explicit =
   then (
     External.observe_selection t.external_scripts;
     t.deferred_pointer
-    <- Option.filter t.deferred_pointer ~f:(fun (_, original) ->
-         Option.exists input ~f:(Analysis.equal_pending_pointer original));
+    <- Option.filter t.deferred_pointer ~f:(fun deferred ->
+         Option.exists input ~f:(Analysis.equal_pending_pointer deferred.request));
     let old = t.placement in
     Option.iter t.reader ~f:Scope.Task.cancel;
     Option.iter t.work ~f:Scope.Task.cancel;
@@ -1085,7 +1101,8 @@ let dismiss_popover t =
 let cancel_pointer_start t tab =
   Effect.of_thunk (fun () ->
     t.deferred_pointer
-    <- Option.filter t.deferred_pointer ~f:(fun (owner, _) -> not (phys_equal owner tab)))
+    <- Option.filter t.deferred_pointer ~f:(fun deferred ->
+         not (phys_equal deferred.tab tab)))
 ;;
 
 let pointer t tab =
@@ -1095,7 +1112,9 @@ let pointer t tab =
       Option.is_none t.acquiring
       && Option.exists (Analysis.Documents.current docs) ~f:(phys_equal tab)
     then (
-      let remember request = t.deferred_pointer <- Some (tab, request) in
+      let remember request =
+        t.deferred_pointer <- Some { tab; request; move = First_pointer.new_move () }
+      in
       match t.placement with
       | Some placement when active t placement && phys_equal placement.editor.tab tab ->
         if First_pointer.awaiting placement.first_pointer

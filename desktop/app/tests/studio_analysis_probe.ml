@@ -1188,10 +1188,10 @@ let first_pointer_probe () =
      before an otherwise eligible native observation arrives. *)
   let state = check waiting first_paint ~current_move:false ~should_sample:false in
   assert (First_pointer.equal state Eligible);
-  let queued = ref first_paint in
+  let queued = First_pointer.new_move () in
   assert (First_pointer.owns ~queued ~current:(Some queued));
   assert (not (First_pointer.owns ~queued ~current:None));
-  assert (not (First_pointer.owns ~queued ~current:(Some (ref first_paint))))
+  assert (not (First_pointer.owns ~queued ~current:(Some (First_pointer.new_move ()))))
 ;;
 
 let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
