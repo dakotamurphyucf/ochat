@@ -729,6 +729,77 @@ let observe_draft t ~window ~editor event =
 
 let set_editor t editor = if current t then t.clear <- Some (clear_editor editor)
 
+let copy_history_action t ~editor projection =
+  let basis = C.Projection.history_basis projection in
+  let available () =
+    can_show_draft t
+    && (not (App.Window.is_closed t.window))
+    && Option.exists (state t) ~f:(fun state ->
+      match Controller.State.view state with
+      | Ready { projection; _ } ->
+        C.Projection.same_history_basis projection basis
+        &&
+          (match C.Projection.synchronization projection with
+          | Current -> true
+          | Snapshot_required _ -> false)
+      | _ -> false)
+    && Result.is_ok
+         (Controller.Selected.acquire
+            (Desktop_session.controller (local t))
+            ~binding:t.binding)
+  in
+  let stamp =
+    Option.some_if (available ()) ()
+    |> Option.bind ~f:(fun () ->
+      Option.map (Editor.snapshot editor) ~f:D.Stamp.of_snapshot)
+  in
+  let authorized () =
+    Effect.Expert.of_fun ~f:(fun ~callback ->
+      if available ()
+      then publish_read t ~apply:(fun read -> callback (Result.is_ok read))
+      else callback false)
+  in
+  let append latest text =
+    let open Effect.Let_syntax in
+    let%bind allowed = authorized () in
+    if not (allowed && available ())
+    then Effect.Ignore
+    else (
+      let draft = Input.Snapshot.text latest in
+      let next = if String.is_empty draft then text else draft ^ "\n\n" ^ text in
+      match Input.validate_text ~mode:Multiline next with
+      | Error _ ->
+        Effect.of_thunk (fun () ->
+          set_notice
+            t.owned
+            ~title:"Message could not be copied"
+            ~tone:Attention
+            "The combined text exceeds the composer limit.")
+      | Ok () ->
+        let%bind result =
+          Editor.replace_if_unchanged editor latest ~selection:End ~undo:Record next
+        in
+        (match result with
+         | Ok _ when can_show_draft t -> Effect.map (Editor.focus editor) ~f:ignore
+         | Ok _ | Error _ -> Effect.Ignore))
+  in
+  fun entry ->
+    let open Option.Let_syntax in
+    let%bind stamp = stamp in
+    let%map text = Ochat_desktop_conversation.Transcript_view.saved_user_text entry in
+    fun () ->
+      let open Effect.Let_syntax in
+      if not (available ())
+      then Effect.Ignore
+      else (
+        let%bind latest = Editor.read_snapshot editor in
+        match latest with
+        | Ok latest
+          when Option.is_none (Input.Snapshot.composition latest)
+               && D.Stamp.equal stamp (D.Stamp.of_snapshot latest) -> append latest text
+        | Ok _ | Error _ -> Effect.Ignore)
+;;
+
 let focus_draft_after_display t editor =
   let composer_focus = Inspector_state.composer_focus (D.Entry.inspector t.draft) in
   if not (t.focus_draft || composer_focus)

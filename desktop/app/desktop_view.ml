@@ -420,6 +420,8 @@ let conversation
       ?stop_session:(Mounted.stop_action mounted)
       ~notice
       ~reading:(Mounted.reading_presentation mounted)
+      ?copy_history:
+        (Option.map editor ~f:(fun editor -> Mounted.copy_history_action mounted ~editor))
       ~edit_history:(Mounted.history_edit_action mounted)
       ?continue_history:(Mounted.continue_history mounted)
       ?history_page:(Mounted.history_page mounted)

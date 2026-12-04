@@ -3,6 +3,30 @@ module Protocol = Agent_protocol
 module Public = Protocol.Public.History
 module Payload = History_entry.Payload
 module Semantic = Payload.Semantic
+
+let saved_user_text (entry : Public.t) =
+  let module Visible = Public.Visible in
+  let open Option.Let_syntax in
+  let%bind parts =
+    match entry.provenance, entry.body with
+    | Canonical, Full payload ->
+      Protocol.History_edit.plain_user_parts payload ~provenance:entry.provenance
+    | ( Canonical
+      , Visible
+          (Message
+             { form = Input; role = User; content = _ :: _ as parts; phase = Absent }) )
+      ->
+      List.map parts ~f:(function
+        | Visible.Text text -> Some text
+        | Refusal _ | Image _ | Redacted_part _ -> None)
+      |> Option.all
+    | _ -> None
+  in
+  let text = String.concat parts in
+  let%bind () = Gpuio.Text_input.validate_text ~mode:Multiline text |> Result.ok in
+  Option.some_if (not (String.is_empty text)) text
+;;
+
 module Tool = Protocol.Activity.Tool
 module Live = Agent_client.Live_projection
 
