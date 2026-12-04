@@ -429,6 +429,7 @@ let create_receipt_and_exact_retry () =
          [%test_eq: P.Idempotency_key.t option]
            identity.idempotency_key
            (List.hd !creates);
+         assert (Controller.has_receipt_custody_after_revocation controller);
          let request = Controller.reconcile controller ~binding:first token |> ok in
          Eio.Promise.await receipt_entered;
          let shared = Controller.reconcile controller ~binding:second token |> ok in
@@ -453,6 +454,16 @@ let create_receipt_and_exact_retry () =
            | Committed (Created_session session_id) -> session_id
            | _ -> failwith "missing real committed create receipt"
          in
+         let selection_left () =
+           Error (P.Error.invalid_request "the fixture's selection is no longer current")
+         in
+         expect_code
+           Invalid_request
+           (Controller.retry_attachment
+              controller
+              ~binding:second
+              ~can_dispatch:selection_left);
+         assert (List.is_empty !attaches);
          let retry () =
            Controller.retry_attachment controller ~binding:second |> ok |> await second
          in
@@ -464,6 +475,9 @@ let create_receipt_and_exact_retry () =
             [%test_eq: P.Id.Session.t] (P.Session_ref.session_id reference) created_id
           | _ -> failwith "a committed session was lost after its attach failed");
          let uncertain_attach = retry () |> uncertain in
+         assert (Controller.Pending.is_attachment uncertain_attach);
+         assert (Controller.has_receipt_custody controller);
+         assert (not (Controller.has_receipt_custody_after_revocation controller));
          [%test_eq: string]
            (Controller.Pending.identity uncertain_attach).method_name
            "session.attach";

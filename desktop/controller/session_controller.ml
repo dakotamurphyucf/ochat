@@ -125,13 +125,19 @@ let current t = Session_view.current t.view
 let has_pending t = Session_intent.has_mutation t.intents
 let has_pending_attachment t = has_pending t Attach || has_pending t Guarded_attach
 
-let has_receipt_custody t =
+let has_custody t ~count_intent =
   t.unverified_command
   || Option.is_some t.command_in_flight
-  || (not (List.is_empty (Session_intent.all t.intents)))
+  || List.exists (Session_intent.all t.intents) ~f:count_intent
   || (not (List.is_empty t.retired_dispatches))
   || Option.exists t.manager ~f:(fun manager ->
     not (List.is_empty (C.Reconnect.pending_commands manager)))
+;;
+
+let has_receipt_custody t = has_custody t ~count_intent:(fun _ -> true)
+
+let has_receipt_custody_after_revocation t =
+  has_custody t ~count_intent:(fun intent -> not (Pending.is_attachment intent))
 ;;
 
 let set_view t view =
@@ -785,6 +791,8 @@ let close t =
   Eio.Promise.await t.joined
 ;;
 
+let uses_runtime t runtime = phys_equal t.runtime runtime
+
 let ready t =
   match current t, t.manager with
   | Ready { projection; mode }, Some manager ->
@@ -1077,8 +1085,8 @@ let retry_attachment_on t ~binding ~can_dispatch =
       attach_reference t ~can_dispatch ~client_scope target ~created)
 ;;
 
-let retry_attachment t ~binding =
-  retry_attachment_on t ~binding ~can_dispatch:(fun () -> Ok ())
+let retry_attachment ?(can_dispatch = fun () -> Ok ()) t ~binding =
+  retry_attachment_on t ~binding ~can_dispatch
 ;;
 
 let retry_selected_attachment t ~view ~receipt_binding =

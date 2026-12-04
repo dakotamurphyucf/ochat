@@ -22,6 +22,7 @@ module Rollup = Desktop_library_rollup
 module Aggregate = Library_aggregate
 module Creation_hosts = Desktop_creation_hosts
 module Workspace_switch = Desktop_workspace_switch
+module Embedded_launch = Desktop_embedded_launch
 
 let local_origin = Pool.Origin.embedded
 
@@ -47,6 +48,15 @@ type catalog_request =
   ; still_current : unit -> bool
   }
 
+type creation_outcome =
+  | Checking of Creation.t
+  | Committed of Creation.recovered
+
+type pending_creation =
+  { slot : Pool.slot
+  ; mutable outcome : creation_outcome
+  }
+
 type t =
   { env : Eio_unix.Stdenv.base
   ; app : App.t
@@ -54,7 +64,7 @@ type t =
   ; changes : int Cont.Expert.Var.t
   ; mutable revision : int
   ; mutable host : Local_host.t option
-  ; mutable host_opening : bool
+  ; mutable embedded_launch : Embedded_launch.t option
   ; sidebar : Desktop_sidebar.t
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
@@ -74,7 +84,7 @@ type t =
   ; mutable notice : (notice * session_recovery) option
   ; mutable form : Setup.t option
   ; mutable selecting : bool
-  ; mutable pending_creation : Creation.t option
+  ; mutable pending_creation : pending_creation option
   ; borrowed : Borrowed.t
   ; mutable borrowing : bool
   ; mutable watching_approvals : bool
@@ -112,7 +122,7 @@ let create ~env ~app ~local_startup =
     ; changes = Cont.Expert.Var.create 0
     ; revision = 0
     ; host = None
-    ; host_opening = false
+    ; embedded_launch = None
     ; sidebar = Desktop_sidebar.create ()
     ; library
     ; library_history = Library_history.create ()
@@ -320,6 +330,7 @@ let checkpoint_selection t ({ Route.reference; generation; approval } : Route.se
 ;;
 
 let same x = Option.exists ~f:(phys_equal x)
+let host_opening t = Option.is_some t.embedded_launch && Option.is_none t.host
 let current_form t form = same form t.form
 let current_session t mounted = same mounted t.active
 let endpoint t = Option.map t.host ~f:Local_host.source
@@ -349,7 +360,7 @@ let runtime_failure title =
 ;;
 
 let local_status t =
-  if t.host_opening
+  if host_opening t
   then "Opening local runtime"
   else if Option.is_some t.host
   then "This Mac"
@@ -359,7 +370,7 @@ let local_status t =
 let catalog t =
   match Library_browser.restore_error t.library with
   | Some error -> Session_library.Unavailable error.message
-  | None when t.host_opening -> Loading
+  | None when host_opening t -> Loading
   | None ->
     Unavailable "Choose a local workspace and a ChatMD agent definition to open This Mac."
 ;;
@@ -415,7 +426,7 @@ let show_local_library ?search ?restore ?workspace t host =
       Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
         current () && same host t.host))
     ~changed:(fun () -> publish t);
-  library_sidebar t
+  if Route.equal t.route Library then library_sidebar t
 ;;
 
 let retire_chooser t =
@@ -991,10 +1002,11 @@ let pick_definition t form window =
     ~changed:(fun () -> publish t)
 ;;
 
-let run t ~f ~deliver =
+let run ?(on_unavailable = ignore) t ~f ~deliver =
   match Scope.start (App.scope t.app) ~f ~on_result:deliver with
   | Ok _ -> ()
   | Error _ ->
+    on_unavailable ();
     set_notice t ~title:"Operation unavailable" ~tone:Danger "The application is closing."
 ;;
 
@@ -1153,45 +1165,54 @@ let owner_pressure =
     "OChat has reached its limit for open or retained conversations."
 ;;
 
-let owner_busy owned =
-  Conversation.may_own_work owned || Conversation.has_receipt_custody owned
+let close_session t session =
+  run t ~f:(fun () -> Desktop_session.close session) ~deliver:(fun _ -> Effect.Ignore)
 ;;
 
-let retain_owner t ~origin ~principal ~host_name session ~reference ~agent ~workspace =
-  let owned =
-    Conversation.own
-      ~scope:(App.scope t.app)
-      ~session
-      ~reference
-      ~principal
-      ~agent
-      ~workspace
-      ~host_name
-      ~changed:(fun () -> publish t)
-      ~describe_error:format_error
+let retain t host slot session ~reference ~agent ~workspace =
+  let principal = Local_host.principal host in
+  let result =
+    let same_incarnation other =
+      let observed session =
+        Controller.observed_incarnation (Desktop_session.controller session)
+      in
+      let module Expected = P.Session_lifecycle.Expected in
+      match observed session, observed other with
+      | Some left, Some right ->
+        P.Session_ref.equal (Expected.reference left) (Expected.reference right)
+        && Int.equal (Expected.generation left) (Expected.generation right)
+        && P.Session_lifecycle.Revision.equal
+             (Expected.lifecycle_revision left)
+             (Expected.lifecycle_revision right)
+      | _ -> false
+    in
+    match Pool.find t.owned ~origin:local_origin ~principal reference with
+    | Some owned when same_incarnation (Conversation.session owned) ->
+      Pool.release t.owned slot;
+      close_session t session;
+      Ok owned
+    | Some _ -> Error (session_changed ())
+    | None ->
+      let owned =
+        Conversation.own
+          ~scope:(App.scope t.app)
+          ~session
+          ~reference
+          ~principal
+          ~agent
+          ~workspace
+          ~host_name:"This Mac"
+          ~changed:(fun () -> publish t)
+          ~describe_error:format_error
+      in
+      Result.map_error (Pool.commit t.owned slot reference owned) ~f:(fun _ ->
+        session_changed ())
+      |> Result.map ~f:(fun () -> owned)
   in
-  Pool.add t.owned ~origin ~principal reference owned;
-  owned
-;;
-
-let retain t host session ~reference ~agent ~workspace =
-  let owned =
-    retain_owner
-      t
-      ~origin:local_origin
-      ~principal:(Local_host.principal host)
-      ~host_name:"This Mac"
-      session
-      ~reference
-      ~agent
-      ~workspace
-  in
-  if
-    match Library_hosts.selection t.library_hosts with
-    | This_mac -> true
-    | Named _ -> false
-  then Library_browser.refresh t.library;
-  owned
+  (match result, Library_hosts.selection t.library_hosts with
+   | Ok _, This_mac -> Library_browser.refresh t.library
+   | Error _, _ | Ok _, Named _ -> ());
+  result
 ;;
 
 let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
@@ -1693,7 +1714,7 @@ let rec choose
     (match verify_generation expected_generation (Conversation.session owned) with
      | Error error -> finish (Error error)
      | Ok () ->
-       Pool.add t.owned ~origin:local_origin ~principal reference owned;
+       ignore (Pool.touch t.owned ~origin:local_origin ~principal reference owned : bool);
        mount t host reference owned;
        finish (Ok reference))
   | None when t.selecting -> Effect.Ignore
@@ -1705,9 +1726,12 @@ let rec choose
   | None when not (Drafts.can_open t.drafts ~origin:local_origin ~principal ~reference) ->
     finish (Error draft_pressure)
   | None ->
-    (match Pool.reserve t.owned ~is_busy:owner_busy with
+    let preserve_mount = Option.is_none reference in
+    let is_busy owned = Conversation.blocks_reclaim owned ~preserve_mount in
+    (match Pool.reserve t.owned ~origin:local_origin ~principal ~reference ~is_busy with
      | Full -> finish (Error owner_pressure)
-     | Place reclaim ->
+     | Place { slot; reclaim } ->
+       let release () = Pool.release t.owned slot in
        let route_epoch = Pool.Selection.capture t.route_epoch in
        let current_route () = Pool.Selection.is_current t.route_epoch route_epoch in
        t.selecting <- true;
@@ -1733,6 +1757,9 @@ let rec choose
        in
        publish t;
        run
+         ~on_unavailable:(fun () ->
+           release ();
+           t.selecting <- false)
          t
          ~f:(fun () ->
            let open Result.Let_syntax in
@@ -1765,32 +1792,58 @@ let rec choose
            t.selecting <- false;
            publish t;
            if not (same host t.host)
-           then Effect.Ignore
+           then (
+             release ();
+             (match result with
+              | Ok
+                  (Ok (Some (_, (Creation.Selected (session, _) | Pending (session, _)))))
+                -> close_session t session
+              | Ok (Ok None | Error _) | Error _ -> ());
+             Effect.Ignore)
            else (
              match
                Result.join
                  (Result.map_error result ~f:(fun _ ->
                     runtime_failure "The local session could not be opened."))
              with
-             | Error error -> if current_route () then rejected error else superseded ()
-             | Ok None -> superseded ()
+             | Error error ->
+               release ();
+               if current_route () then rejected error else superseded ()
+             | Ok None ->
+               release ();
+               superseded ()
              | Ok (Some ({ agent; workspace; _ }, Pending (session, pending))) ->
-               t.pending_creation
-               <- Some (Creation.original session pending ~agent ~workspace);
+               let original = Creation.original session pending ~agent ~workspace in
+               t.pending_creation <- Some { slot; outcome = Checking original };
                finish
                  (Error
                     (runtime_failure
                        "Creation outcome unknown. Check the original receipt before \
                         trying again."))
              | Ok (Some ({ agent; workspace; _ }, Selected (session, selected))) ->
-               let owned = retain t host session ~reference:selected ~agent ~workspace in
-               (match reference with
-                | None -> finish (Ok selected)
-                | Some reference
-                  when current_route () && P.Session_ref.equal selected reference ->
-                  mount t host reference owned;
-                  finish (Ok reference)
-                | Some _ -> superseded ())));
+               (match
+                  retain t host slot session ~reference:selected ~agent ~workspace
+                with
+                | Error error ->
+                  (match reference with
+                   | None ->
+                     let recovered : Creation.recovered =
+                       { session; reference = selected; agent; workspace }
+                     in
+                     t.pending_creation <- Some { slot; outcome = Committed recovered };
+                     finish (Error error)
+                   | Some _ ->
+                     release ();
+                     close_session t session;
+                     if current_route () then rejected error else superseded ())
+                | Ok owned ->
+                  (match reference with
+                   | None -> finish (Ok selected)
+                   | Some reference
+                     when current_route () && P.Session_ref.equal selected reference ->
+                     mount t host reference owned;
+                     finish (Ok reference)
+                   | Some _ -> superseded ()))));
        Effect.Ignore)
 
 and reopen_owned t host reference owned ~expected_generation ~finish =
@@ -1848,15 +1901,16 @@ and reopen_owned t host reference owned ~expected_generation ~finish =
              runtime_failure "Could not recheck this session on the original runtime."))
       with
       | Error error -> finish_route (Error error)
-      | Ok session when same host t.host ->
+      | Ok session
+        when same host t.host
+             && Pool.touch
+                  t.owned
+                  ~origin:local_origin
+                  ~principal:(Local_host.principal host)
+                  reference
+                  owned ->
         Option.iter (active t reference) ~f:(fun _ -> retire_view t);
         let previous = Conversation.renew owned session in
-        Pool.add
-          t.owned
-          ~origin:local_origin
-          ~principal:(Local_host.principal host)
-          reference
-          owned;
         if still_selected () then mount t host reference owned;
         run
           t
@@ -1926,10 +1980,6 @@ and select_current t ~window =
   | None, None, None -> Effect.Ignore
 ;;
 
-let close_session t session =
-  run t ~f:(fun () -> Desktop_session.close session) ~deliver:(fun _ -> Effect.Ignore)
-;;
-
 let install_named t host opened =
   Borrowed.install
     t.borrowed
@@ -1974,7 +2024,7 @@ let open_named t ~window ~still_selected ~navigate ~failed opening =
              let%bind.Result host, (opened : Borrowed.opened) = opening ~still_selected in
              match Borrowed.destination host opened with
              | Error _ as error ->
-               Borrowed.close_uninstalled opened;
+               Borrowed.close_uninstalled t.borrowed opened;
                error
              | Ok destination ->
                let%map.Result _ = install_named t host opened in
@@ -2817,7 +2867,7 @@ let reconnect_named t mounted (destination : Borrowed.destination) =
         in
         if not (still_selected ())
         then (
-          close_session t opened.session;
+          Borrowed.close_uninstalled t.borrowed opened;
           Ok ())
         else (
           let%map.Result replacement = install_named t host opened in
@@ -3010,25 +3060,33 @@ let check_creation t form host pending =
   publish t;
   run
     t
-    ~f:(fun () -> Creation.check pending)
+    ~f:(fun () ->
+      match pending.outcome with
+      | Checking original -> Creation.check original
+      | Committed recovered -> Creation.Created recovered, fun () -> true)
     ~deliver:(fun result ->
-      if not (same pending t.pending_creation)
+      if not (same pending t.pending_creation && same host t.host)
       then Effect.Ignore
       else (
         match result with
         | Ok (Creation.Created recovered, fresh) when fresh () ->
-          t.pending_creation <- None;
-          ignore
-            (retain
+          pending.outcome <- Committed recovered;
+          (match
+             retain
                t
                host
+               pending.slot
                recovered.session
                ~reference:recovered.reference
                ~agent:recovered.agent
                ~workspace:recovered.workspace
-             : Conversation.owned);
-          finish (Ok recovered.reference)
+           with
+           | Ok _ ->
+             t.pending_creation <- None;
+             finish (Ok recovered.reference)
+           | Error error -> finish (Error error))
         | Ok (Failed error, _) ->
+          Pool.release t.owned pending.slot;
           t.pending_creation <- None;
           finish (Error error)
         | Ok (Unknown error, fresh) when fresh () -> finish (Error error)
@@ -3037,72 +3095,115 @@ let check_creation t form host pending =
   Effect.Ignore
 ;;
 
+let retire_embedded_host t host =
+  t.host <- None;
+  let runtime = Local_host.runtime host in
+  let uses_runtime owner =
+    Controller.uses_runtime
+      (Desktop_session.controller (Conversation.session owner))
+      runtime
+  in
+  if
+    Embedded_launch.retire_owners
+      t.owned
+      ~uses_runtime
+      ~mounted:(Option.map t.active ~f:Conversation.owner)
+  then retire_view t;
+  (* The runtime has already joined its clients. These are local references;
+     named creation and receipt custody stay with Borrowed. *)
+  t.pending_creation <- None;
+  Embedded_launch.retire_catalog t.library;
+  Embedded_launch.retire_catalog (Desktop_sidebar.browser t.sidebar);
+  sync_rollup t;
+  Desktop_studio.refresh_authority t.studio
+;;
+
 let connect_and_create t form reviewed ~name source =
-  if t.host_opening
+  if Option.is_some t.embedded_launch
   then Effect.Ignore
   else (
-    t.host_opening <- true;
+    let launch = Embedded_launch.create () in
+    let current () = Embedded_launch.is_current launch t.embedded_launch in
+    let review_current () = current_form t form && Setup.current_review form reviewed in
+    t.embedded_launch <- Some launch;
     Setup.set_busy form true;
     publish t;
-    run
-      t
-      ~f:(fun () ->
-        Local_host.run_scoped
-          ~scope:(App.scope t.app)
-          ~env:t.env
-          t.local_startup
-          source
-          ~on_open:(fun host ->
-            t.host <- Some host;
-            t.host_opening <- false;
-            (match Library_hosts.selection t.library_hosts with
-             | This_mac ->
-               let restore =
-                 Option.bind (Library_browser.restore_error t.library) ~f:(fun _ ->
-                   Library_browser.snapshot t.library)
-               in
-               show_local_library ?restore t host
-             | Named _ -> ());
-            if current_form t form
-            then (
-              match name with
-              | Some name ->
-                Effect.Expert.handle (create_with_host t form reviewed ~name host)
-              | None ->
-                t.form <- None;
-                publish t;
-                let target = Recovery.local_target t.recovery ~route:t.route in
-                Option.iter target ~f:(fun target ->
-                  Effect.Expert.handle
-                    (restore_local t host target ~navigate:(Setup.navigate form))))
-            else publish t))
-      ~deliver:(fun result ->
-        t.host_opening <- false;
-        t.host <- None;
-        retire_view t;
-        Pool.clear t.owned;
-        t.pending_creation <- None;
-        Library_browser.clear t.library;
-        (match
-           Result.join
-             (Result.map_error result ~f:(fun _ ->
-                runtime_failure "The local runtime could not be opened."))
-         with
+    let finish result =
+      let settle joined =
+        t.embedded_launch <- None;
+        Option.iter joined ~f:(retire_embedded_host t);
+        (match result with
          | Ok () -> ()
          | Error error ->
-           if current_form t form
+           let detail = format_error error in
+           if review_current ()
            then (
-             Setup.set_error form (format_error error);
+             Setup.set_error form detail;
              Setup.set_busy form false);
-           t.notice
-           <- Some
-                ( { title = "Local runtime unavailable"
-                  ; detail = format_error error
-                  ; tone = Danger
-                  }
-                , Retry_selection ));
-        publish t;
-        Effect.Ignore);
+           if
+             Option.is_some (local_selection t.route)
+             || (Route.equal t.route Library
+                 && Option.is_none (rollup_view t)
+                 &&
+                 match Library_hosts.selection t.library_hosts with
+                 | This_mac -> true
+                 | Named _ -> false)
+           then
+             t.notice
+             <- Some
+                  ( { title = "Local runtime unavailable"; detail; tone = Danger }
+                  , Retry_selection ));
+        publish t
+      in
+      match Embedded_launch.complete launch ~current:t.embedded_launch ~host:t.host with
+      | Superseded -> ()
+      | Startup_failed -> settle None
+      | Runtime_joined host -> settle (Some host)
+    in
+    let refused () = runtime_failure "The local runtime could not be opened." in
+    (match
+       Scope.start
+         (App.scope t.app)
+         ~f:(fun () ->
+           Local_host.run_scoped
+             ~scope:(App.scope t.app)
+             ~env:t.env
+             t.local_startup
+             source
+             ~on_open:(fun host ->
+               if current ()
+               then (
+                 t.host <- Some host;
+                 (match Library_hosts.selection t.library_hosts with
+                  | This_mac when Option.is_some (rollup_view t) ->
+                    sync_rollup t;
+                    if Route.equal t.route Library then rollup_sidebar t
+                  | This_mac ->
+                    let restore =
+                      Option.bind (Library_browser.restore_error t.library) ~f:(fun _ ->
+                        Library_browser.snapshot t.library)
+                    in
+                    show_local_library ?restore t host
+                  | Named _ -> ());
+                 if review_current ()
+                 then (
+                   match name with
+                   | Some name ->
+                     Effect.Expert.handle (create_with_host t form reviewed ~name host)
+                   | None ->
+                     t.form <- None;
+                     publish t;
+                     let target = Recovery.local_target t.recovery ~route:t.route in
+                     Option.iter target ~f:(fun target ->
+                       Effect.Expert.handle
+                         (restore_local t host target ~navigate:(Setup.navigate form))))
+                 else publish t)))
+         ~on_result:(fun result ->
+           finish (Result.join (Result.map_error result ~f:(fun _ -> refused ())));
+           Effect.Ignore)
+     with
+     | Ok _ -> ()
+     | Error _ -> finish (Error (refused ())));
     Effect.Ignore)
 ;;
 
@@ -3347,7 +3448,7 @@ let visit t ~window (arrival : Workbench.Visit.t) ~open_library_scope =
 
 let has_owned_work t =
   (t.selecting && not t.borrowing)
-  || t.host_opening
+  || host_opening t
   || Option.is_some t.pending_creation
   || Pool.exists t.owned ~origin:local_origin ~f:Conversation.may_own_work
 ;;

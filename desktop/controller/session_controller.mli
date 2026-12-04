@@ -31,6 +31,7 @@ module Pending : sig
 
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val is_send : t -> bool
+  val is_attachment : t -> bool
   val is_start_run : t -> bool
   val is_delete : t -> policy:Agent_protocol.Session.Delete_request.policy -> bool
   val is_configuration_update : t -> bool
@@ -92,6 +93,10 @@ type borrowed_labels =
 val borrowed_labels : t -> borrowed_labels option
 val observed_incarnation : t -> Agent_protocol.Session_lifecycle.Expected.t option
 val has_receipt_custody : t -> bool
+
+(** After permanent approval revocation, an initial Attach receipt only tracks
+    a connection-scoped attachment. Keep all other or unclassified custody. *)
+val has_receipt_custody_after_revocation : t -> bool
 
 (** A fresh, explicitly selected reconnect failed verification. Definitive
     authority or incarnation failures retire the old retry affordance while
@@ -181,7 +186,8 @@ val reconcile_removal
   -> (Agent_protocol.Command_receipt.t, Agent_protocol.Error.t) result
 
 val retry_attachment
-  :  t
+  :  ?can_dispatch:(unit -> (unit, Agent_protocol.Error.t) result)
+  -> t
   -> binding:Binding.t
   -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
 
@@ -231,6 +237,10 @@ val verify_writer_reselection
 (** Retire all bindings, settle client cleanup, and wait for the controller
     fibers to join. The app runtime also calls this lifecycle on quit. *)
 val close : t -> unit
+
+(** True only for the controller's original physical runtime lifetime. The
+    same server and principal can be admitted on a new lifetime. *)
+val uses_runtime : t -> Session_runtime.t -> bool
 
 (** Sample the exact live attachment and physical Initialize without waiting.
     This is a discovery observation. Actual command admission checks them again. *)
