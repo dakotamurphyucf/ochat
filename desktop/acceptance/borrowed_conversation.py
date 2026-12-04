@@ -478,8 +478,8 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              "a quiet Library-only revocation retires search results and preview", child, timeout=5)
         capture("library-after-revocation")
         in_sidebar(mac, child, "Runtime hosts")
-        wait(lambda: enabled(mac, "Forget profile") or contains(mac, "Runtime hosts"),
-             "leave the retired Library entry", child)
+        wait(lambda: session.find(mac, "Pair runtime", "AXButton"),
+             "leave the retired Library entry for the Runtime hosts surface", child)
         in_sidebar(mac, child, "Go back")
         wait(lambda: contains(mac, "This saved approval changed")
              and not enabled(mac, REMOTE) and not enabled(mac, "Open in conversation")
@@ -514,6 +514,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "physicalLinkLossAndExplicitReconnect": True, "liveRevocationAndFreshReader": True,
         "manageOriginalProfileAndReturn": True, "revokedSidebarFenced": True,
         "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
+        "retiredLibraryHistoryRejected": True,
         "borrowedOperationSurvivedQuit": True, "readOnlyTranscriptExport": True,
         "readOnlyManageAndQuietApprovalFence": True,
         "authorizedReadOnlyModelConfiguration": True,
