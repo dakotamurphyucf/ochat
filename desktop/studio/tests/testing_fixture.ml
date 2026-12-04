@@ -36,7 +36,7 @@ let main input =
 
 let dirty = "let main input = Task.pure(unbound_draft_value)\n"
 
-let policy ~project_root ~live ~repl ~bundle =
+let policy ~project_root ~live ~repl ~bundle ~uploaded_testing =
   let module Capacity = S.Developer_startup_configuration.Capacity in
   let capacity = Capacity.sexp_of_t Capacity.standard_v1 |> Sexp.to_string_mach in
   let root = Sexp.to_string_mach (Sexp.Atom project_root) in
@@ -65,6 +65,15 @@ let policy ~project_root ~live ~repl ~bundle =
                            (selected_environment default) (target one_off_v1))))))|}
         grants)
   in
+  let uploaded_selection =
+    if uploaded_testing
+    then
+      {|((source (Authoring_project (Uploaded_project (environment default))))
+         (target One_off_v1)
+         (principals (((principal_id Embedded_operator)
+                       (authentication_kind embedded.local)))))|}
+    else ""
+  in
   sprintf
     {|(project_sources ((external_roots (%s))))
       (authoring_project_access
@@ -81,7 +90,8 @@ let policy ~project_root ~live ~repl ~bundle =
                  (request (Entry (name main) (environment ()))))))
             (target One_off_v1)
             (principals
-             (((principal_id Embedded_operator) (authentication_kind embedded.local)))))))
+             (((principal_id Embedded_operator) (authentication_kind embedded.local)))))
+          %s))
         (capacity %s) (model Disabled) (approvals Disabled)
         (repl Standard_v1) (portable true) (traces Trace_full)))
       (developer_scopes (developer.check developer.fixture.run%s))
@@ -90,6 +100,7 @@ let policy ~project_root ~live ~repl ~bundle =
     root
     root
     root
+    uploaded_selection
     capacity
     scopes
     upload_policy
@@ -98,6 +109,7 @@ let policy ~project_root ~live ~repl ~bundle =
 let with_host
       ?(repl = false)
       ?(bundle = false)
+      ?(uploaded_testing = false)
       ?(source = source)
       ?(project_declaration = project)
       ?(additional_sources = [])
@@ -127,7 +139,7 @@ let with_host
     Eio.Path.mkdirs ~exists_ok:true ~perm:0o700 Eio.Path.(fs / Filename.dirname path);
     save path contents);
   save prompt_file "<developer>Use only the offline Testing fixture.</developer>";
-  save policy_path (policy ~project_root ~live ~repl ~bundle);
+  save policy_path (policy ~project_root ~live ~repl ~bundle ~uploaded_testing);
   let local_policy =
     S.Config_validator.Embedded_local.load ~env ~path:policy_path
     |> Result.map_error ~f:(fun diagnostics ->
@@ -165,7 +177,7 @@ let with_host
   |> ok
 ;;
 
-let connect ?lose_first_submit ?(repl = false) host =
+let connect ?lose_first_submit ?(repl = false) ?(bundle = false) host =
   let inner = S.Embedded.connect_host host |> ok in
   let connection =
     match lose_first_submit with
@@ -210,6 +222,7 @@ let connect ?lose_first_submit ?(repl = false) host =
          ; D.Features.events
          ; P.Developer_trace_wire.Features.trace
          ]
+         @ (if bundle then [ A.Features.bundle ] else [])
          @
          if repl
          then
@@ -323,8 +336,8 @@ let admission ?(input = `String "saved fixture result") connection capture =
     }
 ;;
 
-let with_connection ?lose_first_submit ?repl host f =
-  let connection = connect ?lose_first_submit ?repl host in
+let with_connection ?lose_first_submit ?repl ?bundle host f =
+  let connection = connect ?lose_first_submit ?repl ?bundle host in
   Exn.protect
     ~f:(fun () -> f connection)
     ~finally:(fun () -> C.Connection.close connection)

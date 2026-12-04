@@ -45,7 +45,11 @@ end
 module Submission : sig
   type t
 
-  val send : t -> Service.t -> (unit, Agent_protocol.Error.t) result
+  val send
+    :  ?admit:(unit -> bool)
+    -> t
+    -> Service.t
+    -> (unit, Agent_protocol.Error.t) result
 end
 
 type action =

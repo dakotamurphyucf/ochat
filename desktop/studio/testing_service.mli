@@ -135,7 +135,16 @@ val receipt_origin : t -> Protocol.Initialize.Response.t
 
 val await_after : t -> Snapshot.t -> unit
 val can_submit : t -> Developer.Kind.t -> bool
-val submit : t -> capture:Run_capture.t -> Plan.t -> (unit, Protocol.Error.t) result
+
+(** The optional synchronous [admit] rechecks the caller's selected owner
+    after the service lock is acquired, immediately before recording Submit. *)
+val submit
+  :  ?admit:(unit -> bool)
+  -> t
+  -> capture:Run_capture.t
+  -> Plan.t
+  -> (unit, Protocol.Error.t) result
+
 val cancel : t -> Developer.Lookup.t -> (unit, Protocol.Error.t) result
 val read_original : t -> Developer.Lookup.t -> (unit, Protocol.Error.t) result
 val retry_original : t -> Developer.Lookup.t -> (unit, Protocol.Error.t) result

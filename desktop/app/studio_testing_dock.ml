@@ -169,9 +169,8 @@ let act t access ~shown ~visible ~selection_current ~verify_live ~on_receipt act
             let%bind () =
               Option.value_map verify_live ~default:(Ok ()) ~f:(fun verify -> verify ())
             in
-            if still_current access && selection_current ()
-            then Model.Submission.send submission access.service
-            else Error (withdrawn ())
+            Model.Submission.send submission access.service ~admit:(fun () ->
+              still_current access && selection_current ())
           in
           start access ~f ~finish:(fun result ->
             if Option.exists t.model ~f:(fun (owner, _) -> Access.same_owner owner access)
