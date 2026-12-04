@@ -1150,8 +1150,7 @@ let draft_pressure =
 
 let owner_pressure =
   P.Error.invalid_request
-    "Local work is still running or awaiting confirmation in your open sessions. Return \
-     to one of those conversations to check its progress or its original receipt."
+    "OChat has reached its limit for open or retained conversations."
 ;;
 
 let owner_busy owned =
@@ -3361,6 +3360,9 @@ let has_unresolved_operator_request t =
 let quit_confirmation t =
   if Windows.confirming_quit t.windows
   then (
+    let check_request =
+      "Keep OChat open to check it if the original runtime and approval are available."
+    in
     let title, detail =
       match
         ( has_owned_work t
@@ -3383,11 +3385,11 @@ let quit_confirmation t =
            interrupted." )
       | false, true when has_unresolved_operator_request t ->
         ( "Quit with an unresolved session request and unsent drafts?"
-        , "Keep OChat open to check the original session request and return to your \
-           drafts." )
+        , "Quitting discards this app's request record and unsent drafts. "
+          ^ check_request )
       | false, false when has_unresolved_operator_request t ->
         ( "Quit with an unresolved session request?"
-        , "Keep OChat open to check the original session request." )
+        , "Quitting discards this app's request record. " ^ check_request )
       | false, true ->
         ( "Quit with unsent drafts?"
         , "Quitting discards unsent drafts. Keep OChat open to return to them." )

@@ -332,7 +332,9 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             wait(lambda: enabled("Reconnect"), "the original named host can be verified again")
             capture("disconnected")
             session.dock_quit(Mac, binary, child)
-            wait(lambda: seen("Keep OChat open to check the original session request"),
+            wait(lambda: session.focused(mac, "Keep OChat open", "AXButton")
+                 and seen("Quitting discards this app's request record")
+                 and seen("if the original runtime and approval are available."),
                  "the named parent still owns the unresolved fresh intent")
             click("Keep OChat open")
             wait(lambda: enabled("Reconnect"), "keeping OChat open preserves the disconnected parent")

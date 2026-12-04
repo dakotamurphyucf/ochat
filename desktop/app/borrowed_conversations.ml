@@ -228,7 +228,8 @@ let owner_busy owned =
 ;;
 
 let owner_pressure =
-  P.Error.invalid_request "Open conversations are still working or awaiting a receipt."
+  P.Error.invalid_request
+    "OChat has reached its limit for open or retained conversations."
 ;;
 
 let preflight t host ~reference =
