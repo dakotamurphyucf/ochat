@@ -573,7 +573,15 @@ let sidebar
       View.row
         ~style:(style [ Align_items Center; Gap (px 5.) ])
         [ View.column ~style:(style [ Grow 1.; Min_width (px 0.) ]) [ workspace ]
-        ; Theme.button ~compact ~kind:Quiet ~label:"Close" ~on_press:close ()
+        ; View.button
+            ~key:(key "close-sidebar")
+            ~style:
+              (Style.merge
+                 [ Theme.button_style ~kind:Quiet ~compact
+                 ; style [ Shrink 0.; White_space No_wrap ]
+                 ])
+            ~on_click:close
+            "Close"
         ]
     else workspace
   in
