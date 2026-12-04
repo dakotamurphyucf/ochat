@@ -193,7 +193,15 @@ class AuthoringWire:
                 elif method == publication.COMMIT and result:
                     report["published"] = result["outcome"].get("receipt")
             elif method == CONTEXT_OPEN and result:
-                report = {"context": result["id"], "origin": result["origin"], "host": result["host"],
+                origin = result["origin"]
+                if origin["kind"] == "host_document":
+                    assert (params["kind"], params["root"], params["member"]) == (
+                        "host_document", origin["root"], origin["source"]["id"]["member"])
+                expected = {"context_id": result["id"], "host": result["host"],
+                            "generation": result["generation"],
+                            "basis_fingerprint": result["basis_fingerprint"]}
+                report = {"context": result["id"], "expected": expected, "origin": origin,
+                          "host": result["host"],
                           "environment": (result["basis"].get("selection") or {}).get("environment")}
             elif method in (HOST_READ, SOURCE_READ) and result:
                 source = result["source"]
@@ -203,6 +211,7 @@ class AuthoringWire:
                 if method == HOST_READ:
                     assert (result["root"], result["member"]) == (params["root"], params["member"])
                     report["member"] = result["member"]
+                    report["root"] = result["root"]
                 else:
                     assert result["context"] == params["context"]
                     assert source["id"] == params["source_id"]
@@ -213,8 +222,10 @@ class AuthoringWire:
                 capture = result["capture"]
                 target = capture["target"]
                 assert target["kind"] == "selected_script" and target["script_id"] == params["target"]["script_id"]
+                assert capture["context"] == params["context"]
                 report = {"script": target["script_id"], "environment": capture["environment"],
-                          "fingerprint": capture["input_fingerprint"],
+                          "fingerprint": capture["input_fingerprint"], "context": capture["context"],
+                          "document": target["document_source"],
                           "documentDigest": target["document_source"]["digest"],
                           "source": target["selected_script_source"]["id"],
                           "sourceDigest": target["selected_script_source"]["digest"]}
@@ -231,7 +242,8 @@ class AuthoringWire:
                 assert result["request"] == params
                 navigation = result["payload"]["result"]
                 report = {"script": capture["target"]["script_id"], "environment": capture["environment"],
-                          "fingerprint": capture["input_fingerprint"],
+                          "fingerprint": capture["input_fingerprint"], "context": capture["context"],
+                          "document": capture["target"]["document_source"],
                           "offset": params["byte_offset"], "purpose": kind["purpose"],
                           "source": params["source"],
                           "sites": navigation["page"]["items"] if navigation["status"] == "available" else []}
@@ -254,9 +266,13 @@ class AuthoringWire:
                 return encoded
         return self.publication.response(request, encoded)
 
-    def reports(self, method):
+    def mark(self):
         with self._lock:
-            return [report for observed, report in self._reports if observed == method]
+            return len(self._reports)
+
+    def reports(self, method, *, after=0):
+        with self._lock:
+            return [report for observed, report in self._reports[after:] if observed == method]
 
     def checkpoints(self):
         with self._lock:
@@ -314,40 +330,61 @@ class AuthoringWire:
                 "lostMethod": self._lost_method, "originalKey": expected_lost_key,
                 "originalUpload": begun[0]["upload"], "statusReads": len(statuses), "owner": owner}
 
-    def named_source(self, *, server, document, digest):
-        reads = [report for report in self.reports(HOST_READ) if report["member"] == document]
-        assert reads and all(report["digest"] == digest for report in reads)
-        contexts = [report for report in self.reports(CONTEXT_OPEN)
+    def host_read(self, *, member, digest, byte_count, after, root=None):
+        reads = [report for report in self.reports(HOST_READ, after=after) if report["member"] == member]
+        assert reads and all(row["digest"] == digest and row["bytes"] == byte_count for row in reads)
+        observed_root = root if root is not None else reads[0]["root"]
+        assert observed_root and all(row["root"] == observed_root for row in reads)
+        return reads[-1]
+
+    def named_source(self, *, server, document, after):
+        contexts = [report for report in self.reports(CONTEXT_OPEN, after=after)
                     if report["origin"]["kind"] == "host_project"
                     and report["origin"]["project_member"] == publication.PROJECT]
         assert contexts and all(report["host"] == server and report["environment"] == "default"
+                                and report["origin"]["root"] == document["root"]
                                 and report["origin"]["selection"]["entry"] == "main"
                                 for report in contexts)
-        return {"document": reads[-1], "project": contexts[-1]}
+        return {"document": document, "project": contexts[-1]}
 
-    def selected_script(self, script, *, document_digest):
-        matches = [report for report in self.reports(SCRIPT_ANALYSIS)
-                   if report["script"] == script and report["documentDigest"] == document_digest]
-        assert matches and all(report == matches[0] for report in matches)
+    def selected_script(self, script, *, server, document, after, context=None):
+        matches = [row for row in self.reports(SCRIPT_ANALYSIS, after=after)
+                   if row["script"] == script and row["documentDigest"] == document["digest"]
+                   and (context is None or row["context"] == context)]
+        assert matches, (script, "no checked analysis during the action")
+        contexts = {row["context"]: row for row in self.reports(CONTEXT_OPEN, after=after)}
+        for row in matches:
+            checked = row["context"]
+            admitted = contexts.get(checked["context_id"])
+            assert admitted and admitted["expected"] == checked and admitted["host"] == server
+            origin = admitted["origin"]
+            assert origin["kind"] == "host_document" and origin["root"] == document["root"]
+            assert origin["source"] == row["document"]
+            assert (origin["source"]["id"]["member"], origin["source"]["byte_length"]) == (
+                document["member"], document["bytes"])
+            assert row["environment"] == SCRIPT_ENVIRONMENTS[script]
         selected = matches[-1]
-        assert selected["environment"] == SCRIPT_ENVIRONMENTS[script]
-        return selected
+        assert all((row["source"], row["sourceDigest"], row["fingerprint"]) == (
+            selected["source"], selected["sourceDigest"], selected["fingerprint"]) for row in matches)
+        return {**selected, "root": document["root"]}
 
-    def external_definition(self, script, *, call, start, end):
+    def external_definition(self, script, *, server, document, after, call, start, end):
         assert script["script"] == "external" and script["source"]["member"] == EXTERNAL_SCRIPT
-        queries = [report for report in self.reports(QUERY)
-                   if (report["script"], report["environment"], report["fingerprint"], report["offset"],
-                       report["purpose"]) == ("external", script["environment"], script["fingerprint"],
-                                              call, "declaration")]
-        assert queries and all(row == queries[0] for row in queries)
-        query = queries[-1]
-        assert query["source"]["id"] == script["source"]
-        assert query["source"]["digest"] == script["sourceDigest"]
+        query, = [row for row in self.reports(QUERY, after=after)
+                  if (row["script"], row["environment"], row["fingerprint"], row["offset"],
+                      row["purpose"]) == ("external", script["environment"], script["fingerprint"],
+                                          call, "declaration")]
+        checked = self.selected_script("external", server=server, document=document,
+                                       after=after, context=query["context"])
+        assert (checked["document"], checked["fingerprint"]) == (query["document"], query["fingerprint"])
+        assert checked["source"] == query["source"]["id"] == script["source"]
+        assert checked["sourceDigest"] == query["source"]["digest"] == script["sourceDigest"]
         site, = query["sites"]
+        assert site["native"] == {"source": query["source"], "start_byte": start, "end_byte": end}, site
         assert site["projection"] == {"kind": "external_origin", "member": EXTERNAL_SCRIPT,
                                        "body_digest": script["sourceDigest"],
                                        "start_byte": start, "end_byte": end}, site
-        return query
+        return {**query, "root": checked["root"]}
 
     def trace(self, kind, label):
         locator_kind = {"Fixture": "command", "Statement": "repl_statement", "Task": "repl_task"}[kind]

@@ -4,10 +4,11 @@ from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 
-from authoring_fixture import EXTERNAL_SCRIPT, HOST, HOST_READ, SOURCE_READ, terminal
+from authoring_fixture import EXTERNAL_SCRIPT, HOST, SOURCE_READ, terminal
 from conversation_input import provider_requests, request_users
 from qualification import digest
 
+from inspector import selected as selected_tab
 import library
 import session
 import studio_analysis as analysis
@@ -16,7 +17,7 @@ import studio_files as files
 import studio_publication as publication
 import studio_testing_dock as testing
 import studio_workspace as studio
-from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
+from smoke import COMMAND, KEY_ESCAPE, TITLE, find, verify_focus, wait
 
 
 HISTORY = "Show the exact retained authoring history."
@@ -95,7 +96,7 @@ def assert_known_pin(mac, child, pin):
         pass
 
 
-def selected_scripts(mac, child, output, document, external, wire):
+def selected_scripts(mac, child, output, contents, external, wire, *, admitted_document, server):
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
     from test_macos_text_selection import Selection, utf16
@@ -116,52 +117,68 @@ def selected_scripts(mac, child, output, document, external, wire):
             mac.perform(node, "AXPress")
 
     selector = Selection(mac)
-    contents = document.read_bytes().decode("utf-8")
-    document_digest = digest(document)
     caret(contents, "decode(Embedded.value)")
+    embedded_start = wire.mark()
     assistance_action("Show symbol info")
     wait(lambda: session.transcript_contains(mac, "Checked · embedded · embedded-review"),
          "checked embedded script from the active ChatMD caret", child)
-    embedded = wire.selected_script("embedded", document_digest=document_digest)
+    embedded = wire.selected_script("embedded", server=server, document=admitted_document,
+                                    after=embedded_start)
     screenshot(mac, output / "named-embedded-symbol.png", title=TITLE)
     panel_key(mac, KEY_ESCAPE)
 
     caret(contents, f'src="{EXTERNAL_SCRIPT}"')
+    external_start = wire.mark()
     assistance_action("Open external script")
     external_bytes = external.read_bytes()
     external_text = external_bytes.decode("utf-8")
     studio.expect_editor(mac, child, external_text)
     tab_label = f"External script {EXTERNAL_SCRIPT}"
-    assert find(mac, tab_label, studio.TAB_ROLE)
-    wait(lambda: session.transcript_contains(mac, "Read-only script · external · external-review"),
+    wait(lambda: selected_tab(mac, tab_label)
+         and session.transcript_contains(mac, "Read-only script · external · external-review"),
          "the exact verified external source tab", child)
-    compiled = wire.selected_script("external", document_digest=document_digest)
-    external_sha = digest(external)
+    compiled = wire.selected_script("external", server=server, document=admitted_document,
+                                    after=external_start)
+    external_sha = sha256(external_bytes).hexdigest()
     assert compiled["sourceDigest"] == external_sha
-    reads = [report for report in wire.reports(HOST_READ) if report["member"] == EXTERNAL_SCRIPT]
-    assert reads and all(row["digest"] == external_sha and row["bytes"] == len(external_bytes) for row in reads)
+    read = wire.host_read(member=EXTERNAL_SCRIPT, digest=external_sha, byte_count=len(external_bytes),
+                          root=admitted_document["root"], after=external_start)
 
     call = caret(external_text, "decode(External.value)")
     before = external_text[:external_text.index("decode value")]
     declaration = len(before.encode("utf-8"))
     end = declaration + len(b"decode")
+    expected_selection = [utf16(before), utf16("decode")]
+
+    def picked_definition():
+        if not selected_tab(mac, tab_label):
+            return None
+        with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+            if (not editor or not verify_focus(mac, editor) or mac.text(editor, "AXValue") != external_text
+                    or mac.text(editor, "AXSelectedText") != "decode"):
+                return None
+            try:
+                selection = selector.read(editor)
+            except AssertionError:
+                return None
+            return selection if selection == expected_selection else None
+
+    definition_start = wire.mark()
     panel_key(mac, assistance.F12)
-    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
-        picked = selector.expect(editor, "decode", utf16(before), utf16("decode"))
-    wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE)
-         and find(mac, tab_label, studio.TAB_ROLE), "external declaration selection and focus", child)
-    query = wire.external_definition(compiled, call=call, start=declaration, end=end)
+    picked = wait(picked_definition, "external declaration text, exact selection and focus", child)
+    query = wire.external_definition(compiled, server=server, document=admitted_document,
+                                     after=definition_start, call=call, start=declaration, end=end)
     screenshot(mac, output / "named-external-definition.png", title=TITLE)
     library.press(mac, child, f"Close {tab_label}")
     studio.expect_editor(mac, child, contents)
     return {"scriptSelections": {"embedded": embedded, "external": compiled},
             "externalNavigation": {"member": external.name, "sourceDigest": external_sha,
-                                   "sourceRead": reads[-1], "callByte": call,
+                                   "sourceRead": read, "callByte": call,
                                    "startByte": declaration, "endByte": end,
-                                   "utf16Selection": picked["range_utf16"], "query": query}}
+                                   "utf16Selection": picked, "query": query}}
 
 
-def named_sources(mac, child, output, width, daemon_root, pin, wire):
+def named_sources(mac, child, output, width, daemon_root, pin, wire, *, server):
     """Read the granted authored ChatMD and its selected Project closure."""
     from test_canvas import screenshot
 
@@ -174,11 +191,18 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire):
     studio.reopen_explorer(mac, child, compact=compact)
     library.choose(mac, child, "Source root", "Root 1")
     document = Path(daemon_root) / "project/authoring.chatmd"
+    read_start = wire.mark()
     library.press(mac, child, f"Open {document.name}")
-    studio.expect_editor(mac, child, document.read_bytes().decode("utf-8"))
+    content = document.read_bytes()
+    contents = content.decode("utf-8")
+    studio.expect_editor(mac, child, contents)
+    admitted_document = wire.host_read(member=document.name, digest=sha256(content).hexdigest(),
+                                       byte_count=len(content), after=read_start)
     screenshot(mac, output / "named-chatmd.png", title=TITLE)
     external = document.with_name(EXTERNAL_SCRIPT)
-    scripts = selected_scripts(mac, child, output, document, external, wire) if external.is_file() else {}
+    scripts = selected_scripts(mac, child, output, contents, external, wire,
+                               admitted_document=admitted_document, server=server) if external.is_file() else {}
+    project_start = wire.mark()
     publication.open_capture(mac, child, compact)
     if compact and not find(mac, "Project environment", "AXPopUpButton"):
         if find(mac, "Hide Explorer", "AXButton"):
@@ -189,8 +213,9 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire):
     screenshot(mac, output / "named-capture.png", title=TITLE)
     if compact and find(mac, "Hide Agent definition", "AXButton"):
         files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
-    return {"hostDocument": document.name, "hostDocumentSha256": digest(document),
-            "host": HOST, "projectEnvironment": "default", "capturedMember": publication.ROOT, **scripts}
+    return {"hostDocument": document.name, "hostDocumentSha256": admitted_document["digest"],
+            "host": HOST, "projectEnvironment": "default", "capturedMember": publication.ROOT,
+            "hostRead": wire.named_source(server=server, document=admitted_document, after=project_start), **scripts}
 
 
 def save_named_copy(mac, child, output, width, daemon_root):

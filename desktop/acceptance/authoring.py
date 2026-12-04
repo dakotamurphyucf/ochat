@@ -50,9 +50,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
         assert pin.principal == PRINCIPAL
         before_turns, turns = stages.named_turns(mac, child, output, daemon_root, pin, control)
         checkpoint = wire.pins.checkpoint()
-        source = stages.named_sources(mac, child, output, width, daemon_root, pin, wire)
-        source["hostRead"] = wire.named_source(server=server, document=source["hostDocument"],
-                                               digest=source["hostDocumentSha256"])
+        source = stages.named_sources(mac, child, output, width, daemon_root, pin, wire, server=server)
         copy, saved = stages.save_named_copy(mac, child, output, width, daemon_root)
         write_json(output / "named-source.json", {"source": source, "copy": saved, "pin": asdict(pin)})
 
@@ -195,11 +193,18 @@ def validate_journeys(results):
                 "external source navigation (OCH-876). Only stage evidence is available."
             )
         assert set(selections) == {"embedded", "external"}
+        host_read = named["hostRead"]
+        root = host_read["document"]["root"]
+        server = host_read["project"]["host"]
+        assert root == host_read["project"]["origin"]["root"] and server
         for script, selection in selections.items():
             assert selection["script"] == script and selection["environment"] == SCRIPT_ENVIRONMENTS[script]
             assert selection["documentDigest"] == named["hostDocumentSha256"]
+            assert selection["root"] == root and selection["context"]["host"] == server
             assert re.fullmatch(r"[0-9a-f]{64}", selection["sourceDigest"])
         assert external["member"] == external["sourceRead"]["member"] == EXTERNAL_SCRIPT
+        assert external["sourceRead"]["root"] == external["query"]["root"] == root
+        assert external["query"]["context"]["host"] == server
         assert selections["embedded"]["sourceDigest"] != selections["external"]["sourceDigest"]
         assert (external["sourceDigest"] == selections["external"]["sourceDigest"]
                 == external["sourceRead"]["digest"])
