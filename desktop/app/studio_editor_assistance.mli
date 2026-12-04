@@ -58,6 +58,27 @@ module Explicit : sig
     -> admission
 end
 
+module Feedback : sig
+  type t
+
+  val message : string -> t
+
+  val definition_refusal
+    :  string
+    -> context:Gpuio.Editor_assistance.Context.t
+    -> still_requested:(unit -> bool)
+    -> t
+
+  (** Whether feedback survives an observation that would otherwise clear it. The
+      observation must already belong to the current native caller and revision. *)
+  val survives_observation
+    :  t
+    -> active:(unit -> bool)
+    -> trigger:Gpuio.Editor_assistance.Trigger.t
+    -> Gpuio.Editor_assistance.Context.t
+    -> bool
+end
+
 module First_pointer : sig
   type t =
     | Awaiting_eligibility
