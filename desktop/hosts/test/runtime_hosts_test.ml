@@ -1688,9 +1688,7 @@ let serve_schedules env root =
   let clocked, advance = Fixture.clock env in
   let prompt = Filename.concat root "named-runtime.chatmd" in
   save Eio.Path.(env#fs / prompt) Fixture.prompt;
-  save
-    Eio.Path.(env#fs / root / "worker.chatmd")
-    "<developer>Review the offline schedule.</developer>";
+  save Eio.Path.(env#fs / root / "worker.chatmd") Fixture.worker_prompt;
   let controller = ref None in
   with_http
     env

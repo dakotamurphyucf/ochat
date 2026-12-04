@@ -4,7 +4,8 @@ open Gpuio.Style.Property
 open Ochat_desktop_ui
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
-module Input = Gpuio_eio.Text_input
+module Calendar_controls = Desktop_schedule_calendar_controls
+module Editor = Desktop_schedule_editor
 module Form = Desktop_schedule_form
 module Model = Desktop_schedules
 module Review = Model.Review
@@ -19,36 +20,6 @@ let style = Style.create_exn
 let key = Key.of_string_exn
 let label = Theme.text ~size:13. ~weight:600 ~tone:Secondary
 let gap n = style [ Gap (px n); Min_width (px 0.) ]
-
-let prompt = function
-  | Field.Message -> "Message for the existing session", "Enter the message to send"
-  | Worker -> "Declared worker name", "Exact case-sensitive name"
-  | Period -> "Interval", "Minutes, or milliseconds followed by ms"
-  | First_due -> "First due (UTC)", "YYYY-MM-DDTHH:MM:SSZ"
-  | Start_date -> "First date", "YYYY-MM-DD"
-  | End_date -> "Last date (optional)", "YYYY-MM-DD"
-  | Time -> "Local time", "HH:MM"
-  | Zone -> "Time zone", "IANA time zone"
-  | Weekday_names -> "Weekdays", "Mon, Tue, Wed, Thu, Fri"
-  | Month_dates -> "Days of the month", "Comma-separated days from 1 to 31"
-  | Catch_up -> "Maximum catch-up slots", "1–32"
-  | Grace -> "Grace period (ms)", "Milliseconds"
-;;
-
-let config field ~read_only =
-  let label, placeholder = prompt field in
-  let multiline = Field.equal field Message in
-  Text_input.Config.create
-    ~mode:(if multiline then Multiline else Single_line)
-    ~label
-    ~placeholder
-    ~submit_on_enter:false
-    ~min_rows:(if multiline then 3 else 1)
-    ~max_rows:(if multiline then 6 else 1)
-    ~read_only
-    ()
-  |> Or_error.ok_exn
-;;
 
 let warning message =
   View.column
@@ -80,7 +51,7 @@ let feedback issues ~for_scope =
 ;;
 
 let input model access review editors ~compact ~issues field =
-  let name, _ = prompt field in
+  let name = Editor.label field in
   Option.map (Map.find editors field) ~f:(fun editor ->
     let input_style = New_session.input_style ~compact in
     let input_style =
@@ -88,24 +59,26 @@ let input model access review editors ~compact ~issues field =
       then Style.merge [ input_style; style [ Min_height (px 91.) ] ]
       else input_style
     in
+    let view =
+      Editor.view
+        editor
+        ~style:input_style
+        ~initial_text:(Form.text (Review.draft review) field)
+        ~on_draft:(fun text ->
+          Effect.of_thunk (fun () ->
+            match text with
+            | None -> Model.mark_composing model access review
+            | Some text ->
+              Model.update model access review (fun draft ->
+                Form.edit_text draft field text)))
+    in
     View.column
+      ~key:(key ("schedule-field-" ^ name))
       ~style:(gap 5.)
-      ([ label name
-       ; Input.view
-           editor
-           ~initial_text:(Form.text (Review.draft review) field)
-           ~style:input_style
-           ~on_event:(function
-             | Text_input.Event.Changed snapshot
-               when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-               Effect.of_thunk (fun () ->
-                 Model.update model access review (fun draft ->
-                   Form.edit_text draft field (Text_input.Snapshot.text snapshot)))
-             | Changed _ | Submitted _ | Search_changed _ -> Effect.Ignore)
-       ]
+      ([ label name; view ]
        @ feedback issues ~for_scope:(function
          | Field input -> Field.equal input field
-         | Target | Calendar | Policy -> false)))
+         | Target | Calendar -> false)))
 ;;
 
 let choice model access review ~compact name ~choices ~selected ~equal ~choose =
@@ -129,6 +102,7 @@ let choice model access review ~compact name ~choices ~selected ~equal ~choose =
     |> Or_error.ok_exn
   in
   View.column
+    ~key:(key ("schedule-choice-field-" ^ name))
     ~style:(gap 5.)
     [ label name
     ; View.select
@@ -144,6 +118,13 @@ let choice model access review ~compact name ~choices ~selected ~equal ~choose =
                 Model.update model access review (fun draft -> choose draft value))))
         ()
     ]
+;;
+
+let catch_up_choices =
+  List.init Form.catch_up_limit ~f:(fun index ->
+    let number = index + 1 in
+    let caption = Int.to_string number in
+    caption, caption, number)
 ;;
 
 let summary text =
@@ -190,36 +171,34 @@ let target_name mounted =
 
 let collect editors draft =
   let open Effect.Let_syntax in
+  let unavailable () =
+    Effect.return (Error "A schedule field is not ready yet. Try saving again.")
+  in
   let rec read draft = function
     | [] -> Effect.return (Ok draft)
     | field :: remaining ->
       (match Map.find editors field with
-       | None ->
-         Effect.return (Error "A schedule field is not ready yet. Try saving again.")
+       | None -> unavailable ()
        | Some editor ->
-         let%bind snapshot = Input.read_snapshot editor in
+         let%bind snapshot = Editor.read_draft editor in
          (match snapshot with
-          | Ok snapshot when Option.is_none (Text_input.Snapshot.composition snapshot) ->
-            read
-              (Form.edit_text draft field (Text_input.Snapshot.text snapshot))
-              remaining
-          | Ok _ ->
-            Effect.return (Error "Finish composing text before saving the schedule.")
-          | Error _ ->
-            Effect.return (Error "A schedule field is not ready yet. Try saving again.")))
+          | Ok text -> read (Form.edit_text draft field text) remaining
+          | Error Unavailable -> unavailable ()
+          | Error Composing ->
+            Effect.return (Error "Finish composing text before saving the schedule.")))
   in
   read draft (Form.fields draft)
 ;;
 
-let render mounted model access review editors ~layout ~resources =
+let render mounted model access review editors last_date ~layout ~resources =
   let compact = Workbench.Layout.compact layout in
   let draft = Review.draft review in
   let availability = Model.save_availability model access review in
+  let dismiss () = Effect.of_thunk (fun () -> Model.dismiss model access review) in
   let input field =
     input model access review editors ~compact ~issues:availability.issues field
   in
   let choice name = choice model access review ~compact name in
-  let dismiss () = Effect.of_thunk (fun () -> Model.dismiss model access review) in
   let rule = Form.rule draft in
   let target = Form.target draft in
   let show_calendar =
@@ -248,11 +227,13 @@ let render mounted model access review editors ~layout ~resources =
         ]
   in
   let window_width = Workbench.Layout.width layout in
-  let paired_fields children =
+  let paired_fields name children =
+    let key = key name in
     if Float.(window_width <= 440.)
-    then View.column ~style:(gap 14.) children
+    then View.column ~key ~style:(gap 14.) children
     else
       View.row
+        ~key
         ~style:(gap 9.)
         (List.map children ~f:(fun child ->
            View.column
@@ -261,21 +242,32 @@ let render mounted model access review editors ~layout ~resources =
   in
   let date_and_time =
     match input Start_date, input Time with
-    | Some date, Some time -> [ paired_fields [ date; time ] ]
+    | Some date, Some time -> [ paired_fields "schedule-date-time" [ date; time ] ]
     | _ -> []
   in
   let timing =
-    let input field = Option.to_list (input field) in
     match rule with
-    | Fixed_rate | Fixed_delay -> input Period @ input First_due
-    | Daily -> date_and_time @ input End_date @ input Zone
-    | Weekdays -> input Weekday_names @ date_and_time @ input End_date @ input Zone
-    | Month_days -> input Month_dates @ date_and_time @ input End_date @ input Zone
+    | Fixed_rate | Fixed_delay ->
+      Option.to_list (input Period) @ Option.to_list (input First_due)
+    | Daily | Weekdays | Month_days ->
+      let days =
+        Calendar_controls.days
+          draft
+          ~disabled:(Review.busy review)
+          ~compact
+          ~update:(fun f ->
+            Effect.of_thunk (fun () -> Model.update model access review f))
+      in
+      Option.to_list days
+      @ date_and_time
+      @ [ last_date ~compact ]
+      @ Option.to_list (input Zone)
   in
   let daylight_saving =
     if show_calendar
     then
       [ paired_fields
+          "schedule-daylight-saving"
           [ choice
               "DST gap"
               ~choices:[ "skip", "Skip", Calendar.Skip; "end", "End of gap", At_gap_end ]
@@ -349,7 +341,7 @@ let render mounted model access review editors ~layout ~resources =
     @ timing
     @ feedback availability.issues ~for_scope:(function
       | Calendar -> true
-      | Target | Field _ | Policy -> false)
+      | Target | Field _ -> false)
     @ [ choice
           "Missed occurrences"
           ~choices:
@@ -361,12 +353,17 @@ let render mounted model access review editors ~layout ~resources =
           ~equal:Form.Late.equal
           ~choose:Form.choose_late
       ]
-    @ List.filter_map (Form.fields draft) ~f:(function
-      | (Message | Catch_up | Grace) as field -> input field
-      | _ -> None)
-    @ feedback availability.issues ~for_scope:(function
-      | Policy -> true
-      | Target | Field _ | Calendar -> false)
+    @ (if Form.Late.equal (Form.late draft) Catch_up
+       then
+         [ choice
+             "Maximum catch-up slots"
+             ~choices:catch_up_choices
+             ~selected:(Some (Form.catch_up draft))
+             ~equal:Int.equal
+             ~choose:Form.choose_catch_up
+         ]
+       else [])
+    @ List.filter_map [ Field.Message; Grace ] ~f:input
     @ Option.to_list
         (Option.map (Review.error review) ~f:(fun issue ->
            View.column
@@ -379,7 +376,7 @@ let render mounted model access review editors ~layout ~resources =
                     ~kind:Quiet
                     ~compact
                     ~label:"Refresh schedule basis"
-                    ~enabled:(not (Review.busy review))
+                    ~enabled:(Review.can_refresh review)
                     ~on_press:(fun () ->
                       Effect.of_thunk (fun () -> Model.refresh_review model access review))
                     ()
@@ -388,11 +385,14 @@ let render mounted model access review editors ~layout ~resources =
   in
   let confirm () =
     let open Effect.Let_syntax in
-    let%bind latest = collect editors draft in
-    Effect.of_thunk (fun () ->
-      match latest with
-      | Ok latest -> Model.save model access review latest
-      | Error error -> Model.form_error model access review error)
+    let%bind collection =
+      Effect.of_thunk (fun () -> Model.begin_save model access review ~expected:draft)
+    in
+    match collection with
+    | None -> Effect.Ignore
+    | Some collection ->
+      let%bind latest = collect editors draft in
+      Effect.of_thunk (fun () -> Model.save model access review collection latest)
   in
   Confirmation_sheet.create_with_content
     ~key:(key ("schedule-review-" ^ Review.Id.to_string (Review.id review)))
@@ -443,19 +443,36 @@ let component state ~window ~changes graph =
             (module Field)
             fields
             ~f:(fun field _ graph ->
-              let config =
-                let%arr field = field
-                and _, _, _, review = item
+              let read_only =
+                let%arr _, _, _, review = item
                 and _revision = changes in
-                config field ~read_only:(Review.busy review)
+                Review.busy review
               in
-              Input.create window ~config graph)
+              Editor.create window field ~read_only graph)
             graph
+        in
+        let draft =
+          let%arr _, _, _, review = item
+          and _revision = changes in
+          Review.draft review
+        in
+        let disabled =
+          let%arr _, _, _, review = item
+          and _revision = changes in
+          Review.busy review
+        in
+        let update =
+          let%arr _, model, access, review = item in
+          fun f -> Effect.of_thunk (fun () -> Model.update model access review f)
+        in
+        let last_date =
+          Calendar_controls.last_date window ~draft ~disabled ~update graph
         in
         let%arr mounted, model, access, review = item
         and editors = editors
+        and last_date = last_date
         and _revision = changes in
-        render mounted model access review editors)
+        render mounted model access review editors last_date)
       graph
   in
   let%arr sheets = sheets in

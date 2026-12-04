@@ -87,6 +87,10 @@ val check_original : t -> access -> unit
 module Review : sig
   module Id : Unique_id.Id
 
+  module Collection : sig
+    type t
+  end
+
   type t
 
   val id : t -> Id.t
@@ -95,6 +99,7 @@ module Review : sig
   val source : t -> P.Run_source.t option
   val draft : t -> Desktop_schedule_form.t
   val busy : t -> bool
+  val can_refresh : t -> bool
   val needs_refresh : t -> bool
   val error : t -> string option
 end
@@ -117,6 +122,21 @@ type save_availability =
   }
 
 val save_availability : t -> access -> Review.t -> save_availability
-val save : t -> access -> Review.t -> Desktop_schedule_form.t -> unit
+
+val begin_save
+  :  t
+  -> access
+  -> Review.t
+  -> expected:Desktop_schedule_form.t
+  -> Review.Collection.t option
+
+val save
+  :  t
+  -> access
+  -> Review.t
+  -> Review.Collection.t
+  -> (Desktop_schedule_form.t, string) result
+  -> unit
+
+val mark_composing : t -> access -> Review.t -> unit
 val refresh_review : t -> access -> Review.t -> unit
-val form_error : t -> access -> Review.t -> string -> unit

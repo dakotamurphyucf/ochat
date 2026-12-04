@@ -512,19 +512,33 @@ let update t access form f =
     access.changed ())
 ;;
 
-let form_error t access form error =
-  if is_review t access form
-  then (
-    Review.form_error form error;
-    access.changed ())
+let mark_composing t access form =
+  if is_review t access form then Review.mark_composing form
 ;;
 
-let save t access form latest =
-  if is_review t access form && (not (Review.busy form)) && writable t access
+let begin_save t access form ~expected =
+  if is_review t access form && writable t access
   then (
-    match Review.capture form ~reference:t.owner.reference latest with
+    let collection = Review.begin_collection form ~expected in
+    if Option.is_some collection then access.changed ();
+    collection)
+  else None
+;;
+
+let save t access form collection latest =
+  if is_review t access form
+  then (
+    let latest =
+      if writable t access
+      then latest
+      else Error "The selected schedule writer is unavailable."
+    in
+    match Review.capture form collection ~reference:t.owner.reference latest with
+    | Error Stale_collection -> ()
     | Error Invalid_draft -> access.changed ()
-    | Error (Review_unavailable error) -> form_error t access form error
+    | Error (Review_unavailable error) ->
+      Review.form_error form error;
+      access.changed ()
     | Ok (basis, action) ->
       Review.start form;
       send
@@ -538,7 +552,7 @@ let save t access form latest =
 ;;
 
 let refresh_review t access form =
-  if is_review t access form && not (Review.busy form)
+  if is_review t access form && Review.can_refresh form
   then
     Option.iter t.scope ~f:(fun scope ->
       Review.start form;
