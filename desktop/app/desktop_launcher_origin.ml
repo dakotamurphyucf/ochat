@@ -7,7 +7,11 @@ module Borrowed = Borrowed_conversations
 type t =
   { authority : Library_service.Scope.t
   ; query : Agent_protocol.Session.List_request.t
-  ; more : Agent_protocol.Search_term.t -> Workbench.context -> Workbench.action
+  ; more :
+      Agent_protocol.Search_term.t
+      -> still_selected:(unit -> bool)
+      -> Workbench.context
+      -> Workbench.action
   }
 
 let studio

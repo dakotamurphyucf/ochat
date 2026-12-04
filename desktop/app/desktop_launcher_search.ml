@@ -118,7 +118,7 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
       in
       let more () =
         if still_selected ()
-        then request.catalog.more request.term context
+        then request.catalog.more request.term ~still_selected context
         else Effect.Ignore
       in
       let open_item item () =
