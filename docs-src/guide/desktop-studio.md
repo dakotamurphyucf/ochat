@@ -16,7 +16,9 @@ without NUL bytes, up to 256 KiB per file. It highlights these formats:
   definitions with embedded scripts.
 - S-expressions such as `server.sexp`, JSON such as `chatml.project.json`
   and `authoring.lock`, and JSON Lines (`.jsonl`, `.ndjson`).
-- Markdown instructions such as `AGENTS.md` and `SKILL.md`.
+- Markdown (`.md` and `.markdown`), including project readmes, `AGENTS.md`,
+  and `SKILL.md`. In the editable source, colors distinguish headings, list
+  markers, links, inline code, fenced blocks, and front matter.
 - OCaml, Python, JavaScript, TypeScript, JSX, TSX, and Rust.
 
 Authorized files in unrecognized text formats remain editable as plain text.
