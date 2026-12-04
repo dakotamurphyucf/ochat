@@ -21,6 +21,13 @@ module Scope = struct
     | Verified of P.Initialize.Response.t
     | Fenced
 
+  type read_peer =
+    { connection : C.Connection.t
+    ; initialized : P.Initialize.Response.t
+    ; lock : Eio.Mutex.t
+    ; clock : float Eio.Time.clock_ty Eio.Time.clock
+    }
+
   type t =
     { server_id : P.Id.Server.t
     ; principal_id : P.Id.Principal.t
@@ -30,6 +37,7 @@ module Scope = struct
     ; with_approval : (unit -> unit) -> (unit, P.Error.t) Result.t
     ; connect : sw:Eio.Switch.t -> (C.Connection.t, P.Error.t) Result.t
     ; admission : admission ref
+    ; read_peer : read_peer option
     }
 
   let create
@@ -49,6 +57,7 @@ module Scope = struct
     ; with_approval
     ; connect
     ; admission = ref Unverified
+    ; read_peer = None
     }
   ;;
 
@@ -187,9 +196,43 @@ module Scope = struct
           Error (denied "This connection no longer represents the selected account."))
   ;;
 
+  let with_read_peer t ~clock connection =
+    match C.Connection.initialization connection with
+    | Some initialized when matches t initialized && is_current t ->
+      let peer = { connection; initialized; lock = Eio.Mutex.create (); clock } in
+      Ok { t with admission = ref (Verified initialized); read_peer = Some peer }
+    | _ -> Error (denied "The catalog connection no longer represents this account.")
+  ;;
+
+  let borrow_connection t f =
+    match t.read_peer with
+    | None -> with_connection t f
+    | Some peer ->
+      Eio.Mutex.use_ro peer.lock (fun () ->
+        let open Result.Let_syntax in
+        let%bind () = check t in
+        if
+          Option.exists
+            (C.Connection.initialization peer.connection)
+            ~f:(phys_equal peer.initialized)
+        then
+          (* Retiring a query cancels its delivery, not the shared HTTP/SSE
+             connection. Its admitted read is still bounded independently. *)
+          Eio.Cancel.protect (fun () ->
+            Eio.Time.with_timeout peer.clock 10. (fun () -> Ok (f peer.connection))
+            |> Result.map_error ~f:(fun `Timeout ->
+              P.Error.create
+                Interrupted
+                ~message:"The catalog read timed out."
+                ~retryable:true
+                ())
+            |> Result.join)
+        else Error (denied "The catalog connection is no longer current."))
+  ;;
+
   let read t f =
     let open Result.Let_syntax in
-    let result = with_connection t f in
+    let result = borrow_connection t f in
     let%bind () = check t in
     result
   ;;

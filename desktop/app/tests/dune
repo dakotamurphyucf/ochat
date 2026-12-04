@@ -83,3 +83,21 @@
  (libraries core agent_protocol mirage-crypto-rng.unix ochat_desktop_app)
  (preprocess
   (pps ppx_jane)))
+
+(executable
+ (name library_read_peers_acceptance)
+ (modules library_read_peers_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core eio eio_main gpuio.eio mirage-crypto-rng.unix
+  agent_server_test_support agent_client agent_protocol agent_server
+  ochat.agent_store ochat.agent_transport_socket ochat.operator_authorization
+  ochat_desktop_app ochat_desktop_hosts)
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (alias desktop-library-read-peers)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (action (run %{exe:library_read_peers_acceptance.exe})))

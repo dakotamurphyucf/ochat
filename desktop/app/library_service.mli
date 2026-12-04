@@ -50,6 +50,17 @@ module Scope : sig
       Remote presentation must use this at the point of model installation. *)
   val publish : t -> (unit -> unit) -> (unit, P.Error.t) Result.t
 
+  (** Use a caller-owned initialized catalog connection for reads. The scope
+      never opens or closes it. The original [current] must also retire this
+      peer on replacement or disconnect. Derived scopes share its read lane.
+      An admitted read has its own deadline and does not close the peer when
+      a caller retires. Explicit writes still use the original fresh connector. *)
+  val with_read_peer
+    :  t
+    -> clock:float Eio.Time.clock_ty Eio.Time.clock
+    -> Agent_client.Connection.t
+    -> (t, P.Error.t) Result.t
+
   val read
     :  t
     -> (Agent_client.Connection.t -> ('a, P.Error.t) Result.t)

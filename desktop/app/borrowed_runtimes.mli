@@ -3,7 +3,12 @@
 type t
 type approval_update = Ochat_desktop_hosts.Profile_observation.update
 
-val create : env:Eio_unix.Stdenv.base -> scope:Gpuio_eio.Scope.t -> t
+val create
+  :  ?home:string option
+  -> env:Eio_unix.Stdenv.base
+  -> scope:Gpuio_eio.Scope.t
+  -> unit
+  -> t
 
 (** One app-scoped reader reconciles all open approvals once per second while
     borrowed owners exist, and immediately after an app-owned publication.
@@ -19,10 +24,10 @@ val watch
 
 val request_refresh : t -> unit
 
-(** Replace the single visible Library subscription. Registration wakes the
-    app watcher, including when no Conversation is open. The returned function
-    retires this exact subscription. [still_visible] and [notify] run on the
-    application domain and must not suspend or raise. *)
+(** Observe one exact approval alongside the app's other named clients.
+    Registration wakes the existing watcher, including when no Conversation is
+    open. The returned function retires only this subscription. [still_visible]
+    and [notify] run on the application domain and must not suspend or raise. *)
 val observe_approval
   :  t
   -> profile:Borrowed_host.Profile.t
