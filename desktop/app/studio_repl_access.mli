@@ -19,12 +19,18 @@ type origin =
   ; reconnect : unit -> unit Bonsai.Effect.t
   }
 
+type trace_capture =
+  { trace_run : Capture.t
+  ; working_copy : (int * Studio_workspace_files.Workspace_saved_capture.t) option
+  }
+
 type selection =
   { binding : binding
   ; origin : origin
   ; capture : Capture.t option
   ; capture_reason : string
   ; verify_capture : unit -> (unit, Error.t) result
+  ; trace_source : Agent_client.Connection.t -> trace_capture option
   }
 
 module Access : sig
@@ -58,6 +64,10 @@ type t
 val create : unit -> t
 val can_reconnect : t -> bool option
 val reconnect : t -> unit Bonsai.Effect.t option
+
+(** The capture retained at Create admission, resolved on the current
+    original binding. Source selection does not replace this closure. *)
+val original_trace : t -> Access.t -> trace_capture option
 
 (** Use a live console's original endpoint for existing actions. New Create
     requires the current exact capture and reserves ownership on admission. *)

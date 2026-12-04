@@ -66,6 +66,42 @@ let is_newline = function
   | _ -> false
 ;;
 
+let matches_coordinates location mapped =
+  let span = Chatml_source.Location.span mapped in
+  Int.equal span.left.line (Wire.Location.start_line location)
+  && Int.equal span.left.column (Wire.Location.start_column location)
+  && Int.equal span.right.line (Wire.Location.end_line location)
+  && Int.equal span.right.column (Wire.Location.end_column location)
+;;
+
+let working_location source location ~destination =
+  let open Option.Let_syntax in
+  let%bind () =
+    Option.some_if
+      (Chatml_source.Id.equal (Chatml_source.id source) (Wire.Location.source location)
+       && Chatml_source.Digest.equal
+            (Chatml_source.digest source)
+            (Wire.Location.digest location))
+      ()
+  in
+  let start_byte = Wire.Location.start_byte location in
+  let end_byte = Wire.Location.end_byte location in
+  let%bind mapped =
+    Chatml_source.locate
+      (Chatml_source.reidentify source ~id:destination)
+      ~start_byte
+      ~end_byte
+      ~checkpoint:Eio.Fiber.check
+    |> Result.ok
+  in
+  let contents = Chatml_source.contents source in
+  Option.some_if
+    (matches_coordinates location mapped
+     && editor_boundary contents start_byte
+     && editor_boundary contents end_byte)
+    mapped
+;;
+
 let project_excerpt contents location =
   let start_byte = Wire.Location.start_byte location in
   let end_byte = Wire.Location.end_byte location in
@@ -146,12 +182,7 @@ let read capture ~connection location =
       |> Result.map_error ~f:(fun _ ->
         error Conflict "The trace range is outside the captured source")
     in
-    let span = Chatml_source.Location.span mapped in
-    if
-      Int.equal span.left.line (Wire.Location.start_line location)
-      && Int.equal span.left.column (Wire.Location.start_column location)
-      && Int.equal span.right.line (Wire.Location.end_line location)
-      && Int.equal span.right.column (Wire.Location.end_column location)
+    if matches_coordinates location mapped
     then project_excerpt contents location
     else Error (error Conflict "The trace coordinates differ from the captured source"))
 ;;

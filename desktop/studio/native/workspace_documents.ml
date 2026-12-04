@@ -201,6 +201,32 @@ let select_for_reveal t tab =
     if belongs t tab && tab.visible then show t tab ~focus_editor:true)
 ;;
 
+let local_tab t ~copy member =
+  List.find (Map.data t.entries) ~f:(fun (tab : Tab.t) ->
+    Int.equal copy tab.copy
+    && belongs t tab
+    && Option.exists tab.local ~f:(fun observed ->
+      Source.Portable_path.equal member (Files.Observation.member observed)))
+;;
+
+let select_for_trace t tab ~current:allowed =
+  Effect.of_thunk (fun () ->
+    if allowed () && belongs t tab
+    then (
+      if not (Option.exists (current t) ~f:(phys_equal tab))
+      then show t tab ~focus_editor:false;
+      Some t.selection_revision)
+    else None)
+;;
+
+let focus_trace t tab ~current:allowed =
+  Effect.of_thunk (fun () ->
+    if allowed () && Option.exists (current t) ~f:(phys_equal tab)
+    then (
+      selection_changed t ~focus_editor:true;
+      publish t))
+;;
+
 let await_effect request =
   let result, resolve = Eio.Promise.create () in
   Effect.Expert.handle (Effect.map request ~f:(Eio.Promise.resolve resolve));
@@ -303,6 +329,7 @@ let matches_source (tab : Tab.t) ~copy ~origin source =
 
 let open_document
       t
+      ~focus_editor
       ~copy
       ~origin
       ~label
@@ -326,7 +353,7 @@ let open_document
             matches_source tab ~copy ~origin source)
         with
         | Some tab ->
-          show t tab ~focus_editor:true;
+          show t tab ~focus_editor;
           `Selected
         | None when Map.length t.entries >= capacity ->
           fail t "Close an unused source tab before opening another file.";
@@ -379,7 +406,7 @@ let open_document
           tab.observation <- observe t tab;
           if Int.equal selection_revision t.selection_revision
           then (
-            show t tab ~focus_editor:true;
+            show t tab ~focus_editor;
             `Selected)
           else (
             publish t;
@@ -412,6 +439,7 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selec
   in
   open_document
     t
+    ~focus_editor:true
     ~copy
     ~origin
     ~label
@@ -424,10 +452,19 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selec
     ~on_selected
 ;;
 
-let open_local t ~copy observed ~still_current ~authorized ~on_selected =
+let open_local
+      t
+      ?(focus_editor = true)
+      ~copy
+      observed
+      ~still_current
+      ~authorized
+      ~on_selected
+  =
   let label = Source.Portable_path.to_string (Files.Observation.member observed) in
   open_document
     t
+    ~focus_editor
     ~copy
     ~origin:Working_copy
     ~label
@@ -636,13 +673,14 @@ let discard t request =
             fail t message))))
 ;;
 
-let reveal t tab ~snapshot location =
+let reveal t ?current:(allowed = fun () -> true) tab ~snapshot location =
   let open Effect.Let_syntax in
   let%bind admitted =
     Effect.of_thunk (fun () ->
       let value = Native.Snapshot.value snapshot in
       let source = Tab.source tab in
-      Option.exists (current t) ~f:(phys_equal tab)
+      allowed ()
+      && Option.exists (current t) ~f:(phys_equal tab)
       && Value.Handle.equal
            (Native.handle (Tab.document tab))
            (Value.Snapshot.guard value |> Value.Guard.document)

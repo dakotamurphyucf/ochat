@@ -29,3 +29,12 @@ val excerpt : t -> string
 val start_in_excerpt : t -> int
 val end_in_excerpt : t -> int
 val line_endings : t -> Line_endings.t
+
+(** Reidentify a range only after the caller verifies the captured member's
+    working-copy provenance. The supplied immutable source must match the
+    original trace ID, digest, coordinates and UTF-8/CRLF boundaries. *)
+val working_location
+  :  Chatml_source.t
+  -> Wire.Location.t
+  -> destination:Chatml_source.Id.t
+  -> Chatml_source.Location.t option

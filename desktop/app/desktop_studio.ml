@@ -19,6 +19,8 @@ module Testing_open = Studio_testing_dock.Open_request
 module Run = Studio_testing.Run_capture
 module Copy = Studio_remote_working_copy.Remote_working_copy
 module Publication = Studio_publication_owner
+module Trace = Studio_trace.Trace_service
+module Trace_receipt = Studio_trace.Trace_receipt
 
 module Endpoint = struct
   type t =
@@ -1547,6 +1549,51 @@ let capture_access (t : t) ~open_published ~reconnect =
      | Some { connection = Unavailable _ | Ready _; _ } -> Error reconnect)
 ;;
 
+let trace_capture_of_access t (access : capture_access) =
+  Option.map access.capture ~f:(fun trace_run ->
+    let open Option.Let_syntax in
+    let working_copy =
+      match access.publication with
+      | Some source ->
+        let%bind id, selected = current_import t in
+        let%bind () = Option.some_if (phys_equal source selected) () in
+        let%map saved =
+          Publication.execution_saved
+            source.publication
+            ~approval_epoch:source.host.approval_epoch
+            trace_run
+        in
+        id, saved
+      | None ->
+        let%bind copy = access.host.copy in
+        let%map prepared =
+          Option.filter copy.prepared ~f:(fun prepared ->
+            Run.equal trace_run prepared.run)
+        in
+        prepared.saved_id, prepared.saved
+    in
+    { Console.trace_run; working_copy })
+;;
+
+let repl_trace_source t (access : capture_access) =
+  let original = trace_capture_of_access t access in
+  fun connection ->
+    let open Option.Let_syntax in
+    let%bind original = original in
+    match access.publication with
+    | None -> Some original
+    | Some source ->
+      let%bind services, trace_run =
+        Publication.execution_capture
+          source.publication
+          ~approval_epoch:source.host.approval_epoch
+      in
+      Option.some_if
+        (phys_equal (Services.connection services) connection
+         && Run.Summary.equal (Run.summary trace_run) (Run.summary original.trace_run))
+        { original with trace_run }
+;;
+
 let testing_access (t : t) =
   let open Result.Let_syntax in
   let%bind access =
@@ -1680,10 +1727,138 @@ let repl_access t =
       ; capture = access.capture
       ; capture_reason = access.capture_reason
       ; verify_capture = access.verify_capture
+      ; trace_source = repl_trace_source t access
       })
   in
   Console.access t.console ~selected
 ;;
+
+module Trace_destination = struct
+  type t =
+    { copy : int
+    ; member : Source.Portable_path.t
+    ; source : Chatml_source.t
+    }
+end
+
+type trace_producer =
+  { connection : Agent_client.Connection.t
+  ; receipts : unit -> Trace_receipt.t list
+  ; current : unit -> bool
+  ; verify : unit -> (unit, P.Error.t) result
+  ; capture : unit -> Console.trace_capture option
+  }
+
+let trace_producers t =
+  let current_access =
+    capture_access
+      t
+      ~open_published:"Open the published capture."
+      ~reconnect:"Reconnect Studio."
+    |> Result.ok
+  in
+  let testing =
+    let open Option.Let_syntax in
+    let%bind access = current_access in
+    let%map service = online_testing access.services in
+    { connection = Services.connection access.services
+    ; receipts = (fun () -> Trace_receipt.testing service)
+    ; current =
+        (fun () ->
+          access.current ()
+          && Option.exists (online_testing access.services) ~f:(phys_equal service))
+    ; verify = access.verify
+    ; capture = (fun () -> trace_capture_of_access t access)
+    }
+  in
+  let repl =
+    let open Option.Let_syntax in
+    let%map access = repl_access t |> Result.ok in
+    { connection = access.connection
+    ; receipts = (fun () -> Trace_receipt.repl access.service)
+    ; current = access.current
+    ; verify = access.verify
+    ; capture = (fun () -> Console.original_trace t.console access)
+    }
+  in
+  List.filter_opt [ testing; repl ]
+;;
+
+let producer_allows (producer : trace_producer) receipt =
+  producer.current ()
+  && Option.exists
+       (Agent_client.Connection.initialization producer.connection)
+       ~f:(Trace_receipt.allows receipt)
+;;
+
+let trace_receipts t =
+  List.concat_map (trace_producers t) ~f:(fun producer ->
+    List.filter (producer.receipts ()) ~f:(producer_allows producer))
+;;
+
+let producer_has_receipt producer receipt =
+  producer_allows producer receipt
+  && List.exists (producer.receipts ()) ~f:(Trace_receipt.equal receipt)
+;;
+
+let trace_producer t receipt =
+  List.find (trace_producers t) ~f:(fun producer -> producer_has_receipt producer receipt)
+;;
+
+let trace_capture (producer : trace_producer) receipt =
+  Option.filter (producer.capture ()) ~f:(fun capture ->
+    Run.Summary.equal (Run.summary capture.trace_run) (Trace_receipt.capture receipt))
+;;
+
+let trace_route t receipt =
+  Option.map (trace_producer t receipt) ~f:(fun producer ->
+    let current () = producer_has_receipt producer receipt in
+    let resolve_capture () =
+      let open Result.Let_syntax in
+      let%map capture =
+        Option.filter (trace_capture producer receipt) ~f:(fun _ -> current ())
+        |> Result.of_option
+             ~error:
+               (P.Error.create
+                  Operation_not_found
+                  ~message:"The original trace source capture is no longer available."
+                  ~retryable:false
+                  ())
+      in
+      capture.trace_run
+    in
+    Trace.Route.create
+      producer.connection
+      ~current
+      ~verify:producer.verify
+      ~resolve_capture)
+;;
+
+let trace_destination t receipt location =
+  let open Option.Let_syntax in
+  let%bind producer = trace_producer t receipt in
+  let%bind capture = trace_capture producer receipt in
+  let%bind copy, saved = capture.working_copy in
+  let%bind () =
+    Option.some_if
+      (Option.exists (Local.view t.local).active ~f:(fun (_, active) ->
+         Int.equal copy active))
+      ()
+  in
+  let%map member, source =
+    Saved.member
+      saved
+      (Trace.Wire.Location.source location)
+      ~digest:(Trace.Wire.Location.digest location)
+  in
+  { Trace_destination.copy; member; source }
+;;
+
+let observe_trace_member t (destination : Trace_destination.t) =
+  Local.observe_trace_member t.local ~copy:destination.copy destination.member
+;;
+
+let owns_local_copy t = Local.owns_copy t.local
 
 let open_captured t source_id ~on_selected =
   with_copy t (fun host client copy ->

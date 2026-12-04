@@ -91,6 +91,12 @@ val execution_capture
   -> approval_epoch:int
   -> (Studio_host_services.t * Studio_testing.Run_capture.t) option
 
+val execution_saved
+  :  t
+  -> approval_epoch:int
+  -> Studio_testing.Run_capture.t
+  -> Studio_publication.Saved.t option
+
 (** The current approval's service owner, including a disconnected binding
     whose original REPL and Testing receipts are still in custody. *)
 val services : t -> approval_epoch:int -> Studio_host_services.t option

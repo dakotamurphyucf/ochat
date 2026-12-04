@@ -18,3 +18,9 @@ val capture
   -> (t, string) Result.t
 
 val verify : t -> Workspace_files.t -> (unit, string) Result.t
+
+val member_path
+  :  Chatml_source.Id.t
+  -> sources:Chatml_source.t list
+  -> lock:Chatml_project.Lock.t
+  -> Source.Portable_path.t option

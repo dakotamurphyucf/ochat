@@ -13,6 +13,7 @@ type kind =
   | Live
   | Statement
   | Task
+[@@deriving equal]
 
 type outcome =
   | Pending
@@ -20,6 +21,7 @@ type outcome =
   | Failed
   | Cancelled
   | Interrupted
+[@@deriving equal]
 
 type t =
   { locator : Wire.Locator.t
@@ -95,6 +97,19 @@ let label t =
 
 let command_locator link =
   Wire.Locator.Command (Testing.Attempt.lookup (Testing.Receipt_link.attempt link))
+;;
+
+let matches_testing_link t link =
+  Wire.Locator.equal t.locator (command_locator link)
+  && String.equal
+       t.identity
+       (Protocol.Developer_command_id.to_string (Testing.Receipt_link.command_id link))
+  && Option.exists
+       t.submission
+       ~f:(Chatml_source.Digest.equal (Testing.Receipt_link.request_fingerprint link))
+  && Capture.Summary.equal
+       t.capture
+       (Testing.Attempt.capture (Testing.Receipt_link.attempt link))
 ;;
 
 let command_kind attempt =

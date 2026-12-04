@@ -31,6 +31,22 @@ type t =
 
 let checkpoint = Eio.Fiber.check
 let members t = t.members
+
+let member t id ~digest =
+  let open Option.Let_syntax in
+  let%bind source =
+    List.find t.members ~f:(fun source ->
+      Captured.Id.equal (Captured.id source) id
+      && Captured.Digest.equal (Captured.digest source) digest)
+  in
+  let%map path =
+    match t.portable_lock with
+    | Some lock -> Portable.member_path id ~sources:t.members ~lock
+    | None -> Path.create (Captured.Id.relative_path id) |> Result.ok
+  in
+  path, source
+;;
+
 let selection t = t.selection
 let fingerprint t = t.fingerprint
 let portable_lock t = t.portable_lock

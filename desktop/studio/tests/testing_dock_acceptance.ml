@@ -749,6 +749,7 @@ let verify_publication_custody ~env ~root ~clock host =
               let selected () = Owner.execution_capture owner ~approval_epoch in
               let projection services =
                 { Console.scope
+                ; host_name = "Published fixture"
                 ; services
                 ; current =
                     (fun () ->
@@ -768,7 +769,7 @@ let verify_publication_custody ~env ~root ~clock host =
                     (fun () -> Owner.open_published owner ~approval_epoch ~current)
                 }
               in
-              let console_action action =
+              let console_access () =
                 let selected =
                   Option.map (selected ()) ~f:(fun (services, capture) ->
                     { Console.binding = projection services
@@ -776,16 +777,30 @@ let verify_publication_custody ~env ~root ~clock host =
                     ; capture = Some capture
                     ; capture_reason = ""
                     ; verify_capture = (fun () -> Ok ())
+                    ; trace_source =
+                        (fun connection ->
+                          Option.bind (selected ()) ~f:(fun (binding, _) ->
+                            Option.some_if
+                              (phys_equal (Services.connection binding) connection)
+                              { Console.trace_run = capture; working_copy = None }))
                     })
                   |> Result.of_option ~error:"No authorized published capture"
                 in
-                Console.access console ~selected
-                |> Result.ok_or_failwith
-                |> fun access -> Console.Access.perform access action
+                Console.access console ~selected |> Result.ok_or_failwith
+              in
+              let console_action action =
+                Console.Access.perform (console_access ()) action
               in
               let apply action =
                 ignore (console_action action |> F.ok : Repl.acknowledgement)
               in
+              let refused =
+                Console.Access.perform
+                  ~admit:(fun () -> false)
+                  (console_access ())
+                  (Create (repl_selection capture))
+              in
+              F.require (Result.is_error refused) "A withdrawn REPL setup admitted Create";
               apply (Create (repl_selection capture));
               F.require
                 (Run_capture.Summary.equal
@@ -909,6 +924,15 @@ let verify_publication_custody ~env ~root ~clock host =
               F.require
                 (Result.is_error (console_action (Create (repl_selection newer))))
                 "Selecting B allowed its Create while the original console was live";
+              F.require
+                (Option.exists
+                   (Console.original_trace console (console_access ()))
+                   ~f:(fun trace ->
+                     Run_capture.Summary.equal
+                       summary
+                       (Run_capture.summary trace.trace_run)))
+                "Selecting B changed the original A trace capture despite retained \
+                 same-host custody";
               apply (Reset (repl_instance repl));
               let reset = Repl.Instance.wire (repl_instance repl) in
               F.require

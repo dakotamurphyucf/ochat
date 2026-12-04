@@ -19,12 +19,18 @@ type origin =
   ; reconnect : unit -> unit Bonsai.Effect.t
   }
 
+type trace_capture =
+  { trace_run : Capture.t
+  ; working_copy : (int * Studio_workspace_files.Workspace_saved_capture.t) option
+  }
+
 type selection =
   { binding : binding
   ; origin : origin
   ; capture : Capture.t option
   ; capture_reason : string
   ; verify_capture : unit -> (unit, Error.t) result
+  ; trace_source : Agent_client.Connection.t -> trace_capture option
   }
 
 module Access = struct
@@ -52,6 +58,7 @@ end
 type owner =
   { origin : origin
   ; service : Repl.t
+  ; trace_source : Agent_client.Connection.t -> trace_capture option
   }
 
 type t = { mutable owner : owner option }
@@ -60,6 +67,13 @@ let create () = { owner = None }
 let owner t = Option.filter t.owner ~f:(fun owner -> Repl.owns_console owner.service)
 let can_reconnect t = Option.map (owner t) ~f:(fun owner -> owner.origin.can_reconnect ())
 let reconnect t = Option.map (owner t) ~f:(fun owner -> owner.origin.reconnect ())
+
+let original_trace t (access : Access.t) =
+  Option.bind (owner t) ~f:(fun owner ->
+    if phys_equal owner.service access.service && access.current ()
+    then owner.trace_source access.connection
+    else None)
+;;
 
 let service services =
   Option.filter (Services.repl services) ~f:(fun service ->
@@ -148,7 +162,9 @@ let access t ~selected =
     in
     let admit = function
       | Repl.Action.Create _ when Option.is_none (owner t) ->
-        t.owner <- Some { origin = selection.origin; service };
+        t.owner
+        <- Some
+             { origin = selection.origin; service; trace_source = selection.trace_source };
         true
       | Create _ | Submit _ | Run_task _ | Reset _ | Close _ -> false
     in

@@ -77,6 +77,7 @@ let prepare saved ~connection ~parent ~begin_key ~commit_key =
 ;;
 
 let fingerprint t = B.Manifest.fingerprint t.request.manifest
+let saved t = t.saved
 let revision t = Saved.fingerprint t.saved
 let key t = t.request.idempotency_key
 let state t = t.state

@@ -240,6 +240,33 @@ module Repl_access : sig
 end
 
 val repl_access : t -> (Repl_access.t, string) result
+val trace_receipts : t -> Studio_trace.Trace_receipt.t list
+
+val trace_route
+  :  t
+  -> Studio_trace.Trace_receipt.t
+  -> Studio_trace.Trace_service.Route.t option
+
+module Trace_destination : sig
+  type t = private
+    { copy : int
+    ; member : Source.Portable_path.t
+    ; source : Chatml_source.t
+    }
+end
+
+val trace_destination
+  :  t
+  -> Studio_trace.Trace_receipt.t
+  -> Agent_protocol.Developer_trace_wire.Location.t
+  -> Trace_destination.t option
+
+val observe_trace_member
+  :  t
+  -> Trace_destination.t
+  -> Documents.Files.Observation.t option
+
+val owns_local_copy : t -> int -> bool
 
 val open_captured
   :  t
