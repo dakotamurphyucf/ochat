@@ -5,7 +5,7 @@ from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
-from threading import Lock, Thread
+from threading import Condition, Lock, Thread
 from time import sleep
 from urllib.parse import urlsplit
 
@@ -115,11 +115,13 @@ class NamedCreationRecovery:
     CREATE = "session.create"
     ATTACH = "session.attach_observed"
     STEPS = (CREATE, RECEIPT, ATTACH, RECEIPT, ATTACH, SEND)
+    CREATE_HOLD_SECONDS = 25
 
-    def __init__(self, *, name, server_id):
+    def __init__(self, *, name, server_id, hold_create=False):
         self._name = name
         self._server_id = server_id
-        self._lock = Lock()
+        self._lock = Condition()
+        self._create_hold = "armed" if hold_create else None
         self._active = True
         self._in_flight = None
         self._error = None
@@ -156,6 +158,8 @@ class NamedCreationRecovery:
                         "Receipt did not name the exact original request")
         else:
             self._check(params["session_id"] == self._session_id, "Send targeted another session")
+            self._check(params["attachment_id"] == self._events[4]["attachment"],
+                        "Send did not use the recovered writer")
 
     def reject(self, request):
         method, params = request["method"], request.get("params")
@@ -175,10 +179,41 @@ class NamedCreationRecovery:
                     self._verify_request(method, params, phase)
                 except (KeyError, TypeError, ValueError) as error:
                     self._error = f"Named recovery step {phase + 1}: {error}"
+                    self._lock.notify_all()
                 else:
                     self._in_flight = request
-                    return None
+                    if method == self.CREATE and self._create_hold == "armed":
+                        # Hold before upstream dispatch. The app owns an outstanding
+                        # Create but the runtime has not admitted any mutation yet.
+                        self._create_hold = "held"
+                        if not self._lock.wait_for(lambda: self._create_hold != "held" or self._error,
+                                                   timeout=self.CREATE_HOLD_SECONDS):
+                            self._create_hold = "expired"
+                            self._error = "Create hold expired before dispatch"
+                    if self._error is None:
+                        return None
+                    self._in_flight = None
             return {"code": "invalid_request", "message": self._error, "retryable": False, "data": {}}
+
+    def create_is_held(self):
+        with self._lock:
+            if self._error:
+                raise AssertionError(self._error)
+            return self._create_hold == "held"
+
+    def release_create(self):
+        with self._lock:
+            if self._create_hold != "held" or self._error:
+                raise AssertionError("Expected the original Create to be held before dispatch")
+            self._create_hold = "released"
+            self._lock.notify_all()
+
+    def cancel_create_hold(self):
+        with self._lock:
+            if self._create_hold == "held":
+                self._error = self._error or "Create hold was cancelled before dispatch"
+                self._create_hold = "cancelled"
+                self._lock.notify_all()
 
     def response(self, request, encoded):
         with self._lock:
@@ -225,6 +260,7 @@ class NamedCreationRecovery:
                     observed.update({"originalMethod": original, "receipt": kind, "status": "committed"})
                 else:
                     self._check(result["history_id"], "Recovered session did not admit the Send")
+                    observed["attachment"] = params["attachment_id"]
                 if lost:
                     self._originals[method] = params
                 key_params = params["params"] if method == RECEIPT else params
@@ -247,7 +283,8 @@ class NamedCreationRecovery:
                 if self._error or len(self._events) != len(self.STEPS) or self._in_flight is not None:
                     raise AssertionError(self._error or "Did not verify every named recovery step")
                 self._active = False
-            return {"server": self._server_id, "events": list(self._events), "error": self._error}
+            return {"server": self._server_id, "events": list(self._events), "error": self._error,
+                    "createHold": self._create_hold}
 
 
 @contextmanager
