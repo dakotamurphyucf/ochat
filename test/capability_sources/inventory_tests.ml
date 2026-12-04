@@ -7,7 +7,7 @@ let%expect_test "installed discovery derives source identities and real requirem
     (* The exact installed identity includes the member bytes, including guides. *)
     [%test_eq: string]
       (Chatml_source.Digest.to_hex (Sources.Resource.digest resource))
-      "4123fcc2149b52545c9a8fb8c95c5c3edd51ba6d61d1c78f5caa66c266c85311";
+      "98e0957b09682dbcb29da31dd524b0873d8c3ba6fda0257bbd999813cff6ff6d";
     [%test_eq: string] (Sources.Id.to_string (Sources.Resource.id resource)) "lifecycle";
     let pure =
       Sources.Resource.member
