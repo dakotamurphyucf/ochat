@@ -172,6 +172,7 @@ module Classification = struct
             | Type_result _
             | Candidates_result _
             | Configured_modules_result _
+            | Navigation_result _
             | Syntax_result _ ) -> spans, true)
       else spans, true
     in
