@@ -1,12 +1,11 @@
 open! Core
-open Gpuio
 open Ochat_desktop_ui
 module P = Agent_protocol
 module Authority = Library_service.Scope
 module Pages = Library_pages
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
-module Theme = Desktop_theme
+module View = Desktop_workspace_switch_view
 
 type source =
   { scope : Authority.t
@@ -251,191 +250,92 @@ let surface_name name =
     String.prefix name (boundary 3897) ^ "…")
 ;;
 
-let key = Gpuio.Key.of_string_exn
-let px = Gpuio.Length.px_exn
-let style = Gpuio.Style.create_exn
+let selected_name t source =
+  Option.bind source ~f:(fun source ->
+    match source.known_name with
+    | Some _ as name -> name
+    | None ->
+      Option.bind t.last_name ~f:(fun (original, name) ->
+        Option.some_if
+          (Authority.is_current original.scope
+           && Authority.same_approval source.scope original.scope
+           && Option.equal
+                P.Id.Workspace_definition.equal
+                source.selected
+                original.selected)
+          name))
+  |> Option.map ~f:surface_name
+;;
+
+let page t picker source ~app_scope ~changed ~dismiss_drawer : View.page =
+  match Pages.state picker.pages with
+  | Unloaded | Loading _ -> Loading
+  | Failed { error; _ } -> Failed error.message
+  | Ready page ->
+    let current =
+      if Int.equal (Pages.number picker.pages) 1
+      then Option.to_list picker.current
+      else []
+    in
+    Ready
+      (List.filter_map (current @ page.items) ~f:(fun offered ->
+         Option.map
+           (Library_service.Offered.row offered)
+           ~f:(fun (workspace : P.Workspace.t) ->
+             let id = workspace.id in
+             { View.id
+             ; name =
+                 Library_browser.workspace_label ~legacy:source.legacy workspace
+                 |> surface_name
+             ; count = count_label picker id
+             ; current =
+                 Option.exists source.selected ~f:(P.Id.Workspace_definition.equal id)
+             ; busy = Option.is_some picker.work
+             ; select =
+                 (fun () -> choose t picker source ~app_scope ~changed id dismiss_drawer)
+             })))
+;;
+
+let navigation t picker source ~app_scope ~changed =
+  let button kind direction =
+    ( kind
+    , fun () ->
+        Effect.of_thunk (fun () -> load t picker source ~app_scope ~changed direction) )
+  in
+  let first =
+    match Pages.state picker.pages with
+    | Failed _ -> [ button View.Refresh First ]
+    | Unloaded | Loading _ | Ready _ ->
+      if Pages.can_restart picker.pages then [ button View.First First ] else []
+  in
+  first
+  @ (if Pages.can_previous picker.pages then [ button View.Previous Previous ] else [])
+  @ if Pages.can_next picker.pages then [ button View.More Next ] else []
+;;
+
+let dialog t picker ~app_scope ~changed ~dismiss_drawer : View.dialog =
+  let catalog : View.catalog =
+    match picker.source with
+    | None -> Unavailable
+    | Some source when not (Authority.is_current source.scope) -> Retired
+    | Some source ->
+      Current
+        { host = source.host
+        ; page = page t picker source ~app_scope ~changed ~dismiss_drawer
+        ; error = picker.error
+        ; navigation = navigation t picker source ~app_scope ~changed
+        }
+  in
+  { catalog; dismiss = (fun () -> dismiss t picker ~changed) }
+;;
 
 let render t ~app_scope ~resources ~layout ~source ~changed ~dismiss_drawer =
-  let compact = Workbench.Layout.compact layout in
-  let button = Theme.button ~compact in
-  let selected_name =
-    Option.bind source ~f:(fun source ->
-      match source.known_name with
-      | Some _ as name -> name
-      | None ->
-        Option.bind t.last_name ~f:(fun (original, name) ->
-          Option.some_if
-            (Authority.is_current original.scope
-             && Authority.same_approval source.scope original.scope
-             && Option.equal
-                  P.Id.Workspace_definition.equal
-                  source.selected
-                  original.selected)
-            name))
-  in
-  let selected_name = Option.map selected_name ~f:surface_name in
-  let trigger =
-    let label =
-      Option.value_map selected_name ~default:"Choose workspace" ~f:(fun name ->
-        "Workspace: " ^ name)
-    in
-    Workbench.workspace_plate
-      resources
-      ~compact
-      ~name:(Option.value selected_name ~default:"Select workspace")
-      ~label
-      ~on_press:(Some (fun () -> open_picker t ~app_scope ~source ~changed))
-  in
-  let dialog =
-    Option.map t.picker ~f:(fun picker ->
-      let cancel =
-        button
-          ~key:(key "cancel-workspace-selector")
-          ~kind:Quiet
-          ~label:"Cancel"
-          ~on_press:(fun () -> dismiss t picker ~changed)
-          ()
-      in
-      let rows =
-        match picker.source with
-        | None -> [ Theme.text ~tone:Secondary "No verified runtime is available." ]
-        | Some source when not (Authority.is_current source.scope) ->
-          [ Theme.text ~tone:Secondary "This runtime changed. Reopen Workspaces." ]
-        | Some source ->
-          let row offered =
-            Option.bind
-              (Library_service.Offered.row offered)
-              ~f:(fun (workspace : P.Workspace.t) ->
-                let name =
-                  Library_browser.workspace_label ~legacy:source.legacy workspace
-                  |> surface_name
-                in
-                let count = count_label picker workspace.id in
-                let current =
-                  Option.exists
-                    source.selected
-                    ~f:(P.Id.Workspace_definition.equal workspace.id)
-                in
-                let accessible_name =
-                  name ^ ", " ^ count ^ if current then ", current workspace" else ""
-                in
-                Result.ok
-                  (View.button_with_content
-                     ~key:
-                       (key
-                          ("workspace-" ^ P.Id.Workspace_definition.to_string workspace.id))
-                     ~style:
-                       (Style.merge
-                          [ Theme.button_style ~kind:Default ~compact
-                          ; style [ Min_height (px 54.); Padding (px 8.) ]
-                          ])
-                     ~accessible_name
-                     ~disabled:(Option.is_some picker.work)
-                     ~on_click:(fun () ->
-                       choose
-                         t
-                         picker
-                         source
-                         ~app_scope
-                         ~changed
-                         workspace.id
-                         dismiss_drawer)
-                     (View.row
-                        ~style:(style [ Align_items Center; Gap (px 9.); Grow 1. ])
-                        [ Resources.icon
-                            resources
-                            Workspace
-                            ~size:16.
-                            ~color:(Theme.color Accent)
-                            ()
-                        ; View.column
-                            ~style:(style [ Grow 1.; Min_width (px 0.); Gap (px 2.) ])
-                            [ Theme.text ~size:13. ~weight:650 name
-                            ; Theme.text ~size:11. ~tone:Secondary count
-                            ]
-                        ; Theme.text ~tone:Accent (if current then "✓" else "›")
-                        ])))
-          in
-          let page =
-            match Pages.state picker.pages with
-            | Unloaded | Loading _ -> [ Theme.text ~tone:Secondary "Loading workspaces…" ]
-            | Ready page ->
-              let current =
-                if Int.equal (Pages.number picker.pages) 1
-                then Option.to_list picker.current
-                else []
-              in
-              (match List.filter_map (current @ page.items) ~f:row with
-               | [] ->
-                 [ Theme.text
-                     ~tone:Secondary
-                     "No workspaces are available for this account."
-                 ]
-               | rows -> rows)
-            | Failed { error; _ } -> [ Theme.text ~tone:Secondary error.message ]
-          in
-          let nav direction label =
-            button
-              ~kind:Quiet
-              ~label
-              ~on_press:(fun () ->
-                Effect.of_thunk (fun () ->
-                  load t picker source ~app_scope ~changed direction))
-              ()
-          in
-          let links =
-            let first =
-              match Pages.state picker.pages with
-              | Failed _ -> [ nav First "Refresh workspaces" ]
-              | Unloaded | Loading _ | Ready _ ->
-                if Pages.can_restart picker.pages
-                then [ nav First "First workspaces" ]
-                else []
-            in
-            first
-            @ (if Pages.can_previous picker.pages
-               then [ nav Previous "Previous workspaces" ]
-               else [])
-            @ if Pages.can_next picker.pages then [ nav Next "More workspaces" ] else []
-          in
-          (Theme.text ~size:11. ~tone:Secondary source.host :: page)
-          @ Option.to_list (Option.map picker.error ~f:(Theme.text ~tone:Attention))
-          @ links
-      in
-      let max_height = Float.max 100. (Workbench.Layout.height layout *. 0.58) in
-      let content =
-        View.column
-          ~style:(style [ Gap (px 7.); Min_height (px 0.) ])
-          [ Library_style.heading (if compact then 19. else 22.) "Workspaces"
-          ; View.column
-              ~style:
-                (style [ Gap (px 4.); Max_height (px max_height); Overflow_y Scroll ])
-              rows
-          ; cancel
-          ]
-      in
-      let config =
-        Overlay.Config.create
-          ~label:"Workspaces"
-          ~width:
-            (Float.clamp_exn (Workbench.Layout.width layout -. 28.) ~min:1. ~max:480.)
-          ()
-        |> Or_error.ok_exn
-      in
-      View.dialog
-        ~key:(key "workspaces-dialog")
-        ~style:
-          (style
-             [ Padding (px (if compact then 13. else 17.))
-             ; Border_width 1.
-             ; Border_color (Gpuio.Color.rgb_exn 0x515064)
-             ; Radius 18.
-             ; Background (Theme.gradient ~angle:145. 0x292a3a 0x20212e)
-             ])
-        ~backdrop:(Color.rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 |> Or_error.ok_exn)
-        ~config
-        ~on_dismiss:(fun _ -> dismiss t picker ~changed)
-        (Some content))
-  in
-  { Workbench.trigger; dialog }
+  View.render
+    ~resources
+    ~layout
+    ~selected_name:(selected_name t source)
+    ~open_picker:(fun () -> open_picker t ~app_scope ~source ~changed)
+    ~dialog:
+      (Option.map t.picker ~f:(fun picker ->
+         dialog t picker ~app_scope ~changed ~dismiss_drawer))
 ;;
