@@ -83,6 +83,7 @@ type t =
       Analysis.request
       -> current:(unit -> bool)
       -> byte_offset:int
+      -> lexical:A.Assistance.Lexical.Result.t option
       -> (Values.hover option, Agent_protocol.Error.t) result
   ; navigation :
       Analysis.request
@@ -190,10 +191,10 @@ let create studio ~window ~clock analysis =
         Some { display; environment = Service.environment checked }
       | Some (Missing _ | Ambiguous _) | None -> None)
   in
-  let hover input ~current ~byte_offset =
+  let hover input ~current ~byte_offset ~lexical =
     with_checked input ~current ~f:(fun source checked ->
       let open Result.Let_syntax in
-      let%map hovered = Service.hover_at checked ~byte_offset in
+      let%map hovered = Service.hover_at checked ~lexical ~byte_offset in
       Option.bind hovered ~f:(fun (display, occurrence) ->
         Values.hover
           ~source:(Service.source source)
@@ -432,7 +433,11 @@ let query t placement request intent ~pointer =
             release ();
             tell (error_message error))
        | Some _ ->
-         (match t.hover placement.request ~current ~byte_offset with
+         let lexical =
+           Option.bind (current_receipt t placement) ~f:(fun receipt ->
+             (Analysis.result receipt).lexical)
+         in
+         (match t.hover placement.request ~current ~byte_offset ~lexical with
           | Ok (Some { anchor; content }) when current () ->
             (match
                await
