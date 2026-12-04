@@ -925,11 +925,18 @@ let invoke t ~view tab intent =
             else unavailable ()
           | Ok _ | Error _ -> unavailable ()
         in
-        t.acquiring
-        <- start t (fun () ->
-             Exn.protect ~f:acquire ~finally:(fun () ->
-               if Int64.equal invocation t.invocation then t.acquiring <- None));
-        if Option.is_none t.acquiring then unavailable ()))
+        let finished = ref false in
+        let acquisition =
+          start t (fun () ->
+            Exn.protect ~f:acquire ~finally:(fun () ->
+              finished := true;
+              if Int64.equal invocation t.invocation then t.acquiring <- None))
+        in
+        (match acquisition with
+         | Some task when (not !finished) && Int64.equal invocation t.invocation ->
+           t.acquiring <- Some task
+         | Some _ -> ()
+         | None -> unavailable ())))
 ;;
 
 let command t ~view tab command =
