@@ -47,7 +47,7 @@ type completion_kind =
   | Checked_template
 
 type command =
-  | Completions of completion_kind
+  | Completions of completion_kind * Gpuio_eio.Editor_document.Completion.Appearance.t
   | Symbol_information
   | Go_to_definition
   | Find_references
@@ -666,14 +666,15 @@ let query t placement request intent ~pointer ~still_requested =
   if current () && eligible_context context
   then (
     match intent with
-    | Command (Completions kind) ->
+    | Command (Completions (kind, appearance)) ->
       (match t.complete placement.request ~current ~byte_offset kind with
        | Ok (Values.Candidates batch) when current () ->
          (match
             await
-              (Native.Completion.present_with_placement
+              (Native.Completion.present_with_appearance
                  native
                  ~placement:Caret_or_editor_strip
+                 ~appearance
                  ~if_current:request
                  batch)
           with

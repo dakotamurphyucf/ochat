@@ -36,6 +36,7 @@ module Icon = struct
     | Shield_alert
     | Shield_check
     | List_end
+    | List_plus
     | Copy
     | Pencil
     | Unplug
@@ -82,6 +83,7 @@ module Icon = struct
     | Shield_alert -> "shield-alert.svg"
     | Shield_check -> "shield-check.svg"
     | List_end -> "list-end.svg"
+    | List_plus -> "list-plus.svg"
     | Copy -> "copy.svg"
     | Pencil -> "pencil.svg"
     | Unplug -> "unplug.svg"
@@ -168,9 +170,11 @@ let icon_style size extra =
   Style.create_exn ([ Style.Property.Width length; Height length; Shrink 0. ] @ extra)
 ;;
 
+let icon_handle t name = List.Assoc.find t (Icon name) ~equal:equal_resource
+
 let icon t name ~size ~color ?on_change () =
   let description = Image.Description.decorative in
-  match List.Assoc.find t (Icon name) ~equal:equal_resource with
+  match icon_handle t name with
   | None -> View.row ~style:(icon_style size []) []
   | Some asset ->
     (match name with

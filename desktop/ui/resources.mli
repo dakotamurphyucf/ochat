@@ -40,6 +40,7 @@ module Icon : sig
     | Shield_alert
     | Shield_check
     | List_end
+    | List_plus
     | Copy
     | Pencil
     | Unplug
@@ -62,6 +63,9 @@ val register
   -> registered Bonsai.Effect.t
 
 val empty : registered
+
+(** Borrow the existing window-scoped SVG handle for a native decoration. *)
+val icon_handle : registered -> Icon.t -> Gpuio.Asset.Handle.t option
 
 val icon
   :  registered

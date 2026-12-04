@@ -267,7 +267,7 @@ let assistance_menu_style ~compact =
   Style.with_state_exn style Focused [ Border_width 2.; Border_color Theme.focus ]
 ;;
 
-let assistance_controls editors assistance active ~compact =
+let assistance_controls editors assistance active ~compact ~resources =
   let source =
     Option.bind active ~f:(fun tab ->
       match Tab.origin tab with
@@ -294,6 +294,9 @@ let assistance_controls editors assistance active ~compact =
     Shortcut.create ~key:"f12" ~modifiers ~text_input:Always () |> Or_error.ok_exn
   in
   let run request tab view = Assistance.command assistance ~view tab request in
+  let offer kind tab view =
+    run (Completions (kind, Studio_completion_appearance.create resources)) tab view
+  in
   let working =
     Option.filter source ~f:(fun (tab, _) ->
       match Tab.origin tab with
@@ -310,13 +313,13 @@ let assistance_controls editors assistance active ~compact =
         "complete"
         "Show completions"
         [ complete ]
-        (run (Completions Suggestions))
+        (offer Suggestions)
     ; command
         ~admitted:working
         "checked-template"
         "Show checked script example"
         []
-        (run (Completions Checked_template))
+        (offer Checked_template)
     ; command
         ~admitted:working
         "information"
@@ -595,7 +598,7 @@ let render
   let visible_document = if repl_active then None else active in
   let strip = source_tabs docs resources ~compact ~repl ~repl_active tabs active in
   let commands, assistance_menu =
-    assistance_controls editors assistance visible_document ~compact
+    assistance_controls editors assistance visible_document ~compact ~resources
   in
   let assistance_menu =
     Option.map
