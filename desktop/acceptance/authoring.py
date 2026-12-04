@@ -49,7 +49,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
                         "the saved named Studio authority", child)
         pin = wire.pins.initial()
         assert pin.principal == PRINCIPAL
-        pending = stages.named_turns(mac, child, output, daemon_root, pin, send_fault=wire.send_fault)
+        pending = stages.named_turns(mac, child, output, daemon_root, pin, control, send_fault=wire.send_fault)
         running_capture = None
         if wide:
             admitted = stages.running_named_capture(
@@ -223,6 +223,7 @@ def validate_journeys(results):
             assert recovered["session"] == seen["sessionPin"]["session"]
             assert recovered["operationId"] == seen["originalTurns"]["completedOperation"]
             assert recovered["key"] and recovered["historyId"] and recovered["hostStatus"] == "committed"
+            assert recovered["deliveredStatus"] == "committed" and int(recovered["completionSequence"]) > 0
             assert running["bundle"] == seen["publication"]["bundle"]
             retained = running["admitted"]
             assert retained == running["afterRebind"]

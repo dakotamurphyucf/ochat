@@ -297,7 +297,7 @@ def save_named_copy(mac, child, output, width, daemon_root):
                    "savedMembers": {member: digest(local / member) for member in sorted(expected)}}
 
 
-def recover_original_send(mac, child, output, pin, send_fault):
+def recover_original_send(mac, child, output, path, pin, control, send_fault):
     from test_canvas import screenshot
 
     original, = send_fault.sends()
@@ -307,16 +307,29 @@ def recover_original_send(mac, child, output, pin, send_fault):
     if not inspector_open:
         library.press(mac, child, "Session inspector")
     press_tab(mac, "Recovery")
-    wait(lambda: selected_tab(mac, "Recovery") and find(mac, "Send outcome unknown")
-         and all(find(mac, label, "AXStaticText") for label in ("Host", HOST, "Request", original["key"]))
+
+    def original_card(title):
+        return selected_tab(mac, "Recovery") and all(
+            find(mac, label, "AXStaticText") for label in (title, "Host", HOST, "Request", original["key"]))
+
+    wait(lambda: original_card("Send outcome unknown")
          and session.enabled_button(mac, "Check receipt"), "the exact Send remains pending in Recovery", child)
     screenshot(mac, output / "named-send-uncertain.png", title=TITLE)
     library.press(mac, child, "Check receipt")
-    wait(lambda: send_fault.receipts() and find(mac, "Message accepted")
-         and session.enabled_button(mac, "Show message"), "the original committed Send receipt", child)
+    wait(lambda: send_fault.receipts() and original_card("Message accepted")
+         and find(mac, "The host recorded the original message in this conversation.", "AXStaticText")
+         and not find(mac, "Check receipt", "AXButton"), "the original committed Send receipt", child)
     recovered, = send_fault.receipts()
     assert recovered == {"key": original["key"], "historyId": original["historyId"],
                          "hostStatus": "committed", "deliveredStatus": "committed"}
+    # The first Send is older than all 33 streamed responses. Show message needs
+    # the exact occurrence in the current authorized projection.
+    assert not find(mac, "Show message", "AXButton"), "Recovery offered a message outside the live window"
+    completed = terminal(path, pin, control, child, name="authoring-original-send-terminal.json")
+    assert [(event["kind"], event["payload"]["id"]) for event in completed["events"]] == [
+        ("operation.started", original["operationId"]), ("operation.completed", original["operationId"])
+    ], "The original Send did not complete exactly one operation"
+    assert set(provider_requests(path)) == {"provider-request-1"}
     assert send_fault.sends() == [original], "Receipt recovery retried Send"
     screenshot(mac, output / "named-send-recovered.png", title=TITLE)
     if inspector_open:
@@ -324,10 +337,11 @@ def recover_original_send(mac, child, output, pin, send_fault):
         wait(lambda: selected_tab(mac, "Details"), "the original Conversation Details", child)
     else:
         library.press(mac, child, "Close inspector")
-    return {**recovered, "session": original["session"], "operationId": original["operationId"]}
+    return {**recovered, "session": original["session"], "operationId": original["operationId"],
+            "completionSequence": completed["events"][-1]["sequence"]}
 
 
-def named_turns(mac, child, output, path, pin, *, send_fault=None):
+def named_turns(mac, child, output, path, pin, control, *, send_fault=None):
     from test_canvas import screenshot
 
     def submit(number, text):
@@ -351,7 +365,7 @@ def named_turns(mac, child, output, path, pin, *, send_fault=None):
          and session.transcript_contains(mac, "Turn completed"),
          "numbered output from the actual named streaming turn", child)
     stream_seconds = monotonic() - started
-    recovered = (recover_original_send(mac, child, output, pin, send_fault)
+    recovered = (recover_original_send(mac, child, output, path, pin, control, send_fault)
                  if send_fault is not None else None)
     screenshot(mac, output / "named-history-tail.png", title=TITLE)
     session.scroll_to_history_controls(mac, child, "Load older history")
@@ -423,6 +437,7 @@ def cancel_named_turn(mac, child, output, path, pin, control, turns, *, send_fau
         wait(lambda: len(send_fault.sends()) == 2, "the two exact named Send responses", child)
         sent, cancelled_send = send_fault.sends()
         assert recovered["operationId"] == first and cancelled_send["operationId"] == second
+        assert recovered["completionSequence"] == events[1]["sequence"]
         assert not cancelled_send["replyLost"] and cancelled_send["session"] == pin.session
         assert cancelled_send["text"] == CANCEL and cancelled_send["key"] != sent["key"]
     return observed, {"completedOperation": first, "cancelledOperation": second,
