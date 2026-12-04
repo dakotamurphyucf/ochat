@@ -84,6 +84,15 @@ original revisions.
   the capture used for the next admission. The selected revision is shown
   alongside the runtime and environment.
 
+If Studio shows **Publish outcome unknown**, choose **Check status** to ask the
+same runtime about the original request. An **Upload staged** result can offer
+**Resume publication**. If the original session context has expired and Studio
+can establish that it never sent a commit, it can instead offer **Review new
+publication…**. Check the saved Project and destination in the sheet. Choose
+**Publish standalone revision** only if you want a bundle independent of the
+original session. **Check original status** remains available for the earlier
+request.
+
 Open **Testing**, choose **Run & test** in the header, or choose **Open Testing**
 from **⌘K**. **Run check** compiles the capture without executing initializers.
 For **Fixture**, use **Configure fixture…** to supply the input expected by the
