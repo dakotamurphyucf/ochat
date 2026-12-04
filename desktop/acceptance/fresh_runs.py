@@ -469,7 +469,8 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             reader = output / "reader.token"
             # This credential retains transcript and Run visibility for the
             # same principal. Only the approval and writer grants change.
-            write_credential(reader, "fixture-daemon-goals-reader")
+            reader_token = "fixture-daemon-goals-reader"
+            write_credential(reader, reader_token)
             pair(READER, endpoint, reader)
             parent_in_library(READER, lambda: seen("Read-only session"))
             wait(lambda: seen("Read-only session")
@@ -478,9 +479,29 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
                  "the parent is mounted under the separate read-only approval")
             assert not session.find(mac, "Message", "AXTextArea")
             tab_runs()
+            wait(lambda: seen("Starting a run requires a ready write attachment."),
+                 "the read-only parent's managed Run page is ready")
             assert not enabled("New run") and not enabled("Open child Run")
             assert not enabled("Check fresh Run receipt") and not seen("Original fresh Run")
-            assert not seen(run_id) and not seen(child_id)
+            with independent_client(endpoint, token=reader_token, features=()) as rpc:
+                catalog = rpc("session.list", {"limit": 8})
+            creators = {row["id"]: row.get("creator") for row in catalog["items"]}
+            assert creators.get(parent_id) == creators.get(child_id) == "pri_named_fixture"
+            child_shortcut = f"Recent session: {child_id}"
+            recent = session.find(mac, child_shortcut, "AXButton")
+            write_json(output / "fresh-reader-catalog.json", {
+                "parent": parent_id, "child": child_id, "recentShortcut": recent,
+            })
+            # The expanded sidebar's authorized catalog contains the child ID.
+            # Collapse it before looking for a retained child in the parent's view.
+            if recent:
+                click("Recent sessions")
+                wait(lambda: not session.find(mac, child_shortcut, "AXButton"),
+                     "the Recent sessions catalog shortcuts are unmounted")
+            assert selected(mac, "Runs") and seen("Managed runs")
+            assert not seen(run_id) and not seen(child_id), "the parent exposed the original Fresh Run"
+            assert not seen(receipt["original"]["key"]) and not seen(actual[:32])
+            assert not enabled("Allow once")
             capture("foreign-approval")
             session.dock_quit(Mac, binary, child)
             if enabled("Quit OChat"):
