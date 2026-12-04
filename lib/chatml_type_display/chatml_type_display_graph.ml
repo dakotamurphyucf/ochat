@@ -8,6 +8,63 @@ let work = Budget.work
 let node = Budget.node
 let edge = Budget.edge
 
+let public_json =
+  let open Chatml.Chatml_builtin_surface in
+  List.find_map core_surface.type_aliases ~f:(fun { name; body } ->
+    if not (String.equal name "json")
+    then None
+    else (
+      match Chatml_typechecker.typ_of_builtin_ty body with
+      | Mu (binder, body) -> Some (name, binder, body)
+      | _ -> None))
+;;
+
+let rec same_elements expected actual ~f =
+  match expected, actual with
+  | [], [] -> true
+  | value :: expected, id :: actual -> f value id && same_elements expected actual ~f
+  | _ -> false
+;;
+
+let public_recursive_alias session graph value ~checkpoint =
+  match value, public_json with
+  | ( Frozen.Node.Recursive (binder, body)
+    , Some (public_name, expected_binder, expected_body) ) ->
+    let same_label expected actual =
+      Budgeted_labels.equal session expected actual ~checkpoint
+    in
+    (* Follow the closed builtin template. No user-defined unfolding, inferred
+       equality, or binder spelling alone can establish the alias. *)
+    let rec matches (expected : Chatml_typechecker.typ) actual =
+      work session ~checkpoint;
+      match expected, Frozen.find graph actual with
+      | TInt, Some Int
+      | TFloat, Some Float
+      | Boolean, Some Bool
+      | String, Some String
+      | Unit, Some Unit
+      | Empty_row, Some Empty_row -> true
+      | Rec_var name, Some (Recursive_variable id) ->
+        Frozen.Recursive_binder_id.equal binder id && same_label expected_binder name
+      | Array expected, Some (Array actual)
+      | Record expected, Some (Record actual)
+      | Variant expected, Some (Variant actual) -> matches expected actual
+      | Variant_payload expected, Some (Variant_payload actual) ->
+        same_elements expected actual ~f:matches
+      | Row (expected, expected_tail), Some (Row (actual, actual_tail)) ->
+        same_elements (Map.to_alist expected) actual ~f:(fun (name, expected) (key, id) ->
+          work session ~checkpoint;
+          same_label name key && matches expected id)
+        && matches expected_tail actual_tail
+      | _ -> false
+    in
+    (match Frozen.recursive_binder_name graph binder with
+     | Some name when same_label expected_binder name && matches expected_body body ->
+       Some public_name
+     | Some _ | None -> None)
+  | _ -> None
+;;
+
 let iter_children node ~f =
   match node with
   | Frozen.Node.Variable _

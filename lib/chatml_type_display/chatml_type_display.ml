@@ -129,11 +129,21 @@ module Session = struct
                    | None -> raise (Budget.Stop Work_limit)
                    | Some value -> value
                  in
+                 let emitted_alias =
+                   match public_recursive_alias session graph value ~checkpoint with
+                   | None -> false
+                   | Some name ->
+                     emit writer name;
+                     true
+                 in
                  let is_anchor =
-                   Graph.incoming scan id > 1
+                   (not emitted_alias)
+                   && Graph.incoming scan id > 1
                    && not (trivial_leaf session graph value ~checkpoint)
                  in
-                 if is_anchor && Hash_set.mem rendered index
+                 if emitted_alias
+                 then ()
+                 else if is_anchor && Hash_set.mem rendered index
                  then emit writer (sprintf "#%d" index)
                  else (
                    if is_anchor

@@ -2,6 +2,15 @@ open Core
 module Frozen = Chatml_typechecker.Type_snapshot
 module Budget = Chatml_type_display_budget
 
+(** A registered public recursive alias whose binder and closed graph match its
+    builtin declaration exactly. Matching work is charged to the session. *)
+val public_recursive_alias
+  :  Budget.session
+  -> Frozen.t
+  -> Frozen.Node.t
+  -> checkpoint:(unit -> unit)
+  -> string option
+
 (** Frozen-owner graph and row projections. Every later revisit is charged to
     Budget.work; node/edge ceilings belong to the unique reachability scan. *)
 type scan

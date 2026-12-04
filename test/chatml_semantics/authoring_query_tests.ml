@@ -269,6 +269,69 @@ let%expect_test "checked navigation follows exact cross-file bindings and shadow
   [%expect {| import, paged uses, shadowing and legacy point query |}]
 ;;
 
+let%expect_test "checked hover and completion name builtin JSON, with no binder collision"
+  =
+  let contract = H.contract () in
+  let entry =
+    {|open Review_policy;;
+let first = Review_policy.normalize(`String("review"));;
+let keep = Review_policy.preserve|}
+  in
+  let policy =
+    {|let normalize : json -> string = fun input -> Json.stringify(input);;
+type __builtin_json = [ `Stop | `Link(__builtin_json) ];;
+let preserve : __builtin_json -> __builtin_json = fun input -> input|}
+  in
+  let input =
+    H.input
+      contract
+      [ "entry.chatml", entry, [ "Review_policy", "policy.chatml" ]
+      ; "policy.chatml", policy, []
+      ]
+  in
+  let snapshot = H.complete contract input in
+  let source = H.source input "entry.chatml" in
+  let at name kind =
+    query
+      snapshot
+      contract
+      source
+      ~byte_offset:(String.substr_index_exn entry ~pattern:name + 1)
+      ~kind
+      ~max_items:24
+      ~limits:(limits ())
+  in
+  let text display =
+    [%test_eq: W.Query.Display.completeness]
+      (W.Query.Display.completeness display)
+      Complete;
+    W.Query.Display.text display
+  in
+  let hover name =
+    match at name W.Query.Type_at with
+    | W.Query.Type_result (Selected display) -> text display
+    | _ -> failwith ("missing checked type for " ^ name)
+  in
+  print_endline (hover "normalize");
+  (match at "normalize" (W.Query.Candidates Value) with
+   | W.Query.Candidates_result (Selected page) ->
+     let item =
+       List.find_exn page.items ~f:(fun item ->
+         String.equal (W.Query.Item.binding_name item) "normalize")
+     in
+     print_endline
+       (W.Query.Item.binding_selected_signature item |> Option.value_exn |> text)
+   | _ -> failwith "missing checked completion scope");
+  let recursive = hover "preserve" in
+  assert (String.is_substring recursive ~substring:"mu __builtin_json#");
+  assert (String.is_substring recursive ~substring:"`Link(");
+  [%expect
+    {|
+    fun(json) -> string
+    fun(json) -> string
+    |}]
+;;
+
 let%expect_test "source-owned semantic payloads retain selected public view" =
   let contract = H.contract () in
   let entry = "open Catalog;; let result = identity(3)" in
