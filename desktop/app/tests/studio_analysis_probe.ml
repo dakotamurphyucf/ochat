@@ -399,89 +399,181 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
     optional (Int.equal bytes.right.offset (embedded_decl + String.length "decode"));
     Ok ());
   let tag_byte = String.substr_index_exn contents ~pattern:member in
-  inspect ~script:(Scripts.External_at tag_byte) ~f:(fun input ->
-    let checked = checked input in
-    optional (String.equal (Assistance.environment checked) "office");
-    let captured = Assistance.external_script checked |> get in
-    optional (String.equal captured.script_id "attached");
-    optional (String.equal captured.environment "office");
-    optional (String.equal captured.contents body);
-    let navigate position =
-      Assistance.navigate checked ~position ~purpose:Declaration ~after:None ~max_items:1
-      |> get
-    in
-    (match navigate (Editor_byte tag_byte) with
-     | No_exact_document_point -> ()
-     | _ -> failwith "a ChatMD external tag acquired an exact body position");
-    let use = String.substr_index_exn body ~pattern:"pure(input)" + 5 in
-    let position =
-      Assistance.external_position
-        checked
-        ~source:captured.source
-        ~fingerprint:captured.fingerprint
-        ~byte_offset:use
-      |> get
-    in
-    let site = declaration checked position in
-    let native = A.Analysis.Site.native site in
-    let source = A.Analysis.Byte_range.source native in
-    let first = String.substr_index_exn body ~pattern:"main input" + 5 in
-    let last = first + String.length "input" in
-    let digest = Chatml_source.Digest.of_contents body ~checkpoint:ignore in
-    optional (Chatml_source.Digest.equal (A.Source.digest source) digest);
-    optional (Int.equal (A.Analysis.Byte_range.start_byte native) first);
-    optional (Int.equal (A.Analysis.Byte_range.end_byte native) last);
-    (match A.Analysis.Site.projection site with
-     | Some (External_origin { member = projected; body_digest; start_byte; end_byte }) ->
-       optional (String.equal projected member);
-       optional (Chatml_source.Digest.equal body_digest digest);
-       optional (Int.equal start_byte first && Int.equal end_byte last)
-     | _ -> failwith "checked declaration lost its external member projection");
-    let target =
-      (Assistance.destination checked site |> get).reveal |> Option.value_exn
-    in
-    optional
-      (String.equal target.member member && A.Source.equal target.location.source source);
-    let module Position = Chatml_editor_position in
-    optional
-      (Int.equal (Position.Position.line (Position.Range.start target.location.utf16)) 1);
-    optional
-      (Int.equal
-         (Position.Position.column (Position.Range.start target.location.utf16))
-         9);
-    let references =
-      Assistance.navigate
-        checked
-        ~position
-        ~purpose:Binding_references
-        ~after:None
-        ~max_items:8
-      |> get
-    in
-    (match references with
-     | Navigation_page { items; _ } ->
-       optional
-         (List.exists items ~f:(fun site ->
-            Int.equal (A.Analysis.Byte_range.start_byte (A.Analysis.Site.native site)) use))
-     | _ -> failwith "the verified external member lost its binding references");
+  let first_external =
+    inspect ~script:(Scripts.External_at tag_byte) ~f:(fun input ->
+      let checked = checked input in
+      optional (String.equal (Assistance.environment checked) "office");
+      let captured = Assistance.external_script checked |> get in
+      optional (String.equal captured.script_id "attached");
+      optional (String.equal captured.environment "office");
+      optional (String.equal captured.contents body);
+      let navigate position =
+        Assistance.navigate
+          checked
+          ~position
+          ~purpose:Declaration
+          ~after:None
+          ~max_items:1
+        |> get
+      in
+      (match navigate (Editor_byte tag_byte) with
+       | No_exact_document_point -> ()
+       | _ -> failwith "a ChatMD external tag acquired an exact body position");
+      let use = String.substr_index_exn body ~pattern:"normalize(input)" + 10 in
+      let position =
+        Assistance.external_position
+          checked
+          ~source:captured.source
+          ~fingerprint:captured.fingerprint
+          ~byte_offset:use
+        |> get
+      in
+      let site = declaration checked position in
+      let native = A.Analysis.Site.native site in
+      let source = A.Analysis.Byte_range.source native in
+      let first = String.substr_index_exn body ~pattern:"main input" + 5 in
+      let last = first + String.length "input" in
+      let digest = Chatml_source.Digest.of_contents body ~checkpoint:ignore in
+      optional (Chatml_source.Digest.equal (A.Source.digest source) digest);
+      optional (Int.equal (A.Analysis.Byte_range.start_byte native) first);
+      optional (Int.equal (A.Analysis.Byte_range.end_byte native) last);
+      (match A.Analysis.Site.projection site with
+       | Some (External_origin { member = projected; body_digest; start_byte; end_byte })
+         ->
+         optional (String.equal projected member);
+         optional (Chatml_source.Digest.equal body_digest digest);
+         optional (Int.equal start_byte first && Int.equal end_byte last)
+       | _ -> failwith "checked declaration lost its external member projection");
+      let target =
+        (Assistance.destination checked site |> get).reveal |> Option.value_exn
+      in
+      optional
+        (String.equal target.member member && A.Source.equal target.location.source source);
+      let module Position = Chatml_editor_position in
+      optional
+        (Int.equal
+           (Position.Position.line (Position.Range.start target.location.utf16))
+           1);
+      optional
+        (Int.equal
+           (Position.Position.column (Position.Range.start target.location.utf16))
+           9);
+      let references =
+        Assistance.navigate
+          checked
+          ~position
+          ~purpose:Binding_references
+          ~after:None
+          ~max_items:8
+        |> get
+      in
+      (match references with
+       | Navigation_page { items; _ } ->
+         optional
+           (List.exists items ~f:(fun site ->
+              Int.equal
+                (A.Analysis.Byte_range.start_byte (A.Analysis.Site.native site))
+                use))
+       | _ -> failwith "the verified external member lost its binding references");
+      (match
+         Assistance.external_position
+           checked
+           ~source:captured.source
+           ~fingerprint:
+             (Chatml_source.Digest.of_contents "other project" ~checkpoint:ignore)
+           ~byte_offset:use
+       with
+       | Error { code = Conflict; _ } -> ()
+       | _ -> failwith "a different checked input acquired external coordinates");
+      let same_owner = checked input in
+      let same_capture = Assistance.external_script same_owner |> get in
+      optional (A.Source.equal captured.source same_capture.source);
+      optional (Chatml_source.Digest.equal captured.fingerprint same_capture.fingerprint);
+      optional
+        (Result.is_ok
+           (Assistance.external_position
+              same_owner
+              ~source:captured.source
+              ~fingerprint:captured.fingerprint
+              ~byte_offset:use));
+      let helper = Eio.Path.(workspace / "src/helpers.chatml") in
+      let original = Eio.Path.load helper in
+      let write = Eio.Path.save ~create:(`Or_truncate 0o600) helper in
+      let changed =
+        String.substr_replace_first
+          original
+          ~pattern:"Json.stringify(input)"
+          ~with_:{|"changed"|}
+      in
+      optional (not (String.equal original changed));
+      Exn.protect
+        ~finally:(fun () -> write original)
+        ~f:(fun () ->
+          write changed;
+          let new_owner_graph = checked input in
+          let new_capture = Assistance.external_script new_owner_graph |> get in
+          optional (String.equal new_capture.contents captured.contents);
+          optional (A.Source.equal new_capture.source captured.source);
+          optional
+            (not
+               (Chatml_source.Digest.equal new_capture.fingerprint captured.fingerprint));
+          match
+            Assistance.external_position
+              new_owner_graph
+              ~source:captured.source
+              ~fingerprint:captured.fingerprint
+              ~byte_offset:use
+          with
+          | Error { code = Conflict; _ } -> ()
+          | _ -> failwith "a changed dependency redirected the retained attachment");
+      let unadmitted = P.Id.Authoring_root.create () in
+      let request =
+        A.Source_read.Host_read_request.create ~root:unadmitted ~member |> get
+      in
+      (match C.Authoring.read_host_member client request with
+       | Error error ->
+         optional (A.Failure.equal_reason (A.Failure.classify error) Source_unavailable)
+       | Ok _ -> failwith "an unadmitted root returned the attached source");
+      Ok captured)
+  in
+  inspect ~script:(External_named "attached") ~f:(fun input ->
+    let new_check = checked input in
+    let second = Assistance.external_script new_check |> get in
+    optional (String.equal second.contents first_external.contents);
+    optional (not (A.Source.equal second.source first_external.source));
     (match
        Assistance.external_position
-         checked
-         ~source:captured.source
-         ~fingerprint:
-           (Chatml_source.Digest.of_contents "other project" ~checkpoint:ignore)
-         ~byte_offset:use
+         new_check
+         ~source:first_external.source
+         ~fingerprint:first_external.fingerprint
+         ~byte_offset:0
      with
      | Error { code = Conflict; _ } -> ()
-     | _ -> failwith "a different checked input acquired external coordinates");
-    let unadmitted = P.Id.Authoring_root.create () in
-    let request =
-      A.Source_read.Host_read_request.create ~root:unadmitted ~member |> get
+     | _ -> failwith "another authoring context borrowed an uncataloged attachment");
+    Ok ());
+  let first_project =
+    inspect ~script:(External_named "cataloged") ~f:(fun input ->
+      Assistance.external_script (checked input))
+  in
+  inspect ~script:(External_named "cataloged") ~f:(fun input ->
+    let second = checked input in
+    let second_project = Assistance.external_script second |> get in
+    optional (A.Source.equal first_project.source second_project.source);
+    optional
+      (Chatml_source.Digest.equal first_project.fingerprint second_project.fingerprint);
+    let byte_offset =
+      String.substr_index_exn second_project.contents ~pattern:"Helpers.label"
+      + String.length "Helpers."
     in
-    (match C.Authoring.read_host_member client request with
-     | Error error ->
-       optional (A.Failure.equal_reason (A.Failure.classify error) Source_unavailable)
-     | Ok _ -> failwith "an unadmitted root returned the attached source");
+    let position =
+      Assistance.external_position
+        second
+        ~source:first_project.source
+        ~fingerprint:first_project.fingerprint
+        ~byte_offset
+      |> get
+    in
+    ignore (declaration second position : A.Analysis.Site.t);
     Ok ());
   printf
     "Studio selected the embedded and external declarations at real authored points, \

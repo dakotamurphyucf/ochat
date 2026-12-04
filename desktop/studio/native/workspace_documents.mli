@@ -84,6 +84,7 @@ val open_script
   -> contents:string
   -> still_current:(unit -> bool)
   -> authorized:(unit -> bool)
+  -> on_selected:(unit -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
 (** Admit an explicitly observed local file with its opaque persisted backing.
