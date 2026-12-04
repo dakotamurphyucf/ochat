@@ -34,7 +34,7 @@ def terminal(alpha, beta, offer, beta_offer, frontier):
     created, = (row for row in beta["sessions"] if row is not beta_row)
     assert created["creator"] == PRINCIPAL and not created["events"]
     selected = created["session"]
-    assert selected["observed_state"]["type"] == "idle"
+    assert not selected["spec"]["start_immediately"]
     assert selected["id"] != beta_row["session"]["id"]
     assert selected["spec"]["display_name"] == SWITCHED_SESSION
     assert all(selected["spec"][field] == other["spec"][field]
@@ -245,9 +245,8 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
 
             press(mac, child, "New session")
             wait(lambda: session.focused(mac, "Session name", "AXTextField")
-                 and session.find(mac, CREATION_RUNTIME, "AXPopUpButton")
-                 and not enabled("Create session"),
-                 "one creation sheet asks for a host without a connected This Mac")
+                 and session.field_equals(mac, CREATION_RUNTIME, "AXPopUpButton", "This Mac"),
+                 "one creation sheet defaults to the already connected This Mac")
             session.set_field(mac, "Session name", "AXTextField", CANCELLED_SESSION)
             choose(mac, child, CREATION_RUNTIME, BETA)
             wait(lambda: session.field_equals(mac, CREATION_RUNTIME, "AXPopUpButton", BETA)
