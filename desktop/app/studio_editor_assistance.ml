@@ -305,7 +305,7 @@ let popover t = Var.value t.popover
 let current_references t =
   match Var.get t.popover with
   | Some { content = Reference_list references; _ } -> Some references
-  | Some { content = Symbol _; _ } | None -> None
+  | Some { content = Symbol _ | Script_choices _; _ } | None -> None
 ;;
 
 let await request =
@@ -388,11 +388,25 @@ let error_message (error : Agent_protocol.Error.t) =
   | Interrupted, _ | _, (Stale_context | Stale_source) -> None
   | Permission_denied, _ -> Some "The selected runtime denied assistance."
   | Resource_limit, _ -> Some "The source exceeds an assistance limit."
-  | (Workspace_unavailable | Conflict), _ -> Some error.message
+  | Workspace_unavailable, _ ->
+    Some "The selected workspace is unavailable for assistance."
+  | Conflict, _ -> Some "The source changed. Look up the binding again."
   | _ ->
     (match Scripts.unavailable_message error with
      | Some _ as reason -> reason
      | None -> Some "Assistance is unavailable for this source.")
+;;
+
+let external_error_message (error : Agent_protocol.Error.t) =
+  match error.code, error.message with
+  | ( Workspace_unavailable
+    , ( "Open this ChatMD from an authorized Project to open its external script."
+      | "The current ChatMD script has no checked external source." ) )
+  | ( Conflict
+    , ( "The external script changed. Open it again from ChatMD."
+      | "Reopen the external script from its current ChatMD declaration." ) ) ->
+    Some error.message
+  | _ -> error_message error
 ;;
 
 let same_reference (first : reference) (second : reference) =
@@ -554,7 +568,7 @@ let query t placement request intent ~pointer =
          tell (Some message)
        | Error error ->
          release ();
-         tell (error_message error)
+         tell (external_error_message error)
        | Ok (Definition _ | References _) -> ())
     | Command Find_references ->
       (match t.navigation placement.request ~current ~byte_offset ~references:true with
@@ -564,7 +578,7 @@ let query t placement request intent ~pointer =
          tell (Some message)
        | Error error ->
          release ();
-         tell (error_message error)
+         tell (external_error_message error)
        | Ok (Definition _ | References _) -> ())
     | Command (Select_script None) -> choose_scripts ~external_only:false
     | Command (Select_script (Some id)) ->
@@ -608,7 +622,7 @@ let query t placement request intent ~pointer =
          choose_scripts ~external_only:true
        | Error error ->
          release ();
-         tell (error_message error))
+         tell (external_error_message error))
     | Reveal_reference (old, reference) ->
       if
         Int.equal old.byte_offset byte_offset
