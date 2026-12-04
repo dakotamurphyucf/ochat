@@ -450,7 +450,7 @@ let await_inbox env ~inbox predicate =
     loop ())
 ;;
 
-let verify_embedded_completion env ~scope ~inbox ~named_scope ~session_id =
+let verify_embedded_completion env ~root ~scope ~inbox ~named_scope ~session_id =
   let module Launch = Desktop_embedded_launch in
   let module Pool = Desktop_session_pool in
   let module Browser = Library_browser in
@@ -512,7 +512,38 @@ let verify_embedded_completion env ~scope ~inbox ~named_scope ~session_id =
         (Pool.find pool ~origin:named_origin ~principal:principal_id reference)
         ~f:(phys_equal named_owner))
   in
-  (match Launch.complete launch ~current:(Some launch) ~host:None with
+  let workspace = Filename.concat root "alpha" in
+  let source =
+    Local_host.Source.create
+      ~env
+      ~workspace
+      ~prompt_file:(Filename.concat workspace "agent.chatmd")
+    |> Result.map_error ~f:Error.of_string
+    |> Or_error.ok_exn
+  in
+  let startup : Local_host.startup =
+    { catalog_path = None
+    ; developer_policy_path = Some (Filename.concat workspace "absent-local-policy.json")
+    }
+  in
+  let opened = ref None in
+  let result = ref None in
+  ignore
+    (Scope.start
+       scope
+       ~f:(fun () ->
+         Local_host.run_scoped ~scope ~env startup source ~on_open:(fun host ->
+           opened := Some host))
+       ~on_result:(fun outcome ->
+         result := Some outcome;
+         Bonsai.Effect.Ignore)
+     |> Or_error.ok_exn
+     : Scope.Task.t);
+  await_inbox env ~inbox (fun () -> Option.is_some !result);
+  (match Option.value_exn !result with
+   | Ok (Error error) when P.Error.equal_code error.code Configuration_invalid -> ()
+   | _ -> failwith "the real local launch should refuse the missing local policy");
+  (match Launch.complete launch ~current:(Some launch) ~host:!opened with
    | Startup_failed -> prove_named_unchanged ()
    | _ -> failwith "a failed local launch should have no runtime to retire");
   (match Launch.complete launch ~current:(Some replacement) ~host:(Some local_owner) with
@@ -660,6 +691,7 @@ let test_peers
       assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
       verify_embedded_completion
         env
+        ~root
         ~scope
         ~inbox
         ~named_scope:a_scope
