@@ -66,6 +66,16 @@ let configured_admission connection capture =
     { capture; draft_edits_excluded = true; fixture = Some fixture; live = Some live }
 ;;
 
+let with_saved_edit main f =
+  let contents = Eio.Path.load main in
+  let write text = Eio.Path.save ~create:(`Or_truncate 0o600) main text in
+  Exn.protect
+    ~finally:(fun () -> write contents)
+    ~f:(fun () ->
+      write (contents ^ "\nlet newer_saved_source = 1\n");
+      f ())
+;;
+
 let prepare_saved ~env ~root service connection =
   let module Saved = Studio_saved_project.Saved in
   let module A = Agent_client.Authoring in
@@ -86,19 +96,15 @@ let prepare_saved ~env ~root service connection =
       Saved.capture files declaration ~entry:(Some "main") ~environment:None
       |> Result.ok_or_failwith)
   in
-  let main = Eio.Path.(project / "src" / "main.chatml") in
-  let contents = Eio.Path.load main in
-  let write text = Eio.Path.save ~create:(`Or_truncate 0o600) main text in
-  Exn.protect
-    ~finally:(fun () -> write contents)
-    ~f:(fun () ->
-      write (contents ^ "\nlet newer_saved_source = 1\n");
-      match Studio_saved_project.prepare service ~root:host_root saved with
-      | Error { code = Conflict; _ } -> ()
-      | Error error -> raise_s [%sexp (error : P.Error.t)]
-      | Ok capture ->
-        Run_capture.close capture |> F.ok;
-        failwith "Testing accepted changed saved bytes under the previous capture");
+  with_saved_edit
+    Eio.Path.(project / "src" / "main.chatml")
+    (fun () ->
+       match Studio_saved_project.prepare service ~root:host_root saved with
+       | Error { code = Conflict; _ } -> ()
+       | Error error -> raise_s [%sexp (error : P.Error.t)]
+       | Ok capture ->
+         Run_capture.close capture |> F.ok;
+         failwith "Testing accepted changed saved bytes under the previous capture");
   Studio_saved_project.prepare service ~root:host_root saved |> F.ok
 ;;
 
@@ -183,7 +189,7 @@ let verify_saved ~clock connection service capture =
     "Testing did not retain three compact result links"
 ;;
 
-let cancel_admitted ~clock service capture =
+let cancel_admitted ?(while_active = fun f -> f ()) ~clock service capture =
   let plan = F.live_plan (`String "test exact cancellation") in
   Service.submit service ~capture plan |> F.ok;
   let attempt, original =
@@ -196,20 +202,28 @@ let cancel_admitted ~clock service capture =
   F.require
     (Result.is_error (Service.cancel service foreign))
     "A different run identity cancelled the current command";
-  Service.cancel service lookup |> F.ok;
-  let link, receipt = F.await_receipt ~clock service Live_run in
+  let link, receipt =
+    while_active (fun () ->
+      Service.cancel service lookup |> F.ok;
+      F.await_receipt ~clock service Live_run)
+  in
   F.require
     (P.Developer_command_id.equal
        (D.View.command_id original)
        (Service.Receipt_link.command_id link))
     "Cancel retargeted another receipt";
+  F.require
+    (Run_capture.Summary.equal
+       (Run_capture.summary capture)
+       (Service.Attempt.capture (Service.Receipt_link.attempt link)))
+    "A newer saved file replaced the admitted operation's capture";
   match P.Developer_receipt.value receipt with
   | Live Cancelled -> D.View.command_id original
   | _ -> failwith "Host did not return a cancelled Live receipt"
 ;;
 
-let verify_cancel ~clock service capture =
-  let cancelled_command = cancel_admitted ~clock service capture in
+let verify_cancel ?while_active ~clock service capture =
+  let cancelled_command = cancel_admitted ?while_active ~clock service capture in
   let plan = F.live_plan (`String "fresh Live after cancellation") in
   Service.submit service ~capture plan |> F.ok;
   let fresh_link, fresh_receipt = F.await_receipt ~clock service Live_run in
@@ -304,7 +318,10 @@ let verify ~root =
           let capture = F.open_capture ~saved_capture service connection in
           with_installed_observation ~clock connection service (fun () ->
             verify_saved ~clock connection service capture;
-            verify_cancel ~clock service capture);
+            let saved =
+              Eio.Path.(Eio.Stdenv.fs env / granted / "project" / "src/main.chatml")
+            in
+            verify_cancel ~while_active:(with_saved_edit saved) ~clock service capture);
           Run_capture.close capture |> F.ok;
           F.with_host ~sw ~env ~root:denied ~live:false (fun other ->
             F.with_connection other (fun foreign ->

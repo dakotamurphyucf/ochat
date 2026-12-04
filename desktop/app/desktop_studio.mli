@@ -183,13 +183,20 @@ val dismiss_publication : t -> unit Bonsai.Effect.t
 val verified_bundle : t -> Studio_publication_owner.verified option
 val check_verified_bundle : t -> unit Bonsai.Effect.t
 
+type testing_source_action =
+  | Use_saved_capture
+  | Use_published_capture
+  | Open_published_capture
+
+val select_testing_source : t -> testing_source_action -> unit Bonsai.Effect.t
+
 type testing_setup = private
   { roots : Read.Root.t list
   ; selected_root : Read.Root.t option
   ; saved_copy : int option
   ; can_prepare : bool
   ; can_reconnect : bool
-  ; can_open_published : bool
+  ; source_actions : testing_source_action list
   ; notice : string option
   }
 
