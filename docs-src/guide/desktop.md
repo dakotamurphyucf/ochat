@@ -1,9 +1,11 @@
 # OChat Desktop
 
-Use the provisioned OChat application on an Apple Silicon Mac. Open
-`OChat.app` to see **Sessions**. You can run a conversation on **This Mac**
-or use an account on a named runtime. The runtime you choose owns the
-session, its provider settings and its tool permissions.
+Use the provisioned OChat application on an Apple Silicon Mac. A fresh
+launch of `OChat.app` opens **Sessions**. Reopening a window while the app is
+still running returns to the last view. Choose **Sessions** in the sidebar
+at any time. You can run a conversation on **This Mac** or use an account on a
+named runtime. The runtime you choose owns the session, its provider settings
+and its tool permissions.
 
 ## Start a conversation on This Mac
 
@@ -48,9 +50,8 @@ See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 
 To continue a conversation, open its row in **Sessions** under the same
 runtime and account. Use **Start** for a stopped session when the app offers it.
-**Continue saved history** starts another turn from its saved conversation when
-the host admits it. Choose **⌘K** for session commands or use **Find** to locate
-saved messages. **Organize** groups sessions into projects and collections
+Press **⌘K** for session commands or use **Find** to locate saved messages.
+**Organize** groups sessions into projects and collections
 without changing their execution workspace. The row's **Manage session** panel
 offers **Export text** and archive or restore actions where permitted.
 
@@ -63,8 +64,43 @@ approval. The upgrade preserves conversation history and leaves the session
 stopped until you start it. To change source independently of that conversation,
 open [Agent Studio](desktop-studio.md).
 
-If a Send reply is interrupted, open **Recovery** and use **Check receipt** for
-the original message. A missing receipt leaves that outcome uncertain.
+## Inspect session settings, history and instructions
+
+Open **Session inspector** in the conversation. Under **Details**, **Next
+request model** shows the model and reasoning choices your runtime offers.
+Selecting an available option saves it for the next request. **Effective**
+shows what the current or most recent request actually used.
+
+To correct eligible saved input, open **Edit saved message** on that message
+in the timeline. Review which later entries will be removed before choosing
+**Save edit**. Saving changes the history. When offered, **Continue saved
+history** explicitly starts a new turn. See [history and synchronization](../agent-server/sessions-and-workspaces.md#history-and-synchronization).
+
+Under **Skills**, **Instruction packages** distinguishes host discoveries from
+packages **Selected by this session**. Use **Inspect source instructions** to
+read authorized source. **Capture snapshot** and **Read captured snapshot** let
+you review the exact bytes. Where you can change the selection, choose
+**Activate capture** or **Replace with capture** to use that reviewed revision.
+[Instruction sources and permissions](admitted-instructions.md)
+
+## Check delivery or recover context
+
+If a Send reply is interrupted, open **Session inspector** → **Recovery** and
+use **Check receipt** for the original message. A missing receipt leaves the
+Send outcome uncertain. If the runtime offers recovery windows, expand a
+**Previous window** and choose **Show checkpoint in history** when available.
+Use **Return to current conversation** to resume reading live history.
+[Context recovery and rollover](../development/operator-recovery-rollover.md)
+
+**Recovery notes** in the same pane are private saved text. Choose **Read note**
+to open an authorized note. An authorized source owner can choose **Share a
+note** on its row, verify the displayed revision, select an eligible **Recipient**
+session on the same runtime and set **Expires after**. Confirm **Share exact
+revision**. The recipient uses **Read shared note** in its own Recovery pane
+with current transcript-read access. An authorized read-only attachment is
+sufficient. The share grants access only to that exact revision. **Revoke share**
+and expiry stop future reads.
+[Recovery note sharing and access](../development/recovery-note-shares.md)
 
 ## Inspect a Run, set a Goal, or schedule work
 

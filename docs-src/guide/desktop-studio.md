@@ -23,6 +23,22 @@ verified script and environment. Use **F12** on a call in that tab to select
 the checked declaration, or **Shift+F12** for references. Reopen the script
 from the ChatMD declaration if the source selection changes.
 
+## Review Problems and manage drafts
+
+Choose **Open developer panel** if the dock is hidden, then **Problems**.
+Select a diagnostic to reveal its location in the current source. A **Quick
+fix** appears when the checker offers an applicable repair. It changes the
+editor draft. Use **Undo** to reverse it or **Save** to write it to disk.
+[Checked analysis and diagnostics](chatml-development-services.md#display-diagnostics-at-the-correct-position)
+
+If a file changes on disk while you edit, saving opens **File changed on disk**
+with **Your draft** and **On disk**. Choose **Keep editing** to retain the draft,
+or **Back up and reload** to open the disk version and keep a backup. Use
+**Restore backed-up draft** to return that text to the editor. When closing an
+unsaved tab, **Keep draft and close** lets you reopen the draft from Explorer
+until you quit OChat. **Discard draft…** asks for confirmation before dropping
+the unsaved changes.
+
 ## Choose the revision to test
 
 Studio's editor analyzes your current draft. Execution uses a saved or published
