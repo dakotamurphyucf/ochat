@@ -122,9 +122,8 @@ def selected_scripts(mac, child, output, contents, external, wire, *, admitted_d
     assistance_action("Show symbol info")
     wait(lambda: session.transcript_contains(mac, "Checked · embedded · embedded-review"),
          "checked embedded script from the active ChatMD caret", child)
-    embedded = wire.selected_script("embedded", server=server, document=admitted_document,
-                                    after=embedded_start)
-    embedded_type = wire.embedded_type(embedded, after=embedded_start, call=embedded_call)
+    embedded, embedded_type = wire.embedded_type(
+        server=server, document=admitted_document, after=embedded_start, call=embedded_call)
     wait(lambda: session.transcript_contains(mac, embedded_type["display"]["text"]),
          "the exact checked type retained in the symbol menu", child)
     screenshot(mac, output / "named-embedded-symbol.png", title=TITLE)

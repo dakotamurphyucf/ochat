@@ -152,6 +152,10 @@ class SessionPins:
             return len(self._readbacks)
 
 
+def capture_digest(capture):
+    return sha256(json.dumps(capture, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 class AuthoringWire:
     """Record only bounded identities from the fixture's actual authenticated responses."""
 
@@ -225,6 +229,7 @@ class AuthoringWire:
                 assert capture["context"] == params["context"]
                 report = {"script": target["script_id"], "environment": capture["environment"],
                           "fingerprint": capture["input_fingerprint"], "context": capture["context"],
+                          "captureSha256": capture_digest(capture),
                           "document": target["document_source"],
                           "documentDigest": target["document_source"]["digest"],
                           "source": target["selected_script_source"]["id"],
@@ -253,6 +258,7 @@ class AuthoringWire:
                     if payload["result"]["status"] != "selected":
                         return encoded
                     report["display"] = payload["result"]["value"]
+                    report["captureSha256"] = capture_digest(capture)
                 else:
                     navigation = payload["result"]
                     report["purpose"] = kind["purpose"]
@@ -378,15 +384,28 @@ class AuthoringWire:
             selected["source"], selected["sourceDigest"], selected["fingerprint"]) for row in matches)
         return {**selected, "root": document["root"]}
 
-    def embedded_type(self, script, *, after, call):
-        query, = [row for row in self.reports(QUERY, after=after)
-                  if "display" in row and row["offset"] == call
-                  and (row["script"], row["environment"], row["fingerprint"], row["context"],
-                       row["document"], row["source"]) ==
-                      (script["script"], script["environment"], script["fingerprint"], script["context"],
-                       script["document"], script["document"])]
-        assert query["display"]["kind"] == "type" and query["display"]["text"]
-        return query
+    def embedded_type(self, *, server, document, after, call):
+        queries = [row for row in self.reports(QUERY, after=after)
+                   if "display" in row and row["script"] == "embedded" and row["offset"] == call
+                   and row["document"]["digest"] == document["digest"]]
+        assert queries, "no checked type query for the admitted embedded point"
+        matched = []
+        for query in queries:
+            checked = self.selected_script("embedded", server=server, document=document,
+                                           after=after, context=query["context"])
+            assert query["captureSha256"] == checked["captureSha256"]
+            assert query["source"] == query["document"] == checked["document"]
+            assert (query["environment"], query["fingerprint"]) == (
+                checked["environment"], checked["fingerprint"])
+            assert query["display"]["kind"] == "type" and query["display"]["text"]
+            matched.append((checked, query))
+
+        checked, query = matched[-1]
+        stable = ("source", "sourceDigest", "document", "environment", "fingerprint")
+        assert all(all(other[key] == checked[key] for key in stable)
+                   and observation["display"] == query["display"]
+                   for other, observation in matched)
+        return checked, query
 
     def external_definition(self, script, *, server, document, after, call, start, end):
         assert script["script"] == "external" and script["source"]["member"] == EXTERNAL_SCRIPT

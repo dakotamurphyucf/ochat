@@ -197,6 +197,7 @@ def validate_journeys(results):
         symbol = named["embeddedSymbol"]
         assert (symbol["context"], symbol["environment"], symbol["fingerprint"], symbol["source"]) == (
             embedded["context"], embedded["environment"], embedded["fingerprint"], embedded["document"])
+        assert symbol["captureSha256"] == embedded["captureSha256"]
         assert symbol["display"]["kind"] == "type" and symbol["display"]["text"]
         host_read = named["hostRead"]
         root = host_read["document"]["root"]
