@@ -74,9 +74,8 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             dimensions[name] = list(bounds)
         screenshot(mac, run_dir / f"{name}.png", title=TITLE)
 
-    def host(name, *, in_library=False):
-        if not in_library:
-            in_sidebar(mac, child, "Sessions")
+    def host(name):
+        in_sidebar(mac, child, "Sessions")
         wait(lambda: session.find(mac, "Runtime host", "AXPopUpButton"),
              "the saved runtime choices in Library", child)
         activate(mac, "Runtime host", "AXPopUpButton")
@@ -133,9 +132,19 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             wait(lambda: session.find(mac, "Message", "AXTextArea"),
                  "the verified named composer", child)
 
-    def open_named_session(name=HOST, *, readonly=False, in_library=False):
-        host(name, in_library=in_library)
-        open_catalog_conversation(readonly=readonly)
+    def open_named_session(name=HOST):
+        host(name)
+        open_catalog_conversation(readonly=False)
+
+    def browse_as_reader():
+        runtime_hosts.activate(mac, child)
+        press(mac, child, HOST)
+        press(mac, child, "Reconnect")
+        wait(lambda: contains(mac, "Read-only access") and enabled(mac, "Browse sessions"),
+             "the reader verified on the selected host", child)
+        press(mac, child, "Browse sessions")
+        wait(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", HOST)
+             and enabled(mac, REMOTE), "the reverified reader's own catalog", child)
 
     def pair(name):
         nonlocal pairing
@@ -406,14 +415,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
 
         write_credential(credential, TOKEN_READER)
         # The replacement approval has no verified catalog connection yet.
-        runtime_hosts.activate(mac, child)
-        press(mac, child, HOST)
-        press(mac, child, "Reconnect")
-        wait(lambda: contains(mac, "Read-only access") and enabled(mac, "Browse sessions"),
-             "the replacement reader verified on the selected host", child)
-        press(mac, child, "Browse sessions")
-        wait(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", HOST)
-             and enabled(mac, REMOTE), "the reverified reader's own catalog", child)
+        browse_as_reader()
         open_catalog_conversation(readonly=True)
         wait(lambda: contains(mac, "Borrowed host completed operation 1."),
              "the new reader verifies the retained transcript independently", child)
@@ -450,7 +452,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         # Keep this process's Library-only revocation test independent of any
         # borrowed Conversation. The final relaunch takes the reconnect action.
         press(mac, child, "Dismiss")
-        host(HOST, in_library=True)
+        browse_as_reader()
         press(mac, child, f"Manage {REMOTE}")
         wait(lambda: contains(mac, "Browsing only on this host.")
              and contains(mac, "This approval cannot view projects or collections.")
@@ -482,7 +484,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         )
         capture("revoked-manage-session")
         press(mac, child, "Close session settings")
-        host(HOST, in_library=True)
+        browse_as_reader()
         query = "Borrowed host completed operation 1"
         session.set_field(mac, "Search this runtime", "AXTextField", query)
         wait(lambda: session.focused(mac, "Search this runtime", "AXTextField")
@@ -508,7 +510,8 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              and not contains(mac, "Borrowed host completed operation 1."),
              "Back rejects the original retired Library approval", child, timeout=5)
         capture("library-history-retired-approval")
-        open_named_session(readonly=True, in_library=True)
+        browse_as_reader()
+        open_catalog_conversation(readonly=True)
         wait(lambda: contains(mac, "Borrowed host completed operation 2."),
              "the independently owned remote turn completed after app Quit", child, timeout=25)
         assert {path.name for path in daemon_dir.glob("provider-request-*")} == {
