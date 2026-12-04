@@ -1,5 +1,6 @@
 """Checked source and working-copy steps for a single installed Studio run."""
 
+from contextlib import suppress
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -341,10 +342,53 @@ def local_edits(mac, child, output, width, workspace):
     return local
 
 
-def verify_published_runs(mac, child, output, local, wire):
-    from contextlib import suppress
-    from test_canvas import screenshot
+def reveal_dock_action(mac, child, panel, label):
     from test_gallery import element_rect
+
+    with session.retained(mac, mac.wait_find(TITLE, panel, "AXGroup")) as node:
+        left, top, width, height = viewport = element_rect(mac, node)
+    with session.retained(mac, mac.wait_find(TITLE, HOST, "AXGroup")) as status:
+        _, footer_top, _, _ = element_rect(mac, status)
+    if not (width > 0 and height > 0 and top + height <= footer_top + 1):
+        raise RuntimeError(f"{panel} viewport {viewport} exceeds the Studio footer at {footer_top}")
+
+    def action_rect():
+        with session.retained(mac, mac.find(TITLE, label, "AXButton")) as node:
+            return element_rect(mac, node) if node else None
+
+    def visible(rect):
+        x, y, w, h = rect
+        return (w > 0 and h > 0 and left - 1 <= x and x + w <= left + width + 1
+                and top - 1 <= y and y + h <= top + height + 1)
+
+    with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as action:
+        with suppress(RuntimeError):
+            mac.perform(action, "AXScrollToVisible")
+    before = wait(action_rect, f"the {panel} action {label}", child)
+    wheel_delta = None
+    if not visible(before):
+        _, y, _, h = before
+        point = (left + width / 2, top + height / 2)
+        wheel_delta = round(point[1] - (y + h / 2))
+        session.scroll_owned(mac, point, wheel_delta)
+
+    def revealed():
+        rect = action_rect()
+        return rect if rect and visible(rect) else None
+
+    try:
+        action = wait(revealed, f"the fully visible {label} in {panel}", child)
+    except RuntimeError as error:
+        raise RuntimeError(
+            f"{label} bounds {action_rect()} after {before}, {panel} viewport {viewport}, "
+            f"Studio footer starts at {footer_top}"
+        ) from error
+    return {"viewport": viewport, "footerTop": footer_top, "before": before, "action": action,
+            "wheelDelta": wheel_delta}
+
+
+def verify_published_runs(mac, child, output, local, wire):
+    from test_canvas import screenshot
     from test_macos_text_selection import Selection, utf16
 
     word = "Imported"
@@ -386,34 +430,11 @@ def verify_published_runs(mac, child, output, local, wire):
     assert fixture != check and execution["route"] == checked["route"]
 
     wait(lambda: session.enabled_button(mac, "View trace"), "the Fixture result action", child)
-    with session.retained(mac, mac.wait_find(TITLE, "View trace", "AXButton")) as action:
-        with suppress(RuntimeError):
-            mac.perform(action, "AXScrollToVisible")
-    # The compact dock has its own scroll viewport below the fixed tab strip.
-    with session.retained(mac, mac.window(TITLE)) as window:
-        x, y, width, height = element_rect(mac, window)
-    with session.retained(mac, mac.wait_find(TITLE, "Hide developer panel", "AXButton")) as toggle:
-        _, top, _, toggle_height = element_rect(mac, toggle)
-    dock_top = top + toggle_height
-    dock_bottom = y + height - (26 if width <= 660 else 28)
-    scroll_point = (x + width / 2, (dock_top + dock_bottom) / 2)
-
-    def visible_trace_action():
-        with session.retained(mac, mac.find(TITLE, "View trace", "AXButton")) as action:
-            if not action:
-                return False
-            _, top, _, height = element_rect(mac, action)
-        return dock_top <= top and top + height <= dock_bottom and height >= 24
-
-    for _ in range(5):
-        if visible_trace_action():
-            break
-        session.scroll_owned(mac, scroll_point, -80)
-    wait(visible_trace_action, "the revealed Fixture action inside the developer dock", child)
+    fixture_action = reveal_dock_action(mac, child, "Testing results and controls", "View trace")
     wait(lambda: testing.receipt_row(mac, basis, command=fixture) == fixture and find(mac, "Passed"),
          "the separate matching native Fixture result", child)
     screenshot(mac, output / "fixture-result.png", title=TITLE)
-    library.press(mac, child, "View trace")
+    library.pointer_press(mac, child, "View trace")
     badge = sha256(fixture.encode("utf-8")).hexdigest()[:8]
     label = f"{badge} · Fixture · {basis[:8]}"
 
@@ -431,6 +452,7 @@ def verify_published_runs(mac, child, output, local, wire):
             break
         if page_number == 8 or not session.enabled_button(mac, "Next trace page"):
             raise RuntimeError("The actual Fixture trace did not expose an authored Project site")
+        reveal_dock_action(mac, child, "Trace events and controls", "Next trace page")
         library.press(mac, child, "Next trace page")
     site = sites[0]
     saved_file = local / publication.ROOT
@@ -439,6 +461,7 @@ def verify_published_runs(mac, child, output, local, wire):
     assert 0 <= site["start_byte"] < site["end_byte"] <= len(saved)
     source_label = f"{saved_file.name}:{site['start_line']}:{site['start_column'] + 1}"
     previous_reads = len(wire.reports(SOURCE_READ))
+    source_action = reveal_dock_action(mac, child, "Trace events and controls", source_label)
     library.press(mac, child, source_label)
     wait(lambda: find(mac, "Captured source") and session.enabled_button(mac, "Done"),
          "exact read-only captured source while newer bytes remain in the editor", child)
@@ -460,7 +483,8 @@ def verify_published_runs(mac, child, output, local, wire):
     assert saved_file.read_bytes() == saved
     assert overlay != site["digest"]
     return {"check": check, "fixture": fixture, "basis": basis, "overlaySha256": overlay,
-            "overlaySelection": overlay_selection, "fixtureTrace": wire_trace, "exactSource": site}
+            "overlaySelection": overlay_selection, "fixtureTrace": wire_trace, "exactSource": site,
+            "fixtureActionGeometry": fixture_action, "sourceActionGeometry": source_action}
 
 
 def reconnect(mac, child, output, set_online, pins, pin, *, cut_link):
