@@ -47,23 +47,23 @@ let project_site t location =
   Site.project (Snapshot.sources t.snapshot) location ~projection:t.sites ~budget:t.budget
 ;;
 
-let display t root ~kind =
+let render_display types root ~kind ~budget =
   let open Result.Let_syntax in
   let allowance =
-    Int.min (Budget.remaining_labels t.budget) Wire.Limits.max_display_bytes
+    Int.min (Budget.remaining_labels budget) Wire.Limits.max_display_bytes
   in
   let%bind rendered =
     Display.Session.render
-      (Budget.display_session t.budget)
+      (Budget.display_session budget)
       ~max_bytes:allowance
-      (Snapshot.types t.snapshot)
+      types
       ~root
       ~kind
-      ~checkpoint:(checkpoint t)
+      ~checkpoint:(fun () -> Budget.checkpoint budget)
     |> Result.map_error ~f:(fun error -> Error.Display error)
   in
   let text = Display.text rendered in
-  Budget.charge_display t.budget text;
+  Budget.charge_display budget text;
   let kind =
     match Display.kind rendered with
     | Type -> Wire.Query.Display.Type
@@ -77,6 +77,10 @@ let display t root ~kind =
       Truncated `Work_limit
   in
   Wire.Query.Display.create ~format:Chatml_display_v1 ~kind ~completeness ~text |> wire
+;;
+
+let display t root ~kind =
+  render_display (Snapshot.types t.snapshot) root ~kind ~budget:t.budget
 ;;
 
 let maybe_display t root ~kind =

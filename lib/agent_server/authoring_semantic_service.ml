@@ -498,6 +498,7 @@ let query t ~actor ~connection request =
   let feature : Owner.Selected_feature.t =
     match Analysis.Query.Request.kind request with
     | Navigate _ -> Binding_navigation
+    | Check_configured_exports -> Configured_exports
     | _ -> Semantic
   in
   let final_check = ref (fun () -> Ok ()) in
@@ -534,6 +535,7 @@ let query t ~actor ~connection request =
             ~max_document_body_bytes:t.limits.max_document_bundle_bytes
             ~limits:t.query_limits
             ~navigation_pages:t.navigation_pages
+            ~env:t.env
             request
             ~checkpoint:query_checkpoint
         in

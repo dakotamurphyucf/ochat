@@ -658,6 +658,34 @@ let candidates t context ~namespace ~limits ~checkpoint =
     page limits items ~checkpoint)
 ;;
 
+type configured_root =
+  | Admitted_root of Prepared.Module_id.t
+  | Shadowed_root
+  | No_configured_root
+
+let configured_root t context ~name ~limits ~checkpoint =
+  Query.run limits ~checkpoint ~f:(fun ~checkpoint ->
+    check_context t context;
+    let rec shadowed context =
+      checkpoint ();
+      match t.contexts.(context.Context.index).transition with
+      | Root -> false
+      | Enter parent -> shadowed parent
+      | Join { values; types = _ } -> Option.exists values ~f:shadowed
+      | Define { parent; namespace; binding } ->
+        (Namespace.equal namespace Value
+         && Query.compare_string name binding.Binding.name ~checkpoint = 0)
+        || shadowed parent
+    in
+    match
+      Prepared.find_scope t.prepared context.source
+      |> Option.bind ~f:(fun scope -> Prepared.Scope.find scope ~name)
+    with
+    | None -> No_configured_root
+    | Some _ when shadowed context -> Shadowed_root
+    | Some binding -> Admitted_root binding.module_id)
+;;
+
 let configured_modules t context ~limits ~checkpoint =
   Query.run limits ~checkpoint ~f:(fun ~checkpoint ->
     check_context t context;

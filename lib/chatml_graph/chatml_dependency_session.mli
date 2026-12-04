@@ -152,6 +152,30 @@ val run
         -> ('checked, Chatml_diagnostic.t) Result.t)
   -> ('checked t, Chatml_diagnostic.t) Result.t
 
+module Configured_root : sig
+  (** Check one admitted catalog definition and its actual dependencies
+      without checking the Project entry. Uses the same canonical checker
+      callbacks as [run]. This result stays in the compiler domain. *)
+  type error =
+    | Unknown_root
+    | Resource_limit
+    | Failed_check of Chatml_diagnostic.t
+
+  val check
+    :  Prepared.t
+    -> root:Prepared.Module_id.t
+    -> limits:Roots.Limits.t
+    -> checkpoint:(unit -> unit)
+    -> check:
+         (Unit.t
+          -> require:
+               (source:Lookup.t
+                -> Reference.t
+                -> ('checked, Chatml_diagnostic.t) Result.t)
+          -> ('checked, Chatml_diagnostic.t) Result.t)
+    -> ('checked t, error) Result.t
+end
+
 val graph : 'checked t -> Chatml_dependency_graph.t
 val entry : 'checked t -> 'checked
 val checked : 'checked t -> Prepared.Module_id.t -> 'checked option

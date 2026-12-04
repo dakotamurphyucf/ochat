@@ -292,6 +292,19 @@ val candidates
   -> checkpoint:(unit -> unit)
   -> (Binding.t page, Error.t) Result.t
 
+type configured_root =
+  | Admitted_root of Prepared.Module_id.t
+  | Shadowed_root
+  | No_configured_root
+
+val configured_root
+  :  t
+  -> Context.t
+  -> name:string
+  -> limits:Query_limits.t
+  -> checkpoint:(unit -> unit)
+  -> (configured_root, Error.t) Result.t
+
 val configured_modules
   :  t
   -> Context.t

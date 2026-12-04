@@ -32,6 +32,7 @@ module Features : sig
   val semantic : string
 
   val binding_navigation : string
+  val configured_exports : string
 
   (** Optional checked member repairs on Analyze responses. Also requires
       the ordinary semantic feature; selection alone grants no source access. *)

@@ -418,6 +418,46 @@ module Provisional : sig
   val snapshot : t -> Snapshot.t
 end
 
+module Configured_exports : sig
+  val max_members : int
+
+  (** Checked public value members of one configured root, separate from the
+      checked prefix snapshot. No source edit, initializer, or runtime authority
+      is derived. Each name and signature root comes from the real restricted
+      public module after checking the selected admitted implementation,
+      companion, and needed dependencies. *)
+  type t =
+    | Members of
+        { members : (string * Frozen.Id.t) list
+        ; types : Frozen.t
+        ; truncated : bool
+        }
+    | Unavailable
+    | Shadowed
+    | Unchecked
+
+  type error =
+    | Evidence_mismatch
+    | Resource_limit
+
+  (** Require the exact full Prepared capture and selected implementation of the
+      prefix. Prove a direct qualifier at the actual caret, using the recorded
+      end-of-prefix scope and the production lexer on the source tail. Scope
+      uncertainty is Unavailable. Bounds cover one bounded module traversal,
+      scope proof and projection; input/wall admission remains with the joined
+      compiler worker. *)
+  val check
+    :  Provisional.t
+    -> Prepared.t
+    -> full_source:Captured.t
+    -> cursor_byte:int
+    -> max_items:int
+    -> contract:Contract.t
+    -> max_dependency_depth:int
+    -> checkpoint:(unit -> unit)
+    -> (t, error) Result.t
+end
+
 module Prefix : sig
   type unavailable =
     | No_complete_statement

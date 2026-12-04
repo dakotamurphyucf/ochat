@@ -327,3 +327,98 @@ let%test_unit "foreign-source metadata rows consume bounded work and cancellatio
   | _ -> failwith "metadata cancellation published facts"
   | exception actual -> assert (phys_equal actual expected)
 ;;
+
+let%test_unit "first-use configured exports check only the selected public interface" =
+  let module Exports = A.Configured_exports in
+  let contract = H.contract () in
+  let source ?(nested = false) ?(broken = false) body =
+    let full = "let marker = 1;; " ^ body in
+    let interface = "val first : int;; val second : int" in
+    let catalog =
+      "let private_value = 1 / 0;; let first = Helper.value;; let second = 2"
+    in
+    let interface =
+      if nested
+      then interface ^ ";; module Nested : sig val item : int end"
+      else interface
+    in
+    let catalog =
+      if broken
+      then "let first ="
+      else if nested
+      then catalog ^ ";; module Nested = struct let item = 3 end"
+      else catalog
+    in
+    H.input
+      contract
+      ~interfaces:[ "catalog.chatml", interface, [] ]
+      [ ( "entry.chatml"
+        , full
+        , [ "Catalog", "catalog.chatml"; "Other_name", "catalog.chatml" ] )
+      ; "catalog.chatml", catalog, [ "Helper", "helper.chatml" ]
+      ; "helper.chatml", "let value = 3", []
+      ; "unused.chatml", "let broken =", []
+      ]
+  in
+  let check ?(max_items = 8) ?(depth = 16) input =
+    let full_source = H.source input "entry.chatml" in
+    let cursor_byte = S.byte_length full_source in
+    let prefix =
+      match provisional contract input "entry.chatml" cursor_byte with
+      | Ok (Provisional prefix) -> prefix
+      | _ -> failwith "first-use fixture did not produce a checked prefix"
+    in
+    Exports.check
+      prefix
+      input
+      ~full_source
+      ~cursor_byte
+      ~max_items
+      ~contract
+      ~max_dependency_depth:depth
+      ~checkpoint:H.checkpoint
+  in
+  (* No configured module was used by the checked prefix. The selected
+     implementation contains an eager division by zero and a private binding.
+     The only needed dependency supplies the type of the public member. *)
+  let input = source "let main x = Catalog." in
+  (match check input with
+   | Ok (Members { members; types; truncated = false }) ->
+     [%test_eq: string list] (List.map members ~f:fst) [ "first"; "second" ];
+     List.iter members ~f:(fun (_, root) ->
+       match A.Frozen.find types root with
+       | Some Int -> ()
+       | _ -> failwith "expected the actual checked int signature")
+   | _ -> failwith "first-use public exports were unavailable");
+  (match check ~max_items:1 input with
+   | Ok (Members { members = [ ("first", _) ]; truncated = true; _ }) -> ()
+   | _ -> failwith "item bound lost stable truncation");
+  (match check (source "let main x = Other_name.se") with
+   | Ok (Members { members = [ ("second", _) ]; truncated = false; _ }) -> ()
+   | _ -> failwith "alias or exact member prefix lost");
+  (match check (source ~nested:true "let main x = Catalog.Ne") with
+   | Ok (Members { members = [ ("Nested", _) ]; truncated = false; _ }) -> ()
+   | _ -> failwith "uppercase public nested module prefix lost");
+  (match check (source ~broken:true "let main x = Catalog.") with
+   | Ok Unchecked -> ()
+   | _ -> failwith "an admitted module with a failed check was not distinguished");
+  (match check ~depth:1 input with
+   | Error Resource_limit -> ()
+   | _ -> failwith "required dependency exceeded the finite depth");
+  (match
+     check (source "module Catalog = struct let local = 4 end;; let main x = Catalog.")
+   with
+   | Ok Shadowed -> ()
+   | _ -> failwith "complete lexical binding was ignored");
+  (match
+     check
+       (source
+          "module Outer = struct module Catalog = struct let local = 4 end;; let use x = \
+           Catalog.")
+   with
+   | Ok Unavailable -> ()
+   | _ -> failwith "unfinished module scope returned unrelated configured exports");
+  match check (source "let main x = Other_name.Sub.") with
+  | Ok Unavailable -> ()
+  | _ -> failwith "nested qualifier was treated as a direct configured alias"
+;;

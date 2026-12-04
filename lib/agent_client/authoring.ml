@@ -484,6 +484,8 @@ let query_semantics t (request : P.Analysis.Query.Request.t) =
       match P.Analysis.Query.Request.kind request with
       | Navigate _ ->
         Authoring_connection.require_feature t.endpoint P.Features.binding_navigation
+      | Check_configured_exports ->
+        Authoring_connection.require_feature t.endpoint P.Features.configured_exports
       | _ -> Ok ()
     in
     let%bind () = require_current t expected in

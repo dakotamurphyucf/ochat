@@ -3,6 +3,8 @@ open Core
 module Limits : sig
   type t
 
+  val max_items : t -> int
+
   val create
     :  max_items:int
     -> max_member_depth:int
@@ -31,6 +33,7 @@ val member_edge : t -> bool
 val item : t -> bool
 val remaining_labels : t -> int
 val display_session : t -> Chatml_type_display.Session.session
+val charge_bytes : t -> int -> unit
 val charge_display : t -> string -> unit
 val equal_string : t -> string -> string -> bool
 val equal_source_id : t -> Chatml_source.Id.t -> Chatml_source.Id.t -> bool

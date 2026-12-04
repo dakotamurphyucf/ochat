@@ -55,6 +55,7 @@ module Traversal = struct
     { input : Prepared.t
     ; checkpoint : unit -> unit
     ; limits : limits
+    ; report_limit : unit -> unit
     ; completed :
         (Prepared.Module_id.t, 'checked, Prepared.Module_id.comparator_witness) Map.t ref
     ; checked_count : int ref
@@ -65,6 +66,7 @@ module Traversal = struct
     }
 
   let create
+        ?(report_limit = ignore)
         input
         ~limits
         ~checkpoint
@@ -77,6 +79,7 @@ module Traversal = struct
     { input
     ; checkpoint
     ; limits
+    ; report_limit
     ; completed = ref completed
     ; checked_count = ref checked_count
     ; order_rev = ref order_rev
@@ -174,6 +177,11 @@ module Traversal = struct
     error ?site:incoming ~related message
   ;;
 
+  let limit_error t ?site message =
+    t.report_limit ();
+    error ?site message
+  ;;
+
   let rec visit t ~check active ~depth incoming id =
     t.checkpoint ();
     match Map.find !(t.completed) id with
@@ -185,12 +193,13 @@ module Traversal = struct
           Prepared.Module_id.equal id owner)
       then cycle t active incoming id
       else if depth >= t.limits.max_dependency_depth
-      then error ?site:incoming "Configured module dependency depth limit exceeded"
+      then
+        limit_error t ?site:incoming "Configured module dependency depth limit exceeded"
       else if
         Option.exists t.limits.max_checked_modules ~f:(fun limit ->
           let completed = !(t.checked_count) in
           completed >= limit || depth >= limit - completed)
-      then error ?site:incoming "Configured module check limit exceeded"
+      then limit_error t ?site:incoming "Configured module check limit exceeded"
       else
         let open Result.Let_syntax in
         let%bind unit = create_unit t id in
@@ -199,7 +208,7 @@ module Traversal = struct
           let%bind () = validate t unit ~source reference in
           let site = Reference.site reference in
           if Option.exists t.limits.max_edges ~f:(fun limit -> !(t.edge_count) >= limit)
-          then error ~site "Configured module reference limit exceeded"
+          then limit_error t ~site "Configured module reference limit exceeded"
           else (
             let%bind dependency =
               visit
@@ -213,7 +222,7 @@ module Traversal = struct
             t.checkpoint ();
             (* The nested visit may itself have consumed the last edge slot. *)
             if Option.exists t.limits.max_edges ~f:(fun limit -> !(t.edge_count) >= limit)
-            then error ~site "Configured module reference limit exceeded"
+            then limit_error t ~site "Configured module reference limit exceeded"
             else (
               t.edges_rev := Graph.Edge.of_reference reference :: !(t.edges_rev);
               Int.incr t.edge_count;
@@ -374,33 +383,67 @@ module Roots = struct
   ;;
 end
 
+let run_root ?report_limit input entry_id ~limits ~checkpoint ~check =
+  let open Result.Let_syntax in
+  let state =
+    Traversal.create
+      ?report_limit
+      input
+      ~limits
+      ~checkpoint
+      ~completed:(Map.empty (module Prepared.Module_id))
+      ~checked_count:0
+      ~order_rev:[]
+      ~edges_rev:[]
+      ~edge_count:0
+  in
+  let%bind entry = Traversal.visit state ~check [] ~depth:0 None entry_id in
+  let%bind graph =
+    Graph.create
+      ~input_fingerprint:(Prepared.fingerprint input)
+      ~entry:entry_id
+      ~dependency_order:(List.rev !(state.order_rev))
+      ~edges:!(state.edges_rev)
+      ~checkpoint
+  in
+  checkpoint ();
+  Ok { graph; entry; checked = !(state.completed) }
+;;
+
 let run input ~max_dependency_depth ~checkpoint ~check =
   if max_dependency_depth <= 0
   then error "Dependency depth limit must be positive"
-  else
-    let open Result.Let_syntax in
-    let state =
-      Traversal.create
-        input
-        ~limits:
-          { Traversal.max_checked_modules = None; max_edges = None; max_dependency_depth }
-        ~checkpoint
-        ~completed:(Map.empty (module Prepared.Module_id))
-        ~checked_count:0
-        ~order_rev:[]
-        ~edges_rev:[]
-        ~edge_count:0
+  else (
+    let entry = Prepared.Module_id.of_implementation (Prepared.entry input) in
+    let limits =
+      { Traversal.max_checked_modules = None; max_edges = None; max_dependency_depth }
     in
-    let entry_id = Prepared.Module_id.of_implementation (Prepared.entry input) in
-    let%bind entry = Traversal.visit state ~check [] ~depth:0 None entry_id in
-    let%bind graph =
-      Graph.create
-        ~input_fingerprint:(Prepared.fingerprint input)
-        ~entry:entry_id
-        ~dependency_order:(List.rev !(state.order_rev))
-        ~edges:!(state.edges_rev)
-        ~checkpoint
-    in
-    checkpoint ();
-    Ok { graph; entry; checked = !(state.completed) }
+    run_root input entry ~limits ~checkpoint ~check)
 ;;
+
+module Configured_root = struct
+  type error =
+    | Unknown_root
+    | Resource_limit
+    | Failed_check of Diagnostic.t
+
+  exception Limit
+
+  let check input ~root ~limits ~checkpoint ~check =
+    checkpoint ();
+    if Option.is_none (Prepared.find_definition input root)
+    then Error Unknown_root
+    else (
+      try
+        run_root
+          input
+          root
+          ~report_limit:(fun () -> raise_notrace Limit)
+          ~limits
+          ~checkpoint
+          ~check
+        |> Result.map_error ~f:(fun diagnostic -> Failed_check diagnostic)
+      with
+      | Limit -> Error Resource_limit)
+  ;;
+end

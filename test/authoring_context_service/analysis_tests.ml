@@ -312,7 +312,10 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
         Option.some_if !allowed selected)
   in
   let semantic_extensions =
-    [ Features.binding_navigation; Features.diagnostic_repairs ]
+    [ Features.binding_navigation
+    ; Features.diagnostic_repairs
+    ; Features.configured_exports
+    ]
   in
   let core_and_semantic = [ Features.core; Features.semantic ] in
   let initialize connection ~features ~expected =
@@ -329,6 +332,143 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
       (List.filter (core_and_semantic @ semantic_extensions) ~f:has_feature)
       expected
   in
+  let qualify_first_use connection client ~selected =
+    let body = "let seed = 1;; let main input = Imported." in
+    let contents =
+      sprintf {|<script id="s" language="chatml" kind="tool">%s</script>|} body
+    in
+    let context =
+      P.Authoring.Context.Open_request.create_supplied_document
+        ~member:"draft.chatmd"
+        ~default_environment:None
+        ~contents
+      |> Support.protocol_ok
+      |> Client.open_context client
+      |> Support.protocol_ok
+    in
+    let source =
+      match P.Authoring.Context.basis context with
+      | Document { source; _ } -> source
+      | Project _ -> failwith "authoring fixture did not open the document"
+    in
+    let context = P.Authoring.Context.Expected.of_view context in
+    let caret = String.substr_index_exn contents ~pattern:"Imported." + 9 in
+    let prefix =
+      A.Prefix.Request.create
+        ~context
+        ~target:(A.Target.selected_script "s" |> Support.protocol_ok)
+        ~source
+        ~cursor_byte:caret
+      |> Support.protocol_ok
+      |> Client.analyze_prefix client
+      |> Support.protocol_ok
+    in
+    let provisional =
+      match prefix with
+      | Provisional provisional -> provisional
+      | Unavailable { reason; _ } ->
+        failwith (Sexp.to_string_hum (A.Prefix.sexp_of_unavailable reason))
+    in
+    let native = A.Prefix.full_source provisional in
+    let byte_offset = A.Prefix.cursor_byte provisional in
+    let make_query ~source ~byte_offset =
+      Q.Request.create
+        ~evidence:(Provisional provisional)
+        ~source
+        ~byte_offset
+        ~kind:Check_configured_exports
+        ~max_items:1
+    in
+    let expect_error code = function
+      | Error error -> [%test_eq: P.Error.code] error.code code
+      | Ok _ -> failwith "unexpected configured-export success"
+    in
+    expect_error
+      Invalid_request
+      (make_query ~source:native ~byte_offset:(byte_offset - 1));
+    expect_error
+      Invalid_request
+      (make_query ~source:(A.Prefix.prefix_source provisional) ~byte_offset);
+    let request =
+      make_query ~source:native ~byte_offset
+      |> Support.protocol_ok
+      |> Q.Request.to_json
+      |> Q.Request.of_json
+      |> Support.protocol_ok
+    in
+    if selected
+    then (
+      let member =
+        let result =
+          Client.query_semantics client request
+          |> Support.protocol_ok
+          |> Q.to_json
+          |> Q.of_json
+          |> Support.protocol_ok
+        in
+        assert (Q.Request.equal (Q.request result) request);
+        match Q.payload result with
+        | Configured_exports_result
+            (Checked_members { items = [ member ]; truncated = false }) -> member
+        | _ -> failwith "first use did not return the checked public import"
+      in
+      [%test_eq: string] member.name "value";
+      [%test_eq: string] (Q.Display.text member.signature) "int";
+      let with_name name =
+        Q.create
+          ~request
+          ~payload:
+            (Configured_exports_result
+               (Checked_members { items = [ { member with name } ]; truncated = false }))
+      in
+      List.iter [ "_"; "let"; "bad.name"; "bad\nname"; "@member"; "café" ] ~f:(fun name ->
+        expect_error Invalid_request (with_name name));
+      ignore (with_name "Upper_module" |> Support.protocol_ok : Q.t);
+      Exn.protect
+        ~finally:(fun () -> allowed := true)
+        ~f:(fun () ->
+          allowed := false;
+          match Client.query_semantics client request with
+          | Error error ->
+            [%test_eq: P.Authoring.Failure.reason]
+              (P.Authoring.Failure.classify error)
+              Environment_unavailable
+          | Ok _ -> failwith "revoked script selection disclosed exports");
+      let expected =
+        P.Authoring.Document.Version_request.create
+          ~context
+          ~source_id:(P.Authoring.Source.id source)
+        |> Support.protocol_ok
+        |> Client.document_version client
+        |> Support.protocol_ok
+      in
+      P.Authoring.Document.Replace_request.create
+        ~expected
+        ~next_editor_revision:1
+        ~contents:
+          (String.substr_replace_first contents ~pattern:"seed = 1" ~with_:"seed = 2")
+      |> Support.protocol_ok
+      |> Client.replace_document client
+      |> Support.protocol_ok
+      |> ignore;
+      (match Client.query_semantics client request with
+       | Error error ->
+         [%test_eq: P.Authoring.Failure.reason]
+           (P.Authoring.Failure.classify error)
+           Stale_context
+       | Ok _ -> failwith "edited source reused its previous export query");
+      print_endline
+        "first-use public exports were exact and invalidated by authority and edit")
+    else (
+      expect_error Incompatible_protocol (Client.query_semantics client request);
+      expect_error
+        Method_not_found
+        (Agent_client.Connection.request_without_history
+           connection
+           (Authoring (Query request)));
+      print_endline
+        "unselected configured exports were unavailable; checked prefix worked")
+  in
   let qualify connection ~navigation_selected =
     let features =
       if navigation_selected
@@ -337,6 +477,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
     in
     initialize connection ~features ~expected:features;
     let client = Client.create connection |> Support.protocol_ok in
+    qualify_first_use connection client ~selected:navigation_selected;
     let context =
       P.Authoring.Context.Open_request.create_supplied_document
         ~member:"draft.chatmd"
@@ -539,7 +680,9 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
                   qualify connection ~navigation_selected))))));
   [%expect
     {|
+    unselected configured exports were unavailable; checked prefix worked
     unselected navigation was unavailable; References worked
+    first-use public exports were exact and invalidated by authority and edit
     selected navigation preserved declarations and current authority
     |}]
 ;;

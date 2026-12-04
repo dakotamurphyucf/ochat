@@ -108,6 +108,24 @@ module Provisional : sig
   val parsed : t -> Parsed.t list
 end
 
+module Configured_exports : sig
+  (** Static one-root checking. The compiler caller must freeze the restricted
+      public exports before returning from its worker. No executable
+      entrypoint, runtime module registry, or initializer is produced. *)
+  type error =
+    | Unknown_root
+    | Resource_limit
+    | Failed_check of Failure.t
+
+  val check
+    :  Prepared.t
+    -> root:Prepared.Module_id.t
+    -> contract:Contract.t
+    -> limits:Session.Roots.Limits.t
+    -> checkpoint:(unit -> unit)
+    -> (Check.Public_module.t, error) Result.t
+end
+
 val graph : t -> Graph.t
 val entry : t -> Unit.t
 val checked : t -> Prepared.Module_id.t -> Unit.t option

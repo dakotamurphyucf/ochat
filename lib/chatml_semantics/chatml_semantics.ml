@@ -36,6 +36,186 @@ module Provisional = struct
   let snapshot t = t.snapshot
 end
 
+module Configured_exports = struct
+  let max_members = 128
+
+  type t =
+    | Members of
+        { members : (string * Frozen.Id.t) list
+        ; types : Frozen.t
+        ; truncated : bool
+        }
+    | Unavailable
+    | Shadowed
+    | Unchecked
+
+  type error =
+    | Evidence_mismatch
+    | Resource_limit
+
+  let project exports ~prefix ~max_items ~charge ~checkpoint =
+    let open Result.Let_syntax in
+    match Driver.Check.Public_module.value_scheme exports with
+    | Module (Row (fields, Empty_row)) ->
+      let fields =
+        Map.to_sequence fields
+        |> Sequence.filter ~f:(fun (name, _) ->
+          charge (String.length name);
+          String.is_prefix name ~prefix)
+        |> (fun matches -> Sequence.take matches (max_items + 1))
+        |> Sequence.to_list
+      in
+      let truncated = List.length fields > max_items in
+      let fields = List.take fields max_items in
+      let%bind () =
+        if List.exists fields ~f:(fun (name, _) -> String.length name > 256)
+        then Error Resource_limit
+        else Ok ()
+      in
+      let groups =
+        List.map fields ~f:(fun (_, scheme) -> Frozen.Input_group.create [ scheme ])
+      in
+      let limits =
+        Frozen.Limits.create ~max_nodes:4096 ~max_edges:8192 ~max_label_bytes:65536
+        |> Or_error.ok_exn
+      in
+      let%map types =
+        Frozen.freeze groups ~limits ~checkpoint
+        |> Result.map_error ~f:(fun _ -> Resource_limit)
+      in
+      let members =
+        List.map2_exn fields (Frozen.roots types) ~f:(fun (name, _) -> function
+          | [ root ] -> name, root
+          | _ -> assert false)
+      in
+      Members { members; types; truncated }
+    | _ -> Ok Unchecked
+  ;;
+
+  exception Work_limit
+
+  let check
+        (prefix : Provisional.t)
+        prepared
+        ~full_source
+        ~cursor_byte
+        ~max_items
+        ~contract
+        ~max_dependency_depth
+        ~checkpoint
+    =
+    let open Result.Let_syntax in
+    let remaining = ref 150_000 in
+    let charge amount =
+      checkpoint ();
+      if amount > !remaining then raise_notrace Work_limit;
+      remaining := !remaining - amount
+    in
+    let poll () = charge 1 in
+    let scope_limits =
+      Snapshot.Query_limits.create ~max_results:2 ~max_work_steps:150_000
+      |> Or_error.ok_exn
+    in
+    let query_error = function
+      | Snapshot.Error.Query_work_limit -> Resource_limit
+      | _ -> Evidence_mismatch
+    in
+    try
+      if max_items <= 0 || max_items > max_members || max_dependency_depth <= 0
+      then Error Resource_limit
+      else if
+        (not
+           (Captured.Digest.equal
+              prefix.full_input_fingerprint
+              (Prepared.fingerprint prepared)
+            && Captured.Digest.equal
+                 prefix.full_source_digest
+                 (Captured.digest full_source)
+            && Captured.Id.equal prefix.selected_source (Captured.id full_source)))
+        || cursor_byte < prefix.end_byte
+        || cursor_byte > Captured.byte_length full_source
+      then Error Evidence_mismatch
+      else (
+        match
+          Chatml.Chatml_parse.configured_qualifier
+            full_source
+            ~after_byte:prefix.end_byte
+            ~cursor_byte
+            ~charge
+        with
+        | None -> Ok Unavailable
+        | Some (name, member_prefix) ->
+          let snapshot = prefix.snapshot in
+          let%bind prefix_source =
+            List.find (Snapshot.sources snapshot) ~f:(fun source ->
+              poll ();
+              Captured.Id.equal (Captured.id source) prefix.selected_source
+              && Captured.Digest.equal
+                   (Captured.digest source)
+                   prefix.prefix_source_digest)
+            |> Result.of_option ~error:Evidence_mismatch
+          in
+          let%bind location =
+            Captured.locate
+              prefix_source
+              ~start_byte:prefix.end_byte
+              ~end_byte:prefix.end_byte
+              ~checkpoint:poll
+            |> Result.map_error ~f:(fun _ -> Evidence_mismatch)
+          in
+          let%bind point =
+            Snapshot.point snapshot location |> Result.map_error ~f:query_error
+          in
+          let%bind context =
+            Snapshot.context_at snapshot point ~limits:scope_limits ~checkpoint:poll
+            |> Result.map_error ~f:query_error
+          in
+          (match context with
+           | Missing _ | Ambiguous _ -> Ok Unavailable
+           | Selected context ->
+             let%bind root =
+               Snapshot.configured_root
+                 snapshot
+                 context
+                 ~name
+                 ~limits:scope_limits
+                 ~checkpoint:poll
+               |> Result.map_error ~f:query_error
+             in
+             (match root with
+              | No_configured_root -> Ok Unavailable
+              | Shadowed_root -> Ok Shadowed
+              | Admitted_root root ->
+                let limits =
+                  Driver.Session.Roots.Limits.create
+                    ~max_checked_modules:16
+                    ~max_edges:256
+                    ~max_dependency_depth:(Int.min 16 max_dependency_depth)
+                  |> Or_error.ok_exn
+                in
+                (match
+                   Driver.Configured_exports.check
+                     prepared
+                     ~root
+                     ~contract
+                     ~limits
+                     ~checkpoint:poll
+                 with
+                 | Ok exports ->
+                   project
+                     exports
+                     ~prefix:member_prefix
+                     ~max_items
+                     ~charge
+                     ~checkpoint:poll
+                 | Error Unknown_root -> Error Evidence_mismatch
+                 | Error Resource_limit -> Error Resource_limit
+                 | Error (Failed_check _) -> Ok Unchecked))))
+    with
+    | Work_limit -> Error Resource_limit
+  ;;
+end
+
 module Prefix = struct
   type unavailable =
     | No_complete_statement
