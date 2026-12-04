@@ -65,7 +65,7 @@ let read_offer t =
       let state = actor_state entry in
       List.filter_map state.permissions ~f:(fun permission ->
         match permission.state with
-        | Pending when String.equal permission.call_id "permission-call-3" ->
+        | Pending when String.equal permission.tool_name "append_to_file" ->
           let operation = Option.value_exn state.active_operation in
           Some
             (`Object

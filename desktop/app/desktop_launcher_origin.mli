@@ -1,15 +1,20 @@
 open! Core
 open Ochat_desktop_ui
 
+type catalog =
+  | Single of Library_service.Scope.t * Agent_protocol.Session.List_request.t
+  | All_hosts of Library_aggregate.Search.scope
+
 type t =
-  { authority : Library_service.Scope.t
-  ; query : Agent_protocol.Session.List_request.t
+  { catalog : catalog
   ; more :
       Agent_protocol.Search_term.t
       -> still_selected:(unit -> bool)
       -> Workbench.context
       -> Workbench.action
   }
+
+val current : catalog -> bool
 
 (** Capture the selected Studio endpoint, working copy, originating session and
     workspace. The returned scope retires when any of its owners changes. *)

@@ -73,16 +73,44 @@ let library_searches t window changes graph =
     graph
 ;;
 
-let library_search_view t searches ~layout ~resources =
-  let editor =
-    Option.bind (Library_browser.id (State.library t)) ~f:(Map.find searches)
+let rollup_searches t window changes graph =
+  let module Id = Workbench.Visit.Id in
+  let module Rollup = Desktop_library_rollup in
+  let scope =
+    Cont.map changes ~f:(fun _ ->
+      match State.last_route t, State.library_visit t, State.rollup_view t with
+      | Library, Some id, Some view -> Map.singleton (module Id) id view
+      | _ -> Map.empty (module Id))
   in
-  let text =
-    Option.value_map
-      (Library_browser.view (State.library t))
-      ~default:""
-      ~f:(fun state -> state.term)
-  in
+  Cont.assoc
+    (module Id)
+    scope
+    ~f:(fun visit view graph ->
+      let open Cont.Let_syntax in
+      let config =
+        let%arr view = view in
+        Text.Config.create
+          ~mode:Single_line
+          ~label:
+            (if Rollup.equal_view view Attention
+             then "Search pending requests"
+             else "Search all hosts")
+          ~placeholder:"Find a session…"
+          ~submit_on_enter:true
+          ()
+        |> Or_error.ok_exn
+      in
+      let on_submit =
+        let%arr visit = visit
+        and view = view in
+        fun submission ->
+          State.search_rollup t ~window ~visit view (Text.Submission.text submission)
+      in
+      Input.create window ~config ~on_submit graph)
+    graph
+;;
+
+let search_field editor ~text ~layout ~resources =
   let compact = Float.(Workbench.Layout.content_width layout <= 595.) in
   let height = if compact then 44. else 34. in
   let properties =
@@ -127,6 +155,19 @@ let library_search_view t searches ~layout ~resources =
               ()
           ]
       ])
+;;
+
+let library_search_view t searches ~layout ~resources =
+  let editor =
+    Option.bind (Library_browser.id (State.library t)) ~f:(Map.find searches)
+  in
+  let text =
+    Option.value_map
+      (Library_browser.view (State.library t))
+      ~default:""
+      ~f:(fun state -> state.term)
+  in
+  search_field editor ~text ~layout ~resources
 ;;
 
 let context_button state ~window (context : Workbench.context) =
@@ -451,6 +492,17 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       ~catalog_peers:(State.library_read_peers t)
       ~approval_changed:(fun () -> State.borrowed_profile_changed t)
   in
+  let catalog_changes =
+    let%arr model = changes
+    and peers = Library_read_peers.changes (State.library_read_peers t) in
+    model, peers
+  in
+  Cont.Edge.on_change
+    catalog_changes
+    ~equal:[%equal: int * int]
+    ~callback:
+      (Cont.return (fun _ -> Effect.of_thunk (fun () -> State.catalog_sources_changed t)))
+    graph;
   let selected_local =
     let%arr _revision = changes in
     State.local_host t
@@ -490,6 +542,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let schedule_sheet = Desktop_schedule_sheet.component t ~window ~changes graph in
   let name = name_field t window graph in
   let search = library_searches t window changes graph in
+  let rollup_search = rollup_searches t window changes graph in
   let studio = State.studio t in
   let studio_changes = Desktop_studio.changes studio in
   let studio_files = Studio_file_view.component studio ~window graph in
@@ -517,7 +570,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and editors = editors
     and find_editors = find_editors
     and studio = studio
-    and search = search in
+    and search = search
+    and rollup_search = rollup_search in
     fun ~layout ~resources ->
       let mounted_library (context : Workbench.context) =
         let browser = State.library t in
@@ -528,7 +582,13 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             Library_service.Scope.has_scope authority permission)
         in
         let host_picker =
-          Some (Library_hosts.selector profiles ~select:(State.select_library_host t))
+          Library_hosts.selector
+            profiles
+            ~all_hosts:
+              (Option.some_if (State.has_named_catalog t) (fun () ->
+                 State.select_rollup t ~window context Catalog))
+            ~showing_all:(Option.is_some (State.rollup_view t))
+            ~select:(State.select_library_host t)
         in
         let new_session =
           let authority = Library_browser.authority browser in
@@ -552,8 +612,80 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           | Some (detail, primary, dismiss) ->
             Desktop_route_recovery_view.banner content ~layout ~detail ~primary ~dismiss
         in
-        match Library_browser.host browser with
-        | Some (host_name, local, _) ->
+        match State.rollup_view t, Library_browser.host browser with
+        | Some Catalog, _
+          when Option.is_none (State.local_host t)
+               && List.is_empty (Library_hosts.profiles profiles)
+               && List.is_empty (Library_read_peers.profiles (State.library_read_peers t))
+          ->
+          Session_library.render
+            ~layout
+            ~resources
+            ~workspace
+            ~catalog:(State.catalog t)
+            ~configure:(Some (fun () -> State.configure t ~navigate:context.navigate))
+            ~new_session
+            ~controls:[]
+          |> with_recovery
+        | Some view, _ ->
+          let editor = Map.find rollup_search context.visit_id in
+          let text = (Desktop_library_rollup.presentation (State.rollup t) view).term in
+          let clear_search =
+            Option.map editor ~f:(fun input () ->
+              let open Effect.Let_syntax in
+              let current () =
+                State.library_visit_current t context.visit_id
+                && Option.exists
+                     (State.rollup_view t)
+                     ~f:(Desktop_library_rollup.equal_view view)
+              in
+              let%bind snapshot =
+                Effect.of_thunk (fun () ->
+                  if current () then Input.snapshot input else None)
+              in
+              match snapshot with
+              | None -> Effect.Ignore
+              | Some snapshot ->
+                let%bind result =
+                  Input.replace_if_unchanged input snapshot ~selection:End ~undo:Record ""
+                in
+                (match result with
+                 | Ok _ when current () ->
+                   let%bind () =
+                     State.search_rollup t ~window ~visit:context.visit_id view ""
+                   in
+                   Effect.map (Input.focus input) ~f:ignore
+                 | Ok _ | Error _ -> Effect.Ignore))
+          in
+          Library_rollup_view.render
+            (State.rollup t)
+            view
+            ~layout
+            ~resources
+            ~workspace_name:
+              (match Desktop_library_rollup.workspace (State.rollup t) with
+               | Configured id ->
+                 Some (Agent_protocol.Id.Workspace_definition.to_string id)
+               | Embedded_workspace -> workspace
+               | Authorized_catalog -> None)
+            ~host_picker
+            ~search:(search_field editor ~text ~layout ~resources)
+            ~clear_search
+            ~new_session:(State.new_rollup_session t ~window context view)
+            ~open_row:(State.open_rollup_selection t ~window context view)
+            ~open_match:(State.open_rollup_match t ~window context view)
+            ~view_host:(fun profile ->
+              Effect.bind
+                (Effect.of_thunk (fun () ->
+                   State.library_visit_current t context.visit_id
+                   && Workbench.Route.equal (State.last_route t) Library))
+                ~f:(fun current ->
+                  if current
+                  then Desktop_hosts.review_saved hosts profile ~navigate:context.navigate
+                  else Effect.Ignore))
+            ~show_all:(fun () -> State.select_rollup t ~window context Catalog)
+          |> with_recovery
+        | None, Some (host_name, local, _) ->
           let can_open = local || allow View_session_transcript in
           let can_create =
             local
@@ -572,7 +704,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~layout
             ~host_name
             ~explicit_host:(Library_hosts.has_explicit_selection profiles)
-            ~host_picker
+            ~host_picker:(Some host_picker)
             ~search:(library_search_view t search ~layout ~resources)
             ~new_session:(if can_create then new_session else None)
             ~open_session:(if can_open then open_session else None)
@@ -589,7 +721,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~organize:(Some organizer)
           |> Option.value_exn
           |> with_recovery
-        | None ->
+        | None, None ->
           Session_library.render
             ~layout
             ~resources
@@ -600,7 +732,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~controls:
               (if List.is_empty (Library_hosts.profiles profiles)
                then []
-               else Option.to_list host_picker)
+               else [ host_picker ])
           |> with_recovery
       in
       let library (context : Workbench.context) =
@@ -842,9 +974,21 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       ~open_admitted:(State.open_admitted_selection t ~window)
       graph
   in
+  let attention =
+    let%arr _revision = changes
+    and _catalog = catalog_changes in
+    fun ~resources (context : Workbench.context) ->
+      Option.map (State.attention_badge t context.route) ~f:(fun value ->
+        Library_rollup_view.attention_control
+          ~compact:(Workbench.Layout.compact context.layout)
+          ~resources
+          value
+          (fun () -> State.select_rollup t ~window context Attention))
+  in
   Workbench.component
     ~launcher_search
     ~launcher_actions
+    ~attention
     ~studio_expanded:(Cont.map studio ~f:(fun studio -> studio.repl_expanded))
     ~app
     ~window

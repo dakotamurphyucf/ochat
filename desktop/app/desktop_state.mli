@@ -53,6 +53,45 @@ val cold_studio_origin
 
 val library : t -> Library_browser.t
 val library_visit_current : t -> Workbench.Visit.Id.t -> bool
+val library_visit : t -> Workbench.Visit.Id.t option
+val rollup : t -> Desktop_library_rollup.t
+val rollup_view : t -> Desktop_library_rollup.view option
+val has_named_catalog : t -> bool
+val catalog_sources_changed : t -> unit
+val attention_badge : t -> Workbench.Route.t -> Library_aggregate.count option
+
+val select_rollup
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Workbench.context
+  -> Desktop_library_rollup.view
+  -> Workbench.action
+
+val open_rollup_selection
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Workbench.context
+  -> Desktop_library_rollup.view
+  -> Library_aggregate.row
+  -> review:bool
+  -> Workbench.action
+
+val open_rollup_match
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Workbench.context
+  -> Desktop_library_rollup.view
+  -> Library_aggregate.Search.item
+  -> Workbench.action
+
+val search_rollup
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> visit:Workbench.Visit.Id.t
+  -> Desktop_library_rollup.view
+  -> string
+  -> Workbench.action
+
 val sidebar : t -> Desktop_sidebar.t
 val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action
 val organizer : t -> Library_organizer.t
@@ -114,6 +153,13 @@ val new_session
   -> authority:Library_service.Scope.t option
   -> navigate:(Workbench.Route.t -> Workbench.action)
   -> Workbench.action
+
+val new_rollup_session
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Workbench.context
+  -> Desktop_library_rollup.view
+  -> (unit -> Workbench.action) option
 
 (** Offer the standard chooser from the current receipt's exact conversation
     origin. The callback rechecks this mounted window, session and authority. *)

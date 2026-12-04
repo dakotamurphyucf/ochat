@@ -163,16 +163,22 @@ let authority t profile ~current =
     ~connect
 ;;
 
-let selector t ~select =
+let selector t ~all_hosts ~showing_all ~select =
   let open Gpuio in
   let id name = Choice.Id.of_string name |> Or_error.ok_exn in
   let local = id "embedded" in
+  let all = id "all-hosts" in
   let named name = id ("named:" ^ name) in
   let items =
-    (local, ("This Mac", This_mac))
+    (local, ("This Mac", fun () -> select This_mac))
     :: List.map t.rows ~f:(fun profile ->
       let name = Profile.name profile in
-      named name, (name, Named profile))
+      named name, (name, fun () -> select (Named profile)))
+  in
+  let items =
+    Option.to_list
+      (Option.map all_hosts ~f:(fun open_all -> all, ("All hosts", open_all)))
+    @ items
   in
   let options =
     List.map items ~f:(fun (id, (label, _)) ->
@@ -181,18 +187,21 @@ let selector t ~select =
     |> Or_error.ok_exn
   in
   let selected =
-    match selection t with
-    | This_mac -> Some local
-    | Named profile ->
-      Option.some_if
-        ((not t.reselect)
-         && List.exists t.rows ~f:(fun row ->
-           Result.equal
-             Bool.equal
-             (fun _ _ -> false)
-             (Profile.same_approval profile row)
-             (Ok true)))
-        (named (Profile.name profile))
+    if showing_all && Option.is_some all_hosts
+    then Some all
+    else (
+      match selection t with
+      | This_mac -> Some local
+      | Named profile ->
+        Option.some_if
+          ((not t.reselect)
+           && List.exists t.rows ~f:(fun row ->
+             Result.equal
+               Bool.equal
+               (fun _ _ -> false)
+               (Profile.same_approval profile row)
+               (Ok true)))
+          (named (Profile.name profile)))
   in
   let style =
     Style.create_exn
@@ -214,7 +223,7 @@ let selector t ~select =
       (Choice.Config.create ~label:"Runtime host" ~options ~selected () |> Or_error.ok_exn)
     ~on_select:(fun id ->
       match List.Assoc.find items id ~equal:Choice.Id.equal with
-      | Some (_, selection) -> select selection
+      | Some (_, activate) -> activate ()
       | None -> Effect.Ignore)
     ()
 ;;

@@ -6,6 +6,9 @@ module Authority = Library_service.Scope
 module Peers = Library_read_peers
 module Daemon = Agent_server.Daemon
 module Scope = Gpuio_eio.Scope
+module Aggregate = Library_aggregate
+module Search = Aggregate.Search
+module Support = Agent_server_test_support
 
 let ok = function
   | Ok value -> value
@@ -13,6 +16,24 @@ let ok = function
 ;;
 
 let live () = true
+let session_name = "Catalog review from two runtimes"
+
+let seed daemon =
+  let writer =
+    Support.connection daemon (Support.principal_with_id "pri_catalog_fixture")
+  in
+  Exn.protect
+    ~finally:(fun () -> Agent_client.Connection.close writer)
+    ~f:(fun () ->
+      Support.initialize writer;
+      let request = Support.create_request ~key:"all-hosts-catalog-fixture" () in
+      let request =
+        { request with spec = { request.spec with display_name = Some session_name } }
+      in
+      match Agent_client.Connection.request writer (Session_create request) |> ok with
+      | Session_create result -> result.session
+      | _ -> failwith "Expected one synthetic catalog session")
+;;
 
 type host =
   { proposal : Profile.proposal
@@ -115,7 +136,8 @@ let pair store ~env ?previous (host : host) =
   Option.value_exn published.paired
 ;;
 
-let test_peers env sw ~root alpha beta =
+let test_peers env sw ~root alpha beta (a_session : P.Session.t) (b_session : P.Session.t)
+  =
   let home = Some root in
   let store = Profiles.create ~home |> ok in
   let a = pair store ~env alpha in
@@ -173,6 +195,82 @@ let test_peers env sw ~root alpha beta =
       assert (Result.is_error (Library_service.workspaces b_scope workspaces));
       ignore (Library_service.sessions b_scope query |> ok : P.Session_catalog.t P.Page.t);
       assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
+      let sources =
+        [ Aggregate.source (Named a) (Some a_scope)
+        ; Aggregate.source (Named b) (Some b_scope)
+        ]
+      in
+      let catalog =
+        Aggregate.first sources ~workspace:Authorized_catalog ~filter:All
+        |> Aggregate.read
+      in
+      let listing = Aggregate.current catalog in
+      let from profile =
+        List.find_exn listing.rows ~f:(fun row ->
+          String.equal (Aggregate.label row.source) (Profile.name profile))
+      in
+      let a_row = from a
+      and b_row = from b in
+      assert (List.length listing.rows = 2);
+      assert (
+        match listing.total with
+        | Complete 2 -> true
+        | _ -> false);
+      assert (not (P.Session_ref.equal a_row.reference b_row.reference));
+      assert (P.Id.Session.equal a_row.summary.session.id a_session.id);
+      assert (P.Id.Session.equal b_row.summary.session.id b_session.id);
+      assert (
+        String.equal
+          (Option.value_exn a_row.summary.session.spec.display_name)
+          session_name);
+      assert (
+        String.equal
+          (Option.value_exn b_row.summary.session.spec.display_name)
+          session_name);
+      let workspace =
+        Option.value_exn (Library_service.original_workspace_id a_session)
+      in
+      let restricted =
+        Aggregate.first sources ~workspace:(Configured workspace) ~filter:All
+        |> Aggregate.read
+        |> Aggregate.current
+      in
+      assert (
+        match restricted.total with
+        | At_least 1 -> true
+        | _ -> false);
+      assert (
+        List.equal
+          String.equal
+          (List.map restricted.rows ~f:Aggregate.row_key)
+          [ Aggregate.row_key a_row ]);
+      assert (
+        match restricted.unavailable with
+        | [ (source, error) ] ->
+          String.equal (Aggregate.label source) (Profile.name b)
+          && P.Error.equal_code error.code Permission_denied
+        | _ -> false);
+      let term = P.Search_term.create "catalog review" |> ok in
+      let search =
+        Search.capture sources ~workspace:Authorized_catalog ~filter:All ~current:live
+        |> Search.first ~term
+        |> Search.read
+      in
+      let find_result name =
+        List.find_exn (Search.current search).items ~f:(fun item ->
+          String.equal (Search.origin item) name)
+      in
+      assert (List.length (Search.current search).items = 2);
+      let a_result = find_result (Profile.name a)
+      and b_result = find_result (Profile.name b) in
+      assert (
+        P.Session_ref.equal
+          a_row.reference
+          (Launcher_search_results.reference (Search.result a_result)));
+      assert (
+        P.Session_ref.equal
+          b_row.reference
+          (Launcher_search_results.reference (Search.result b_result)));
       let replied, reply = Eio.Promise.create () in
       let released, release = Eio.Promise.create () in
       Eio.Fiber.both
@@ -193,6 +291,18 @@ let test_peers env sw ~root alpha beta =
                Peers.disconnect peers a a_initialized ~still_selecting:live |> ok;
                assert (Option.is_none (Peers.authority peers a));
                assert (not (Authority.is_current a_scope));
+               assert (Result.is_error (Aggregate.admit a_row ~still_selected:live));
+               assert (Result.is_error (Search.admit a_result ~still_selected:live));
+               assert (
+                 List.equal
+                   String.equal
+                   (List.map (Aggregate.current catalog).rows ~f:Aggregate.row_key)
+                   [ Aggregate.row_key b_row ]);
+               assert (
+                 List.equal
+                   String.equal
+                   (List.map (Search.current search).items ~f:Search.key)
+                   [ Search.key b_result ]);
                Profiles.check_current store ~env a |> ok;
                while !(alpha.closed) = 0 do
                  Eio.Condition.await_no_mutex alpha.connections_changed
@@ -267,7 +377,8 @@ let () =
                 in
                 Exn.protect
                   ~finally:(fun () -> Daemon.shutdown second |> ok)
-                  ~f:(fun () -> test_peers env sw ~root alpha beta)))));
+                  ~f:(fun () ->
+                    test_peers env sw ~root alpha beta (seed first) (seed second))))));
     print_endline
       "Two stock peers kept exact grants; disconnect, late reply and re-pair never \
        redialed or retired the other peer.")

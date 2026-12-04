@@ -4,15 +4,23 @@ module Authority = Library_service.Scope
 module Endpoint = Desktop_studio.Endpoint
 module Borrowed = Borrowed_conversations
 
+type catalog =
+  | Single of Library_service.Scope.t * Agent_protocol.Session.List_request.t
+  | All_hosts of Library_aggregate.Search.scope
+
 type t =
-  { authority : Library_service.Scope.t
-  ; query : Agent_protocol.Session.List_request.t
+  { catalog : catalog
   ; more :
       Agent_protocol.Search_term.t
       -> still_selected:(unit -> bool)
       -> Workbench.context
       -> Workbench.action
   }
+
+let current = function
+  | Single (authority, _) -> Authority.is_current authority
+  | All_hosts scope -> Library_aggregate.Search.is_current scope
+;;
 
 let studio
       studio

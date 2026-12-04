@@ -5,7 +5,8 @@ module P = Agent_protocol
 val table_header : unit -> Workbench.action Gpuio.View.t
 
 val session_row
-  :  metadata:(P.Session.t -> string)
+  :  ?qualified_key:string
+  -> metadata:(P.Session.t -> string)
   -> compact:bool
   -> resources:Resources.registered
   -> host_name:string

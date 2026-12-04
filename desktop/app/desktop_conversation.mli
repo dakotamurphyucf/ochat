@@ -184,6 +184,8 @@ val send_receipt_rows
 
 val read_older : t -> Workbench.action
 val read_at : t -> Agent_protocol.History.Window_request.anchor -> Workbench.action
+val pending_approval : t -> Agent_protocol.Id.Permission.t -> bool
+val reveal_pending_approval : t -> Agent_protocol.Id.Permission.t -> compact:bool -> unit
 val latest : t -> Workbench.action
 val observe_input : t -> unit
 val observe_configuration : ?refresh_on_open:bool -> t -> unit

@@ -5,6 +5,8 @@ module Snapshot = Command_palette.Snapshot
 module Scope = Gpuio_eio.Scope
 module Authority = Library_service.Scope
 module Results = Launcher_search_results
+module Origin = Desktop_launcher_origin
+module Search = Library_aggregate.Search
 module P = Agent_protocol
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
@@ -17,6 +19,25 @@ type request =
   ; catalog : Desktop_launcher_origin.t
   ; term : P.Search_term.t
   }
+
+type item =
+  | Single of Results.item
+  | All_hosts of Search.item
+
+type page =
+  | Single_page of (Results.t, P.Error.t) result
+  | All_hosts_page of Search.page
+
+let readable = function
+  | Single _ -> true
+  | All_hosts item -> Search.is_readable item
+;;
+
+let admit item ~still_selected =
+  match item with
+  | Single item -> Results.admit item ~still_current:still_selected
+  | All_hosts item -> Search.admit item ~still_selected
+;;
 
 let line ~size ~weight ~tone value =
   let properties = Desktop_theme.text_style ~size ~weight ~tone in
@@ -74,7 +95,7 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
     Cont.Expert.Var.set results None
   in
   let current request =
-    Int.equal request.serial !serial && Authority.is_current request.catalog.authority
+    Int.equal request.serial !serial && Origin.current request.catalog.catalog
   in
   let search route snapshot =
     let open Option.Let_syntax in
@@ -88,9 +109,14 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
     in
     let f () =
       Eio.Time.sleep clock 0.10;
-      let page = Results.read catalog.authority catalog.query ~term in
-      Authority.publish catalog.authority (fun () ->
-        if current request then Cont.Expert.Var.set results (Some (request, page)))
+      let apply page =
+        if current request then Cont.Expert.Var.set results (Some (request, page))
+      in
+      match catalog.catalog with
+      | Single (authority, query) ->
+        let page = Results.read authority query ~term in
+        ignore (Authority.publish authority (fun () -> apply (Single_page page)))
+      | All_hosts scope -> apply (All_hosts_page (Search.read (Search.first scope ~term)))
     in
     running := Scope.start tasks ~f ~on_result:(fun _ -> Effect.Ignore) |> Result.ok
   in
@@ -113,8 +139,7 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
       (* A selected native command dismisses the picker. Once invoked its
          original route and catalog own admission, independently of popup state. *)
       let still_selected () =
-        Int.equal request.activation !activation
-        && Authority.is_current request.catalog.authority
+        Int.equal request.activation !activation && Origin.current request.catalog.catalog
       in
       let more () =
         if still_selected ()
@@ -122,6 +147,7 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
         else Effect.Ignore
       in
       let open_item item () =
+        let still_selected () = still_selected () && readable item in
         if not (still_selected ())
         then Effect.Ignore
         else
@@ -135,27 +161,46 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
                   ~still_selected
                   ~failed
                   ~navigate:context.navigate
-              | _ -> more ()
+              | _ when still_selected () -> more ()
+              | _ -> Effect.Ignore
             in
             match
-              Scope.start
-                tasks
-                ~f:(fun () -> Results.admit item ~still_current:still_selected)
-                ~on_result
+              Scope.start tasks ~f:(fun () -> admit item ~still_selected) ~on_result
             with
             | Ok _ -> ()
             | Error _ -> ())
       in
       let items, broader =
         match page with
-        | Ok page ->
-          page.Results.items, Option.some_if page.more "See all results in Library"
-        | Error _ -> [], Some "Retry search in Library"
+        | Single_page (Ok page) ->
+          ( List.map page.Results.items ~f:(fun item -> Single item)
+          , Option.some_if page.more "See all results in Library" )
+        | Single_page (Error _) -> [], Some "Retry search in Library"
+        | All_hosts_page page ->
+          let page = Search.current page in
+          ( List.map page.items ~f:(fun item -> All_hosts item)
+          , Option.some_if
+              (Option.is_some page.next || not (List.is_empty page.unavailable))
+              "See results and runtime status in Library" )
       in
       List.mapi items ~f:(fun index item ->
-        let excerpt = Results.excerpt item in
-        let name =
-          P.Id.Server.to_string (P.Session_ref.server_id (Results.reference item))
+        let result, host =
+          match item with
+          | Single item ->
+            item, P.Id.Server.to_string (P.Session_ref.server_id (Results.reference item))
+          | All_hosts item -> Search.result item, Search.origin item
+        in
+        let accessible_title =
+          match item with
+          | Single _ -> Results.title result
+          | All_hosts _ -> Results.title result ^ " · " ^ host
+        in
+        let excerpt = Results.excerpt result in
+        let detail =
+          match item, excerpt with
+          | Single _, _ -> Option.value excerpt ~default:host
+          | All_hosts _, None -> host
+          | All_hosts _, Some excerpt -> host ^ " · " ^ excerpt
         in
         row
           ~resources
@@ -163,9 +208,9 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
           index
           ~label:
             ((if Option.is_some excerpt then "Open message in " else "Open session ")
-             ^ Results.title item)
-          ~title:(Results.title item)
-          ~detail:(Option.value excerpt ~default:name)
+             ^ accessible_title)
+          ~title:(Results.title result)
+          ~detail
           ~icon:(if Option.is_some excerpt then Messages else Sessions)
           ~invoke:(open_item item))
       @ List.map (Option.to_list broader) ~f:(fun title ->

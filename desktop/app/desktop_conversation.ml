@@ -1883,6 +1883,18 @@ let runs_access t : Runs.access =
 let observe_runs t = Runs.observe t.runs (runs_access t)
 let runs t = t.runs, runs_access t
 
+let pending_approval t id =
+  let module Approval = Ochat_desktop_conversation.Conversation_input.Approval in
+  Option.exists ((input_access t).projection ()) ~f:(fun projection ->
+    let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+    List.exists (Approval.current fields) ~f:(fun (offer : P.Permission.t) ->
+      P.Id.Permission.equal offer.id id && P.Permission.equal_state offer.state Pending))
+;;
+
+let reveal_pending_approval t id ~compact =
+  if pending_approval t id then (runs_access t).reveal_approval ~compact id
+;;
+
 let reveal_run t ~origin id =
   Inspector_state.open_section (D.Entry.inspector t.draft) Runs ~from_draft:false;
   Runs.reveal t.runs (runs_access t) ~origin id

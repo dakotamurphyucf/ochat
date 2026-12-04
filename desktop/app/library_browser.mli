@@ -97,6 +97,7 @@ val restore_error : t -> P.Error.t option
 val select_host
   :  ?search:search_handoff
   -> ?restore:snapshot
+  -> ?workspace:P.Id.Workspace_definition.t
   -> t
   -> app_scope:Gpuio_eio.Scope.t
   -> label:string
@@ -110,6 +111,7 @@ val clear : t -> unit
 val hide : t -> unit
 val show : t -> unit
 val deny : t -> P.Error.t -> unit
+val fence_retired_authority : t -> unit
 val refresh : t -> unit
 
 val organizer_committed
