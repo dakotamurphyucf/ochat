@@ -34,6 +34,8 @@ For a fresh Run, enter the exact case-sensitive tool name from the controller’
 
 To change an enabled schedule, choose **Pause**, then **Edit**. Supply the replacement target and its input, review the timing and save it paused again. If a reply is interrupted, **Check original request** asks the host about the original change. [Recurring automation](../docs-src/agent-server/recurring-automation.md)
 
+Stopping the controller pauses future occurrences. Completed runs remain in **Occurrence details**. If a scheduled run created a child session, its ownership link can outlast the run. The host can refuse **Delete session** while that link is active. To take the controller out of your active session list while retaining its history, use **Archive**.
+
 ### Recover a message after a lost reply
 
 If the reply to **Send** is interrupted, open **Recovery** in the session inspector. Expand **Original message** to see exactly what you sent and check the host and request ID. **Check receipt** queries that request. A missing or unavailable receipt means its outcome is still unknown.
