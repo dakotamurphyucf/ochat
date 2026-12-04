@@ -355,6 +355,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     expect_editor(clipped_draft)
     restored = selected("", head, 0)
     strip_evidence = {**clipped, "initialCaret": initial_head, "editorBounds": editor_bounds,
+                      "windowBounds": window_bounds,
                       "popupBounds": popup, "rowBounds": row,
                       "accept": "pointer" if compact else "tab", "acceptedRangeUtf16": accepted,
                       "undoRangeUtf16": restored}
