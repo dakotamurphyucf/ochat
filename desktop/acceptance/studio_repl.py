@@ -71,9 +71,10 @@ def open_repl(mac, child):
          "focus in the installed command launcher", child)
     for key in (15, 14, 35, 37):  # repl
         panel_key(mac, key)
-    wait(lambda: session.field_equals(mac, LAUNCHER, "AXComboBox", "repl")
-         and find(mac, "Open ChatML REPL"), "the Open ChatML REPL command", child)
+    wait(lambda: session.field_equals(mac, LAUNCHER, "AXComboBox", "repl"),
+         "the exact REPL command search", child)
     panel_key(mac, studio.RETURN)
+    wait(lambda: not find(mac, LAUNCHER, "AXComboBox"), "REPL command closed its launcher", child)
     wait(lambda: selected(mac, "REPL") and find(mac, "Open REPL as tab", "AXButton"),
          "the installed REPL dock opened", child)
 
