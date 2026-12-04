@@ -18,7 +18,7 @@ let ok = function
 let live () = true
 let session_name = "Catalog review from two runtimes"
 
-let seed daemon =
+let seed ?(key = "all-hosts-catalog-fixture") ?(name = session_name) daemon =
   let writer =
     Support.connection daemon (Support.principal_with_id "pri_catalog_fixture")
   in
@@ -26,9 +26,9 @@ let seed daemon =
     ~finally:(fun () -> Agent_client.Connection.close writer)
     ~f:(fun () ->
       Support.initialize writer;
-      let request = Support.create_request ~key:"all-hosts-catalog-fixture" () in
+      let request = Support.create_request ~key () in
       let request =
-        { request with spec = { request.spec with display_name = Some session_name } }
+        { request with spec = { request.spec with display_name = Some name } }
       in
       match Agent_client.Connection.request writer (Session_create request) |> ok with
       | Session_create result -> result.session
@@ -217,15 +217,60 @@ let verify_catalog_only_search env daemon ~hosts ~full ~limited (session : P.Ses
         List.equal String.equal (List.rev !requests) [ "session.list"; "session.list" ]))
 ;;
 
+let verify_catalog_conflict peers ~current ~other ~other_initialized other_daemon =
+  let seed_visible n =
+    let key = sprintf "catalog-page-%02d" n in
+    seed ~key ~name:key other_daemon
+  in
+  List.init 11 ~f:seed_visible |> (ignore : P.Session.t list -> unit);
+  let authority profile = Peers.authority peers profile in
+  let sources =
+    List.map [ current; other ] ~f:(fun profile ->
+      Aggregate.source (Named profile) (authority profile))
+  in
+  let first () =
+    Aggregate.first sources ~workspace:Authorized_catalog ~filter:All |> Aggregate.read
+  in
+  let previous = first () in
+  let prior = Aggregate.current previous in
+  let prior_keys = List.map prior.rows ~f:Aggregate.row_key in
+  let cursor = Option.value_exn prior.next in
+  let newest = seed_visible 11 in
+  let attempted = Aggregate.read cursor in
+  let retained =
+    Aggregate.preserve_on_conflict ~previous ~attempted |> Option.value_exn
+  in
+  let stale = Aggregate.current retained in
+  assert (List.equal String.equal prior_keys (List.map stale.rows ~f:Aggregate.row_key));
+  assert (Option.is_none stale.next);
+  assert (
+    match stale.unavailable with
+    | [ (source, error) ] ->
+      String.equal (Aggregate.label source) (Profile.name other)
+      && P.Error.equal_code error.code Conflict
+    | _ -> false);
+  let refreshed = Aggregate.current (first ()) in
+  assert (List.is_empty refreshed.unavailable && Option.is_some refreshed.next);
+  assert (
+    List.exists refreshed.rows ~f:(fun row ->
+      P.Id.Session.equal row.summary.session.id newest.id));
+  Peers.disconnect peers other other_initialized ~still_selecting:live |> ok;
+  assert (
+    not
+      (List.exists (Aggregate.current retained).rows ~f:(fun row ->
+         String.equal (Aggregate.label row.source) (Profile.name other))));
+  assert (Option.is_some (authority current))
+;;
+
 let test_peers
       env
       sw
       ~root
-      ~limited_daemon
       alpha
       beta
       (a_session : P.Session.t)
       (b_session : P.Session.t)
+      ~beta_daemon
   =
   let home = Some root in
   let store = Profiles.create ~home |> ok in
@@ -362,7 +407,7 @@ let test_peers
           (Launcher_search_results.reference (Search.result b_result)));
       verify_catalog_only_search
         env
-        limited_daemon
+        beta_daemon
         ~hosts
         ~full:(List.hd_exn sources)
         ~limited:b
@@ -442,7 +487,13 @@ let test_peers
         Result.is_error (Peers.disconnect peers a before_repair ~still_selecting:live));
       assert (
         Option.exists (Peers.initialization peers replacement) ~f:(phys_equal repaired));
-      assert (!(alpha.opened) = 4 && !(beta.opened) = 1))
+      assert (!(alpha.opened) = 4 && !(beta.opened) = 1);
+      verify_catalog_conflict
+        peers
+        ~current:replacement
+        ~other:b
+        ~other_initialized:b_initialized
+        beta_daemon)
 ;;
 
 let () =
@@ -478,12 +529,13 @@ let () =
                       env
                       sw
                       ~root
-                      ~limited_daemon:second
                       alpha
                       beta
                       (seed first)
-                      (seed second))))));
+                      (seed second)
+                      ~beta_daemon:second)))));
     print_endline
       "Two stock peers kept exact grants; disconnect, late reply and re-pair never \
-       redialed or retired the other peer.")
+       redialed or retired the other peer. An authenticated conflicting catalog cursor \
+       retained the authorized page until refresh; disconnect withdrew its rows.")
 ;;

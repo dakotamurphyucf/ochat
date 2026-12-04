@@ -19,3 +19,5 @@ val control : t -> string -> unit
 
 (** Export the single named authoring session and its durable terminal events. *)
 val write_authoring_terminal : t -> display_name:string -> unit
+
+val library_control : t -> clock:float Eio.Time.clock_ty Eio.Time.clock -> string -> unit

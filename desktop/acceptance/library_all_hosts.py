@@ -16,17 +16,39 @@ ALPHA = "Alpha catalog fixture"
 BETA = "Beta catalog fixture"
 COLLISION = "Review the shared catalog"
 LAUNCHER = "Search or run a command"
-ATTENTION = "Needs input · 1+"
+ATTENTION = "Needs input"
+ALPHA_APPROVAL = APPROVAL + " Verify Alpha’s exact occurrence."
+BETA_APPROVAL = APPROVAL + " This is Beta’s private request."
+FRONTIER_LAST = "library-attention-frontier-21"
 
 
-def terminal(alpha, beta, offer):
-    alpha_row, = alpha["sessions"]
+def terminal(alpha, beta, offer, beta_offer, frontier):
+    alpha_row, = (row for row in alpha["sessions"]
+                  if row["session"]["spec"]["display_name"] == COLLISION)
     beta_row, = beta["sessions"]
     primary, other = alpha_row["session"], beta_row["session"]
+    seeded_rows = [row for row in alpha["sessions"] if row is not alpha_row]
+    assert len(frontier["created"]) == len(set(frontier["created"])) == len(seeded_rows) == 21
+    assert {row["session"]["id"] for row in seeded_rows} == set(frontier["created"])
+    assert len(frontier["first"]) == len(frontier["second"]) == 10
+    assert len(set(frontier["first"] + frontier["second"])) == 20
+    assert set(frontier["first"] + frontier["second"]) <= set(frontier["created"])
+    assert frontier["pending_session"] == primary["id"]
+    assert frontier["pending_permission"] == offer["permission"]["id"]
+    assert all(not row["events"] for row in seeded_rows)
     assert primary["id"] != other["id"]
     assert all(row["creator"] == PRINCIPAL and row["spec"]["display_name"] == COLLISION
                for row in (primary, other))
-    assert not beta_row["events"] and not beta["deniedToolExecuted"]
+    beta_permission, = (event for event in beta_row["events"]
+                        if event["kind"] == "permission.requested")
+    beta_cancelled, = (event for event in beta_row["events"]
+                       if event["kind"] == "operation.cancelled")
+    assert beta_permission["session_id"] == beta_cancelled["session_id"] == other["id"]
+    assert beta_offer["session"]["id"] == other["id"]
+    assert beta_permission["payload"] == beta_offer["permission"]
+    assert beta_cancelled["payload"]["id"] == beta_offer["operation"]["id"]
+    assert int(beta_permission["sequence"]) < int(beta_cancelled["sequence"])
+    assert beta_permission["payload"]["state"] == "pending" and not beta["deniedToolExecuted"]
     events = alpha_row["events"]
 
     def one(kind):
@@ -54,7 +76,9 @@ def terminal(alpha, beta, offer):
     assert primary["observed_state"]["type"] == "idle" and not alpha["deniedToolExecuted"]
     return {"alphaSession": primary["id"], "betaSession": other["id"],
             "permission": permission["id"], "operation": operation["id"],
-            "decisionSequences": sequence}
+            "decisionSequences": sequence, "frontierSessions": len(frontier["created"]),
+            "betaWithheldPermission": beta_permission["payload"]["id"],
+            "betaCancelledOperation": beta_cancelled["payload"]["id"]}
 
 
 def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
@@ -68,7 +92,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
     alpha_credential, beta_credential = run / "alpha.token", run / "beta.token"
     write_credential(alpha_credential, "fixture-daemon-inputs")
     write_credential(beta_credential, "fixture-daemon-conversation")
-    mode = "--serve-command-center"
+    mode = "--serve-library-all-hosts"
     with runtime_hosts.daemon(fixture, alpha, mode=mode) as (alpha_url, alpha_server, alpha_ctl), \
             runtime_hosts.daemon(fixture, beta, mode=mode) as (beta_url, beta_server, beta_ctl), \
             interruptible_link(alpha_url) as (alpha_link, set_alpha_online):
@@ -110,6 +134,16 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             press(mac, child, "Browse sessions")
             enter_library(name, "Search this runtime")
 
+        def start_offer(control, directory, text):
+            session.set_field(mac, "Message", "AXTextArea", text)
+            press(mac, child, "Send")
+            control("await-offer")
+            wait((directory / "offer.json").is_file, "independent host read of that pending offer")
+            offer = json.loads((directory / "offer.json").read_text())
+            assert offer["permission"]["tool_name"] == TOOL
+            assert offer["permission"]["state"] == "pending"
+            return offer
+
         def approvals():
             store = run / "home/.ochat/desktop/runtime-hosts.json"
             profiles = json.loads(store.read_text())["payload"]["profiles"]
@@ -130,9 +164,17 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             choose_session(mac, child, COLLISION, "restart.workspace", "restart.prompt")
             original = approvals()
             assert original.keys() == {ALPHA, BETA}
+            beta_offer = start_offer(beta_ctl, beta, BETA_APPROVAL)
+            enter_library(BETA, "Search this runtime")
+            wait(lambda: enabled(COLLISION) and contains("Work active"),
+                 "named restricted Library projects the pending turn as active work")
+            assert not enabled("Review request") and not enabled(ATTENTION)
+            capture("restricted-named-pending")
             enter_library("All hosts", "Search all hosts")
             wait(lambda: enabled(f"{COLLISION} · {ALPHA}") and enabled(f"{COLLISION} · {BETA}"),
                  "both exact named sources in All hosts")
+            wait(lambda: contains("Work active") and not enabled("Review request"),
+                 "aggregate Library uses the same restricted activity projection")
             capture("all-hosts")
             press(mac, child, LAUNCHER)
             session.set_field(mac, LAUNCHER, "AXComboBox", COLLISION)
@@ -145,56 +187,74 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                 mac.perform(result, "AXPress")
             wait(lambda: contains(COLLISION) and session.find(mac, "Message", "AXTextArea"),
                  "the selected named result mounted a composer")
-            session.set_field(mac, "Message", "AXTextArea", APPROVAL)
-            press(mac, child, "Send")
-            wait(lambda: enabled("Deny") and contains(TOOL), "the single real pending offer")
-            alpha_ctl("read-offer")
-            wait((alpha / "offer.json").is_file, "independent host read of that pending offer")
-            offer = json.loads((alpha / "offer.json").read_text())
+            offer = start_offer(alpha_ctl, alpha, ALPHA_APPROVAL)
+            wait(lambda: enabled("Deny") and contains(TOOL), "the authorized real pending offer")
+            alpha_ctl("seed-attention-frontier")
+            frontier_path = alpha / "attention-frontier.json"
+            wait(frontier_path.is_file, "21 newer nonpending catalog rows created by Alpha")
+            frontier = json.loads(frontier_path.read_text())
 
             enter_library(BETA, "Search this runtime")
-            wait(lambda: enabled(ATTENTION), "global attention with one known offer and a restricted host")
+            wait(lambda: enabled(ATTENTION),
+                 "global attention remains reachable without a known visible pending count")
             press(mac, child, ATTENTION)
             wait(lambda: session.find(mac, "Search pending requests", "AXTextField")
-                 and enabled(f"{COLLISION} · {ALPHA}")
+                 and enabled("Next")
+                 and contains("No pending requests observed in this page.")
+                 and not enabled(f"{COLLISION} · {ALPHA}")
                  and not enabled(f"{COLLISION} · {BETA}")
                  and contains(f"{BETA} · This account cannot view pending requests."),
-                 "global attention presents Alpha's exact row and reports Beta's denied scope")
+                 "the first two Alpha pages have no pending row and Beta’s offer is withheld")
+            capture("needs-input-incomplete")
+            assert not enabled(ATTENTION)
+            press(mac, child, "Next")
+            wait(lambda: enabled(f"{COLLISION} · {ALPHA}")
+                 and not enabled(f"{COLLISION} · {BETA}"),
+                 "the next authorized page exposes exactly Alpha's real pending request")
             capture("needs-input")
             press(mac, child, f"{COLLISION} · {ALPHA}")
-            wait(lambda: enabled("Deny") and contains(TOOL) and not enabled(ATTENTION),
-                 "original requested approval opened and redundant badge retired")
+            wait(lambda: enabled("Deny") and contains(TOOL),
+                 "original requested approval opened from the deeper page")
             capture("exact-permission")
             press(mac, child, "Deny")
             wait(lambda: contains("Tool permission denied") and contains("Turn completed"),
                  "the original operation terminally denied the tool")
 
+            enter_library(BETA, "Search this runtime")
+            press(mac, child, COLLISION)
+            wait(lambda: contains(BETA_APPROVAL) and enabled("Cancel operation")
+                 and not enabled("Deny"), "Beta can cancel its operation without approval access")
+            press(mac, child, "Cancel operation")
+            wait(lambda: contains("Turn cancelled") and not enabled("Cancel operation"),
+                 "the original restricted operation was cancelled normally")
+
             enter_library("All hosts", "Search all hosts")
-            session.set_field(mac, "Search all hosts", "AXTextField", APPROVAL)
+            session.set_field(mac, "Search all hosts", "AXTextField", ALPHA_APPROVAL)
             panel_key(mac, session.RETURN)
             alpha_message = f"Open message in {COLLISION} · {ALPHA}"
-            wait(lambda: enabled(alpha_message)
+            wait(lambda: enabled(alpha_message) and not enabled("Search results")
                  and not enabled(f"Open message in {COLLISION} · {BETA}"),
                  "only Alpha owns the canonical passage across matching names")
             press(mac, child, alpha_message)
-            wait(lambda: contains(APPROVAL) and enabled("Jump to latest"),
+            wait(lambda: contains(ALPHA_APPROVAL) and enabled("Jump to latest"),
                  "authorized Alpha hit opened at its canonical history occurrence")
             capture("exact-search-origin")
             press(mac, child, "Go back")
-            wait(lambda: session.field_equals(mac, "Search all hosts", "AXTextField", APPROVAL),
+            wait(lambda: session.field_equals(mac, "Search all hosts", "AXTextField", ALPHA_APPROVAL),
                  "Back restores the aggregate query to its original Library entry")
             session.set_field(mac, "Search all hosts", "AXTextField", "")
             panel_key(mac, session.RETURN)
-            wait(lambda: enabled(f"{COLLISION} · {ALPHA}") and enabled(f"{COLLISION} · {BETA}"),
+            alpha_frontier = f"{FRONTIER_LAST} · {ALPHA}"
+            wait(lambda: enabled(alpha_frontier) and enabled(f"{COLLISION} · {BETA}"),
                  "both retained catalogs before real transport loss")
             set_alpha_online(False)
             recovery = f"View {ALPHA} in Runtime hosts"
-            wait(lambda: enabled(recovery) and not enabled(f"{COLLISION} · {ALPHA}")
+            wait(lambda: enabled(recovery) and not enabled(alpha_frontier)
                  and enabled(f"{COLLISION} · {BETA}"),
                  "transport loss withdraws Alpha while Beta remains usable")
             capture("partial-after-disconnect")
             set_alpha_online(True)
-            assert enabled(recovery) and not enabled(f"{COLLISION} · {ALPHA}")
+            assert enabled(recovery) and not enabled(alpha_frontier)
             press(mac, child, recovery)
             wait(lambda: enabled("Reconnect") and enabled("Forget profile"), "exact disconnected Alpha profile")
             runtime_hosts.invoke_from_focus(mac, child, "Forget profile")
@@ -214,11 +274,12 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             replacement = approvals()
             assert replacement[BETA] == original[BETA] and replacement[ALPHA] != original[ALPHA]
             enter_library("All hosts", "Search all hosts")
-            wait(lambda: enabled(f"{COLLISION} · {ALPHA}") and enabled(f"{COLLISION} · {BETA}"),
+            wait(lambda: enabled(alpha_frontier) and enabled(f"{COLLISION} · {BETA}"),
                  "both exact catalogs after Alpha's explicit replacement pairing")
             press(mac, child, f"{COLLISION} · {BETA}")
             wait(lambda: contains(COLLISION) and session.find(mac, "Message", "AXTextArea")
-                 and not contains(APPROVAL), "Beta's colliding conversation excludes Alpha's transcript")
+                 and contains(BETA_APPROVAL) and not contains(ALPHA_APPROVAL),
+                 "Beta's colliding conversation retains its exact transcript")
             capture("beta-conversation")
             assert arrivals.empty()
             session.dock_quit(Mac, binary, child)
@@ -235,11 +296,14 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
         alpha_ctl()
         beta_ctl()
         alpha_report, beta_report = (directory / "terminal.json" for directory in (alpha, beta))
-        receipt = terminal(json.loads(alpha_report.read_text()), json.loads(beta_report.read_text()), offer)
+        receipt = terminal(json.loads(alpha_report.read_text()), json.loads(beta_report.read_text()),
+                           offer, beta_offer, frontier)
         requests = provider_requests(alpha)
         assert set(requests) == {"provider-request-1", "provider-request-2"}
-        assert all(list(request_users(request))[-1:] == [APPROVAL] for request in requests.values())
-        assert not provider_requests(beta)
+        assert all(list(request_users(request))[-1:] == [ALPHA_APPROVAL] for request in requests.values())
+        beta_requests = provider_requests(beta)
+        assert set(beta_requests) == {"provider-request-1"}
+        assert list(request_users(beta_requests["provider-request-1"]))[-1:] == [BETA_APPROVAL]
         return {"size": list(size), "measuredWindows": windows, "alphaServer": alpha_server,
                 "betaServer": beta_server, "terminal": receipt, "normalExit": True,
                 "retainedBetaApproval": replacement[BETA] == original[BETA],

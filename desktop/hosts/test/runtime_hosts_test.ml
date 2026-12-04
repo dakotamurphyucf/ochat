@@ -1610,17 +1610,27 @@ let serve_studio_authoring env root ~upload =
     root
 ;;
 
-let serve_command_center env root =
+let serve_command_center ?(library = false) env root =
   let module Fixture = Runtime_command_center_fixture in
   let fixture = Fixture.create ~root:Eio.Path.(Eio.Stdenv.fs env / root) in
+  let profile =
+    if library
+    then { Fixture.profile with approval_timeout_ms = Some 90_000 }
+    else Fixture.profile
+  in
+  let control =
+    if library
+    then Fixture.library_control fixture ~clock:(Eio.Stdenv.clock env)
+    else Fixture.control fixture
+  in
   serve_conversation
-    ~profile:Fixture.profile
+    ~profile
     ~prompt_source:Fixture.prompt_source
     ~tool_approval:(Fixture.tool_approval fixture)
     ~hold:Fixture.hold
     ~history_receipts:Fixture.history_receipts
     ~before_listening:(fun ~sw:_ -> Fixture.observe fixture)
-    ~control:(Fixture.control fixture)
+    ~control
     env
     root
 ;;
@@ -1868,6 +1878,8 @@ let () =
       serve_conversation env root
     | [ _; "--serve-command-center"; root ] when Filename.is_absolute root ->
       serve_command_center env root
+    | [ _; "--serve-library-all-hosts"; root ] when Filename.is_absolute root ->
+      serve_command_center ~library:true env root
     | [ _; "--serve-recovery-chooser"; root ] when Filename.is_absolute root ->
       serve_recovery_chooser env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->

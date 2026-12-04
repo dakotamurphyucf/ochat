@@ -4,14 +4,15 @@ module Registry = Agent_server.Session_registry
 module State = Agent_session.Session_state
 module Events = Agent_session.Durable_event_log
 module Event = P.Event.Durable
+module Support = Agent_server_test_support
 
 type t =
   { root : Eio.Fs.dir_ty Eio.Path.t
   ; mutable issued : bool
-  ; mutable registry : Registry.t option
+  ; mutable daemon : Agent_server.Daemon.t option
   }
 
-let create ~root = { root; issued = false; registry = None }
+let create ~root = { root; issued = false; daemon = None }
 let marker = "command-center-denied.txt"
 
 let profile : Agent_server.Config.Permission_profile.t =
@@ -46,8 +47,9 @@ let tool_approval t input =
   else None
 ;;
 
-let observe t daemon = t.registry <- Some (Agent_server.Daemon.registry daemon)
-let entries t = Registry.entries (Option.value_exn t.registry)
+let observe t daemon = t.daemon <- Some daemon
+let daemon t = Option.value_exn t.daemon
+let entries t = Registry.entries (Agent_server.Daemon.registry (daemon t))
 
 let actor_state (entry : Registry.entry) =
   Agent_session.Session_actor.state entry.actor |> Agent_server_test_support.protocol_ok
@@ -59,25 +61,111 @@ let write_report t ~name document =
   Eio.Path.rename staging Eio.Path.(t.root / name)
 ;;
 
+let pending_offers t =
+  List.concat_map (entries t) ~f:(fun entry ->
+    let state = actor_state entry in
+    List.filter_map state.permissions ~f:(fun permission ->
+      match permission.state with
+      | Pending when String.equal permission.tool_name "append_to_file" ->
+        let operation = Option.value_exn state.active_operation in
+        Some
+          (`Object
+              [ "session", P.Session.to_json (State.summary state)
+              ; "operation", P.Operation.to_json operation
+              ; "permission", P.Permission.to_json permission
+              ])
+      | _ -> None))
+;;
+
 let read_offer t =
-  let matches =
-    List.concat_map (entries t) ~f:(fun entry ->
-      let state = actor_state entry in
-      List.filter_map state.permissions ~f:(fun permission ->
-        match permission.state with
-        | Pending when String.equal permission.tool_name "append_to_file" ->
-          let operation = Option.value_exn state.active_operation in
-          Some
-            (`Object
-                [ "session", P.Session.to_json (State.summary state)
-                ; "operation", P.Operation.to_json operation
-                ; "permission", P.Permission.to_json permission
-                ])
-        | _ -> None))
-  in
-  match matches with
+  match pending_offers t with
   | [ offer ] -> write_report t ~name:"offer.json" offer
   | _ -> failwith "Expected exactly one pending command-center tool offer"
+;;
+
+let await_offer t ~clock =
+  let rec wait () =
+    match pending_offers t with
+    | [] ->
+      Eio.Time.sleep clock 0.020;
+      wait ()
+    | [ offer ] -> write_report t ~name:"offer.json" offer
+    | _ -> failwith "Expected one pending offer on the isolated host"
+  in
+  Eio.Time.with_timeout_exn clock 10. wait
+;;
+
+let seed_attention_frontier t =
+  let connection =
+    Support.connection (daemon t) (Support.principal_with_id "pri_named_fixture")
+  in
+  Exn.protect
+    ~finally:(fun () -> Agent_client.Connection.close connection)
+    ~f:(fun () ->
+      Support.initialize connection;
+      let created =
+        List.init 21 ~f:(fun index ->
+          let key = sprintf "library-attention-frontier-%02d" (index + 1) in
+          let request = Support.create_request ~key () in
+          let request =
+            { request with
+              requested_mode = None
+            ; spec = { request.spec with display_name = Some key }
+            }
+          in
+          match
+            Agent_client.Connection.request connection (Session_create request)
+            |> Support.protocol_ok
+          with
+          | Session_create result -> result.session.id
+          | _ -> failwith "Expected one catalog frontier session")
+      in
+      let query : P.Session.List_request.t =
+        { page = { limit = 10; cursor = None }
+        ; desired_state = None
+        ; prompt_id = None
+        ; workspace_id = None
+        ; owner_principal_id = None
+        ; organization = P.Session_organization.Query.default
+        ; labels = []
+        ; sort = { field = Updated_at; direction = Descending }
+        ; archive = Active
+        ; creator_principal_id = None
+        ; active_owner_principal_id = None
+        }
+      in
+      let page cursor =
+        Agent_client.Admin.list_sessions_page
+          connection
+          { query with page = { query.page with cursor } }
+        |> Support.protocol_ok
+      in
+      let first = page None in
+      let second = page first.next_cursor in
+      let third = page second.next_cursor in
+      let row_id (row : P.Session_catalog.t) = row.session.id in
+      let pending =
+        List.filter_map third.items ~f:(fun row ->
+          match row.session.observed_state with
+          | Waiting_for_permission id -> Some (row_id row, id)
+          | _ -> None)
+      in
+      let session, permission =
+        match pending with
+        | [ pending ] -> pending
+        | _ -> failwith "Expected the one genuine offer beyond two catalog pages"
+      in
+      let ids values = `Array (List.map values ~f:P.Id.Session.to_json) in
+      write_report
+        t
+        ~name:"attention-frontier.json"
+        (`Object
+            [ "created", ids created
+            ; "first", ids (List.map first.items ~f:row_id)
+            ; "second", ids (List.map second.items ~f:row_id)
+            ; "pending_session", P.Id.Session.to_json session
+            ; "pending_permission", P.Id.Permission.to_json permission
+            ]))
 ;;
 
 let terminal_row (entry : Registry.entry) summary =
@@ -134,4 +222,10 @@ let control t = function
           ; ("deniedToolExecuted", if denied_tool_executed then `True else `False)
           ])
   | _ -> failwith "Invalid command-center witness request"
+;;
+
+let library_control t ~clock = function
+  | "await-offer" -> await_offer t ~clock
+  | "seed-attention-frontier" -> seed_attention_frontier t
+  | command -> control t command
 ;;
