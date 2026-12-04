@@ -100,8 +100,12 @@ you review the exact bytes. Where you can change the selection, choose
 ## Check delivery or recover context
 
 If a Send reply is interrupted, open **Session inspector** → **Recovery** and
-use **Check receipt** for the original message. A missing receipt leaves the
-Send outcome uncertain. If the runtime offers recovery windows, expand a
+use **Check receipt** for the original message. **Message accepted** confirms
+the host recorded that send. Expand **Original message** to review its text.
+When its saved entry is in the loaded history, **Show message** takes you to
+that entry. A missing receipt leaves the Send outcome uncertain.
+
+If the runtime offers recovery windows, expand a
 **Previous window** and choose **Show checkpoint in history** when available.
 Use **Return to current conversation** to resume reading live history.
 [Context recovery and rollover](../development/operator-recovery-rollover.md)
