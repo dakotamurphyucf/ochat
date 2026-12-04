@@ -441,6 +441,19 @@ let blocks_replacement t =
 
 let owns_console t = Option.is_some t.snapshot.instance || blocks_replacement t
 
+let unresolved_keys t =
+  let pending =
+    match t.state with
+    | Idle -> []
+    | In_flight call | Pending call -> [ Call.key call ]
+  in
+  let tasks =
+    List.filter_map t.snapshot.tasks ~f:(fun task ->
+      Option.some_if (Task.active task) (Wire.Task_view.key (Task.view task)))
+  in
+  List.dedup_and_sort (pending @ tasks) ~compare:Protocol.Idempotency_key.compare
+;;
+
 let retains_capture t capture =
   match t.state with
   | Idle -> false

@@ -5,6 +5,9 @@ type t
 val create : Connection.t -> (t, Agent_protocol.Error.t) result
 val capabilities : t -> Agent_protocol.Developer_repl_wire.Capabilities.t
 
+(** Upper bound on retained unresolved mutating requests. *)
+val maximum_pending : int
+
 module Pending_create : sig
   type t
 

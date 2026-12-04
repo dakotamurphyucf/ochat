@@ -387,6 +387,12 @@ let refresh_authority t =
   if not (List.is_empty retired) then publish t
 ;;
 
+let revoke_borrowed (t : t) runtime =
+  Console.revoke t.console runtime;
+  refresh_authority t;
+  publish t
+;;
+
 let suspend_borrowed t =
   List.iter t.hosts ~f:(fun host ->
     if host.endpoint.borrowed && not host.suspended
@@ -1681,7 +1687,8 @@ let repl_origin (t : t) host (publication : imported option) =
          | Some _ | None ->
            Publication.open_published source.publication ~approval_epoch ~current))
   in
-  { Console.resolve
+  { Console.runtime = host.endpoint.runtime
+  ; resolve
   ; permits_offline_view =
       (fun () -> available () && Int.equal admitted_epoch host.approval_epoch)
   ; host_name
@@ -1720,6 +1727,17 @@ let reconnect_repl t =
 ;;
 
 let repl_offline t = Console.offline_view t.console
+
+type repl_retirement = Console.retirement
+
+let repl_retirement t = Console.retirement t.console
+let can_release_repl t retirement = Console.can_release t.console retirement
+
+let release_repl t retirement =
+  let released = Console.release t.console retirement in
+  if released then publish t;
+  released
+;;
 
 let repl_access t =
   let selected =

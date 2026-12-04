@@ -46,6 +46,11 @@ val expanded : t -> bool
 val has_tab : t -> bool
 val place : t -> Repl_placement.t -> action
 val close_tab : t -> action
+
+(** Replace the retired console's native editor, dropping its draft, marked text
+    and undo history. Ordinary hide and reconnect keep the same editor. *)
+val discard_retired_draft : t -> action
+
 val request_focus : t -> action
 
 (** The console is a stable child of the installed source editor's layout. *)

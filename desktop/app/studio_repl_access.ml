@@ -1,6 +1,7 @@
 open! Core
 module Repl = Studio_repl.Repl_service
 module Capture = Studio_testing.Run_capture
+module Protocol = Agent_protocol
 module Scope = Gpuio_eio.Scope
 module Error = Agent_protocol.Error
 module Services = Studio_host_services
@@ -14,7 +15,8 @@ type binding =
   }
 
 type origin =
-  { resolve : unit -> binding option
+  { runtime : Ochat_desktop_session.Session_runtime.t
+  ; resolve : unit -> binding option
   ; permits_offline_view : unit -> bool
   ; host_name : string
   ; can_reconnect : unit -> bool
@@ -57,23 +59,95 @@ module Access = struct
   let perform ?(admit = fun () -> true) t = t.dispatch ~admit
 end
 
+type retirement = unit ref
+
 type owner =
   { origin : origin
   ; service : Repl.t
+  ; retirement : retirement
+  ; mutable revoked : bool
   ; trace_source : Agent_client.Connection.t -> trace_capture option
   }
 
-type t = { mutable owner : owner option }
+type released =
+  { retirement : retirement
+  ; custody :
+      (Protocol.Id.Server.t * Protocol.Id.Principal.t * string)
+      * Protocol.Idempotency_key.t list
+  }
 
-let create () = { owner = None }
-let owner t = Option.filter t.owner ~f:(fun owner -> Repl.owns_console owner.service)
-let can_reconnect t = Option.map (owner t) ~f:(fun owner -> owner.origin.can_reconnect ())
-let reconnect t = Option.map (owner t) ~f:(fun owner -> owner.origin.reconnect ())
+type t =
+  { mutable owner : owner option
+  ; mutable released : released list
+  }
+
+let create () = { owner = None; released = [] }
+
+let owner t =
+  Option.filter t.owner ~f:(fun owner -> owner.revoked || Repl.owns_console owner.service)
+;;
+
+let can_reconnect t =
+  Option.map (owner t) ~f:(fun owner ->
+    (not owner.revoked) && owner.origin.can_reconnect ())
+;;
+
+let reconnect t =
+  Option.map (owner t) ~f:(fun owner ->
+    if owner.revoked then Bonsai.Effect.Ignore else owner.origin.reconnect ())
+;;
+
+let revoke t runtime =
+  Option.iter (owner t) ~f:(fun owner ->
+    if phys_equal owner.origin.runtime runtime then owner.revoked <- true)
+;;
+
+let retired_owner t = Option.filter (owner t) ~f:(fun owner -> owner.revoked)
+
+let retirement t =
+  Option.map (retired_owner t) ~f:(fun (owner : owner) -> owner.retirement)
+;;
+
+let retained_keys t retirement =
+  Option.value_map
+    (List.find t.released ~f:(fun item -> phys_equal retirement item.retirement))
+    ~default:[]
+    ~f:(fun item -> snd item.custody)
+;;
+
+let release_metadata t retirement =
+  let open Option.Let_syntax in
+  let%bind owner = retired_owner t in
+  let%bind () = Option.some_if (phys_equal retirement owner.retirement) () in
+  let keys = Repl.unresolved_keys owner.service in
+  let total =
+    List.sum (module Int) t.released ~f:(fun item -> List.length (snd item.custody))
+  in
+  let%map () =
+    Option.some_if
+      (List.length keys <= Agent_client.Developer_repl_connection.maximum_pending - total)
+      ()
+  in
+  let { server_id; principal; _ } = Repl.receipt_origin owner.service in
+  { retirement; custody = (server_id, principal.id, principal.authentication_kind), keys }
+;;
+
+let can_release t retirement = Option.is_some (release_metadata t retirement)
+
+let release t retirement =
+  match release_metadata t retirement with
+  | None -> false
+  | Some item ->
+    if not (List.is_empty (snd item.custody)) then t.released <- item :: t.released;
+    t.owner <- None;
+    true
+;;
 
 let offline_view t =
   Option.bind (owner t) ~f:(fun owner ->
     Option.some_if
-      (owner.origin.permits_offline_view ()
+      ((not owner.revoked)
+       && owner.origin.permits_offline_view ()
        && not (Repl.Snapshot.online (Repl.snapshot owner.service)))
       (owner.service, owner.origin.host_name))
 ;;
@@ -129,8 +203,11 @@ let existing t original selected =
   let open Result.Let_syntax in
   let unavailable_message = "Reconnect the original runtime to recover its REPL." in
   let resolve () =
-    Option.filter (original.origin.resolve ()) ~f:(fun binding ->
-      Option.exists (service binding.services) ~f:(phys_equal original.service))
+    if original.revoked
+    then None
+    else
+      Option.filter (original.origin.resolve ()) ~f:(fun binding ->
+        Option.exists (service binding.services) ~f:(phys_equal original.service))
   in
   let%bind binding = resolve () |> Result.of_option ~error:unavailable_message in
   let current () =
@@ -163,6 +240,8 @@ let existing t original selected =
 let access t ~selected =
   let open Result.Let_syntax in
   match owner t with
+  | Some original when original.revoked ->
+    Error "The original named runtime approval was retired."
   | Some original -> existing t original selected
   | None ->
     let%bind selection = selected in
@@ -174,7 +253,12 @@ let access t ~selected =
       | Repl.Action.Create _ when Option.is_none (owner t) ->
         t.owner
         <- Some
-             { origin = selection.origin; service; trace_source = selection.trace_source };
+             { origin = selection.origin
+             ; service
+             ; retirement = ref ()
+             ; revoked = false
+             ; trace_source = selection.trace_source
+             };
         true
       | Create _ | Submit _ | Run_task _ | Reset _ | Close _ -> false
     in

@@ -27,6 +27,7 @@ type target =
 type t
 
 val kind : t -> kind
+val key : t -> Protocol.Idempotency_key.t
 val target : t -> target option
 val capture : t -> Studio_testing.Run_capture.t option
 val send : t -> Client.t -> (reply, Protocol.Error.t) result

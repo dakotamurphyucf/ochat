@@ -14,7 +14,8 @@ type binding =
   }
 
 type origin =
-  { resolve : unit -> binding option
+  { runtime : Ochat_desktop_session.Session_runtime.t
+  ; resolve : unit -> binding option
   ; permits_offline_view : unit -> bool
   ; host_name : string
   ; can_reconnect : unit -> bool
@@ -62,10 +63,21 @@ module Access : sig
 end
 
 type t
+type retirement
 
 val create : unit -> t
 val can_reconnect : t -> bool option
 val reconnect : t -> unit Bonsai.Effect.t option
+val revoke : t -> Ochat_desktop_session.Session_runtime.t -> unit
+
+(** Only a definitive retirement of the original approval admits a local
+    release. The token is exact, never sends a host Close, and keeps unresolved
+    keys and their immutable authority within the original local ledger. *)
+val retirement : t -> retirement option
+
+val can_release : t -> retirement -> bool
+val release : t -> retirement -> bool
+val retained_keys : t -> retirement -> Agent_protocol.Idempotency_key.t list
 
 (** Local read-only projection for an authorized original console after an
     ordinary disconnect. No action or fresh grant is exposed here. *)

@@ -620,6 +620,9 @@ let verify_publication_custody ~env ~root ~clock host =
   let drop = ref false in
   let drop_testing_capabilities = ref false in
   let drop_repl_revision = ref false in
+  let drop_repl_submit = ref false in
+  let retired_key = ref None in
+  let original_closes = ref 0 in
   let unavailable =
     Error
       (P.Error.create
@@ -640,6 +643,18 @@ let verify_publication_custody ~env ~root ~clock host =
     | Complete _ when !drop_repl_revision ->
       drop_repl_revision := false;
       unavailable
+    | Submit request when !drop_repl_submit ->
+      drop_repl_submit := false;
+      retired_key := Some (W.Submit.key request);
+      Error
+        (P.Error.create
+           Interrupted
+           ~message:"Fixture dropped REPL reply"
+           ~retryable:true
+           ())
+    | Close_observed_epoch_and_wait _ ->
+      Int.incr original_closes;
+      Ok ()
     | _ -> Ok ()
   in
   let published =
@@ -759,7 +774,8 @@ let verify_publication_custody ~env ~root ~clock host =
                 }
               in
               let origin =
-                { Console.resolve =
+                { Console.runtime
+                ; resolve =
                     (fun () ->
                       Option.map (selected ()) ~f:(fun (services, _) ->
                         projection services))
@@ -835,6 +851,9 @@ let verify_publication_custody ~env ~root ~clock host =
                 C.close connection;
                 wait_until (fun () ->
                   not (Service.Snapshot.online (Service.snapshot service)));
+                F.require
+                  (Option.is_none (Console.retirement console))
+                  "An ordinary disconnect exposed permanent REPL release";
                 if testing_fault
                 then drop_testing_capabilities := true
                 else drop_repl_revision := true;
@@ -956,10 +975,93 @@ let verify_publication_custody ~env ~root ~clock host =
                    (Run_capture.summary newer)
                    (Repl.Instance.captured (repl_instance repl)))
                 "Explicit Close did not allow Create on selected B";
-              apply (Close (repl_instance repl));
+              let before_revoke = console_access () in
+              drop_repl_submit := true;
+              F.require
+                (Result.is_error
+                   (console_action
+                      (Submit { instance = repl_instance repl; source = "40 + 2" })))
+                "The original Submit receipt was not interrupted";
+              let key = Option.value_exn !retired_key in
+              let closes = !original_closes in
+              F.require
+                (Option.is_none (Console.retirement console))
+                "An ordinary uncertain reply exposed permanent release";
+              Runtime.with_borrowed
+                ~authority
+                ~connect:(fun () -> Ok (F.open_connection host))
+                ~f:(fun other_runtime ->
+                  Console.revoke console other_runtime;
+                  F.require
+                    (Option.is_none (Console.retirement console))
+                    "Another approval retired the original console";
+                  Console.revoke console runtime;
+                  let retired = Console.retirement console |> Option.value_exn in
+                  F.require
+                    ((not (before_revoke.current ()))
+                     && Console.can_release console retired
+                     && Result.is_error
+                          (Console.Access.perform
+                             before_revoke
+                             (Close (repl_instance repl)))
+                     && List.equal
+                          P.Idempotency_key.equal
+                          (Repl.unresolved_keys repl)
+                          [ key ])
+                    "Retirement permitted old dispatch or lost the original unresolved \
+                     key";
+                  F.require
+                    (Console.release console retired
+                     && (not (Console.release console retired))
+                     && List.equal
+                          P.Idempotency_key.equal
+                          (Console.retained_keys console retired)
+                          [ key ]
+                     && Int.equal closes !original_closes)
+                    "Local release changed original custody, dispatched Close, or could \
+                     replay";
+                  F.with_connection ~repl:true host (fun connection ->
+                    ignore
+                      (with_installed_observation ~clock connection (fun binding ->
+                         let capture = prepare_saved ~env ~root binding in
+                         let replacement = Services.repl binding |> Option.value_exn in
+                         let binding =
+                           { Console.scope
+                           ; host_name = "Replacement runtime"
+                           ; services = binding
+                           ; current = (fun () -> true)
+                           ; verify = (fun () -> Ok ())
+                           }
+                         in
+                         let selection =
+                           { Console.binding
+                           ; origin = { origin with runtime = other_runtime }
+                           ; capture = Some capture
+                           ; capture_reason = ""
+                           ; verify_capture = (fun () -> Ok ())
+                           ; trace_source = (fun _ -> None)
+                           }
+                         in
+                         let fresh =
+                           Console.access console ~selected:(Ok selection)
+                           |> Result.ok_or_failwith
+                         in
+                         ignore
+                           (Console.Access.perform fresh (Create (repl_selection capture))
+                            |> F.ok
+                            : Repl.acknowledgement);
+                         F.require
+                           (phys_equal fresh.service replacement
+                            && (not (phys_equal fresh.service repl))
+                            && Option.is_none (Console.retirement console))
+                           "A new approved capture could not acquire independent console \
+                            ownership";
+                         repl_action replacement (Close (repl_instance replacement));
+                         Run_capture.close capture |> F.ok)
+                       : Services.t * unit)));
               printf
                 "OCH-872 verified same-receipt service repair and A-console continuity \
-                 across B\n\
+                 across B plus approval-specific local REPL release\n\
                  %!"))))
 ;;
 

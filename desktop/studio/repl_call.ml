@@ -24,6 +24,7 @@ type target =
 
 type t =
   { kind : kind
+  ; key : Protocol.Idempotency_key.t
   ; target : target option
   ; capture : Studio_testing.Run_capture.t option
   ; send : Client.t -> (reply, Protocol.Error.t) result
@@ -32,6 +33,7 @@ type t =
   }
 
 let kind t = t.kind
+let key t = t.key
 let target t = t.target
 let capture t = t.capture
 let send t = t.send
@@ -57,7 +59,7 @@ let make
     |> List.find ~f:(fun item -> Protocol.Idempotency_key.equal key (get_key item))
     |> Option.map ~f:(fun item () -> Result.map (retry client item) ~f:project)
   in
-  { kind; target; capture; send; retry; abandon_close }
+  { kind; key; target; capture; send; retry; abandon_close }
 ;;
 
 let create ~capture request =
