@@ -476,8 +476,8 @@ end
     one exact parser-witnessed prefix revision and graph check. If configured
     member completion is enabled, a rejected member fragment at the actual
     caret can use the immediately preceding parser-witnessed boundary within
-    the same work budget. Only
-    implementation [program_stmts] can yield provisional facts. Incomplete
+    the same work budget. A direct initial expression in the selected entry
+    can use its checked empty unit under those same limits. Only implementation [program_stmts] can yield provisional facts. Incomplete
     companion interfaces and metadata sources return Unavailable; whole-file
     [analyze] remains authoritative for diagnostics and completed interfaces.
     The same selected static contract, configured checker, companion checks,

@@ -448,7 +448,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
         member
       | _ -> failwith "first use did not return the checked public import"
     in
-    let next_contents = document "let seed = 1;; let main input = Imported.va" in
+    let next_contents = document "let answer = Imported.va" in
     if selected
     then (
       let member = checked_member request in
@@ -484,7 +484,10 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
        | Ok _ -> failwith "edited source reused its previous export query");
       (match analyzed_draft next_draft next_contents "Imported.va" with
        | Provisional provisional ->
-         assert (A.Prefix.end_byte provisional < A.Prefix.cursor_byte provisional);
+         [%test_eq: int] (A.Prefix.end_byte provisional) 0;
+         [%test_eq: int]
+           (P.Authoring.Source.byte_length (A.Prefix.prefix_source provisional))
+           0;
          let authored = A.Prefix.authored_request provisional |> Option.value_exn in
          [%test_eq: int]
            (A.Prefix.Authored_request.cursor_byte authored)
@@ -498,7 +501,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
          |> Support.protocol_ok
          |> checked_member
          |> ignore
-       | _ -> failwith "EOF member fragment did not acquire its checked outer prefix");
+       | _ -> failwith "first-statement member fragment did not acquire an empty prefix");
       print_endline
         "first-use public exports were exact and invalidated by authority and edit")
     else (

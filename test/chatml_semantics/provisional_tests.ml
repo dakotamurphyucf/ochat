@@ -332,8 +332,8 @@ let%test_unit "foreign-source metadata rows consume bounded work and cancellatio
 let%test_unit "first-use configured exports check only the selected public interface" =
   let module Exports = A.Configured_exports in
   let contract = H.contract () in
-  let source ?(nested = false) ?(broken = false) body =
-    let full = "let marker = 1;; " ^ body in
+  let source ?(preamble = "let marker = 1;; ") ?(nested = false) ?(broken = false) body =
+    let full = preamble ^ body in
     let interface = "val first : int;; val second : int" in
     let catalog =
       "let private_value = 1 / 0;; let first = Helper.value;; let second = 2"
@@ -361,7 +361,7 @@ let%test_unit "first-use configured exports check only the selected public inter
       ; "unused.chatml", "let broken =", []
       ]
   in
-  let check ?(max_items = 8) ?(depth = 16) input =
+  let check ?(max_items = 8) ?(depth = 16) ?expected_end input =
     let full_source = H.source input "entry.chatml" in
     let cursor_byte = S.byte_length full_source in
     let prefix =
@@ -376,6 +376,8 @@ let%test_unit "first-use configured exports check only the selected public inter
       | Ok (Provisional prefix) -> prefix
       | _ -> failwith "first-use fixture did not produce a checked prefix"
     in
+    Option.iter expected_end ~f:(fun expected ->
+      [%test_eq: int] (A.Provisional.end_byte prefix) expected);
     Exports.check
       prefix
       input
@@ -429,8 +431,8 @@ let%test_unit "first-use configured exports check only the selected public inter
   (match check (source "type missing = Catalog.") with
    | Ok Unavailable -> ()
    | _ -> failwith "an unfinished type path returned value members");
-  let prefix_of ?(configured_member_prefix = false) body =
-    let input = source body in
+  let prefix_of ?preamble ?(configured_member_prefix = false) body =
+    let input = source ?preamble body in
     let cursor = S.byte_length (H.source input "entry.chatml") in
     provisional ~configured_member_prefix contract input "entry.chatml" cursor, cursor
   in
@@ -444,6 +446,29 @@ let%test_unit "first-use configured exports check only the selected public inter
   (match prefix_of ~configured_member_prefix:true "let main x = unknown + Catalog.se" with
    | Ok (Unavailable (Prefix_rejected _)), _ -> ()
    | _ -> failwith "a type error away from the member fragment triggered a retry");
+  let check_initial body expected =
+    match check ~expected_end:0 (source ~preamble:"" body) with
+    | Ok (Members { members; truncated = false; _ }) ->
+      [%test_eq: string list] (List.map members ~f:fst) expected
+    | _ -> failwith "selected entry did not acquire its checked empty scope"
+  in
+  check_initial "Catalog." [ "first"; "second" ];
+  check_initial "let answer = Catalog." [ "first"; "second" ];
+  check_initial "(* comment *) let answer = Other_name.se" [ "second" ];
+  (match prefix_of ~preamble:"" "Catalog." with
+   | Ok (Unavailable No_complete_statement), _ -> ()
+   | _ -> failwith "unnegotiated Prefix gained an empty scope");
+  List.iter
+    [ "module Outer = struct module Catalog = struct end;; let x = Catalog."
+    ; "let f x = Catalog."
+    ; "let x = let n = 1 in Catalog."
+    ; "let broken = ;; let x = Catalog."
+    ; "No_such_module."
+    ]
+    ~f:(fun body ->
+      match prefix_of ~preamble:"" ~configured_member_prefix:true body with
+      | Ok (Unavailable No_complete_statement), _ -> ()
+      | _ -> failwithf "uncertain initial scope returned a prefix: %s" body ());
   match check (source "let main x = Other_name.Sub.") with
   | Ok Unavailable -> ()
   | _ -> failwith "nested qualifier was treated as a direct configured alias"
