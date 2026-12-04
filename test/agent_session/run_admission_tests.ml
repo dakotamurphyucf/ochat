@@ -304,7 +304,10 @@ let%test_unit "single-turn startup requires exact completed prospective evidence
     let succeeded = with_proof Succeeded in
     assert (
       Option.exists (guarded succeeded ~execution_id:exact) ~f:(P.Run.equal succeeded));
-    List.iter [ Failed; Cancelled; Interrupted ] ~f:(fun outcome ->
+    let unsuccessful : P.Run_work.Terminal.outcome list =
+      [ Failed; Cancelled; Limited; Interrupted; Unconfirmed ]
+    in
+    List.iter unsuccessful ~f:(fun outcome ->
       assert (Option.is_none (guarded (with_proof outcome) ~execution_id:exact))))
 ;;
 
