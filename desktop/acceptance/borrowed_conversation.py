@@ -276,14 +276,6 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
     def release_remote(index):
         (daemon_dir / f"release-{index}").touch()
 
-    def hold_local_turn():
-        choose_session(mac, child, LOCAL)
-        stream = session.send_message(mac, child, arrivals, "Hold this local operation.")
-        stream.perform(lambda request: request.message("Local turn is still running.", finalize=False))
-        wait(lambda: contains(mac, "Local turn is still running."), "streaming Embedded work", child)
-        session.set_field(mac, "Message", "AXTextArea", LOCAL_DRAFT)
-        return stream
-
     def keep_named_creation(phase, same_form):
         panel_key(mac, KEY_Q, COMMAND)
         wait(lambda: contains(mac, QUIT_NAMED_REQUEST)
@@ -298,12 +290,19 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
 
     try:
         mac = Mac(child.pid, child)
-        session.connect_local(mac, child, workspace, definition, expected="New session")
         if creation_faults is None:
-            local_output = hold_local_turn()
+            session.connect_local(mac, child, workspace, definition, expected="New session")
+            choose_session(mac, child, LOCAL)
+            local_output = session.send_message(mac, child, arrivals, "Hold this local operation.")
+            local_output.perform(lambda stream: stream.message("Local turn is still running.", finalize=False))
+            wait(lambda: contains(mac, "Local turn is still running."), "streaming Embedded work", child)
+            session.set_field(mac, "Message", "AXTextArea", LOCAL_DRAFT)
+        else:
+            wait(lambda: enabled(mac, "New session"), "the initial Sessions view", child)
 
         pair(HOST)
-        pair(ALTERNATE)
+        if creation_faults is None:
+            pair(ALTERNATE)
         host(HOST)
         press(mac, child, "New session")
         session.set_field(mac, "Session name", "AXTextField", REMOTE)
@@ -361,15 +360,13 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             ids = [row["id"] for row in page["items"] if row["spec"].get("display_name") == REMOTE]
             assert not page.get("next_cursor") and ids == [receipts["events"][0]["session"]], (
                 "Expected exactly the original committed Create on the bounded fixture catalog")
+            assert arrivals.empty(), "Named Create recovery unexpectedly used the Embedded provider"
             named_quit["singleCommittedSession"] = ids[0]
-
-            # Local work or an unsent draft would change the Quit reason. Start
-            # the existing local hold after both named-only checks in this mode.
-            host("This Mac")
-            local_output = hold_local_turn()
-            open_named_session()
-            wait(lambda: contains(mac, "Borrowed host completed operation 1."),
-                 "the original named writer and its exact transcript after starting local work", child)
+            capture("named-conversation")
+            session.dock_quit(Mac, binary, child)
+            assert child.wait(timeout=20) == 0
+            return {"size": list(size), "windows": dimensions, "namedCreateQuit": named_quit,
+                    "namedCreateAndAttachmentReceipts": receipts}
         session.set_field(mac, "Message", "AXTextArea", REMOTE_DRAFT)
         capture("named-conversation")
 
@@ -482,12 +479,9 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             wait(lambda: draft(""), "the fixture draft is explicitly cleared", child)
             session.dock_quit(Mac, binary, child)
             assert child.wait(timeout=20) == 0
-            result = {"size": list(size), "windows": dimensions,
-                      "recoveryWithheldUntilExplicitReconnect": True,
-                      "exactDraftAndOriginalApproval": True}
-            if creation_faults is not None:
-                result["namedCreateQuit"] = named_quit
-            return result
+            return {"size": list(size), "windows": dimensions,
+                    "recoveryWithheldUntilExplicitReconnect": True,
+                    "exactDraftAndOriginalApproval": True}
 
         send_remote(2, HOLD_REMOTE)
         session.set_field(mac, "Message", "AXTextArea", REMOTE_DRAFT)
@@ -674,9 +668,6 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "busyPairingRetainedReviewAndRetry": contended_pairing,
         "busySendRetriedAfterReconnect": busy_send_retried,
     }
-    if creation_faults is not None:
-        case["namedCreateAndAttachmentReceipts"] = creation_faults.evidence()
-        case["namedCreateQuit"] = named_quit
     return case
 
 
@@ -697,6 +688,8 @@ def main():
     parser.add_argument("--lost-create-and-attach", action="store_true",
                         help="Check safe Quit and recover the original named Create and Attach receipts")
     args = parser.parse_args()
+    if args.lost_create_and_attach and (args.context_access or args.contended_pairing):
+        parser.error("--lost-create-and-attach is a separate case from --context-access and --contended-pairing")
     check_host()
     sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
     from test_agent_chat import Mac
@@ -726,6 +719,7 @@ def main():
                 faults = NamedCreationRecovery(name=REMOTE, server_id=server_id, hold_create=True)
                 daemon_endpoint, _ = resources.enter_context(
                     fault_link(daemon_endpoint, faults=faults, reject=faults.reject))
+                resources.callback(faults.cancel_create_hold)
             endpoint, set_online = resources.enter_context(interruptible_link(daemon_endpoint))
             provider_endpoint, arrivals = resources.enter_context(serving())
             cases.append(drive(binary, fixture, output, size, sandbox, endpoint, daemon_dir,

@@ -210,7 +210,7 @@ class NamedCreationRecovery:
 
     def cancel_create_hold(self):
         with self._lock:
-            if self._create_hold == "held":
+            if self._create_hold in ("armed", "held"):
                 self._error = self._error or "Create hold was cancelled before dispatch"
                 self._create_hold = "cancelled"
                 self._lock.notify_all()
