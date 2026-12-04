@@ -60,6 +60,23 @@ val open_library_selection
   -> navigate:(Workbench.Route.t -> Workbench.action)
   -> Workbench.action
 
+val launcher_catalog
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> hosts:Desktop_hosts.t
+  -> Workbench.Route.t
+  -> Desktop_launcher_origin.t option
+
+val open_admitted_selection
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Library_service.Selection.admission
+  -> Agent_protocol.History.Window_request.anchor option
+  -> still_selected:(unit -> bool)
+  -> failed:(Agent_protocol.Error.t -> Workbench.action)
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Workbench.action
+
 val open_fresh_run
   :  t
   -> window:Gpuio_eio.App.Window.t

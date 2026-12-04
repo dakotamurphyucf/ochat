@@ -769,7 +769,23 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           ~resources
           ~close_inspector)
   in
+  let launcher_changes =
+    let%arr model = changes
+    and host = Desktop_hosts.changes hosts
+    and studio = Desktop_studio.changes (State.studio t) in
+    model, host, studio
+  in
+  let launcher_search =
+    Desktop_launcher_search.component
+      ~window
+      ~clock:(Eio.Stdenv.clock env)
+      ~changes:launcher_changes
+      ~capture:(State.launcher_catalog t ~window ~hosts)
+      ~open_admitted:(State.open_admitted_selection t ~window)
+      graph
+  in
   Workbench.component
+    ~launcher_search
     ~launcher_actions
     ~studio_expanded:(Cont.map studio ~f:(fun studio -> studio.repl_expanded))
     ~app

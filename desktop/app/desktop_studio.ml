@@ -36,6 +36,7 @@ module Endpoint = struct
 
   let name t = t.name
   let is_borrowed t = t.borrowed
+  let admits t runtime = t.current () && phys_equal t.runtime runtime
   let equal a b = phys_equal a.runtime b.runtime
 end
 

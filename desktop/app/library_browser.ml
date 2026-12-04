@@ -41,6 +41,12 @@ type group_list =
   | Collections
   | Workspaces
 
+type search_handoff =
+  { from : Library_service.Scope.t
+  ; workspace : P.Id.Workspace_definition.t option
+  ; term : P.Search_term.t
+  }
+
 type legacy_labels =
   { workspace_name : string
   ; agent_name : string
@@ -284,7 +290,7 @@ let load_prompt_names s direction =
     Service.prompts s.authority { P.Page.Request.limit = 24; cursor })
 ;;
 
-let select_host t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
+let select_host ?search t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
   clear t;
   let live = ref true in
   let authority = authority ~current:(fun () -> !live) in
@@ -318,14 +324,32 @@ let select_host t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
     }
   in
   t.scope <- Some scope;
-  load_results scope First;
-  load_collections scope First;
-  match t.purpose with
-  | Sidebar -> ()
-  | Library ->
-    load_projects scope First;
-    load_workspaces scope First;
-    load_prompt_names scope First
+  let initial_search =
+    match search with
+    | None -> Ok None
+    | Some handoff when not (Service.Scope.same_approval handoff.from authority) ->
+      Error (P.Error.invalid_request "The original search runtime changed.")
+    | Some handoff ->
+      scope.workspace
+      <- Option.map handoff.workspace ~f:(fun id ->
+           id, P.Id.Workspace_definition.to_string id);
+      scope.term <- P.Search_term.text handoff.term;
+      Service.Search.create authority (base_query scope) ~term:handoff.term
+      |> Result.map ~f:Option.some
+  in
+  match initial_search with
+  | Error error -> deny t error
+  | Ok initial ->
+    scope.search <- initial;
+    load_results scope First;
+    if Option.is_some scope.search then load_sessions scope First;
+    load_collections scope First;
+    (match t.purpose with
+     | Sidebar -> ()
+     | Library ->
+       load_projects scope First;
+       load_workspaces scope First;
+       load_prompt_names scope First)
 ;;
 
 let refresh t =
@@ -391,6 +415,25 @@ let verified_host t =
 
 let authority t = Option.map t.scope ~f:(fun s -> s.authority)
 let id t = Option.map t.scope ~f:(fun s -> s.id)
+
+let launcher_catalog t =
+  Option.bind t.scope ~f:(fun s ->
+    let filter, group, workspace = s.filter, s.group, Option.map s.workspace ~f:fst in
+    let current () =
+      !(s.live)
+      && s.visible
+      && s.presented
+      && equal_filter filter s.filter
+      && equal_group group s.group
+      && Option.equal
+           P.Id.Workspace_definition.equal
+           workspace
+           (Option.map s.workspace ~f:fst)
+    in
+    Option.some_if
+      (current () && Service.Scope.is_verified s.authority)
+      (Service.Scope.restrict s.authority ~current, base_query s))
+;;
 
 let view t =
   Option.map t.scope ~f:(fun s ->

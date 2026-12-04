@@ -49,9 +49,12 @@ let read scope (catalog : P.Session.List_request.t) ~term =
         ~session_id:row.session.id
     in
     let title =
-      Option.value
-        row.session.spec.display_name
-        ~default:(P.Id.Session.to_string row.session.id)
+      Option.filter row.session.spec.display_name ~f:(fun name ->
+        String.length name <= 4080
+        && (not (String.is_empty (String.strip name)))
+        && String.Utf8.is_valid name
+        && not (String.contains name '\000'))
+      |> Option.value ~default:(P.Id.Session.to_string row.session.id)
     in
     match List.find hits ~f:(matching_hit row) with
     | Some hit -> Some { scope; reference; title; target = Passage (search, hit) }

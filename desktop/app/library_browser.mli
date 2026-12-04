@@ -39,6 +39,12 @@ type group_list =
   | Collections
   | Workspaces
 
+type search_handoff =
+  { from : Library_service.Scope.t
+  ; workspace : P.Id.Workspace_definition.t option
+  ; term : P.Search_term.t
+  }
+
 type legacy_labels =
   { workspace_name : string
   ; agent_name : string
@@ -77,7 +83,8 @@ val create : unit -> t
 val create_sidebar : unit -> t
 
 val select_host
-  :  t
+  :  ?search:search_handoff
+  -> t
   -> app_scope:Gpuio_eio.Scope.t
   -> label:string
   -> local:bool
@@ -109,6 +116,11 @@ val view : t -> presentation option
 val host : t -> (string * bool * P.Id.Server.t) option
 val verified_host : t -> string option
 val authority : t -> Library_service.Scope.t option
+
+(** Capture the current catalog selectors. A host, collection, workspace or
+    filter change retires this authority even if the window stays in Library. *)
+val launcher_catalog : t -> (Library_service.Scope.t * P.Session.List_request.t) option
+
 val id : t -> View_id.t option
 val filter : t -> filter -> Workbench.action
 
