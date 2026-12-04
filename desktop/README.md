@@ -345,6 +345,20 @@ Named daemon accounts and credentials are configured separately. Changing the
 launch policy affects current authorization. Saved session identities, source
 pins and workspaces remain with their original host.
 
+### Open a file in Agent Studio
+
+Open **Explorer**, browse an authorized working copy and select the file. To
+inspect `chatml.project.json` itself, choose **Edit**. **Select Project** uses
+the manifest to configure the script environment. Opening a captured source
+shows the revision that ran and keeps it read-only.
+
+The editor identifies the format in its status bar. For example, open
+`server.sexp` to distinguish setting names from quoted paths, or `AGENTS.md`
+to see headings and inline code. ChatMD, ChatML, ChatML interfaces, JSON and
+JSON Lines also have dedicated highlighting. OCaml, Python, JavaScript, JSX,
+TypeScript, TSX and Rust use bundled grammars. An ordinary UTF-8 file such as
+`notes.txt` opens as plain text. [Studio file formats](../docs-src/design/desktop-authoring-integration.md#configuration-and-instruction-sources)
+
 ### Verify the local policy service
 
 From the repository root, use the bootstrap and SDK from **Build and open**.
