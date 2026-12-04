@@ -94,6 +94,10 @@ val borrowed_labels : t -> borrowed_labels option
 val observed_incarnation : t -> Agent_protocol.Session_lifecycle.Expected.t option
 val has_receipt_custody : t -> bool
 
+(** After permanent approval revocation, an initial Attach receipt only tracks
+    a connection-scoped attachment. Keep all other or unclassified custody. *)
+val has_receipt_custody_after_revocation : t -> bool
+
 (** A fresh, explicitly selected reconnect failed verification. Definitive
     authority or incarnation failures retire the old retry affordance while
     preserving receipt custody. Transient failures allow another attempt. *)

@@ -402,7 +402,7 @@ let may_own_work owned =
   || Desktop_session.may_own_work owned.local
 ;;
 
-let has_receipt_custody owned =
+let has_conversation_receipts owned =
   owned.submitting
   || owned.commands <> 0
   || (not (List.is_empty (Send_recovery.originals owned.recovery)))
@@ -410,7 +410,17 @@ let has_receipt_custody owned =
   || Instructions.has_receipt_custody owned.instructions_owner
   || Notes.has_receipt owned.notes_owner
   || has_unresolved_operator_request owned
+;;
+
+let has_receipt_custody owned =
+  has_conversation_receipts owned
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
+;;
+
+let has_receipt_custody_after_revocation owned =
+  has_conversation_receipts owned
+  || Controller.has_receipt_custody_after_revocation
+       (Desktop_session.controller owned.local)
 ;;
 
 let blocks_reclaim owned ~preserve_mount =

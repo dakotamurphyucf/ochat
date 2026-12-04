@@ -125,13 +125,19 @@ let current t = Session_view.current t.view
 let has_pending t = Session_intent.has_mutation t.intents
 let has_pending_attachment t = has_pending t Attach || has_pending t Guarded_attach
 
-let has_receipt_custody t =
+let has_custody t ~count_intent =
   t.unverified_command
   || Option.is_some t.command_in_flight
-  || (not (List.is_empty (Session_intent.all t.intents)))
+  || List.exists (Session_intent.all t.intents) ~f:count_intent
   || (not (List.is_empty t.retired_dispatches))
   || Option.exists t.manager ~f:(fun manager ->
     not (List.is_empty (C.Reconnect.pending_commands manager)))
+;;
+
+let has_receipt_custody t = has_custody t ~count_intent:(fun _ -> true)
+
+let has_receipt_custody_after_revocation t =
+  has_custody t ~count_intent:(fun intent -> not (Pending.is_attachment intent))
 ;;
 
 let set_view t view =

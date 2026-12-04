@@ -28,6 +28,7 @@ val own
 val may_own_work : owned -> bool
 val has_unresolved_operator_request : owned -> bool
 val has_receipt_custody : owned -> bool
+val has_receipt_custody_after_revocation : owned -> bool
 
 (** Actions using a mounted conversation as their authority preserve that mount. *)
 val blocks_reclaim : owned -> preserve_mount:bool -> bool

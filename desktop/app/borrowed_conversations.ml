@@ -87,22 +87,23 @@ let profiles_changed t = Borrowed_runtimes.request_refresh t.runtimes
 let observe_approval t = Borrowed_runtimes.observe_approval t.runtimes
 
 let watch t ~revoked ~confirmed ~unavailable ~failed =
-  let release host =
-    let origin = Borrowed_host.origin host in
-    Receipts.remove t.pending_creates ~origin;
-    Pool.retire_origin t.pool ~origin ~retain:Conversation.has_receipt_custody
+  let release host ~retain =
+    Pool.retire_origin t.pool ~origin:(Borrowed_host.origin host) ~retain
   in
   Borrowed_runtimes.watch
     t.runtimes
     ~revoked:(fun host ->
-      (* The retiring runtime owns local controller detachment. Drop this
-         approval's recovery slot before any late completion can install it. *)
-      release host;
-      revoked host)
+      if not (Borrowed_host.current host)
+      then (
+        (* A removed or replaced approval cannot recover its old connection
+           attachment. Preserve receipts for any durable commands. *)
+        Receipts.remove t.pending_creates ~origin:(Borrowed_host.origin host);
+        release host ~retain:Conversation.has_receipt_custody_after_revocation;
+        revoked host))
     ~confirmed
     ~unavailable
     ~failed:(fun host error ->
-      release host;
+      release host ~retain:Conversation.has_receipt_custody;
       failed host error)
 ;;
 
