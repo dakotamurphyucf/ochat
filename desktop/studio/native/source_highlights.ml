@@ -58,6 +58,8 @@ let hover_content ~type_text ~provenance =
   in
   let%bind display =
     Display.scan_chatml source ~limits:display_limits ~checkpoint:ignore
+    |> Result.map_error ~f:(fun error ->
+      Error.create "Could not highlight the displayed type" error Display.Error.sexp_of_t)
   in
   let bounds span =
     let range = Display.Span.range span in
