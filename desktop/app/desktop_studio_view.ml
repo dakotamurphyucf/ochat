@@ -463,7 +463,7 @@ let component studio ~window ~clock ~files graph =
       (Cont.return (fun input ->
          Effect.Many
            [ Studio_analysis.submit analysis input
-           ; Studio_editor_assistance.activate assistance input
+           ; Studio_editor_assistance.activate assistance
            ]))
     graph;
   let state =

@@ -10,6 +10,7 @@ module Scripts = Studio_document_scripts
 module Native = Analysis.Documents.Native
 module Value = Gpuio.Editor_document
 module Assistance = Gpuio.Editor_assistance
+module Selection = Gpuio.Text_input.Selection
 module Service = Analysis.Service.Assistance
 module Values = Studio_assistance_values
 module Query = A.Analysis.Query
@@ -60,6 +61,13 @@ type intent =
   | Command of command
   | Reveal_reference of references * reference
 
+type explicit =
+  { intent : intent
+  ; snapshot : Native.Snapshot.t
+  ; view : Native.View.t
+  ; still_requested : unit -> bool
+  }
+
 type navigation =
   | Definition of Service.destination
   | References of references
@@ -69,7 +77,7 @@ type placement =
   { request : Analysis.request
   ; editor : Analysis.editor
   ; caller : Assistance.Caller_generation.t
-  ; mutable intent : intent option
+  ; mutable explicit : explicit option
   ; mutable pending : Assistance.Request_id.t option
   ; mutable offered : bool
   ; mutable tracking_pointer : bool
@@ -118,6 +126,8 @@ type t =
   ; message : string option Var.t
   ; popover : popover option Var.t
   ; mutable serial : int64
+  ; mutable invocation : int64
+  ; mutable acquiring : Scope.Task.t option
   ; mutable placement : placement option
   ; mutable receipt : Analysis.receipt option
   ; mutable reader : Scope.Task.t option
@@ -308,6 +318,8 @@ let create studio ~window ~clock analysis =
   ; message = Var.create None
   ; popover = Var.create None
   ; serial = 0L
+  ; invocation = 0L
+  ; acquiring = None
   ; placement = None
   ; receipt = None
   ; reader = None
@@ -335,6 +347,7 @@ let start t f =
   |> Result.ok
 ;;
 
+let report_unavailable t = Var.set t.message (Some "The source editor is unavailable.")
 let document placement = Tab.document placement.editor.tab
 
 let active t placement =
@@ -355,6 +368,29 @@ let read t placement =
      && Option.is_none (Value.Snapshot.composition value))
     snapshot
 ;;
+
+let selection snapshot = Value.Snapshot.selection (Native.Snapshot.value snapshot)
+
+module Explicit = struct
+  type admission =
+    | Admitted
+    | Retired
+    | Unavailable
+  [@@deriving equal]
+
+  let admit ~current ~selection context =
+    if
+      (not current)
+      || not (Selection.equal selection (Assistance.Context.selection context))
+    then Retired
+    else if
+      Assistance.Context.available context
+      && Assistance.Context.focused context
+      && Option.is_none (Assistance.Context.composition context)
+    then Admitted
+    else Unavailable
+  ;;
+end
 
 let current_receipt t placement =
   Option.filter t.receipt ~f:(fun receipt ->
@@ -394,7 +430,7 @@ let refresh_diagnostics t placement =
     && (not placement.offered)
     && (not placement.tracking_pointer)
     && Option.is_none placement.pending
-    && Option.is_none placement.intent
+    && Option.is_none placement.explicit
     && not (Option.equal phys_equal (current_receipt t placement) placement.painted)
   then ignore (await (Native.Assistance.trigger (document placement)) : (_, _) result)
 ;;
@@ -446,14 +482,14 @@ let same_reference (first : reference) (second : reference) =
       && Int.equal a.right.offset b.right.offset))
 ;;
 
-let query t placement request intent ~pointer =
+let query t placement request intent ~pointer ~still_requested =
   let native = document placement in
   let context = Native.Assistance.Request.context request in
   let byte_offset =
     Option.value_or_thunk pointer ~default:(fun () ->
       Assistance.Context.caret_byte context)
   in
-  let current () = active t placement in
+  let current () = active t placement && still_requested () in
   let navigation ~references =
     t.navigation placement.request ~current ~byte_offset ~references
   in
@@ -660,66 +696,154 @@ let query t placement request intent ~pointer =
 
 let route t placement request =
   let module Request = Native.Assistance.Request in
+  let context = Request.context request in
   if
     Option.exists
       (Request.caller_generation request)
       ~f:(Assistance.Caller_generation.equal placement.caller)
     && Gpuio.Text_input.Revision.equal
-         (Assistance.Context.revision (Request.context request))
+         (Assistance.Context.revision context)
          (Value.Guard.revision placement.editor.guard)
   then (
     placement.pending <- None;
     Option.iter t.work ~f:Scope.Task.cancel;
     t.work <- None;
-    let start_query intent pointer =
+    let start_query intent pointer ~still_requested =
       let id = Request.id request in
       placement.pending <- Some id;
       t.work
       <- start t (fun () ->
-           query t placement request intent ~pointer;
-           if Option.exists placement.pending ~f:(Assistance.Request_id.equal id)
-           then (
-             placement.pending <- None;
-             refresh_diagnostics t placement))
+           Exn.protect
+             ~f:(fun () -> query t placement request intent ~pointer ~still_requested)
+             ~finally:(fun () ->
+               if Option.exists placement.pending ~f:(Assistance.Request_id.equal id)
+               then (
+                 placement.pending <- None;
+                 ignore
+                   (start t (fun () -> refresh_diagnostics t placement)
+                    : Scope.Task.t option))));
+      if Option.is_none t.work
+      then (
+        placement.pending <- None;
+        if Option.is_none pointer && still_requested () then report_unavailable t)
     in
-    match Request.trigger request with
-    | Explicit ->
+    match placement.explicit with
+    | Some command ->
+      (* This generation was initialized with the user's exact snapshot.
+         Passive observations from the previous reader cannot claim it. *)
+      placement.explicit <- None;
       placement.tracking_pointer <- false;
-      let command = placement.intent in
-      placement.intent <- None;
-      (match command with
-       | Some command ->
+      (match
+         Explicit.admit
+           ~current:(command.still_requested ())
+           ~selection:(selection command.snapshot)
+           context
+       with
+       | Admitted ->
          External.cancel_open t.external_scripts;
          placement.offered <- false;
-         start_query command None
-       | None -> paint t placement request)
-    | At_pointer offset ->
-      placement.offered <- false;
-      if Option.is_none (Var.get t.popover)
-      then start_query (Command Symbol_information) (Some offset)
-    | Initial | Source_changed | Selection_changed | Eligibility_changed | Pointer_left ->
-      placement.offered <- false;
+         start_query command.intent None ~still_requested:command.still_requested
+       | Retired -> paint t placement request
+       | Unavailable ->
+         report_unavailable t;
+         paint t placement request)
+    | None ->
       (match Request.trigger request with
-       | Pointer_left | Eligibility_changed | Source_changed ->
-         placement.tracking_pointer <- false
-       | _ -> ());
-      (match Request.trigger request with
-       | Initial | Source_changed | Selection_changed -> Var.set t.popover None
-       | _ -> ());
-      Var.set t.message None;
-      paint t placement request)
+       | Explicit ->
+         placement.tracking_pointer <- false;
+         paint t placement request
+       | At_pointer offset ->
+         placement.offered <- false;
+         if Option.is_none (Var.get t.popover)
+         then
+           start_query
+             (Command Symbol_information)
+             (Some offset)
+             ~still_requested:(fun () -> true)
+       | Initial | Source_changed | Selection_changed | Eligibility_changed | Pointer_left
+         ->
+         placement.offered <- false;
+         (match Request.trigger request with
+          | Pointer_left | Eligibility_changed | Source_changed ->
+            placement.tracking_pointer <- false
+          | _ -> ());
+         (match Request.trigger request with
+          | Initial | Source_changed | Selection_changed -> Var.set t.popover None
+          | _ -> ());
+         Var.set t.message None;
+         paint t placement request))
 ;;
 
-let activate t input =
-  Effect.of_thunk (fun () ->
+let retire_explicit t placement ~unavailable =
+  Option.iter placement.explicit ~f:(fun command ->
+    if unavailable && active t placement && command.still_requested ()
+    then report_unavailable t);
+  placement.explicit <- None
+;;
+
+let focus_explicit t placement =
+  Option.iter placement.explicit ~f:(fun command ->
+    match read t placement with
+    | Some current
+      when command.still_requested ()
+           && Value.Guard.equal
+                (Value.Snapshot.guard (Native.Snapshot.value current))
+                (Value.Snapshot.guard (Native.Snapshot.value command.snapshot))
+           && Option.equal
+                Value.Attachment.equal
+                (Value.Snapshot.attachment (Native.Snapshot.value current))
+                (Value.Snapshot.attachment (Native.Snapshot.value command.snapshot))
+           && Selection.equal (selection current) (selection command.snapshot) ->
+      (match await (Native.View.command command.view ~if_attached:current Focus) with
+       | Ok () -> ()
+       | Error _ -> retire_explicit t placement ~unavailable:true)
+    | Some _ -> retire_explicit t placement ~unavailable:false
+    | None -> retire_explicit t placement ~unavailable:true)
+;;
+
+let read_observations t placement =
+  if active t placement
+  then (
+    focus_explicit t placement;
+    if active t placement
+    then (
+      let native = document placement in
+      let rec listen () =
+        if active t placement
+        then (
+          match Native.Assistance.await native with
+          | Ok request when active t placement ->
+            route t placement request;
+            listen ()
+          | Ok _ | Error _ -> retire_explicit t placement ~unavailable:true)
+      in
+      match
+        await (Native.Assistance.configure native (Enabled (Some placement.caller)))
+      with
+      | Ok () -> listen ()
+      | Error _ -> retire_explicit t placement ~unavailable:true))
+;;
+
+let set_placement t input ~explicit =
+  if
+    Option.is_some explicit
+    || not
+         (Option.equal
+            Analysis.equal_request
+            input
+            (Option.map t.placement ~f:(fun placement -> placement.request)))
+  then (
     External.observe_selection t.external_scripts;
     let old = t.placement in
     Option.iter t.reader ~f:Scope.Task.cancel;
     Option.iter t.work ~f:Scope.Task.cancel;
+    t.work <- None;
     t.serial <- Int64.succ t.serial;
     let serial = t.serial in
     Var.set t.message None;
-    Var.set t.popover None;
+    (match explicit with
+     | Some { intent = Reveal_reference _; _ } -> ()
+     | None | Some { intent = Command _; _ } -> Var.set t.popover None);
     let next =
       let open Option.Let_syntax in
       let%bind request = input in
@@ -727,7 +851,7 @@ let activate t input =
       { request
       ; editor
       ; caller = Assistance.Caller_generation.of_int64 serial |> Or_error.ok_exn
-      ; intent = None
+      ; explicit
       ; pending = None
       ; offered = false
       ; tracking_pointer = false
@@ -743,26 +867,16 @@ let activate t input =
              ignore
                (await (Native.Assistance.configure (document old) Disabled)
                 : (_, _) result));
-         Option.iter next ~f:(fun placement ->
-           if active t placement
-           then (
-             let native = document placement in
-             match
-               await
-                 (Native.Assistance.configure native (Enabled (Some placement.caller)))
-             with
-             | Ok () ->
-               let rec listen () =
-                 if active t placement
-                 then (
-                   match Native.Assistance.await native with
-                   | Ok request when active t placement ->
-                     route t placement request;
-                     listen ()
-                   | Ok _ | Error _ -> ())
-               in
-               listen ()
-             | Error _ -> ()))))
+         Option.iter next ~f:(read_observations t));
+    match next, t.reader, explicit with
+    | Some placement, None, _ -> retire_explicit t placement ~unavailable:true
+    | None, _, Some command when command.still_requested () -> report_unavailable t
+    | Some _, Some _, _ | None, _, _ -> ())
+;;
+
+let activate t =
+  Effect.of_thunk (fun () ->
+    set_placement t (Desktop_studio.analysis_request t.studio) ~explicit:None)
 ;;
 
 let diagnostics t receipt =
@@ -774,26 +888,48 @@ let diagnostics t receipt =
 
 let invoke t ~view tab intent =
   Effect.of_thunk (fun () ->
-    Option.iter t.placement ~f:(fun placement ->
-      if active t placement && phys_equal placement.editor.tab tab
-      then
-        ignore
-          (start t (fun () ->
-             match read t placement with
-             | Some snapshot ->
-               (match await (Native.View.command view ~if_attached:snapshot Focus) with
-                | Ok () when active t placement ->
-                  Var.set t.message None;
-                  placement.intent <- Some intent;
-                  (match await (Native.Assistance.trigger (document placement)) with
-                   | Ok () -> ()
-                   | Error _ when active t placement ->
-                     placement.intent <- None;
-                     Var.set t.message (Some "The source editor is unavailable.")
-                   | Error _ -> ())
-                | Ok () | Error _ -> ())
-             | None -> ())
-           : Scope.Task.t option)))
+    let docs = Desktop_studio.documents t.studio in
+    if Option.exists (Analysis.Documents.current docs) ~f:(phys_equal tab)
+    then (
+      t.invocation <- Int64.succ t.invocation;
+      let invocation = t.invocation in
+      Option.iter t.acquiring ~f:Scope.Task.cancel;
+      t.acquiring <- None;
+      let selected = Analysis.Documents.selection_revision docs in
+      let still_requested () =
+        Int64.equal invocation t.invocation
+        && Int.equal selected (Analysis.Documents.selection_revision docs)
+        && Option.exists (Analysis.Documents.current docs) ~f:(phys_equal tab)
+      in
+      Option.iter t.placement ~f:(fun placement -> placement.explicit <- None);
+      Option.iter t.work ~f:Scope.Task.cancel;
+      t.work <- None;
+      let unavailable () = if still_requested () then report_unavailable t in
+      match Desktop_studio.analysis_requester t.studio with
+      | None -> unavailable ()
+      | Some request ->
+        let acquire () =
+          match await (Native.read (Tab.document tab)) with
+          | Ok snapshot when still_requested () ->
+            let value = Native.Snapshot.value snapshot in
+            if
+              Option.is_some (Value.Snapshot.attachment value)
+              && Option.is_none (Value.Snapshot.composition value)
+            then (
+              Analysis.Documents.observe_snapshot docs tab snapshot;
+              match request () with
+              | Some _ as input ->
+                let explicit = Some { intent; snapshot; view; still_requested } in
+                set_placement t input ~explicit
+              | None -> unavailable ())
+            else unavailable ()
+          | Ok _ | Error _ -> unavailable ()
+        in
+        t.acquiring
+        <- start t (fun () ->
+             Exn.protect ~f:acquire ~finally:(fun () ->
+               if Int64.equal invocation t.invocation then t.acquiring <- None));
+        if Option.is_none t.acquiring then unavailable ()))
 ;;
 
 let command t ~view tab command =
@@ -837,14 +973,14 @@ let pointer t tab =
         active t placement
         && phys_equal placement.editor.tab tab
         && (not placement.tracking_pointer)
-        && Option.is_none placement.intent
+        && Option.is_none placement.explicit
         && Option.is_none placement.pending
         && not placement.offered
       then (
         placement.tracking_pointer <- true;
         ignore
           (start t (fun () ->
-             if active t placement
+             if active t placement && Option.is_none placement.explicit
              then (
                match
                  await (Native.Assistance.trigger_at_pointer (document placement))

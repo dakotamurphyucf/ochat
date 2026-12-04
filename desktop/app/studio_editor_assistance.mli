@@ -42,6 +42,22 @@ type popover = private
   ; anchor : Gpuio.Editor_geometry.t option
   }
 
+module Explicit : sig
+  type admission =
+    | Admitted
+    | Retired
+    | Unavailable
+  [@@deriving equal]
+
+  (** Classify an observation already matched to the requested native caller and
+      document revision. The invocation must still own its original selection. *)
+  val admit
+    :  current:bool
+    -> selection:Gpuio.Text_input.Selection.t
+    -> Gpuio.Editor_assistance.Context.t
+    -> admission
+end
+
 val create
   :  Desktop_studio.t
   -> window:Gpuio_eio.App.Window.t
@@ -52,7 +68,7 @@ val create
 (** This owns the sole native assistance reader on the selected retained
     document. Switching the admitted source or placement retires the previous
     native generation and any outstanding user operation. *)
-val activate : t -> Studio_analysis.request option -> unit Bonsai.Effect.t
+val activate : t -> unit Bonsai.Effect.t
 
 (** Route Problems' paint observations through the same reader as user
     commands. An active user offer retains its native observation. *)

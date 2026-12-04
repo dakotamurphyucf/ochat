@@ -950,7 +950,39 @@ let authoring_admission_probe ~clock scope ~path ~baseline =
      %!"
 ;;
 
+let explicit_assistance_probe () =
+  let module Explicit = Studio_editor_assistance.Explicit in
+  let module Assistance = Gpuio.Editor_assistance in
+  let module Wire = Assistance.Expert.Wire in
+  let selection =
+    Gpuio.Text_input.Selection.create ~anchor:198 ~head:198 |> Or_error.ok_exn
+  in
+  let focused : Wire.Context.t =
+    { revision = 1L
+    ; selection = { anchor = 198L; head = 198L }
+    ; composition = None
+    ; focused = true
+    ; available = true
+    }
+  in
+  let expect ~current context outcome =
+    let context = Assistance.Expert.context_of_wire context |> Or_error.ok_exn in
+    assert (Explicit.equal_admission (Explicit.admit ~current ~selection context) outcome)
+  in
+  (* This is the opening ChatMD caret from the installed fixture. No checked
+     diagnostics or previous result is needed by the explicit input handoff. *)
+  expect ~current:true focused Admitted;
+  expect ~current:false focused Retired;
+  expect ~current:true { focused with selection = { anchor = 199L; head = 199L } } Retired;
+  expect ~current:true { focused with focused = false } Unavailable;
+  expect
+    ~current:true
+    { focused with composition = Some { anchor = 198L; head = 200L } }
+    Unavailable
+;;
+
 let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
+  explicit_assistance_probe ();
   location_probe ();
   document_inventory_probe ();
   let path = "src/main.chatml" in

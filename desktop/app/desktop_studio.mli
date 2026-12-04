@@ -40,6 +40,11 @@ val documents : t -> Documents.t
 val visit_generation : t -> int
 val analysis : t -> Studio_analysis.t
 val analysis_request : t -> Studio_analysis.request option
+
+(** Capture the current Studio authority before a native editor read. The
+    returned reader can observe its attached document only under that authority. *)
+val analysis_requester : t -> (unit -> Studio_analysis.request option) option
+
 val file_edits : t -> Studio_file_edit.t
 val file_target : t -> Studio_file_edit.target option
 val can_rename : t -> bool

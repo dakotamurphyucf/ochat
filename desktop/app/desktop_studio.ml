@@ -243,8 +243,8 @@ let analysis_scope t =
            { runtime = host.endpoint.runtime; sources; root = copy.root; project }))
 ;;
 
-let analysis_request t =
-  Option.bind (analysis_scope t) ~f:(fun scope ->
+let analysis_requester t =
+  Option.map (analysis_scope t) ~f:(fun scope ->
     let route = t.route in
     let approval = Option.map (selected t) ~f:(fun host -> host, host.approval_epoch) in
     let authority_current () =
@@ -254,9 +254,11 @@ let analysis_request t =
       && Option.exists (analysis_scope t) ~f:(Studio_analysis_scope.equal scope)
     in
     let authority_epoch = Option.value_map approval ~default:0 ~f:snd in
-    Studio_analysis.request t.documents ~scope ~authority_epoch ~authority_current)
+    fun () ->
+      Studio_analysis.request t.documents ~scope ~authority_epoch ~authority_current)
 ;;
 
+let analysis_request t = Option.bind (analysis_requester t) ~f:(fun request -> request ())
 let studio_unavailable message = P.Error.create Interrupted ~message ~retryable:true ()
 
 let read_failed (error : P.Error.t) =
