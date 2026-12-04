@@ -36,6 +36,7 @@ val create
   -> env:Eio_unix.Stdenv.base
   -> store:Agent_store.Session_store.t
   -> origin:Store_origin.t
+  -> existing_only:bool
   -> sources:Project_source_host.t
   -> content_limits:Chatmd_prompt_content.Limits.t option
   -> checkpoint:(unit -> unit)

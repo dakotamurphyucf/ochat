@@ -1,7 +1,6 @@
 open! Core
 module P = Agent_protocol
 module Profile = Ochat_desktop_hosts.Runtime_profile
-module Files = Private_storage
 module Document = Document_schema.Document
 module J = P.Json_codec
 
@@ -182,71 +181,7 @@ let decode bytes =
     | _ -> Error (invalid ()))
 ;;
 
-let with_file ~env ~home ~mode f =
-  let open Option.Let_syntax in
-  let%bind home = Option.filter home ~f:Filename.is_absolute in
-  Eio.Switch.run (fun sw ->
-    let%bind components =
-      List.map [ ".ochat"; "desktop" ] ~f:Files.Name.create |> Result.all |> Result.ok
-    in
-    let%bind directory =
-      Files.Directory.open_or_create
-        ~sw
-        ~anchor:Eio.Path.(Eio.Stdenv.fs env / home)
-        ~components
-      |> Result.ok
-    in
-    let%bind file = Files.Name.create "workbench-route.json" |> Result.ok in
-    let%bind lock = Files.Name.create "workbench-route.lock" |> Result.ok in
-    let%bind _lease = Files.Lock.acquire directory lock ~sw ~mode |> Result.ok in
-    f directory file)
-;;
-
-let load ~env ~home =
-  with_file ~env ~home ~mode:Shared (fun directory file ->
-    Option.bind
-      (Result.ok (Files.Directory.read_bounded directory file ~max_bytes))
-      ~f:(fun bytes -> Result.ok (decode bytes)))
-  |> Option.value ~default:Sessions
-;;
-
-let save route ~env ~home =
-  Option.is_some
-    (with_file ~env ~home ~mode:Exclusive (fun directory file ->
-       let open Option.Let_syntax in
-       let%bind document = Result.ok (document route) in
-       let bytes = Bytes.of_string (Document.to_string document) in
-       Files.Directory.replace_metadata directory file bytes |> Result.ok))
-;;
-
-type restoration =
-  | Sessions_route
-  | Runtime_hosts_route
-  | Studio_route of Session.t option
-  | Saved_history of Session.t * P.Public.Snapshot.t
-  | Recover_session of Session.t
-
-let restore t ~env ~home =
-  match t with
-  | Sessions -> Sessions_route
-  | Runtime_hosts -> Runtime_hosts_route
-  | Studio origin -> Studio_route origin
-  | Conversation target ->
-    let snapshot =
-      let open Option.Let_syntax in
-      let%bind home = home in
-      let%bind principal = Session.embedded_principal target in
-      Eio.Time.with_timeout (Eio.Stdenv.clock env) 2. (fun () ->
-        Local_host.read_retained_history
-          ~env
-          ~home
-          ~reference:(Session.reference target)
-          ~principal
-          ~generation:(Session.generation target)
-        |> Result.map_error ~f:(fun _ -> `Unavailable))
-      |> Result.ok
-    in
-    (match snapshot with
-     | Some snapshot -> Saved_history (target, snapshot)
-     | None -> Recover_session target)
+let encode route =
+  Result.map (document route) ~f:(fun document ->
+    Bytes.of_string (Document.to_string document))
 ;;

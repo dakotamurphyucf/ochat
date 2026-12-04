@@ -34,13 +34,10 @@ val provider_receipts : t -> Provider_receipts.t
 val notice : t -> notice option
 val session_unavailable : t -> (notice * session_recovery) option
 
-type saved_view = private
-  { target : Desktop_route_checkpoint.Session.t
-  ; projection : Agent_client.Projection.t
-  ; reading : Ochat_desktop_conversation.Conversation_view.Reading.t
-  }
-
-val saved_view : t -> Agent_protocol.Session_ref.t -> saved_view option
+val saved_view
+  :  t
+  -> Agent_protocol.Session_ref.t
+  -> Desktop_route_recovery.saved_view option
 
 val previous_session
   :  t

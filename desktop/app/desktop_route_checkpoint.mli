@@ -34,21 +34,6 @@ type t =
   | Conversation of Session.t
 [@@deriving equal]
 
-(** One bounded atomic private document containing route metadata only. Reads
-    with no trusted result fall back to [Sessions]. *)
-val load : env:Eio_unix.Stdenv.base -> home:string option -> t
-
-(** A single app owner serializes writes. The checkpoint has no session
-    operation, attachment, endpoint, source path or draft contents. *)
-val save : t -> env:Eio_unix.Stdenv.base -> home:string option -> bool
-
-(** The cold route decision after checking current Embedded authority. Named
-    approvals require explicit reconnect through the ordinary selection flow. *)
-type restoration =
-  | Sessions_route
-  | Runtime_hosts_route
-  | Studio_route of Session.t option
-  | Saved_history of Session.t * P.Public.Snapshot.t
-  | Recover_session of Session.t
-
-val restore : t -> env:Eio_unix.Stdenv.base -> home:string option -> restoration
+val max_bytes : int
+val encode : t -> (bytes, Document_schema.Error.t) result
+val decode : bytes -> (t, P.Error.t) result

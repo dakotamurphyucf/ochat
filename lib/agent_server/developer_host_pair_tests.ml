@@ -733,6 +733,7 @@ let%test_module "retained Developer Host policy" =
           ~sw
           ~env
           ~store
+          ~existing_only:false
           ~origin:Created
           ~sources:project_sources
           ~content_limits:options.content_limits

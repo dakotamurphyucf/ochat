@@ -251,6 +251,7 @@ let verify env root =
 ;;
 
 module Checkpoint = Desktop_route_checkpoint
+module Route_store = Desktop_route_store
 module Profile = Ochat_desktop_hosts.Runtime_profile
 
 let cold_message = "Exact canonical history across a new process."
@@ -343,7 +344,7 @@ let cold_seed env root =
         Ok (selected, stopped)))
     |> ok
   in
-  assert (Checkpoint.save (Conversation target) ~env ~home:(Some root));
+  assert (Route_store.save (Conversation target) ~env ~home:(Some root));
   let stopped_id = P.Session_ref.session_id (Checkpoint.Session.reference stopped) in
   let generation = Checkpoint.Session.generation stopped in
   Eio.Path.save
@@ -356,12 +357,12 @@ let cold_seed env root =
 
 let cold_read env root =
   let home = Some root in
-  let restore checkpoint = Checkpoint.restore checkpoint ~env ~home in
-  let checkpoint = Checkpoint.load ~env ~home in
+  let restore checkpoint = Route_store.restore checkpoint ~env ~home in
+  let checkpoint = Route_store.load ~env ~home in
   let selected =
     match restore checkpoint with
-    | Saved_history (selected, snapshot) ->
-      let fields = P.Public.Snapshot.fields snapshot in
+    | Saved_history (selected, projection) ->
+      let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
       assert (
         Option.equal
           String.equal
@@ -447,8 +448,8 @@ let cold_read env root =
     Checkpoint.Session.named reference ~generation ~profile:approved |> Option.value_exn
   in
   let round_trip route =
-    assert (Checkpoint.save route ~env ~home);
-    let read = Checkpoint.load ~env ~home in
+    assert (Route_store.save route ~env ~home);
+    let read = Route_store.load ~env ~home in
     assert (Checkpoint.equal read route);
     read
   in
@@ -472,7 +473,7 @@ let cold_read env root =
     Eio.Path.(Eio.Stdenv.fs env / root / ".ochat" / "desktop" / "workbench-route.json")
   in
   Eio.Path.save ~create:(`Or_truncate 0o600) file (String.make 2049 'x');
-  assert (Checkpoint.equal (Checkpoint.load ~env ~home) Sessions);
+  assert (Checkpoint.equal (Route_store.load ~env ~home) Sessions);
   ignore (round_trip checkpoint : Checkpoint.t);
   print_endline
     "Fresh process read exact Embedded history without attaching. Wrong host, account \
