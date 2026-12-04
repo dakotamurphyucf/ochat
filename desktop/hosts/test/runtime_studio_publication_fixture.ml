@@ -87,12 +87,16 @@ let configure
         ]
     }
   in
+  let operations =
+    let open Upload_access.Grant in
+    (if upload then [ Upload_write; Publish ] else [])
+    @ [ Bundle_read ]
+    @ if rebind then [ Rebind ] else []
+  in
   let upload_access : Upload_access.t =
     { mode = Augment_core
     ; grants =
-        ((if upload then [ Upload_access.Grant.Upload_write; Publish ] else [])
-         @ [ Bundle_read ]
-         @ if rebind then [ Rebind ] else [])
+        operations
         |> List.map ~f:(fun operation ->
           { Upload_access.Grant.principal_id; authentication_kind; operation })
     ; selections =
