@@ -2,7 +2,13 @@
  (name studio_source_highlighting)
  (modules source_highlights)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
- (libraries core gpuio ochat.agent_protocol studio_analysis_backend)
+ (libraries
+  core
+  gpuio
+  ochat.agent_protocol
+  ochat.chatml_source
+  ochat.language_highlighting
+  studio_analysis_backend)
  (inline_tests)
  (preprocess (pps ppx_jane)))
 
