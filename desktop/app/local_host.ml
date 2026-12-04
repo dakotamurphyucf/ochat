@@ -308,3 +308,5 @@ let retained t reference =
              ~retryable:true
              ())))
 ;;
+
+let read_retained_history = Agent_server.Embedded.read_retained_history

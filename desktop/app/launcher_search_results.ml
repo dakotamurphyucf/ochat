@@ -3,7 +3,11 @@ module P = Agent_protocol
 module Service = Library_service
 
 type target =
-  | Catalog of P.Session_catalog.t
+  | Catalog of
+      { generation : int
+      ; query : P.Session.List_request.t
+      ; term : P.Search_term.t
+      }
   | Passage of Service.Search.t * P.Search_hit.t
 
 type item =
@@ -32,7 +36,8 @@ let read scope (catalog : P.Session.List_request.t) ~term =
   let limit = 12 in
   let%bind page = P.Page.Request.create ~limit:(limit + 1) () in
   let%bind search = Service.Search.create scope catalog ~term in
-  let%bind names = Service.sessions scope { catalog with page } in
+  let name_query = { catalog with page } in
+  let%bind names = Service.sessions scope name_query in
   let%bind passages = Service.Search.page search None in
   let%bind () = Service.Scope.check scope in
   let hits = P.Search_page.hits passages in
@@ -59,7 +64,13 @@ let read scope (catalog : P.Session.List_request.t) ~term =
     match List.find hits ~f:(matching_hit row) with
     | Some hit -> Some { scope; reference; title; target = Passage (search, hit) }
     | None when Service.matches_name_or_tag row ~term:(P.Search_term.text term) ->
-      Some { scope; reference; title; target = Catalog row }
+      Some
+        { scope
+        ; reference
+        ; title
+        ; target =
+            Catalog { generation = row.session.generation; query = name_query; term }
+        }
     | None -> None
   in
   let catalog_items = List.filter_map names.items ~f:for_row in
@@ -91,10 +102,22 @@ let admit item ~still_current =
   let open Result.Let_syntax in
   let authority = Service.Scope.restrict item.scope ~current:still_current in
   match item.target with
-  | Catalog row ->
-    let%bind selection = Service.Selection.for_catalog_row authority row in
-    let%map admission = Service.Selection.admission selection in
-    admission, None
+  | Catalog { generation; query; term } ->
+    let%bind page = Service.sessions authority query in
+    let row =
+      List.find page.items ~f:(fun row ->
+        P.Id.Session.equal row.session.id (P.Session_ref.session_id item.reference)
+        && Int.equal row.session.generation generation
+        && Service.matches_name_or_tag row ~term:(P.Search_term.text term))
+    in
+    (match row with
+     | None ->
+       Error
+         (P.Error.invalid_request "This session result changed. Search again to find it.")
+     | Some row ->
+       let%bind selection = Service.Selection.for_catalog_row authority row in
+       let%map admission = Service.Selection.admission selection in
+       admission, None)
   | Passage (search, hit) ->
     let%map admission, anchor = Service.Search.admit_hit search ~authority hit in
     admission, Some anchor

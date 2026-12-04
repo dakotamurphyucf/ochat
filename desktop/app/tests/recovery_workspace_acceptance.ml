@@ -250,8 +250,245 @@ let verify env root =
      session passed."
 ;;
 
+module Checkpoint = Desktop_route_checkpoint
+module Route_store = Desktop_route_store
+module Profile = Ochat_desktop_hosts.Runtime_profile
+
+let cold_message = "Exact canonical history across a new process."
+
+let cold_seed env root =
+  let prompt_file = Filename.concat root "cold.chatmd" in
+  let workspace = Filename.concat root "workspace" in
+  Eio.Path.mkdir ~perm:0o700 Eio.Path.(Eio.Stdenv.fs env / workspace);
+  Eio.Path.save
+    ~create:(`Exclusive 0o600)
+    Eio.Path.(Eio.Stdenv.fs env / prompt_file)
+    "<developer>Read the retained conversation.</developer>";
+  let options =
+    Embedded.
+      { prompt_file
+      ; workspace
+      ; tool_dir = workspace
+      ; home = Some root
+      ; storage = Default
+      ; start_immediately = false
+      ; permission_profile = default_permission_profile
+      ; attachment_mode = Read_write
+      ; event_capacity = 64
+      }
+  in
+  let daemon_options =
+    { Server.Daemon.default_options with
+      inference_policy =
+        Agent_server_test_support.inference_policy
+          ~default_model:"cold-route-fixture"
+          ~post_stream:(fun ~sw:_ ~inputs:_ -> Seq.empty)
+    }
+  in
+  let target, stopped =
+    Eio.Switch.run (fun sw ->
+      Runtime.with_local ~sw ~env ~daemon_options options ~f:(fun runtime ->
+        let authority = Runtime.authority runtime in
+        let target (session : P.Session.t) =
+          let reference =
+            P.Session_ref.create
+              ~server_id:(Runtime.Authority.server_id authority)
+              ~session_id:session.id
+          in
+          Checkpoint.Session.embedded
+            reference
+            ~generation:session.generation
+            ~principal:(Runtime.Authority.principal_id authority)
+          |> Option.value_exn
+        in
+        let spec = Embedded.session_spec options |> ok in
+        let stopped = with_session env runtime spec (fun _ _ session -> target session) in
+        let eligible = { spec with display_name = Some "Cold route fixture" } in
+        let selected =
+          with_session env runtime eligible (fun controller binding session ->
+            let await request =
+              Controller.Request.await request ~for_binding:binding |> Option.value_exn
+            in
+            (match
+               Controller.start controller ~binding ~queue_if_limited:false |> ok |> await
+             with
+             | Accepted _ -> ()
+             | _ -> failwith "eligible cold fixture did not start");
+            let rec idle state =
+              match Controller.State.view state with
+              | Ready { projection; _ } ->
+                let fields =
+                  P.Public.Snapshot.fields (C.Projection.snapshot projection)
+                in
+                (match fields.session.observed_state with
+                 | Idle -> ()
+                 | _ -> wait state)
+              | Failed error | Access_fenced error -> raise_s [%sexp (error : P.Error.t)]
+              | _ -> wait state
+            and wait state =
+              Controller.Binding.await_after binding (Controller.State.revision state)
+              |> Option.value_exn
+              |> idle
+            in
+            Controller.Binding.read binding |> Option.value_exn |> idle;
+            let content =
+              P.Session.Message_content.
+                { kind = Plain_text; text = cold_message; attachments = [] }
+            in
+            (match Controller.submit controller ~binding content |> ok |> await with
+             | Accepted _ -> ()
+             | _ -> failwith "cold fixture did not commit the canonical message");
+            Controller.Binding.read binding |> Option.value_exn |> idle;
+            target session)
+        in
+        Ok (selected, stopped)))
+    |> ok
+  in
+  assert (Route_store.save (Conversation target) ~env ~home:(Some root));
+  let stopped_id = P.Session_ref.session_id (Checkpoint.Session.reference stopped) in
+  let generation = Checkpoint.Session.generation stopped in
+  Eio.Path.save
+    ~create:(`Exclusive 0o600)
+    Eio.Path.(Eio.Stdenv.fs env / root / "stopped-target")
+    (sprintf "%s\n%d\n" (P.Id.Session.to_string stopped_id) generation);
+  print_endline
+    "Seed process closed after committing the eligible and stopped Embedded sessions."
+;;
+
+let cold_read env root =
+  let home = Some root in
+  let restore checkpoint = Route_store.restore checkpoint ~env ~home in
+  let checkpoint = Route_store.load ~env ~home in
+  let selected =
+    match restore checkpoint with
+    | Saved_history (selected, projection) ->
+      let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+      assert (
+        Option.equal
+          String.equal
+          fields.session.spec.display_name
+          (Some "Cold route fixture"));
+      assert (Option.is_none fields.session.active_operation);
+      assert (List.length fields.canonical_history.entries <= 24);
+      assert (
+        List.exists fields.canonical_history.entries ~f:(fun entry ->
+          Option.exists (P.Public.History.full_payload entry) ~f:(fun payload ->
+            Option.exists
+              (P.History_edit.plain_user_parts payload ~provenance:entry.provenance)
+              ~f:(fun parts -> String.equal (String.concat parts) cold_message))));
+      selected
+    | _ -> failwith "cold process did not read the exact eligible Embedded conversation"
+  in
+  let recover target =
+    match restore (Conversation target) with
+    | Recover_session same -> assert (Checkpoint.Session.equal target same)
+    | _ -> failwith "unavailable or unauthorized cold target reached the conversation"
+  in
+  let reference = Checkpoint.Session.reference selected in
+  let generation = Checkpoint.Session.generation selected in
+  let principal = Checkpoint.Session.embedded_principal selected |> Option.value_exn in
+  let embedded reference ~generation ~principal =
+    Checkpoint.Session.embedded reference ~generation ~principal |> Option.value_exn
+  in
+  recover (embedded reference ~generation:(generation + 1) ~principal);
+  recover (embedded reference ~generation ~principal:(P.Id.Principal.create ()));
+  let foreign =
+    P.Session_ref.create
+      ~server_id:(P.Id.Server.create ())
+      ~session_id:(P.Session_ref.session_id reference)
+  in
+  recover (embedded foreign ~generation ~principal);
+  let absent =
+    P.Session_ref.create
+      ~server_id:(P.Session_ref.server_id reference)
+      ~session_id:(P.Id.Session.create ())
+  in
+  recover (embedded absent ~generation ~principal);
+  let stopped_id, stopped_generation =
+    match
+      String.split_lines
+        (Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / root / "stopped-target"))
+    with
+    | [ id; generation ] -> P.Id.Session.of_string id |> ok, Int.of_string generation
+    | _ -> failwith "invalid stopped fixture identity"
+  in
+  let stopped =
+    P.Session_ref.create
+      ~server_id:(P.Session_ref.server_id reference)
+      ~session_id:stopped_id
+  in
+  recover (embedded stopped ~generation:stopped_generation ~principal);
+  let proposed_principal =
+    P.Principal.create
+      ~id:principal
+      ~authentication_kind:"synthetic-cold-fixture"
+      ~scopes:P.Scope.Set.empty
+      ~attributes:[]
+    |> ok
+  in
+  let descriptor =
+    Profile.create_descriptor
+      ~home
+      ~name:"Cold named fixture"
+      ~endpoint:"http://127.0.0.1:1"
+      ~daemon_credential_file:None
+    |> ok
+  in
+  let proposal =
+    Profile.confirm
+      descriptor
+      ~authority:
+        (Profile.Authority.of_identity
+           ~server:(P.Session_ref.server_id reference)
+           ~principal:proposed_principal)
+    |> ok
+  in
+  let approved = Profile.approve proposal ~env in
+  let target =
+    Checkpoint.Session.named reference ~generation ~profile:approved |> Option.value_exn
+  in
+  let round_trip route =
+    assert (Route_store.save route ~env ~home);
+    let read = Route_store.load ~env ~home in
+    assert (Checkpoint.equal read route);
+    read
+  in
+  List.iter
+    [ Checkpoint.Sessions
+    ; Runtime_hosts
+    ; Studio None
+    ; Studio (Some selected)
+    ; Studio (Some target)
+    ]
+    ~f:(fun route -> ignore (round_trip route : Checkpoint.t));
+  (match round_trip (Conversation target) with
+   | Conversation loaded ->
+     assert (Checkpoint.Session.matches_profile loaded approved);
+     assert (
+       not (Checkpoint.Session.matches_profile loaded (Profile.approve proposal ~env)));
+     recover loaded
+   | _ -> failwith "named checkpoint round-trip changed its route");
+  ignore (round_trip checkpoint : Checkpoint.t);
+  let file =
+    Eio.Path.(Eio.Stdenv.fs env / root / ".ochat" / "desktop" / "workbench-route.json")
+  in
+  Eio.Path.save ~create:(`Or_truncate 0o600) file (String.make 2049 'x');
+  assert (Checkpoint.equal (Route_store.load ~env ~home) Sessions);
+  ignore (round_trip checkpoint : Checkpoint.t);
+  print_endline
+    "Fresh process read exact Embedded history without attaching. Wrong host, account \
+     and generation, missing and stopped targets, re-pair and oversized metadata were \
+     fenced."
+;;
+
 let () =
   match Sys.get_argv () with
+  | [| _; ("--cold-route-seed" | "--cold-route-read") as mode; root |]
+    when Filename.is_absolute root ->
+    Eio_main.run (fun env ->
+      Mirage_crypto_rng_unix.use_default ();
+      let run = if String.equal mode "--cold-route-seed" then cold_seed else cold_read in
+      Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 30. (fun () -> run env root))
   | [| _; root |] when Filename.is_absolute root ->
     Eio_main.run (fun env ->
       Mirage_crypto_rng_unix.use_default ();

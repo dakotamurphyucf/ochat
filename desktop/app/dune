@@ -67,6 +67,7 @@
   gpuio.eio
   gpuio.protocol
   bonsai
+  digestif
   mtime
   uri
   ochat.agent_session
@@ -74,6 +75,7 @@
   ochat.chatmd_source_input
   ochat.document_schema
   ochat.history_chatmd
+  ochat.private_storage
   ochat.recurrence_rules
   ochat.source
   agent_client

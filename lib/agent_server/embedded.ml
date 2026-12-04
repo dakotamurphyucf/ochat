@@ -616,6 +616,7 @@ let open_owned_host
       ~temporary_root
       ?local_policy
       ?required_catalog_prompts
+      ?embedded_history_session
       ()
   =
   let open Result.Let_syntax in
@@ -638,7 +639,9 @@ let open_owned_host
       match temporary_root with
       | Some _ -> Ok (Agent_protocol.Id.Principal.create ())
       | None ->
-        Agent_store.Local_operator.load_or_create ~env store
+        (if Option.is_some embedded_history_session
+         then Agent_store.Local_operator.load_existing ~env store
+         else Agent_store.Local_operator.load_or_create ~env store)
         |> Result.map_error ~f:protocol_of_store
     in
     operator_id := Some id
@@ -680,6 +683,7 @@ let open_owned_host
       ?local_setup
       ?required_catalog_prompts
       ~local_recovery_host
+      ?embedded_history_session
       ~process_start_identity:None
       ()
   in
@@ -801,6 +805,103 @@ let with_host_owner host ~f =
   let%bind result = Embedded_host_cleanup.protect host.cleanup (fun () -> f host) in
   close_host host;
   Ok result
+;;
+
+let read_retained_history ~env ~home ~reference ~principal:expected_principal ~generation =
+  let module P = Agent_protocol in
+  let module Lifecycle = P.Session_lifecycle in
+  let unavailable () =
+    P.Error.create
+      Session_not_found
+      ~message:"The previous conversation is unavailable."
+      ~retryable:false
+      ()
+  in
+  let open Result.Let_syntax in
+  let%bind root = Local_storage.durable_root Default ~home:(Some home) in
+  let%bind root = Result.of_option root ~error:(unavailable ()) in
+  let data_root = Local_storage.Root.path root in
+  let exists =
+    match Eio.Path.kind ~follow:false Eio.Path.(Eio.Stdenv.fs env / data_root) with
+    | `Directory -> true
+    | _ | (exception Eio.Io _) -> false
+  in
+  if not exists
+  then Error (unavailable ())
+  else
+    Eio.Switch.run (fun sw ->
+      let config =
+        Config.
+          { version = current_version
+          ; source_file = Filename.concat data_root "embedded-server.sexp"
+          ; server = server_config ~project_sources:None data_root
+          ; workspaces = []
+          ; prompts = []
+          ; permission_profiles = []
+          ; manifest_grants = []
+          }
+      in
+      let session_id = P.Session_ref.session_id reference in
+      let%bind host =
+        open_owned_host
+          ~sw
+          ~env
+          ~daemon_options:
+            { Daemon.default_options with
+              startup_mode = Operator_only
+            ; extension_host = Embedded_durable
+            }
+          ~config
+          ~tool_dir:home
+          ~home:(Some home)
+          ~event_capacity:16
+          ~temporary_root:None
+          ~embedded_history_session:session_id
+          ()
+      in
+      with_host_owner host ~f:(fun host ->
+        let connection = host.connection in
+        let%bind initialized =
+          Result.of_option
+            (Agent_client.Connection.initialization connection)
+            ~error:(unavailable ())
+        in
+        if
+          (not
+             (P.Id.Server.equal initialized.server_id (P.Session_ref.server_id reference)))
+          || (not (P.Id.Principal.equal initialized.principal.id expected_principal))
+          || not (P.Principal.has_scope initialized.principal View_session_transcript)
+        then Error (unavailable ())
+        else (
+          let history =
+            P.History.Window_request.{ position = Tail 24; limit = 24; effective = false }
+          in
+          match
+            Agent_client.Connection.request
+              connection
+              (Session_get { session_id; history = Some history })
+          with
+          | Error _ as error -> error
+          | Ok (Session_get snapshot) ->
+            let fields = P.Public.Snapshot.fields snapshot in
+            (match fields.lifecycle with
+             | Some observation ->
+               let expected = Lifecycle.Observation.expected observation in
+               if
+                 P.Session_ref.equal reference (Lifecycle.Expected.reference expected)
+                 && Int.equal generation (Lifecycle.Expected.generation expected)
+                 && Lifecycle.Observation.matches_session observation fields.session
+                 && Lifecycle.Result.Status.equal
+                      (Lifecycle.Observation.status observation)
+                      Active
+                 && Lifecycle.Result.Admission.equal
+                      (Lifecycle.Observation.admission observation)
+                      Automatic
+                 && P.Session.equal_desired_state fields.session.desired_state Running
+               then Ok snapshot
+               else Error (unavailable ())
+             | None -> Error (unavailable ()))
+          | Ok _ -> Error (unavailable ()))))
 ;;
 
 module Local_catalog = struct

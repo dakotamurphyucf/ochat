@@ -745,6 +745,7 @@ let notice_view ~resources (notice : notice) =
 ;;
 
 let composer_shelf
+      ~saved
       ~resources
       ~inset:reading_inset
       ~compact
@@ -915,21 +916,27 @@ let composer_shelf
        @ Option.to_list composer.command_menu)
   in
   let status =
-    Option.map (operation_status view projection composer) ~f:(fun (label, tone) ->
-      status_line ~resources label ~tone)
+    if saved
+    then None
+    else
+      Option.map (operation_status view projection composer) ~f:(fun (label, tone) ->
+        status_line ~resources label ~tone)
   in
   let operation_notice =
-    match view, projection with
-    | Some (Controller.State.Ready _), Some projection ->
-      Option.bind
-        (Projection.terminal_operation projection)
-        ~f:Operation_outcome.of_operation
-      |> Option.map ~f:(fun outcome ->
-        { title = outcome.title; detail = outcome.detail; tone = outcome.tone })
-    | _ -> None
+    if saved
+    then None
+    else (
+      match view, projection with
+      | Some (Controller.State.Ready _), Some projection ->
+        Option.bind
+          (Projection.terminal_operation projection)
+          ~f:Operation_outcome.of_operation
+        |> Option.map ~f:(fun outcome ->
+          { title = outcome.title; detail = outcome.detail; tone = outcome.tone })
+      | _ -> None)
   in
   let notices =
-    let connection = connection_notice ~can_reconnect view in
+    let connection = if saved then None else connection_notice ~can_reconnect view in
     if fenced
     then Option.to_list connection
     else List.filter_opt [ connection; notice; operation_notice ]
@@ -1024,7 +1031,7 @@ let composer_shelf
            ; Shrink 1.
            ; Gap (px 7.)
            ])
-      (details @ [ box ] @ help)
+      (details @ (if saved then [] else [ box ]) @ help)
   in
   View.column
     ~key:(key "conversation-composer-shelf")
@@ -1053,6 +1060,7 @@ let render
       ~reading
       ~notice
       ?(delivery_actions = [])
+      ?saved_projection
       ?stop_session
       ?edit_history
       ?continue_history
@@ -1066,7 +1074,11 @@ let render
       ?prompt_upgrade
       ()
   =
-  let view = state_view state in
+  let view =
+    match saved_projection with
+    | None -> state_view state
+    | Some projection -> Some (Controller.State.Ready { projection; mode = Read_only })
+  in
   let can_reconnect = Option.exists state ~f:Controller.State.can_reconnect_verified in
   let projection = projection view in
   let fields =
@@ -1082,7 +1094,11 @@ let render
     then 18.
     else 26.
   in
-  let status = session_status ~can_reconnect view composer in
+  let status =
+    if Option.is_some saved_projection
+    then "Saved history", Theme.Muted
+    else session_status ~can_reconnect view composer
+  in
   let fenced = access_fenced view in
   let pane =
     Option.filter inspector ~f:(fun inspector ->
@@ -1169,6 +1185,7 @@ let render
                  ]
              ]
          ; composer_shelf
+             ~saved:(Option.is_some saved_projection)
              ~resources
              ~inset
              ~compact

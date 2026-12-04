@@ -426,7 +426,16 @@ let conversation
       ?checkpoint_history
       ?find
       ()
-  | None -> context_button t ~window context
+  | None ->
+    (match State.saved_view t reference with
+     | Some saved when Workbench.Route.equal context.route (State.last_route t) ->
+       Desktop_route_recovery_view.saved
+         saved
+         ~layout:context.layout
+         ~resources
+         ~overview:(fun () -> context.navigate Library)
+         ~connect:(fun () -> State.configure t ~navigate:context.navigate)
+     | Some _ | None -> context_button t ~window context)
 ;;
 
 let component t ~env ~app ~resources ~window ~width ~height graph =
@@ -535,6 +544,12 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           Option.map (Library_browser.authority browser) ~f:(fun authority reference ->
             Library_browser.open_session browser ~authority reference ~activate)
         in
+        let with_recovery content =
+          match State.previous_session t ~window ~navigate:context.navigate with
+          | None -> content
+          | Some (detail, primary, dismiss) ->
+            Desktop_route_recovery_view.banner content ~layout ~detail ~primary ~dismiss
+        in
         match Library_browser.host browser with
         | Some (host_name, local, _) ->
           let can_open = local || allow View_session_transcript in
@@ -571,6 +586,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                else None)
             ~organize:(Some organizer)
           |> Option.value_exn
+          |> with_recovery
         | None ->
           Session_library.render
             ~layout
@@ -583,6 +599,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               (if List.is_empty (Library_hosts.profiles profiles)
                then []
                else Option.to_list host_picker)
+          |> with_recovery
       in
       { Workbench.library
       ; conversation =
@@ -600,6 +617,14 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                     { Studio_header.session_name = State.studio_origin_name t origin
                     ; return_to_session
                     })
+              in
+              let origin =
+                Option.first_some
+                  origin
+                  (Option.map
+                     (State.cold_studio_origin t ~navigate:context.navigate)
+                     ~f:(fun return_to_session ->
+                       { Studio_header.session_name = None; return_to_session }))
               in
               studio.render ~origin context resources)
       ; runtime_hosts =

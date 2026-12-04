@@ -95,6 +95,7 @@ val render
   -> reading:Reading.presentation
   -> notice:notice option
   -> ?delivery_actions:(string * (unit -> Workbench.action)) list
+  -> ?saved_projection:Agent_client.Projection.t
   -> ?stop_session:(unit -> Workbench.action)
   -> ?edit_history:(History_edit_offer.t -> (unit -> Workbench.action) option)
   -> ?continue_history:(unit -> Workbench.action)

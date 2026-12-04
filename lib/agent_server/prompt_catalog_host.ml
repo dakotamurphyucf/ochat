@@ -155,11 +155,13 @@ let original_source_limits () =
   |> Or_error.ok_exn
 ;;
 
-let create ~sw ~env ~store ~origin ~sources ~content_limits ~checkpoint =
+let create ~sw ~env ~store ~origin ~existing_only ~sources ~content_limits ~checkpoint =
   let open Result.Let_syntax in
   let root = Agent_store.Session_store.data_root store in
   let%bind artifacts =
-    Agent_store.Prompt_artifact_store.create
+    (if existing_only
+     then Agent_store.Prompt_artifact_store.open_existing
+     else Agent_store.Prompt_artifact_store.create)
       ~env
       ~root:(Agent_store.Data_root.prompt_artifacts_path root)
     |> Result.map_error ~f:(fun error -> Error.Store error)
