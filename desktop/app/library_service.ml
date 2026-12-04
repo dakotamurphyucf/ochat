@@ -596,7 +596,7 @@ module Search = struct
     if not (Scope.same_approval authority t.scope)
     then Error (changed ())
     else (
-      let%bind result = open_hit t hit in
+      let%bind result = open_hit { t with scope = authority } hit in
       match result with
       | Changed _ | Unavailable -> Error (changed ())
       | Current { hit; context = _ } ->

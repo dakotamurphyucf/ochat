@@ -225,6 +225,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
              and transcript_contains(mac, "Keep the literal path in this message.")
              and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
              "Enter opens the exact saved passage with its own draft", child)
+        with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
+            selection.expect(field, SELECTED_TEXT, *SELECTION)
         capture("launcher-original-passage")
         draft("")
         assert arrivals.empty(), "A command created an extra provider request"
