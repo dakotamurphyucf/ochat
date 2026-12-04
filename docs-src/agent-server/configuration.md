@@ -732,11 +732,13 @@ its canonical owner. Session profile mutation also requires its normal writer
 and provider selection authority; declaring a choice grants no client scope.
 
 `session.configuration_update` can select a compatible choice once that method
-is installed. `session.configuration_get` inspects selected intent and the
-current request capture without selecting a different profile. An explicit
-model/settings patch controls request intent; changing
-the profile ID alone does not promise to replace existing captured settings with
-all profile defaults. The exact paid account/endpoint/binding guard still applies.
+is installed. A different profile, including a choice that shares the current
+credentials, can be selected after the active operation settles if its replay
+policy accepts the retained history. `session.configuration_get` inspects
+selected intent and the current request capture without selecting a different
+profile. An explicit model/settings patch controls request intent. Changing the
+profile ID alone does not promise to replace existing captured settings with all
+profile defaults. The exact paid account/endpoint/binding guard still applies.
 
 A choice's effective configuration revision binds its declared revision and the
 canonical configuration revision. Saved choice targets reject a changed logical
