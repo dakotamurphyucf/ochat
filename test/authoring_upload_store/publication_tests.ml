@@ -948,11 +948,25 @@ let%test_unit
         |> Option.value_exn
       in
       check
+        "the exact verified Project pin fits a 1 KiB trace allowance"
+        (historical_charge <= 1024);
+      check
         "historical pin charge rejects a byte below its admitted bound"
         (Option.is_none
            (Store.Published_pin.retained_charge
               historical_pin
               ~max_bytes:(historical_charge - 1)));
+      check
+        "the exact Project pin remains principal-scoped after restart"
+        (match
+           Store.check_published_pin_now
+             reopened
+             ~principal:(P.Id.Principal.of_string "pri_foreign_pin_fixture" |> protocol_ok)
+             historical_pin
+             ~now:(fun () -> Fixture.start)
+         with
+         | Error Store.Error.Missing_or_foreign -> true
+         | Ok () | Error _ -> false);
       rebind_allowed := false;
       check
         "historical metadata read needs Bundle_read but not Rebind"

@@ -262,16 +262,18 @@ let same_source_list left right ~checkpoint =
 ;;
 
 module Published_pin = struct
+  (* A committed marker binds the canonical receipt. Publication and recovery
+     verify the complete intent and marker together before a pin can escape. *)
   type t =
     { store_token : unit ref
     ; upload_id : Id.t
     ; principal : P.Id.Principal.t
     ; bundle_id : P.Id.Authoring_bundle.t
-    ; receipt : B.Receipt.t
     ; manifest_fingerprint : Chatml_source.Digest.t
     ; deadline : P.Timestamp.t
     ; marker_intent_digest : Chatml_source.Digest.t
     ; marker_inventory_digest : Chatml_source.Digest.t
+    ; marker_receipt_digest : Chatml_source.Digest.t
     }
 
   let add charge amount ~max_bytes =
@@ -280,89 +282,16 @@ module Published_pin = struct
     else Some (charge + amount)
   ;;
 
-  let source_id_charge charge id ~max_bytes =
-    let open Option.Let_syntax in
-    let%bind charge = add charge 96 ~max_bytes in
-    let%bind charge =
-      add charge (String.length (Chatml_source.Id.package_namespace id)) ~max_bytes
-    in
-    add charge (String.length (Chatml_source.Id.relative_path id)) ~max_bytes
-  ;;
-
-  let project_charge charge project ~max_bytes =
-    let open Option.Let_syntax in
-    (* Project record, lock identity and fixed digest/object headers. *)
-    let%bind charge = add charge 384 ~max_bytes in
-    let%bind charge =
-      source_id_charge charge (B.Receipt.Project.root_source project) ~max_bytes
-    in
-    let%bind charge =
-      source_id_charge charge (B.Receipt.Project.entry_source project) ~max_bytes
-    in
-    let%bind charge =
-      source_id_charge charge (B.Receipt.Project.selected_lock project) ~max_bytes
-    in
-    add charge (String.length (B.Receipt.Project.environment project)) ~max_bytes
-  ;;
-
-  let script_charge charge script ~max_bytes =
-    let open Option.Let_syntax in
-    let selector =
-      match script with
-      | B.Receipt.Script.Source_only { selector; _ }
-      | B.Receipt.Script.Selected_project { selector; _ } -> selector
-    in
-    (* List cell, result variant, selector record, and two independently
-       retained body-digest strings and their headers. *)
-    let%bind charge = add charge 512 ~max_bytes in
-    let%bind charge =
-      source_id_charge
-        charge
-        (B.Manifest.Script.Selector.registration_source selector)
-        ~max_bytes
-    in
-    let%bind charge =
-      source_id_charge
-        charge
-        (B.Manifest.Script.Selector.declaration_source selector)
-        ~max_bytes
-    in
-    let%bind charge =
-      add
-        charge
-        (String.length (B.Manifest.Script.Selector.script_id selector))
-        ~max_bytes
-    in
-    match script with
-    | B.Receipt.Script.Source_only _ -> Some charge
-    | B.Receipt.Script.Selected_project { project; _ } ->
-      project_charge charge project ~max_bytes
-  ;;
-
   let retained_charge t ~max_bytes =
     let open Option.Let_syntax in
-    (* Pin record, opaque Store token, IDs, four digests and deadline; variable
-       receipt strings are charged below. This is conservative retention
-       accounting, not an exact heap-size measurement. *)
+    (* The pin retains four digests and the deadline. Charge the fixed storage
+       and the variable identifier bytes without retaining the receipt tree. *)
     let%bind charge = add 0 768 ~max_bytes in
-    match B.Receipt.basis t.receipt with
-    | B.Receipt.Project project -> project_charge charge project ~max_bytes
-    | B.Receipt.Chatmd_document document ->
-      let%bind charge = add charge 192 ~max_bytes in
-      let%bind charge =
-        source_id_charge
-          charge
-          (B.Receipt.Chatmd_document.root_source document)
-          ~max_bytes
-      in
-      let rec charge_scripts charge = function
-        | [] -> Some charge
-        | script :: rest ->
-          (match script_charge charge script ~max_bytes with
-           | None -> None
-           | Some charge -> charge_scripts charge rest)
-      in
-      charge_scripts charge (B.Receipt.Chatmd_document.scripts document)
+    let%bind charge = add charge (String.length (Id.to_string t.upload_id)) ~max_bytes in
+    let%bind charge =
+      add charge (String.length (P.Id.Principal.to_string t.principal)) ~max_bytes
+    in
+    add charge (String.length (P.Id.Authoring_bundle.to_string t.bundle_id)) ~max_bytes
   ;;
 end
 
@@ -1152,11 +1081,11 @@ let materialize_published t upload published_receipt ~checkpoint =
             ; upload_id = upload.manifest_doc.upload_id
             ; principal = upload.manifest_doc.owner.principal
             ; bundle_id = B.Receipt.bundle_id published_receipt
-            ; receipt = published_receipt
             ; manifest_fingerprint = B.Manifest.fingerprint upload.manifest_doc.manifest
             ; deadline = B.Receipt.expires_at published_receipt
             ; marker_intent_digest = Doc.Marker.intent_digest marker
             ; marker_inventory_digest = Doc.Marker.inventory_digest marker
+            ; marker_receipt_digest = Doc.Marker.receipt_digest marker
             }
         }
 ;;
@@ -2252,7 +2181,6 @@ let compare_published_pin_identity t ~principal (pin : Published_pin.t) ~at =
           let receipt = Doc.Intent.receipt intent in
           if
             (not (intent_matches_upload upload intent))
-            || (not (B.Receipt.equal receipt pin.receipt))
             || (not
                   (P.Id.Authoring_bundle.equal
                      (B.Receipt.bundle_id receipt)
@@ -2262,10 +2190,14 @@ let compare_published_pin_identity t ~principal (pin : Published_pin.t) ~at =
                   (Chatml_source.Digest.equal
                      (Doc.Marker.intent_digest marker)
                      pin.marker_intent_digest))
+            || (not
+                  (Chatml_source.Digest.equal
+                     (Doc.Marker.inventory_digest marker)
+                     pin.marker_inventory_digest))
             || not
                  (Chatml_source.Digest.equal
-                    (Doc.Marker.inventory_digest marker)
-                    pin.marker_inventory_digest)
+                    (Doc.Marker.receipt_digest marker)
+                    pin.marker_receipt_digest)
           then Error Error.Invalid_manifest
           else Ok (upload, intent, marker)))
 ;;
