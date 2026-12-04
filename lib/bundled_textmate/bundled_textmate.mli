@@ -26,8 +26,6 @@ module Ink : sig
     | Tag
     | Attribute
   [@@deriving compare, equal, sexp_of]
-
-  val hex : t -> string
 end
 
 module Span : sig
@@ -58,8 +56,8 @@ type outcome =
 [@@deriving sexp_of]
 
 (** Range endpoints are strictly increasing, half-open byte offsets into [contents].
-    Colors never bisect a UTF-8 scalar or CRLF. A partial result keeps fully scanned
-    leading lines and leaves the suffix plain. Run on a background worker. Cancellation,
+    Colors never bisect a UTF-8 scalar or CRLF. Lines have byte and delimiter limits. A partial result keeps fully
+    scanned leading lines and leaves the suffix plain. Run on a background worker. Cancellation,
     budgets and elapsed time are checked between lines, including after cold loading.
     The native regex call for an individual bounded line is synchronous. *)
 val highlight

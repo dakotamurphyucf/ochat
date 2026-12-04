@@ -38,19 +38,6 @@ module Ink = struct
     | Attribute
   [@@deriving compare, equal, sexp_of]
 
-  let hex = function
-    | Keyword -> "#cbb5fa"
-    | String_literal -> "#b6d49b"
-    | Number_literal -> "#efbb8d"
-    | Constant -> "#f0add6"
-    | Type_name -> "#a3c4ff"
-    | Function_name -> "#8bdccc"
-    | Comment -> "#9099b1"
-    | Operator -> "#e4a7c9"
-    | Tag -> "#cbb5fa"
-    | Attribute -> "#abc7fb"
-  ;;
-
   let rec of_scopes = function
     | [] -> None
     | scope :: rest ->
@@ -125,22 +112,28 @@ type outcome =
 
 let max_bytes = 32 * 1024
 let max_line_bytes = 1024
+let max_line_delimiters = 96
 let max_lines = 256
 let max_spans = 2048
 let max_scan_time = Mtime.Span.( * ) 120 Mtime.Span.ms
 
 let line_end contents ~start ~length =
   let limit = Int.min (start + max_line_bytes) max_bytes in
-  let rec seek i =
+  let rec seek i budget =
     if i = length
     then Some i
     else if i = limit
     then None
-    else if Char.equal contents.[i] '\n'
-    then Some (i + 1)
-    else seek (i + 1)
+    else (
+      match contents.[i] with
+      | '\n' -> Some (i + 1)
+      | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '`' ->
+        (* Nested generated and incomplete expressions can keep TextMate inside
+           one synchronous regex call, beyond the cooperative scan deadline. *)
+        if budget = 0 then None else seek (i + 1) (budget - 1)
+      | _ -> seek (i + 1) budget)
   in
-  seek start
+  seek start max_line_delimiters
 ;;
 
 let line_input contents ~start ~stop =

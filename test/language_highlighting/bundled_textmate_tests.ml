@@ -3,13 +3,12 @@ open Bundled_textmate
 
 let check_ranges contents ~scanned_bytes spans =
   ignore
-    (List.fold spans ~init:0 ~f:(fun previous { Span.byte_start; byte_end; ink } ->
+    (List.fold spans ~init:0 ~f:(fun previous { Span.byte_start; byte_end; _ } ->
        assert (
          previous <= byte_start && byte_start < byte_end && byte_end <= scanned_bytes);
        let spelling = String.sub contents ~pos:byte_start ~len:(byte_end - byte_start) in
        assert (Stdlib.String.is_valid_utf_8 spelling);
        assert (not (String.mem spelling '\r' || String.mem spelling '\n'));
-       assert (String.length (Ink.hex ink) = 7);
        byte_end)
      : int)
 ;;
@@ -147,5 +146,26 @@ let%test_unit "Python triple quotes retain their own delimiter across lines" =
       not
         (List.exists spans ~f:(fun span ->
            span.Span.byte_start < stop && start < span.byte_end)))
+  | otherwise -> raise_s [%message (otherwise : outcome)]
+;;
+
+let%test_unit "dense unfinished expressions release the worker for the next snapshot" =
+  let cache = Cache.create () in
+  let ready = "const title = `hello 😀`;\r\n" in
+  let highlight contents =
+    highlight cache Typescript ~contents ~should_stop:(fun () -> false)
+  in
+  let draft = ready ^ "const broken = " ^ String.make 180 '(' in
+  (match highlight draft with
+   | Prefix { scanned_bytes; spans } ->
+     [%test_eq: int] scanned_bytes (String.length ready);
+     check_ranges draft ~scanned_bytes spans;
+     check_ink draft spans String_literal "hello 😀"
+   | otherwise -> raise_s [%message (otherwise : outcome)]);
+  let fixed = ready ^ "const fixed = Math.max(42, 4);" in
+  match highlight fixed with
+  | Complete spans ->
+    check_ranges fixed ~scanned_bytes:(String.length fixed) spans;
+    check_ink fixed spans Number_literal "42"
   | otherwise -> raise_s [%message (otherwise : outcome)]
 ;;
