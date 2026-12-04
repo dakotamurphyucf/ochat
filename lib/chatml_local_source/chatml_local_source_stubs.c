@@ -226,13 +226,33 @@ CAMLprim value ochat_local_source_close_stream(value owner) {
   caml_leave_blocking_section();
   CAMLreturn(Val_unit);
 }
-CAMLprim value ochat_local_source_next_entry(value owner, value buffer) {
-  CAMLparam2(owner, buffer);
+enum entry_kind { ENTRY_UNKNOWN, ENTRY_FILE, ENTRY_DIRECTORY, ENTRY_UNSUPPORTED };
+
+static enum entry_kind directory_entry_kind(DIR *directory, const struct dirent *entry) {
+#if defined(DT_UNKNOWN) && defined(DT_REG) && defined(DT_DIR)
+  switch (entry->d_type) {
+  case DT_REG: return ENTRY_FILE;
+  case DT_DIR: return ENTRY_DIRECTORY;
+  case DT_UNKNOWN: break;
+  default: return ENTRY_UNSUPPORTED;
+  }
+#endif
+  struct stat metadata;
+  if (fstatat(dirfd(directory), entry->d_name, &metadata, AT_SYMLINK_NOFOLLOW))
+    return ENTRY_UNKNOWN;
+  if (S_ISREG(metadata.st_mode)) return ENTRY_FILE;
+  if (S_ISDIR(metadata.st_mode)) return ENTRY_DIRECTORY;
+  return ENTRY_UNSUPPORTED;
+}
+
+CAMLprim value ochat_local_source_next_entry(value owner, value buffer, value classify) {
+  CAMLparam3(owner, buffer, classify);
   DIR *directory = Stream(owner)->directory;
   char *output = Caml_ba_data_val(buffer);
   size_t capacity = Caml_ba_array_val(buffer)->dim[0];
+  int need_kind = Bool_val(classify);
   int result = -(LS_UNAVAILABLE + 1);
-  if (directory && capacity >= 1024) {
+  if (directory && capacity >= 1025) {
     caml_enter_blocking_section();
     struct dirent *entry;
     do {
@@ -243,7 +263,12 @@ CAMLprim value ochat_local_source_next_entry(value owner, value buffer) {
     else {
       size_t length = strnlen(entry->d_name, 1025);
       if (length == 0 || length > 1024) result = -(LS_KIND + 1);
-      else { memcpy(output, entry->d_name, length); result = (int)length; }
+      else {
+        memcpy(output, entry->d_name, length);
+        /* The byte just beyond the returned name carries the no-follow type. */
+        output[length] = need_kind ? directory_entry_kind(directory, entry) : ENTRY_UNKNOWN;
+        result = (int)length;
+      }
     }
     caml_leave_blocking_section();
   }

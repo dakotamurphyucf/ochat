@@ -75,6 +75,7 @@
   ochat.chatml_source
   ochat.source
   studio_source_highlighting
+  studio_source_kind
   studio_workspace_files
   studio_workspace_sources)
  (preprocess

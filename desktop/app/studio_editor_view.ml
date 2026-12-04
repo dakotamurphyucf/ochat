@@ -47,14 +47,7 @@ let editor_status docs active ~diagnostic =
              | Working_copy, Dirty -> "Unsaved draft"
              | Working_copy, Composing -> "Composing text"
            in
-           let name = Tab.label tab in
-           let format =
-             if String.is_suffix name ~suffix:".chatmd"
-             then "ChatMD"
-             else if String.is_suffix name ~suffix:".json"
-             then "JSON"
-             else "ChatML"
-           in
+           let format = Studio_source_kind.label (Tab.kind tab) in
            View.row
              ~style:
                (css
@@ -309,7 +302,7 @@ let assistance_controls editors assistance active ~compact =
   in
   let chatmd =
     Option.filter working ~f:(fun (tab, _) ->
-      String.is_suffix (Tab.label tab) ~suffix:".chatmd")
+      Studio_source_kind.equal (Studio_source_kind.of_member (Tab.label tab)) Chatmd)
   in
   let commands =
     [ command

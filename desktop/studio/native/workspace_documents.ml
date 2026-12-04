@@ -55,6 +55,7 @@ module Tab = struct
     { id : int
     ; copy : int
     ; mutable label : string
+    ; mutable kind : Studio_source_kind.t
     ; mutable source : Agent_protocol.Authoring.Source.t
     ; mutable local : Files.Observation.t option
     ; origin : origin
@@ -71,6 +72,7 @@ module Tab = struct
 
   let id t = t.id
   let label t = t.label
+  let kind t = t.kind
   let source t = t.source
   let origin t = t.origin
   let local t = t.local
@@ -309,6 +311,10 @@ let observe_snapshot t (tab : Tab.t) snapshot =
     tab.source_guard <- source_guard;
     tab.attachment <- attachment;
     tab.status <- status;
+    tab.kind
+    <- Studio_source_kind.of_source
+         ~member:tab.label
+         ~text:(Value.Contents.text (Value.Snapshot.contents value));
     publish t)
 ;;
 
@@ -496,6 +502,7 @@ let open_document
             { Tab.id = serial
             ; copy
             ; label
+            ; kind = Studio_source_kind.of_source ~member:label ~text:bytes
             ; source
             ; local
             ; origin

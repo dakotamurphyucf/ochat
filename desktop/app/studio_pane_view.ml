@@ -23,34 +23,37 @@ type t =
   | Inspector
 [@@deriving equal]
 
-let visible_suffix member =
-  List.exists [ ".chatmd"; ".chatml"; ".chatmli"; ".json" ] ~f:(fun suffix ->
-    String.is_suffix member ~suffix)
+let member_style ~width ~active =
+  css
+    (width
+     @ [ Min_height (px 29.)
+       ; Padding_left (px 7.)
+       ; Padding_right (px 6.)
+       ; Radius 5.
+       ; Border_width 1.
+       ; Border_color (if active then rgb 0x575376 else toolbar)
+       ; fill (if active then rgb 0x343147 else toolbar)
+       ])
+  |> fun style ->
+  Style.with_state_exn style Hovered [ fill Theme.raised ]
+  |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
 ;;
 
 let file_button
       resources
       ~label
+      ?(adjacent = false)
+      ?(directory = false)
       ?(source_namespace = "")
       member
       ~active
       ~disabled
       on_click
   =
-  let style =
-    css
-      [ Width (pc 100.)
-      ; Min_height (px 29.)
-      ; Padding_left (px 7.)
-      ; Padding_right (px 6.)
-      ; Radius 5.
-      ; Border_width 1.
-      ; Border_color (if active then rgb 0x575376 else toolbar)
-      ; fill (if active then rgb 0x343147 else toolbar)
-      ]
-    |> fun style ->
-    Style.with_state_exn style Hovered [ fill Theme.raised ]
-    |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
+  let width =
+    if adjacent
+    then [ Grow 1.; Width (px 0.); Min_width (px 0.) ]
+    else [ Width (pc 100.) ]
   in
   let identity =
     Chatml_source.Digest.of_contents
@@ -60,13 +63,15 @@ let file_button
   in
   View.button_with_content
     ~key:(key identity)
-    ~style
+    ~style:(member_style ~width ~active)
     ~accessible_name:(label ^ " " ^ member)
     ~disabled
     ~on_click
     (View.row
        ~style:(css [ Align_items Center; Min_width (px 0.); Gap (px 7.) ])
-       [ file_icon resources member
+       [ (if directory
+          then icon resources Workspace ~size:15. Secondary
+          else file_icon resources member)
        ; View.text
            ~style:
              (css
@@ -74,6 +79,17 @@ let file_button
                  :: Theme.text_style ~size:11.5 ~weight:500 ~tone:Primary))
            (Filename.basename member)
        ])
+  |> Or_error.ok_exn
+;;
+
+let member_action ~label ~text member ~disabled on_click =
+  View.button_with_content
+    ~key:(identity_key (label ^ "\000" ^ member))
+    ~style:(member_style ~width:[ Shrink 0. ] ~active:false)
+    ~accessible_name:(label ^ " " ^ member)
+    ~disabled
+    ~on_click
+    (Theme.text ~size:11. text)
   |> Or_error.ok_exn
 ;;
 
@@ -130,56 +146,89 @@ let explorer studio (view : Studio.view) resources ~notice ~on_selected ~choose_
   let active = Option.map (Docs.current docs) ~f:Tab.label in
   let disabled = view.busy || Docs.busy docs in
   let members =
-    List.map view.members ~f:(fun member ->
-      if String.is_suffix member ~suffix:".project.json"
-      then
-        file_button
-          resources
-          ~label:"Select Project"
-          member
-          ~active:false
-          ~disabled
-          (fun () -> Studio.act studio view (fun () -> Studio.read_project studio member))
-      else if visible_suffix member
-      then
-        file_button
-          resources
-          ~label:"Open"
-          member
-          ~disabled
-          ~active:(Option.exists active ~f:(String.equal member))
-          (fun () ->
-             Studio.act studio view (fun () ->
-               Studio.open_member studio member ~on_selected))
-      else
+    List.map view.members ~f:(fun (entry : Studio.explorer_entry) ->
+      let member = entry.member in
+      let browse () =
+        Studio.act studio view (fun () -> Studio.browse studio (Some member))
+      in
+      let open_source () =
+        Studio.act studio view (fun () -> Studio.open_member studio member ~on_selected)
+      in
+      match entry.kind with
+      | Directory ->
         file_button
           resources
           ~label:"Browse folder"
+          ~directory:true
           member
           ~active:false
           ~disabled
-          (fun () ->
-             Studio.act studio view (fun () -> Studio.browse studio (Some member))))
+          browse
+      | Unsupported ->
+        file_button
+          resources
+          ~label:"Unavailable source"
+          member
+          ~active:false
+          ~disabled:true
+          (fun () -> Effect.Ignore)
+      | File | Unknown ->
+        let is_project =
+          Studio_source_kind.equal (Studio_source_kind.of_member member) Project_json
+        in
+        let browse =
+          match entry.kind with
+          | Unknown ->
+            [ member_action ~label:"Browse folder" ~text:"Browse" member ~disabled browse
+            ]
+          | File | Directory | Unsupported -> []
+        in
+        let label, activate, secondary =
+          if is_project
+          then (
+            let select () =
+              Studio.act studio view (fun () -> Studio.read_project studio member)
+            in
+            let select =
+              member_action ~label:"Select Project" ~text:"Select" member ~disabled select
+            in
+            "Edit", open_source, select :: browse)
+          else "Open", open_source, browse
+        in
+        let primary =
+          file_button
+            resources
+            ~label
+            ~adjacent:(not (List.is_empty secondary))
+            member
+            ~disabled
+            ~active:(Option.exists active ~f:(String.equal member))
+            activate
+        in
+        (match secondary with
+         | [] -> primary
+         | _ ->
+           View.row
+             ~style:(css [ Width (pc 100.); Gap (px 4.); Align_items Center ])
+             (primary :: secondary)))
   in
   let captured =
     Option.bind view.project ~f:(fun project -> project.capture)
     |> Option.value_map ~default:[] ~f:(fun capture ->
       heading "Captured sources"
-      :: List.filter_map (Sources.Capture.sources capture) ~f:(fun source ->
+      :: List.map (Sources.Capture.sources capture) ~f:(fun source ->
         let id = Sources.A.Source.id source in
         let member = Chatml_source.Id.relative_path id in
-        Option.some_if
-          (visible_suffix member)
-          (file_button
-             resources
-             ~label:"Open captured"
-             ~source_namespace:(Chatml_source.Id.package_namespace id)
-             member
-             ~disabled
-             ~active:(Option.exists active ~f:(String.equal member))
-             (fun () ->
-                Studio.act studio view (fun () ->
-                  Studio.open_captured studio id ~on_selected)))))
+        file_button
+          resources
+          ~label:"Open captured"
+          ~source_namespace:(Chatml_source.Id.package_namespace id)
+          member
+          ~disabled
+          ~active:(Option.exists active ~f:(String.equal member))
+          (fun () ->
+             Studio.act studio view (fun () ->
+               Studio.open_captured studio id ~on_selected))))
   in
   let notice =
     Option.map notice ~f:(Theme.text ~size:11. ~tone:Attention) |> Option.to_list
@@ -202,7 +251,9 @@ let inspected studio (view : Studio.view) resources =
     then None
     else (
       let documents = Studio.documents studio in
-      let definition tab = String.is_suffix (Tab.label tab) ~suffix:".chatmd" in
+      let definition tab =
+        Studio_source_kind.equal (Studio_source_kind.of_member (Tab.label tab)) Chatmd
+      in
       Option.first_some
         (Option.filter (Docs.current documents) ~f:definition)
         (List.find (List.rev (Docs.tabs documents)) ~f:definition))

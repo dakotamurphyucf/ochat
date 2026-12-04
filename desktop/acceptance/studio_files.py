@@ -58,6 +58,115 @@ def editor_text(mac, text):
     session.set_field(mac, studio.EDITOR, studio.ROLE, text)
 
 
+FORMATS_DIRECTORY = "formats.chatml"
+
+
+def prepare_source_kinds(workspace, policy):
+    folder = workspace / FORMATS_DIRECTORY
+    folder.mkdir()
+    (folder / "policy.sexp").write_bytes(policy.read_bytes())
+    (folder / "AGENTS.md").write_bytes(b"# Review workflow\r\n\r\nKeep exact `source`.\r\n")
+    (folder / "records.jsonl").write_bytes(b'{"key":1,"tag":"try","ok":true}\r\n{"key":2}\r\n')
+    (folder / "schema.sexp").write_bytes(b'{"format":"ochat.document","schema_version":2,'
+                                       b'"kind":"store.schema","payload":{}}\n')
+    (folder / "instructions").write_text("Read the exact source.\n")
+    outside = workspace.parent / "Unshared/private-instruction.md"
+    outside.write_text("This instruction is outside the local working copy.\n")
+    (folder / "unshared.md").symlink_to(outside)
+
+
+def exercise_source_kinds(mac, child, output, width, workspace):
+    from studio_analysis import colored_pixels
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection, utf16
+
+    key = (163, 196, 255)
+    string = (182, 212, 155)
+    number = (239, 187, 141)
+    literal = (240, 173, 214)
+    narrow = width <= 510
+
+    def close_member(member):
+        label = f"Close {member}"
+        library.press(mac, child, label)
+        wait(lambda: not find(mac, label, "AXButton"), f"closed {member}", child)
+
+    def check_paint(name, contents, samples):
+        capture = output / f"format-{name}.png"
+        counts = {}
+
+        def sample():
+            screenshot(mac, capture, title=TITLE)
+            counts.update({word: colored_pixels(mac, capture, contents, word, rgb, capture=False)
+                           for word, rgb in samples})
+            return all(count >= 3 for count in counts.values())
+
+        wait(sample, f"actual {name} editor glyph colors", child)
+        return counts
+
+    studio.reopen_explorer(mac, child, compact=narrow)
+    assert session.enabled_button(mac, "Select Project chatml.project.json")
+    library.press(mac, child, "Edit chatml.project.json")
+    project = (workspace / "chatml.project.json").read_text()
+    studio.expect_editor(mac, child, project)
+    wait(lambda: find(mac, "UTF-8 · Project JSON", "AXStaticText"), "Project JSON status", child)
+    project_paint = check_paint("project", project, [('"schema_version"', key), ("1", number)])
+    close_member("chatml.project.json")
+
+    studio.reopen_explorer(mac, child, compact=narrow)
+    assert not find(mac, f"Open {FORMATS_DIRECTORY}", "AXButton")
+    library.press(mac, child, f"Browse folder {FORMATS_DIRECTORY}")
+    evidence = {}
+    for name, label, samples in (
+        ("policy.sexp", "S-expression", [("project_sources", key), ("(", (147, 157, 177))]),
+        ("AGENTS.md", "Markdown", [("Review workflow", (203, 181, 250)), ("`source`", string)]),
+        ("records.jsonl", "JSON Lines", [('"key"', key), ('"try"', string), ("true", literal)]),
+        ("schema.sexp", "JSON", [('"format"', key), ('"ochat.document"', string)]),
+        ("instructions", "Plain text", []),
+    ):
+        member = f"{FORMATS_DIRECTORY}/{name}"
+        path = workspace / member
+        original = path.read_bytes()
+        contents = original.decode("utf-8")
+        open_file(mac, child, member, narrow=narrow)
+        studio.expect_editor(mac, child, contents)
+        wait(lambda: find(mac, f"UTF-8 · {label}", "AXStaticText"), f"{label} status", child)
+        paint = check_paint(name, contents, samples)
+        evidence[name] = {"language": label, "sha256": digest(path), "glyphColorPixels": paint}
+        if name == "AGENTS.md":
+            studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+            with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+                selector = Selection(mac)
+                selector.set(editor, utf16(contents), 0)
+                selector.expect(editor, "", utf16(contents), 0)
+            panel_key(mac, KEY_X)
+            studio.expect_editor(mac, child, contents + "x")
+            panel_key(mac, studio.UNDO, COMMAND)
+            studio.expect_editor(mac, child, contents)
+            wait(lambda: find(mac, "Opened source", "AXStaticText"), "clean source after Undo", child)
+            close_member(member)
+            open_file(mac, child, member, narrow=narrow)
+            studio.expect_editor(mac, child, contents)
+            assert path.read_bytes() == original
+            evidence[name]["editUndoReopen"] = True
+        if name != "instructions":
+            close_member(member)
+
+    studio.reopen_explorer(mac, child, compact=narrow)
+    blocked = f"Unavailable source {FORMATS_DIRECTORY}/unshared.md"
+    wait(lambda: find(mac, blocked, "AXButton"), "unshared source unavailable in Explorer", child)
+    assert not session.enabled_button(mac, blocked)
+    assert not find(mac, f"Open {FORMATS_DIRECTORY}/unshared.md", "AXButton")
+    if narrow:
+        close_pane(mac, child, "Explorer", "Toggle Explorer")
+    studio.expect_editor(mac, child, (workspace / FORMATS_DIRECTORY / "instructions").read_text())
+    close_member(f"{FORMATS_DIRECTORY}/instructions")
+    return {"project": digest(workspace / "chatml.project.json"), "projectGlyphColorPixels": project_paint,
+            "files": evidence,
+            "directory": FORMATS_DIRECTORY, "unsharedUnavailable": True}
+
+
 def exercise_files(mac, child, folder, output, width):
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -167,9 +276,12 @@ def exercise_files(mac, child, folder, output, width):
     check_editor(EXTERNAL)
 
     for unsupported in ("aliased.chatmd", "stream.chatmd"):
-        open_file(mac, child, unsupported, narrow=narrow)
-        wait(lambda: session.transcript_contains(mac, "regular file"),
-             f"the exact refusal of {unsupported}", child)
+        studio.reopen_explorer(mac, child, compact=narrow)
+        label = f"Unavailable source {unsupported}"
+        wait(lambda: find(mac, label, "AXButton"), f"the unavailable entry {unsupported}", child)
+        assert not session.enabled_button(mac, label)
+        if narrow:
+            close_pane(mac, child, "Explorer", "Toggle Explorer")
         check_editor(EXTERNAL)
     assert member.read_bytes() == EXTERNAL.encode("utf-8")
     assert not list(folder.glob(".ochat-save-*"))

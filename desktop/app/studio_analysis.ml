@@ -74,16 +74,17 @@ type t =
   ; mutable worker_error : P.Error.t option
   }
 
-let is_chatmd tab = String.is_suffix (Tab.label tab) ~suffix:".chatmd"
+let source_kind tab = Studio_source_kind.of_member (Tab.label tab)
+let is_chatmd tab = Studio_source_kind.equal (source_kind tab) Chatmd
 
 let eligible tab =
-  let path = Tab.label tab in
   (match Tab.origin tab with
    | Working_copy | Script_capture _ -> true
    | Captured _ -> false)
-  && (String.is_suffix path ~suffix:".chatml"
-      || String.is_suffix path ~suffix:".chatmli"
-      || is_chatmd tab)
+  &&
+  match source_kind tab with
+  | Chatml | Chatmli | Chatmd -> true
+  | Project_json | Json | Json_lines | Sexp | Markdown | Plain_text -> false
 ;;
 
 let observe tab =

@@ -268,28 +268,43 @@ let directory_error failure =
   | Closed | Unavailable -> Unavailable
 ;;
 
-let list_members t ~directory =
+module Entry = struct
+  type kind = Local_source.entry_kind =
+    | Unknown
+    | File
+    | Directory
+    | Unsupported
+
+  type t =
+    { member : Path.t
+    ; kind : kind
+    }
+
+  let compare a b = Path.compare a.member b.member
+end
+
+let list_entries t ~directory =
   let prefix =
     Option.value_map directory ~default:"" ~f:(fun member -> Path.to_string member ^ "/")
   in
   let checkpoint = Eio.Fiber.check in
   let fold owner =
     match
-      Local_source.fold_directory
+      Local_source.fold_entries
         owner
         ~directory
         ~max_entries:512
         ~init:[]
         ~checkpoint
-        ~f:(fun entries ~name ->
+        ~f:(fun entries ~name ~kind ->
           if String.is_prefix name ~prefix:".ochat-save-"
           then Ok entries
           else (
             match Path.create (prefix ^ name) with
-            | Ok member -> Ok (member :: entries)
+            | Ok member -> Ok ({ Entry.member; kind } :: entries)
             | Error _ -> Ok entries))
     with
-    | Ok (members, _) -> Ok (List.sort members ~compare:Path.compare)
+    | Ok (entries, _) -> Ok (List.sort entries ~compare:Entry.compare)
     | Error (`Filesystem failure) -> Error failure
     | Error (`Callback message) -> Nothing.unreachable_code message
   in
@@ -297,6 +312,12 @@ let list_members t ~directory =
   | Ok members -> Ok members
   | Error (`Filesystem failure | `Callback failure) ->
     Error Error.{ code = directory_error failure; progress = Unchanged; recovery = None }
+;;
+
+let list_members t ~directory =
+  Result.map
+    (list_entries t ~directory)
+    ~f:(List.map ~f:(fun entry -> entry.Entry.member))
 ;;
 
 let stat_fd fd =

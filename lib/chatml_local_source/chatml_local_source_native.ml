@@ -93,6 +93,12 @@ let read descriptor buffer ~max_bytes =
 module Directory = struct
   type t
 
+  type kind =
+    | Unknown
+    | File
+    | Directory
+    | Unsupported
+
   external create : unit -> t = "ochat_local_source_create_stream"
 
   external open_
@@ -102,15 +108,23 @@ module Directory = struct
     = "ochat_local_source_open_stream"
 
   external close : t -> unit = "ochat_local_source_close_stream"
-  external next_raw : t -> Bigstring.t -> int = "ochat_local_source_next_entry"
+  external next_raw : t -> Bigstring.t -> bool -> int = "ochat_local_source_next_entry"
 
-  let next t buffer =
-    let count = next_raw t buffer in
+  let next t buffer ~classify =
+    let count = next_raw t buffer classify in
     if count < 0
     then Error (Code.of_int (-count - 1))
     else if count = 0
     then Ok None
-    else Ok (Some (Bigstring.to_string buffer ~pos:0 ~len:count))
+    else (
+      let kind =
+        match Bigstring.get buffer count with
+        | '\001' -> File
+        | '\002' -> Directory
+        | '\003' -> Unsupported
+        | _ -> Unknown
+      in
+      Ok (Some (Bigstring.to_string buffer ~pos:0 ~len:count, kind)))
   ;;
 end
 

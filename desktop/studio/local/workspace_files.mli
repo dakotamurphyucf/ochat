@@ -94,6 +94,26 @@ val project_anchor
 
 (** Bounded one-level inventory. Returns validated root-relative members.
     The member open always checks the actual current kind and backing. *)
+module Entry : sig
+  type kind =
+    | Unknown
+    | File
+    | Directory
+    | Unsupported
+
+  type t =
+    { member : Source.Portable_path.t
+    ; kind : kind
+    }
+
+  val compare : t -> t -> int
+end
+
+val list_entries
+  :  t
+  -> directory:Source.Portable_path.t option
+  -> (Entry.t list, Error.t) Result.t
+
 val list_members
   :  t
   -> directory:Source.Portable_path.t option

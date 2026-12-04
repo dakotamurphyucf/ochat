@@ -175,6 +175,24 @@ val fold_directory
   -> f:('a -> name:string -> ('a, 'error) Result.t)
   -> ('a * int, [ `Filesystem of Error.t | `Callback of 'error ]) Result.t
 
+type entry_kind =
+  | Unknown
+  | File
+  | Directory
+  | Unsupported
+
+(** Same bounded traversal as [fold_directory], with no-follow metadata from
+    the acquired directory. The observed kind is for presentation. A later
+    source read or browse still validates the actual object it opens. *)
+val fold_entries
+  :  t
+  -> directory:Source.Portable_path.t option
+  -> max_entries:int
+  -> init:'a
+  -> checkpoint:(unit -> unit)
+  -> f:('a -> name:string -> kind:entry_kind -> ('a, 'error) Result.t)
+  -> ('a * int, [ `Filesystem of Error.t | `Callback of 'error ]) Result.t
+
 (** Open parents descriptor-relative as above. Final leaf uses kernel
     O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC followed by fstat regular-file BEFORE
     reading; FIFO/device/socket/directory/symlink is never an accepted source.

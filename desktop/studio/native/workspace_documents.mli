@@ -26,6 +26,7 @@ module Tab : sig
 
   val id : t -> int
   val label : t -> string
+  val kind : t -> Studio_source_kind.t
   val source : t -> Agent_protocol.Authoring.Source.t
   val origin : t -> origin
   val local : t -> Files.Observation.t option

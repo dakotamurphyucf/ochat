@@ -89,6 +89,11 @@ type local_project = private
   ; environment : string option
   }
 
+type explorer_entry =
+  { member : string
+  ; kind : Documents.Files.Entry.kind
+  }
+
 type view = private
   { revision : int
   ; endpoints : Endpoint.t list
@@ -102,7 +107,7 @@ type view = private
   ; roots : Read.Root.t list
   ; root : Read.Root.t option
   ; directory : string option
-  ; members : string list
+  ; members : explorer_entry list
   ; project : project option
   ; busy : bool
   ; message : string option

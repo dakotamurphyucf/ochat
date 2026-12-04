@@ -171,6 +171,21 @@ let%expect_test
                [ "/usr/bin/mkfifo"; Eio.Path.native_exn raced ]);
            observe_after (fun () -> Eio.Path.symlink raced ~link_to:"New.chatmd");
            let source name = Eio.Path.(root / name) in
+           Eio.Path.mkdir ~perm:0o700 (source "folder.chatml");
+           let entries = Files.list_entries files ~directory:None |> ok in
+           let entry_kind filename =
+             let member = member filename in
+             List.find_exn entries ~f:(fun (entry : Files.Entry.t) ->
+               Source.Portable_path.equal member entry.member)
+             |> fun entry -> entry.Files.Entry.kind
+           in
+           (match
+              ( entry_kind "folder.chatml"
+              , entry_kind "New.chatmd"
+              , entry_kind "link.chatmd" )
+            with
+            | Directory, File, Unsupported -> ()
+            | _ -> failwith "Studio did not observe file, directory and link kinds");
            let project = "chatml.project.json" in
            save
              (source project)

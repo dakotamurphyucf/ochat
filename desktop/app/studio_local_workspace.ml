@@ -21,7 +21,7 @@ type local_copy =
   ; folder : Studio_local_copy.t
   ; imported : Copy.Provenance.t option
   ; mutable directory : Member.t option
-  ; mutable members : Member.t list
+  ; mutable members : Files.Entry.t list
   ; mutable busy : bool
   ; mutable message : string option
   ; mutable project : project option
@@ -237,7 +237,7 @@ let pick_local t window =
                     (read_local
                        t
                        copy
-                       ~f:(fun files -> Files.list_members files ~directory:None)
+                       ~f:(fun files -> Files.list_entries files ~directory:None)
                        ~on_ok:(fun members ->
                          Effect.of_thunk (fun () ->
                            copy.members <- members;
@@ -260,7 +260,7 @@ let browse t directory =
        read_local
          t
          copy
-         ~f:(fun files -> Files.list_members files ~directory)
+         ~f:(fun files -> Files.list_entries files ~directory)
          ~on_ok:(fun members ->
            Effect.of_thunk (fun () ->
              copy.directory <- directory;
@@ -287,12 +287,21 @@ let open_local_member t (copy : local_copy) member ~on_selected =
         ~on_selected)
 ;;
 
+let has_source_member (copy : local_copy) member =
+  List.exists copy.members ~f:(fun (entry : Files.Entry.t) ->
+    Member.equal entry.member member
+    &&
+    match entry.kind with
+    | File | Unknown -> true
+    | Directory | Unsupported -> false)
+;;
+
 let open_member t member ~on_selected =
   match selected_local t with
   | None -> Effect.Ignore
   | Some copy ->
     (match Member.create member with
-     | Ok member when List.mem copy.members member ~equal:Member.equal ->
+     | Ok member when has_source_member copy member ->
        open_local_member t copy member ~on_selected
      | Ok _ | Error _ -> Effect.Ignore)
 ;;
@@ -435,7 +444,7 @@ let install_copy
                      |> Result.map_error ~f:(fun _ -> `Capture)
                    in
                    let%map members =
-                     Files.list_members files ~directory
+                     Files.list_entries files ~directory
                      |> Result.map_error ~f:(fun _ -> `Inventory)
                    in
                    project, members)
@@ -476,10 +485,11 @@ let update_root_members (copy : local_copy) ~remove added =
   if Option.is_none copy.directory
   then
     copy.members
-    <- added
-       :: List.filter copy.members ~f:(fun member ->
-         not (Option.exists remove ~f:(Member.equal member)))
-       |> List.dedup_and_sort ~compare:Member.compare
+    <- { Files.Entry.member = added; kind = File }
+       :: List.filter copy.members ~f:(fun (member : Files.Entry.t) ->
+         (not (Member.equal added member.member))
+         && not (Option.exists remove ~f:(Member.equal member.member)))
+       |> List.sort ~compare:Files.Entry.compare
 ;;
 
 let create_chatmd t ~copy:id name ~on_result =
@@ -559,7 +569,7 @@ let read_project t member =
   | Some copy ->
     (match Member.create member with
      | Error _ -> Effect.Ignore
-     | Ok member when List.mem copy.members member ~equal:Member.equal ->
+     | Ok member when has_source_member copy member ->
        local_project_request
          t
          copy
@@ -728,7 +738,7 @@ type view =
   { copies : (string * int) list
   ; active : (string * int) option
   ; directory : string option
-  ; members : string list
+  ; members : Files.Entry.t list
   ; project : project option
   ; saved : Saved.t option
   ; busy : bool
@@ -749,9 +759,7 @@ let view t =
   ; active = Option.map local ~f:describe
   ; directory =
       Option.bind local ~f:(fun copy -> Option.map copy.directory ~f:Member.to_string)
-  ; members =
-      Option.value_map local ~default:[] ~f:(fun copy ->
-        List.map copy.members ~f:Member.to_string)
+  ; members = Option.value_map local ~default:[] ~f:(fun copy -> copy.members)
   ; project = Option.bind local ~f:(fun copy -> copy.project)
   ; saved = Option.bind local ~f:(fun copy -> copy.saved)
   ; busy = Option.exists local ~f:(fun copy -> copy.busy)

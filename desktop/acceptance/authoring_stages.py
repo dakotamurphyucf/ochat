@@ -29,6 +29,12 @@ LATEST = "Authoring history receipt 33."
 OLDEST = "Authoring history receipt 01."
 
 
+def prepare_fixture(output):
+    workspace, policy = assistance.fixture(output)
+    files.prepare_source_kinds(workspace, policy)
+    return workspace, policy
+
+
 def local_source(mac, child, output, width, workspace, *, ime):
     assistance.open_project(mac, child, width, workspace)
     wait(lambda: find(mac, analysis.CHECKED_EMPTY), "the exact clean Project diagnostics", child)
@@ -196,6 +202,9 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire, *, server):
          and find(mac, HOST, "AXGroup"), "authorized named Studio runtime", child)
     studio.reopen_explorer(mac, child, compact=compact)
     library.choose(mac, child, "Source root", "Root 1")
+    wait(lambda: session.enabled_button(mac, f"Edit {publication.PROJECT}")
+         and session.enabled_button(mac, f"Select Project {publication.PROJECT}"),
+         "separate named project edit and selection actions", child)
     document = Path(daemon_root) / "project/authoring.chatmd"
     read_start = wire.mark()
     library.press(mac, child, f"Open {document.name}")
@@ -210,6 +219,8 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire, *, server):
                                admitted_document=admitted_document, server=server) if external.is_file() else {}
     project_start = wire.mark()
     publication.open_capture(mac, child, compact)
+    wait(lambda: find(mac, "Read-only capture", "AXStaticText"),
+         "the authorized captured source is read-only", child)
     if compact and not find(mac, "Project environment", "AXPopUpButton"):
         if find(mac, "Hide Explorer", "AXButton"):
             files.close_pane(mac, child, "Explorer", "Toggle Explorer")
@@ -221,6 +232,7 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire, *, server):
         files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
     return {"hostDocument": document.name, "hostDocumentSha256": admitted_document["digest"],
             "host": HOST, "projectEnvironment": "default", "capturedMember": publication.ROOT,
+            "capturedReadOnly": True,
             "hostRead": wire.named_source(server=server, document=admitted_document, after=project_start), **scripts}
 
 
@@ -339,6 +351,7 @@ def local_edits(mac, child, output, width, workspace):
         mac, child, output, member, width=width, saved=saved, draft=draft,
         replaced=saved + "<!-- actual external overwrite -->\r\n"
     )
+    local["sourceKinds"] = files.exercise_source_kinds(mac, child, output, width, workspace)
     return local
 
 

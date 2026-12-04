@@ -475,6 +475,11 @@ let visit t route ~endpoints ~preferred =
     publish t)
 ;;
 
+type explorer_entry =
+  { member : string
+  ; kind : Documents.Files.Entry.kind
+  }
+
 type view =
   { revision : int
   ; endpoints : Endpoint.t list
@@ -488,7 +493,7 @@ type view =
   ; roots : Read.Root.t list
   ; root : Read.Root.t option
   ; directory : string option
-  ; members : string list
+  ; members : explorer_entry list
   ; project : project option
   ; busy : bool
   ; message : string option
@@ -551,8 +556,12 @@ let view t =
        else Option.bind copy ~f:(fun copy -> copy.directory))
   ; members =
       (if Option.is_some local.active
-       then local.members
-       else Option.value_map copy ~default:[] ~f:(fun copy -> copy.members))
+       then
+         List.map local.members ~f:(fun (entry : Documents.Files.Entry.t) ->
+           { member = Source.Portable_path.to_string entry.member; kind = entry.kind })
+       else
+         Option.value_map copy ~default:[] ~f:(fun copy ->
+           List.map copy.members ~f:(fun member -> { member; kind = Unknown })))
   ; project =
       Option.bind copy ~f:(fun copy -> copy.project)
       |> Option.map ~f:(fun project ->

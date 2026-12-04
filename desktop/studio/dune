@@ -142,3 +142,10 @@
   studio_portable_project
   studio_testing)
  (preprocess (pps ppx_jane)))
+
+(library
+ (name studio_source_kind)
+ (modules studio_source_kind)
+ (libraries core)
+ (inline_tests)
+ (preprocess (pps ppx_jane)))

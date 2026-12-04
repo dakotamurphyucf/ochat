@@ -147,7 +147,7 @@ def drive(binary, output, dimensions, candidate, guard):
         try:
             result = analysis.drive(
                 binary, output / name, dimensions, local_endpoint, arrivals, cli=candidate.cli,
-                prepare_fixture=assistance.fixture, exercise_studio=perform,
+                prepare_fixture=stages.prepare_fixture, exercise_studio=perform,
                 finish=stages.quit_confirmed, cleanup=guard.defer)
         finally:
             if (output / name).is_dir():
@@ -167,6 +167,12 @@ def validate_journeys(results):
         assert seen["local"]["definition"] and seen["local"]["hover"] and seen["local"]["completion"]
         assert row["clipboard"] == {"clipboardRestored": True, "pasteUndoRedo": True}
         assert seen["local"]["matchingModulePixels"] > 0
+        formats = seen["local"]["sourceKinds"]
+        assert formats["unsharedUnavailable"] and formats["files"]["AGENTS.md"]["editUndoReopen"]
+        assert len(formats["projectGlyphColorPixels"]) == 2
+        for name, count in (("policy.sexp", 2), ("AGENTS.md", 2), ("records.jsonl", 3), ("schema.sexp", 2)):
+            paint = formats["files"][name]["glyphColorPixels"]
+            assert len(paint) == count and min(paint.values()) >= 3
         if wide:
             assert seen["local"]["ime"]["status"] == "marked text retained native ownership"
             assert seen["local"]["ime"]["sourceRestored"]
@@ -174,6 +180,7 @@ def validate_journeys(results):
         assert seen["namedSource"]["hostDocumentSha256"] and len(seen["workingCopy"]["savedMembers"]) == 4
         assert seen["namedSource"]["host"] == HOST
         assert seen["namedSource"]["projectEnvironment"] == "default"
+        assert seen["namedSource"]["capturedReadOnly"]
         assert bool(seen["uploadDenied"]) != wide
         assert seen["publication"]["bundle"] and seen["publication"]["originalKey"]
         assert seen["publication"]["lostMethod"] == (publication.COMMIT if wide else publication.BEGIN)

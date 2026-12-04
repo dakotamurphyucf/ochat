@@ -92,6 +92,7 @@
   studio_workspace_native
   studio_workspace_files
   studio_workspace_sources
+  studio_source_kind
   studio_saved_project
   studio_remote_working_copy
   studio_portable_project

@@ -89,7 +89,7 @@ def fixture(path, *, include_unshared_link=True):
     return working, policy
 
 
-def colored_pixels(mac, file, text, word, rgb, *, extra_height=0):
+def colored_pixels(mac, file, text, word, rgb, *, extra_height=0, capture=True):
     from test_canvas import screenshot
     from test_gallery import element_rect
     from test_macos_text_selection import Geometry, utf16
@@ -100,7 +100,8 @@ def colored_pixels(mac, file, text, word, rgb, *, extra_height=0):
         rect = Geometry(mac, editor).bounds(offset, utf16(word))
     with session.retained(mac, mac.window(TITLE)) as window:
         x, y, width, height = element_rect(mac, window)
-    screenshot(mac, file, title=TITLE)
+    if capture:
+        screenshot(mac, file, title=TITLE)
     pixels = read_png(mac, file)
     sx, sy = pixels.width / width, pixels.height / height
     left = max(0, int((rect["x"] - x) * sx))

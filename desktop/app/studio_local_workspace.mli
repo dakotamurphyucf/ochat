@@ -109,7 +109,7 @@ type view = private
   { copies : (string * int) list
   ; active : (string * int) option
   ; directory : string option
-  ; members : string list
+  ; members : Documents.Files.Entry.t list
   ; project : project option
   ; saved : Saved.t option
   ; busy : bool

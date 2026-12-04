@@ -119,11 +119,12 @@ let glyph_button resources glyph ~label ~size on_click =
 ;;
 
 let file_icon resources file =
-  if String.is_suffix file ~suffix:".chatmd"
-  then icon resources Sessions ~size:15. Accent
-  else if String.is_suffix file ~suffix:".json"
-  then icon resources Workspace ~size:15. Attention
-  else icon resources Terminal ~size:15. Success
+  match Studio_source_kind.of_member file with
+  | Chatmd -> icon resources Sessions ~size:15. Accent
+  | Chatml | Chatmli -> icon resources Terminal ~size:15. Success
+  | Project_json | Json | Json_lines | Sexp ->
+    icon resources File_text ~size:15. Attention
+  | Markdown | Plain_text -> icon resources File_text ~size:15. Secondary
 ;;
 
 let selected_index values wanted same =

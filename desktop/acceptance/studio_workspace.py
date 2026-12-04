@@ -122,10 +122,10 @@ def exercise_project_and_bounds(mac, child, workspace, output):
         wait(lambda: session.transcript_contains(mac, diagnosis),
              f"the source admission result for {filename}", child)
         expect_editor(mac, child, INPUT)
-    library.press(mac, child, "Open outside.chatml")
-    wait(lambda: session.transcript_contains(mac, "cannot open this source")
-         or session.transcript_contains(mac, "cannot read the selected source"),
-         "the real outside-root refusal", child)
+    wait(lambda: find(mac, "Unavailable source outside.chatml", "AXButton"),
+         "the outside-root link is unavailable", child)
+    assert not session.enabled_button(mac, "Unavailable source outside.chatml")
+    assert not find(mac, "Open outside.chatml", "AXButton")
     expect_editor(mac, child, INPUT)
 
     for index in range(1, 4):

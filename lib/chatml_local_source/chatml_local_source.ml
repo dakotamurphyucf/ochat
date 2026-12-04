@@ -371,30 +371,36 @@ let read t ~member ~max_bytes ~checkpoint =
               Ok (Buffer.contents buffer)))))
 ;;
 
+type entry_kind = Native.Directory.kind =
+  | Unknown
+  | File
+  | Directory
+  | Unsupported
+
 module Batch = struct
   type t =
-    { names : string list
+    { entries : (string * entry_kind) list
     ; at_end : bool
     }
 
-  let read stream buffer ~remaining =
-    let rec loop names count =
+  let read stream buffer ~classify ~remaining =
+    let rec loop entries count =
       if count = 128
-      then Ok { names = List.rev names; at_end = false }
+      then Ok { entries = List.rev entries; at_end = false }
       else (
-        match Native.Directory.next stream buffer with
+        match Native.Directory.next stream buffer ~classify with
         | Error error -> Error (Error.native Enumerate error)
-        | Ok None -> Ok { names = List.rev names; at_end = true }
-        | Ok (Some name) ->
+        | Ok None -> Ok { entries = List.rev entries; at_end = true }
+        | Ok (Some entry) ->
           if count = remaining
           then Error (Error.create Enumerate Entry_limit)
-          else loop (name :: names) (count + 1))
+          else loop (entry :: entries) (count + 1))
     in
     loop [] 0
   ;;
 end
 
-let fold_directory t ~directory ~max_entries ~init ~checkpoint ~f =
+let fold_directory_internal t ~directory ~max_entries ~init ~checkpoint ~classify ~f =
   if max_entries < 0
   then Error (`Filesystem (Error.create Enumerate Invalid_limit))
   else (
@@ -417,25 +423,32 @@ let fold_directory t ~directory ~max_entries ~init ~checkpoint ~f =
                  match joined (fun () -> Native.Directory.open_ stream directory) with
                  | Error error -> Error (Error.native Open_directory error)
                  | Ok () ->
-                   let buffer = Bigstring.create 1024 in
+                   let buffer = Bigstring.create 1025 in
                    let rec loop state count =
                      poll checkpoint;
                      match
                        joined (fun () ->
-                         Batch.read stream buffer ~remaining:(max_entries - count))
+                         Batch.read
+                           stream
+                           buffer
+                           ~classify
+                           ~remaining:(max_entries - count))
                      with
                      | Error error -> Ok (Error (`Filesystem error))
-                     | Ok { Batch.names; at_end } ->
+                     | Ok { Batch.entries; at_end } ->
                        let delivered =
-                         List.fold_result names ~init:state ~f:(fun state name ->
-                           poll checkpoint;
-                           Result.map_error (f state ~name) ~f:(fun error ->
-                             `Callback error))
+                         List.fold_result
+                           entries
+                           ~init:state
+                           ~f:(fun state (name, kind) ->
+                             poll checkpoint;
+                             Result.map_error (f state ~name ~kind) ~f:(fun error ->
+                               `Callback error))
                        in
                        (match delivered with
                         | Error error -> Ok (Error error)
                         | Ok state ->
-                          let count = count + List.length names in
+                          let count = count + List.length entries in
                           if at_end
                           then (
                             poll checkpoint;
@@ -447,4 +460,19 @@ let fold_directory t ~directory ~max_entries ~init ~checkpoint ~f =
     match outcome with
     | Error error -> Error (`Filesystem error)
     | Ok result -> result)
+;;
+
+let fold_directory t ~directory ~max_entries ~init ~checkpoint ~f =
+  fold_directory_internal
+    t
+    ~directory
+    ~max_entries
+    ~init
+    ~checkpoint
+    ~classify:false
+    ~f:(fun state ~name ~kind:_ -> f state ~name)
+;;
+
+let fold_entries t ~directory ~max_entries ~init ~checkpoint ~f =
+  fold_directory_internal t ~directory ~max_entries ~init ~checkpoint ~classify:true ~f
 ;;

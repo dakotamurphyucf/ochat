@@ -62,6 +62,12 @@ val read : Descriptor.t -> Bigstring.t -> max_bytes:int -> (int, Code.t) Result.
 module Directory : sig
   type t
 
+  type kind =
+    | Unknown
+    | File
+    | Directory
+    | Unsupported
+
   (** A fresh openat(".") descriptor refers to the acquired directory object with
       independent cursor; fdopendir adopts it. Owner/result allocated before IO. *)
   val create : unit -> t
@@ -69,11 +75,17 @@ module Directory : sig
   val open_ : t -> Descriptor.t -> (unit, Code.t) Result.t
   val close : t -> unit
 
-  (** At most 1024 bytes per native name via fixed nonmoving buffer. Dot entries skipped;
+  (** At most 1024 name bytes and a kind byte in a nonmoving 1025-byte buffer.
+      Classify from the directory entry or a descriptor-relative no-follow stat.
+      Dot entries skipped;
       None is EOF. Names copied to OCaml only with runtime lock held. Overlong
       native names reject. Allocation exceptions leave the already owned stream
       reachable for bracket cleanup, not a separate unowned native allocation. *)
-  val next : t -> Bigstring.t -> (string option, Code.t) Result.t
+  val next
+    :  t
+    -> Bigstring.t
+    -> classify:bool
+    -> ((string * kind) option, Code.t) Result.t
 end
 
 module Directory_identity : sig
