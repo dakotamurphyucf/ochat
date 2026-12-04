@@ -1,4 +1,4 @@
-"""Lose one real send reply and mask its next two receipt reads on loopback."""
+"""Lose one real Send reply on loopback and optionally mask receipt reads."""
 
 from contextlib import contextmanager, suppress
 from http.client import HTTPConnection, IncompleteRead
@@ -15,8 +15,9 @@ RECEIPT = "command.receipt"
 
 
 class ReceiptFaults:
-    def __init__(self):
+    def __init__(self, *, obscured_receipt_statuses=("missing", "unavailable")):
         self._lock = Lock()
+        self._obscured_receipt_statuses = obscured_receipt_statuses
         self._original_params = None
         self._sends = []
         self._receipts = []
@@ -77,7 +78,8 @@ class ReceiptFaults:
                 if observed != expected:
                     raise AssertionError("Actual host receipt did not prove the original committed Send")
                 previous = len(self._receipts)
-                delivered = ("missing", "unavailable")[previous] if previous < 2 else "committed"
+                statuses = self._obscured_receipt_statuses
+                delivered = statuses[previous] if previous < len(statuses) else "committed"
                 self._receipts.append({"key": original["idempotency_key"],
                                        "hostStatus": result["status"], "deliveredStatus": delivered,
                                        "historyId": summary["history_id"]})

@@ -25,7 +25,6 @@ from send_receipt_relay import fault_link
 import session
 from smoke import TITLE, wait
 import studio_analysis as analysis
-import studio_assistance as assistance
 import studio_files as files
 import studio_publication as publication
 import studio_repl
@@ -49,7 +48,8 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
                         "the saved named Studio authority", child)
         pin = wire.pins.initial()
         assert pin.principal == PRINCIPAL
-        before_turns, turns = stages.named_turns(mac, child, output, daemon_root, pin, control)
+        before_turns, turns = stages.named_turns(mac, child, output, daemon_root, pin, control,
+                                                send_fault=wire.send_fault)
         checkpoint = wire.pins.checkpoint()
         source = stages.named_sources(mac, child, output, width, daemon_root, pin, wire, server=server)
         copy, saved = stages.save_named_copy(mac, child, output, width, daemon_root)
@@ -126,7 +126,7 @@ def drive(binary, output, dimensions, candidate, guard):
     daemon_root = output / f"daemon-{name}"
     allowed_mode = "--serve-studio-authoring"
     first_mode = "--serve-studio-authoring-denied-upload" if compact else allowed_mode
-    wire = AuthoringWire(lose_begin=compact)
+    wire = AuthoringWire(lose_begin=compact, lose_send=not compact)
     with ExitStack() as resources:
         endpoint, server, control = resources.enter_context(
             runtime_hosts.daemon(candidate.runtime, daemon_root, mode=first_mode))
@@ -192,6 +192,13 @@ def validate_journeys(results):
         assert seen["publication"]["lostMethod"] == (publication.COMMIT if wide else publication.BEGIN)
         assert seen["sessionPin"] == seen["reconnected"]
         assert seen["originalTurns"]["providerCalls"] == 2 and seen["terminalCursor"]
+        recovered = seen["originalTurns"]["recoveredSend"]
+        if wide:
+            assert recovered["session"] == seen["sessionPin"]["session"]
+            assert recovered["operationId"] == seen["originalTurns"]["completedOperation"]
+            assert recovered["key"] and recovered["historyId"] and recovered["hostStatus"] == "committed"
+        else:
+            assert recovered is None
         assert seen["testing"]["check"] != seen["testing"]["fixture"]
         assert seen["testing"]["exactSource"]["end_byte"] > seen["testing"]["exactSource"]["start_byte"]
         assert seen["testing"]["overlaySha256"] != seen["testing"]["exactSource"]["digest"]

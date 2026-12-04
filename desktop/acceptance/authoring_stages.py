@@ -10,7 +10,7 @@ from authoring_fixture import EXTERNAL_SCRIPT, HOST, SOURCE_READ, terminal
 from conversation_input import provider_requests, request_users
 from qualification import digest
 
-from inspector import selected as selected_tab
+from inspector import press_tab, selected as selected_tab
 import library
 import session
 import studio_analysis as analysis
@@ -274,7 +274,37 @@ def save_named_copy(mac, child, output, width, daemon_root):
                    "savedMembers": {member: digest(local / member) for member in sorted(expected)}}
 
 
-def named_turns(mac, child, output, path, pin, control):
+def recover_original_send(mac, child, output, pin, send_fault):
+    from test_canvas import screenshot
+
+    original, = send_fault.sends()
+    assert original["replyLost"] and original["session"] == pin.session and original["text"] == HISTORY
+    assert original["key"] and original["historyId"] and original["operationId"]
+    inspector_open = session.enabled_button(mac, "Close inspector")
+    if not inspector_open:
+        library.press(mac, child, "Session inspector")
+    press_tab(mac, "Recovery")
+    wait(lambda: selected_tab(mac, "Recovery") and find(mac, "Send outcome unknown")
+         and all(find(mac, label, "AXStaticText") for label in ("Host", HOST, "Request", original["key"]))
+         and session.enabled_button(mac, "Check receipt"), "the exact Send remains pending in Recovery", child)
+    screenshot(mac, output / "named-send-uncertain.png", title=TITLE)
+    library.press(mac, child, "Check receipt")
+    wait(lambda: send_fault.receipts() and find(mac, "Message accepted")
+         and session.enabled_button(mac, "Show message"), "the original committed Send receipt", child)
+    recovered, = send_fault.receipts()
+    assert recovered == {"key": original["key"], "historyId": original["historyId"],
+                         "hostStatus": "committed", "deliveredStatus": "committed"}
+    assert send_fault.sends() == [original], "Receipt recovery retried Send"
+    screenshot(mac, output / "named-send-recovered.png", title=TITLE)
+    if inspector_open:
+        press_tab(mac, "Details")
+        wait(lambda: selected_tab(mac, "Details"), "the original Conversation Details", child)
+    else:
+        library.press(mac, child, "Close inspector")
+    return {**recovered, "session": original["session"], "operationId": original["operationId"]}
+
+
+def named_turns(mac, child, output, path, pin, control, *, send_fault=None):
     from test_canvas import screenshot
 
     def submit(number, text):
@@ -288,10 +318,18 @@ def named_turns(mac, child, output, path, pin, control):
 
     started = monotonic()
     submit(1, HISTORY)
+    if send_fault is not None:
+        wait(lambda: send_fault.sends() and (find(mac, "Message outcome unknown")
+             or find(mac, "Send outcome unknown") or session.enabled_button(mac, "Reconnect")),
+             "the committed Send lost its reply", child)
+        if session.enabled_button(mac, "Reconnect"):
+            library.press(mac, child, "Reconnect")
     wait(lambda: session.transcript_contains(mac, LATEST)
          and session.transcript_contains(mac, "Turn completed"),
          "numbered output from the actual named streaming turn", child)
     stream_seconds = monotonic() - started
+    recovered = (recover_original_send(mac, child, output, pin, send_fault)
+                 if send_fault is not None else None)
     screenshot(mac, output / "named-history-tail.png", title=TITLE)
     session.scroll_to_history_controls(mac, child, "Load older history")
     assert not session.transcript_contains(mac, OLDEST)
@@ -319,10 +357,17 @@ def named_turns(mac, child, output, path, pin, control):
     first, completed, second, cancelled = [event["payload"]["id"] for event in events]
     assert first == completed and second == cancelled and first != second
     assert set(provider_requests(path)) == {"provider-request-1", "provider-request-2"}
+    if recovered is not None:
+        wait(lambda: len(send_fault.sends()) == 2, "the two exact named Send responses", child)
+        sent, cancelled_send = send_fault.sends()
+        assert recovered["operationId"] == first and cancelled_send["operationId"] == second
+        assert not cancelled_send["replyLost"] and cancelled_send["session"] == pin.session
+        assert cancelled_send["text"] == CANCEL and cancelled_send["key"] != sent["key"]
     session.set_field(mac, "Message", "AXTextArea", DRAFT)
     wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
          "the private Conversation draft", child)
     return observed, {"completedOperation": first, "cancelledOperation": second,
+                      "recoveredSend": recovered,
                       "older": OLDEST, "latest": LATEST, "providerCalls": 2,
                       "streamSeconds": round(stream_seconds, 3)}
 

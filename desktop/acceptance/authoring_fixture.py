@@ -15,6 +15,7 @@ from qualification import (
 )
 from smoke import wait
 import studio_publication as publication
+from send_receipt_relay import ReceiptFaults, SEND, RECEIPT
 
 HOST = "Authoring build host"
 NAME = "Review the authoring fixture"
@@ -204,16 +205,19 @@ def capture_digest(capture):
 class AuthoringWire:
     """Record only bounded identities from the fixture's actual authenticated responses."""
 
-    def __init__(self, *, lose_begin):
+    def __init__(self, *, lose_begin, lose_send=False):
         self.pins = SessionPins(NAME)
         self._lost_method = publication.BEGIN if lose_begin else publication.COMMIT
         self.publication = publication.PublicationFault(self._lost_method)
+        self.send_fault = ReceiptFaults(obscured_receipt_statuses=()) if lose_send else None
         self._lock = Lock()
         self._reports = []
 
     def response(self, request, encoded):
         self.pins.response(request, encoded)
         method = request.get("method", "")
+        if self.send_fault is not None and method in (SEND, RECEIPT):
+            return self.send_fault.response(request, encoded)
         params = request.get("params", {})
         bundle_methods = (publication.BEGIN, publication.READ_BEGIN, publication.COMMIT,
                           publication.STATUS)
@@ -358,7 +362,11 @@ class AuthoringWire:
 
     def checkpoints(self):
         with self._lock:
-            return [{"method": method, **report} for method, report in self._reports]
+            rows = [{"method": method, **report} for method, report in self._reports]
+        if self.send_fault is not None:
+            rows.extend({"method": SEND, **row} for row in self.send_fault.sends())
+            rows.extend({"method": RECEIPT, **row} for row in self.send_fault.receipts())
+        return rows
 
     def rejected_upload(self):
         denied, = self.reports(publication.BEGIN)
