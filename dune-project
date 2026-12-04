@@ -35,6 +35,7 @@
   core
   core_unix
   jane-street-headers
+  parsexp
   ppx_jane
   ppxlib
   pcre

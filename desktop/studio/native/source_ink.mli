@@ -1,6 +1,9 @@
 open! Core
 module Rgba = Gpuio.Color_value.Rgba
 
+val string_literal : Rgba.t
+val number_literal : Rgba.t
+val comment : Rgba.t
 val keyword : Rgba.t
 val type_label : Rgba.t
 val variant : Rgba.t

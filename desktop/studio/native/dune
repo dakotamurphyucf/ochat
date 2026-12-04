@@ -1,7 +1,7 @@
 (library
  (name studio_source_highlighting)
- (modules source_highlights source_ink source_preview)
- (private_modules source_ink)
+ (modules source_highlights source_ink source_preview config_preview)
+ (private_modules source_ink config_preview)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
   core

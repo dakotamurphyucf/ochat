@@ -77,6 +77,13 @@ Agent definition inspector then offers **Check published bundle** when the host
 grants Check. Opening a bundle leaves the local editor, its newer drafts and
 existing conversation or execution captures unchanged.
 
+### Configuration and instruction sources
+
+| Authored file | What to look for |
+| --- | --- |
+| Agent-server, developer or recovery policy (`.sexp`) | Field names are blue, ordinary atoms teal, quoted paths green, numbers peach and booleans pink. Parentheses show structure. Line comments, nested block comments and expressions disabled with `#;` use the comment color. See the [documentation lab configuration](../examples/applications/documentation-lab/server.sexp). |
+| Project manifests, JSON and JSON-line streams | Keys and string values use different colors. Numbers, booleans, null and delimiters have distinct roles. OChat’s generated `authoring.lock` contains JSON. See a [project manifest](../examples/learning/context-recovery/chatml.project.json) and the [protocol stream example](../examples/agent-server/clients/discover.ndjson). |
+
 ## Text, ranges and asynchronous assistance
 
 Bind each request and response to the source ID/digest, native document incarnation and committed revision, and current host, connection, context generation and environment. An Eio-owned document scope tracks one native revision cursor, resnapshots on overflow and submits bounded latest-only work. Debounce and coalesce unsent requests. Reject stale results after typing, tab close, environment change or reconnect, then repeat the native revision and placement guard when applying an accepted edit. A cancelled admitted HTTP request retires the connection and the authoring client clears its contexts. Keep the shared session connection usable during typing by discarding stale in-flight results, and reopen authorized contexts and reapply the latest overlay set on reconnect. [Native revision journal](https://github.com/dakotamurphyucf/gpuio/blob/7d06cb4f3ec99a329092c7e8aedfddc2ca45b02b/docs/design/editor-documents.md#asynchronous-source-revision-notifications) · [HTTP cancellation](../../lib/agent_transport_http/client.mli) · [Authoring client state](../../lib/agent_client/authoring.ml)

@@ -107,44 +107,20 @@ let scan_chat_source id ~expected_digest ~contents =
   Result.ok (native_spans spans)
 ;;
 
-let json_preview id ~expected_digest ~contents =
-  let open Option.Let_syntax in
-  let%bind _source =
-    Chatml_source.create
-      id
-      ~contents
-      ~expected_digest
-      ~max_bytes:(Some Native.Limits.max_source_bytes)
-      ~checkpoint:ignore
-    |> Result.ok
-  in
-  let spans = ref [] in
-  Language_highlighting.Json_tokens.iter
-    contents
-    ~max_bytes:65_536
-    ~max_tokens:1024
-    ~f:(fun role ~start ~stop ->
-      let lexical : Lexical.Role.t option =
-        match role with
-        | Key -> Some Attribute_name
-        | String_literal -> Some String_literal
-        | Number -> Some Number_literal
-        | Literal -> Some Boolean_literal
-        | Punctuation -> Some Punctuation
-        | Plain -> None
-      in
-      Option.iter (Option.bind lexical ~f:color) ~f:(fun foreground ->
-        spans := { start; stop; foreground } :: !spans));
-  Result.ok (native_spans (List.rev !spans))
-;;
-
 let scan id ~expected_digest ~contents =
-  if String.is_suffix (Chatml_source.Id.relative_path id) ~suffix:".json"
-  then json_preview id ~expected_digest ~contents
+  let path = Chatml_source.Id.relative_path id in
+  if
+    String.is_suffix path ~suffix:".json"
+    || String.is_suffix path ~suffix:".jsonl"
+    || String.is_suffix path ~suffix:".ndjson"
+    || String.equal (Filename.basename path) "authoring.lock"
+  then Config_preview.json ~expected_digest ~contents
+  else if String.is_suffix path ~suffix:".sexp"
+  then Config_preview.sexp ~expected_digest ~contents
   else scan_chat_source id ~expected_digest ~contents
 ;;
 
-let%test_unit "paint stays bound to these bytes and survives a dense ChatMD body" =
+let%test_unit "Studio paints the admitted authored syntax and preserves byte ranges" =
   let id path =
     Chatml_source.Id.create ~package_namespace:"studio" ~relative_path:path
     |> Or_error.ok_exn
@@ -172,6 +148,17 @@ let%test_unit "paint stays bound to these bytes and survives a dense ChatMD body
     ; "\"text\"", 0xb6d49bL
     ]
     ~f:(fun (word, rgb) -> assert (has_color spans ~word ~rgb ~text:json));
+  let config = "(server ((enabled true) #;(old 0) (data_dir \"é🌿\")))\r\n" in
+  let spans =
+    scan (id "server.sexp") ~expected_digest:None ~contents:config |> Option.value_exn
+  in
+  List.iter
+    [ "enabled", 0xa3c4ffL
+    ; "true", 0xf0add6L
+    ; "#;(old 0)", 0x9099b1L
+    ; "\"é🌿\"", 0xb6d49bL
+    ]
+    ~f:(fun (word, rgb) -> assert (has_color spans ~word ~rgb ~text:config));
   List.iter [ "review.chatml"; "review.chatmli" ] ~f:(fun path ->
     let scan contents = scan (id path) ~expected_digest:(Some digest) ~contents in
     let spans = scan text |> Option.value_exn in
