@@ -79,6 +79,7 @@
 (test
  (name schedule_review_acceptance)
  (modules schedule_review_acceptance)
+ (build_if (= %{env:OCHAT_DESKTOP=false} true))
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (libraries core agent_protocol mirage-crypto-rng.unix ochat_desktop_app)
  (preprocess
