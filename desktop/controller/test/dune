@@ -14,9 +14,11 @@
   ochat_desktop_session)
  (preprocess (pps ppx_jane)))
 
-(library
- (name local_catalog_tests)
+(executable
+ (name local_catalog_test)
  (modules local_catalog_test)
+ (enabled_if
+  (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
   core
   eio
@@ -27,8 +29,20 @@
   ochat.agent_protocol
   ochat.agent_server
   ochat_desktop_session)
- (inline_tests)
- (preprocess (pps ppx_jane ppx_expect)))
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (alias desktop-local-catalog)
+ ; Keep the comparison output out of @all.
+ (deps local_catalog_test.exe local_catalog.expected)
+ (action
+  (no-infer
+   (progn
+    (with-stdout-to
+     local_catalog.output
+     (run %{exe:local_catalog_test.exe}))
+    (diff local_catalog.expected local_catalog.output)))))
 
 (rule
  (alias desktop-session-controller)

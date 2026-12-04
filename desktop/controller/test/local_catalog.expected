@@ -1,0 +1,8 @@
+Explicit local catalog preserves first-slice store and source pins.
+A trusted file cannot grant external source access.
+The alternate definition requires a separately granted external project.
+Same durable host and principal admitted both explicit pairs and denied a crossed grant.
+Cold restart without a home retained both catalog identities and reopened the exact pinned sessions.
+Changed source was unavailable and left both pins intact. The borrowed principal kept only its workspace grant.
+Local catalog validation preserves reserved and linked entries.
+Reserved identities, invalid catalog references, non-normalized paths and invalid project-source grants rejected.

@@ -595,9 +595,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CI_HEAD_SHA"
           git diff-index --quiet HEAD --
+          package_args=(--profile "$DESKTOP_PROFILE")
           if [[ "$DESKTOP_PROFILE" == integrated ]]; then
             test -f desktop/acceptance/session.py
             test -f desktop/acceptance/authoring.py
+            package_args+=(--check-local-catalog)
           fi
           work=$(mktemp -d "$RUNNER_TEMP/ochat-desktop.XXXXXXXX")
           printf 'root=%s\n' "$work" >> "$GITHUB_OUTPUT"
@@ -617,7 +619,7 @@ jobs:
           bridge=$(node -p 'require(process.argv[1]).bridgeSha256' "$work/gpuio/stage.json")
           node scripts/bootstrap-darwin.mjs exec "$bootstrap" -- \
             /usr/bin/python3 -B desktop/qualification.py package --output "$work/package" \
-            --profile "$DESKTOP_PROFILE" --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
+            "${package_args[@]}" --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
       - id: qualify
         name: Run selected scenarios against the exact extracted macOS bundle
         env:
