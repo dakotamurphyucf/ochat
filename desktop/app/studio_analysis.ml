@@ -156,7 +156,7 @@ let current input =
 
 let request_is_current = current
 
-let request_authority_current input =
+let request_authority_current (input : request) =
   input.authority_current ()
   && List.for_all (input.active :: input.related) ~f:(fun before ->
     Option.exists (observe before.tab) ~f:(fun now ->

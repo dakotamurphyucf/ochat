@@ -312,7 +312,8 @@ let same_reference (first : reference) (second : reference) =
       String.equal first.member second.member
       && Chatml_source.Digest.equal (A.Source.digest source_a) (A.Source.digest source_b)
       && Int.equal (A.Source.byte_length source_a) (A.Source.byte_length source_b)
-      && Option.equal Int.equal
+      && Option.equal
+           Int.equal
            (A.Source.editor_revision source_a)
            (A.Source.editor_revision source_b)
       && Int.equal a.left.offset b.left.offset

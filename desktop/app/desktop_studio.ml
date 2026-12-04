@@ -749,7 +749,7 @@ let open_member (t : t) member ~on_selected =
 ;;
 
 let open_navigation_member
-      t
+      (t : t)
       (target : Studio_analysis_backend.Analysis_service.Assistance.reveal)
       ~current:operation_current
       ~on_selected

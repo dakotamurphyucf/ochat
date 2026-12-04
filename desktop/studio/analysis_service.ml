@@ -218,8 +218,7 @@ module Workspace = struct
 
   let document source ~member =
     { source_at = (fun path -> Option.some_if (String.equal path member) source)
-    ; path_of =
-        (fun id -> Option.some_if (Bytes.Id.equal id (A.Source.id source)) member)
+    ; path_of = (fun id -> Option.some_if (Bytes.Id.equal id (A.Source.id source)) member)
     }
   ;;
 
@@ -423,7 +422,17 @@ let with_source client ~current ~open_context ~drafts ~input ~f =
       in
       let%bind () = check_current current in
       let result =
-        f { client; current; input; context; source; active; sources; workspace; document_root }
+        f
+          { client
+          ; current
+          ; input
+          ; context
+          ; source
+          ; active
+          ; sources
+          ; workspace
+          ; document_root
+          }
       in
       if Client.is_current_context client context && current ()
       then result
@@ -518,8 +527,7 @@ module Assistance = struct
     ; snapshot : A.Analysis.Snapshot_id.t
     ; validated_graph : Bytes.Digest.t
     ; mutable indexes : (A.Source.t * Locations.index option) list
-    ; mutable external_indexes :
-        (A.Source.t * Locations.index option) list
+    ; mutable external_indexes : (A.Source.t * Locations.index option) list
     ; mutable remaining_reads : int
     }
 
@@ -675,8 +683,8 @@ module Assistance = struct
               (List.map items ~f:(fun ({ name; signature } : Query.configured_member) ->
                  { name; replace; display = Some signature; provisional = true })))
        | Configured_exports_result Qualifier_shadowed -> Ok Not_applicable
-       | Configured_exports_result (Qualifier_unavailable | Configured_module_unchecked) ->
-         Ok Unavailable
+       | Configured_exports_result (Qualifier_unavailable | Configured_module_unchecked)
+         -> Ok Unavailable
        | _ -> failure Conflict "The host returned different configured members.")
   ;;
 
@@ -759,7 +767,12 @@ module Assistance = struct
        | Some ((_, _, _, replace) as qualified) when first_use_selected ->
          let otherwise () =
            let%map captured =
-             captured_members prepared ~allow_prefix:false ~byte_offset ~max_items qualified
+             captured_members
+               prepared
+               ~allow_prefix:false
+               ~byte_offset
+               ~max_items
+               qualified
            in
            match captured with
            | Not_applicable -> Unavailable
@@ -872,7 +885,9 @@ module Assistance = struct
           checked.remaining_reads <- checked.remaining_reads - 1;
           let module Read = A.Source_read in
           let%bind request = Read.Host_read_request.create ~root ~member |> Result.ok in
-          let%bind result = Client.read_host_member prepared.client request |> Result.ok in
+          let%bind result =
+            Client.read_host_member prepared.client request |> Result.ok
+          in
           (* Host_read assigns a fresh ID. Index the checked projection's
              canonical source only after this root read proves its exact bytes. *)
           Locations.create source ~contents:(Read.Host_read_result.contents result)
@@ -891,7 +906,9 @@ module Assistance = struct
     let authored range =
       let open Option.Let_syntax in
       let%bind member =
-        Workspace.member prepared.workspace (A.Source.id (A.Analysis.Byte_range.source range))
+        Workspace.member
+          prepared.workspace
+          (A.Source.id (A.Analysis.Byte_range.source range))
       in
       let%map location = Locations.exact_range range ~authored:(index checked) in
       { member; location }
@@ -904,7 +921,10 @@ module Assistance = struct
       | Some (External_origin _) ->
         let source = A.Analysis.Byte_range.source native in
         let projection =
-          Locations.project site ~authored:(fun _ -> None) ~external_read:(external_index checked source)
+          Locations.project
+            site
+            ~authored:(fun _ -> None)
+            ~external_read:(external_index checked source)
         in
         (match projection.attribution with
          | External { member; admitted = Some location; _ } -> Some { member; location }

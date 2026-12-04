@@ -93,100 +93,121 @@ let location_probe () =
 let navigation_probe scope ~path ~baseline =
   let contents = "let main input = Task.pure(`String(Helpers.label))\n" in
   let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
-  Scope.with_source scope ~current:(fun () -> true) ~active ~related:[] ~f:(fun input ->
-    let module Assistance = Service.Assistance in
-    let checked = Assistance.check input |> get |> Option.value_exn in
-    let byte_offset = String.substr_index_exn contents ~pattern:"label" + 1 in
-    let declaration =
-      match
-        Assistance.navigate
-          checked
-          ~byte_offset
-          ~purpose:Declaration
-          ~after:None
-          ~max_items:1
-        |> get
-      with
-      | Navigation_page { items = [ declaration ]; _ } -> declaration
-      | _ -> failwith "closed Project helper had no checked declaration"
-    in
-    let destination = Assistance.destination checked declaration |> get in
-    let { member; location } = Option.value_exn destination.reveal in
-    optional (String.equal member "src/helpers.chatml");
-    let source = location.source in
-    let foreign =
-      let id =
-        Chatml_source.Id.create ~package_namespace:"another-project" ~relative_path:member
-        |> Or_error.ok_exn
+  Scope.with_source
+    scope
+    ~current:(fun () -> true)
+    ~active
+    ~related:[]
+    ~f:(fun input ->
+      let module Assistance = Service.Assistance in
+      let checked = Assistance.check input |> get |> Option.value_exn in
+      let byte_offset = String.substr_index_exn contents ~pattern:"label" + 1 in
+      let declaration =
+        match
+          Assistance.navigate
+            checked
+            ~byte_offset
+            ~purpose:Declaration
+            ~after:None
+            ~max_items:1
+          |> get
+        with
+        | Navigation_page { items = [ declaration ]; _ } -> declaration
+        | _ -> failwith "closed Project helper had no checked declaration"
       in
-      A.Source.create
-        ~id
-        ~digest:(A.Source.digest source)
-        ~byte_length:(A.Source.byte_length source)
-        ~editor_revision:(A.Source.editor_revision source)
-      |> get
-    in
-    let workspace =
-      Service.Workspace.project [ source; foreign ] ~source_id:(fun path ->
-        Option.some_if (String.equal path member) (A.Source.id source))
-    in
-    optional
-      (Option.equal String.equal
-         (Service.Workspace.member workspace (A.Source.id source))
-         (Some member));
-    optional (Option.is_none (Service.Workspace.member workspace (A.Source.id foreign)));
-    let range = Chatml_source.Location.span location.bytes in
-    let range =
-      A.Analysis.Byte_range.create
-        ~source:foreign
-        ~start_byte:range.left.offset
-        ~end_byte:range.right.offset
-      |> get
-    in
-    let site = A.Analysis.Site.create ~native:range ~projection:None |> get in
-    let collision = Assistance.destination checked site |> get in
-    optional (Option.is_none collision.reveal);
-    Ok ())
+      let destination = Assistance.destination checked declaration |> get in
+      let ({ member; location } : Assistance.reveal) =
+        Option.value_exn destination.reveal
+      in
+      optional (String.equal member "src/helpers.chatml");
+      let source = location.source in
+      let foreign =
+        let id =
+          Chatml_source.Id.create
+            ~package_namespace:"another-project"
+            ~relative_path:member
+          |> Or_error.ok_exn
+        in
+        A.Source.create
+          ~id
+          ~digest:(A.Source.digest source)
+          ~byte_length:(A.Source.byte_length source)
+          ~editor_revision:(A.Source.editor_revision source)
+        |> get
+      in
+      let workspace =
+        Service.Workspace.project [ source; foreign ] ~source_id:(fun path ->
+          Option.some_if (String.equal path member) (A.Source.id source))
+      in
+      optional
+        (Option.equal
+           String.equal
+           (Service.Workspace.member workspace (A.Source.id source))
+           (Some member));
+      optional (Option.is_none (Service.Workspace.member workspace (A.Source.id foreign)));
+      let range = Chatml_source.Location.span location.bytes in
+      let range =
+        A.Analysis.Byte_range.create
+          ~source:foreign
+          ~start_byte:range.left.offset
+          ~end_byte:range.right.offset
+        |> get
+      in
+      let site = A.Analysis.Site.create ~native:range ~projection:None |> get in
+      let collision = Assistance.destination checked site |> get in
+      optional (Option.is_none collision.reveal);
+      Ok ())
   |> get;
   printf
     "Studio navigation resolved a closed Project helper and rejected a foreign ID with \
-     identical path and bytes.\n%!"
+     identical path and bytes.\n\
+     %!"
 ;;
 
 let completion_probe scope ~path ~baseline =
   let contents = "let seed = 1;; let main input = Helpers.la" in
   let byte_offset = String.length contents in
   let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
-  Scope.with_source scope ~current:(fun () -> true) ~active ~related:[] ~f:(fun input ->
-    let module Assistance = Service.Assistance in
-    let source = Assistance.source input in
-    let members =
-      match Assistance.qualified_members input ~byte_offset ~max_items:8 |> get with
-      | Members ([ member ] as members) when String.equal member.name "label" ->
-        optional member.provisional;
-        optional
-          (Option.exists member.display ~f:(fun display ->
-             String.equal (Assistance.Query.Display.text display) "string"));
-        optional (A.Source.equal (A.Analysis.Byte_range.source member.replace) source);
-        optional (Int.equal (A.Analysis.Byte_range.start_byte member.replace) (byte_offset - 2));
-        optional (Int.equal (A.Analysis.Byte_range.end_byte member.replace) byte_offset);
-        members
-      | Members _ | Not_applicable | Unavailable ->
-        failwith "first-use Project completion did not use checked configured members"
-    in
-    (match Studio_assistance_values.members ~source members with
-     | Candidates batch ->
-       (match Gpuio.Editor_completion.Expert.to_described_wire batch with
-        | Some [ { candidate; detail = Some detail } ] ->
-          optional (String.equal candidate.label "label");
-          optional (String.equal detail "Provisional · string")
-        | Some _ | None -> failwith "first-use completion lost its separate detail")
-     | Empty | Unavailable -> failwith "checked member became unavailable in the adapter");
-    Ok ())
+  Scope.with_source
+    scope
+    ~current:(fun () -> true)
+    ~active
+    ~related:[]
+    ~f:(fun input ->
+      let module Assistance = Service.Assistance in
+      let source = Assistance.source input in
+      let members =
+        match Assistance.qualified_members input ~byte_offset ~max_items:8 |> get with
+        | Members ([ member ] as members) when String.equal member.name "label" ->
+          optional member.provisional;
+          optional
+            (Option.exists member.display ~f:(fun display ->
+               String.equal (Assistance.Query.Display.text display) "string"));
+          optional (A.Source.equal (A.Analysis.Byte_range.source member.replace) source);
+          optional
+            (Int.equal
+               (A.Analysis.Byte_range.start_byte member.replace)
+               (byte_offset - 2));
+          optional (Int.equal (A.Analysis.Byte_range.end_byte member.replace) byte_offset);
+          members
+        | Members _ | Not_applicable | Unavailable ->
+          failwith "first-use Project completion did not use checked configured members"
+      in
+      (match Studio_assistance_values.members ~source members with
+       | Candidates batch ->
+         (match Gpuio.Editor_completion.Expert.to_described_wire batch with
+          | Some [ { candidate; detail = Some detail } ] ->
+            optional (String.equal candidate.label "label");
+            optional (String.equal detail "Provisional · string")
+          | Some _ | None -> failwith "first-use completion lost its separate detail")
+       | Empty | Unavailable ->
+         failwith "checked member became unavailable in the adapter");
+      Ok ())
   |> get;
   printf
     "Studio first-use completion retained the checked signature and exact authored edit \
-     in the epoch 9 candidate.\n%!"
+     in the epoch 9 candidate.\n\
+     %!"
 ;;
 
 let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
@@ -256,7 +277,9 @@ let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
             ~evidence:(Certified { capture; snapshot; validated_graph })
             ~source
             ~byte_offset
-            ~kind:(Navigate { purpose = Declaration; coordinates = Compiled_source; after = None })
+            ~kind:
+              (Navigate
+                 { purpose = Declaration; coordinates = Compiled_source; after = None })
             ~max_items:1
           |> get
           |> C.Authoring.query_semantics client
@@ -266,11 +289,19 @@ let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
         | Navigation_result (Navigation_page { items = [ site ]; _ }) -> site
         | _ -> failwith "external fixture did not return its checked declaration"
       in
-      optional (A.Source.equal (A.Analysis.Byte_range.source (A.Analysis.Site.native site)) source);
-      let target = (Assistance.destination checked site |> get).reveal |> Option.value_exn in
-      optional (String.equal target.member member && A.Source.equal target.location.source source);
+      optional
+        (A.Source.equal
+           (A.Analysis.Byte_range.source (A.Analysis.Site.native site))
+           source);
+      let target =
+        (Assistance.destination checked site |> get).reveal |> Option.value_exn
+      in
+      optional
+        (String.equal target.member member && A.Source.equal target.location.source source);
       let unadmitted = P.Id.Authoring_root.create () in
-      let request = A.Source_read.Host_read_request.create ~root:unadmitted ~member |> get in
+      let request =
+        A.Source_read.Host_read_request.create ~root:unadmitted ~member |> get
+      in
       (match C.Authoring.read_host_member client request with
        | Error error ->
          optional (A.Failure.equal_reason (A.Failure.classify error) Source_unavailable)
@@ -279,7 +310,8 @@ let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
   |> get;
   printf
     "Studio resolved the host-returned checked external source through its granted root. \
-     The same typed read refused an unadmitted root.\n%!"
+     The same typed read refused an unadmitted root.\n\
+     %!"
 ;;
 
 let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
