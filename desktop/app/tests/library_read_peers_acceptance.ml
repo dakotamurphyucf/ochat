@@ -244,18 +244,25 @@ let verify_read_only_catalog_attach env daemon row ~authority =
   Exn.protect
     ~finally:(fun () -> Agent_client.Connection.close connection)
     ~f:(fun () ->
+      ignore
+        (Handle.initialize
+           ~bounded_history:true
+           ~observed_attachment:true
+           connection
+           ~implementation_name:"library-read-only-fixture"
+           ~implementation_version:"dev"
+         |> ok
+         : P.Initialize.Response.t);
       let initialized =
-        Handle.initialize
-          ~bounded_history:true
-          ~observed_attachment:true
-          connection
-          ~implementation_name:"library-read-only-fixture"
-          ~implementation_version:"dev"
-        |> ok
+        Agent_client.Connection.initialization connection |> Option.value_exn
       in
       assert (P.Id.Server.equal initialized.server_id admission.server_id);
       assert (P.Id.Principal.equal initialized.principal.id admission.principal_id);
       assert (not (P.Principal.has_scope initialized.principal Send_messages));
+      assert (
+        List.for_all
+          [ P.History_budget.feature; Attach.feature ]
+          ~f:(List.mem initialized.enabled_features ~equal:String.equal));
       let request =
         Attach.create
           ~expected
