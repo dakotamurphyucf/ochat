@@ -22,6 +22,7 @@ module Rollup = Desktop_library_rollup
 module Aggregate = Library_aggregate
 module Creation_hosts = Desktop_creation_hosts
 module Workspace_switch = Desktop_workspace_switch
+module Embedded_launch = Desktop_embedded_launch
 
 let local_origin = Pool.Origin.embedded
 
@@ -54,7 +55,7 @@ type t =
   ; changes : int Cont.Expert.Var.t
   ; mutable revision : int
   ; mutable host : Local_host.t option
-  ; mutable host_opening : bool
+  ; mutable embedded_launch : Embedded_launch.t option
   ; sidebar : Desktop_sidebar.t
   ; library : Library_browser.t
   ; library_hosts : Library_hosts.t
@@ -112,7 +113,7 @@ let create ~env ~app ~local_startup =
     ; changes = Cont.Expert.Var.create 0
     ; revision = 0
     ; host = None
-    ; host_opening = false
+    ; embedded_launch = None
     ; sidebar = Desktop_sidebar.create ()
     ; library
     ; library_history = Library_history.create ()
@@ -320,6 +321,7 @@ let checkpoint_selection t ({ Route.reference; generation; approval } : Route.se
 ;;
 
 let same x = Option.exists ~f:(phys_equal x)
+let host_opening t = Option.is_some t.embedded_launch && Option.is_none t.host
 let current_form t form = same form t.form
 let current_session t mounted = same mounted t.active
 let endpoint t = Option.map t.host ~f:Local_host.source
@@ -349,7 +351,7 @@ let runtime_failure title =
 ;;
 
 let local_status t =
-  if t.host_opening
+  if host_opening t
   then "Opening local runtime"
   else if Option.is_some t.host
   then "This Mac"
@@ -359,7 +361,7 @@ let local_status t =
 let catalog t =
   match Library_browser.restore_error t.library with
   | Some error -> Session_library.Unavailable error.message
-  | None when t.host_opening -> Loading
+  | None when host_opening t -> Loading
   | None ->
     Unavailable "Choose a local workspace and a ChatMD agent definition to open This Mac."
 ;;
@@ -415,7 +417,7 @@ let show_local_library ?search ?restore ?workspace t host =
       Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
         current () && same host t.host))
     ~changed:(fun () -> publish t);
-  library_sidebar t
+  if Route.equal t.route Library then library_sidebar t
 ;;
 
 let retire_chooser t =
@@ -3038,72 +3040,115 @@ let check_creation t form host pending =
   Effect.Ignore
 ;;
 
+let retire_embedded_host t host =
+  t.host <- None;
+  let runtime = Local_host.runtime host in
+  let uses_runtime owner =
+    Controller.uses_runtime
+      (Desktop_session.controller (Conversation.session owner))
+      runtime
+  in
+  if
+    Embedded_launch.retire_owners
+      t.owned
+      ~uses_runtime
+      ~mounted:(Option.map t.active ~f:Conversation.owner)
+  then retire_view t;
+  (* The runtime has already joined its clients. These are local references;
+     named creation and receipt custody stay with Borrowed. *)
+  t.pending_creation <- None;
+  Embedded_launch.retire_catalog t.library;
+  Embedded_launch.retire_catalog (Desktop_sidebar.browser t.sidebar);
+  sync_rollup t;
+  Desktop_studio.refresh_authority t.studio
+;;
+
 let connect_and_create t form reviewed ~name source =
-  if t.host_opening
+  if Option.is_some t.embedded_launch
   then Effect.Ignore
   else (
-    t.host_opening <- true;
+    let launch = Embedded_launch.create () in
+    let current () = Embedded_launch.is_current launch t.embedded_launch in
+    let review_current () = current_form t form && Setup.current_review form reviewed in
+    t.embedded_launch <- Some launch;
     Setup.set_busy form true;
     publish t;
-    run
-      t
-      ~f:(fun () ->
-        Local_host.run_scoped
-          ~scope:(App.scope t.app)
-          ~env:t.env
-          t.local_startup
-          source
-          ~on_open:(fun host ->
-            t.host <- Some host;
-            t.host_opening <- false;
-            (match Library_hosts.selection t.library_hosts with
-             | This_mac ->
-               let restore =
-                 Option.bind (Library_browser.restore_error t.library) ~f:(fun _ ->
-                   Library_browser.snapshot t.library)
-               in
-               show_local_library ?restore t host
-             | Named _ -> ());
-            if current_form t form
-            then (
-              match name with
-              | Some name ->
-                Effect.Expert.handle (create_with_host t form reviewed ~name host)
-              | None ->
-                t.form <- None;
-                publish t;
-                let target = Recovery.local_target t.recovery ~route:t.route in
-                Option.iter target ~f:(fun target ->
-                  Effect.Expert.handle
-                    (restore_local t host target ~navigate:(Setup.navigate form))))
-            else publish t))
-      ~deliver:(fun result ->
-        t.host_opening <- false;
-        t.host <- None;
-        retire_view t;
-        Pool.clear t.owned;
-        t.pending_creation <- None;
-        Library_browser.clear t.library;
-        (match
-           Result.join
-             (Result.map_error result ~f:(fun _ ->
-                runtime_failure "The local runtime could not be opened."))
-         with
+    let finish result =
+      let settle joined =
+        t.embedded_launch <- None;
+        Option.iter joined ~f:(retire_embedded_host t);
+        (match result with
          | Ok () -> ()
          | Error error ->
-           if current_form t form
+           let detail = format_error error in
+           if review_current ()
            then (
-             Setup.set_error form (format_error error);
+             Setup.set_error form detail;
              Setup.set_busy form false);
-           t.notice
-           <- Some
-                ( { title = "Local runtime unavailable"
-                  ; detail = format_error error
-                  ; tone = Danger
-                  }
-                , Retry_selection ));
-        publish t;
-        Effect.Ignore);
+           if
+             Option.is_some (local_selection t.route)
+             || (Route.equal t.route Library
+                 && Option.is_none (rollup_view t)
+                 &&
+                 match Library_hosts.selection t.library_hosts with
+                 | This_mac -> true
+                 | Named _ -> false)
+           then
+             t.notice
+             <- Some
+                  ( { title = "Local runtime unavailable"; detail; tone = Danger }
+                  , Retry_selection ));
+        publish t
+      in
+      match Embedded_launch.complete launch ~current:t.embedded_launch ~host:t.host with
+      | Superseded -> ()
+      | Startup_failed -> settle None
+      | Runtime_joined host -> settle (Some host)
+    in
+    let refused () = runtime_failure "The local runtime could not be opened." in
+    (match
+       Scope.start
+         (App.scope t.app)
+         ~f:(fun () ->
+           Local_host.run_scoped
+             ~scope:(App.scope t.app)
+             ~env:t.env
+             t.local_startup
+             source
+             ~on_open:(fun host ->
+               if current ()
+               then (
+                 t.host <- Some host;
+                 (match Library_hosts.selection t.library_hosts with
+                  | This_mac when Option.is_some (rollup_view t) ->
+                    sync_rollup t;
+                    if Route.equal t.route Library then rollup_sidebar t
+                  | This_mac ->
+                    let restore =
+                      Option.bind (Library_browser.restore_error t.library) ~f:(fun _ ->
+                        Library_browser.snapshot t.library)
+                    in
+                    show_local_library ?restore t host
+                  | Named _ -> ());
+                 if review_current ()
+                 then (
+                   match name with
+                   | Some name ->
+                     Effect.Expert.handle (create_with_host t form reviewed ~name host)
+                   | None ->
+                     t.form <- None;
+                     publish t;
+                     let target = Recovery.local_target t.recovery ~route:t.route in
+                     Option.iter target ~f:(fun target ->
+                       Effect.Expert.handle
+                         (restore_local t host target ~navigate:(Setup.navigate form))))
+                 else publish t)))
+         ~on_result:(fun result ->
+           finish (Result.join (Result.map_error result ~f:(fun _ -> refused ())));
+           Effect.Ignore)
+     with
+     | Ok _ -> ()
+     | Error _ -> finish (Error (refused ())));
     Effect.Ignore)
 ;;
 
@@ -3348,7 +3393,7 @@ let visit t ~window (arrival : Workbench.Visit.t) ~open_library_scope =
 
 let has_owned_work t =
   (t.selecting && not t.borrowing)
-  || t.host_opening
+  || host_opening t
   || Option.is_some t.pending_creation
   || Pool.exists t.owned ~origin:local_origin ~f:Conversation.may_own_work
 ;;

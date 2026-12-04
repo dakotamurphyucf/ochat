@@ -785,6 +785,8 @@ let close t =
   Eio.Promise.await t.joined
 ;;
 
+let uses_runtime t runtime = phys_equal t.runtime runtime
+
 let ready t =
   match current t, t.manager with
   | Ready { projection; mode }, Some manager ->
