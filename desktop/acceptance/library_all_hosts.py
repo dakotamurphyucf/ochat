@@ -291,6 +291,9 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             wait(lambda: contains(ALPHA_APPROVAL) and enabled("Jump to latest"),
                  "authorized Alpha hit opened at its canonical history occurrence")
             capture("exact-search-origin")
+            press(mac, child, "Jump to latest")
+            wait(lambda: contains(ALPHA_APPROVAL) and not enabled("Jump to latest"),
+                 "the same idle Alpha conversation returned to its live tail")
             press(mac, child, "Go back")
             wait(lambda: session.field_equals(mac, "Search all hosts", "AXTextField", ALPHA_APPROVAL),
                  "Back restores the aggregate query to its original Library entry")

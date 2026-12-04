@@ -1198,7 +1198,9 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
       Conversation.observe_goals mounted;
       Conversation.observe_schedules mounted;
       Conversation.observe_context_windows mounted;
-      if Option.is_none borrowed then reveal_search_target t mounted;
+      (* A verified named attachment can already be Ready without another
+         controller revision to wake the observer. *)
+      reveal_search_target t mounted;
       if Option.is_none borrowed then reveal_attention_target t mounted;
       publish t)
 ;;
