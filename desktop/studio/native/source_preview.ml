@@ -11,21 +11,23 @@ module Paint = struct
     | Preview
     | Checked
 
-  type t = Revision.t
+  type t = Revision.t option
 
-  let initial = Revision.of_int64 0L |> Or_error.ok_exn
+  let pending = None
+  let initial = Some (Revision.of_int64 0L |> Or_error.ok_exn)
 
   let admits t ~revision ~quality =
-    let order = Revision.compare revision t in
-    order > 0
-    || (order = 0
-        &&
-        match quality with
-        | Checked -> true
-        | Preview -> false)
+    Option.for_all t ~f:(fun previous ->
+      let order = Revision.compare revision previous in
+      order > 0
+      || (order = 0
+          &&
+          match quality with
+          | Checked -> true
+          | Preview -> false))
   ;;
 
-  let accepted revision = revision
+  let accepted revision = Some revision
 end
 
 (* Initial paint is bounded independently of analysis. Use the entire immutable
@@ -136,7 +138,7 @@ let scan id ~expected_digest ~contents =
   | Json | Project_json | Json_lines -> Config_preview.json ~expected_digest ~contents
   | Sexp -> Config_preview.sexp ~expected_digest ~contents
   | Markdown -> Config_preview.markdown ~expected_digest ~contents
-  | Plain_text -> None
+  | Common _ | Plain_text -> None
 ;;
 
 let%test_unit "Studio paints the admitted authored syntax and preserves byte ranges" =

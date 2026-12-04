@@ -146,6 +146,6 @@
 (library
  (name studio_source_kind)
  (modules studio_source_kind)
- (libraries core)
+ (libraries core ochat.bundled_textmate)
  (inline_tests)
  (preprocess (pps ppx_jane)))

@@ -138,7 +138,7 @@ type t =
   }
 
 let create app ~env =
-  let documents = Documents.create app ~clock:env#mono_clock in
+  let documents = Documents.create app ~clock:env#mono_clock ~domain_mgr:env#domain_mgr in
   let changes = Var.create 0 in
   let changed () = Var.set changes (Var.get changes + 1) in
   let serial = ref 0 in

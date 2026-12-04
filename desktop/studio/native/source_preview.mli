@@ -17,6 +17,7 @@ module Paint : sig
 
   type t
 
+  val pending : t
   val initial : t
   val admits : t -> revision:Gpuio.Text_input.Revision.t -> quality:quality -> bool
   val accepted : Gpuio.Text_input.Revision.t -> t

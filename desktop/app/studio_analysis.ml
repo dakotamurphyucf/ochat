@@ -84,7 +84,7 @@ let eligible tab =
   &&
   match source_kind tab with
   | Chatml | Chatmli | Chatmd -> true
-  | Project_json | Json | Json_lines | Sexp | Markdown | Plain_text -> false
+  | Project_json | Json | Json_lines | Sexp | Markdown | Common _ | Plain_text -> false
 ;;
 
 let observe tab =

@@ -109,11 +109,12 @@ type t =
   ; mutable selection_revision : int
   ; mutable focus_editor : bool
   ; mutable focus_current : unit -> bool
+  ; bundled_paint : Bundled_paint_worker.t
   ; mutable lexical_refresh : Scope.Task.t option
   ; mutable lexical_refresh_serial : int
   }
 
-let create app ~clock =
+let create app ~clock ~domain_mgr =
   { app
   ; clock :> Eio.Time.Mono.ty Eio.Time.Mono.t
   ; changes = Var.create 0
@@ -127,6 +128,7 @@ let create app ~clock =
   ; selection_revision = 0
   ; focus_editor = false
   ; focus_current = (fun () -> true)
+  ; bundled_paint = Bundled_paint_worker.create (App.scope app) ~domain_mgr
   ; lexical_refresh = None
   ; lexical_refresh_serial = 0
   }
@@ -365,6 +367,24 @@ let paint_preview tab snapshot ~current =
     Preview.scan (Sources.A.Source.id tab.source) ~expected_digest:None ~contents)
 ;;
 
+let paint_selected t (tab : Tab.t) snapshot ~current =
+  match Tab.kind tab with
+  | Common kind ->
+    let value = Native.Snapshot.value snapshot in
+    let contents = Value.Snapshot.contents value |> Value.Contents.text in
+    (* Waiting for a grammar never holds the journal reader or native paint
+       lock. Both the UI selection and the native snapshot are checked again
+       after the background scan. *)
+    (match Bundled_paint_worker.highlight t.bundled_paint kind ~contents with
+     | Cancelled -> ()
+     | Unavailable ->
+       paint_lexical tab snapshot ~quality:Preview ~current (fun () -> None)
+     | Complete spans | Prefix { spans; _ } ->
+       paint_lexical tab snapshot ~quality:Preview ~current (fun () ->
+         Bundled_paint_worker.native_spans spans))
+  | _ -> paint_preview tab snapshot ~current
+;;
+
 let refresh_lexical t window selected ~current:visible =
   Effect.of_thunk (fun () ->
     Option.iter t.lexical_refresh ~f:Scope.Task.cancel;
@@ -387,8 +407,10 @@ let refresh_lexical t window selected ~current:visible =
           match await_effect (Native.read tab.document) with
           | Ok snapshot when needs_paint () ->
             let value = Native.Snapshot.value snapshot in
-            if Option.is_some (Value.Snapshot.attachment value)
-            then paint_preview tab snapshot ~current:current_tab;
+            if
+              Option.is_some (Value.Snapshot.attachment value)
+              && Option.is_none (Value.Snapshot.composition value)
+            then paint_selected t tab snapshot ~current:current_tab;
             if needs_paint ()
             then (
               Eio.Time.Mono.sleep t.clock delay;
@@ -414,7 +436,9 @@ let observe t (tab : Tab.t) =
       (* The native open already painted revision zero. Later committed edits
          invalidate the native layers and wake this existing source observer.
          No checked-analysis debounce or second journal reader is involved. *)
-      paint_preview tab snapshot ~current:(fun () -> true);
+      (match Tab.kind tab with
+       | Common _ -> ()
+       | _ -> paint_preview tab snapshot ~current:(fun () -> true));
       (match
          Native.Changes.await tab.document ~after:(Native.Changes.cursor snapshot)
        with
@@ -515,11 +539,12 @@ let open_document
           then fail t "The native editor cannot open another source document.";
           `Ignored
         | Ok document when current () ->
+          let kind = Studio_source_kind.of_source ~member:label ~text:bytes in
           let tab =
             { Tab.id = serial
             ; copy
             ; label
-            ; kind = Studio_source_kind.of_source ~member:label ~text:bytes
+            ; kind
             ; source
             ; local
             ; origin
@@ -531,7 +556,10 @@ let open_document
             ; visible = true
             ; observation = None
             ; lexical_lock = Eio.Mutex.create ()
-            ; lexical = Lexical_paint.initial
+            ; lexical =
+                (match kind with
+                 | Common _ -> Lexical_paint.pending
+                 | _ -> Lexical_paint.initial)
             }
           in
           t.entries <- Map.set t.entries ~key:serial ~data:tab;

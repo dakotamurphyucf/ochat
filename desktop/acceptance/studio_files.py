@@ -69,6 +69,7 @@ def prepare_source_kinds(workspace, policy):
     (folder / "records.jsonl").write_bytes(b'{"key":1,"tag":"try","ok":true}\r\n{"key":2}\r\n')
     (folder / "schema.sexp").write_bytes(b'{"format":"ochat.document","schema_version":2,'
                                        b'"kind":"store.schema","payload":{}}\n')
+    (folder / "helpers.py").write_bytes(b'def review():\r\n    return "ready"\r\n')
     (folder / "instructions").write_text("Read the exact source.\n")
     outside = workspace.parent / "Unshared/private-instruction.md"
     outside.write_text("This instruction is outside the local working copy.\n")
@@ -123,6 +124,7 @@ def exercise_source_kinds(mac, child, output, width, workspace):
         ("AGENTS.md", "Markdown", [("Review workflow", (203, 181, 250)), ("`source`", string)]),
         ("records.jsonl", "JSON Lines", [('"key"', key), ('"try"', string), ("true", literal)]),
         ("schema.sexp", "JSON", [('"format"', key), ('"ochat.document"', string)]),
+        ("helpers.py", "Python", [("return", (203, 181, 250)), ('"ready"', string)]),
         ("instructions", "Plain text", []),
     ):
         member = f"{FORMATS_DIRECTORY}/{name}"

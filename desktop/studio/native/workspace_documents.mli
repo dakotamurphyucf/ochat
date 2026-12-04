@@ -44,7 +44,12 @@ module Tab : sig
   val pending_lexical : t -> Gpuio.Text_input.Revision.t option
 end
 
-val create : Gpuio_eio.App.t -> clock:_ Eio.Time.Mono.t -> t
+val create
+  :  Gpuio_eio.App.t
+  -> clock:_ Eio.Time.Mono.t
+  -> domain_mgr:_ Eio.Domain_manager.t
+  -> t
+
 val changes : t -> int Bonsai.Cont.t
 val tabs : t -> Tab.t list
 

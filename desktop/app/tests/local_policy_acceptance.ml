@@ -76,7 +76,7 @@ let project =
 
 let unexpected_host () = failwith "invalid Developer policy opened a desktop host"
 
-let run_check ?app ~clock ~mono ~workspace runtime connection initialized =
+let run_check ?app ~domain_mgr ~clock ~mono ~workspace runtime connection initialized =
   let authoring = C.Authoring.create connection |> get in
   let roots = (C.Authoring.roots authoring |> get).roots in
   let root =
@@ -168,6 +168,7 @@ let run_check ?app ~clock ~mono ~workspace runtime connection initialized =
     in
     Studio_analysis_native_probe.verify
       app
+      ~domain_mgr
       ~clock
       ~mono
       ~workspace
@@ -391,6 +392,7 @@ let verify ?app env root =
         in
         run_check
           ?app
+          ~domain_mgr:(Eio.Stdenv.domain_mgr env)
           ~clock:(Eio.Stdenv.clock env)
           ~mono:(Eio.Stdenv.mono_clock env)
           ~workspace:(file "operations")

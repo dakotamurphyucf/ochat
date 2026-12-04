@@ -61,7 +61,7 @@ let file_open files docs =
   Docs.current docs |> Option.value_exn
 ;;
 
-let verify app ~clock ~mono ~workspace ~scope ~environment_scope =
+let verify app ~domain_mgr ~clock ~mono ~workspace ~scope ~environment_scope =
   let delay, install_delay = Eio.Promise.create () in
   let release_old, release = Eio.Promise.create () in
   let old_resumed, resume_old = Eio.Promise.create () in
@@ -84,7 +84,7 @@ let verify app ~clock ~mono ~workspace ~scope ~environment_scope =
     | _ -> ()
   in
   let analysis = Analysis.For_testing.create app ~clock:mono ~after_response in
-  let docs = Docs.create app ~clock:mono in
+  let docs = Docs.create app ~clock:mono ~domain_mgr in
   let current = Var.create (Some scope, 1) in
   let show_source = Var.create true in
   let read_request () =

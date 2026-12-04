@@ -110,7 +110,7 @@ let verify env app folder =
     let files = Files.create root ~max_bytes:4096 |> files_ok in
     let member = Source.Portable_path.create "draft.chatmd" |> Or_error.ok_exn in
     let observe () = Files.observe files member |> files_ok in
-    let docs = Docs.create app ~clock:env#mono_clock in
+    let docs = Docs.create app ~clock:env#mono_clock ~domain_mgr:env#domain_mgr in
     let ready, attach = mount app docs in
     ready env#mono_clock;
     Docs.select_copy docs (Some 0);

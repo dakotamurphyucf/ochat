@@ -124,6 +124,7 @@ let file_icon resources file =
   | Chatml | Chatmli -> icon resources Terminal ~size:15. Success
   | Project_json | Json | Json_lines | Sexp ->
     icon resources File_text ~size:15. Attention
+  | Common _ -> icon resources Terminal ~size:15. Secondary
   | Markdown | Plain_text -> icon resources File_text ~size:15. Secondary
 ;;
 

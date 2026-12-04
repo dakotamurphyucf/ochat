@@ -11,6 +11,7 @@ type t =
   | Json_lines
   | Sexp
   | Markdown
+  | Common of Bundled_textmate.Kind.t
   | Plain_text
 [@@deriving equal, sexp_of]
 

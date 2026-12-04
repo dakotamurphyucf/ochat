@@ -772,10 +772,14 @@ let component studio ~window graph =
       let open Option.Let_syntax in
       let%bind tab = Docs.current docs in
       let id = Tab.id tab in
+      let selected_paint =
+        match Tab.kind tab with
+        | Common _ -> true
+        | _ -> Option.is_none (Tab.attachment tab)
+      in
       let%bind () =
         Option.some_if
-          (Option.is_none (Tab.attachment tab)
-           && Option.exists (Map.find editors id) ~f:Result.is_ok)
+          (selected_paint && Option.exists (Map.find editors id) ~f:Result.is_ok)
           ()
       in
       let%map revision = Tab.pending_lexical tab in

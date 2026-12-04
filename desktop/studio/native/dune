@@ -63,7 +63,8 @@
 
 (library
  (name studio_workspace_native)
- (modules workspace_documents)
+ (modules workspace_documents bundled_paint_worker)
+ (private_modules bundled_paint_worker)
  (enabled_if
   (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
@@ -78,6 +79,7 @@
   studio_source_highlighting
   studio_source_kind
   studio_workspace_files
+  ochat.bundled_textmate
   studio_workspace_sources)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))
