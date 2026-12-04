@@ -371,7 +371,31 @@ module Developer : sig
   module Configuration = Developer_configuration
 
   module Approval : sig
-    module Pending : module type of Developer_approval_owner.Pending
+    module Pending : sig
+      type t
+
+      type owner =
+        | Command of Agent_store.Developer_command_receipt.Id.t
+        | Claimed_job of
+            { job_id : Agent_protocol.Id.Job.t
+            ; attempt : int
+            }
+
+      type execution =
+        | Native_invocation of Agent_protocol.Id.Invocation.t
+        | Claimed_model_job of
+            { job_id : Agent_protocol.Id.Job.t
+            ; attempt : int
+            }
+
+      val id : t -> Agent_protocol.Id.Permission.t
+      val owner : t -> owner
+      val execution : t -> execution
+      val runtime_id : t -> string
+      val manifest_sha256 : t -> string
+      val redacted_display : t -> string
+      val expires_at : t -> Agent_protocol.Timestamp.t
+    end
 
     type decision = Developer_approval_owner.decision =
       | Approve_once
