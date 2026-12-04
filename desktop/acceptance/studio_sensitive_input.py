@@ -126,15 +126,31 @@ class ImeStage(Enum):
     RECOVERY_PREPARE = "recovery-prepare"
     SOURCE_SELECT = "source-select"
     INPUT_ROUTE = "input-route"
-    EDITOR_AFTER_SOURCE_SELECT = "editor-after-source-select"
+    EDITOR_FOREGROUND = "editor-foreground-after-source-select"
+    EDITOR_ACQUIRE = "editor-acquire-after-source-select"
+    EDITOR_VALUE = "editor-value-after-source-select"
+    EDITOR_FOCUS_REQUEST = "editor-focus-request"
+    EDITOR_FOCUS_STATE = "editor-focus-state"
+    EDITOR_FOCUS_OWNER = "editor-focus-owner"
+    EDITOR_RANGE_READ = "editor-range-read"
+    EDITOR_RANGE_REQUEST = "editor-range-request"
+    EDITOR_RANGE_APPLIED = "editor-range-applied"
+    EDITOR_SELECTION = "editor-selection"
     COMPLETION_MENU = "completion-menu"
     COMPLETION_COMMAND = "completion-command"
     COMPLETION_LIST = "completion-list"
     COMPLETION_CARET_NOT_VISIBLE = "completion-caret-not-visible"
     COMPLETION_UNAVAILABLE = "completion-unavailable"
     COMPLETION_MEMBER = "completion-member"
+    COMPLETION_EDITOR = "completion-editor-before-mark"
+    COMPLETION_FOREGROUND = "completion-foreground-before-mark"
+    COMPLETION_FOCUS = "completion-focus-before-mark"
+    COMPLETION_TOOLBAR_FOCUS = "completion-toolbar-retained-focus"
+    COMPLETION_RANGE = "completion-range-before-mark"
+    SOURCE_BEFORE_MARK = "source-before-mark"
     MARKED_TEXT = "marked-text"
     MARKED_OWNERSHIP = "marked-ownership"
+    SOURCE_WHILE_MARKED = "source-while-marked"
     COMPOSITION_FINISH = "composition-finish"
     COMPOSITION_DISMISS = "composition-dismiss"
     EDITOR_RESTORE = "editor-restore"
@@ -306,21 +322,51 @@ def clipboard_phase(binary, dimensions, candidate, parent):
     return _quiet_phase(binary, dimensions, candidate.cli, parent, "clipboard", prepare, edit)
 
 
-def _ime_completion(mac, child, progress, probe, prefix, offset):
-    """Open one real Assistance offer with content-free failure stages."""
-    from mac_input_source import foreground_keys
+def _ax_true(mac, node, name):
     import session
-    from smoke import TITLE, find, wait
+
+    boolean = mac.cf.CFBooleanGetValue
+    boolean.restype, boolean.argtypes = ctypes.c_bool, [ctypes.c_void_p]
+    with session.retained(mac, mac.attr(node, name)) as value:
+        return bool(value and boolean(value))
+
+
+def _ime_editor_caret(mac, child, progress, selection, prefix, offset):
+    """Observe the post-switch editor before requesting changes to its focus or caret."""
+    import session
+    from smoke import TITLE, verify_focus, wait
     import studio_workspace as studio
 
-    with progress.at(ImeStage.INPUT_ROUTE):
-        foreground_keys(mac)
-    with progress.at(ImeStage.EDITOR_AFTER_SOURCE_SELECT):
-        # The IME source transition can change the editor's focus eligibility.
-        # Re-establish exactly the same caret before invoking the menu.
-        probe.settle(prefix, offset, focus=True)
-        wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE),
-             "the fixture source editor after the input-source change", child)
+    with progress.at(ImeStage.EDITOR_FOREGROUND):
+        wait(lambda: _ax_true(mac, mac.app, "AXFrontmost"), "the fixture foreground", child, timeout=5)
+    with progress.at(ImeStage.EDITOR_ACQUIRE):
+        node = wait(lambda: mac.find(TITLE, studio.EDITOR, studio.ROLE),
+                    "the source editor in the fixture window", child, timeout=5)
+    with session.retained(mac, node) as editor:
+        with progress.at(ImeStage.EDITOR_VALUE):
+            wait(lambda: mac.text(editor, "AXValue") == prefix, "the fixture working draft", child, timeout=5)
+        with progress.at(ImeStage.EDITOR_FOCUS_REQUEST):
+            if not _ax_true(mac, editor, "AXFocused"):
+                mac.set(editor, "AXFocused", mac.true)
+        with progress.at(ImeStage.EDITOR_FOCUS_STATE):
+            wait(lambda: _ax_true(mac, editor, "AXFocused"), "the focused source node", child, timeout=5)
+        with progress.at(ImeStage.EDITOR_FOCUS_OWNER):
+            wait(lambda: verify_focus(mac, editor), "the application focus owner", child, timeout=5)
+        with progress.at(ImeStage.EDITOR_RANGE_READ):
+            current = selection.read(editor)
+        if current != [offset, 0]:
+            with progress.at(ImeStage.EDITOR_RANGE_REQUEST):
+                selection.set(editor, offset, 0)
+            with progress.at(ImeStage.EDITOR_RANGE_APPLIED):
+                wait(lambda: selection.read(editor) == [offset, 0], "the restored source caret", child, timeout=5)
+        with progress.at(ImeStage.EDITOR_SELECTION):
+            selection.expect(editor, "", offset, 0)
+
+
+def _ime_completion(mac, child, progress):
+    """Open one real Assistance offer with content-free failure stages."""
+    import session
+    from smoke import TITLE, find, wait
 
     for stage, label in ((ImeStage.COMPLETION_MENU, "Assistance"),
                          (ImeStage.COMPLETION_COMMAND, "Show completions")):
@@ -353,9 +399,9 @@ def _ime_completion(mac, child, progress, probe, prefix, offset):
 
 def ime_phase(binary, dimensions, cli, parent):
     """Check that native marked text retires a visible offer in an unrecorded app."""
-    from mac_input_source import MODE, PARENT, Sources
+    from mac_input_source import MODE, PARENT, Sources, foreground_keys
     import session
-    from smoke import COMMAND, KEY_ESCAPE, find, wait
+    from smoke import COMMAND, KEY_ESCAPE, TITLE, find, verify_focus, wait
     import studio_analysis as analysis
     import studio_assistance as assistance
     import studio_completion_lease as lease
@@ -381,10 +427,10 @@ def ime_phase(binary, dimensions, cli, parent):
         with progress.at(ImeStage.SOURCE_READ):
             samples = Sources(mac)
         post_key = mac.post_key
+        marked_value = prefix[:start] + "に" + prefix[start:]
 
         def marked():
-            return (find(mac, "Composing text", "AXStaticText")
-                    and session.transcript_contains(mac, "に"))
+            return find(mac, "Composing text", "AXStaticText") and source_equals(marked_value)
 
         def source_equals(text):
             return session.field_equals(mac, studio.EDITOR, studio.ROLE, text)
@@ -393,7 +439,34 @@ def ime_phase(binary, dimensions, cli, parent):
             name = "x".join(map(str, dimensions))
             with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE,
                                   progress=progress):
-                _ime_completion(mac, child, progress, probe, prefix, offset)
+                with progress.at(ImeStage.INPUT_ROUTE):
+                    foreground_keys(mac)
+                _ime_editor_caret(mac, child, progress, probe.selection, prefix, offset)
+                _ime_completion(mac, child, progress)
+                with progress.at(ImeStage.COMPLETION_EDITOR):
+                    node = wait(lambda: mac.find(TITLE, studio.EDITOR, studio.ROLE),
+                                "the current source editor after the visible offer", child, timeout=5)
+                with session.retained(mac, node) as editor:
+                    with progress.at(ImeStage.COMPLETION_FOREGROUND):
+                        assert _ax_true(mac, mac.app, "AXFrontmost")
+                    with progress.at(ImeStage.COMPLETION_FOCUS):
+                        try:
+                            wait(lambda: verify_focus(mac, editor),
+                                 "the editor kept focus with its completion", child, timeout=5)
+                        except RuntimeError:
+                            if child.poll() is None:
+                                with session.retained(mac, mac.find(TITLE, "Assistance")) as toolbar:
+                                    if toolbar and verify_focus(mac, toolbar):
+                                        with progress.at(ImeStage.COMPLETION_TOOLBAR_FOCUS):
+                                            raise
+                            raise
+                    with progress.at(ImeStage.COMPLETION_RANGE):
+                        probe.selection.expect(editor, "", offset, 0)
+                        assert mac.text(editor, "AXValue") == prefix
+                    with progress.at(ImeStage.COMPLETION_MEMBER):
+                        assert find(mac, "Completions") and find(mac, "normalize")
+                with progress.at(ImeStage.SOURCE_BEFORE_MARK):
+                    assert samples.selected() == MODE
                 try:
                     with progress.at(ImeStage.MARKED_TEXT):
                         for key in (45, 34):
@@ -403,19 +476,22 @@ def ime_phase(binary, dimensions, cli, parent):
                     with progress.at(ImeStage.MARKED_OWNERSHIP):
                         probe.dismissed()
                         panel_key(mac, studio.SPACE, lease.CONTROL)
-                        assert marked() and samples.selected() == MODE
+                    with progress.at(ImeStage.SOURCE_WHILE_MARKED):
+                        assert samples.selected() == MODE
+                    with progress.at(ImeStage.MARKED_OWNERSHIP):
+                        assert marked() and session.focused(mac, studio.EDITOR, studio.ROLE)
                         probe.dismissed()
                     with progress.at(ImeStage.COMPOSITION_FINISH):
                         panel_key(mac, studio.RETURN)
                 finally:
                     with guard.defer(), progress.at(ImeStage.COMPOSITION_DISMISS):
-                        for _ in range(3):
-                            panel_key(mac, KEY_ESCAPE)
+                        if child.poll() is None and session.focused(mac, studio.EDITOR, studio.ROLE):
+                            for _ in range(3):
+                                panel_key(mac, KEY_ESCAPE)
                 with progress.at(ImeStage.EDITOR_RESTORE):
-                    committed = prefix[:start] + "に" + prefix[start:]
-                    wait(lambda: source_equals(prefix) or source_equals(committed),
+                    wait(lambda: source_equals(prefix) or source_equals(marked_value),
                          "only an expected disposition of the synthetic marked text", child, timeout=5)
-                    if source_equals(committed):
+                    if source_equals(marked_value):
                         panel_key(mac, studio.UNDO, COMMAND)
                     wait(lambda: source_equals(prefix), "the restored synthetic editor bytes", child)
                     probe.dismissed()
