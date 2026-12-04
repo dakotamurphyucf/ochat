@@ -212,6 +212,23 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  and not enabled(f"{COLLISION} · {BETA}"),
                  "the next authorized page exposes exactly Alpha's real pending request")
             capture("needs-input")
+
+            def second_attention_page():
+                return (session.find(mac, "Search pending requests", "AXTextField")
+                        and enabled("Previous") and enabled(f"{COLLISION} · {ALPHA}")
+                        and not enabled(f"{COLLISION} · {BETA}")
+                        and contains(f"{BETA} · This account cannot view pending requests."))
+
+            in_sidebar(mac, child, "Runtime hosts")
+            wait(lambda: enabled("Pair runtime"), "the actual Runtime hosts route")
+            in_sidebar(mac, child, "Go back")
+            wait(second_attention_page, "Back restores Alpha's exact second Attention page")
+            capture("needs-input-history-back")
+            in_sidebar(mac, child, "Go forward")
+            wait(lambda: enabled("Pair runtime"), "Forward restores Runtime hosts")
+            in_sidebar(mac, child, "Go back")
+            wait(second_attention_page, "Back restores the same page after Forward")
+
             press(mac, child, f"{COLLISION} · {ALPHA}")
             wait(lambda: enabled("Deny") and contains(TOOL),
                  "original requested approval opened from the deeper page")
@@ -306,5 +323,6 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
         assert list(request_users(beta_requests["provider-request-1"]))[-1:] == [BETA_APPROVAL]
         return {"size": list(size), "measuredWindows": windows, "alphaServer": alpha_server,
                 "betaServer": beta_server, "terminal": receipt, "normalExit": True,
+                "restoredSecondAttentionPage": True,
                 "retainedBetaApproval": replacement[BETA] == original[BETA],
                 "explicitAlphaRepair": replacement[ALPHA] != original[ALPHA]}
