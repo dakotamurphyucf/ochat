@@ -43,6 +43,7 @@
   digestif
   optint
   textmate-language
+  (mtime (>= 2.1.0))
   owl
   eio_main
   cohttp-eio

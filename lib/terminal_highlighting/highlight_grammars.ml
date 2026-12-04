@@ -1,16 +1,8 @@
 open Core
 
-let ocaml_tm_json = [%blob "grammars/ocaml.json"]
 let chatml_tm_json = [%blob "grammars/chatml.json"]
 let chatmd_tm_json = [%blob "grammars/chatmd.json"]
 let markdown_tm_json = [%blob "grammars/markdown.tmLanguage.json"]
-let python_tm_json = [%blob "grammars/vscode/python.json"]
-let python_regexp_tm_json = [%blob "grammars/vscode/python-regexp.json"]
-let rust_tm_json = [%blob "grammars/vscode/rust.json"]
-let javascript_tm_json = [%blob "grammars/vscode/javascript.json"]
-let javascript_react_tm_json = [%blob "grammars/vscode/javascript-react.json"]
-let typescript_tm_json = [%blob "grammars/vscode/typescript.json"]
-let typescript_react_tm_json = [%blob "grammars/vscode/typescript-react.json"]
 
 let add_embedded_grammar (reg : Highlight_tm_loader.registry) contents : unit Or_error.t =
   let open Or_error.Let_syntax in
@@ -18,7 +10,6 @@ let add_embedded_grammar (reg : Highlight_tm_loader.registry) contents : unit Or
   Highlight_tm_loader.add_grammar_jsonaf reg json
 ;;
 
-let add_ocaml reg = add_embedded_grammar reg ocaml_tm_json
 let add_chatml reg = add_embedded_grammar reg chatml_tm_json
 
 let add_chatmd reg =
@@ -27,24 +18,20 @@ let add_chatmd reg =
   add_embedded_grammar reg chatmd_tm_json
 ;;
 
-let add_python reg =
-  let open Or_error.Let_syntax in
-  let%bind () = add_embedded_grammar reg python_regexp_tm_json in
-  add_embedded_grammar reg python_tm_json
-;;
-
-let add_rust reg = add_embedded_grammar reg rust_tm_json
+let add_ocaml = Bundled_textmate.Grammars.add_ocaml
+let add_python = Bundled_textmate.Grammars.add_python
+let add_rust = Bundled_textmate.Grammars.add_rust
 
 let add_javascript reg =
   let open Or_error.Let_syntax in
-  let%bind () = add_embedded_grammar reg javascript_tm_json in
-  add_embedded_grammar reg javascript_react_tm_json
+  let%bind () = Bundled_textmate.Grammars.add_javascript reg in
+  Bundled_textmate.Grammars.add_jsx reg
 ;;
 
 let add_typescript reg =
   let open Or_error.Let_syntax in
-  let%bind () = add_embedded_grammar reg typescript_tm_json in
-  add_embedded_grammar reg typescript_react_tm_json
+  let%bind () = Bundled_textmate.Grammars.add_typescript reg in
+  Bundled_textmate.Grammars.add_tsx reg
 ;;
 
 let dune_tm_json =
