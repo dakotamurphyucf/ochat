@@ -29,16 +29,30 @@ module Admission = struct
       Some (capture, plan)
     | Capture _, (Mode.Fixture | Mode.Live) -> None
   ;;
+
+  let equal a b =
+    match a, b with
+    | Unavailable a, Unavailable b -> String.equal a b
+    | Capture a, Capture b ->
+      Run_capture.equal a.capture b.capture
+      && Bool.equal a.draft_edits_excluded b.draft_edits_excluded
+      && Option.equal Service.Plan.equal a.fixture b.fixture
+      && Option.equal Service.Plan.equal a.live b.live
+    | (Unavailable _ | Capture _), _ -> false
+  ;;
 end
 
 module Review = struct
   type t =
     { capture : Run_capture.t
     ; draft_edits_excluded : bool
+    ; prompt : Agent_protocol.Id.Prompt_definition.t
+    ; workspace : Agent_protocol.Id.Workspace_definition.t
     }
 
   let capture t = Run_capture.summary t.capture
   let draft_edits_excluded t = t.draft_edits_excluded
+  let live_target t = t.prompt, t.workspace
 end
 
 module Submission = struct
@@ -86,7 +100,16 @@ let create snapshot =
   }
 ;;
 
-let select_capture t admission = { t with admission; review = None; error = None }
+let create_unavailable reason =
+  let snapshot : Service.Snapshot.t = Testing_state.Snapshot.create ~allowed:[] in
+  { (create snapshot) with admission = Unavailable reason }
+;;
+
+let select_capture t admission =
+  if Admission.equal t.admission admission
+  then t
+  else { t with admission; review = None; error = None }
+;;
 
 let refresh t snapshot =
   let review =
@@ -150,8 +173,13 @@ let update t action =
   | Dismiss_live -> { t with review = None }, None
   | Run_selected when ready t ->
     (match t.admission, Admission.plan t.admission t.mode with
-     | Capture { draft_edits_excluded; _ }, Some (capture, Live _) ->
-       { t with review = Some { capture; draft_edits_excluded }; error = None }, None
+     | Capture { draft_edits_excluded; _ }, Some (capture, Live { prompt; workspace; _ })
+       ->
+       ( { t with
+           review = Some { capture; draft_edits_excluded; prompt; workspace }
+         ; error = None
+         }
+       , None )
      | _, Some (capture, ((Check | Fixture _) as plan)) -> submit t capture plan
      | _ -> t, None)
   | Confirm_live review when ready t ->

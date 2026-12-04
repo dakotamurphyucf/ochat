@@ -19,6 +19,7 @@ module Plan : sig
         }
 
   val kind : t -> Developer.Kind.t
+  val equal : t -> t -> bool
 end
 
 module Attempt : sig

@@ -57,7 +57,28 @@ val publish
 
 val check : t -> current:(unit -> bool) -> unit Bonsai.Effect.t
 val resume : t -> current:(unit -> bool) -> unit Bonsai.Effect.t
-val open_published : t -> current:(unit -> bool) -> unit Bonsai.Effect.t
+
+val open_published
+  :  t
+  -> approval_epoch:int
+  -> current:(unit -> bool)
+  -> unit Bonsai.Effect.t
+
 val dismiss : t -> unit Bonsai.Effect.t
-val verified : t -> verified option
-val check_verified : t -> current:(unit -> bool) -> unit Bonsai.Effect.t
+val verified : t -> approval_epoch:int -> verified option
+
+val check_verified
+  :  t
+  -> approval_epoch:int
+  -> current:(unit -> bool)
+  -> unit Bonsai.Effect.t
+
+(** The precise still-online rebound capture and its existing Testing owner.
+    The caller checks the corresponding import and host approval epoch. *)
+val testing
+  :  t
+  -> approval_epoch:int
+  -> (Agent_client.Connection.t
+     * Studio_testing.Testing_service.t
+     * Studio_testing.Run_capture.t)
+       option

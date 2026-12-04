@@ -20,6 +20,25 @@ module Plan = struct
     | Fixture _ -> Fixture_run
     | Live _ -> Live_run
   ;;
+
+  let equal_json a b = String.equal (Jsonaf.to_string a) (Jsonaf.to_string b)
+
+  let equal a b =
+    phys_equal a b
+    ||
+    match a, b with
+    | Check, Check -> true
+    | Fixture a, Fixture b ->
+      equal_json a.input b.input
+      && equal_json
+           (Developer.Fixture.to_json a.fixtures)
+           (Developer.Fixture.to_json b.fixtures)
+    | Live a, Live b ->
+      Protocol.Id.Prompt_definition.equal a.prompt b.prompt
+      && Protocol.Id.Workspace_definition.equal a.workspace b.workspace
+      && equal_json a.input b.input
+    | (Check | Fixture _ | Live _), _ -> false
+  ;;
 end
 
 module Attempt = struct

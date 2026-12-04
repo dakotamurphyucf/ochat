@@ -624,6 +624,33 @@ let verify_saved t ~id ~expected =
   | _ -> Error "Select and review the current saved Project before publishing."
 ;;
 
+let verify_testing_capture t ~id ~expected =
+  let open Result.Let_syntax in
+  let changed = "Saved files changed. Capture and verify the current saved revision." in
+  let%bind copy =
+    List.find t.local_copies ~f:(fun copy -> Int.equal copy.id id)
+    |> Result.of_option ~error:changed
+  in
+  let%bind () =
+    if Option.exists copy.saved ~f:(phys_equal expected) then Ok () else Error changed
+  in
+  let%bind project = Result.of_option copy.project ~error:changed in
+  let files = Studio_local_copy.files copy.folder in
+  let%bind observed =
+    if Option.is_some copy.imported
+    then portable_capture t files project
+    else
+      Saved.capture
+        files
+        project.declaration
+        ~entry:project.entry
+        ~environment:project.environment
+  in
+  if Chatml_source.Digest.equal (Saved.fingerprint expected) (Saved.fingerprint observed)
+  then Ok ()
+  else Error changed
+;;
+
 let analysis_capture t project =
   match selected_local t with
   | Some copy when Option.exists copy.project ~f:(phys_equal project) ->

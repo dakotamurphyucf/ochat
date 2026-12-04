@@ -426,7 +426,7 @@ let result t ~resources ~receipt_action ~on_action =
     (identity :: Option.to_list button)
 ;;
 
-let review_sheet t ~compact ~host_name ~on_action =
+let review_sheet t ~compact ~host_name ~live_names ~on_action =
   let%map.Option review = Model.review t in
   let capture = Model.Review.capture review in
   let leading =
@@ -494,9 +494,19 @@ let review_sheet t ~compact ~host_name ~on_action =
          ])
   in
   let content =
+    let prompt, workspace = Model.Review.live_target review in
+    let target =
+      Option.map (live_names prompt workspace) ~f:(fun (prompt, workspace) ->
+        Theme.text
+          ~size:12.
+          ~tone:Secondary
+          (sprintf "Prompt %s · Workspace %s" prompt workspace))
+    in
     View.column
       ~style:(style [ Gap (px 9.) ])
-      ([ Theme.text ~size:13. ~tone:Secondary operation; grant; capture_card ]
+      ([ Theme.text ~size:13. ~tone:Secondary operation ]
+       @ Option.to_list target
+       @ [ grant; capture_card ]
        @ Option.to_list draft_note)
   in
   Confirmation_sheet.create_with_content
@@ -514,7 +524,16 @@ let review_sheet t ~compact ~host_name ~on_action =
     ()
 ;;
 
-let render t ~resources ~compact ~host_name ~receipt_action ~on_action =
+let render
+      ?configure
+      ?(live_names = fun _ _ -> None)
+      t
+      ~resources
+      ~compact
+      ~host_name
+      ~receipt_action
+      ~on_action
+  =
   let controls =
     wrapped_row
       ~key:(key "testing-controls")
@@ -532,9 +551,10 @@ let render t ~resources ~compact ~host_name ~receipt_action ~on_action =
     [ evidence t ~host_name
     ; controls
     ; Theme.text ~size:12. ~tone:Muted (description t (Model.mode t))
-    ; details
     ]
-    @ Option.to_list (review_sheet t ~compact ~host_name ~on_action)
+    @ Option.to_list configure
+    @ [ details ]
+    @ Option.to_list (review_sheet t ~compact ~host_name ~live_names ~on_action)
   in
   let inset = if compact then 10. else 14. in
   View.column
