@@ -17,6 +17,7 @@ INPUT = "Execution input JSON"
 LAUNCHER = "Search or run a command"
 FIXTURE_INPUT = '{"input":"Studio Testing fixture","fixtures":{"steps":[]}}'
 LIVE_INPUT = '"Studio Testing review only"'
+SELECTED_SYMBOL = "normalize"
 RECEIPT_ID = re.compile(r"Receipt ([A-Za-z0-9_-]{13,256})")
 CAPTURE_DIGEST = re.compile(r"Captured revision ([0-9a-f]{64})")
 
@@ -91,6 +92,23 @@ def receipt_row(mac, basis):
     return None
 
 
+def prepare_draft(mac, child, selector, draft, position, checkpoint):
+    files.editor_text(mac, draft)
+    studio.expect_editor(mac, child, draft)
+    checkpoint("draft-value", source=studio.EDITOR, exact=True)
+    # The AX replacement moves the caret to the end. The range setter uses
+    # revision-bound text runs, so wait for both the new AX value and Studio's
+    # own document observer before obtaining the editor for selection.
+    wait(lambda: find(mac, "Unsaved draft", "AXStaticText")
+         and session.field_equals(mac, studio.EDITOR, studio.ROLE, draft),
+         "Studio observed the exact unsaved source revision", child)
+    checkpoint("draft-model", status="Unsaved draft")
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        selector.set(editor, position, len(SELECTED_SYMBOL))
+        selection = selector.expect(editor, SELECTED_SYMBOL, position, len(SELECTED_SYMBOL))
+    checkpoint("draft-selection", **selection)
+
+
 def exercise(mac, child, output, width, workspace, member, saved_text):
     from test_canvas import screenshot
     from test_gallery import element_rect
@@ -106,7 +124,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     working_copy = f'Pinned source unavailable. Working copy “{workspace.name}” on Local folder.'
     saved_file = workspace / member
     draft = saved_text + "let unfinished_testing_draft ="
-    position = utf16(draft[:draft.index("normalize")])
+    position = utf16(draft[:draft.index(SELECTED_SYMBOL)])
 
     def reveal(label, role):
         with session.retained(mac, mac.wait_find(TITLE, label, role)) as node:
@@ -143,7 +161,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     def expect_draft():
         studio.expect_editor(mac, child, draft)
         with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
-            selector.expect(editor, "normalize", position, len("normalize"))
+            selector.expect(editor, SELECTED_SYMBOL, position, len(SELECTED_SYMBOL))
         assert saved_file.read_bytes() == saved_text.encode("utf-8"), "Testing saved the draft"
 
     def wait_receipt(condition, description, *fragments):
@@ -176,9 +194,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     checkpoint("shell-runtime", host="This Mac")
     if not compact:
         expect_working_copy("Studio header")
-    files.editor_text(mac, draft)
-    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
-        selector.set(editor, position, len("normalize"))
+    prepare_draft(mac, child, selector, draft, position, checkpoint)
     expect_draft()
 
     capture = "Capture saved sources"
