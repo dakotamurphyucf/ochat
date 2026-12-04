@@ -1273,7 +1273,7 @@ let implementation_sources =
   ; ( "lib/agent_protocol/developer_repl_wire.ml"
     , "928ee2fff993c12d293fcd020fa865d8c053790971492f2767572338a2043d00" )
   ; ( "lib/agent_protocol/developer_repl_wire_completion.ml"
-    , "1ecd8d646ce259785b4af397230be73e0c7afed5dbfec166fe7804151f63295e" )
+    , "14e34648da633d241f361c7bbbc745cca0d689e309b61b38483b4a793d87497b" )
   ; ( "lib/agent_protocol/developer_trace_wire.ml"
     , "962b2f2869c7d7148f5331b584bc5d44558380fd0c99441d3a1f4fc8eb9cf98b" )
   ; ( "lib/agent_server/developer_trace_page.ml"
@@ -1291,7 +1291,7 @@ let implementation_sources =
   ; ( "lib/agent_server/dispatcher.ml"
     , "1edbf5fd8ece7c493174afb3d1e1db5f2206410c36a460d4b98c482d6077bae7" )
   ; ( "lib/agent_server/authoring_installation.ml"
-    , "dea1c48210c3effc0979e4658b3f412ee28b0d30b84bbcb950f5c0c5fea5b833" )
+    , "ced76d7bd0a6d7c5086cf1a8f91042cb1e9d62ff23606c7aa4f9a9422b44e3cf" )
   ; ( "lib/agent_server/connection_context.ml"
     , "92f956d3a350cec1533f450cfd050e72bb8527ead460c876a74d482cc3d04571" )
   ; ( "lib/agent_server/startup_cleanup.ml"
@@ -1359,7 +1359,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "785522201482439617b025ba71f5f4f5263e63b944d2f5dc84877993de49bb5a" )
+    , "967fe7dce07e9fc1829dd0d69b19b14e43229a4aad78d9bb6ad0aff6fc144eda" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"
@@ -1387,7 +1387,7 @@ let implementation_sources =
   ; ( "lib/agent_server/delegation_lifecycle.ml"
     , "5bfed8ecc3cd3f7976457adbab4a5e875f8b56bd08f4856d18149c694303ad49" )
   ; ( "lib/chatml/chatml_compilation.ml"
-    , "a8179fdcf91abed22840028394cadf7032162c45f76f686c11e6ed6a12edb721" )
+    , "21d5e7721f690f6f32430ec91e921afee8673f3ee3b87b784c8692da07c444e5" )
   ; ( "lib/chatml/chatml_compilation_checkpoint.ml"
     , "14e7da378d7d2cab859bf8d2c7357f88521d11cdec8851cc83df37cd2bee6224" )
   ; ( "lib/chatml/chatml_execution.ml"
@@ -1619,13 +1619,13 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_historical_source.ml"
     , "57397ec74cd606e528c2c5954fe150decc65834cee02504bd3e3b67e3ccce0c5" )
   ; ( "lib/agent_server/authoring_context_service_core.ml"
-    , "9e4f74f01c5927040ea4e503220a2de91c8eeefd126152fd76edac4d23b9900a" )
+    , "88423c55a253f1540018495b21aa681c65ff8e0fbc08c4748326ba272e31f609" )
   ; ( "lib/agent_server/authoring_context_service.ml"
     , "514a11a719d6156fcda7bb5c71348a17b45c3863ab5f966baa5053c93d29213c" )
   ; ( "lib/agent_server/authoring_semantic_query.ml"
-    , "d8538f021183ce4931ee3ff0ad729364d363a657c8c2b7a84f6bd73424236dd4" )
+    , "db2bd241b62d3748ff5a688f1e90bb4d7ebbfd1d247a92a26dfcc9ba5afcda10" )
   ; ( "lib/agent_server/authoring_semantic_service.ml"
-    , "6142072a0447b9ddd9da0500a92cdbcbcdc0e495a2f001c6622b35e3829abc4e" )
+    , "701178d54b9c103b7498aa01bac49359b4c0e3d3965db2e710e306a853ed7d4b" )
   ; ( "lib/agent_server/pagination.ml"
     , "a0aacb552a4f811dccd6612204d26b6a6d3b98544763685fdf9966636c144317" )
   ; ( "lib/agent_server/authoring_host_policy.ml"

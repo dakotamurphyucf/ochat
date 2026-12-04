@@ -149,6 +149,7 @@ module Top_level_prefix = struct
 end
 
 let configured_qualifier source ~after_byte ~cursor_byte ~charge =
+  let open Chatml_tokens in
   if
     after_byte < 0
     || cursor_byte <= after_byte
@@ -180,7 +181,7 @@ let configured_qualifier source ~after_byte ~cursor_byte ~charge =
       | Failure _ | Chatml_lexer.Incomplete _ -> raise_notrace Uncertain
     in
     let direct_qualifier = function
-      | Chatml_tokens.DOT, _, _ -> false
+      | DOT, _, _ -> false
       | _ -> true
     in
     let rec scan before qualifier dot member =
