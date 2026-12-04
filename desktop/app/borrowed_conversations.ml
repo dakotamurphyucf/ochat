@@ -480,19 +480,71 @@ let created slot ({ session; reference; agent; workspace } : Creation.recovered)
   { session; reference; agent; workspace; custody = Created slot }
 ;;
 
-let check_creation t host pending =
+let original_attachment_unconfirmed () =
+  P.Error.invalid_request "The host could not confirm the original attachment."
+;;
+
+let finish_creation t host pending (recovered : Creation.recovered) ~still_selected =
+  let opened = created pending.slot recovered in
+  if Option.is_some (Desktop_session.current recovered.session)
+  then Ok opened
+  else
+    let open Result.Let_syntax in
+    let controller = Desktop_session.controller recovered.session in
+    let binding = Desktop_session.binding recovered.session in
+    let can_dispatch () =
+      admission
+        (fun () ->
+           still_selected ()
+           && Option.exists (pending_create t host) ~f:(phys_equal pending))
+        ()
+    in
+    let%bind () = can_dispatch () in
+    let%bind () =
+      let original =
+        Option.bind (Desktop_session.state recovered.session) ~f:(fun state ->
+          List.find (Controller.State.pending state) ~f:Controller.Pending.is_attachment)
+      in
+      match original with
+      | None -> Ok ()
+      | Some original ->
+        let%bind request = Controller.reconcile controller ~binding original in
+        let reply = Controller.Request.await request ~for_binding:binding in
+        if not (Controller.Request.is_current request ~for_binding:binding)
+        then Error (interrupted ())
+        else (
+          match reply with
+          | Some (Ok (Committed (Attached_session id)))
+            when P.Id.Session.equal id (P.Session_ref.session_id recovered.reference) ->
+            Ok ()
+          | Some (Ok (Failed _)) -> Ok ()
+          | Some (Error error) -> Error error
+          | Some (Ok _) | None -> Error (original_attachment_unconfirmed ()))
+    in
+    let%bind request = Controller.retry_attachment ~can_dispatch controller ~binding in
+    match Controller.Request.await request ~for_binding:binding with
+    | Some (Accepted ()) when Controller.Request.is_current request ~for_binding:binding
+      -> Ok opened
+    | Some (Rejected failure) -> Error failure
+    | Some (Accepted () | Uncertain _) | None ->
+      Error (original_attachment_unconfirmed ())
+;;
+
+let check_creation t host pending ~still_selected =
   let current () = Option.exists (pending_create t host) ~f:(phys_equal pending) in
+  let finish recovered =
+    pending.outcome <- Committed recovered;
+    finish_creation t host pending recovered ~still_selected
+  in
   match pending.outcome with
-  | Committed recovered -> Ok (created pending.slot recovered)
+  | Committed recovered -> finish recovered
   | Checking original ->
     let receipt, still_current = Creation.check original in
     if not (current ())
     then Error (interrupted ())
     else (
       match receipt with
-      | Creation.Created recovered when still_current () ->
-        pending.outcome <- Committed recovered;
-        Ok (created pending.slot recovered)
+      | Creation.Created recovered when still_current () -> finish recovered
       | Failed failure ->
         clear_creation t host pending;
         Error failure
@@ -504,7 +556,7 @@ let check_current_creation t profile ~still_selected =
   with_profile t profile ~still_selected ~f:(fun host ->
     let%bind.Result () = admission still_selected () in
     match pending_create t host with
-    | Some pending -> check_creation t host pending
+    | Some pending -> check_creation t host pending ~still_selected
     | None ->
       Error (P.Error.invalid_request "There is no original creation on this pairing."))
 ;;
@@ -518,7 +570,7 @@ let open_choice t host ~still_selected ~selection ~reference ~agent ~workspace =
   match pending with
   | Some pending
     when Option.exists create_selection ~f:(Create_selection.equal pending.selection) ->
-    check_creation t host pending
+    check_creation t host pending ~still_selected
   | Some _ ->
     Error
       (P.Error.invalid_request
@@ -551,9 +603,7 @@ let open_choice t host ~still_selected ~selection ~reference ~agent ~workspace =
            Ok { session; reference; agent; workspace; custody = Fresh slot }
          | Ok (Pending (session, _)) ->
            close t session;
-           Error
-             (P.Error.invalid_request
-                "The host could not confirm the original attachment.")
+           Error (original_attachment_unconfirmed ())
        in
        (match reference with
         | Some reference when Option.is_some (find_owner t host reference) -> attach None

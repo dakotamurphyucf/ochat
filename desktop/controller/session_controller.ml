@@ -1079,8 +1079,8 @@ let retry_attachment_on t ~binding ~can_dispatch =
       attach_reference t ~can_dispatch ~client_scope target ~created)
 ;;
 
-let retry_attachment t ~binding =
-  retry_attachment_on t ~binding ~can_dispatch:(fun () -> Ok ())
+let retry_attachment ?(can_dispatch = fun () -> Ok ()) t ~binding =
+  retry_attachment_on t ~binding ~can_dispatch
 ;;
 
 let retry_selected_attachment t ~view ~receipt_binding =

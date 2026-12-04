@@ -31,6 +31,7 @@ module Pending : sig
 
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val is_send : t -> bool
+  val is_attachment : t -> bool
   val is_start_run : t -> bool
   val is_delete : t -> policy:Agent_protocol.Session.Delete_request.policy -> bool
   val is_configuration_update : t -> bool
@@ -181,7 +182,8 @@ val reconcile_removal
   -> (Agent_protocol.Command_receipt.t, Agent_protocol.Error.t) result
 
 val retry_attachment
-  :  t
+  :  ?can_dispatch:(unit -> (unit, Agent_protocol.Error.t) result)
+  -> t
   -> binding:Binding.t
   -> (unit Outcome.t Request.t, Agent_protocol.Error.t) result
 

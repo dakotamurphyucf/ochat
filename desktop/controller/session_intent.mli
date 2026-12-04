@@ -44,6 +44,7 @@ module Pending : sig
   val identity : t -> Agent_client.Connection.Pending_identity.t
   val original : t -> Agent_client.Connection.pending_command
   val is_send : t -> bool
+  val is_attachment : t -> bool
   val is_start_run : t -> bool
   val is_delete : t -> policy:Agent_protocol.Session.Delete_request.policy -> bool
   val is_configuration_update : t -> bool

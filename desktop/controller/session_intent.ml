@@ -71,6 +71,11 @@ module Pending = struct
   let identity t = C.Connection.pending_identity t.command
   let original t = t.command
   let is_send t = Mutation.equal t.mutation Send
+
+  let is_attachment t =
+    Mutation.equal t.mutation Attach || Mutation.equal t.mutation Guarded_attach
+  ;;
+
   let is_start_run t = Mutation.equal t.mutation Start_run
   let is_delete t ~policy = Mutation.equal t.mutation (Delete policy)
 
