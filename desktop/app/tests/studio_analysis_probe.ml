@@ -624,10 +624,30 @@ let chatmd_completion_probe scope client ~path ~baseline ~contents ~root ~member
    | Error error ->
      optional (A.Failure.equal_reason (A.Failure.classify error) Source_unavailable)
    | Ok _ -> failwith "the completion's root leaked into a different connection");
+  let siblings = "out" in
+  let sibling_draft =
+    String.substr_replace_first contents ~pattern:member ~with_:siblings
+  in
+  authorized_paths
+    ~revision:3
+    ~contents:sibling_draft
+    ~byte_offset:(path_start + String.length siblings)
+    ~f:(fun input suggestions ->
+      let current_root = Assistance.document_root input |> Option.value_exn in
+      let paths =
+        S.Result.items suggestions
+        |> List.filter_map ~f:(fun item ->
+          match S.Suggestion.kind item, S.Suggestion.evidence item with
+          | Path, Host_root admitted when P.Id.Authoring_root.equal admitted current_root
+            -> Some (S.Suggestion.insert_text item)
+          | _ -> None)
+        |> List.sort ~compare:String.compare
+      in
+      [%test_eq: string list] paths [ "outbox"; "outstanding.chatml" ]);
   let outside = "../design/no" in
   let draft = String.substr_replace_first contents ~pattern:member ~with_:outside in
   authorized_paths
-    ~revision:3
+    ~revision:4
     ~contents:draft
     ~byte_offset:(path_start + String.length outside)
     ~f:(fun _ suggestions ->

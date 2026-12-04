@@ -213,8 +213,9 @@ let verify ?app env root =
   let path name = Filename.concat root name in
   let file name = Eio.Path.(Eio.Stdenv.fs env / path name) in
   let save name text = Eio.Path.save ~create:(`Exclusive 0o600) (file name) text in
-  List.iter [ "design"; "operations"; "operations/src" ] ~f:(fun name ->
-    Eio.Path.mkdir ~perm:0o700 (file name));
+  List.iter
+    [ "design"; "operations"; "operations/src"; "operations/outbox" ]
+    ~f:(fun name -> Eio.Path.mkdir ~perm:0o700 (file name));
   let prompt = "<developer>Retain the selected office session.</developer>\n" in
   save "design/notes.chatmd" prompt;
   save "operations/report.chatmd" prompt;
@@ -234,6 +235,7 @@ let verify ?app env root =
     "operations/attachment.chatml"
     "(* é 😀 *)\r\nlet main input = Task.pure(`String(Helpers.normalize(input)))\r\n";
   save "design/private.chatml" "let confidential = 42\n";
+  save "operations/outstanding.chatml" "let available = 1\n";
   Eio.Path.symlink ~link_to:"../design/private.chatml" (file "operations/outside.chatml");
   save "operations/chatml.project.json" project;
   save
