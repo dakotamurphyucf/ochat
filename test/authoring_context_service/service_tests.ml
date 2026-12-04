@@ -1669,7 +1669,7 @@ let%test_unit "host root read is fresh while project context remains captured" =
                  then
                    Some
                      (match script_id with
-                      | "lib:t" | "lib:external" -> selected_second
+                      | "lib:t" | "external" -> selected_second
                       | _ -> selected)
                  else None)
            in
@@ -2306,10 +2306,7 @@ let%test_unit "host root read is fresh while project context remains captured" =
               </script>\n\
               <script id=\"u\" language=\"chatml\" kind=\"tool\" \
               project=\"./missing.json\">let main input = Task.pure(input)\n\
-              </script>\n\
-              <script id=\"external\" language=\"chatml\" kind=\"tool\" \
-              src=\"second.chatml\" project=\"./second.project.json\" \
-              environment=\"other\"/>"
+              </script>"
            in
            Eio.Path.save
              ~create:(`Or_truncate 0o600)
@@ -2388,7 +2385,7 @@ let%test_unit "host root read is fresh while project context remains captured" =
                 ~expected:imported_expected
                 ~checkpoint:ignore
             with
-            | Ok state -> [%test_eq: int] state.selection_rows 4
+            | Ok state -> [%test_eq: int] state.selection_rows 3
             | Error _ -> failwith "imported declaration rows unavailable");
            let imported_offset =
              String.substr_index_exn imported_part ~pattern:"Task.pure(input)"
@@ -2574,11 +2571,62 @@ let%test_unit "host root read is fresh while project context remains captured" =
                     failwith "second selected project lost imported authored provenance")
                | _ -> failwith "second selected environment lost its checked reference")
             | Error _ -> failwith "second selected environment query failed");
+           (match
+              S.Semantic.analyze
+                selected_analyze
+                ~actor
+                ~connection
+                (P.Authoring.Analysis.Analyze.Request.create
+                   ~context:imported_expected
+                   ~target:(P.Authoring.Analysis.Target.selected_script "lib:u" |> ok)
+                 |> ok)
+            with
+            | Ok
+                (P.Authoring.Analysis.Analyze.Unavailable
+                   { reason = No_validated_project; _ }) -> ()
+            | Ok result ->
+              raise_s
+                [%sexp
+                  "unavailable third project returned an unexpected result"
+                , (result : P.Authoring.Analysis.Analyze.t)]
+            | Error error ->
+              raise_s
+                [%sexp
+                  "unavailable third project failed Analyze"
+                , (S.Error.to_protocol error : P.Error.t)]);
+           (match
+              call
+                (Context_close
+                   (P.Authoring.Context.Close_request.create ~expected:imported_expected))
+            with
+            | Ok (Context_close _) -> ()
+            | Ok _ | Error _ -> failwith "imported ChatMD close failed");
+           (* The imported document's bounded read ledger belongs to its
+              existing three-script scenario. Start a separate host context
+              for repeated reads of the external declaration and its project. *)
+           Eio.Path.save
+             ~create:(`Exclusive 0o600)
+             Eio.Path.(directory / "external.chatmd")
+             {|<script id="external" language="chatml" kind="tool" src="second.chatml"
+                      project="./second.project.json" environment="other"/>|};
+           let external_expected =
+             match
+               call
+                 (Context_open
+                    (P.Authoring.Context.Open_request.create_host_document
+                       ~root
+                       ~member:"external.chatmd"
+                       ~default_environment:None
+                     |> ok))
+             with
+             | Ok (Context_open context) -> P.Authoring.Context.Expected.of_view context
+             | Ok _ | Error _ -> failwith "external ChatMD open failed"
+           in
            let module A = P.Authoring.Analysis in
            let external_request =
              A.Analyze.Request.create
-               ~context:imported_expected
-               ~target:(A.Target.selected_script "lib:external" |> ok)
+               ~context:external_expected
+               ~target:(A.Target.selected_script "external" |> ok)
              |> ok
            in
            let external_capture, external_snapshot, external_graph =
@@ -2653,27 +2701,12 @@ let%test_unit "host root read is fresh while project context remains captured" =
                  failwith "external declaration lost its original member provenance")
             | _ -> failwith "external use did not resolve to exactly one declaration");
            (match
-              S.Semantic.analyze
-                selected_analyze
-                ~actor
-                ~connection
-                (P.Authoring.Analysis.Analyze.Request.create
-                   ~context:imported_expected
-                   ~target:(P.Authoring.Analysis.Target.selected_script "lib:u" |> ok)
-                 |> ok)
-            with
-            | Ok
-                (P.Authoring.Analysis.Analyze.Unavailable
-                   { reason = No_validated_project; _ }) -> ()
-            | Ok _ | Error _ ->
-              failwith "unavailable third project affected valid selected rows");
-           (match
               call
                 (Context_close
-                   (P.Authoring.Context.Close_request.create ~expected:imported_expected))
+                   (P.Authoring.Context.Close_request.create ~expected:external_expected))
             with
             | Ok (Context_close _) -> ()
-            | Ok _ | Error _ -> failwith "imported ChatMD close failed");
+            | Ok _ | Error _ -> failwith "external ChatMD close failed");
            let document =
              match
                call
