@@ -1,15 +1,13 @@
 """Private, bounded signed-in desktop input for installed Studio acceptance."""
 
-from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import ctypes
-from enum import Enum
 import io
 import json
 from os import devnull
 from pathlib import Path
 import secrets
 import signal
-import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
@@ -117,123 +115,33 @@ def clipboard_custody(factory, marker, guard):
             board.close()
 
 
-class ImeStage(Enum):
-    FIXTURE_RUN = "fixture-run"
-    PROJECT_OPEN = "project-open"
-    PROJECT_CHECK = "project-check"
-    EDITOR_READY = "editor-ready"
-    SOURCE_READ = "source-read"
-    RECOVERY_PREPARE = "recovery-prepare"
-    SOURCE_SELECT = "source-select"
-    EDITOR_OWNER = "editor-fixture-owner"
-    FOREGROUND_BEFORE_SWITCH = "editor-foreground-before-source-select"
-    ACTIVATE_BEFORE_SWITCH = "editor-activate-before-source-select"
-    ACTIVATE_AFTER_SWITCH = "editor-activate-after-source-select"
-    FOREGROUND_AFTER_RESTORE = "editor-foreground-after-source-restore"
-    ACTIVATE_AFTER_RESTORE = "editor-activate-after-source-restore"
-    INPUT_ROUTE = "input-route"
-    EDITOR_FOREGROUND = "editor-foreground-after-source-select"
-    EDITOR_ACQUIRE = "editor-acquire-after-source-select"
-    EDITOR_VALUE = "editor-value-after-source-select"
-    EDITOR_FOCUS_REQUEST = "editor-focus-request"
-    EDITOR_FOCUS_STATE = "editor-focus-state"
-    EDITOR_FOCUS_OWNER = "editor-focus-owner"
-    EDITOR_RANGE_READ = "editor-range-read"
-    EDITOR_RANGE_REQUEST = "editor-range-request"
-    EDITOR_RANGE_APPLIED = "editor-range-applied"
-    EDITOR_SELECTION = "editor-selection"
-    COMPLETION_MENU = "completion-menu"
-    COMPLETION_COMMAND = "completion-command"
-    COMPLETION_LIST = "completion-list"
-    COMPLETION_CARET_NOT_VISIBLE = "completion-caret-not-visible"
-    COMPLETION_UNAVAILABLE = "completion-unavailable"
-    COMPLETION_MEMBER = "completion-member"
-    COMPLETION_EDITOR = "completion-editor-before-mark"
-    COMPLETION_FOREGROUND = "completion-foreground-before-mark"
-    COMPLETION_FOCUS = "completion-focus-before-mark"
-    COMPLETION_RANGE = "completion-range-before-mark"
-    SOURCE_BEFORE_MARK = "source-before-mark"
-    MARKED_TEXT = "marked-text"
-    MARKED_OWNERSHIP = "marked-ownership"
-    SOURCE_WHILE_MARKED = "source-while-marked"
-    COMPOSITION_FINISH = "composition-finish"
-    COMPOSITION_DISMISS = "composition-dismiss"
-    EDITOR_RESTORE = "editor-restore"
-    SOURCE_RESTORE = "source-restore"
-    RECOVERY_CLEANUP = "recovery-cleanup"
-    SOURCE_CLOSE = "source-close"
-    SAVED_BYTES = "saved-bytes"
-    FIXTURE_QUIT = "fixture-quit"
-    FIXTURE_TEARDOWN = "fixture-teardown"
-
-
-class SourceRestoration(Enum):
-    NOT_NEEDED = "not-needed"
-    UNVERIFIED = "unverified"
-    VERIFIED = "verified"
-    FAILED = "failed"
-
-
-class CompletionFocus(Enum):
-    OPTION = "completion-option"
-    EDITOR = "editor"
-    LIST = "completion-list"
-    MENU = "assistance-menu"
-    OTHER = "unrelated"
-    MISSING = "missing"
-
-
-class ImeProgress:
-    def __init__(self):
-        self.failure = None
-        self.restoration = SourceRestoration.NOT_NEEDED
-        self.foreground = None
-        self.foreground_checks = {}
-        self.completion_focus = None
-        self.mark_target = None
-
-    @contextmanager
-    def at(self, stage):
-        try:
-            yield
-        except BaseException:
-            if self.failure is None:
-                self.failure = stage
-            raise
-
-    def failure_message(self):
-        stage = self.failure or ImeStage.FIXTURE_RUN
-        message = f"IME_FAILED stage={stage.value} source-restoration={self.restoration.value}"
-        if self.foreground is not None:
-            message += f" foreground={self.foreground}"
-        if self.completion_focus is not None:
-            message += f" focus={self.completion_focus.value}"
-        return message
-
-    def observe_foreground(self, foreground):
-        observation = foreground.read()
-        self.foreground = "/".join(value.value for value in observation)
-        return foreground.owned(observation)
+class PrivateInputFailure(RuntimeError):
+    """Only fixed fixture messages may leave a private input phase."""
 
 
 @contextmanager
-def japanese_session(sources, output, guard, parent, mode, *, progress=None):
-    if progress is None:
-        progress = ImeProgress()
-    with progress.at(ImeStage.SOURCE_READ):
+def private_step(message):
+    try:
+        yield
+    except PrivateInputFailure:
+        raise
+    except Exception:
+        raise PrivateInputFailure(message) from None
+
+
+@contextmanager
+def japanese_session(sources, output, guard, parent, mode):
+    with private_step("Could not prepare private input-source recovery."):
         original = {"selected": sources.selected(), "enabled": sources.enabled()}
         if parent not in original["enabled"] or mode not in original["enabled"]:
-            raise RuntimeError("Installed Japanese Romaji/Hiragana input source is required.")
-    # A recovery file is private and exists before any settings change. Delete
-    # it after exact readback; a failed recovery retains only its private files.
-    with progress.at(ImeStage.RECOVERY_PREPARE):
+            raise PrivateInputFailure("The Japanese Romaji/Hiragana input source is required.")
+        # Keep recovery private and write it before the first settings mutation.
         output.mkdir(mode=0o700)
         recovery = output / "original.json"
         with recovery.open("x") as handle:
             json.dump(original, handle)
     try:
-        with progress.at(ImeStage.SOURCE_SELECT):
-            progress.restoration = SourceRestoration.UNVERIFIED
+        with private_step("Could not select the Japanese fixture input source."):
             for source in (parent, mode):
                 if not original["enabled"][source]:
                     sources.checked(sources.enable, source)
@@ -243,17 +151,11 @@ def japanese_session(sources, output, guard, parent, mode, *, progress=None):
         yield
     finally:
         with guard.defer():
-            with progress.at(ImeStage.SOURCE_RESTORE):
-                try:
-                    # The pinned helper independently re-enumerates both selected and enabled sources.
-                    # Its stdout and exception can contain personal source identifiers.
-                    with redirect_stdout(io.StringIO()):
-                        sources.restore(original, output)
-                except Exception:
-                    progress.restoration = SourceRestoration.FAILED
-                    raise RuntimeError("Input-source restoration failed; inspect the private recovery record.") from None
-                progress.restoration = SourceRestoration.VERIFIED
-            with progress.at(ImeStage.RECOVERY_CLEANUP):
+            with private_step("Input-source restoration failed. Inspect the private recovery record."):
+                # The pinned helper independently verifies both selected and enabled sources.
+                with redirect_stdout(io.StringIO()):
+                    sources.restore(original, output)
+            with private_step("Could not remove the verified private input-source recovery record."):
                 (output / "restored.json").unlink()
                 recovery.unlink()
                 output.rmdir()
@@ -350,110 +252,22 @@ def clipboard_phase(binary, dimensions, candidate, parent):
     return _quiet_phase(binary, dimensions, candidate.cli, parent, "clipboard", prepare, edit)
 
 
-def _ax_true(mac, node, name):
-    import session
-
-    boolean = mac.cf.CFBooleanGetValue
-    boolean.restype, boolean.argtypes = ctypes.c_bool, [ctypes.c_void_p]
-    with session.retained(mac, mac.attr(node, name)) as value:
-        return bool(value and boolean(value))
-
-
-def _fixture_foreground(foreground, child, progress, observed_stage, activate_stage, guard):
-    from smoke import wait
-
-    progress.foreground = None
-    with progress.at(observed_stage):
-        owned = progress.observe_foreground(foreground)
-        initial = progress.foreground
-    if not owned:
-        with progress.at(activate_stage):
-            guard.check()
-            foreground.activate()
-        with progress.at(observed_stage):
-            wait(lambda: progress.observe_foreground(foreground),
-                 "the exact app owns foreground in AppKit and AX", child, timeout=5)
-    progress.foreground_checks[observed_stage.value] = {
-        "initial": initial, "verified": progress.foreground, "requestedActivation": not owned,
-    }
-
-
-def _fixture_event_route(mac, child, progress, foreground):
-    from mac_input_source import foreground_keys
-
-    foreground_keys(mac)
-    post = mac.post_key
-
-    def checked_post(pid, event):
-        if pid != child.pid or not progress.observe_foreground(foreground):
-            raise RuntimeError("Disposable Studio app lost foreground before a key")
-        post(pid, event)
-
-    mac.post_key = checked_post
-
-
-def _ime_editor_caret(mac, child, progress, selection, prefix, offset):
-    """Observe the post-switch editor before requesting changes to its focus or caret."""
+def _ime_editor_caret(mac, child, probe, prefix, offset):
     import session
     from smoke import TITLE, verify_focus, wait
     import studio_workspace as studio
 
-    with progress.at(ImeStage.EDITOR_ACQUIRE):
-        node = wait(lambda: mac.find(TITLE, studio.EDITOR, studio.ROLE),
-                    "the source editor in the fixture window", child, timeout=5)
+    node = wait(lambda: mac.find(TITLE, studio.EDITOR, studio.ROLE),
+                "the fixture source editor", child, timeout=5)
     with session.retained(mac, node) as editor:
-        with progress.at(ImeStage.EDITOR_VALUE):
-            wait(lambda: mac.text(editor, "AXValue") == prefix, "the fixture working draft", child, timeout=5)
-        with progress.at(ImeStage.EDITOR_FOCUS_REQUEST):
-            if not _ax_true(mac, editor, "AXFocused"):
-                mac.set(editor, "AXFocused", mac.true)
-        with progress.at(ImeStage.EDITOR_FOCUS_STATE):
-            wait(lambda: _ax_true(mac, editor, "AXFocused"), "the focused source node", child, timeout=5)
-        with progress.at(ImeStage.EDITOR_FOCUS_OWNER):
-            wait(lambda: verify_focus(mac, editor), "the application focus owner", child, timeout=5)
-        with progress.at(ImeStage.EDITOR_RANGE_READ):
-            current = selection.read(editor)
-        if current != [offset, 0]:
-            with progress.at(ImeStage.EDITOR_RANGE_REQUEST):
-                selection.set(editor, offset, 0)
-            with progress.at(ImeStage.EDITOR_RANGE_APPLIED):
-                wait(lambda: selection.read(editor) == [offset, 0], "the restored source caret", child, timeout=5)
-        with progress.at(ImeStage.EDITOR_SELECTION):
-            selection.expect(editor, "", offset, 0)
-
-
-def _ime_completion(mac, child, progress):
-    """Open one real Assistance offer with content-free failure stages."""
-    import session
-    from smoke import TITLE, find, wait
-
-    for stage, label in ((ImeStage.COMPLETION_MENU, "Assistance"),
-                         (ImeStage.COMPLETION_COMMAND, "Show completions")):
-        with progress.at(stage):
-            with session.retained(mac, wait(lambda: mac.find(TITLE, label), label, child)) as item:
-                mac.perform(item, "AXPress")
-
-    with progress.at(ImeStage.COMPLETION_LIST):
-        try:
-            wait(lambda: find(mac, "Completions"), "the native completion list", child)
-        except RuntimeError:
-            if child.poll() is None:
-                refusals = (
-                    (ImeStage.COMPLETION_CARET_NOT_VISIBLE,
-                     ("Place the caret in the visible source to open completions.",)),
-                    (ImeStage.COMPLETION_UNAVAILABLE,
-                     ("Completions are unavailable at this position.",
-                      "No completions at this position.",
-                      "The source editor is unavailable.")),
-                )
-                for stage, messages in refusals:
-                    if any(find(mac, message, "AXStaticText") for message in messages):
-                        with progress.at(stage):
-                            raise
-            raise
-    with progress.at(ImeStage.COMPLETION_MEMBER):
-        wait(lambda: find(mac, "Completions") and find(mac, "normalize"),
-             "the visible normalize completion", child)
+        wait(lambda: mac.text(editor, "AXValue") == prefix,
+             "the exact fixture working draft", child, timeout=5)
+        if not verify_focus(mac, editor):
+            mac.set(editor, "AXFocused", mac.true)
+        wait(lambda: verify_focus(mac, editor), "the fixture editor owns focus", child, timeout=5)
+        if probe.selection.read(editor) != [offset, 0]:
+            probe.selection.set(editor, offset, 0)
+        probe.selection.expect(editor, "", offset, 0)
 
 
 def _completion_option(mac, node, popup):
@@ -479,191 +293,140 @@ def _completion_option(mac, node, popup):
     return False
 
 
-def _completion_focus(mac, editor, popup):
+def _completion_input_owner(mac, editor, popup, *, allow_editor=False):
     import session
-    from smoke import TITLE
 
     equal = mac.cf.CFEqual
     equal.restype, equal.argtypes = ctypes.c_bool, [ctypes.c_void_p, ctypes.c_void_p]
     with session.retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as focused:
-        if not focused:
-            return CompletionFocus.MISSING
-        if editor and equal(focused, editor):
-            return CompletionFocus.EDITOR
-        if popup and equal(focused, popup):
-            return CompletionFocus.LIST
-        # The pinned GPUI editor's popup only publishes its active option as
-        # AX focus when the exact source editor still owns native keyboard focus.
-        if _completion_option(mac, focused, popup):
-            return CompletionFocus.OPTION
-        if mac.text(focused, "AXRole") in ("AXMenu", "AXMenuItem"):
-            return CompletionFocus.MENU
-        with session.retained(mac, mac.find(TITLE, "Assistance")) as toolbar:
-            if toolbar and equal(focused, toolbar):
-                return CompletionFocus.MENU
-        return CompletionFocus.OTHER
+        # GPUIO only exposes this active option as AX focus while the exact
+        # source editor owns native keyboard focus. The list must be this offer.
+        return bool(focused and editor and (
+            (allow_editor and equal(focused, editor)) or _completion_option(mac, focused, popup)
+        ))
 
 
-def ime_phase(binary, dimensions, cli, parent, *, progress=None):
+def ime_phase(binary, dimensions, cli, parent):
     """Check that native marked text retires a visible offer in an unrecorded app."""
     from mac_input_source import MODE, PARENT, Sources
     import session
-    from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
+    from smoke import COMMAND, KEY_ESCAPE, KEY_Q, TITLE, find, wait
     import studio_analysis as analysis
     import studio_assistance as assistance
     import studio_completion_lease as lease
     import studio_files as files
-    import studio_workspace as studio
     from studio_fixture_foreground import OwnedFixtureForeground
+    import studio_workspace as studio
     from test_macos_text_selection import utf16
 
-    if progress is None:
-        progress = ImeProgress()
-
     def edit(mac, child, _output, width, workspace, guard):
-        with progress.at(ImeStage.PROJECT_OPEN):
+        with private_step("Could not prepare the checked Studio IME source."):
             assistance.open_project(mac, child, width, workspace)
-        with progress.at(ImeStage.PROJECT_CHECK):
             wait(lambda: find(mac, analysis.CHECKED_EMPTY), "the disposable checked project", child)
-        with progress.at(ImeStage.EDITOR_READY):
             prefix = assistance.PREFIX
             start = assistance.ENTRY.index("normalize")
             offset = utf16(prefix[:start])
+            marked_value = prefix[:start] + "に" + prefix[start:]
             files.editor_text(mac, prefix)
             probe = lease.Probe(mac, child)
-            probe.settle(prefix, offset, focus=True)
-        with progress.at(ImeStage.EDITOR_OWNER):
-            foreground = OwnedFixtureForeground(mac, child, binary, TITLE)
-        _fixture_foreground(foreground, child, progress, ImeStage.FOREGROUND_BEFORE_SWITCH,
-                            ImeStage.ACTIVATE_BEFORE_SWITCH, guard)
-        with progress.at(ImeStage.SOURCE_READ):
-            samples = Sources(mac)
-        post_key = mac.post_key
-        marked_value = prefix[:start] + "に" + prefix[start:]
-
-        def marked():
-            return find(mac, "Composing text", "AXStaticText") and source_equals(marked_value)
+            _ime_editor_caret(mac, child, probe, prefix, offset)
 
         def source_equals(text):
             return session.field_equals(mac, studio.EDITOR, studio.ROLE, text)
 
-        def owns_foreground():
-            return progress.observe_foreground(foreground)
+        def editor_focused():
+            return session.focused(mac, studio.EDITOR, studio.ROLE)
 
-        def completion_focus(editor):
-            with session.retained(mac, mac.find(TITLE, "Completions", "AXList")) as popup:
-                progress.completion_focus = _completion_focus(mac, editor, popup)
-            return progress.completion_focus
+        def marked():
+            return find(mac, "Composing text", "AXStaticText") and source_equals(marked_value)
 
+        def completion_owner(*, allow_editor=False):
+            with (session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as editor,
+                  session.retained(mac, mac.find(TITLE, "Completions", "AXList")) as popup):
+                return _completion_input_owner(mac, editor, popup, allow_editor=allow_editor)
+
+        with private_step("Could not acquire the exact Studio fixture before switching input sources."):
+            foreground = OwnedFixtureForeground(mac, child, binary, TITLE)
+            foreground.acquire()
+            samples = Sources(mac)
         try:
             name = "x".join(map(str, dimensions))
-            with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE,
-                                  progress=progress):
-                _fixture_foreground(foreground, child, progress, ImeStage.EDITOR_FOREGROUND,
-                                    ImeStage.ACTIVATE_AFTER_SWITCH, guard)
-                with progress.at(ImeStage.INPUT_ROUTE):
-                    _fixture_event_route(mac, child, progress, foreground)
-                _ime_editor_caret(mac, child, progress, probe.selection, prefix, offset)
-                _ime_completion(mac, child, progress)
-                with progress.at(ImeStage.COMPLETION_EDITOR):
-                    node = wait(lambda: mac.find(TITLE, studio.EDITOR, studio.ROLE),
-                                "the current source editor after the visible offer", child, timeout=5)
-                with session.retained(mac, node) as editor:
-                    with progress.at(ImeStage.COMPLETION_FOREGROUND):
-                        assert owns_foreground()
-                    with progress.at(ImeStage.COMPLETION_FOCUS):
-                        wait(lambda: completion_focus(editor) is CompletionFocus.OPTION,
-                             "the checked native completion option owns accessibility focus", child, timeout=5)
-                    with progress.at(ImeStage.COMPLETION_RANGE):
-                        probe.selection.expect(editor, "", offset, 0)
-                        assert mac.text(editor, "AXValue") == prefix
-                    with progress.at(ImeStage.COMPLETION_MEMBER):
-                        with (session.retained(mac, mac.find(TITLE, "Completions", "AXList")) as popup,
+            with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE):
+                with private_step("Could not restore the fixture editor and caret after switching input sources."):
+                    foreground.acquire()
+                    _ime_editor_caret(mac, child, probe, prefix, offset)
+                with foreground.key_route():
+                    with private_step("Could not verify the visible completion and its source input owner."):
+                        probe.present("normalize", menu=True)
+                        wait(completion_owner, "the checked native completion option owns accessibility focus",
+                             child, timeout=5)
+                        with (session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as editor,
+                              session.retained(mac, mac.find(TITLE, "Completions", "AXList")) as popup,
                               session.retained(mac, mac.find(TITLE, "normalize", "AXStaticText")) as member):
-                            assert _completion_option(mac, member, popup)
-                    with progress.at(ImeStage.SOURCE_BEFORE_MARK):
-                        assert samples.selected() == MODE
-                    with progress.at(ImeStage.COMPLETION_FOCUS):
-                        assert completion_focus(editor) is CompletionFocus.OPTION
-                        progress.mark_target = progress.completion_focus
-                try:
-                    with progress.at(ImeStage.MARKED_TEXT):
-                        guard.check()
-                        mac.key(45)
-                        # The first key may already retire the popup; either
-                        # the checked option or the same editor must own input.
-                        with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
-                            assert editor and completion_focus(editor) in (
-                                CompletionFocus.OPTION, CompletionFocus.EDITOR,
-                            )
-                        guard.check()
-                        mac.key(34)
-                        wait(marked, "genuine native Japanese marked text", child, timeout=6)
-                    with progress.at(ImeStage.MARKED_OWNERSHIP):
+                            assert editor and _completion_option(mac, member, popup)
+                            probe.selection.expect(editor, "", offset, 0)
+                            assert mac.text(editor, "AXValue") == prefix
+                        assert samples.selected() == MODE and completion_owner()
+                    with private_step("Native marked text did not retire the completion while retaining editor input."):
+                        try:
+                            guard.check()
+                            mac.key(45)
+                            # The first key can already retire the list.
+                            assert completion_owner(allow_editor=True)
+                            guard.check()
+                            mac.key(34)
+                            wait(marked, "genuine native Japanese marked text", child, timeout=6)
+                            probe.dismissed()
+                            assert editor_focused()
+                            mac.key(studio.SPACE, lease.CONTROL)
+                            assert marked() and samples.selected() == MODE and editor_focused()
+                            probe.dismissed()
+                            mac.key(studio.RETURN)
+                        finally:
+                            with guard.defer():
+                                for _ in range(3):
+                                    if child.poll() is not None or not foreground.owns_foreground() or not editor_focused():
+                                        break
+                                    mac.key(KEY_ESCAPE)
+                    with private_step("Could not restore the exact synthetic editor draft."):
+                        wait(lambda: source_equals(prefix) or source_equals(marked_value),
+                             "only an expected disposition of the synthetic marked text", child, timeout=5)
+                        if source_equals(marked_value):
+                            assert editor_focused()
+                            mac.key(studio.UNDO, COMMAND)
+                        wait(lambda: source_equals(prefix), "the restored synthetic editor bytes", child)
                         probe.dismissed()
-                        assert session.focused(mac, studio.EDITOR, studio.ROLE)
-                        mac.key(studio.SPACE, lease.CONTROL)
-                    with progress.at(ImeStage.SOURCE_WHILE_MARKED):
-                        assert samples.selected() == MODE
-                    with progress.at(ImeStage.MARKED_OWNERSHIP):
-                        assert marked() and session.focused(mac, studio.EDITOR, studio.ROLE)
-                        probe.dismissed()
-                    with progress.at(ImeStage.COMPOSITION_FINISH):
-                        assert session.focused(mac, studio.EDITOR, studio.ROLE)
-                        mac.key(studio.RETURN)
-                finally:
-                    with guard.defer(), progress.at(ImeStage.COMPOSITION_DISMISS):
-                        for _ in range(3):
-                            if (child.poll() is not None or not owns_foreground()
-                                    or not session.focused(mac, studio.EDITOR, studio.ROLE)):
-                                break
-                            mac.key(KEY_ESCAPE)
-                with progress.at(ImeStage.EDITOR_RESTORE):
-                    wait(lambda: source_equals(prefix) or source_equals(marked_value),
-                         "only an expected disposition of the synthetic marked text", child, timeout=5)
-                    if source_equals(marked_value):
-                        assert session.focused(mac, studio.EDITOR, studio.ROLE)
-                        mac.key(studio.UNDO, COMMAND)
-                    wait(lambda: source_equals(prefix), "the restored synthetic editor bytes", child)
-                    probe.dismissed()
-            _fixture_foreground(foreground, child, progress, ImeStage.FOREGROUND_AFTER_RESTORE,
-                                ImeStage.ACTIVATE_AFTER_RESTORE, guard)
+            with private_step("Could not reacquire the Studio fixture after restoring input sources."):
+                foreground.acquire()
         finally:
-            with guard.defer(), progress.at(ImeStage.SOURCE_CLOSE):
-                mac.post_key = post_key
+            with guard.defer():
                 samples.close()
-        with progress.at(ImeStage.SAVED_BYTES):
+        with private_step("The fixture did not preserve its saved source bytes."):
             assert (workspace / analysis.ENTRY).read_bytes() == assistance.ENTRY.encode()
         return {"status": "marked text retained native ownership", "sourceRestored": True,
                 "visibleOfferRetired": True, "acceptedCompletionWhileMarked": False}
 
-    return _quiet_phase(binary, dimensions, cli, parent, "IME", assistance.fixture, edit, progress=progress)
+    def quit_key(mac, child):
+        foreground = OwnedFixtureForeground(mac, child, binary, TITLE)
+        with foreground.key_route():
+            mac.key(KEY_Q, COMMAND)
+
+    return _quiet_phase(binary, dimensions, cli, parent, "IME", assistance.fixture, edit, quit_key=quit_key)
 
 
-def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, progress=None):
+def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, quit_key=None):
     import library
     import session
-    from smoke import COMMAND, KEY_Q, TITLE
+    from smoke import COMMAND, KEY_Q
     import studio_analysis as analysis
     from test_gallery_desktop_macos import panel_key
 
-    def at(stage):
-        return progress.at(stage) if progress is not None else nullcontext()
-
     def finish(mac, child, _output):
-        with at(ImeStage.FIXTURE_QUIT):
-            if progress is None:
+        with private_step("Could not close the disposable Studio input fixture."):
+            if quit_key is None:
                 panel_key(mac, KEY_Q, COMMAND)
             else:
-                from studio_fixture_foreground import OwnedFixtureForeground
-
-                foreground = OwnedFixtureForeground(mac, child, binary, TITLE)
-                initial_post = mac.post_key
-                try:
-                    _fixture_event_route(mac, child, progress, foreground)
-                    mac.key(KEY_Q, COMMAND)
-                finally:
-                    mac.post_key = initial_post
+                quit_key(mac, child)
             deadline = monotonic() + 8
             while child.poll() is None:
                 if session.enabled_button(mac, "Quit OChat"):
@@ -673,33 +436,22 @@ def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, progre
                     raise RuntimeError("Disposable input app did not acknowledge Quit.")
                 sleep(.05)
 
-    try:
-        with (
-            open(devnull, "w") as silent,
-            redirect_stdout(silent),
-            redirect_stderr(silent),
-            controlled_interrupts() as guard,
-            ExitStack() as resources,
-        ):
-            try:
-                with at(ImeStage.FIXTURE_RUN):
-                    temporary = resources.enter_context(TemporaryDirectory(dir=parent, prefix=".input-"))
-                    endpoint, arrivals = resources.enter_context(session.serving())
-                    result = analysis.drive(binary, Path(temporary) / "native", dimensions,
-                                            endpoint, arrivals, cli=cli, prepare_fixture=prepare,
-                                            exercise_studio=lambda *args: edit(*args, guard),
-                                            finish=finish, capture_evidence=False, cleanup=guard.defer)
-            finally:
-                with guard.defer(), at(ImeStage.FIXTURE_TEARDOWN):
-                    resources.close()
-            return result["native_interactions"]
-    except BaseException as error:
-        if progress is not None:
-            message = progress.failure_message()
-            if isinstance(error, SystemExit) and error.code in (129, 130, 143):
-                print(message, file=sys.stderr, flush=True)
-                raise SystemExit(error.code) from None
-            raise SystemExit(message) from None
-        if isinstance(error, Exception):
-            raise RuntimeError(f"Disposable {name} exercise failed.") from None
-        raise
+    with (
+        private_step(f"Disposable {name} exercise failed."),
+        open(devnull, "w") as silent,
+        redirect_stdout(silent),
+        redirect_stderr(silent),
+        controlled_interrupts() as guard,
+        ExitStack() as resources,
+    ):
+        try:
+            temporary = resources.enter_context(TemporaryDirectory(dir=parent, prefix=".input-"))
+            endpoint, arrivals = resources.enter_context(session.serving())
+            result = analysis.drive(binary, Path(temporary) / "native", dimensions,
+                                    endpoint, arrivals, cli=cli, prepare_fixture=prepare,
+                                    exercise_studio=lambda *args: edit(*args, guard),
+                                    finish=finish, capture_evidence=False, cleanup=guard.defer)
+        finally:
+            with guard.defer():
+                resources.close()
+        return result["native_interactions"]

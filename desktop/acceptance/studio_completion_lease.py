@@ -50,10 +50,15 @@ class Probe:
                  "the current exact source caret", self.child)
             return self.selection.expect(node, "", offset, 0)["range_utf16"]
 
-    def present(self, label, *, detail=None):
+    def present(self, label, *, detail=None, menu=False):
         from test_gallery_desktop_macos import panel_key
 
-        panel_key(self.mac, studio.SPACE, CONTROL)
+        if menu:
+            for control in ("Assistance", "Show completions"):
+                with session.retained(self.mac, self.mac.wait_find(TITLE, control)) as node:
+                    self.mac.perform(node, "AXPress")
+        else:
+            panel_key(self.mac, studio.SPACE, CONTROL)
         wait(lambda: find(self.mac, "Completions") and find(self.mac, label),
              f"the real {label} completion offer", self.child)
         if detail:

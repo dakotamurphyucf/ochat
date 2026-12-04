@@ -2,23 +2,9 @@
 
 from contextlib import contextmanager
 import ctypes as C
-from enum import Enum
 import os
 
 from smoke import wait
-
-
-class WorkspaceOwner(Enum):
-    OWNED = "owned"
-    OTHER = "other"
-    UNAVAILABLE = "unavailable"
-
-
-class AXFrontmost(Enum):
-    TRUE = "true"
-    FALSE = "false"
-    ABSENT = "absent"
-    UNAVAILABLE = "unavailable"
 
 
 class Workspace:
@@ -53,23 +39,6 @@ class Workspace:
             return self.call(frontmost, "processIdentifier", result=C.c_int) if frontmost else None
 
 
-def ax_frontmost(mac):
-    attribute = mac.string("AXFrontmost")
-    value = C.c_void_p()
-    try:
-        status = mac.copy(mac.app, attribute, C.byref(value))
-        # AXError.h: kAXErrorAttributeUnsupported and kAXErrorNoValue.
-        if status in (-25205, -25212) or status == 0 and not value.value:
-            return AXFrontmost.ABSENT
-        if status != 0 or value.value not in (mac.true, C.c_void_p.in_dll(mac.cf, "kCFBooleanFalse").value):
-            return AXFrontmost.UNAVAILABLE
-        return AXFrontmost.TRUE if value.value == mac.true else AXFrontmost.FALSE
-    finally:
-        if value.value:
-            mac.release(value.value)
-        mac.release(attribute)
-
-
 class OwnedFixtureForeground:
     def __init__(self, mac, child, binary, title):
         self.mac = mac
@@ -101,18 +70,43 @@ class OwnedFixtureForeground:
         if proc(self.child.pid, path, len(path)) <= 0 or os.fsdecode(path.value) != str(self.binary.resolve(strict=True)):
             raise RuntimeError("The live child is not the sealed app executable")
 
-    def read(self):
+    def owns_foreground(self):
         self._require_child()
-        pid = self.workspace.frontmost_pid(self.mac.cf)
-        owner = (WorkspaceOwner.UNAVAILABLE if not pid or pid < 0 else
-                 WorkspaceOwner.OWNED if pid == self.child.pid else WorkspaceOwner.OTHER)
-        return owner, ax_frontmost(self.mac)
+        if self.workspace.frontmost_pid(self.mac.cf) != self.child.pid:
+            return False
+        value = self.mac.attr(self.mac.app, "AXFrontmost")
+        try:
+            return value == self.mac.true
+        finally:
+            if value:
+                self.mac.release(value)
 
-    @staticmethod
-    def owned(observation):
-        return observation == (WorkspaceOwner.OWNED, AXFrontmost.TRUE)
+    def acquire(self):
+        if not self.owns_foreground():
+            self._activate()
+            wait(self.owns_foreground, "the exact app owns foreground in AppKit and AX",
+                 self.child, timeout=5)
 
-    def activate(self):
+    @contextmanager
+    def key_route(self):
+        from mac_input_source import foreground_keys
+
+        original = self.mac.post_key
+        try:
+            foreground_keys(self.mac)
+            post = self.mac.post_key
+
+            def checked_post(pid, event):
+                if pid != self.child.pid or not self.owns_foreground():
+                    raise RuntimeError("Disposable Studio app lost foreground before a key")
+                post(pid, event)
+
+            self.mac.post_key = checked_post
+            yield
+        finally:
+            self.mac.post_key = original
+
+    def _activate(self):
         import session
 
         self._require_executable()
