@@ -34,6 +34,7 @@ def terminal(alpha, beta, offer, beta_offer, frontier):
                   if row["session"]["spec"]["display_name"] == COLLISION)
     beta_row, = (row for row in beta["sessions"]
                  if row["session"]["spec"]["display_name"] == COLLISION)
+    primary, other = alpha_row["session"], beta_row["session"]
     created, = (row for row in beta["sessions"] if row is not beta_row)
     assert created["creator"] == PRINCIPAL and not created["events"]
     selected = created["session"]
@@ -42,7 +43,6 @@ def terminal(alpha, beta, offer, beta_offer, frontier):
     assert selected["spec"]["display_name"] == SWITCHED_SESSION
     assert all(selected["spec"][field] == other["spec"][field]
                for field in ("prompt", "workspace"))
-    primary, other = alpha_row["session"], beta_row["session"]
     seeded_rows = [row for row in alpha["sessions"] if row is not alpha_row]
     assert len(frontier["created"]) == len(set(frontier["created"])) == len(seeded_rows) == 21
     assert {row["session"]["id"] for row in seeded_rows} == set(frontier["created"])
@@ -218,16 +218,26 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             press(mac, child, "Cancel")
             wait(lambda: session.focused(mac, "Workspace: library.secondary", "AXButton"),
                  "Cancel restores the exact selected workspace control")
-            in_sidebar(mac, child, "Go back")
-            wait(lambda: session.field_equals(mac, field, "AXTextField", "retain this search")
-                 and current_filter("Archived"),
+            if size[0] <= 660:
+                press(mac, child, "Close")
+                wait(lambda: not session.find(mac, "Close", "AXButton"),
+                     "the compact drawer closes before using the toolbar history")
+
+            def previous_catalog():
+                return (session.field_equals(mac, "Runtime host", "AXPopUpButton", BETA)
+                        and session.field_equals(mac, field, "AXTextField", "retain this search")
+                        and current_filter("Archived"))
+
+            press(mac, child, "Go back")
+            wait(previous_catalog,
                  "Back restores the previous named Library filter and query")
-            in_sidebar(mac, child, "Go forward")
-            wait(lambda: session.field_equals(mac, field, "AXTextField", "")
+            press(mac, child, "Go forward")
+            wait(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", BETA)
+                 and session.field_equals(mac, field, "AXTextField", "")
                  and current_filter("All") and contains("library.secondary"),
                  "Forward restores the empty selected workspace and cleared query")
-            in_sidebar(mac, child, "Go back")
-            wait(lambda: session.field_equals(mac, field, "AXTextField", "retain this search"),
+            press(mac, child, "Go back")
+            wait(previous_catalog,
                  "return to exact named scope before continuing the established workflow")
             # Reset the ordinary filter/string before re-opening the existing Beta session.
             press(mac, child, "All")
