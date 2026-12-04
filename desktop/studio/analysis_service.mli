@@ -71,10 +71,7 @@ module Workspace : sig
   (** Bind current root-relative working-copy members to the canonical source
       IDs in this authorized capture. The capture may also contain dependencies
       with the same path. [source_id] is the selected workspace's projection. *)
-  val project
-    :  A.Source.t list
-    -> source_id:(string -> Chatml_source.Id.t option)
-    -> t
+  val project : A.Source.t list -> source_id:(string -> Chatml_source.Id.t option) -> t
 
   val document : A.Source.t -> member:string -> t
   val source : t -> member:string -> A.Source.t option
