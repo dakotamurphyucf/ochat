@@ -13,8 +13,8 @@ import studio_analysis as analysis
 import studio_files as files
 import studio_testing_dock as testing
 import studio_workspace as studio
-from qualification import BINARY, REPO, digest, extract, write_json
-from smoke import COMMAND, KEY_ESCAPE, TITLE, wait
+from qualification import BINARY, FIXTURE_CLI, REPO, digest, extract, verified_fixture, write_json
+from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
 
 CONTROL, TAB, F12, DOWN = 1 << 18, 48, 111, 125
 ENTRY = ("(* é 😀 *)\r\n"
@@ -42,7 +42,26 @@ def fixture(output, *, testing_dock=False):
     return workspace, policy
 
 
-def exercise(mac, child, output, width, workspace, *, ime=False, testing_dock=False):
+def open_project(mac, child, width, workspace):
+    compact = width <= 510
+    studio.enter_studio(mac, child)
+    studio.reopen_explorer(mac, child, compact=compact)
+    library.choose(mac, child, "Source root", "Root 1")
+    if compact:
+        files.close_pane(mac, child, "Explorer", "Toggle Explorer")
+    files.open_local(mac, child, workspace)
+    studio.reopen_explorer(mac, child, compact=compact)
+    library.press(mac, child, "Select Project chatml.project.json")
+    if compact and find(mac, "Hide Explorer", "AXButton"):
+        files.close_pane(mac, child, "Explorer", "Toggle Explorer")
+    studio.reopen_explorer(mac, child, compact=compact)
+    library.press(mac, child, "Browse folder src")
+    library.press(mac, child, f"Open {analysis.ENTRY}")
+    studio.expect_editor(mac, child, ENTRY)
+    library.press(mac, child, "Open developer panel")
+
+
+def exercise_assistance(mac, child, output, width, workspace, *, ime):
     from test_canvas import screenshot
     from test_gallery import GalleryMouse, element_rect
     from test_gallery_desktop_macos import panel_key
@@ -93,21 +112,6 @@ def exercise(mac, child, output, width, workspace, *, ime=False, testing_dock=Fa
     def expect_editor_focus():
         wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE), "native editor focus", child)
 
-    studio.enter_studio(mac, child)
-    studio.reopen_explorer(mac, child, compact=compact)
-    library.choose(mac, child, "Source root", "Root 1")
-    if compact:
-        files.close_pane(mac, child, "Explorer", "Toggle Explorer")
-    files.open_local(mac, child, workspace)
-    studio.reopen_explorer(mac, child, compact=compact)
-    library.press(mac, child, "Select Project chatml.project.json")
-    if compact and belongs("Hide Explorer", "AXButton"):
-        files.close_pane(mac, child, "Explorer", "Toggle Explorer")
-    studio.reopen_explorer(mac, child, compact=compact)
-    library.press(mac, child, "Browse folder src")
-    library.press(mac, child, f"Open {analysis.ENTRY}")
-    expect_editor(ENTRY)
-    library.press(mac, child, "Open developer panel")
     wait(lambda: belongs(analysis.CHECKED_EMPTY), "clean selected Project", child)
 
     start = utf16(ENTRY[:ENTRY.index("normalize")])
@@ -144,19 +148,20 @@ def exercise(mac, child, output, width, workspace, *, ime=False, testing_dock=Fa
     symbol_point = point_at(start + 3)
     mouse.check_owner(symbol_point)
     mouse.send(5, symbol_point)
-    wait(lambda: belongs("json -> string", contains=True), "checked pointer hover", child)
+    hover_type = "fun(json) -> string"
+    wait(lambda: belongs(hover_type, contains=True), "checked pointer hover", child)
     screenshot(mac, output / "hover.png", title=TITLE)
-    x, y, card_width, card_height = geometry("json -> string", contains=True)
+    x, y, card_width, card_height = geometry(hover_type, contains=True)
     panel_point = x + min(12, card_width / 2), y + card_height / 2
     for step in range(1, 7):
         target = tuple(a + (b - a) * step / 6 for a, b in zip(symbol_point, panel_point))
         mouse.send(5, target)
         sleep(.038)
-    assert belongs("json -> string", contains=True), "hover disappeared entering its panel"
+    assert belongs(hover_type, contains=True), "hover disappeared entering its panel"
     expect_editor_focus()
     selected("", start + 3, 0)
     panel_key(mac, KEY_ESCAPE)
-    wait(lambda: not belongs("json -> string", contains=True), "dismissed hover", child)
+    wait(lambda: not belongs(hover_type, contains=True), "dismissed hover", child)
 
     menu("Show symbol info")
     wait(lambda: belongs("Definition", "AXButton") and belongs("References", "AXButton"),
@@ -268,15 +273,29 @@ def exercise(mac, child, output, width, workspace, *, ime=False, testing_dock=Fa
     selected("", approximate_caret, 0)
     assert (workspace / analysis.DOCUMENT).read_bytes() == DEPENDENCY.encode("utf-8")
     assert (workspace / analysis.HELPERS).read_bytes() == HELPERS.encode("utf-8")
-    evidence = {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
-                "symbol": "checked details and both focused actions", "references": "focused admitted rows",
-                "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",
-                "destination_refused": destination_result,
-                "ime": ime_result, "source_unchanged": True}
-    if testing_dock:
-        write_json(output / "assistance.json", evidence)
+    return {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
+            "hover_signature": hover_type,
+            "symbol": "checked details and both focused actions", "references": "focused admitted rows",
+            "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",
+            "destination_refused": destination_result, "ime": ime_result, "source_unchanged": True}
+
+
+def exercise(mac, child, output, width, workspace, *, ime, testing_dock, testing_only):
+    open_project(mac, child, width, workspace)
+    evidence = {}
+    if testing_dock or testing_only:
         evidence["testing"] = testing.exercise(mac, child, output, width, workspace, analysis.ENTRY, ENTRY)
-    return evidence
+        write_json(output / "testing.json", evidence["testing"])
+        if testing_only:
+            return {**evidence, "ime": {"status": "untested"}}
+        library.activate(mac, "Problems", studio.TAB_ROLE)
+        files.editor_text(mac, ENTRY)
+        studio.expect_editor(mac, child, ENTRY)
+    assistance = exercise_assistance(mac, child, output, width, workspace, ime=ime)
+    if testing_dock:
+        write_json(output / "assistance.json", assistance)
+        return {**assistance, **evidence}
+    return assistance
 
 
 def main():
@@ -285,27 +304,44 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--embedded-cli", type=session.embedded_cli_path)
     parser.add_argument("--size", action="append")
-    parser.add_argument("--testing-dock", action="store_true",
-                        help="also exercise the installed Testing dock in this Studio workspace")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--testing-dock", action="store_true",
+                          help="exercise Testing then assistance in the same Studio workspace")
+    scenario.add_argument("--testing-only", action="store_true",
+                          help="exercise only Testing in the same admitted Studio workspace")
     parser.add_argument("--ime", action="store_true",
                         help="explicitly allow temporary OS input-source changes for the IME check")
     args = parser.parse_args()
-    if args.testing_dock and args.embedded_cli is None:
-        parser.error("--testing-dock requires the packaged candidate's --embedded-cli")
+    testing_requested = args.testing_dock or args.testing_only
+    if testing_requested and args.embedded_cli is None:
+        parser.error("Testing qualification requires the packaged candidate's --embedded-cli")
+    if args.testing_only and args.ime:
+        parser.error("--ime requires the assistance scenario")
+    package = args.package.resolve()
     output = args.output.resolve()
     output.mkdir(mode=0o700)
-    manifest = extract(args.package.resolve(), output / "extracted")
+    manifest = extract(package, output / "extracted")
     app = output / "extracted" / BINARY
     cli = args.embedded_cli or REPO / "_build/default/bin/main.exe"
+    if testing_requested:
+        if manifest.get("sourceClean") is not True:
+            raise ValueError("Testing qualification requires a clean package source revision")
+        cli = verified_fixture(package, manifest, "fixtureCli", FIXTURE_CLI)
+        if args.embedded_cli != cli:
+            parser.error("--embedded-cli must identify the package's verified fixture/ochat")
+        from test_agent_chat import Mac
+
+        Mac.require_accessibility()
     results = []
-    sizes = args.size or (["1280x800", "390x760"] if args.testing_dock else ["1440x900", "390x760"])
+    sizes = args.size or (["1280x800", "390x760"] if testing_requested else ["1440x900", "390x760"])
     for size in sizes:
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
             result = analysis.drive(app, output / size, dimensions, endpoint, arrivals, cli=cli,
-                                    prepare_fixture=partial(fixture, testing_dock=args.testing_dock),
+                                    prepare_fixture=partial(fixture, testing_dock=testing_requested),
                                     exercise_studio=partial(exercise, ime=args.ime,
-                                                            testing_dock=args.testing_dock))
+                                                            testing_dock=args.testing_dock,
+                                                            testing_only=args.testing_only))
             results.append({name: result[name] for name in (
                 "requested", "actual", "provider_calls", "native_interactions")})
     receipt = {"package": manifest, "binary_sha256": digest(app), "results": results}

@@ -98,10 +98,10 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
             assert action_w >= 24 and action_h >= 24, (label, action_w, action_h)
             assert x <= left and y <= top and left + action_w <= x + w and top + action_h <= y + h, label
 
-    # Keep the real Studio workspace and Conversation origin from the assistance run.
-    assert selected(mac, "Problems") and not find(mac, "Run check", "AXButton")
+    # Keep the real Studio workspace and Conversation origin from the shared setup.
+    wait(lambda: selected(mac, "Problems") and not find(mac, "Run check", "AXButton"),
+         "ordinary Studio opens on Problems", child)
     assert session.enabled_button(mac, origin)
-    library.activate(mac, member, studio.TAB_ROLE)
     studio.expect_editor(mac, child, saved_text)
     files.editor_text(mac, draft)
     with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
@@ -182,6 +182,7 @@ def exercise(mac, child, output, width, workspace, member, saved_text):
     assert session.enabled_button(mac, origin) and result_id() == check_id
     expect_draft()
     checkpoint("explicit-openers", mode="Fixture", focus_restored=True, origin=origin)
+    snapshot("fixture-ready", mode="Fixture", capture=basis, previous_check=check_id)
 
     press("Run fixture")
 
