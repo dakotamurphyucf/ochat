@@ -433,6 +433,12 @@ let analyze t ~actor ~connection request =
 
 let prefix t ~actor ~connection request =
   let expected = Analysis.Prefix.Request.context request in
+  let configured_member_prefix =
+    Option.exists (Connection_context.authoring_negotiation connection) ~f:(fun lease ->
+      Connection_context.Authoring_negotiation.selected
+        lease
+        P.Authoring.Features.configured_exports)
+  in
   let final_check = ref (fun () -> Ok ()) in
   let remaining = ref (Prefix.Limits.max_host_work_steps t.prefix_limits) in
   let result =
@@ -467,6 +473,7 @@ let prefix t ~actor ~connection request =
               ~project_metadata:t.project_metadata
               ~project_build_limits:t.project_build_limits
               ~limits:t.prefix_limits
+              ~configured_member_prefix
               request
               ~checkpoint:charge
           in

@@ -473,7 +473,10 @@ module Prefix : sig
 end
 
 (** One bounded authoring-only pass over the original admitted inventory, then
-    at most one exact parser-witnessed prefix revision and graph check. Only
+    one exact parser-witnessed prefix revision and graph check. If configured
+    member completion is enabled, a rejected member fragment at the actual
+    caret can use the immediately preceding parser-witnessed boundary within
+    the same work budget. Only
     implementation [program_stmts] can yield provisional facts. Incomplete
     companion interfaces and metadata sources return Unavailable; whole-file
     [analyze] remains authoritative for diagnostics and completed interfaces.
@@ -482,7 +485,8 @@ end
     No executable checked/linked artifact or mutable inference data escapes.
     One work ledger covers detection, revision, check and publication. *)
 val analyze_prefix
-  :  Prepared.t
+  :  ?configured_member_prefix:bool
+  -> Prepared.t
   -> source:Captured.Id.t
   -> cursor_byte:int
   -> contract:Contract.t

@@ -135,6 +135,7 @@ let run
       ~capture
       ~full_source
       ~compiled_cursor_byte
+      ~configured_member_prefix
       ~authored_request
       ~document
       ~final_check_now
@@ -156,6 +157,7 @@ let run
   let policy = owner.Owner.analysis_policy in
   let%bind result =
     Compiler.analyze_prepared_prefix_with_contract_and_policy
+      ~configured_member_prefix
       prepared
       ~source:(Captured.id full_source)
       ~cursor_byte:compiled_cursor_byte
@@ -194,7 +196,15 @@ let run
     Ok { response; provisional_after = Some after; final_check_now }
 ;;
 
-let project owner current ~env ~build_limits ~request ~checkpoint =
+let project
+      owner
+      current
+      ~env
+      ~build_limits
+      ~configured_member_prefix
+      ~request
+      ~checkpoint
+  =
   let open Result.Let_syntax in
   let%bind inputs = Owner.Current.project_inputs current ~checkpoint in
   let%bind overlay =
@@ -247,6 +257,7 @@ let project owner current ~env ~build_limits ~request ~checkpoint =
       ~capture
       ~full_source
       ~compiled_cursor_byte:(A.Prefix.Request.cursor_byte request)
+      ~configured_member_prefix
       ~authored_request:None
       ~document:None
       ~final_check_now:(fun () -> Ok ())
@@ -279,6 +290,7 @@ let document
       ~project_metadata
       ~build_limits
       ~limits
+      ~configured_member_prefix
       ~request
       ~script_id
       ~checkpoint
@@ -531,6 +543,7 @@ let document
                      ~capture
                      ~full_source
                      ~compiled_cursor_byte
+                     ~configured_member_prefix
                      ~authored_request:(Some authored_request)
                      ~document:(Some document)
                      ~final_check_now
@@ -547,6 +560,7 @@ let prepare
       ~project_metadata
       ~project_build_limits
       ~limits
+      ~configured_member_prefix
       request
       ~checkpoint
   =
@@ -560,7 +574,14 @@ let prepare
   else (
     match A.Prefix.Request.target request, Owner.Current.basis current with
     | A.Target.Project, Owner.Current.Project ->
-      project owner current ~env ~build_limits:project_build_limits ~request ~checkpoint
+      project
+        owner
+        current
+        ~env
+        ~build_limits:project_build_limits
+        ~configured_member_prefix
+        ~request
+        ~checkpoint
     | Selected_script script_id, Document ->
       document
         owner
@@ -572,6 +593,7 @@ let prepare
         ~project_metadata
         ~build_limits:project_build_limits
         ~limits
+        ~configured_member_prefix
         ~request
         ~script_id
         ~checkpoint
