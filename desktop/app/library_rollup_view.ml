@@ -60,9 +60,9 @@ let attention_control ~compact ~resources value on_click =
 
 let filters t (model : Rollup.presentation) =
   let running, waiting =
-    match model.page with
-    | None -> "Running", "Needs input"
-    | Some page ->
+    match model.filter, model.page with
+    | Archived, _ | _, None -> "Running", "Needs input"
+    | _, Some page ->
       "Running · " ^ count page.running, "Needs input · " ^ count page.needs_input
   in
   View.row
@@ -158,6 +158,13 @@ let waiting_card ~resources ~open_row t rows known =
          ])
 ;;
 
+let matching_count (filter : Library_browser.filter) (page : Aggregate.presentation) =
+  match filter with
+  | All | Archived -> page.total
+  | Running -> page.running
+  | Needs_input -> page.needs_input
+;;
+
 let paging t view (model : Rollup.presentation) ~available =
   let next = model.has_next in
   if model.previous || next
@@ -165,7 +172,11 @@ let paging t view (model : Rollup.presentation) ~available =
     let range =
       if available = 0
       then "No matching sessions on this page"
-      else sprintf "%d–%d" model.first_row (model.first_row + available - 1)
+      else (
+        let range = sprintf "%d–%d" model.first_row (model.first_row + available - 1) in
+        match Option.map model.page ~f:(matching_count model.filter) with
+        | Some (Complete total) -> sprintf "%s of %d" range total
+        | Some (At_least _) | None -> range)
     in
     let move direction () = action (fun () -> Rollup.move t view direction) in
     [ View.row
@@ -350,7 +361,7 @@ let render
   in
   let count_label =
     Option.map model.page ~f:(fun page ->
-      paragraph (count (if attention then page.needs_input else page.total)))
+      paragraph (count (matching_count model.filter page)))
   in
   Session_library.render_body
     ~resources
