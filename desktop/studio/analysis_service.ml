@@ -533,6 +533,7 @@ module Assistance = struct
 
   let query
         { prepared; capture; snapshot; validated_graph; _ }
+        ~source
         ~byte_offset
         ~kind
         ~max_items
@@ -542,7 +543,7 @@ module Assistance = struct
     let%bind request =
       Query.Request.create
         ~evidence:(Certified { capture; snapshot; validated_graph })
-        ~source:prepared.source
+        ~source
         ~byte_offset
         ~kind
         ~max_items
@@ -700,7 +701,12 @@ module Assistance = struct
     let%map answer =
       match checked with
       | Some checked ->
-        query checked ~byte_offset:alias_byte ~kind:Configured_modules ~max_items
+        query
+          checked
+          ~source:prepared.source
+          ~byte_offset:alias_byte
+          ~kind:Configured_modules
+          ~max_items
         |> Result.map ~f:(fun answer -> Some (answer, false))
       | None when allow_prefix ->
         let%bind prefix =
@@ -788,23 +794,47 @@ module Assistance = struct
     match checked.prepared.input with
     | Semantic (_, Chatml) ->
       let open Result.Let_syntax in
-      let%bind answer = query checked ~byte_offset ~kind:Type_at ~max_items:1 in
+      let%bind answer =
+        query
+          checked
+          ~source:checked.prepared.source
+          ~byte_offset
+          ~kind:Type_at
+          ~max_items:1
+      in
       (match answer with
        | Type_result value -> Ok (Some value)
        | _ -> failure Conflict "The host returned different symbol information.")
     | Semantic (_, (Chatmd_authored | Chatmd_effective)) | Lexical _ -> Ok None
   ;;
 
-  let navigate checked ~byte_offset ~purpose ~after ~max_items =
+  type navigation_position =
+    | Editor_byte of int
+    | Compiled_script_byte of int
+
+  let navigate checked ~position ~purpose ~after ~max_items =
     let open Result.Let_syntax in
-    let coordinates : Query.navigation_coordinates =
-      match checked.prepared.input with
-      | Semantic (_, Chatml) | Lexical Chatml -> Compiled_source
-      | Semantic (_, (Chatmd_authored | Chatmd_effective))
-      | Lexical (Chatmd_authored | Chatmd_effective) -> Authored_document
+    let%bind source, byte_offset, (coordinates : Query.navigation_coordinates) =
+      match position with
+      | Editor_byte byte_offset ->
+        let coordinates =
+          match checked.prepared.input with
+          | Semantic (_, Chatml) | Lexical Chatml -> Query.Compiled_source
+          | Semantic (_, (Chatmd_authored | Chatmd_effective))
+          | Lexical (Chatmd_authored | Chatmd_effective) -> Authored_document
+        in
+        Ok (checked.prepared.source, byte_offset, coordinates)
+      | Compiled_script_byte byte_offset ->
+        (match A.Analysis.Capture.target checked.capture with
+         | Script_input target ->
+           Ok
+             ( A.Analysis.Target.selected_script_source target
+             , byte_offset
+             , Compiled_source )
+         | Project_input -> failure Invalid_request "No checked script is selected.")
     in
     let kind = Query.Navigate { purpose; coordinates; after } in
-    let%bind answer = query checked ~byte_offset ~kind ~max_items in
+    let%bind answer = query checked ~source ~byte_offset ~kind ~max_items in
     match answer with
     | Navigation_result value -> Ok value
     | _ -> failure Conflict "The host returned a different navigation result."

@@ -37,6 +37,8 @@ let policy ~root =
   (selections (((root %s) (project chatml.project.json)
                 (request (entry ((name main)))) (target one_off_v1))
                ((root %s) (project chatml.project.json)
+                (request (library ())) (target one_off_v1))
+               ((root %s) (project chatml.project.json)
                 (request (entry ((name main) (environment alternate)))) (target one_off_v1))))))
 (developer
  ((selections
@@ -52,6 +54,7 @@ let policy ~root =
      (principals (((principal_id Embedded_operator) (authentication_kind embedded.local)))))))
   (capacity %s) (model Disabled) (approvals Disabled) (repl Disabled) (portable true)))
 (developer_scopes (developer.check))|}
+    root
     root
     root
     root

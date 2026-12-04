@@ -109,8 +109,9 @@ let checked_navigation source ~byte_offset ~references =
   match checked with
   | None -> Ok (Unavailable "This source has no current checked evidence.")
   | Some checked ->
+    let position = Service.Editor_byte byte_offset in
     let%bind definition =
-      Service.navigate checked ~byte_offset ~purpose:Declaration ~after:None ~max_items:1
+      Service.navigate checked ~position ~purpose:Declaration ~after:None ~max_items:1
     in
     let project kind sites =
       List.fold_result sites ~init:[] ~f:(fun reversed site ->
@@ -120,12 +121,7 @@ let checked_navigation source ~byte_offset ~references =
     in
     let rec collect ~pages ~after reversed =
       let%bind page =
-        Service.navigate
-          checked
-          ~byte_offset
-          ~purpose:Binding_references
-          ~after
-          ~max_items:8
+        Service.navigate checked ~position ~purpose:Binding_references ~after ~max_items:8
       in
       match page with
       | Navigation_page { items; next_cursor } ->

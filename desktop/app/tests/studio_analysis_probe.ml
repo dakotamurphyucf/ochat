@@ -106,7 +106,7 @@ let navigation_probe scope ~path ~baseline =
         match
           Assistance.navigate
             checked
-            ~byte_offset
+            ~position:(Editor_byte byte_offset)
             ~purpose:Declaration
             ~after:None
             ~max_items:1
@@ -217,7 +217,6 @@ let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
   let contents = read path in
   let body = read member in
   let client = C.Authoring.create connection |> get in
-  let granted = ref None in
   let open_context () =
     let context =
       A.Context.Open_request.create_host_document
@@ -228,7 +227,6 @@ let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
       |> C.Authoring.open_context client
       |> get
     in
-    granted := Some (A.Context.Expected.of_view context);
     Ok (context, ())
   in
   let drafts context () =
@@ -251,48 +249,45 @@ let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
     ~input:(Semantic (selector, Chatmd_authored))
     ~f:(fun input ->
       let module Assistance = Service.Assistance in
-      let module Query = Assistance.Query in
-      let checked = Assistance.check input |> get |> Option.value_exn in
-      let context = Option.value_exn !granted in
-      let capture, snapshot, validated_graph =
-        match
-          A.Analysis.Analyze.Request.create ~context ~target:selector
-          |> get
-          |> C.Authoring.analyze client
-          |> get
-        with
-        | Complete { capture; snapshot; validated_graph; _ } ->
-          capture, snapshot, validated_graph
-        | Failed _ | Unavailable _ -> failwith "external fixture did not check"
+      let checked =
+        match Assistance.check input |> get with
+        | Some checked -> checked
+        | None -> failwith "external fixture had no checked adapter result"
       in
-      let source =
-        match A.Analysis.Capture.target capture with
-        | Script_input target -> A.Analysis.Target.selected_script_source target
-        | Project_input -> failwith "external fixture lost its script certificate"
+      let navigate position =
+        Assistance.navigate
+          checked
+          ~position
+          ~purpose:Declaration
+          ~after:None
+          ~max_items:1
+        |> get
       in
-      let byte_offset = String.substr_index_exn body ~pattern:"pure(input)" + 5 in
+      let tag_byte = String.substr_index_exn contents ~pattern:member in
+      (match navigate (Editor_byte tag_byte) with
+       | No_exact_document_point -> ()
+       | _ -> failwith "a ChatMD external tag acquired an exact body position");
+      let use = String.substr_index_exn body ~pattern:"pure(input)" + 5 in
       let site =
-        match
-          Query.Request.create
-            ~evidence:(Certified { capture; snapshot; validated_graph })
-            ~source
-            ~byte_offset
-            ~kind:
-              (Navigate
-                 { purpose = Declaration; coordinates = Compiled_source; after = None })
-            ~max_items:1
-          |> get
-          |> C.Authoring.query_semantics client
-          |> get
-          |> Query.payload
-        with
-        | Navigation_result (Navigation_page { items = [ site ]; _ }) -> site
+        match navigate (Compiled_script_byte use) with
+        | Navigation_page { items = [ site ]; _ } -> site
         | _ -> failwith "external fixture did not return its checked declaration"
       in
-      optional
-        (A.Source.equal
-           (A.Analysis.Byte_range.source (A.Analysis.Site.native site))
-           source);
+      let native = A.Analysis.Site.native site in
+      let source = A.Analysis.Byte_range.source native in
+      let first = String.substr_index_exn body ~pattern:"main input" + 5 in
+      let last = first + String.length "input" in
+      let digest = Chatml_source.Digest.of_contents body ~checkpoint:ignore in
+      optional (Chatml_source.Digest.equal (A.Source.digest source) digest);
+      optional (Int.equal (A.Analysis.Byte_range.start_byte native) first);
+      optional (Int.equal (A.Analysis.Byte_range.end_byte native) last);
+      (match A.Analysis.Site.projection site with
+       | Some (External_origin { member = projected; body_digest; start_byte; end_byte })
+         ->
+         optional (String.equal projected member);
+         optional (Chatml_source.Digest.equal body_digest digest);
+         optional (Int.equal start_byte first && Int.equal end_byte last)
+       | _ -> failwith "checked declaration lost its external member projection");
       let target =
         (Assistance.destination checked site |> get).reveal |> Option.value_exn
       in
