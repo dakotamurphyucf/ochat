@@ -174,6 +174,32 @@ let require_filter_grant (filter : Library_browser.filter) authority =
   | Needs_input -> Activity.require_security authority
 ;;
 
+let source_query ?(current = fun () -> true) source ~workspace ~filter =
+  let open Result.Let_syntax in
+  let archive : P.Session_catalog_query.Archive_filter.t =
+    match (filter : Library_browser.filter) with
+    | Archived -> Archived
+    | All | Running | Needs_input -> Active
+  in
+  let%bind authority, query = catalog source ~workspace ~archive in
+  let authority = Authority.restrict authority ~current in
+  let%map () = require_filter_grant filter authority in
+  authority, query
+;;
+
+let missing_position = function
+  | Error error -> error
+  | Ok (authority, _)
+    when Authority.is_verified authority
+         && not (Service.Selection.can_read_transcript authority) -> denied ()
+  | Ok _ ->
+    P.Error.create
+      Conflict
+      ~message:"No saved page position for this runtime. Refresh to include it."
+      ~retryable:true
+      ()
+;;
+
 let permission row =
   if
     row.summary.archived
@@ -308,13 +334,7 @@ let fail lane error = { lane with pending = []; loaded = None; progress = Failed
 let refill lane ~workspace ~(filter : Library_browser.filter) progress =
   let read () =
     let open Result.Let_syntax in
-    let archive : P.Session_catalog_query.Archive_filter.t =
-      match filter with
-      | Archived -> Archived
-      | All | Running | Needs_input -> Active
-    in
-    let%bind authority, query = catalog lane.source ~workspace ~archive in
-    let%bind () = require_filter_grant filter authority in
+    let%bind authority, query = source_query lane.source ~workspace ~filter in
     let%bind page =
       Service.sessions
         authority
@@ -375,7 +395,10 @@ let resume (saved : position) sources : cursor =
              | Start -> First
              | Token token -> Next token
              | Exhausted -> End
-             | Lost -> Failed (unavailable ())
+             | Lost ->
+               Failed
+                 (missing_position
+                    (source_query source ~workspace:saved.workspace ~filter:saved.filter))
            in
            let cursor =
              lane
@@ -675,20 +698,19 @@ module Search = struct
 
   let fail lane error = { lane with progress = Error error; pending = []; loaded = None }
 
+  let source_query (scope : scope) source =
+    source_query
+      source
+      ~current:scope.current
+      ~workspace:scope.workspace
+      ~filter:scope.filter
+  ;;
+
   let refill t (lane : lane) progress =
     let read () =
       let open Result.Let_syntax in
       let filter = t.scope.filter in
-      let archive =
-        if Library_browser.equal_filter filter Archived
-        then P.Session_catalog_query.Archive_filter.Archived
-        else Active
-      in
-      let%bind authority, query =
-        catalog lane.source ~workspace:t.scope.workspace ~archive
-      in
-      let authority = Authority.restrict authority ~current:t.scope.current in
-      let%bind () = require_filter_grant filter authority in
+      let%bind authority, query = source_query t.scope lane.source in
       let%bind cursor =
         match progress with
         | None -> Results.start authority query ~term:t.term
@@ -732,7 +754,7 @@ module Search = struct
                | Start -> First
                | Token token -> Next token
                | Exhausted -> Done
-               | Lost -> Error (unavailable ())
+               | Lost -> Error (missing_position (source_query scope source))
              in
              let lane = lane source progress in
              (match previous.lookahead with

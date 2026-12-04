@@ -325,7 +325,7 @@ let verify_catalog_conflict peers ~current ~other ~other_initialized other_daemo
   assert (Option.is_some (authority current))
 ;;
 
-let verify_positions sources a b first second ~other_authority ~term =
+let verify_positions sources a b first second ~other_authority ~workspace ~term =
   let seed_page daemon index =
     let key = sprintf "detached-page-%02d" index in
     ignore (seed ~key daemon : P.Session.t)
@@ -367,6 +367,24 @@ let verify_positions sources a b first second ~other_authority ~term =
     match rebound.unavailable with
     | [ (source, error) ] ->
       String.equal (Aggregate.label source) (Profile.name a)
+      && P.Error.equal_code error.code Permission_denied
+    | _ -> false);
+  let first_restricted =
+    Aggregate.first sources ~workspace:(Configured workspace) ~filter:All
+    |> Aggregate.read
+    |> Aggregate.current
+  in
+  let next_restricted = Option.value_exn first_restricted.next in
+  let reopened =
+    Aggregate.resume (Aggregate.position next_restricted) sources
+    |> Aggregate.read
+    |> Aggregate.current
+  in
+  assert (not (List.is_empty reopened.rows));
+  assert (
+    match reopened.unavailable with
+    | [ (source, error) ] ->
+      String.equal (Aggregate.label source) (Profile.name b)
       && P.Error.equal_code error.code Permission_denied
     | _ -> false);
   let scope sources =
@@ -645,6 +663,7 @@ let test_peers
         alpha_daemon
         beta_daemon
         ~other_authority:b_scope
+        ~workspace
         ~term;
       verify_catalog_conflict
         peers
