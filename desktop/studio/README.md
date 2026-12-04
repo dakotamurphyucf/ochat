@@ -18,7 +18,9 @@ After changing the saved files, capture and verify the new version before runnin
 it. Use **Open published bundle** to test a successfully published and verified
 bundle on its original runtime. An imported working copy can also verify its
 saved Project against the selected host root. Use **Use saved capture** or **Use
-published capture** to switch between the available sources. The dock identifies
+published capture** to switch between the available sources. Resolve any pending
+Testing operation on a published bundle before replacing it. If the connection
+ends, **Open published bundle** reopens the original capture for recovery. The dock identifies
 the capture, host and environment and shows when draft edits are excluded.
 
 - **Check** compiles the capture without executing its initializers.

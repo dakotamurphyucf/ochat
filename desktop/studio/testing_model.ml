@@ -61,7 +61,7 @@ module Submission = struct
     ; plan : Service.Plan.t
     }
 
-  let send t service = Service.submit service ~capture:t.capture t.plan
+  let send ?admit t service = Service.submit ?admit service ~capture:t.capture t.plan
 end
 
 type t =

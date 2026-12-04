@@ -76,23 +76,28 @@ let with_saved_edit main f =
       f ())
 ;;
 
+let with_local_project ~env ~root f =
+  let module Saved = Studio_saved_project.Saved in
+  let project = Eio.Path.(Eio.Stdenv.fs env / root / "project") in
+  Eio.Path.with_open_dir project (fun directory ->
+    let files =
+      Saved.Files.create directory ~max_bytes:262_144
+      |> Result.map_error ~f:(fun error ->
+        Sexp.to_string_hum ([%sexp_of: Saved.Files.Error.t] error))
+      |> Result.ok_or_failwith
+    in
+    let member = Source.Portable_path.create "testing.project.json" |> Or_error.ok_exn in
+    let declaration = Saved.read_project files member |> Result.ok_or_failwith in
+    f files declaration)
+;;
+
 let prepare_saved ~env ~root service connection =
   let module Saved = Studio_saved_project.Saved in
   let module A = Agent_client.Authoring in
   let project = Eio.Path.(Eio.Stdenv.fs env / root / "project") in
   let host_root = (A.roots (A.create connection |> F.ok) |> F.ok).roots |> List.hd_exn in
   let saved =
-    Eio.Path.with_open_dir project (fun directory ->
-      let files =
-        Saved.Files.create directory ~max_bytes:262_144
-        |> Result.map_error ~f:(fun error ->
-          Sexp.to_string_hum ([%sexp_of: Saved.Files.Error.t] error))
-        |> Result.ok_or_failwith
-      in
-      let member =
-        Source.Portable_path.create "testing.project.json" |> Or_error.ok_exn
-      in
-      let declaration = Saved.read_project files member |> Result.ok_or_failwith in
+    with_local_project ~env ~root (fun files declaration ->
       Saved.capture files declaration ~entry:(Some "main") ~environment:None
       |> Result.ok_or_failwith)
   in
@@ -302,6 +307,196 @@ let verify_lost_reply ~clock host =
     Run_capture.close capture |> F.ok)
 ;;
 
+let verify_publication_custody ~env ~root ~clock host =
+  let module Owner = Studio_publication_owner in
+  let module Runtime = Owner.Runtime in
+  let module A = Agent_client.Authoring in
+  let module C = Agent_client.Connection in
+  let module Inbox = Gpuio_eio.Inbox in
+  let drop = ref false in
+  let published =
+    with_local_project ~env ~root (fun files declaration ->
+      Studio_portable_project.capture
+        files
+        declaration
+        ~entry:"main"
+        ~environment:None
+        ~clock:(Eio.Stdenv.mono_clock env)
+      |> Result.ok_or_failwith)
+  in
+  let candidate =
+    with_saved_edit
+      Eio.Path.(Eio.Stdenv.fs env / root / "project/src/main.chatml")
+      (fun () ->
+         with_local_project ~env ~root (fun files declaration ->
+           Studio_portable_project.capture
+             files
+             declaration
+             ~entry:"main"
+             ~environment:None
+             ~clock:(Eio.Stdenv.mono_clock env)
+           |> Result.ok_or_failwith))
+  in
+  F.with_connection ~bundle:true host (fun original ->
+    let authoring = A.create original |> F.ok in
+    let context = A.open_context authoring (F.open_request authoring) |> F.ok in
+    let parent = P.Authoring.Context.Expected.of_view context in
+    let authority =
+      Runtime.Authority.of_initialized (C.initialization original |> Option.value_exn)
+    in
+    Runtime.with_borrowed
+      ~authority
+      ~connect:(fun () -> Ok (F.connect ~bundle:true ~lose_first_submit:drop host))
+      ~f:(fun runtime ->
+        Eio.Switch.run (fun sw ->
+          let inbox = Inbox.create ~capacity:32 () in
+          let scope = Scope.Expert.create ~sw ~inbox ~max_tasks:8 in
+          Exn.protect
+            ~finally:(fun () -> Scope.cancel scope)
+            ~f:(fun () ->
+              let approval_epoch = 0 in
+              let current () = true in
+              let owner =
+                Owner.create ~runtime ~scope ~clock ~original ~parent ~changed:ignore
+              in
+              let wait_until predicate =
+                Eio.Time.with_timeout_exn clock 10. (fun () ->
+                  let rec loop () =
+                    List.iter (Inbox.take_turn inbox) ~f:(fun callback -> callback ());
+                    if not (predicate ())
+                    then (
+                      Inbox.await inbox;
+                      loop ())
+                  in
+                  loop ())
+              in
+              let view () = Owner.view owner ~approval_epoch |> Option.value_exn in
+              let verified () =
+                Owner.verified owner ~approval_epoch |> Option.value_exn
+              in
+              let publish saved ~verify_saved =
+                Effect.Expert.handle
+                  (Owner.publish owner saved ~independent:false ~current ~verify_saved);
+                wait_until (fun () -> not (view ()).busy);
+                view ()
+              in
+              let published_id ({ stage; message; _ } : Owner.View.t) =
+                match stage with
+                | Published id -> id
+                | _ ->
+                  failwith (Option.value message ~default:"Expected a published bundle")
+              in
+              let open_bundle () =
+                F.require
+                  (Owner.can_open_published owner ~approval_epoch)
+                  "No allowed bundle rebind";
+                Effect.Expert.handle (Owner.open_published owner ~approval_epoch ~current);
+                wait_until (fun () -> not (view ()).busy);
+                Owner.testing owner ~approval_epoch |> Option.value_exn
+              in
+              let _, service, capture =
+                ignore
+                  (publish published ~verify_saved:(fun () -> Ok ()) |> published_id
+                   : P.Id.Authoring_bundle.t);
+                open_bundle ()
+              in
+              let summary = Run_capture.summary capture in
+              let submit_fixture connection capture =
+                let plan =
+                  IO.fixture connection {|{"input":"published fixture"}|} |> F.ok
+                in
+                Service.submit service ~capture plan
+              in
+              let connection, _, _ =
+                Owner.testing owner ~approval_epoch |> Option.value_exn
+              in
+              submit_fixture connection capture |> F.ok;
+              ignore
+                (F.await_receipt ~clock service Fixture_run
+                 : Service.Receipt_link.t * P.Developer_receipt.t);
+              F.require
+                (String.equal (verified ()).label "Ready for Check")
+                "A successful Fixture was mislabeled as a successful Check";
+              let lose_submit connection capture =
+                drop := true;
+                F.require
+                  (Result.is_error (submit_fixture connection capture) && not !drop)
+                  "Did not drop the exact published Testing Submit reply";
+                F.require
+                  (not (verified ()).can_check)
+                  "Check remained enabled during a pending Fixture"
+              in
+              let recover connection =
+                let lookup =
+                  match Service.Snapshot.activity (Service.snapshot service) with
+                  | Submission_unknown { attempt; _ } -> Service.Attempt.lookup attempt
+                  | _ -> failwith "Missing original publication Submit custody"
+                in
+                C.close connection;
+                wait_until (fun () ->
+                  not (Service.Snapshot.online (Service.snapshot service)));
+                let next, owner_service, rebound = open_bundle () in
+                F.require
+                  (phys_equal service owner_service
+                   && Run_capture.Summary.equal summary (Run_capture.summary rebound))
+                  "Reopening switched to the newer published capture or discarded the \
+                   original Testing service";
+                Service.read_original service lookup |> F.ok;
+                let original =
+                  match Service.Snapshot.activity (Service.snapshot service) with
+                  | Submission_unknown { observed = Some view; _ } -> view
+                  | _ -> failwith "The original Testing receipt was not observed"
+                in
+                Service.retry_original service lookup |> F.ok;
+                let link, _ = F.await_receipt ~clock service Fixture_run in
+                F.require
+                  (P.Developer_command_id.equal
+                     (D.View.command_id original)
+                     (Service.Receipt_link.command_id link)
+                   && Run_capture.Summary.equal
+                        summary
+                        (Service.Attempt.capture (Service.Receipt_link.attempt link)))
+                  "Published recovery changed the original command or capture";
+                next, rebound
+              in
+              F.require
+                (Owner.can_review owner ~independent:false)
+                "Second source was not reviewable";
+              let raced =
+                publish candidate ~verify_saved:(fun () ->
+                  lose_submit connection capture;
+                  Ok ())
+              in
+              F.require
+                (Option.equal
+                   String.equal
+                   raced.message
+                   (Some "Resolve the current Testing operation before publishing.")
+                 && not (Owner.can_review owner ~independent:false))
+                "Review eligibility let a newer source replace a Testing operation \
+                 admitted during verification";
+              let connection, rebound = recover connection in
+              let candidate_id =
+                publish candidate ~verify_saved:(fun () -> Ok ()) |> published_id
+              in
+              F.require
+                (not (Run_capture.Source.equal summary.source (Published candidate_id)))
+                "The newer publication did not select a genuinely different bundle";
+              lose_submit connection rebound;
+              F.require
+                (not (Owner.can_open_published owner ~approval_epoch))
+                "An online pending Testing operation allowed a different publication to \
+                 open";
+              ignore (recover connection : C.t * Run_capture.t);
+              let _, _, newer = open_bundle () in
+              F.require
+                (Run_capture.Source.equal
+                   (Run_capture.summary newer).source
+                   (Published candidate_id))
+                "The newer bundle could not open after the older Testing operation \
+                 settled"))))
+;;
+
 let verify ~root =
   verify_open_requests ();
   Eio_main.run (fun env ->
@@ -311,42 +506,50 @@ let verify ~root =
       let denied = Filename.concat root "denied" in
       List.iter [ granted; denied ] ~f:(fun path ->
         Eio.Path.mkdir ~perm:0o700 Eio.Path.(Eio.Stdenv.fs env / path));
-      F.with_host ~sw ~env ~root:granted ~live:true (fun host ->
-        F.with_connection host (fun connection ->
-          let service = Service.create connection |> F.ok in
-          let saved_capture = prepare_saved ~env ~root:granted service connection in
-          let capture = F.open_capture ~saved_capture service connection in
-          with_installed_observation ~clock connection service (fun () ->
-            verify_saved ~clock connection service capture;
-            let saved =
-              Eio.Path.(Eio.Stdenv.fs env / granted / "project" / "src/main.chatml")
-            in
-            verify_cancel ~while_active:(with_saved_edit saved) ~clock service capture);
-          Run_capture.close capture |> F.ok;
-          F.with_host ~sw ~env ~root:denied ~live:false (fun other ->
-            F.with_connection other (fun foreign ->
-              F.require
-                (Result.is_error (Service.reconnect service ~connection:foreign))
-                "An unrelated Embedded host acquired Testing custody";
-              let denied = Service.create foreign |> F.ok in
-              let saved = F.open_capture denied foreign in
-              let model =
-                Model.select_capture
-                  (Model.create (Service.snapshot denied))
-                  (F.admission foreign saved)
-              in
-              let model, _ = Model.update model (Select_mode Live) in
-              let model, command = Model.update model Run_selected in
-              F.require
-                (Option.is_none command && Option.is_none (Model.review model))
-                "A host without Live scope opened Live review";
-              Run_capture.close saved |> F.ok)));
-        verify_lost_reply ~clock host)));
+      F.with_host
+        ~sw
+        ~env
+        ~root:granted
+        ~live:true
+        ~bundle:true
+        ~uploaded_testing:true
+        (fun host ->
+           F.with_connection host (fun connection ->
+             let service = Service.create connection |> F.ok in
+             let saved_capture = prepare_saved ~env ~root:granted service connection in
+             let capture = F.open_capture ~saved_capture service connection in
+             with_installed_observation ~clock connection service (fun () ->
+               verify_saved ~clock connection service capture;
+               let saved =
+                 Eio.Path.(Eio.Stdenv.fs env / granted / "project" / "src/main.chatml")
+               in
+               verify_cancel ~while_active:(with_saved_edit saved) ~clock service capture);
+             Run_capture.close capture |> F.ok;
+             F.with_host ~sw ~env ~root:denied ~live:false (fun other ->
+               F.with_connection other (fun foreign ->
+                 F.require
+                   (Result.is_error (Service.reconnect service ~connection:foreign))
+                   "An unrelated Embedded host acquired Testing custody";
+                 let denied = Service.create foreign |> F.ok in
+                 let saved = F.open_capture denied foreign in
+                 let model =
+                   Model.select_capture
+                     (Model.create (Service.snapshot denied))
+                     (F.admission foreign saved)
+                 in
+                 let model, _ = Model.update model (Select_mode Live) in
+                 let model, command = Model.update model Run_selected in
+                 F.require
+                   (Option.is_none command && Option.is_none (Model.review model))
+                   "A host without Live scope opened Live review";
+                 Run_capture.close saved |> F.ok)));
+           verify_lost_reply ~clock host;
+           verify_publication_custody ~env ~root:granted ~clock host)));
   printf
     "OCH-808 passed saved Check, Fixture/trace, granted/denied Live, stale review, \
      duplicate intent, first wake, cancellation followed by fresh Live, same-key lost \
      reply after observer retirement, production input/target, one-shot opener and host \
-     fence\n\
+     fence, plus exact published Testing custody and truthful inspector status\n\
      %!"
 ;;
 

@@ -244,7 +244,7 @@ let run_preserving_interrupt ~on_cancel f =
 
 let interrupted = error Protocol.Error.Interrupted "The original request was interrupted"
 
-let submit t ~capture plan =
+let submit ?(admit = fun () -> true) t ~capture plan =
   with_lock t (fun () ->
     let open Result.Let_syntax in
     if Activity.blocks_submission t.snapshot.activity
@@ -252,6 +252,11 @@ let submit t ~capture plan =
       Error (unavailable "Resolve the current Testing operation before starting another")
     else (
       let%bind attempt, submit = build_submit t ~capture plan in
+      let%bind () =
+        if admit ()
+        then Ok ()
+        else Error (error Conflict "The selected Testing capture or runtime changed.")
+      in
       set_activity t (Submitting attempt);
       let on_cancel () = ignore (submit_error t attempt interrupted : (unit, _) result) in
       run_preserving_interrupt ~on_cancel (fun () ->

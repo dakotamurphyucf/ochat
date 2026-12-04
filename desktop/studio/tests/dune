@@ -16,9 +16,11 @@
   ochat.agent_protocol
   ochat.agent_server
   ochat.chatml_source
+  ochat_desktop_session
   ochat.source
   ochat_desktop_app
   ochat_desktop_ui
+  studio_portable_project
   studio_saved_project
   studio_testing
   studio_workspace_files
