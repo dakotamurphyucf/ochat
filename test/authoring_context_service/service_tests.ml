@@ -2665,8 +2665,16 @@ let%test_unit "host root read is fresh while project context remains captured" =
             | Ok
                 (P.Authoring.Analysis.Analyze.Unavailable
                    { reason = No_validated_project; _ }) -> ()
-            | Ok _ | Error _ ->
-              failwith "unavailable third project affected valid selected rows");
+            | Ok result ->
+              raise_s
+                [%sexp
+                  "unavailable third project returned an unexpected result"
+                , (result : P.Authoring.Analysis.Analyze.t)]
+            | Error error ->
+              raise_s
+                [%sexp
+                  "unavailable third project failed Analyze"
+                , (S.Error.to_protocol error : P.Error.t)]);
            (match
               call
                 (Context_close
