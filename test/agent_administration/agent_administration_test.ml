@@ -103,6 +103,7 @@ let connection ?actor ?(guarded_upgrade = true) daemon principal =
     then
       Agent_client.Session_handle.initialize
         ?bounded_history:None
+        ?observed_attachment:None
         ?max_inbound_event_bytes:None
     else
       Agent_client.Session_handle.initialize_with_features
