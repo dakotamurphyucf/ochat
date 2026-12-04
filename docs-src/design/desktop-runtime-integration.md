@@ -144,6 +144,10 @@ GPUIO shutdown. A forced exit relies on switch and transport cleanup. Borrowed
 daemon hosts remain live. An owned embedded host cannot continue in-process
 after app exit; durable discovery and explicit resume use existing host
 services. The product decides when a last-window close implies app exit.
+When the embedded runtime exits while the workbench is open, release only its
+controllers, mounted view and catalog lane. A startup refusal before opening the
+runtime releases only that launch. Other verified hosts keep their views, drafts,
+catalogs and original command receipts.
 [Existing detach and close paths](../../lib/agent_client/reconnect.ml),
 [Embedded host cleanup](../../lib/agent_server/embedded_host_cleanup.ml),
 [GPUIO shutdown](https://github.com/dakotamurphyucf/gpuio/blob/ac6f67de76be298e7e79f4796d1292c0a4b1bb83/lib/eio/app.ml#L653)

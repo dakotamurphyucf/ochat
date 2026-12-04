@@ -232,6 +232,10 @@ val verify_writer_reselection
     fibers to join. The app runtime also calls this lifecycle on quit. *)
 val close : t -> unit
 
+(** True only for the controller's original physical runtime lifetime. The
+    same server and principal can be admitted on a new lifetime. *)
+val uses_runtime : t -> Session_runtime.t -> bool
+
 (** Sample the exact live attachment and physical Initialize without waiting.
     This is a discovery observation. Actual command admission checks them again. *)
 val command_observation

@@ -438,21 +438,137 @@ let verify_positions sources a b first second ~other_authority ~workspace ~term 
     | _ -> false)
 ;;
 
+let await_inbox env ~inbox predicate =
+  Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 4. (fun () ->
+    let rec loop () =
+      List.iter (Gpuio_eio.Inbox.take_turn inbox) ~f:(fun callback -> callback ());
+      if not (predicate ())
+      then (
+        Gpuio_eio.Inbox.await inbox;
+        loop ())
+    in
+    loop ())
+;;
+
+let verify_embedded_completion env ~root ~scope ~inbox ~named_scope ~session_id =
+  let module Launch = Desktop_embedded_launch in
+  let module Pool = Desktop_session_pool in
+  let module Browser = Library_browser in
+  let mount browser scope_authority ~label ~local =
+    Browser.select_host
+      browser
+      ~app_scope:scope
+      ~label
+      ~local
+      ~legacy_labels:None
+      ~authority:(fun ~current -> Authority.restrict scope_authority ~current)
+      ~changed:ignore
+  in
+  let named_catalog = Browser.create () in
+  mount named_catalog named_scope ~label:"Synthetic named runtime" ~local:false;
+  let named_ready () =
+    Option.exists (Browser.view named_catalog) ~f:(fun view ->
+      match view.sessions with
+      | Ready page ->
+        List.exists page.items ~f:(fun row ->
+          P.Id.Session.equal row.session.id session_id)
+      | _ -> false)
+  in
+  await_inbox env ~inbox named_ready;
+  let named_view = Browser.id named_catalog |> Option.value_exn in
+  let named_authority = Browser.authority named_catalog |> Option.value_exn in
+  let { Authority.server_id; principal_id; authentication_kind; _ } =
+    Authority.identity named_authority
+  in
+  let local_scope =
+    Authority.create
+      ~server_id
+      ~principal_id
+      ~authentication_kind
+      ~approval:Embedded
+      ~current:(fun () -> false)
+      ~with_approval:(fun _ -> assert false)
+      ~connect:(fun ~sw:_ -> assert false)
+  in
+  let local_catalog = Browser.create_sidebar () in
+  mount local_catalog local_scope ~label:"This Mac" ~local:true;
+  let pool = Pool.create ~capacity:3 in
+  let reference = P.Session_ref.create ~server_id ~session_id in
+  let local_origin = Pool.Origin.embedded in
+  let named_origin = Pool.Origin.named_approval () in
+  let local_owner = ref () in
+  let named_owner = ref () in
+  Pool.add pool ~origin:local_origin ~principal:principal_id reference local_owner;
+  Pool.add pool ~origin:named_origin ~principal:principal_id reference named_owner;
+  let launch = Launch.create () in
+  let replacement = Launch.create () in
+  let prove_named_unchanged () =
+    assert (Option.exists (Browser.id named_catalog) ~f:(Browser.View_id.equal named_view));
+    assert (
+      Option.exists (Browser.authority named_catalog) ~f:(phys_equal named_authority));
+    assert (Authority.is_current named_authority && named_ready ());
+    assert (
+      Option.exists
+        (Pool.find pool ~origin:named_origin ~principal:principal_id reference)
+        ~f:(phys_equal named_owner))
+  in
+  let workspace = Filename.concat root "alpha" in
+  let source =
+    Local_host.Source.create
+      ~env
+      ~workspace
+      ~prompt_file:(Filename.concat workspace "agent.chatmd")
+    |> Result.map_error ~f:Error.of_string
+    |> Or_error.ok_exn
+  in
+  let startup : Local_host.startup =
+    { catalog_path = None
+    ; developer_policy_path = Some (Filename.concat workspace "absent-local-policy.json")
+    }
+  in
+  let opened = ref None in
+  let result = ref None in
+  ignore
+    (Scope.start
+       scope
+       ~f:(fun () ->
+         Local_host.run_scoped ~scope ~env startup source ~on_open:(fun host ->
+           opened := Some host))
+       ~on_result:(fun outcome ->
+         result := Some outcome;
+         Bonsai.Effect.Ignore)
+     |> Or_error.ok_exn
+     : Scope.Task.t);
+  await_inbox env ~inbox (fun () -> Option.is_some !result);
+  (match Option.value_exn !result with
+   | Ok (Error error) when P.Error.equal_code error.code Configuration_invalid -> ()
+   | _ -> failwith "the real local launch should refuse the missing local policy");
+  (match Launch.complete launch ~current:(Some launch) ~host:!opened with
+   | Startup_failed -> prove_named_unchanged ()
+   | _ -> failwith "a failed local launch should have no runtime to retire");
+  (match Launch.complete launch ~current:(Some replacement) ~host:(Some local_owner) with
+   | Superseded -> prove_named_unchanged ()
+   | _ -> failwith "a late local completion should not retire the replacement");
+  match Launch.complete launch ~current:(Some launch) ~host:(Some local_owner) with
+  | Runtime_joined retired ->
+    let uses_runtime = phys_equal retired in
+    assert (not (Launch.retire_owners pool ~uses_runtime ~mounted:(Some named_owner)));
+    assert (
+      Option.is_none
+        (Pool.find pool ~origin:local_origin ~principal:principal_id reference));
+    assert (Launch.retire_owners pool ~uses_runtime ~mounted:(Some local_owner));
+    Launch.retire_catalog named_catalog;
+    Launch.retire_catalog local_catalog;
+    assert (Option.is_none (Browser.id local_catalog));
+    prove_named_unchanged ()
+  | _ -> failwith "the current joined local runtime should retire its own owners"
+;;
+
 let verify_reviewed_creation env ~scope ~inbox ~authority =
   let module Chooser = Library_chooser in
   let module Setup = Desktop_setup in
   let module Effect = Bonsai.Effect in
-  let wait predicate =
-    Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 4. (fun () ->
-      let rec loop () =
-        List.iter (Gpuio_eio.Inbox.take_turn inbox) ~f:(fun callback -> callback ());
-        if not (predicate ())
-        then (
-          Gpuio_eio.Inbox.await inbox;
-          loop ())
-      in
-      loop ())
-  in
+  let wait = await_inbox env ~inbox in
   let chooser =
     Chooser.create
       ~scope:authority
@@ -573,6 +689,13 @@ let test_peers
       assert (Result.is_error (Library_service.workspaces b_scope workspaces));
       ignore (Library_service.sessions b_scope query |> ok : P.Session_catalog.t P.Page.t);
       assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
+      verify_embedded_completion
+        env
+        ~root
+        ~scope
+        ~inbox
+        ~named_scope:a_scope
+        ~session_id:a_session.id;
       assert (Desktop_creation_hosts.eligible_principal a_initialized.principal);
       assert (not (Desktop_creation_hosts.eligible_principal b_initialized.principal));
       let restricted_initial =
@@ -885,5 +1008,8 @@ let () =
        retained the authorized page until refresh; disconnect withdrew its rows.";
     print_endline
       "Detached Catalog and Search resumed the same next page; an unavailable or changed \
-       runtime recovered independently.")
+       runtime recovered independently.";
+    print_endline
+      "The named catalog and owner survived a refused local launch, a stale completion, \
+       and a joined local runtime.")
 ;;
