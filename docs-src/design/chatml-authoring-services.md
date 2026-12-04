@@ -286,8 +286,12 @@ feature; each sibling request checks its own negotiated feature. A borrowed
 `Current` token expires when its callback returns. After yielding work, the
 private owner repeats actor, source and selection checks, then compares the
 context generation, both analysis cache heads and the retained document-capture
-head in one nonyielding publication gate. Replacing an equal-byte capture does
-not restore an earlier result's authority.
+head in one nonyielding publication gate. A read-only configured-export query
+instead rechecks its exact retained provisional row under the same actor,
+source and selection checks. Analysis in another context can advance its own
+cache rows while that read is in progress. A new prefix in the queried context
+retires the old row. Replacing an equal-byte capture does not restore an earlier
+result's authority.
 
 Only an explicit analyzed/rebuilt host document can admit a genuine
 [parser/import capture](../../lib/agent_server/authoring_source_host.mli). The

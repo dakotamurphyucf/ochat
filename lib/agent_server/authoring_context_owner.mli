@@ -140,6 +140,21 @@ val with_current
   -> f:(Current.t -> checkpoint:(unit -> unit) -> ('a, Error.t) result)
   -> ('a, Error.t) result
 
+(** A configured-export query only reads an exact provisional publication.
+    Keep the ordinary actor, connection, context, selection and draft-generation
+    checks. At the final gate require that this same provisional row still
+    exists. Unrelated analysis may have published its own rows meanwhile.
+    This operation provides no mutable publication callback. *)
+val with_current_configured_query
+  :  t
+  -> actor:Operator_authorization.t
+  -> connection:Connection_context.t
+  -> provisional:P.Authoring.Analysis.Prefix.provisional
+  -> final_check:(unit -> (unit, Error.t) result)
+  -> checkpoint:(unit -> unit)
+  -> f:(Current.t -> checkpoint:(unit -> unit) -> ('a, Error.t) result)
+  -> ('a, Error.t) result
+
 (** Borrow a parent from the SAME registered physical Core connection and
     context as [with_current], with Bundle_upload negotiated. [expected] is a
     lookup coordinate only: the issuer checks the actual Current and owner,

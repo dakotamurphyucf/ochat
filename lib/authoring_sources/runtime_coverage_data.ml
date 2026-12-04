@@ -1459,7 +1459,7 @@ let implementation_sources =
   ; ( "lib/agent_server/authoring_source_host.ml"
     , "feb59ee91ea49f2ab9ef90db9a801fb6b0d5afba4f30502ef290b878fe1b9d3e" )
   ; ( "lib/agent_server/authoring_context_owner.ml"
-    , "ddd01bf4bbeb53c562bce7f6935acaf990ca1031c62818d277c9282a674e0df7" )
+    , "84b73d26e621292e087645cbfa587ddd9f1cae887c22cae3f058a17a50ed3584" )
   ; ( "lib/agent_server/developer_capture_host.ml"
     , "7212e5fb9fd8025df3fda921a2e1ba28c266ffbe53c614b8bf6a873847b7c0f6" )
   ; ( "lib/agent_server/developer_root_source.ml"
@@ -1625,7 +1625,7 @@ let implementation_sources =
   ; ( "lib/agent_server/authoring_semantic_query.ml"
     , "db2bd241b62d3748ff5a688f1e90bb4d7ebbfd1d247a92a26dfcc9ba5afcda10" )
   ; ( "lib/agent_server/authoring_semantic_service.ml"
-    , "9645dbfa15dca40bed23e0d987a63e5d40a80f47d65f799f106050b98d4c991d" )
+    , "37cb8485a868515c7ab2893ba903bea0b30bc093b54aa085830cb4602a7b460f" )
   ; ( "lib/agent_server/pagination.ml"
     , "a0aacb552a4f811dccd6612204d26b6a6d3b98544763685fdf9966636c144317" )
   ; ( "lib/agent_server/authoring_host_policy.ml"

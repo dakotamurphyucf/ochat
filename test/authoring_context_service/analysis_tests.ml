@@ -304,11 +304,13 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
   in
   let _, selected = selected_build compiled in
   let allowed = ref true in
+  let after_query_borrow = ref Fn.id in
   let selection =
     Selection.Policy.create
       ~select_script:
         (fun
           ~original_actor:_ ~actor:_ ~current:_ ~parsed:_ ~declaration:_ ~metadata:_ ->
+        !after_query_borrow ();
         Option.some_if !allowed selected)
   in
   let semantic_extensions =
@@ -332,7 +334,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
       (List.filter (core_and_semantic @ semantic_extensions) ~f:has_feature)
       expected
   in
-  let qualify_first_use connection client ~selected =
+  let qualify_first_use connection client ~dispatch_current ~analyze_disjoint ~selected =
     let document body =
       sprintf "<script id=\"s\" language=\"chatml\" kind=\"tool\">%s\n</script>" body
     in
@@ -380,13 +382,16 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
       |> Client.replace_document client
       |> Support.protocol_ok
     in
-    let analyzed_draft (draft : P.Authoring.Document.Result.t) contents member =
+    let prefix_request (draft : P.Authoring.Document.Result.t) contents member =
       let source, context = source_and_context draft.context in
       let caret =
         String.substr_index_exn contents ~pattern:member + String.length member
       in
       A.Prefix.Request.create ~context ~target ~source ~cursor_byte:caret
       |> Support.protocol_ok
+    in
+    let analyzed_draft draft contents member =
+      prefix_request draft contents member
       |> Client.analyze_prefix client
       |> Support.protocol_ok
     in
@@ -492,15 +497,82 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
          [%test_eq: int]
            (A.Prefix.Authored_request.cursor_byte authored)
            (String.substr_index_exn next_contents ~pattern:"Imported.va" + 11);
-         Q.Request.create
-           ~evidence:(Provisional provisional)
-           ~source:(A.Prefix.full_source provisional)
-           ~byte_offset:(A.Prefix.cursor_byte provisional)
-           ~kind:Check_configured_exports
-           ~max_items:1
-         |> Support.protocol_ok
-         |> checked_member
-         |> ignore
+         let request =
+           Q.Request.create
+             ~evidence:(Provisional provisional)
+             ~source:(A.Prefix.full_source provisional)
+             ~byte_offset:(A.Prefix.cursor_byte provisional)
+             ~kind:Check_configured_exports
+             ~max_items:1
+           |> Support.protocol_ok
+         in
+         ignore (checked_member request : Q.configured_member);
+         let replacement = ref None in
+         (after_query_borrow
+          := fun () ->
+               after_query_borrow := Fn.id;
+               let request = prefix_request next_draft next_contents "Imported.va" in
+               (* Use the same initialized server lease while the first Client
+                  holds its request lock. The daemon still checks authority. *)
+               match
+                 dispatch_current
+                   (P.Command.Authoring (P.Authoring.Wire.Request.Prefix request))
+                 |> Support.protocol_ok
+               with
+               | P.Public.Result.Non_history result ->
+                 (match P.Public.Result.Non_history.value result with
+                  | P.Method_result.Authoring (P.Authoring.Wire.Response.Prefix next) ->
+                    replacement := Some next
+                  | _ -> failwith "the second request returned a non-Prefix result")
+               | _ -> failwith "Prefix exposed an unexpected public response");
+         let superseded =
+           Exn.protect
+             ~finally:(fun () -> after_query_borrow := Fn.id)
+             ~f:(fun () -> Client.query_semantics client request)
+         in
+         (match superseded with
+          | Error error ->
+            [%test_eq: P.Authoring.Failure.reason]
+              (P.Authoring.Failure.classify error)
+              Stale_context
+          | Ok _ -> failwith "a newer prefix left its old provisional result available");
+         let request =
+           match Option.value_exn !replacement with
+           | Provisional provisional ->
+             Q.Request.create
+               ~evidence:(Provisional provisional)
+               ~source:(A.Prefix.full_source provisional)
+               ~byte_offset:(A.Prefix.cursor_byte provisional)
+               ~kind:Check_configured_exports
+               ~max_items:1
+             |> Support.protocol_ok
+           | Unavailable _ -> failwith "the current draft could not publish a new prefix"
+         in
+         let member = checked_member request in
+         let disjoint_finished = ref false in
+         (after_query_borrow
+          := fun () ->
+               after_query_borrow := Fn.id;
+               analyze_disjoint ();
+               disjoint_finished := true);
+         let overlapping =
+           Exn.protect
+             ~finally:(fun () -> after_query_borrow := Fn.id)
+             ~f:(fun () -> Client.query_semantics client request)
+         in
+         assert !disjoint_finished;
+         let observed = overlapping |> Support.protocol_ok |> Q.payload in
+         (match observed with
+          | Configured_exports_result
+              (Checked_members { items = [ found ]; truncated = false }) ->
+            [%test_eq: string] found.name member.name;
+            [%test_eq: string]
+              (Q.Display.text found.signature)
+              (Q.Display.text member.signature)
+          | _ -> failwith "disjoint diagnostics changed the checked members");
+         ignore (checked_member request : Q.configured_member);
+         print_endline
+           "configured query survived disjoint analysis and rejected replaced evidence"
        | _ -> failwith "first-statement member fragment did not acquire an empty prefix");
       print_endline
         "first-use public exports were exact and invalidated by authority and edit")
@@ -516,7 +588,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
       print_endline
         "unselected configured exports were unavailable; checked prefix worked")
   in
-  let qualify connection ~navigation_selected =
+  let qualify connection ~dispatch_current ~analyze_disjoint ~navigation_selected =
     let features =
       if navigation_selected
       then
@@ -525,7 +597,12 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
     in
     initialize connection ~features ~expected:features;
     let client = Client.create connection |> Support.protocol_ok in
-    qualify_first_use connection client ~selected:(not navigation_selected);
+    qualify_first_use
+      connection
+      client
+      ~dispatch_current
+      ~analyze_disjoint
+      ~selected:(not navigation_selected);
     let context =
       P.Authoring.Context.Open_request.create_supplied_document
         ~member:"draft.chatmd"
@@ -705,29 +782,67 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
                     ~publish_notification:ignore
                     ~max_attachments:8
                 in
+                let dispatch command =
+                  Agent_server.Dispatcher.dispatch_command
+                    (Daemon.dispatcher daemon)
+                    ~context
+                    command
+                in
                 let connection =
                   Agent_client.In_memory.create
                     ~notifications:(Eio.Stream.create 8)
-                    ~request:
-                      (Agent_server.Dispatcher.dispatch_command
-                         (Daemon.dispatcher daemon)
-                         ~context)
+                    ~request:dispatch
                     ~close:(fun () -> Daemon.close_connection daemon context)
                 in
                 Exn.protect
                   ~finally:(fun () -> Agent_client.Connection.close connection)
-                  ~f:(fun () -> f connection)
+                  ~f:(fun () -> f connection dispatch)
               in
-              with_connection (fun connection ->
+              with_connection (fun connection _ ->
                 initialize
                   connection
                   ~features:(Features.core :: semantic_extensions)
                   ~expected:[ Features.core ]);
               List.iter [ false; true ] ~f:(fun navigation_selected ->
-                with_connection (fun connection ->
-                  qualify connection ~navigation_selected))))));
+                with_connection (fun connection dispatch_current ->
+                  with_connection (fun background _ ->
+                    initialize
+                      background
+                      ~features:core_and_semantic
+                      ~expected:core_and_semantic;
+                    let client = Client.create background |> Support.protocol_ok in
+                    let context =
+                      P.Authoring.Context.Open_request.create_supplied_document
+                        ~member:"independent-diagnostics.chatmd"
+                        ~default_environment:None
+                        ~contents
+                      |> Support.protocol_ok
+                      |> Client.open_context client
+                      |> Support.protocol_ok
+                      |> P.Authoring.Context.Expected.of_view
+                    in
+                    let request =
+                      A.Analyze.Request.create
+                        ~context
+                        ~target:(A.Target.selected_script "s" |> Support.protocol_ok)
+                      |> Support.protocol_ok
+                    in
+                    let analyze_disjoint () =
+                      match Client.analyze client request |> Support.protocol_ok with
+                      | Complete _ -> ()
+                      | _ ->
+                        failwith
+                          "independent diagnostics did not produce checked evidence"
+                    in
+                    Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 20. (fun () ->
+                      qualify
+                        connection
+                        ~dispatch_current
+                        ~analyze_disjoint
+                        ~navigation_selected))))))));
   [%expect
     {|
+    configured query survived disjoint analysis and rejected replaced evidence
     first-use public exports were exact and invalidated by authority and edit
     unselected navigation was unavailable; References worked
     unselected configured exports were unavailable; checked prefix worked

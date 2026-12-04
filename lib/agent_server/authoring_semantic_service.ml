@@ -508,46 +508,50 @@ let query t ~actor ~connection request =
     | Check_configured_exports -> Configured_exports
     | _ -> Semantic
   in
-  let final_check = ref (fun () -> Ok ()) in
+  let check_prepared = ref (fun () -> Ok ()) in
+  let final_check () = !check_prepared () in
+  let with_evidence =
+    match feature, evidence with
+    | Configured_exports, Provisional provisional ->
+      Host.with_current_configured_query
+        t.owner
+        ~actor
+        ~connection
+        ~provisional
+        ~final_check
+    | _ -> Host.with_current ~feature ~final_check t.owner ~actor ~connection ~expected
+  in
   let result =
-    Host.with_current
-      ~feature
-      ~final_check:(fun () -> !final_check ())
-      t.owner
-      ~actor
-      ~connection
-      ~expected
-      ~checkpoint:Eio.Fiber.check
-      ~f:(fun current ~checkpoint ->
-        let open Result.Let_syntax in
-        (* This callback runs outside Core's nonyielding publication gate. *)
-        let until_yield = ref 16 in
-        let query_checkpoint () =
-          checkpoint ();
-          decr until_yield;
-          if !until_yield <= 0
-          then (
-            until_yield := 16;
-            Eio.Fiber.yield ();
-            checkpoint ())
-        in
-        let%map prepared =
-          Query.prepare
-            t.owner
-            current
-            ~actor
-            ~script_selection:t.script_selection
-            ~project_metadata:t.project_metadata
-            ~project_build_limits:t.project_build_limits
-            ~max_document_body_bytes:t.limits.max_document_bundle_bytes
-            ~limits:t.query_limits
-            ~navigation_pages:t.navigation_pages
-            ~env:t.env
-            request
-            ~checkpoint:query_checkpoint
-        in
-        (final_check := fun () -> Query.final_check_now prepared);
-        prepared)
+    with_evidence ~checkpoint:Eio.Fiber.check ~f:(fun current ~checkpoint ->
+      let open Result.Let_syntax in
+      (* This callback runs outside Core's nonyielding publication gate. *)
+      let until_yield = ref 16 in
+      let query_checkpoint () =
+        checkpoint ();
+        decr until_yield;
+        if !until_yield <= 0
+        then (
+          until_yield := 16;
+          Eio.Fiber.yield ();
+          checkpoint ())
+      in
+      let%map prepared =
+        Query.prepare
+          t.owner
+          current
+          ~actor
+          ~script_selection:t.script_selection
+          ~project_metadata:t.project_metadata
+          ~project_build_limits:t.project_build_limits
+          ~max_document_body_bytes:t.limits.max_document_bundle_bytes
+          ~limits:t.query_limits
+          ~navigation_pages:t.navigation_pages
+          ~env:t.env
+          request
+          ~checkpoint:query_checkpoint
+      in
+      (check_prepared := fun () -> Query.final_check_now prepared);
+      prepared)
   in
   Result.map result ~f:Query.response
 ;;
