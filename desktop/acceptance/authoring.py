@@ -12,7 +12,7 @@ import sys
 
 from authoring_fixture import (
     AuthoringWire, Candidate, EXTERNAL_SCRIPT, HOST, NAME, PRINCIPAL, SCRIPT_ENVIRONMENTS,
-    profile_identity, terminal,
+    profile_identity, saved_manifest_members, terminal,
 )
 import authoring_stages as stages
 from borrowed_conversation import write_credential
@@ -52,6 +52,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
         checkpoint = wire.pins.checkpoint()
         source = stages.named_sources(mac, child, output, width, daemon_root, pin, wire, server=server)
         copy, saved = stages.save_named_copy(mac, child, output, width, daemon_root)
+        saved_upload = saved_manifest_members(copy, saved["savedMembers"])
         write_json(output / "named-source.json", {"source": source, "copy": saved, "pin": asdict(pin)})
 
         denied = None
@@ -79,7 +80,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
 
         publication.publish(mac, child, output, screenshot, wire.publication,
                             lose_begin=width <= 510, allow_rebind=None, host=HOST)
-        published = wire.verified_publication(server=server, members=saved["savedMembers"])
+        published = wire.verified_publication(server=server, members=saved_upload)
         assert all(digest(daemon_root / "project" / member) == sha
                    for member, sha in saved["originalMembers"].items())
         assert all(digest(copy / member) == sha for member, sha in saved["savedMembers"].items())

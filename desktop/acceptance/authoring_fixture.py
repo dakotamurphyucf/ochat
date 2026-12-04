@@ -1,6 +1,6 @@
 """Package inputs and host observations for the installed authoring journey."""
 
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -152,6 +152,49 @@ class SessionPins:
             return len(self._readbacks)
 
 
+def manifest_members(rows):
+    by_source = {}
+    for row in rows:
+        source = row["id"]
+        identity = (source["namespace_base64"], source["member"])
+        if identity in by_source:
+            raise ValueError(f"The authoring fixture manifest has a duplicate source: {identity}")
+        by_source[identity] = row
+    return [by_source[identity] for identity in sorted(by_source)]
+
+
+def saved_manifest_members(copy, saved_disk_members):
+    """Bind the four actual saved disk files to package-relative Source IDs."""
+    project = copy / publication.PROJECT
+    root = json.loads(project.read_bytes())
+    dependency = root["dependencies"]["dep"]
+    assert dependency == {
+        "source": {"kind": "local", "path": "packages/utility"},
+        "project": "utility.project.json",
+    }
+    dependency_dir = Path("packages/utility")
+    utility_project = dependency["project"]
+    utility = json.loads((copy / dependency_dir / utility_project).read_bytes())
+    packages = (
+        (Path("."), root, (publication.PROJECT, publication.ROOT)),
+        (dependency_dir, utility, (utility_project, str(Path(publication.UTILITY).relative_to(dependency_dir)))),
+    )
+    rows = []
+    consumed = set()
+    for directory, declaration, relative_paths in packages:
+        namespace = b64encode(declaration["namespace"].encode("utf-8")).decode("ascii")
+        for relative_path in relative_paths:
+            disk_path = str(directory / relative_path)
+            body = (copy / disk_path).read_bytes()
+            member_digest = sha256(body).hexdigest()
+            assert member_digest == saved_disk_members[disk_path]
+            consumed.add(disk_path)
+            rows.append({"id": {"namespace_base64": namespace, "member": relative_path},
+                         "digest": member_digest, "byte_length": len(body)})
+    assert consumed == set(saved_disk_members)
+    return manifest_members(rows)
+
+
 def capture_digest(capture):
     return sha256(json.dumps(capture, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -187,11 +230,7 @@ class AuthoringWire:
                 if method in (publication.BEGIN, publication.READ_BEGIN) and result:
                     report["manifest"] = result["manifest_fingerprint"]
                 if method == publication.BEGIN and result:
-                    manifest_members = params["manifest"]["members"]
-                    report["members"] = {member["id"]["member"]: member["digest"]
-                                         for member in manifest_members}
-                    if len(report["members"]) != len(manifest_members):
-                        raise RuntimeError("The authoring fixture manifest has duplicate paths")
+                    report["members"] = manifest_members(params["manifest"]["members"])
                 if method == publication.STATUS and result:
                     report["published"] = result["state"].get("receipt")
                 elif method == publication.COMMIT and result:
@@ -319,7 +358,7 @@ class AuthoringWire:
             original = begun[0]
             assert readback["owner"] == owner
             assert readback["key"] == readback["acknowledgedKey"] == original["key"] != active["key"]
-            assert readback["manifest"] == original["manifest"]
+            assert readback["manifest"] == original["manifest"] and readback["members"] == members
             assert readback["upload"] == original["upload"] != active["upload"]
         else:
             assert not read_begins
