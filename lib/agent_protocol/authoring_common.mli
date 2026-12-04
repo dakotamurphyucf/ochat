@@ -32,6 +32,7 @@ module Features : sig
   val semantic : string
 
   val binding_navigation : string
+  val authored_type_at : string
   val configured_exports : string
 
   (** Optional checked member repairs on Analyze responses. Also requires

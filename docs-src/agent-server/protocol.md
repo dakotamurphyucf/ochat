@@ -245,7 +245,7 @@ recipient.
 | `authoring.document.close` | `Authoring.Document.Close_request` | `authoring.core.v1` selected | Revert an overlay with retained editor revision. |
 | `authoring.analysis` | `Authoring.Analysis.Analyze.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | Current project or selected ChatMD script analysis; Complete, Failed, or typed Unavailable result. |
 | `authoring.prefix` | `Authoring.Analysis.Prefix.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | The semantic service prepares current, source-bound provisional evidence for Project or selected ChatMD script input. Selected scripts echo the exact authored request while retaining the distinct compiled source/cursor internally. Edits reuse only previously captured imports until explicit analysis or recapture. |
-| `authoring.query` | `Authoring.Analysis.Query.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected. `navigate` additionally requires `authoring.binding_navigation.v1`. `check_configured_exports` additionally requires `authoring.configured_exports.v1`. | Bounded point queries over Complete, same-run Failed or Provisional evidence. Checked navigation follows a declaration or its recorded uses. A first-use configured export query checks one admitted module against a current provisional prefix. |
+| `authoring.query` | `Authoring.Analysis.Query.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected. `navigate` additionally requires `authoring.binding_navigation.v1`. `authored_type_at` additionally requires `authoring.authored_type_at.v1`. `check_configured_exports` additionally requires `authoring.configured_exports.v1`. | Bounded point queries over Complete, same-run Failed or Provisional evidence. Checked navigation follows a declaration or its recorded uses. A first-use configured export query checks one admitted module against a current provisional prefix. |
 | `authoring.lexical` | `Authoring.Assistance.Lexical.Request` | `authoring.core.v1` and `authoring.lexical.v1` selected | Byte-exact ChatML or authored/effective ChatMD roles, open constructs, and scanned-prefix status, including malformed UTF-8 source bytes. |
 | `authoring.assistance` | `Authoring.Assistance.Assistance.Request` | `authoring.core.v1` and `authoring.assistance.v1` selected | Bounded local markup, reference, path, template and environment suggestions with exact authored replacements and explicit evidence. |
 | `authoring.bundle.begin` | `Authoring.Bundle.Begin.request` | `authoring.bundle.v1` selected; installed upload policy; with a parent, `authoring.core.v1` and current context authority | Qualified immutable manifest, optional physically checked parent and explicit begin idempotency. |
@@ -290,6 +290,22 @@ admitted module and its required dependencies without running them.
 distinguish unavailable scope or selection, a lexical binding and an
 unsuccessful module check. Current-source, authorization and resource
 failures use the ordinary authoring errors.
+
+### Checked type information in authored scripts
+
+Use `authoring.query` with `kind.kind` set to `authored_type_at`, the
+`certified` evidence from a current selected-script Complete analysis, and
+the admitted authored source and byte offset. The host checks the source
+against the selected script's input and projects the point through the same
+exact extraction map as authored navigation. An offset that splits a Unicode
+scalar or a CRLF is invalid.
+
+An exact point returns the ordinary `type_at` payload with the frozen ChatML
+type display, when a checked type exists. A valid authored point without a
+unique exact projection returns `no_exact_authored_point`. For example,
+external script tags and source regions that only have approximate attribution
+cannot provide a checked type. Use ordinary `type_at` on an admitted compiled
+source.
 
 ### Checked binding navigation
 

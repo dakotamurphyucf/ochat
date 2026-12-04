@@ -1291,7 +1291,7 @@ let implementation_sources =
   ; ( "lib/agent_server/dispatcher.ml"
     , "1edbf5fd8ece7c493174afb3d1e1db5f2206410c36a460d4b98c482d6077bae7" )
   ; ( "lib/agent_server/authoring_installation.ml"
-    , "ced76d7bd0a6d7c5086cf1a8f91042cb1e9d62ff23606c7aa4f9a9422b44e3cf" )
+    , "43b1fb1297d8f7db15942f14337dc5e74ea2e7c47656d6d720d9737c5b89cd57" )
   ; ( "lib/agent_server/connection_context.ml"
     , "92f956d3a350cec1533f450cfd050e72bb8527ead460c876a74d482cc3d04571" )
   ; ( "lib/agent_server/startup_cleanup.ml"
@@ -1359,7 +1359,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "967fe7dce07e9fc1829dd0d69b19b14e43229a4aad78d9bb6ad0aff6fc144eda" )
+    , "9159524d5f1b3b9ee4865d6fde4522f427f642b215a2f8a50f76f89efa62ace3" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"
@@ -1619,13 +1619,13 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_historical_source.ml"
     , "57397ec74cd606e528c2c5954fe150decc65834cee02504bd3e3b67e3ccce0c5" )
   ; ( "lib/agent_server/authoring_context_service_core.ml"
-    , "88423c55a253f1540018495b21aa681c65ff8e0fbc08c4748326ba272e31f609" )
+    , "55f07cb5810a456160e1408f72dc26924d65b70c079b2f6f7cdff882296acd3e" )
   ; ( "lib/agent_server/authoring_context_service.ml"
     , "514a11a719d6156fcda7bb5c71348a17b45c3863ab5f966baa5053c93d29213c" )
   ; ( "lib/agent_server/authoring_semantic_query.ml"
-    , "db2bd241b62d3748ff5a688f1e90bb4d7ebbfd1d247a92a26dfcc9ba5afcda10" )
+    , "159c985e8c28d53885b020c3d78c1112bb2bbed466094dd7f6d751ec81009aec" )
   ; ( "lib/agent_server/authoring_semantic_service.ml"
-    , "37cb8485a868515c7ab2893ba903bea0b30bc093b54aa085830cb4602a7b460f" )
+    , "ead3fb7af2843406c677e9247c0c5dad3a0aabfbd25df658558048de775737c4" )
   ; ( "lib/agent_server/pagination.ml"
     , "a0aacb552a4f811dccd6612204d26b6a6d3b98544763685fdf9966636c144317" )
   ; ( "lib/agent_server/authoring_host_policy.ml"

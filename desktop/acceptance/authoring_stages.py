@@ -117,13 +117,16 @@ def selected_scripts(mac, child, output, contents, external, wire, *, admitted_d
             mac.perform(node, "AXPress")
 
     selector = Selection(mac)
-    caret(contents, "decode(Embedded.value)")
+    embedded_call = caret(contents, "decode(Embedded.value)")
     embedded_start = wire.mark()
     assistance_action("Show symbol info")
     wait(lambda: session.transcript_contains(mac, "Checked · embedded · embedded-review"),
          "checked embedded script from the active ChatMD caret", child)
     embedded = wire.selected_script("embedded", server=server, document=admitted_document,
                                     after=embedded_start)
+    embedded_type = wire.embedded_type(embedded, after=embedded_start, call=embedded_call)
+    wait(lambda: session.transcript_contains(mac, embedded_type["display"]["text"]),
+         "the exact checked type retained in the symbol menu", child)
     screenshot(mac, output / "named-embedded-symbol.png", title=TITLE)
     panel_key(mac, KEY_ESCAPE)
 
@@ -172,6 +175,7 @@ def selected_scripts(mac, child, output, contents, external, wire, *, admitted_d
     library.press(mac, child, f"Close {tab_label}")
     studio.expect_editor(mac, child, contents)
     return {"scriptSelections": {"embedded": embedded, "external": compiled},
+            "embeddedSymbol": embedded_type,
             "externalNavigation": {"member": external.name, "sourceDigest": external_sha,
                                    "sourceRead": read, "callByte": call,
                                    "startByte": declaration, "endByte": end,

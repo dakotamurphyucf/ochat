@@ -157,6 +157,7 @@ let create
   let module Authoring_features = Agent_protocol.Authoring.Features in
   let semantic_extensions =
     [ Authoring_features.binding_navigation
+    ; Authoring_features.authored_type_at
     ; Authoring_features.diagnostic_repairs
     ; Authoring_features.configured_exports
     ]

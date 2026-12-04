@@ -505,6 +505,7 @@ let query t ~actor ~connection request =
   let feature : Owner.Selected_feature.t =
     match Analysis.Query.Request.kind request with
     | Navigate _ -> Binding_navigation
+    | Authored_type_at -> Authored_type_at
     | Check_configured_exports -> Configured_exports
     | _ -> Semantic
   in

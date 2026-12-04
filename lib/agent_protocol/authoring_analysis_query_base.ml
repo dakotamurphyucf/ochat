@@ -132,6 +132,7 @@ module Query = struct
     | References
     | Definitions
     | Type_at
+    | Authored_type_at
     | Candidates of namespace
     | Configured_modules
     | Check_configured_exports
@@ -147,6 +148,7 @@ module Query = struct
     | References -> obj [ "kind", str "references" ]
     | Definitions -> obj [ "kind", str "definitions" ]
     | Type_at -> obj [ "kind", str "type_at" ]
+    | Authored_type_at -> obj [ "kind", str "authored_type_at" ]
     | Candidates namespace ->
       obj [ "kind", str "candidates"; "namespace", namespace_to_json namespace ]
     | Configured_modules -> obj [ "kind", str "configured_modules" ]
@@ -180,6 +182,7 @@ module Query = struct
     | "references"
     | "definitions"
     | "type_at"
+    | "authored_type_at"
     | "configured_modules"
     | "check_configured_exports"
     | "syntax_at" ->
@@ -189,6 +192,7 @@ module Query = struct
          | "references" -> References
          | "definitions" -> Definitions
          | "type_at" -> Type_at
+         | "authored_type_at" -> Authored_type_at
          | "configured_modules" -> Configured_modules
          | "check_configured_exports" -> Check_configured_exports
          | _ -> Syntax_at)
@@ -230,6 +234,12 @@ module Query = struct
            | _ -> Ok { evidence; source; byte_offset; kind; max_items })
         | (Syntax_only _ | Provisional _), Navigate _ ->
           C.invalid "navigation requires certified query evidence"
+        | Certified { capture; _ }, Authored_type_at ->
+          (match A.Capture.target capture with
+           | Script_input _ -> Ok { evidence; source; byte_offset; kind; max_items }
+           | Project_input -> C.invalid "authored type query requires a selected script")
+        | (Syntax_only _ | Provisional _), Authored_type_at ->
+          C.invalid "authored type query requires certified query evidence"
         | Syntax_only _, Syntax_at ->
           Ok { evidence; source; byte_offset; kind; max_items }
         | Syntax_only _, _ | (Certified _ | Provisional _), Syntax_at ->

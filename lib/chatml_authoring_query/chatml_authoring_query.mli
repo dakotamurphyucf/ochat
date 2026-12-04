@@ -173,6 +173,18 @@ val project
   -> checkpoint:(unit -> unit)
   -> (Wire.Query.payload, Error.t) Result.t
 
+(** Uses the same type lookup and bounded rendering as [Type_at]. The host
+    admits the exact authored point and supplies its mapped compiled point.
+    A missing map never returns a compiler type from an approximate point. *)
+val authored_type_at
+  :  Semantics.Snapshot.t
+  -> request:Wire.Query.Request.t
+  -> compiled_point:(Wire.Source.t * int) option
+  -> sites:Site_projection.t
+  -> limits:Limits.t
+  -> checkpoint:(unit -> unit)
+  -> (Wire.Query.payload, Error.t) Result.t
+
 (** Resolve a checked binding from the host-admitted point, then project its
     declaration or a bounded page of actual references. For an authored
     document, the host supplies an exact compiled point or None. The host

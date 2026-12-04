@@ -77,6 +77,7 @@ module Selected_feature : sig
     | Bundle_upload
     | Semantic
     | Binding_navigation
+    | Authored_type_at
     | Configured_exports
     | Lexical
     | Assistance

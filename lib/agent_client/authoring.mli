@@ -103,7 +103,9 @@ val analyze_prefix
     and the complete source and cursor proved by a current provisional reply.
     [Navigate] additionally requires selected [Features.binding_navigation]
     and a current certified snapshot. Continue a references page with its
-    opaque cursor and the same source, point, context, purpose and page size. *)
+    opaque cursor and the same source, point, context, purpose and page size.
+    [Authored_type_at] requires selected [Features.authored_type_at] and the
+    current certified selected script. *)
 val query_semantics
   :  t
   -> P.Analysis.Query.Request.t

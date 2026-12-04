@@ -33,5 +33,6 @@ val hover
   -> byte_offset:int
   -> occurrence:A.Analysis.Byte_range.t
   -> environment:string
+  -> ?script_id:string
   -> A.Analysis.Query.Display.t
   -> hover option

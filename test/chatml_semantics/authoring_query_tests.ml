@@ -582,6 +582,60 @@ let%test_unit
   (match project bad_request (site_projection [ source ]) ~checkpoint:ignore with
    | Error Q.Error.Evidence_mismatch -> ()
    | _ -> failwith "foreign selected environment admitted");
+  let source_ref = wire_source source in
+  let digest content = S.Digest.of_contents content ~checkpoint:ignore in
+  let target =
+    W.Target.script_stamp
+      ~document_source:source_ref
+      ~parser_root_fingerprint:(digest "root")
+      ~script_id:"script"
+      ~declaration_input_fingerprint:(digest "input")
+      ~declaration_input_byte_length:(S.byte_length source)
+      ~declaration_start_byte:0
+      ~declaration_end_byte:(S.byte_length source)
+      ~selected_script_source:source_ref
+    |> wire_ok
+  in
+  let unmapped_type ~input_fingerprint =
+    let capture =
+      W.Capture.create
+        ~context:(expected contract)
+        ~target:(Script_input target)
+        ~input_fingerprint
+        ~environment:
+          (Chatml_prepared_program.Environment.name (A.Identity.environment identity))
+        ~required_contract:(A.Identity.required_contract identity)
+        ~selected_contract:(A.Identity.selected_contract identity)
+      |> wire_ok
+    in
+    let request =
+      W.Query.Request.create
+        ~evidence:
+          (Certified
+             { capture
+             ; snapshot = W.Snapshot_id.create "test-snapshot" |> wire_ok
+             ; validated_graph = digest "validated"
+             })
+        ~source:source_ref
+        ~byte_offset:position
+        ~kind:Authored_type_at
+        ~max_items:1
+      |> wire_ok
+    in
+    Q.authored_type_at
+      snapshot
+      ~request
+      ~compiled_point:None
+      ~sites:(site_projection [ source ])
+      ~limits:(limits ())
+      ~checkpoint:ignore
+  in
+  (match unmapped_type ~input_fingerprint:(A.Identity.input_fingerprint identity) with
+   | Ok No_exact_authored_point -> ()
+   | _ -> failwith "verified unmapped authored point did not report absence");
+  (match unmapped_type ~input_fingerprint:(digest "other graph") with
+   | Error Q.Error.Evidence_mismatch -> ()
+   | _ -> failwith "unmapped authored point accepted mismatched checked evidence");
   let candidate_request =
     certified_request
       snapshot

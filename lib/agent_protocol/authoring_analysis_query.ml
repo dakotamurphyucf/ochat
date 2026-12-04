@@ -38,6 +38,7 @@ module Query = struct
     | References_result of Item.reference page found
     | Definitions_result of Item.symbol page found
     | Type_result of Display.t selected
+    | No_exact_authored_point
     | Candidates_result of Item.binding page selected
     | Configured_modules_result of Item.configured_module page selected
     | Syntax_result of A.Syntax_site.t page found
@@ -138,6 +139,11 @@ module Query = struct
         ]
     | Type_result value ->
       obj [ "kind", str "type_at"; "result", selected_to_json Display.to_json value ]
+    | No_exact_authored_point ->
+      obj
+        [ "kind", str "type_at"
+        ; "result", obj [ "status", str "no_exact_authored_point" ]
+        ]
     | Candidates_result value ->
       obj
         [ "kind", str "candidates"
@@ -184,13 +190,18 @@ module Query = struct
       in
       Ok (Definitions_result value)
     | "type_at" ->
-      let* value =
-        field
-          fields
-          "result"
-          (selected_of_json ~max:A.Limits.max_query_items Display.of_json)
-      in
-      Ok (Type_result value)
+      field fields "result" (fun json ->
+        let* result = C.fields ~allowed:[ "status"; "value"; "reason"; "page" ] json in
+        let* status = field result "status" (C.string ~max_bytes:32) in
+        match status with
+        | "no_exact_authored_point" ->
+          let* _ = C.fields ~allowed:[ "status" ] json in
+          Ok No_exact_authored_point
+        | _ ->
+          let* value =
+            selected_of_json ~max:A.Limits.max_query_items Display.of_json json
+          in
+          Ok (Type_result value))
     | "candidates" ->
       let* value =
         field
@@ -307,6 +318,7 @@ module Query = struct
         (Qualifier_unavailable | Qualifier_shadowed | Configured_module_unchecked) ->
       Ok ()
     | Type_result value -> selected Display.to_json value
+    | No_exact_authored_point -> Ok ()
     | Candidates_result value ->
       (match value with
        | Selected page -> charge_page Item.binding_to_json page
@@ -384,7 +396,8 @@ module Query = struct
                else validate (Some member.name) tail
            in
            validate None page.items)
-      | Type_at, Type_result value -> selected_count ~max_items value
+      | Authored_type_at, No_exact_authored_point -> Ok ()
+      | (Type_at | Authored_type_at), Type_result value -> selected_count ~max_items value
       | Candidates _, Candidates_result value ->
         check_nested_selected
           ~max_items

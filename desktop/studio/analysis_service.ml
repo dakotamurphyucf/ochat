@@ -170,6 +170,7 @@ module Classification = struct
             ( References_result (Unavailable _)
             | Definitions_result _
             | Type_result _
+            | No_exact_authored_point
             | Candidates_result _
             | Configured_modules_result _
             | Configured_exports_result _
@@ -845,26 +846,31 @@ module Assistance = struct
   ;;
 
   let type_at checked ~byte_offset =
-    match checked.prepared.input with
-    | Semantic (_, Chatml) ->
+    let kind : Query.kind option =
+      match checked.prepared.input with
+      | Semantic (_, Chatml) -> Some Type_at
+      | Semantic (_, Chatmd_authored)
+        when Client.feature_selected checked.prepared.client A.Features.authored_type_at
+        -> Some Authored_type_at
+      | Semantic (_, (Chatmd_authored | Chatmd_effective)) | Lexical _ -> None
+    in
+    match kind with
+    | None -> Ok None
+    | Some kind ->
       let open Result.Let_syntax in
       let%bind answer =
-        query
-          checked
-          ~source:checked.prepared.source
-          ~byte_offset
-          ~kind:Type_at
-          ~max_items:1
+        query checked ~source:checked.prepared.source ~byte_offset ~kind ~max_items:1
       in
       (match answer with
        | Type_result value -> Ok (Some value)
+       | No_exact_authored_point -> Ok None
        | _ -> failure Conflict "The host returned different symbol information.")
-    | Semantic (_, (Chatmd_authored | Chatmd_effective)) | Lexical _ -> Ok None
   ;;
 
   let lexical_symbol_range scan ~source ~byte_offset =
     match Lexical.Result.owner scan with
-    | Chatml owner when A.Source.equal source owner ->
+    | (Chatml owner | Chatmd { captured_source = owner; view = Authored; _ })
+      when A.Source.equal source owner ->
       List.find_map (Lexical.Result.spans scan) ~f:(fun span ->
         match Lexical.Span.role span with
         | Identifier | Type_variable | Variant_tag ->

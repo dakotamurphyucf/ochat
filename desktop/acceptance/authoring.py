@@ -193,6 +193,11 @@ def validate_journeys(results):
                 "external source navigation (OCH-876). Only stage evidence is available."
             )
         assert set(selections) == {"embedded", "external"}
+        embedded = selections["embedded"]
+        symbol = named["embeddedSymbol"]
+        assert (symbol["context"], symbol["environment"], symbol["fingerprint"], symbol["source"]) == (
+            embedded["context"], embedded["environment"], embedded["fingerprint"], embedded["document"])
+        assert symbol["display"]["kind"] == "type" and symbol["display"]["text"]
         host_read = named["hostRead"]
         root = host_read["document"]["root"]
         server = host_read["project"]["host"]

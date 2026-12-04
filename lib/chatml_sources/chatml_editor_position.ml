@@ -337,6 +337,22 @@ let inside_scalar contents byte_offset =
   inspect (Int.max 0 (byte_offset - 3))
 ;;
 
+let validate_byte_offset source ~byte_offset =
+  let contents = Chatml_source.contents source in
+  let length = String.length contents in
+  if byte_offset < 0 || byte_offset > length
+  then Error (Error.Byte_offset_out_of_bounds byte_offset)
+  else if
+    byte_offset > 0
+    && byte_offset < length
+    && Char.equal contents.[byte_offset - 1] '\r'
+    && Char.equal contents.[byte_offset] '\n'
+  then Error (Error.Inside_crlf { byte_offset })
+  else if inside_scalar contents byte_offset
+  then Error (Error.Inside_utf8_scalar { byte_offset })
+  else Ok ()
+;;
+
 let checkpoint_for_byte line byte_offset =
   let entries = line.checkpoints in
   let rec search low high =
@@ -430,30 +446,25 @@ let position_of_byte_offset t ~encoding ~byte_offset ~checkpoint =
       | Encoding.Utf8_bytes -> Ok ()
       | Encoding.Utf16_units -> valid_utf16 t
     in
+    let%bind () = validate_byte_offset t.source ~byte_offset in
     let line_number, line = line_for_byte t byte_offset in
-    if byte_offset > line.end_byte
-    then Error (Error.Inside_crlf { byte_offset })
-    else (
-      let contents = Chatml_source.contents t.source in
-      if inside_scalar contents byte_offset
-      then Error (Error.Inside_utf8_scalar { byte_offset })
-      else (
-        match encoding with
-        | Encoding.Utf8_bytes ->
-          Ok { Position.line = line_number; column = byte_offset - line.start_byte }
-        | Encoding.Utf16_units ->
-          let base = checkpoint_for_byte line byte_offset in
-          let rec scan offset units =
-            if Int.equal offset byte_offset
-            then Ok { Position.line = line_number; column = units }
-            else (
-              checkpoint ();
-              match scalar contents ~byte_offset:offset with
-              | None -> Error (Error.Invalid_utf8 { byte_offset = offset })
-              | Some (codepoint, width) ->
-                scan (offset + width) (units + utf16_units codepoint))
-          in
-          scan base.byte_offset base.utf16_column))
+    let contents = Chatml_source.contents t.source in
+    match encoding with
+    | Encoding.Utf8_bytes ->
+      Ok { Position.line = line_number; column = byte_offset - line.start_byte }
+    | Encoding.Utf16_units ->
+      let base = checkpoint_for_byte line byte_offset in
+      let rec scan offset units =
+        if Int.equal offset byte_offset
+        then Ok { Position.line = line_number; column = units }
+        else (
+          checkpoint ();
+          match scalar contents ~byte_offset:offset with
+          | None -> Error (Error.Invalid_utf8 { byte_offset = offset })
+          | Some (codepoint, width) ->
+            scan (offset + width) (units + utf16_units codepoint))
+      in
+      scan base.byte_offset base.utf16_column
 ;;
 
 let location_of_range t ~encoding range ~checkpoint =

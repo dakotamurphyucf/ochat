@@ -27,6 +27,7 @@ module Prefix_origin = struct
 end
 
 let project = Authoring_query_dispatch.project
+let authored_type_at = Authoring_query_dispatch.authored_type_at
 let configured_exports = Authoring_query_dispatch.configured_exports
 let navigate = Authoring_query_dispatch.navigate
 let syntax_at = Authoring_query_dispatch.syntax_at

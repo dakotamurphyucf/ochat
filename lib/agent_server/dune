@@ -277,6 +277,7 @@
   ochat.chatml_local_roots
   ochat.chatml_local_source
   ochat.chatml_source
+  ochat.chatml_editor_position
   ochat.chatml_project
   ochat.chatml_project_build
   ochat.chatml_authoring_context

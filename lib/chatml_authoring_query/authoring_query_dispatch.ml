@@ -119,11 +119,9 @@ let point snapshot source byte_offset ~budget =
   Snapshot.point snapshot location |> query
 ;;
 
-let project_snapshot snapshot source request ~sites ~budget =
+let project_snapshot snapshot source request ~byte_offset ~sites ~budget =
   let open Result.Let_syntax in
-  let%bind point =
-    point snapshot source (Wire.Query.Request.byte_offset request) ~budget
-  in
+  let%bind point = point snapshot source byte_offset ~budget in
   let query_limits = limits budget request in
   let checkpoint () = Budget.checkpoint budget in
   let facts =
@@ -146,7 +144,7 @@ let project_snapshot snapshot source request ~sites ~budget =
     in
     let%map found = found_page budget request definitions ~f:(Fact.symbol facts) in
     Wire.Query.Definitions_result found
-  | Type_at ->
+  | Type_at | Authored_type_at ->
     let%bind selected =
       Snapshot.type_at snapshot point ~limits:query_limits ~checkpoint |> query
     in
@@ -226,12 +224,43 @@ let project evidence ~request ~sites ~limits ~checkpoint =
   let budget = Budget.create limits ~checkpoint in
   Budget.run budget ~f:(fun () ->
     match Wire.Query.Request.kind request with
-    | Syntax_at | Navigate _ | Check_configured_exports -> Error Error.Unsupported_kind
+    | Syntax_at | Navigate _ | Check_configured_exports | Authored_type_at ->
+      Error Error.Unsupported_kind
     | References | Definitions | Type_at | Candidates _ | Configured_modules ->
       Result.bind
         (Evidence.semantic evidence request ~budget |> Result.map_error ~f:evidence_error)
         ~f:(fun (snapshot, source) ->
-          project_snapshot snapshot source request ~sites ~budget))
+          let byte_offset = Wire.Query.Request.byte_offset request in
+          project_snapshot snapshot source request ~byte_offset ~sites ~budget))
+  |> Result.map_error ~f:budget_error
+  |> Result.join
+  |> Result.bind ~f:(admit_payload request)
+;;
+
+let authored_type_at snapshot ~request ~compiled_point ~sites ~limits ~checkpoint =
+  let open Result.Let_syntax in
+  let budget = Budget.create limits ~checkpoint in
+  Budget.run budget ~f:(fun () ->
+    match Wire.Query.Request.kind request, Wire.Query.Request.evidence request with
+    | Authored_type_at, Certified { capture; _ } ->
+      let%bind selected =
+        match Wire.Capture.target capture with
+        | Script_input script -> Ok (Wire.Target.selected_script_source script)
+        | Project_input -> Error Error.Evidence_mismatch
+      in
+      let%bind _, source =
+        Evidence.certified snapshot capture ~source:selected ~budget
+        |> Result.map_error ~f:evidence_error
+      in
+      (match compiled_point with
+       | None -> Ok Wire.Query.No_exact_authored_point
+       | Some (mapped_source, _) when not (Wire.Source.equal selected mapped_source) ->
+         Error Error.Evidence_mismatch
+       | Some (_, byte_offset) ->
+         (match Chatml_editor_position.validate_byte_offset source ~byte_offset with
+          | Ok () -> project_snapshot snapshot source request ~byte_offset ~sites ~budget
+          | Error _ -> Ok Wire.Query.No_exact_authored_point))
+    | _ -> Error Error.Unsupported_kind)
   |> Result.map_error ~f:budget_error
   |> Result.join
   |> Result.bind ~f:(admit_payload request)

@@ -295,12 +295,17 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
   let module Policy = Agent_server.Authoring_installation.Host_policy in
   let module Client = Agent_client.Authoring in
   let module Features = P.Authoring.Features in
-  let compiled = "let main input = let ignored = Imported.value in Task.pure(input)" in
+  let compiled =
+    {|let main input = let marker = "😀" in let ignored = Imported.value in Task.pure(input)|}
+  in
   let authored =
     String.substr_replace_first compiled ~pattern:"main input" ~with_:"main inRAW|put|RAW"
   in
   let contents =
-    sprintf {|<script id="s" language="chatml" kind="tool">%s</script>|} authored
+    sprintf
+      "<user>Authoring fixture.</user>\r\n\
+       <script id=\"s\" language=\"chatml\" kind=\"tool\">%s</script>"
+      authored
   in
   let _, selected = selected_build compiled in
   let allowed = ref true in
@@ -316,6 +321,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
   let semantic_extensions =
     [ Features.binding_navigation
     ; Features.diagnostic_repairs
+    ; Features.authored_type_at
     ; Features.configured_exports
     ]
   in
@@ -592,7 +598,11 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
     let features =
       if navigation_selected
       then
-        core_and_semantic @ [ Features.binding_navigation; Features.diagnostic_repairs ]
+        core_and_semantic
+        @ [ Features.binding_navigation
+          ; Features.diagnostic_repairs
+          ; Features.authored_type_at
+          ]
       else core_and_semantic @ [ Features.configured_exports ]
     in
     initialize connection ~features ~expected:features;
@@ -658,6 +668,10 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
          (use_offset, use_offset + String.length "input")
      | _ -> failwith "legacy References lost the checked use");
     let parameter = authored_declaration "Task.pure(input)" "Task.pure(" in
+    let authored_type byte_offset =
+      query_request ~source:authored_source ~byte_offset Q.Authored_type_at
+    in
+    let emoji = String.substr_index_exn contents ~pattern:"😀" in
     if navigation_selected
     then (
       let one_destination = function
@@ -703,6 +717,26 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
       [%test_eq: int * int]
         (A.Byte_range.start_byte destination, A.Byte_range.end_byte destination)
         (declaration_start, declaration_start + String.length "value");
+      let query_authored_type byte_offset =
+        Client.query_semantics client (authored_type byte_offset)
+      in
+      (match query_authored_type emoji |> Support.protocol_ok |> Q.payload with
+       | Type_result (Selected display) ->
+         [%test_eq: string] (Q.Display.text display) "string"
+       | _ -> failwith "authored type query lost the real Unicode string literal");
+      let raw_delimiter = String.substr_index_exn contents ~pattern:"RAW|" in
+      List.iter
+        [ 0; raw_delimiter + 1 ]
+        ~f:(fun byte_offset ->
+          match query_authored_type byte_offset |> Support.protocol_ok |> Q.payload with
+          | No_exact_authored_point -> ()
+          | _ -> failwith "an unmapped ChatMD point acquired a compiled type");
+      List.iter
+        [ emoji + 1; String.substr_index_exn contents ~pattern:"\r\n" + 1 ]
+        ~f:(fun byte_offset ->
+          match query_authored_type byte_offset with
+          | Error { code = Invalid_request; _ } -> ()
+          | _ -> failwith "a split scalar or CRLF was accepted as an authored point");
       allowed := false;
       (match Client.query_semantics client imported with
        | Error error ->
@@ -710,19 +744,28 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
            (P.Authoring.Failure.classify error)
            Environment_unavailable
        | Ok _ -> failwith "revoked script navigation returned source evidence");
+      (match query_authored_type emoji with
+       | Error error ->
+         [%test_eq: P.Authoring.Failure.reason]
+           (P.Authoring.Failure.classify error)
+           Environment_unavailable
+       | Ok _ -> failwith "revoked authored type query returned checked evidence");
       print_endline "selected navigation preserved declarations and current authority")
     else (
       (* The typed client rejects this request locally when navigation was not
          selected. Send it through the initialized connection to test the server. *)
-      (match
-         Agent_client.Connection.request_without_history
-           connection
-           (Authoring (Query parameter))
-       with
-       | Error { code = Method_not_found; message; _ } ->
-         [%test_eq: string] message "authoring method unavailable"
-       | Error error -> raise_s [%sexp (error : P.Error.t)]
-       | Ok _ -> failwith "unselected navigation returned source evidence");
+      List.iter
+        [ parameter; authored_type emoji ]
+        ~f:(fun request ->
+          match
+            Agent_client.Connection.request_without_history
+              connection
+              (Authoring (Query request))
+          with
+          | Error { code = Method_not_found; message; _ } ->
+            [%test_eq: string] message "authoring method unavailable"
+          | Error error -> raise_s [%sexp (error : P.Error.t)]
+          | Ok _ -> failwith "an unselected semantic extension returned checked evidence");
       print_endline "unselected navigation was unavailable; References worked")
   in
   Eio_main.run (fun env ->

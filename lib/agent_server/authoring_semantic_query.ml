@@ -667,7 +667,15 @@ let resolve_document
            (Some origin)))
 ;;
 
-let authored_point ~contexts ~identity script input_sources request ~checkpoint =
+let authored_point
+      ~contexts
+      ~identity
+      script
+      input_sources
+      request
+      ~validate_editor_boundary
+      ~checkpoint
+  =
   let open Result.Let_syntax in
   let source = Q.Request.source request in
   let authored_byte = Q.Request.byte_offset request in
@@ -683,6 +691,15 @@ let authored_point ~contexts ~identity script input_sources request ~checkpoint 
       if not (P.Authoring.Source.equal source observed)
       then collect admitted found remaining
       else (
+        let%bind () =
+          if validate_editor_boundary
+          then
+            Chatml_editor_position.validate_byte_offset
+              captured_source
+              ~byte_offset:authored_byte
+            |> Result.map_error ~f:(fun _ -> Owner.Error.Invalid_request)
+          else Ok ()
+        in
         match Document.Script.authored_point script ~input ~authored_byte ~checkpoint with
         | Error _ -> Error Owner.Error.Invalid_request
         | Ok (Unavailable _) -> collect true found remaining
@@ -839,6 +856,19 @@ let prepare
       in
       source, Q.Request.byte_offset request
     in
+    let authored_point ~validate_editor_boundary =
+      match resolved.script with
+      | None -> Error Owner.Error.Invalid_request
+      | Some script ->
+        authored_point
+          ~contexts
+          ~identity
+          script
+          resolved.input_sources
+          request
+          ~validate_editor_boundary
+          ~checkpoint:charge
+    in
     let%bind payload =
       match Q.Request.kind request, resolved.facts with
       | Navigate { coordinates; after; _ }, Semantic (Query.Evidence.Complete snapshot) ->
@@ -851,17 +881,9 @@ let prepare
           |> Result.map_error ~f:(fun _ -> Owner.Error.Invalid_request)
         in
         let%bind compiled_point =
-          match coordinates, resolved.script with
-          | Compiled_source, _ -> Result.map (compiled_point ()) ~f:Option.some
-          | Authored_document, Some script ->
-            authored_point
-              ~contexts
-              ~identity
-              script
-              resolved.input_sources
-              request
-              ~checkpoint:charge
-          | Authored_document, None -> Error Owner.Error.Invalid_request
+          match coordinates with
+          | Compiled_source -> Result.map (compiled_point ()) ~f:Option.some
+          | Authored_document -> authored_point ~validate_editor_boundary:false
         in
         Query.navigate
           snapshot
@@ -869,6 +891,16 @@ let prepare
           ~compiled_point
           ~start
           ~next_cursor
+          ~sites:site_callback
+          ~limits:limits.projection
+          ~checkpoint:charge
+        |> Result.map_error ~f:lower_error
+      | Authored_type_at, Semantic (Query.Evidence.Complete snapshot) ->
+        let%bind compiled_point = authored_point ~validate_editor_boundary:true in
+        Query.authored_type_at
+          snapshot
+          ~request
+          ~compiled_point
           ~sites:site_callback
           ~limits:limits.projection
           ~checkpoint:charge
@@ -886,7 +918,8 @@ let prepare
           ~limits:limits.projection
           ~env
           ~checkpoint:charge
-      | (Navigate _ | Check_configured_exports), _ -> Error Owner.Error.Invalid_request
+      | (Navigate _ | Check_configured_exports | Authored_type_at), _ ->
+        Error Owner.Error.Invalid_request
       | _, Semantic evidence ->
         let%bind _ = compiled_point () in
         Query.project

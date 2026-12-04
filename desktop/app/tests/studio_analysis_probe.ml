@@ -562,6 +562,43 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
     optional
       (Option.equal String.equal (Assistance.script_id checked) (Some "review-source"));
     optional (String.equal (Assistance.environment checked) "alternate");
+    let verified_type byte_offset =
+      match Assistance.type_at checked ~byte_offset |> get with
+      | Some (Selected display) -> display
+      | _ -> failwith "the selected authored script lost its checked type"
+    in
+    let literal = String.substr_index_exn contents ~pattern:{|"ready"|} in
+    optional
+      (String.equal (Assistance.Query.Display.text (verified_type literal)) "string");
+    let display, occurrence =
+      Assistance.hover_at checked ~lexical:None ~byte_offset:embedded_use
+      |> get
+      |> Option.value_exn
+    in
+    let selected = verified_type embedded_use in
+    let text = Assistance.Query.Display.text in
+    let source = Assistance.source input in
+    let module Byte_range = A.Analysis.Byte_range in
+    optional (A.Source.equal (Byte_range.source occurrence) source);
+    optional (String.equal (text display) (text selected));
+    let hover =
+      Studio_assistance_values.hover
+        ~source
+        ~byte_offset:embedded_use
+        ~occurrence
+        ~environment:(Assistance.environment checked)
+        ?script_id:(Assistance.script_id checked)
+        display
+      |> Option.value_exn
+    in
+    (match hover.anchor, Gpuio.Editor_information.Expert.to_wire hover.content with
+     | Range range, Hover value ->
+       let module Range = Gpuio.Editor_assistance.Range in
+       optional (Int.equal (Range.byte_start range) embedded_use);
+       optional (Int.equal (Range.byte_end range) (embedded_use + 1));
+       optional
+         (String.equal value (text selected ^ "\nChecked · review-source · alternate"))
+     | _ -> failwith "the authored hover lost its editor-point range");
     let site = declaration checked (Editor_byte embedded_use) in
     let revealed =
       (Assistance.destination checked site |> get).reveal |> Option.value_exn
@@ -592,6 +629,9 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
       (match navigate (Editor_byte tag_byte) with
        | No_exact_document_point -> ()
        | _ -> failwith "a ChatMD external tag acquired an exact body position");
+      (match Assistance.type_at checked ~byte_offset:tag_byte |> get with
+       | None -> ()
+       | _ -> failwith "a ChatMD external tag acquired a checked type");
       let use = String.substr_index_exn body ~pattern:"normalize(input)" + 10 in
       let position =
         Assistance.external_position

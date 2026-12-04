@@ -50,6 +50,9 @@ Authoring features are independent negotiated capabilities:
 - `authoring.assistance.v1` adds markup and source-backed suggestions; it needs core.
 - `authoring.diagnostic_repairs.v1` allows Analyze to include an exact member
   spelling repair; it needs semantic analysis.
+- `authoring.authored_type_at.v1` enables checked type information at exact
+  authored points of selected ChatMD scripts. It requires core and semantic
+  analysis.
 - `authoring.configured_exports.v1` enables first-use queries for public
   members of an admitted configured module. It requires core and semantic
   analysis.

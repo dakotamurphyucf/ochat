@@ -162,8 +162,9 @@ module Assistance : sig
   val environment : checked -> string
   val script_id : checked -> string option
 
-  (** The legacy type query requires a compiler-owned point. An authored
-      position without an exact compiler mapping carries no type result. *)
+  (** ChatML uses the compiled point. Authored ChatMD requires the negotiated
+      authored type query and a certified selected script. The host returns
+      missing evidence when it cannot map the point exactly. *)
   val type_at
     :  checked
     -> byte_offset:int

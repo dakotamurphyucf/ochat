@@ -235,6 +235,7 @@ let available_features (t : t) =
          [ P.Authoring.Features.semantic
          ; P.Authoring.Features.diagnostic_repairs
          ; P.Authoring.Features.binding_navigation
+         ; P.Authoring.Features.authored_type_at
          ; P.Authoring.Features.configured_exports
          ]
        else [])

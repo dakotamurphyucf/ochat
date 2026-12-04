@@ -119,7 +119,7 @@ type hover =
   ; content : Information.t
   }
 
-let hover ~source ~byte_offset ~occurrence ~environment display =
+let hover ~source ~byte_offset ~occurrence ~environment ?script_id display =
   let module D = A.Analysis.Query.Display in
   let module Range = A.Analysis.Byte_range in
   let byte_start = Range.start_byte occurrence in
@@ -140,9 +140,11 @@ let hover ~source ~byte_offset ~occurrence ~environment display =
     | Complete -> "Checked"
     | Truncated _ -> "Checked · Display shortened"
   in
+  let provenance =
+    String.concat ~sep:" · " ((detail :: Option.to_list script_id) @ [ environment ])
+  in
   let%map hover =
-    Information.Hover.create ~text:(D.text display ^ "\n" ^ detail ^ " · " ^ environment)
-    |> Result.ok
+    Information.Hover.create ~text:(D.text display ^ "\n" ^ provenance) |> Result.ok
   in
   { anchor = Range range; content = Hover hover }
 ;;

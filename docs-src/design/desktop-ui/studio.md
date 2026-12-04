@@ -141,7 +141,7 @@ Studio serializes its short-lived diagnostics and assistance transactions on the
 
 Reference anchors `studio.js` functions `paint`, `rememberPosition`, `sourceTokens`, `chatmlTokens`, `placePopup`, `showSymbol`, `showReferences`, `candidates`, `applyCompletion`, editor event handlers and `.st-editor`, `.st-popover` in both style layers. [Position mapping](../../../lib/chatml_sources/chatml_editor_position.mli) · [Embedded source mapping](../../../lib/chatmd/chatmd_extraction_map.mli) · [Authoring API](../../../lib/agent_client/authoring.mli) · [Assistance values](../../../lib/agent_protocol/authoring_assistance.mli) · [Semantic evidence](../../../lib/agent_protocol/authoring_analysis.mli)
 
-Checked type and signature display uses a compiler-owned ChatML position. Studio does not currently request it at an authored ChatMD position. Authored definition and reference queries have their own exact projection contract.
+Checked type and signature display uses a compiler-owned ChatML position. Studio can request it at a ChatMD caret when the selected host negotiates authored type queries and the selected script maps that point exactly. A transformed, approximate or external point carries no checked type in the authored editor.
 
 ## File and capture sheets
 

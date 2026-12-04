@@ -501,6 +501,7 @@ module Query : sig
     | References
     | Definitions
     | Type_at
+    | Authored_type_at
     | Candidates of namespace
     | Configured_modules
     | Check_configured_exports
@@ -729,6 +730,7 @@ module Query : sig
     | References_result of Item.reference page found
     | Definitions_result of Item.symbol page found
     | Type_result of Display.t selected
+    | No_exact_authored_point
     | Candidates_result of Item.binding page selected
     | Configured_modules_result of Item.configured_module page selected
     | Syntax_result of Syntax_site.t page found

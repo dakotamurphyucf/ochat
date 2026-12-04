@@ -256,6 +256,7 @@ let create studio ~window ~clock analysis =
           ~byte_offset
           ~occurrence
           ~environment:(Service.environment checked)
+          ?script_id:(Service.script_id checked)
           display))
   in
   let external_scripts =

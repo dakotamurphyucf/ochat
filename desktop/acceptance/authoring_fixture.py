@@ -231,7 +231,10 @@ class AuthoringWire:
                           "sourceDigest": target["selected_script_source"]["digest"]}
             elif method == QUERY:
                 kind = params.get("kind", {})
-                if (kind.get("kind"), kind.get("coordinates")) != ("navigate", "compiled_source") or not result:
+                authored_type = kind.get("kind") == "authored_type_at"
+                external_navigation = (kind.get("kind"), kind.get("coordinates")) == (
+                    "navigate", "compiled_source")
+                if not result or not (authored_type or external_navigation):
                     return encoded
                 evidence = params["evidence"]
                 if evidence["kind"] != "certified":
@@ -240,13 +243,20 @@ class AuthoringWire:
                 if capture["target"]["kind"] != "selected_script":
                     return encoded
                 assert result["request"] == params
-                navigation = result["payload"]["result"]
+                payload = result["payload"]
                 report = {"script": capture["target"]["script_id"], "environment": capture["environment"],
                           "fingerprint": capture["input_fingerprint"], "context": capture["context"],
                           "document": capture["target"]["document_source"],
-                          "offset": params["byte_offset"], "purpose": kind["purpose"],
-                          "source": params["source"],
-                          "sites": navigation["page"]["items"] if navigation["status"] == "available" else []}
+                          "offset": params["byte_offset"], "source": params["source"]}
+                if authored_type:
+                    assert payload["kind"] == "type_at"
+                    if payload["result"]["status"] != "selected":
+                        return encoded
+                    report["display"] = payload["result"]["value"]
+                else:
+                    navigation = payload["result"]
+                    report["purpose"] = kind["purpose"]
+                    report["sites"] = navigation["page"]["items"] if navigation["status"] == "available" else []
             elif method in TASK_RECEIPTS and result:
                 report = {"command": result["command_id"], "key": result["key"],
                           "run": result["owner"]["run_id"],
@@ -368,11 +378,21 @@ class AuthoringWire:
             selected["source"], selected["sourceDigest"], selected["fingerprint"]) for row in matches)
         return {**selected, "root": document["root"]}
 
+    def embedded_type(self, script, *, after, call):
+        query, = [row for row in self.reports(QUERY, after=after)
+                  if "display" in row and row["offset"] == call
+                  and (row["script"], row["environment"], row["fingerprint"], row["context"],
+                       row["document"], row["source"]) ==
+                      (script["script"], script["environment"], script["fingerprint"], script["context"],
+                       script["document"], script["document"])]
+        assert query["display"]["kind"] == "type" and query["display"]["text"]
+        return query
+
     def external_definition(self, script, *, server, document, after, call, start, end):
         assert script["script"] == "external" and script["source"]["member"] == EXTERNAL_SCRIPT
         query, = [row for row in self.reports(QUERY, after=after)
                   if (row["script"], row["environment"], row["fingerprint"], row["offset"],
-                      row["purpose"]) == ("external", script["environment"], script["fingerprint"],
+                      row.get("purpose")) == ("external", script["environment"], script["fingerprint"],
                                           call, "declaration")]
         checked = self.selected_script("external", server=server, document=document,
                                        after=after, context=query["context"])
