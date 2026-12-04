@@ -17,8 +17,6 @@ module Snapshot = struct
   let unavailable = { (create ~allowed:[]) with online = false }
 end
 
-module Snapshot = Testing_state.Snapshot
-
 type endpoint =
   { connection : Connection.t
   ; initialization : Protocol.Initialize.Response.t
