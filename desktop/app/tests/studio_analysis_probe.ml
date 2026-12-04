@@ -210,6 +210,64 @@ let completion_probe scope ~path ~baseline =
      %!"
 ;;
 
+let completion_after_undo_probe scope ~path ~baseline =
+  let completed =
+    "(* é 😀 *)\r\n\
+     let marker = \"review\"\r\n\
+     let first = Helpers.normalize(`String(marker))\r\n\
+     let second = Helpers.normalize(`String(first))\r\n\
+     let main input = Task.pure(`String(second))\r\n"
+  in
+  let contents =
+    String.substr_replace_first completed ~pattern:"Helpers.normalize" ~with_:"Helpers."
+  in
+  let qualifier = "Helpers." in
+  let byte_offset =
+    String.substr_index_exn contents ~pattern:qualifier + String.length qualifier
+  in
+  let check ~revision =
+    let active = Scope.member ~path ~baseline ~contents ~editor_revision:revision in
+    Scope.with_source
+      scope
+      ~current:(fun () -> true)
+      ~active
+      ~related:[]
+      ~f:(fun input ->
+        let module Assistance = Service.Assistance in
+        let source = Assistance.source input in
+        optional
+          (Option.equal Int.equal (A.Source.editor_revision source) (Some revision));
+        match Assistance.qualified_members input ~byte_offset ~max_items:8 |> get with
+        | Members members ->
+          let member =
+            List.find_exn members ~f:(fun member -> String.equal member.name "normalize")
+          in
+          optional member.provisional;
+          optional (A.Source.equal (A.Analysis.Byte_range.source member.replace) source);
+          optional
+            (Int.equal (A.Analysis.Byte_range.start_byte member.replace) byte_offset);
+          optional (Int.equal (A.Analysis.Byte_range.end_byte member.replace) byte_offset);
+          optional
+            (Option.exists member.display ~f:(fun display ->
+               String.equal (Assistance.Query.Display.text display) "fun(json) -> string"));
+          Ok source
+        | Not_applicable | Unavailable ->
+          failwithf "Missing checked configured members at editor revision %d" revision ())
+    |> get
+  in
+  let first = check ~revision:1 in
+  let active = Scope.member ~path ~baseline ~contents:completed ~editor_revision:2 in
+  let saved_edit = Scope.run scope ~current:(fun () -> true) ~active ~related:[] |> get in
+  (match saved_edit.evidence with
+   | Checked (Complete _, _) -> ()
+   | Checked _ | Scanned _ -> failwith "The fixture's accepted completion did not check");
+  let undone = check ~revision:3 in
+  optional (Chatml_source.Digest.equal (A.Source.digest first) (A.Source.digest undone));
+  optional (not (A.Source.equal first undone));
+  printf
+    "Studio reopened identical Undo bytes at a new revision with checked completion.\n%!"
+;;
+
 let hover_probe scope ~path ~baseline =
   let contents =
     "(* é *)\r\n\
@@ -620,6 +678,7 @@ let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project
   navigation_probe scope ~path ~baseline;
   external_probe scope connection ~root ~workspace;
   completion_probe scope ~path ~baseline;
+  completion_after_undo_probe scope ~path ~baseline;
   hover_probe scope ~path ~baseline;
   let entered, enter = Eio.Promise.create () in
   let concluded, conclude = Eio.Promise.create () in
