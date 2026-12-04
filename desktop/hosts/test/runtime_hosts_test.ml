@@ -1734,14 +1734,15 @@ let serve_fresh_runs env root =
     {|<developer>The captured child owns its private workspace read.</developer>
 <tool name="read_file"><read id="private" path="${workspace}"/></tool>
 <script id="native_fresh_worker" language="chatml" kind="moderator" api="extensibility-v1">
-let initial_state = 0
-let on_event ctx state event = match event with
-| `Session_start -> Task.map(Run.continue(), fun ignored -> state + 1)
-| `Turn_end ->
-  Task.map(Run.finish(`Object([
-    { key = "kind"; value = `String("finish") },
-    { key = "terminal"; value = `Object([{ key = "kind"; value = `String("completed") }]) },
-    { key = "relinquish"; value = `Array([]) }])), fun ignored -> state + 1)
+type state = [ `Ready | `Reviewing | `Finish_staged ]
+let initial_state : state = `Ready
+let completed = `Object([
+  { key = "kind"; value = `String("finish") },
+  { key = "terminal"; value = `Object([{ key = "kind"; value = `String("completed") }]) },
+  { key = "relinquish"; value = `Array([]) }])
+let on_event ctx state event = match (|state, event|) with
+| (|`Ready, `Session_start|) -> Task.map(Run.continue(), fun ignored -> `Reviewing)
+| (|`Reviewing, `Turn_end|) -> Task.map(Run.finish(completed), fun ignored -> `Finish_staged)
 | _ -> Task.pure(state)
 </script>|};
   save Eio.Path.(fixture / "fresh-worker-value.txt") "OCHAT-FRESH-NATIVE-VALUE\n";

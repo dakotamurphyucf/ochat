@@ -138,7 +138,14 @@ def exact_read_output(items):
     output = [item for item in items if item.get("type") == "function_call_output"]
     if len(output) != 1 or output[0]["call_id"] != READ_CALL_ID:
         return False
-    return output[0]["output"] == f"{READ_FILE}:1-1:\n[total_lines=1]\n{READ_VALUE}"
+    encoded = output[0].get("output")
+    if not isinstance(encoded, str):
+        return False
+    try:
+        outcome = json.loads(encoded)
+    except json.JSONDecodeError:
+        return False
+    return outcome == {"type": "complete", "value": f"{READ_FILE}:1-1:\n[total_lines=1]\n{READ_VALUE}"}
 
 
 def verify_read_permission(request, child_id, permission_id, generation, state):
