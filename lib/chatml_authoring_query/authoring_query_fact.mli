@@ -17,6 +17,13 @@ val display
   -> kind:Chatml_type_display.Kind.t
   -> (Wire.Query.Display.t, Authoring_query_error.t) Result.t
 
+val render_display
+  :  Chatml_typechecker.Type_snapshot.t
+  -> Chatml_typechecker.Type_snapshot.Id.t
+  -> kind:Chatml_type_display.Kind.t
+  -> budget:Authoring_query_budget.t
+  -> (Wire.Query.Display.t, Authoring_query_error.t) Result.t
+
 val symbol
   :  t
   -> Semantics.Snapshot.Symbol.t

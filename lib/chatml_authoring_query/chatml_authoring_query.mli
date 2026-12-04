@@ -14,6 +14,8 @@ module Wire = Agent_protocol.Authoring_analysis
 module Limits : sig
   type t
 
+  val max_items : t -> int
+
   (** Positive ceilings, with member depth at most wire depth 6 and member
       edges at most the wire binding-tree node limit 2048. [max_items] is an
       aggregate count of emitted Symbol/Reference/Binding/Configured_module/
@@ -66,6 +68,15 @@ module Error : sig
   (** Finite code for a service boundary; never prints raw source/path text. *)
   val sexp_of_t : t -> Sexp.t
 end
+
+(** Projects the admitted module's checked public value signatures through the
+    same item, work, label and display limits used by ordinary queries. *)
+val configured_exports
+  :  Semantics.Configured_exports.t
+  -> request:Wire.Query.Request.t
+  -> limits:Limits.t
+  -> checkpoint:(unit -> unit)
+  -> (Wire.Query.payload, Error.t) Result.t
 
 module Evidence : sig
   (** A Complete snapshot is certified only against the host's matching

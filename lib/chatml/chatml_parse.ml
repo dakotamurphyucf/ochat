@@ -148,6 +148,71 @@ module Top_level_prefix = struct
   ;;
 end
 
+let configured_qualifier source ~after_byte ~cursor_byte ~charge =
+  if
+    after_byte < 0
+    || cursor_byte <= after_byte
+    || cursor_byte > Chatml_source.byte_length source
+  then None
+  else
+    let exception Charge_failed of exn * Stdlib.Printexc.raw_backtrace in
+    let protect amount =
+      try charge amount with
+      | exn ->
+        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+        raise_notrace (Charge_failed (exn, backtrace))
+    in
+    let text = Chatml_source.contents source in
+    let next = ref after_byte in
+    let lexbuf =
+      Lexing.from_function (fun destination requested ->
+        let count = Int.min 4096 (Int.min requested (cursor_byte - !next)) in
+        protect count;
+        Stdlib.Bytes.blit_string text !next destination 0 count;
+        next := !next + count;
+        count)
+    in
+    let exception Uncertain in
+    let step lexbuf =
+      charge 1;
+      try Chatml_lexer.token_checked protect lexbuf with
+      | Charge_failed (exn, backtrace) -> Exn.raise_with_original_backtrace exn backtrace
+      | Failure _ | Chatml_lexer.Incomplete _ -> raise_notrace Uncertain
+    in
+    let direct_qualifier = function
+      | Chatml_tokens.DOT, _, _ -> false
+      | _ -> true
+    in
+    let rec scan before qualifier dot member =
+      let token = step lexbuf in
+      let start = Lexing.lexeme_start lexbuf in
+      let stop = Lexing.lexeme_end lexbuf in
+      match token, before, qualifier, dot, member with
+      | (MODULE | OPEN | STRUCT | SIG | END), _, _, _, _ -> None
+      | ( EOF
+        , _
+        , Some previous
+        , Some (UIDENT name, _, name_end)
+        , Some (DOT, dot_start, dot_end) )
+        when direct_qualifier previous
+             && name_end = dot_start
+             && dot_end = cursor_byte - after_byte -> Some (name, "")
+      | ( EOF
+        , Some previous
+        , Some (UIDENT name, _, name_end)
+        , Some (DOT, dot_start, dot_end)
+        , Some ((LIDENT prefix | UIDENT prefix), prefix_start, prefix_end) )
+        when direct_qualifier previous
+             && name_end = dot_start
+             && dot_end = prefix_start
+             && prefix_end = cursor_byte - after_byte -> Some (name, prefix)
+      | EOF, _, _, _, _ -> None
+      | _ -> scan qualifier dot member (Some (token, start, stop))
+    in
+    try scan None None None (Some (SEMISEMI, 0, 0)) with
+    | Uncertain -> None
+;;
+
 let parse_program_with_checkpoint source_text ~checkpoint =
   parse_with program_entrypoint source_text ~checkpoint
   |> Result.map ~f:(fun stmts -> ({ stmts; source_text } : program))

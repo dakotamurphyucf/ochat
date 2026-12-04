@@ -40,6 +40,8 @@ module Limits = struct
         ; type_display
         }
   ;;
+
+  let max_items t = t.max_items
 end
 
 type failure =

@@ -245,7 +245,7 @@ recipient.
 | `authoring.document.close` | `Authoring.Document.Close_request` | `authoring.core.v1` selected | Revert an overlay with retained editor revision. |
 | `authoring.analysis` | `Authoring.Analysis.Analyze.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | Current project or selected ChatMD script analysis; Complete, Failed, or typed Unavailable result. |
 | `authoring.prefix` | `Authoring.Analysis.Prefix.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected | The semantic service prepares current, source-bound provisional evidence for Project or selected ChatMD script input. Selected scripts echo the exact authored request while retaining the distinct compiled source/cursor internally. Edits reuse only previously captured imports until explicit analysis or recapture. |
-| `authoring.query` | `Authoring.Analysis.Query.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected. `navigate` additionally requires `authoring.binding_navigation.v1`. | Bounded point queries over Complete, same-run Failed or Provisional evidence. Checked binding navigation follows a declaration or its recorded uses in the certified snapshot. |
+| `authoring.query` | `Authoring.Analysis.Query.Request` | `authoring.core.v1` and `authoring.semantic.v1` selected. `navigate` additionally requires `authoring.binding_navigation.v1`. `check_configured_exports` additionally requires `authoring.configured_exports.v1`. | Bounded point queries over Complete, same-run Failed or Provisional evidence. Checked navigation follows a declaration or its recorded uses. A first-use configured export query checks one admitted module against a current provisional prefix. |
 | `authoring.lexical` | `Authoring.Assistance.Lexical.Request` | `authoring.core.v1` and `authoring.lexical.v1` selected | Byte-exact ChatML or authored/effective ChatMD roles, open constructs, and scanned-prefix status, including malformed UTF-8 source bytes. |
 | `authoring.assistance` | `Authoring.Assistance.Assistance.Request` | `authoring.core.v1` and `authoring.assistance.v1` selected | Bounded local markup, reference, path, template and environment suggestions with exact authored replacements and explicit evidence. |
 | `authoring.bundle.begin` | `Authoring.Bundle.Begin.request` | `authoring.bundle.v1` selected; installed upload policy; with a parent, `authoring.core.v1` and current context authority | Qualified immutable manifest, optional physically checked parent and explicit begin idempotency. |
@@ -273,6 +273,23 @@ never imply native read. A parent-bearing begin additionally requires
 current actor/source authority. Its wire context label alone cannot attach a
 parent. A same-key terminal commit retry rechecks that persisted parent;
 refresh or revocation can deny the retry without changing the durable upload.
+
+### First-use configured module members
+
+After `authoring.prefix` returns provisional evidence for the current caret,
+send that evidence to `authoring.query` with `kind.kind` set to
+`check_configured_exports`. Set the query's source and byte offset to
+`Prefix.full_source` and `Prefix.cursor_byte`. For a selected ChatMD script
+these are the host's compiled source and byte position. The echoed authored
+request remains the evidence for the editor's own draft and caret.
+
+The host resolves the direct qualifier in the checked scope and checks the
+admitted module and its required dependencies without running them.
+`checked` returns a bounded page of public member names and signatures.
+`qualifier_unavailable`, `qualifier_shadowed` and `module_unchecked`
+distinguish unavailable scope or selection, a lexical binding and an
+unsuccessful module check. Current-source, authorization and resource
+failures use the ordinary authoring errors.
 
 ### Checked binding navigation
 

@@ -156,7 +156,10 @@ let create
   in
   let module Authoring_features = Agent_protocol.Authoring.Features in
   let semantic_extensions =
-    [ Authoring_features.binding_navigation; Authoring_features.diagnostic_repairs ]
+    [ Authoring_features.binding_navigation
+    ; Authoring_features.diagnostic_repairs
+    ; Authoring_features.configured_exports
+    ]
   in
   let authoring_features =
     [ Authoring_features.core
@@ -183,7 +186,8 @@ let create
     ; Agent_protocol.Recovery_text_range.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_asset_read.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_rollover_control.feature, Option.is_some seed_factory
-    ; Agent_protocol.Recovery_rollover_control.checkpoint_feature, Option.is_some seed_factory
+    ; ( Agent_protocol.Recovery_rollover_control.checkpoint_feature
+      , Option.is_some seed_factory )
     ; Agent_protocol.Recovery_context_facts.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_followup.feature, Option.is_some seed_factory
     ; Agent_protocol.Recovery_note_read.feature, Option.is_some seed_factory
@@ -1628,7 +1632,10 @@ let with_attached_writer t context ~session_id ~attachment_id f =
 
 let recovery_window_operator t context actor =
   Recovery_window_operator.create
-    t.seed_factory ~context ~actor ~registry:t.registry
+    t.seed_factory
+    ~context
+    ~actor
+    ~registry:t.registry
     ~server_id:(Agent_store.Session_store.server_id t.session_store)
 ;;
 
@@ -3105,7 +3112,8 @@ let handle_session_upgrade_prompt t ?prepared_writer ~actor context command_audi
            let%bind () =
              match state.lifecycle.desired with
              | Stopped -> Ok ()
-             | Running -> Error (error Invalid_state "prompt upgrade requires stopped intent")
+             | Running ->
+               Error (error Invalid_state "prompt upgrade requires stopped intent")
            in
            let%bind () =
              if
@@ -3835,11 +3843,16 @@ let dispatch_authorized
   | Recovery_enable request ->
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
-    with_attached_writer t context
+    with_attached_writer
+      t
+      context
       ~session_id:(Agent_protocol.Session_ref.session_id request.session)
-      ~attachment_id:request.attachment_id (fun entry ->
-        let%map scope = Recovery_window_operator.enable service entry ~on_release request in
-        Agent_protocol.Method_result.Recovery_enable scope)
+      ~attachment_id:request.attachment_id
+      (fun entry ->
+         let%map scope =
+           Recovery_window_operator.enable service entry ~on_release request
+         in
+         Agent_protocol.Method_result.Recovery_enable scope)
   | Recovery_context_facts request ->
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
@@ -3848,40 +3861,59 @@ let dispatch_authorized
   | Recovery_status request ->
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
-    let%map status = Recovery_window_operator.inspect_rollover service ~on_release request in
+    let%map status =
+      Recovery_window_operator.inspect_rollover service ~on_release request
+    in
     Agent_protocol.Method_result.Recovery_status status
   | Recovery_rollover request ->
     let module P = Agent_protocol in
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
     let session = P.Recovery_rollover_control.Request.session request in
-    with_attached_writer t context
+    with_attached_writer
+      t
+      context
       ~session_id:(P.Session_ref.session_id session)
-      ~attachment_id:request.attachment_id (fun entry ->
-        let%map receipt = Recovery_window_operator.rollover service entry ~on_release request in
-        Agent_protocol.Method_result.Recovery_rollover receipt)
+      ~attachment_id:request.attachment_id
+      (fun entry ->
+         let%map receipt =
+           Recovery_window_operator.rollover service entry ~on_release request
+         in
+         Agent_protocol.Method_result.Recovery_rollover receipt)
   | Recovery_checkpoint_rollover request ->
     let module P = Agent_protocol in
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
     let session = P.Recovery_rollover_control.Checkpoint_request.session request in
-    with_attached_writer t context
+    with_attached_writer
+      t
+      context
       ~session_id:(P.Session_ref.session_id session)
-      ~attachment_id:request.attachment_id (fun entry ->
-        let%map receipt =
-          Recovery_window_operator.checkpoint_and_rollover service entry ~on_release request
-        in
-        P.Method_result.Recovery_checkpoint_rollover receipt)
+      ~attachment_id:request.attachment_id
+      (fun entry ->
+         let%map receipt =
+           Recovery_window_operator.checkpoint_and_rollover
+             service
+             entry
+             ~on_release
+             request
+         in
+         P.Method_result.Recovery_checkpoint_rollover receipt)
   | Recovery_followup request ->
     let module P = Agent_protocol in
     let open Result.Let_syntax in
     let%bind service = recovery_window_operator t context actor in
     let session = P.Recovery_followup.session request in
-    with_attached_writer t context
+    with_attached_writer
+      t
+      context
       ~session_id:(P.Session_ref.session_id session)
-      ~attachment_id:request.attachment_id (fun entry ->
-        let%map status = Recovery_window_operator.followup service entry ~on_release request in
-        P.Method_result.Recovery_followup status)
+      ~attachment_id:request.attachment_id
+      (fun entry ->
+         let%map status =
+           Recovery_window_operator.followup service entry ~on_release request
+         in
+         P.Method_result.Recovery_followup status)
   | Recovery_owned_notes request ->
     let%map.Result result =
       Recovery_note_read_operator.dispatch
@@ -3896,26 +3928,38 @@ let dispatch_authorized
     Agent_protocol.Method_result.Recovery_owned_notes result
   | Recovery_note_shared_read request ->
     let%map.Result result =
-      Recovery_note_shared_operator.dispatch t.seed_factory ~context ~actor
+      Recovery_note_shared_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
         ~registry:t.registry
         ~server_id:(Agent_store.Session_store.server_id t.session_store)
-        ~on_release request
+        ~on_release
+        request
     in
     Agent_protocol.Method_result.Recovery_note_shared_read result
   | Recovery_note_shares request ->
     let%map.Result result =
-      Recovery_note_share_operator.dispatch t.seed_factory ~context ~actor
+      Recovery_note_share_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
         ~registry:t.registry
         ~server_id:(Agent_store.Session_store.server_id t.session_store)
-        ~on_release request
+        ~on_release
+        request
     in
     Agent_protocol.Method_result.Recovery_note_shares result
   | Recovery_note_delivery request ->
     let%map.Result result =
-      Recovery_note_delivery_operator.dispatch t.seed_factory ~context ~actor
+      Recovery_note_delivery_operator.dispatch
+        t.seed_factory
+        ~context
+        ~actor
         ~registry:t.registry
         ~server_id:(Agent_store.Session_store.server_id t.session_store)
-        ~on_release request
+        ~on_release
+        request
     in
     Agent_protocol.Method_result.Recovery_note_delivery result
   | Recovery_windows request ->
@@ -3990,19 +4034,25 @@ let dispatch_authorized
   | Session_run_fresh_query request ->
     let open Result.Let_syntax in
     let%bind factory =
-      Result.of_option t.seed_factory
+      Result.of_option
+        t.seed_factory
         ~error:(error Incompatible_protocol "fresh authored Runs are unavailable")
     in
-    let service = Fresh_run_service.create ~factory ~registry:t.registry ~store:t.session_store in
+    let service =
+      Fresh_run_service.create ~factory ~registry:t.registry ~store:t.session_store
+    in
     let%map result = Fresh_run_service.query service ~actor ~on_release context request in
     Agent_protocol.Method_result.Session_run_fresh_query result
   | Session_run_fresh_start request ->
     let open Result.Let_syntax in
     let%bind factory =
-      Result.of_option t.seed_factory
+      Result.of_option
+        t.seed_factory
         ~error:(error Incompatible_protocol "fresh authored Runs are unavailable")
     in
-    let service = Fresh_run_service.create ~factory ~registry:t.registry ~store:t.session_store in
+    let service =
+      Fresh_run_service.create ~factory ~registry:t.registry ~store:t.session_store
+    in
     let%map result = Fresh_run_service.start service ~actor ~on_release context request in
     Agent_protocol.Method_result.Session_run_fresh_start result
   | Session_send_message request ->
@@ -4168,7 +4218,8 @@ let command_session_id = function
     Some (Agent_protocol.Session_ref.session_id request.session)
   | Recurrence_control request ->
     Some (Agent_protocol.Session_ref.session_id request.session)
-  | Recovery_enable request -> Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_enable request ->
+    Some (Agent_protocol.Session_ref.session_id request.session)
   | Recovery_owned_notes request ->
     let source = Agent_protocol.Recovery_note_read.Request.source request in
     Some (Agent_protocol.Session_ref.session_id source.session)
@@ -4179,11 +4230,16 @@ let command_session_id = function
   | Recovery_note_delivery request ->
     let source = Agent_protocol.Recovery_note_delivery_control.Request.selected request in
     Some (Agent_protocol.Session_ref.session_id source.session)
-  | Recovery_windows request -> Some (Agent_protocol.Session_ref.session_id request.session)
-  | Recovery_context_facts request -> Some (Agent_protocol.Session_ref.session_id request.session)
-  | Recovery_status request -> Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_windows request ->
+    Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_context_facts request ->
+    Some (Agent_protocol.Session_ref.session_id request.session)
+  | Recovery_status request ->
+    Some (Agent_protocol.Session_ref.session_id request.session)
   | Recovery_followup request ->
-    Some (Agent_protocol.Session_ref.session_id (Agent_protocol.Recovery_followup.session request))
+    Some
+      (Agent_protocol.Session_ref.session_id
+         (Agent_protocol.Recovery_followup.session request))
   | Recovery_rollover request ->
     Some
       (Agent_protocol.Recovery_rollover_control.Request.session request
@@ -5122,7 +5178,9 @@ let handle t ?actor ?(on_release = ignore) ~context ~inference_budget command =
       match command with
       | Recurrence_control _ ->
         Some
-          (Connection_context.feature_selected context Recurrence.Features.acknowledgement)
+          (Connection_context.feature_selected
+             context
+             Recurrence.Features.acknowledgement)
       | _ -> None
     in
     let unavailable_outcome failure =

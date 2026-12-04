@@ -219,14 +219,14 @@ let project_snapshot snapshot source request ~sites ~budget =
       selected_page budget request contexts ~charge_ambiguous_items:false ~f:selected
     in
     Wire.Query.Configured_modules_result selected
-  | Syntax_at | Navigate _ -> Error Error.Unsupported_kind
+  | Syntax_at | Navigate _ | Check_configured_exports -> Error Error.Unsupported_kind
 ;;
 
 let project evidence ~request ~sites ~limits ~checkpoint =
   let budget = Budget.create limits ~checkpoint in
   Budget.run budget ~f:(fun () ->
     match Wire.Query.Request.kind request with
-    | Syntax_at | Navigate _ -> Error Error.Unsupported_kind
+    | Syntax_at | Navigate _ | Check_configured_exports -> Error Error.Unsupported_kind
     | References | Definitions | Type_at | Candidates _ | Configured_modules ->
       Result.bind
         (Evidence.semantic evidence request ~budget |> Result.map_error ~f:evidence_error)
@@ -235,6 +235,34 @@ let project evidence ~request ~sites ~limits ~checkpoint =
   |> Result.map_error ~f:budget_error
   |> Result.join
   |> Result.bind ~f:(admit_payload request)
+;;
+
+let configured_exports exports ~request ~limits ~checkpoint =
+  let budget = Budget.create limits ~checkpoint in
+  Budget.run budget ~f:(fun () ->
+    match exports with
+    | Semantics.Configured_exports.Unavailable -> Ok Wire.Query.Qualifier_unavailable
+    | Shadowed -> Ok Qualifier_shadowed
+    | Unchecked -> Ok Configured_module_unchecked
+    | Members { members; types; truncated } ->
+      let open Result.Let_syntax in
+      let%map page =
+        page
+          budget
+          ~max_items:(Wire.Query.Request.max_items request)
+          ~truncated
+          ~charge_item:true
+          members
+          ~f:(fun (name, root) ->
+            Budget.charge_bytes budget (String.length name);
+            let%map signature = Fact.render_display types root ~kind:Signature ~budget in
+            { Wire.Query.name; signature })
+      in
+      Wire.Query.Checked_members page)
+  |> Result.map_error ~f:budget_error
+  |> Result.join
+  |> Result.bind ~f:(fun result ->
+    admit_payload request (Wire.Query.Configured_exports_result result))
 ;;
 
 let navigate

@@ -134,6 +134,7 @@ module Query = struct
     | Type_at
     | Candidates of namespace
     | Configured_modules
+    | Check_configured_exports
     | Syntax_at
     | Navigate of
         { purpose : navigation_purpose
@@ -149,6 +150,7 @@ module Query = struct
     | Candidates namespace ->
       obj [ "kind", str "candidates"; "namespace", namespace_to_json namespace ]
     | Configured_modules -> obj [ "kind", str "configured_modules" ]
+    | Check_configured_exports -> obj [ "kind", str "check_configured_exports" ]
     | Syntax_at -> obj [ "kind", str "syntax_at" ]
     | Navigate { purpose; coordinates; after } ->
       obj
@@ -175,7 +177,12 @@ module Query = struct
       let* coordinates = field fields "coordinates" navigation_coordinates_of_json in
       let* after = opt fields "after" Page.Cursor.of_json in
       Ok (Navigate { purpose; coordinates; after })
-    | "references" | "definitions" | "type_at" | "configured_modules" | "syntax_at" ->
+    | "references"
+    | "definitions"
+    | "type_at"
+    | "configured_modules"
+    | "check_configured_exports"
+    | "syntax_at" ->
       let* _ = C.fields ~allowed:[ "kind" ] json in
       Ok
         (match kind with
@@ -183,6 +190,7 @@ module Query = struct
          | "definitions" -> Definitions
          | "type_at" -> Type_at
          | "configured_modules" -> Configured_modules
+         | "check_configured_exports" -> Check_configured_exports
          | _ -> Syntax_at)
     | _ -> C.invalid "unknown analysis query kind"
   ;;
@@ -204,6 +212,16 @@ module Query = struct
       then C.invalid "invalid query result limit"
       else (
         match evidence, kind with
+        | Provisional prefix, Check_configured_exports ->
+          if
+            Source.equal source (A.Prefix.full_source prefix)
+            && Int.equal byte_offset (A.Prefix.cursor_byte prefix)
+          then Ok { evidence; source; byte_offset; kind; max_items }
+          else
+            C.invalid
+              "configured export query requires the full provisional source and caret"
+        | (Certified _ | Syntax_only _), Check_configured_exports ->
+          C.invalid "configured export query requires checked prefix evidence"
         | Certified { capture; _ }, Navigate { purpose; coordinates; after } ->
           (match purpose, after, coordinates, A.Capture.target capture with
            | Declaration, Some _, _, _ -> C.invalid "declaration query cannot continue"

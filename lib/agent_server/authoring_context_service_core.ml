@@ -85,6 +85,7 @@ module Selected_feature = struct
     | Bundle_upload
     | Semantic
     | Binding_navigation
+    | Configured_exports
     | Lexical
     | Assistance
 end
@@ -463,6 +464,8 @@ let with_request
           | Semantic -> [ P.Authoring.Features.semantic ]
           | Binding_navigation ->
             [ P.Authoring.Features.semantic; P.Authoring.Features.binding_navigation ]
+          | Configured_exports ->
+            [ P.Authoring.Features.semantic; P.Authoring.Features.configured_exports ]
           | Lexical -> [ P.Authoring.Features.lexical ]
           | Assistance -> [ P.Authoring.Features.assistance ]
         in

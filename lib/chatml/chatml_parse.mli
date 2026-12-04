@@ -54,6 +54,18 @@ module Top_level_prefix : sig
   val end_byte : t -> int
 end
 
+(** Witness a contiguous direct [Module.member] token prefix at the caret
+    in the exact suffix after a caller-verified top-level boundary. The lexer
+    rejects uncertainty and scope-changing module/open syntax in that suffix.
+    Expression-local binders in the grammar are lowercase. [charge] accounts
+    for tokens and skipped bytes, including comments and strings. *)
+val configured_qualifier
+  :  Chatml_source.t
+  -> after_byte:int
+  -> cursor_byte:int
+  -> charge:(int -> unit)
+  -> (string * string) option
+
 (** Parse the exact captured bytes with invocation-owned token coordinates on
     formerly unlocated name nodes. Bounds cover metadata only. Failed parsing or
     collection publishes no partial unit; checkpoints escape unchanged. *)

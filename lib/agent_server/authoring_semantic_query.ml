@@ -19,6 +19,9 @@ module Prefix_index = Authoring_provisional_index
 module Rows = Authoring_document_selection_rows
 module Rebind = Authoring_document_selection_rebind
 module Source_host = Authoring_source_host
+module Contract = Chatml.Chatml_compiler_contract
+module Compiler = Chatml_compilation
+module Overlay = Authoring_project_overlay
 
 module Limits = struct
   type t =
@@ -369,6 +372,7 @@ type resolved =
   ; script : Document.Script.t option
   ; input_sources : (Chatmd_parser_input.t * Captured.t) list
   ; prefix_origin : Query.Prefix_origin.t option
+  ; provisional_contract : Contract.t option
   ; final_check_now : unit -> (unit, Owner.Error.t) result
   }
 
@@ -398,6 +402,7 @@ let resolve_project
     ; script = None
     ; input_sources = []
     ; prefix_origin = None
+    ; provisional_contract = None
     ; final_check_now = (fun () -> Ok ())
     }
   in
@@ -531,12 +536,21 @@ let resolve_document
     then Error Owner.Error.Stale_context
     else Ok (Authoring_source_host.Document_context.Parsed_capture.input_sources retained)
   in
-  let base ~script ~input_sources ~final_check_now facts inventory prefix_origin =
+  let base
+        ?provisional_contract
+        ~script
+        ~input_sources
+        ~final_check_now
+        facts
+        inventory
+        prefix_origin
+    =
     { facts
     ; inventory
     ; script = Some script
     ; input_sources
     ; prefix_origin
+    ; provisional_contract
     ; final_check_now
     }
   in
@@ -642,6 +656,9 @@ let resolve_document
       let snapshot = Semantics.Provisional.snapshot provisional in
       Ok
         (base
+           ~provisional_contract:
+             (Selection.Selected.contract
+                (Rebind.selected (Prefix_index.Document.selection document)))
            ~script:rebound
            ~input_sources
            ~final_check_now
@@ -686,6 +703,59 @@ let authored_point ~contexts ~identity script input_sources request ~checkpoint 
     Some (selected, point)
 ;;
 
+let check_configured_exports
+      (owner : Owner.t)
+      current
+      resolved
+      request
+      ~provisional
+      ~full_source
+      ~project_build_limits
+      ~limits
+      ~env
+      ~checkpoint
+  =
+  let open Result.Let_syntax in
+  let%bind prepared, contract =
+    match resolved.script, resolved.provisional_contract with
+    | Some script, Some contract -> Ok (Document.Script.selected_prepared script, contract)
+    | None, None ->
+      let%map overlay =
+        Overlay.prepare current ~limits:project_build_limits ~checkpoint
+        |> Result.map_error ~f:(function
+          | Overlay.Error.Context error -> error
+          | No_selected_contract -> Owner.Error.Selection_unavailable
+          | Work_limit | Lock_identity_unavailable -> Owner.Error.Resource_limit
+          | Invalid_overlay _ -> Owner.Error.Invalid_request)
+      in
+      ( Chatml_project_build.prepared (Overlay.Prepared.build overlay)
+      , Overlay.Prepared.contract overlay )
+    | None, Some _ | Some _, None -> Error Owner.Error.Stale_context
+  in
+  let policy = owner.analysis_policy in
+  Compiler.check_configured_exports
+    provisional
+    prepared
+    ~full_source
+    ~cursor_byte:(Q.Request.byte_offset request)
+    ~max_items:
+      (Int.min
+         Semantics.Configured_exports.max_members
+         (Int.min (Query.Limits.max_items limits) (Q.Request.max_items request)))
+    ~contract
+    ~limits:(Project.Policy.compilation policy)
+    ~max_dependency_depth:(Project.Policy.max_dependency_depth policy)
+    ~env
+  |> Result.map_error ~f:(function
+    | Compiler.Configured_exports_error.Policy error ->
+      Authoring_semantic_error.compilation (Policy error)
+    | Query Evidence_mismatch -> Owner.Error.Stale_context
+    | Query Resource_limit -> Owner.Error.Resource_limit)
+  |> Result.bind ~f:(fun exports ->
+    Query.configured_exports exports ~request ~limits ~checkpoint
+    |> Result.map_error ~f:lower_error)
+;;
+
 let prepare
       owner
       (current : Owner.Current.t)
@@ -696,6 +766,7 @@ let prepare
       ~max_document_body_bytes
       ~limits
       ~navigation_pages
+      ~env
       request
       ~checkpoint
   =
@@ -802,7 +873,20 @@ let prepare
           ~limits:limits.projection
           ~checkpoint:charge
         |> Result.map_error ~f:lower_error
-      | Navigate _, _ -> Error Owner.Error.Invalid_request
+      | ( Check_configured_exports
+        , Semantic (Query.Evidence.Provisional { provisional; full_source }) ) ->
+        check_configured_exports
+          owner
+          current
+          resolved
+          request
+          ~provisional
+          ~full_source
+          ~project_build_limits
+          ~limits:limits.projection
+          ~env
+          ~checkpoint:charge
+      | (Navigate _ | Check_configured_exports), _ -> Error Owner.Error.Invalid_request
       | _, Semantic evidence ->
         let%bind _ = compiled_point () in
         Query.project

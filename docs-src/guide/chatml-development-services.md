@@ -50,6 +50,9 @@ Authoring features are independent negotiated capabilities:
 - `authoring.assistance.v1` adds markup and source-backed suggestions; it needs core.
 - `authoring.diagnostic_repairs.v1` allows Analyze to include an exact member
   spelling repair; it needs semantic analysis.
+- `authoring.configured_exports.v1` enables first-use queries for public
+  members of an admitted configured module. It requires core and semantic
+  analysis.
 - `authoring.bundle.v1` supports immutable uploads and can be installed alone.
 
 The default document service can provide local markup help without an installed
@@ -111,6 +114,15 @@ while its inferred local types, hover or navigation remain unavailable. The
 full-document result still owns diagnostics. Editing does not implicitly fetch
 new imports; explicitly Analyze or refresh when the captured dependency view
 needs to change.
+
+For a first use such as `Review_policy.` after a checked prefix, request
+`check_configured_exports` with the [current provisional source and caret](../agent-server/protocol.md#first-use-configured-module-members).
+This checks the configured module and only its required dependencies under
+the captured environment. A companion interface controls its public members.
+The result supplies checked signatures without running initializers or tools.
+Use an unavailable state if the current tail leaves scope uncertain or the
+module cannot be checked. A shadowed qualifier belongs to ordinary lexical
+completion.
 
 Navigation follows source ownership and public signatures. A definition can be
 in a captured dependency or older source; preserve its ID/digest rather than

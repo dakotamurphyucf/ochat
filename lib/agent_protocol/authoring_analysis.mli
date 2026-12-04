@@ -503,6 +503,7 @@ module Query : sig
     | Type_at
     | Candidates of namespace
     | Configured_modules
+    | Check_configured_exports
     | Syntax_at
     | Navigate of
         { purpose : navigation_purpose
@@ -710,6 +711,20 @@ module Query : sig
     | Unchecked_source
     | No_exact_document_point
 
+  type configured_member =
+    { name : string
+    ; signature : Display.t
+    }
+
+  (** Names are complete ChatML members of at most 256 ASCII bytes. Uppercase
+      names can identify public nested modules. Variant tags appear in a
+      member's signature rather than as standalone members. *)
+  type configured_exports =
+    | Checked_members of configured_member page
+    | Qualifier_unavailable
+    | Qualifier_shadowed
+    | Configured_module_unchecked
+
   type payload =
     | References_result of Item.reference page found
     | Definitions_result of Item.symbol page found
@@ -718,6 +733,7 @@ module Query : sig
     | Configured_modules_result of Item.configured_module page selected
     | Syntax_result of Syntax_site.t page found
     | Navigation_result of navigation
+    | Configured_exports_result of configured_exports
 
   type t
 

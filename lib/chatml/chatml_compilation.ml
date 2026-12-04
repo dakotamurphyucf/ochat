@@ -677,3 +677,45 @@ let analyze_prepared_prefix_with_contract_and_policy
         ~checkpoint
       |> Result.map_error ~f:(fun error -> Analysis_error.Analysis error))
 ;;
+
+module Configured_exports_error = struct
+  type t =
+    | Policy of error
+    | Query of Chatml_semantics.Configured_exports.error
+end
+
+let check_configured_exports
+      prefix
+      input
+      ~full_source
+      ~cursor_byte
+      ~max_items
+      ~contract
+      ~limits
+      ~max_dependency_depth
+      ~env
+  =
+  let policy = Bounded limits in
+  run_worker
+    ~map_policy_error:(fun error -> Configured_exports_error.Policy error)
+    ~exception_policy:Preserve_unexpected
+    ~input_bytes:
+      (Chatml_prepared_program.Accounting.input_bytes
+         (Chatml_prepared_program.accounting input))
+    ~policy
+    ~env
+    ~prepare:(fun ~checkpoint ->
+      admit_prepared_contract input ~contract ~policy ~checkpoint ()
+      |> Result.map_error ~f:(fun error -> Configured_exports_error.Policy error))
+    ~compile:(fun (input, contract) ~checkpoint ->
+      Chatml_semantics.Configured_exports.check
+        prefix
+        input
+        ~full_source
+        ~cursor_byte
+        ~max_items
+        ~contract
+        ~max_dependency_depth
+        ~checkpoint
+      |> Result.map_error ~f:(fun error -> Configured_exports_error.Query error))
+;;
