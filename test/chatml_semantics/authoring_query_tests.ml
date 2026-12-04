@@ -332,6 +332,37 @@ let preserve : __builtin_json -> __builtin_json = fun input -> input|}
     |}]
 ;;
 
+let%expect_test "checked type covers escaped and multiline Unicode string bytes" =
+  let contract = H.contract () in
+  let literal = "\"a\\n😀\r\nz\"" in
+  let prefix = "let value : json = `String(" in
+  let entry = prefix ^ literal ^ ");;\r\nlet after = 42" in
+  let input = H.input contract [ "entry.chatml", entry, [] ] in
+  let snapshot = H.complete contract input in
+  let source = H.source input "entry.chatml" in
+  let type_at byte_offset =
+    match
+      query
+        snapshot
+        contract
+        source
+        ~byte_offset
+        ~kind:W.Query.Type_at
+        ~max_items:1
+        ~limits:(limits ())
+    with
+    | W.Query.Type_result (Selected display) -> W.Query.Display.text display
+    | _ -> failwithf "missing checked type at byte %d" byte_offset ()
+  in
+  let opening = String.length prefix in
+  let closing = opening + String.length literal - 1 in
+  for byte_offset = opening to closing do
+    [%test_eq: string] (type_at byte_offset) "string"
+  done;
+  assert (not (String.equal (type_at (closing + 1)) "string"));
+  [%test_eq: string] (type_at (String.substr_index_exn entry ~pattern:"42")) "int"
+;;
+
 let%expect_test "source-owned semantic payloads retain selected public view" =
   let contract = H.contract () in
   let entry = "open Catalog;; let result = identity(3)" in

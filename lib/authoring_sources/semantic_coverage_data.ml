@@ -512,7 +512,7 @@ let implementation_sources =
   ; ( "lib/chatml/chatml_lang.ml"
     , "f8d63210438cadd286834a77bb62eaa371cc4f94aea08751aa84a87bc49333f0" )
   ; ( "lib/chatml/chatml_lexer.mll"
-    , "0b666167c99bbbb55c5e01fb6b03ae5f0d0d74005fb13107ba1cdb5735ef1b1c" )
+    , "f1e1a29c3bfd40569a5bb7fe457d20b4ac99ac52c4758797b6c53075ddb26071" )
   ; ( "lib/chatml/chatml_parser.mly"
     , "d55a90c703f9da2124e4f9252186f83e0c977c41c93a347c88ce7c7ce04254f6" )
   ; ( "lib/chatml/chatml_resolver.ml"
