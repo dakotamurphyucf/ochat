@@ -253,20 +253,31 @@ let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
       let module Assistance = Service.Assistance in
       let module Query = Assistance.Query in
       let context = Option.value_exn !granted in
+      let analyze () =
+        A.Analysis.Analyze.Request.create ~context ~target:selector
+        |> get
+        |> C.Authoring.analyze client
+        |> get
+      in
+      let checked =
+        match Assistance.check input |> get with
+        | Some checked -> checked
+        | None ->
+          raise_s
+            [%sexp
+              "external fixture had no checked adapter result"
+            , (analyze () : A.Analysis.Analyze.t)]
+      in
+      (* The newest Analyze owns the public query receipt. Take the adapter's
+         checked result before that public Analyze and Navigate pair. *)
       let capture, snapshot, validated_graph =
-        match
-          A.Analysis.Analyze.Request.create ~context ~target:selector
-          |> get
-          |> C.Authoring.analyze client
-          |> get
-        with
+        match analyze () with
         | Complete { capture; snapshot; validated_graph; _ } ->
           capture, snapshot, validated_graph
         | (Failed _ | Unavailable _) as result ->
           raise_s
             [%sexp "external fixture did not check", (result : A.Analysis.Analyze.t)]
       in
-      let checked = Assistance.check input |> get |> Option.value_exn in
       let source =
         match A.Analysis.Capture.target capture with
         | Script_input target -> A.Analysis.Target.selected_script_source target
