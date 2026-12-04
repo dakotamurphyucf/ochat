@@ -645,7 +645,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
              and seen("Keep OChat open to check the original session request"),
              "Quit protects named original-request custody")
         click("Keep OChat open")
-        wait(lambda: not enabled("Keep OChat open") and enabled("Reconnect"),
+        wait(lambda: not session.find(mac, "Keep OChat open", "AXButton") and enabled("Reconnect"),
              "dismissed Quit leaves the exact reconnect available")
         assert not enabled("Check original request") and not provider_inputs(daemon, 2)
         click("Reconnect")
