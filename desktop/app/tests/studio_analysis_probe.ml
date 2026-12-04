@@ -165,7 +165,7 @@ let navigation_probe scope ~path ~baseline =
 ;;
 
 let completion_probe scope ~path ~baseline =
-  let contents = "let seed = 1;; let main input = Helpers.la" in
+  let contents = "let answer = Helpers.la" in
   let byte_offset = String.length contents in
   let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
   Scope.with_source
