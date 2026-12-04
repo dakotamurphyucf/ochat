@@ -332,6 +332,8 @@ let form_sheet t form ~compact ~visible resources =
 
 let render t ~width ~visible resources =
   let state = t.state in
+  let shown_source = Studio.view state.studio in
+  let source_action f = Studio.act state.studio shown_source f in
   let setup = Studio.testing_setup state.studio in
   let access = Studio.testing_access state.studio in
   let plans = Option.bind (Result.ok access) ~f:(current_plans state) in
@@ -372,7 +374,8 @@ let render t ~width ~visible resources =
                   setup.roots
                   setup.selected_root
                   root_id_equal)
-             ~changed:(Studio.choose_testing_root state.studio)
+             ~changed:(fun root ->
+               source_action (fun () -> Studio.choose_testing_root state.studio root))
          ])
       @ Option.to_list
           (Option.map setup.saved_copy ~f:(fun id ->
@@ -380,23 +383,28 @@ let render t ~width ~visible resources =
                ~compact
                ~enabled:(setup.can_prepare && Option.is_some setup.selected_root)
                "Verify saved capture"
-               (fun () -> Studio.prepare_saved state.studio id)))
+               (fun () -> source_action (fun () -> Studio.prepare_saved state.studio id))))
       @ (if setup.can_reconnect
          then
            [ button ~compact "Reconnect Testing" (fun () ->
-               Studio.reconnect_testing state.studio)
-           ]
-         else [])
-      @ (if setup.can_open_published
-         then
-           [ button ~compact "Open published bundle" (fun () ->
-               Studio.open_published state.studio)
+               source_action (fun () -> Studio.reconnect_testing state.studio))
            ]
          else [])
       @ Option.to_list (Option.map setup.notice ~f:(Theme.text ~size:12. ~tone:Muted))
   in
+  let source_actions =
+    List.map setup.source_actions ~f:(fun action ->
+      let label =
+        match action with
+        | Studio.Use_saved_capture -> "Use saved capture"
+        | Use_published_capture -> "Use published capture"
+        | Open_published_capture -> "Open published bundle"
+      in
+      button ~compact label (fun () ->
+        source_action (fun () -> Studio.select_testing_source state.studio action)))
+  in
   let configure =
-    match source_controls @ Option.to_list setup_action with
+    match source_controls @ source_actions @ Option.to_list setup_action with
     | [] -> None
     | controls -> Some (View.row ~style:(style [ Wrap Wrap; Gap (px 6.) ]) controls)
   in
@@ -422,6 +430,11 @@ let render t ~width ~visible resources =
     | Ok access ->
       let selection_current () =
         Option.equal phys_equal plans (current_plans state access)
+        && Option.exists
+             (Result.ok (Studio.testing_access state.studio))
+             ~f:(fun current ->
+               Access.same_capture access current
+               && Bool.equal access.draft_edits_excluded current.draft_edits_excluded)
       in
       let verify_live =
         match action with

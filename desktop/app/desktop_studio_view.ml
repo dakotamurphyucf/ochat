@@ -30,6 +30,7 @@ type panes =
 type dock =
   { panel : Dock.Panel.t
   ; expanded : bool
+  ; focus_body : bool
   }
 
 let runtime_selector studio (view : Studio.view) =
@@ -263,12 +264,14 @@ let component studio ~window ~clock ~files graph =
   let editors = Studio_editor_view.component studio ~window graph in
   let analysis = Studio.analysis studio in
   let paint = Studio_problem_paint.create ~window analysis in
-  let dock = Var.create { panel = Dock.Panel.Problems; expanded = false } in
+  let dock =
+    Var.create { panel = Dock.Panel.Problems; expanded = false; focus_body = false }
+  in
   let testing = Studio_testing_view.component studio ~window graph in
-  let select_panel testing panel =
+  let select_panel ?(focus_body = false) testing panel =
     Effect.Many
       [ Studio_testing_view.close_review testing
-      ; Effect.of_thunk (fun () -> Var.set dock { panel; expanded = true })
+      ; Effect.of_thunk (fun () -> Var.set dock { panel; expanded = true; focus_body })
       ]
   in
   let on_open_testing =
@@ -277,7 +280,7 @@ let component studio ~window ~clock ~files graph =
       Effect.bind
         (Effect.of_thunk (fun () -> Studio.take_testing_request studio request))
         ~f:(function
-          | true -> select_panel testing Testing
+          | true -> select_panel ~focus_body:true testing Testing
           | false -> Effect.Ignore)
   in
   Cont.Edge.on_change
@@ -344,7 +347,11 @@ let component studio ~window ~clock ~files graph =
             in
             View.focus_scope
               ~key:(key "studio-testing-dock-focus")
-              ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:true ())
+              ~config:
+                (Focus_scope.create
+                   ~auto_focus:shown_dock.focus_body
+                   ~restore_focus:true
+                   ())
               [ Studio_testing_view.render testing ~width ~visible resources ]
           | Problems | Traces | Repl -> problems
         in
@@ -359,15 +366,15 @@ let component studio ~window ~clock ~files graph =
             | Traces | Repl -> false)
           ~content
           ~resources
-          ~on_select:(function
-            | Testing -> Studio.open_testing studio
-            | panel -> select_panel testing panel)
+          ~on_select:(select_panel testing)
           ~on_toggle:(fun () ->
             Effect.Many
               [ Studio_testing_view.close_review testing
               ; Effect.of_thunk (fun () ->
                   let current = Var.get dock in
-                  Var.set dock { current with expanded = not current.expanded })
+                  Var.set
+                    dock
+                    { current with expanded = not current.expanded; focus_body = false })
               ]))
       context
       resources

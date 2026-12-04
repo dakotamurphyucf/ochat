@@ -103,6 +103,8 @@ let error_label (error : P.Error.t) =
 let ready ?approval_epoch t receipt =
   Option.exists t.ready ~f:(fun current ->
     Option.is_some (C.initialization current.connection)
+    && Option.for_all current.testing ~f:(fun service ->
+      Testing.Snapshot.online (Testing.snapshot service))
     && Option.for_all approval_epoch ~f:(Int.equal current.approval_epoch)
     && B.Receipt.equal receipt current.receipt)
 ;;

@@ -16,8 +16,10 @@ choose the authorized **Testing source root** on the selected runtime and select
 **Verify saved capture**. The runtime Project must match the saved working copy.
 After changing the saved files, capture and verify the new version before running
 it. Use **Open published bundle** to test a successfully published and verified
-bundle on its original runtime. The dock identifies the capture, host and
-environment and shows when draft edits are excluded.
+bundle on its original runtime. An imported working copy can also verify its
+saved Project against the selected host root. Use **Use saved capture** or **Use
+published capture** to switch between the available sources. The dock identifies
+the capture, host and environment and shows when draft edits are excluded.
 
 - **Check** compiles the capture without executing its initializers.
 - **Fixture** uses **Configure fixture…** to set a JSON object such as

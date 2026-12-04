@@ -101,9 +101,15 @@ type local_project = Local.project =
   ; environment : string option
   }
 
+type testing_source =
+  | Saved_copy
+  | Published_bundle
+[@@deriving equal]
+
 type imported =
   { host : host
   ; publication : Publication.t
+  ; mutable testing_source : testing_source
   }
 
 type t =
@@ -1016,7 +1022,10 @@ let install_copy
           ~parent:(Copy.Provenance.capture (Copy.provenance review.plan))
           ~changed:(fun () -> publish t)
       in
-      Hashtbl.set t.imports ~key:id ~data:{ host; publication };
+      Hashtbl.set
+        t.imports
+        ~key:id
+        ~data:{ host; publication; testing_source = Saved_copy };
       on_committed ())
     ~on_selected:(fun () -> Effect.Ignore)
     ~on_error
@@ -1046,6 +1055,11 @@ let current_import (t : t) =
 ;;
 
 let has_imported_project t = Option.is_some (current_import t)
+
+let selected_publication t =
+  Option.filter (current_import t) ~f:(fun (_, source) ->
+    equal_testing_source source.testing_source Published_bundle)
+;;
 
 let source_available t source =
   let host = source.host in
@@ -1145,7 +1159,23 @@ let resume_publication t =
   publication_action t (fun owner ~approval_epoch:_ -> Publication.resume owner)
 ;;
 
-let open_published t = publication_action t Publication.open_published
+let open_published t =
+  match current_import t with
+  | None -> Effect.Ignore
+  | Some (_, source) ->
+    publication_action t (fun owner ~approval_epoch ~current ->
+      Effect.bind
+        (Effect.of_thunk (fun () ->
+           if current () && Publication.can_open_published owner ~approval_epoch
+           then (
+             source.testing_source <- Published_bundle;
+             publish t;
+             true)
+           else false))
+        ~f:(function
+          | true -> Publication.open_published owner ~approval_epoch ~current
+          | false -> Effect.Ignore))
+;;
 
 let dismiss_publication t =
   publication_action t (fun owner ~approval_epoch:_ ~current:_ ->
@@ -1219,28 +1249,74 @@ let prepare_saved t id =
     | _ -> Effect.Ignore)
 ;;
 
+type testing_source_action =
+  | Use_saved_capture
+  | Use_published_capture
+  | Open_published_capture
+[@@deriving equal]
+
+let testing_source_actions t =
+  Option.value_map (current_import t) ~default:[] ~f:(fun (_, source) ->
+    let available = source_available t source in
+    let approval_epoch = source.host.approval_epoch in
+    let published = Publication.testing source.publication ~approval_epoch in
+    match source.testing_source with
+    | Saved_copy when available && Option.is_some published -> [ Use_published_capture ]
+    | Saved_copy | Published_bundle ->
+      let open_published =
+        available && Publication.can_open_published source.publication ~approval_epoch
+      in
+      (match source.testing_source with
+       | Saved_copy -> []
+       | Published_bundle -> [ Use_saved_capture ])
+      @ if open_published then [ Open_published_capture ] else [])
+;;
+
+let select_testing_source t action =
+  let switch kind =
+    let selected = current_import t in
+    Effect.of_thunk (fun () ->
+      match selected, current_import t with
+      | Some (_, source), Some (_, current)
+        when phys_equal source current
+             && List.mem
+                  (testing_source_actions t)
+                  action
+                  ~equal:equal_testing_source_action ->
+        source.testing_source <- kind;
+        publish t
+      | _ -> ())
+  in
+  match action with
+  | Use_saved_capture -> switch Saved_copy
+  | Use_published_capture -> switch Published_bundle
+  | Open_published_capture -> open_published t
+;;
+
 type testing_setup =
   { roots : Read.Root.t list
   ; selected_root : Read.Root.t option
   ; saved_copy : int option
   ; can_prepare : bool
   ; can_reconnect : bool
-  ; can_open_published : bool
+  ; source_actions : testing_source_action list
   ; notice : string option
   }
 
 let testing_setup t =
+  let source_actions = testing_source_actions t in
   let saved_copy =
     Option.bind (Local.view t.local).active ~f:(fun (_, id) ->
       Option.bind (Local.saved_project t.local id) ~f:(fun saved ->
         Option.some_if (Studio_saved_project.has_entry saved) id))
   in
-  match testing_host t with
-  | Some host when Option.is_none (current_import t) ->
+  match testing_host t, selected_publication t with
+  | Some host, None ->
     let roots, can_prepare, can_reconnect =
       match host.connection with
       | Ready (_, _, roots, Some testing)
-        when Option.equal Int.equal host.testing_epoch (Some host.approval_epoch) ->
+        when Option.equal Int.equal host.testing_epoch (Some host.approval_epoch)
+             && Testing.Snapshot.online (Testing.snapshot testing) ->
         roots, Studio_saved_project.can_prepare testing && not host.busy, false
       | Unavailable _ | Ready (_, _, _, Some _) -> [], false, true
       | Connecting | Ready (_, _, _, None) -> [], false, false
@@ -1250,21 +1326,16 @@ let testing_setup t =
     ; saved_copy
     ; can_prepare
     ; can_reconnect
-    ; can_open_published = false
+    ; source_actions
     ; notice = host.message
     }
-  | Some _ | None ->
+  | _, Some _ | None, None ->
     { roots = []
     ; selected_root = None
     ; saved_copy = None
     ; can_prepare = false
     ; can_reconnect = false
-    ; can_open_published =
-        Option.exists (current_import t) ~f:(fun (_, source) ->
-          source_available t source
-          && Publication.can_open_published
-               source.publication
-               ~approval_epoch:source.host.approval_epoch)
+    ; source_actions
     ; notice = None
     }
 ;;
@@ -1304,7 +1375,7 @@ let testing_access t =
       ; verify_capture
       }
   in
-  match current_import t with
+  match selected_publication t with
   | Some (id, source) ->
     if not (source_available t source)
     then Error private_error
@@ -1315,6 +1386,7 @@ let testing_access t =
       | Some (connection, service, run) ->
         let current () =
           same_import t ~id ~source ~visit
+          && equal_testing_source source.testing_source Published_bundle
           && Option.exists
                (Publication.testing source.publication ~approval_epoch)
                ~f:(fun (next, _, selected) ->
@@ -1338,6 +1410,7 @@ let testing_access t =
        let prepared = Option.bind copy ~f:(saved_prepared t host) in
        let current () =
          testing_selected t host
+         && Option.is_none (selected_publication t)
          && (match host.connection with
              | Ready (next, _, _, _) -> phys_equal connection next
              | Connecting | Unavailable _ -> false)
