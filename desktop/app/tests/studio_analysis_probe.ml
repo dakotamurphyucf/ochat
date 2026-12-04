@@ -189,47 +189,97 @@ let completion_probe scope ~path ~baseline =
      in the epoch 9 candidate.\n%!"
 ;;
 
-let external_probe scope ~workspace =
+let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
   let path = "attached.chatmd" in
+  let member = "attachment.chatml" in
   let read member = Eio.Path.load Eio.Path.(workspace / member) in
-  let metadata ~package_namespace ~member contents =
-    let id = Chatml_source.Id.create ~package_namespace ~relative_path:member |> Or_error.ok_exn in
-    A.Source.create
-      ~id
-      ~digest:(Chatml_source.Digest.of_contents contents ~checkpoint:ignore)
-      ~byte_length:(String.length contents)
-      ~editor_revision:None
-    |> get
-  in
   let contents = read path in
-  let baseline = metadata ~package_namespace:"studio-working-copy" ~member:path contents in
-  let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
-  Scope.with_source scope ~current:(fun () -> true) ~active ~related:[] ~f:(fun input ->
-    let module Assistance = Service.Assistance in
-    let checked = Assistance.check input |> get |> Option.value_exn in
-    let package_namespace =
-      A.Source.id (Assistance.source input) |> Chatml_source.Id.package_namespace
+  let body = read member in
+  let client = C.Authoring.create connection |> get in
+  let granted = ref None in
+  let open_context () =
+    let context =
+      A.Context.Open_request.create_host_document
+        ~root:root.id
+        ~member:path
+        ~default_environment:None
+      |> get
+      |> C.Authoring.open_context client
+      |> get
     in
-    let project ~member ~contents =
-      let source = metadata ~package_namespace ~member contents in
-      let start_byte, end_byte = 4, 8 in
-      let native = A.Analysis.Byte_range.create ~source ~start_byte ~end_byte |> get in
-      let projection =
-        A.Analysis.Site.External_origin
-          { member; body_digest = A.Source.digest source; start_byte; end_byte }
+    granted := Some (A.Context.Expected.of_view context);
+    Ok (context, ())
+  in
+  let drafts context () =
+    match A.Context.basis context with
+    | Document { source; _ } ->
+      Ok
+        { Service.active =
+            Service.Draft.create ~base:source ~editor:source ~contents ~editor_revision:1
+        ; related = []
+        ; workspace = Service.Workspace.document source ~member:path
+        }
+    | Project _ -> failwith "expected a granted host Document capture"
+  in
+  let selector = A.Analysis.Target.selected_script "attached" |> get in
+  Service.with_source
+    client
+    ~current:(fun () -> true)
+    ~open_context
+    ~drafts
+    ~input:(Semantic (selector, Chatmd_authored))
+    ~f:(fun input ->
+      let module Assistance = Service.Assistance in
+      let module Query = Assistance.Query in
+      let checked = Assistance.check input |> get |> Option.value_exn in
+      let context = Option.value_exn !granted in
+      let capture, snapshot, validated_graph =
+        match
+          A.Analysis.Analyze.Request.create ~context ~target:selector
+          |> get
+          |> C.Authoring.analyze client
+          |> get
+        with
+        | Complete { capture; snapshot; validated_graph; _ } ->
+          capture, snapshot, validated_graph
+        | Failed _ | Unavailable _ -> failwith "external fixture did not check"
       in
-      let site = A.Analysis.Site.create ~native ~projection:(Some projection) |> get in
-      Assistance.destination checked site |> get
-    in
-    let member = "src/main.chatml" in
-    let accepted = project ~member ~contents:(read member) in
-    let target = Option.value_exn accepted.reveal in
-    optional (String.equal target.member member);
-    let denied = project ~member:"outside.chatml" ~contents:"let confidential = 42\n" in
-    optional (Option.is_none denied.reveal);
-    Ok ())
+      let source =
+        match A.Analysis.Capture.target capture with
+        | Script_input target -> A.Analysis.Target.selected_script_source target
+        | Project_input -> failwith "external fixture lost its script certificate"
+      in
+      let byte_offset = String.substr_index_exn body ~pattern:"pure(input)" + 5 in
+      let site =
+        match
+          Query.Request.create
+            ~evidence:(Certified { capture; snapshot; validated_graph })
+            ~source
+            ~byte_offset
+            ~kind:(Navigate { purpose = Declaration; coordinates = Compiled_source; after = None })
+            ~max_items:1
+          |> get
+          |> C.Authoring.query_semantics client
+          |> get
+          |> Query.payload
+        with
+        | Navigation_result (Navigation_page { items = [ site ]; _ }) -> site
+        | _ -> failwith "external fixture did not return its checked declaration"
+      in
+      optional (A.Source.equal (A.Analysis.Byte_range.source (A.Analysis.Site.native site)) source);
+      let target = (Assistance.destination checked site |> get).reveal |> Option.value_exn in
+      optional (String.equal target.member member && A.Source.equal target.location.source source);
+      let unadmitted = P.Id.Authoring_root.create () in
+      let request = A.Source_read.Host_read_request.create ~root:unadmitted ~member |> get in
+      (match C.Authoring.read_host_member client request with
+       | Error error ->
+         optional (A.Failure.equal_reason (A.Failure.classify error) Source_unavailable)
+       | Ok _ -> failwith "an unadmitted root returned the attached source");
+      Ok ())
   |> get;
-  printf "Studio independently read the exact external member and rejected an outside-root path.\n%!"
+  printf
+    "Studio resolved the host-returned checked external source through its granted root. \
+     The same typed read refused an unadmitted root.\n%!"
 ;;
 
 let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
@@ -267,7 +317,7 @@ let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project
     Scope.Local_project { runtime; root; saved = (fun () -> Ok saved); project }
   in
   navigation_probe scope ~path ~baseline;
-  external_probe scope ~workspace;
+  external_probe connection ~root ~workspace;
   completion_probe scope ~path ~baseline;
   let entered, enter = Eio.Promise.create () in
   let concluded, conclude = Eio.Promise.create () in

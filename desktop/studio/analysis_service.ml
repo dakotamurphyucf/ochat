@@ -172,6 +172,7 @@ module Classification = struct
             | Type_result _
             | Candidates_result _
             | Configured_modules_result _
+            | Configured_exports_result _
             | Syntax_result _
             | Navigation_result _ ) -> spans, true)
       else spans, true
@@ -844,12 +845,16 @@ module Assistance = struct
   let external_index checked source ~member ~digest =
     let prepared = checked.prepared in
     let identity = A.Source.id source in
+    let is_selected_script =
+      match A.Analysis.Capture.target checked.capture with
+      | Script_input target ->
+        A.Source.equal source (A.Analysis.Target.selected_script_source target)
+      | Project_input -> false
+    in
     if
       not
         (String.equal member (Bytes.Id.relative_path identity)
-         && String.equal
-              (Bytes.Id.package_namespace identity)
-              (Bytes.Id.package_namespace (A.Source.id prepared.source))
+         && is_selected_script
          && Bytes.Digest.equal digest (A.Source.digest source))
     then None
     else (

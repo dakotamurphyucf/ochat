@@ -213,8 +213,9 @@ let verify ?app env root =
   save "operations/report.chatmd" prompt;
   save
     "operations/attached.chatmd"
-    {|<script id="attached" language="chatml" kind="tool" src="src/main.chatml"
+    {|<script id="attached" language="chatml" kind="tool" src="attachment.chatml"
       project="chatml.project.json"/>|};
+  save "operations/attachment.chatml" "let main input = Task.pure(input)\n";
   save "design/private.chatml" "let confidential = 42\n";
   Eio.Path.symlink ~link_to:"../design/private.chatml" (file "operations/outside.chatml");
   save "operations/chatml.project.json" project;
