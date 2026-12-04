@@ -351,16 +351,19 @@ let%expect_test "checked type covers escaped and multiline Unicode string bytes"
         ~max_items:1
         ~limits:(limits ())
     with
-    | W.Query.Type_result (Selected display) -> W.Query.Display.text display
-    | _ -> failwithf "missing checked type at byte %d" byte_offset ()
+    | W.Query.Type_result (Selected display) -> Some (W.Query.Display.text display)
+    | W.Query.Type_result (Missing _) -> None
+    | _ -> failwithf "unexpected type result at byte %d" byte_offset ()
   in
   let opening = String.length prefix in
   let closing = opening + String.length literal - 1 in
   for byte_offset = opening to closing do
-    [%test_eq: string] (type_at byte_offset) "string"
+    [%test_eq: string option] (type_at byte_offset) (Some "string")
   done;
-  assert (not (String.equal (type_at (closing + 1)) "string"));
-  [%test_eq: string] (type_at (String.substr_index_exn entry ~pattern:"42")) "int"
+  assert (not (Option.equal String.equal (type_at (closing + 1)) (Some "string")));
+  [%test_eq: string option]
+    (type_at (String.substr_index_exn entry ~pattern:"42"))
+    (Some "int")
 ;;
 
 let%expect_test "source-owned semantic payloads retain selected public view" =
