@@ -115,7 +115,8 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 bridge=$(node -p 'require(process.argv[1]).bridgeSha256' "$work/gpuio/stage.json")
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   /usr/bin/python3 -B desktop/qualification.py package \
-  --output "$work/package" --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
+  --output "$work/package" --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge" \
+  --build-dir "$work/ochat-build"
 /usr/bin/open -a "$work/package/OChat.app"
 ```
 

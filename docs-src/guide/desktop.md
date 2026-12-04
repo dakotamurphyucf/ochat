@@ -1,7 +1,10 @@
 # OChat Desktop
 
-Use the provisioned OChat application on an Apple Silicon Mac. On first launch,
-`OChat.app` opens **Sessions**. Choose **Sessions** in the sidebar at any time.
+Open `OChat.app` on the Apple Silicon Mac where it was built or provisioned.
+The current development bundle uses native libraries installed on that Mac.
+To build your own copy, follow the [desktop build instructions](https://github.com/dakotamurphyucf/ochat/blob/main/desktop/README.md#build-and-open).
+
+On first launch, OChat opens **Sessions**. Choose **Sessions** in the sidebar at any time.
 You can run a conversation on **This Mac** or use an account on a named runtime.
 The runtime you choose owns the session, its provider settings and its tool
 permissions.
