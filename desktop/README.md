@@ -375,8 +375,11 @@ env -i HOME="$fixture/home" TMPDIR="$fixture/tmp" PATH=/usr/bin:/bin \
 The local policy fixture above also uses real authoring contexts to check two
 out-of-order replies, replacement of unsent observations, the current draft's
 diagnostic digest, and rejection of a borrowed runtime before opening transport
-for a locally selected folder. To check deterministic reply reordering with
-the mounted editor, run the same isolated policy fixture with
+for a locally selected folder. It also checks that a configured member's
+first-use completion carries its actual checked signature and a replacement
+range in the current draft. Navigation resolves an unopened captured Project
+member and rejects a different package with the same path and bytes. To check
+deterministic reply reordering with the mounted editor, run the same isolated policy fixture with
 `--native-delay` before its fixture root on the macOS desktop. It holds an actual
 reply while the native document changes, reopens on a different environment,
 and withdraws the retired editor's evidence.

@@ -65,16 +65,32 @@ type t = private
 
 type prepared
 
+module Workspace : sig
+  type t
+
+  (** Bind current root-relative working-copy members to the canonical source
+      IDs in this authorized capture. The capture may also contain dependencies
+      with the same path. [source_id] is the selected workspace's projection. *)
+  val project
+    :  A.Source.t list
+    -> source_id:(string -> Chatml_source.Id.t option)
+    -> t
+
+  val document : A.Source.t -> member:string -> t
+  val source : t -> member:string -> A.Source.t option
+  val member : t -> Chatml_source.Id.t -> string option
+end
+
 type drafts =
   { active : Draft.t
   ; related : Draft.t list
-  ; workspace_member : Chatml_source.Id.t -> string option
+  ; workspace : Workspace.t
   }
 
 (** The latest context, including any partial overlay admission, is retired
     before return. [open_context] transfers custody before [drafts] binds editor
-    bytes to exact captured source members. [workspace_member] maps a canonical
-    ID to the selected working copy using that same authorized capture. Use
+    bytes to exact captured source members. [workspace] maps a canonical ID
+    to the selected working copy using that same authorized capture. Use
     [prepared] only inside [f].
     [current] is checked before each new RPC and at delivery. *)
 val with_source
@@ -109,14 +125,20 @@ module Assistance : sig
     ; provisional : bool
     }
 
-  (** Checked exports of an admitted configured qualifier. On invalid input,
-      require the host's checked complete-prefix context and label the result
-      provisional. No available exports means no member suggestions. *)
+  type qualified_members =
+    | Not_applicable
+    | Members of member list
+    | Unavailable
+
+  (** Checked exports for an admitted configured qualifier. First-use
+      members require a current checked prefix at the full source's caret.
+      An unchecked configured qualifier remains unavailable. Ordinary
+      lexical suggestions may be requested after [Not_applicable]. *)
   val qualified_members
     :  prepared
     -> byte_offset:int
     -> max_items:int
-    -> (member list, P.Error.t) result
+    -> (qualified_members, P.Error.t) result
 
   type checked
 
@@ -151,7 +173,9 @@ module Assistance : sig
     }
 
   (** Sites outside the selected working copy, or without exact bytes, remain
-      display-only. Read at most four uncached 256 KiB members per query. *)
+      display-only. An external script projection requires an independent
+      read under the current hosted document's root and the same projected
+      body digest. Read at most four uncached 256 KiB members per query. *)
   type destination = private
     { site : A.Analysis.Site.t
     ; reveal : reveal option

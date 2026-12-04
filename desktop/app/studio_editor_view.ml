@@ -267,11 +267,10 @@ let reference_label (value : Assistance.reference) =
   let format range =
     sprintf "%s · byte %d" (source range) (A.Analysis.Byte_range.start_byte range)
   in
-  match value.destination.exact with
-  | Some exact ->
-    let span = Chatml_source.Location.span exact.bytes in
-    let path = A.Source.id exact.source |> Chatml_source.Id.relative_path in
-    sprintf "%s:%d:%d" path span.left.line (exact.grapheme_column + 1), None
+  match value.destination.reveal with
+  | Some { member; location } ->
+    let span = Chatml_source.Location.span location.bytes in
+    sprintf "%s:%d:%d" member span.left.line (location.grapheme_column + 1), None
   | None ->
     (match A.Analysis.Site.projection value.destination.site with
      | Some (Approximate_declaration range) -> format range, Some "Approximate"

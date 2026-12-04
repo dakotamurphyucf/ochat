@@ -165,9 +165,10 @@ let create studio ~window ~clock analysis =
       let open Result.Let_syntax in
       let metadata = Service.source source in
       match Service.qualified_members source ~byte_offset ~max_items:16 with
-      | Ok (_ :: _ as members) -> Ok (Values.members ~source:metadata members)
+      | Ok (Members members) -> Ok (Values.members ~source:metadata members)
+      | Ok Unavailable -> Ok Values.Unavailable
       | Error error -> Error error
-      | Ok [] ->
+      | Ok Not_applicable ->
         let%map answer = Service.complete source ~byte_offset ~max_items:16 in
         Values.completions ~source:metadata answer)
   in
@@ -304,7 +305,16 @@ let same_reference (first : reference) (second : reference) =
     Option.exists second.destination.reveal ~f:(fun second ->
       let a = Chatml_source.Location.span first.location.bytes in
       let b = Chatml_source.Location.span second.location.bytes in
-      A.Source.equal first.location.source second.location.source
+      let source_a = first.location.source in
+      let source_b = second.location.source in
+      (* A Document open mints a fresh source ID. Both targets were checked in
+         the same selected working copy, so compare its member and revision. *)
+      String.equal first.member second.member
+      && Chatml_source.Digest.equal (A.Source.digest source_a) (A.Source.digest source_b)
+      && Int.equal (A.Source.byte_length source_a) (A.Source.byte_length source_b)
+      && Option.equal Int.equal
+           (A.Source.editor_revision source_a)
+           (A.Source.editor_revision source_b)
       && Int.equal a.left.offset b.left.offset
       && Int.equal a.right.offset b.right.offset))
 ;;

@@ -43,9 +43,16 @@ let policy ~root =
    (((source (Authoring_project (Host_project (root %s) (project chatml.project.json)
                (request (Entry (name main) (environment ()))))))
      (target One_off_v1)
+     (principals (((principal_id Embedded_operator) (authentication_kind embedded.local)))))
+    ((source (Document_project
+       (origin (Host_document (root %s) (member attached.chatmd)))
+       (script_id attached)
+       (authored_project ((project chatml.project.json) (environment ())))))
+     (target One_off_v1)
      (principals (((principal_id Embedded_operator) (authentication_kind embedded.local)))))))
   (capacity %s) (model Disabled) (approvals Disabled) (repl Disabled) (portable true)))
 (developer_scopes (developer.check))|}
+    root
     root
     root
     root
@@ -136,6 +143,7 @@ let run_check ?app ~clock ~mono ~workspace runtime connection initialized =
   Studio_analysis_probe.verify
     ~clock
     ~mono
+    ~workspace
     runtime
     connection
     initialized
@@ -203,6 +211,10 @@ let verify ?app env root =
   let prompt = "<developer>Retain the selected office session.</developer>\n" in
   save "design/notes.chatmd" prompt;
   save "operations/report.chatmd" prompt;
+  save
+    "operations/attached.chatmd"
+    {|<script id="attached" language="chatml" kind="tool" src="src/main.chatml"
+      project="chatml.project.json"/>|};
   save "design/private.chatml" "let confidential = 42\n";
   Eio.Path.symlink ~link_to:"../design/private.chatml" (file "operations/outside.chatml");
   save "operations/chatml.project.json" project;

@@ -54,22 +54,9 @@ let to_draft member ~base =
     ~editor_revision:member.editor_revision
 ;;
 
-let context_members members =
-  List.map members ~f:(fun source -> A.Source.id source, source)
-  |> Map.of_alist_exn (module Bytes.Id)
-;;
-
 let workspace_drafts ~source_id ~active ~related _context members =
-  let inventory = context_members members in
-  let resolve member =
-    Option.bind (source_id member.path) ~f:(fun id -> Map.find inventory id)
-  in
-  let workspace_member id =
-    let path = Bytes.Id.relative_path id in
-    Option.some_if
-      (Map.mem inventory id && Option.exists (source_id path) ~f:(Bytes.Id.equal id))
-      path
-  in
+  let workspace = Service.Workspace.project members ~source_id in
+  let resolve member = Service.Workspace.source workspace ~member:member.path in
   let bind member base =
     if same_bytes member.baseline base
     then Ok (to_draft member ~base)
@@ -89,7 +76,7 @@ let workspace_drafts ~source_id ~active ~related _context members =
           let%map draft = bind member base in
           draft :: found)
     in
-    { Service.active; related; workspace_member }
+    { Service.active; related; workspace }
 ;;
 
 let source_id ~namespace path =
@@ -168,10 +155,8 @@ let with_document client ~current ~request ~active ~validate ~f =
     ~drafts:(fun context () ->
       let%bind base = document_base context in
       let%map () = validate base in
-      let workspace_member id =
-        Option.some_if (Bytes.Id.equal id (A.Source.id base)) active.path
-      in
-      { Service.active = to_draft active ~base; related = []; workspace_member })
+      let workspace = Service.Workspace.document base ~member:active.path in
+      { Service.active = to_draft active ~base; related = []; workspace })
     ~input:(document_input active)
     ~f
 ;;

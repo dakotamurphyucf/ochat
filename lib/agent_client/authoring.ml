@@ -61,6 +61,9 @@ let create connection =
 ;;
 
 let capabilities t = Authoring_connection.capabilities t.endpoint
+let feature_selected t feature =
+  Result.is_ok (Authoring_connection.require_feature t.endpoint feature)
+;;
 
 let is_on_connection t connection =
   Authoring_connection.is_on_connection t.endpoint connection

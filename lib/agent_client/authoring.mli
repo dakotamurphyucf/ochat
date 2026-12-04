@@ -22,6 +22,10 @@ val create : Connection.t -> (t, Agent_protocol.Error.t) result
     reject that client and require a new [create]. This is not authorization. *)
 val capabilities : t -> P.Capabilities.t
 
+(** Whether the exact live initialization selected this optional feature.
+    Requests still check installation, current context and host authority. *)
+val feature_selected : t -> string -> bool
+
 (** True only for the physical connection and current initialization that
     created this client. A cross-feature handoff still needs its own read. *)
 val is_on_connection : t -> Connection.t -> bool

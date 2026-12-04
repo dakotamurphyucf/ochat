@@ -126,6 +126,15 @@ let navigation_probe scope ~path ~baseline =
         ~editor_revision:(A.Source.editor_revision source)
       |> get
     in
+    let workspace =
+      Service.Workspace.project [ source; foreign ] ~source_id:(fun path ->
+        Option.some_if (String.equal path member) (A.Source.id source))
+    in
+    optional
+      (Option.equal String.equal
+         (Service.Workspace.member workspace (A.Source.id source))
+         (Some member));
+    optional (Option.is_none (Service.Workspace.member workspace (A.Source.id foreign)));
     let range = Chatml_source.Location.span location.bytes in
     let range =
       A.Analysis.Byte_range.create
@@ -139,10 +148,91 @@ let navigation_probe scope ~path ~baseline =
     optional (Option.is_none collision.reveal);
     Ok ())
   |> get;
-  printf "Studio navigation revealed a closed Project helper and rejected a foreign ID with identical path and bytes.\n%!"
+  printf
+    "Studio navigation resolved a closed Project helper and rejected a foreign ID with \
+     identical path and bytes.\n%!"
 ;;
 
-let verify ~clock ~mono runtime connection initialized ~root ~project saved =
+let completion_probe scope ~path ~baseline =
+  let contents = "let seed = 1;; let main input = Helpers.la" in
+  let byte_offset = String.length contents in
+  let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
+  Scope.with_source scope ~current:(fun () -> true) ~active ~related:[] ~f:(fun input ->
+    let module Assistance = Service.Assistance in
+    let source = Assistance.source input in
+    let members =
+      match Assistance.qualified_members input ~byte_offset ~max_items:8 |> get with
+      | Members ([ member ] as members) when String.equal member.name "label" ->
+        optional member.provisional;
+        optional
+          (Option.exists member.display ~f:(fun display ->
+             String.equal (Assistance.Query.Display.text display) "string"));
+        optional (A.Source.equal (A.Analysis.Byte_range.source member.replace) source);
+        optional (Int.equal (A.Analysis.Byte_range.start_byte member.replace) (byte_offset - 2));
+        optional (Int.equal (A.Analysis.Byte_range.end_byte member.replace) byte_offset);
+        members
+      | Members _ | Not_applicable | Unavailable ->
+        failwith "first-use Project completion did not use checked configured members"
+    in
+    (match Studio_assistance_values.members ~source members with
+     | Candidates batch ->
+       (match Gpuio.Editor_completion.Expert.to_described_wire batch with
+        | Some [ { candidate; detail = Some detail } ] ->
+          optional (String.equal candidate.label "label");
+          optional (String.equal detail "Provisional · string")
+        | Some _ | None -> failwith "first-use completion lost its separate detail")
+     | Empty | Unavailable -> failwith "checked member became unavailable in the adapter");
+    Ok ())
+  |> get;
+  printf
+    "Studio first-use completion retained the checked signature and exact authored edit \
+     in the epoch 9 candidate.\n%!"
+;;
+
+let external_probe scope ~workspace =
+  let path = "attached.chatmd" in
+  let read member = Eio.Path.load Eio.Path.(workspace / member) in
+  let metadata ~package_namespace ~member contents =
+    let id = Chatml_source.Id.create ~package_namespace ~relative_path:member |> Or_error.ok_exn in
+    A.Source.create
+      ~id
+      ~digest:(Chatml_source.Digest.of_contents contents ~checkpoint:ignore)
+      ~byte_length:(String.length contents)
+      ~editor_revision:None
+    |> get
+  in
+  let contents = read path in
+  let baseline = metadata ~package_namespace:"studio-working-copy" ~member:path contents in
+  let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
+  Scope.with_source scope ~current:(fun () -> true) ~active ~related:[] ~f:(fun input ->
+    let module Assistance = Service.Assistance in
+    let checked = Assistance.check input |> get |> Option.value_exn in
+    let package_namespace =
+      A.Source.id (Assistance.source input) |> Chatml_source.Id.package_namespace
+    in
+    let project ~member ~contents =
+      let source = metadata ~package_namespace ~member contents in
+      let start_byte, end_byte = 4, 8 in
+      let native = A.Analysis.Byte_range.create ~source ~start_byte ~end_byte |> get in
+      let projection =
+        A.Analysis.Site.External_origin
+          { member; body_digest = A.Source.digest source; start_byte; end_byte }
+      in
+      let site = A.Analysis.Site.create ~native ~projection:(Some projection) |> get in
+      Assistance.destination checked site |> get
+    in
+    let member = "src/main.chatml" in
+    let accepted = project ~member ~contents:(read member) in
+    let target = Option.value_exn accepted.reveal in
+    optional (String.equal target.member member);
+    let denied = project ~member:"outside.chatml" ~contents:"let confidential = 42\n" in
+    optional (Option.is_none denied.reveal);
+    Ok ())
+  |> get;
+  printf "Studio independently read the exact external member and rejected an outside-root path.\n%!"
+;;
+
+let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
   location_probe ();
   let path = "src/main.chatml" in
   let baseline =
@@ -177,6 +267,8 @@ let verify ~clock ~mono runtime connection initialized ~root ~project saved =
     Scope.Local_project { runtime; root; saved = (fun () -> Ok saved); project }
   in
   navigation_probe scope ~path ~baseline;
+  external_probe scope ~workspace;
+  completion_probe scope ~path ~baseline;
   let entered, enter = Eio.Promise.create () in
   let concluded, conclude = Eio.Promise.create () in
   let held_first, release_first = Eio.Promise.create () in

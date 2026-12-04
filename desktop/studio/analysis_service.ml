@@ -193,6 +193,39 @@ type t =
   ; editors : (A.Source.t * A.Source.t) list
   }
 
+module Workspace = struct
+  type t =
+    { source_at : string -> A.Source.t option
+    ; path_of : Bytes.Id.t -> string option
+    }
+
+  let project sources ~source_id =
+    let inventory =
+      List.map sources ~f:(fun source -> A.Source.id source, source)
+      |> Map.of_alist_exn (module Bytes.Id)
+    in
+    let source_at member = Option.bind (source_id member) ~f:(Map.find inventory) in
+    let path_of id =
+      let path = Bytes.Id.relative_path id in
+      Option.some_if
+        (Option.exists (source_at path) ~f:(fun source ->
+           Bytes.Id.equal id (A.Source.id source)))
+        path
+    in
+    { source_at; path_of }
+  ;;
+
+  let document source ~member =
+    { source_at = (fun path -> Option.some_if (String.equal path member) source)
+    ; path_of =
+        (fun id -> Option.some_if (Bytes.Id.equal id (A.Source.id source)) member)
+    }
+  ;;
+
+  let source t ~member = t.source_at member
+  let member t id = t.path_of id
+end
+
 type prepared =
   { client : Client.t
   ; current : unit -> bool
@@ -201,25 +234,26 @@ type prepared =
   ; source : A.Source.t
   ; active : Draft.t
   ; sources : (A.Source.t * Draft.t) list
-  ; workspace_member : Bytes.Id.t -> string option
+  ; workspace : Workspace.t
+  ; document_root : P.Id.Authoring_root.t option
   }
 
 type drafts =
   { active : Draft.t
   ; related : Draft.t list
-  ; workspace_member : Bytes.Id.t -> string option
+  ; workspace : Workspace.t
   }
 
 let failure code message = Error (P.Error.create code ~message ~retryable:false ())
 
-let check current =
+let check_current current =
   if current () then Ok () else failure Interrupted "The analysis input changed."
 ;;
 
 let check_prefix client ~current ~context ~source ~byte_offset target =
   let module Prefix = A.Analysis.Prefix in
   let open Result.Let_syntax in
-  let%bind () = check current in
+  let%bind () = check_current current in
   let%bind request =
     Prefix.Request.create ~context ~target ~source ~cursor_byte:byte_offset
   in
@@ -249,7 +283,7 @@ let bound (drafts : Draft.t list) =
 
 let replace client ~current ~context (draft : Draft.t) =
   let open Result.Let_syntax in
-  let%bind () = check current in
+  let%bind () = check_current current in
   let checkpoint = Eio.Fiber.check in
   let digest = Bytes.Digest.of_contents draft.contents ~checkpoint in
   if
@@ -263,7 +297,7 @@ let replace client ~current ~context (draft : Draft.t) =
         ~source_id:(A.Source.id draft.base)
     in
     let%bind expected = Client.document_version client request in
-    let%bind () = check current in
+    let%bind () = check_current current in
     if not (A.Source.equal draft.base (A.Document.Version.source expected))
     then failure Conflict "The captured source changed before analysis."
     else (
@@ -359,7 +393,7 @@ let semantic client ~current ~context ~drafts target =
 
 let with_source client ~current ~open_context ~drafts ~input ~f =
   let open Result.Let_syntax in
-  let%bind () = check current in
+  let%bind () = check_current current in
   let%bind initial, basis = open_context () in
   let context = ref initial in
   Exn.protect
@@ -370,8 +404,8 @@ let with_source client ~current ~open_context ~drafts ~input ~f =
           (Client.close_context client (A.Context.Close_request.create ~expected)
            : (_, _) result)))
     ~f:(fun () ->
-      let%bind () = check current in
-      let%bind { active; related; workspace_member } = drafts initial basis in
+      let%bind () = check_current current in
+      let%bind { active; related; workspace } = drafts initial basis in
       let%bind () = bound (active :: related) in
       let%bind source = replace client ~current ~context active in
       let%bind rest =
@@ -381,9 +415,14 @@ let with_source client ~current ~open_context ~drafts ~input ~f =
       in
       let sources = (source, active) :: rest in
       let context = Expected.of_view !context in
-      let%bind () = check current in
+      let document_root =
+        match A.Context.origin initial with
+        | Host_document { root; _ } -> Some root
+        | Supplied_document _ | Host_project _ | Uploaded_project _ -> None
+      in
+      let%bind () = check_current current in
       let result =
-        f { client; current; input; context; source; active; sources; workspace_member }
+        f { client; current; input; context; source; active; sources; workspace; document_root }
       in
       if Client.is_current_context client context && current ()
       then result
@@ -393,7 +432,7 @@ let with_source client ~current ~open_context ~drafts ~input ~f =
 let analyze { client; current; input; context; source; active; sources; _ } =
   let open Result.Let_syntax in
   let scan view =
-    let%bind () = check current in
+    let%bind () = check_current current in
     let%bind request = Lexical.Request.create ~context ~source ~view in
     Client.lexical client request
   in
@@ -461,7 +500,7 @@ module Assistance = struct
 
   let complete (prepared : prepared) ~byte_offset ~max_items =
     let open Result.Let_syntax in
-    let%bind () = check prepared.current in
+    let%bind () = check_current prepared.current in
     let%bind request =
       Suggestions.Request.create
         ~context:prepared.context
@@ -478,6 +517,8 @@ module Assistance = struct
     ; snapshot : A.Analysis.Snapshot_id.t
     ; validated_graph : Bytes.Digest.t
     ; mutable indexes : (A.Source.t * Locations.index option) list
+    ; mutable external_indexes :
+        (A.Source.t * Locations.index option) list
     ; mutable remaining_reads : int
     }
 
@@ -488,7 +529,7 @@ module Assistance = struct
         ~max_items
     =
     let open Result.Let_syntax in
-    let%bind () = check prepared.current in
+    let%bind () = check_current prepared.current in
     let%bind request =
       Query.Request.create
         ~evidence:(Certified { capture; snapshot; validated_graph })
@@ -502,7 +543,7 @@ module Assistance = struct
 
   let check (prepared : prepared) =
     let open Result.Let_syntax in
-    let%bind () = check prepared.current in
+    let%bind () = check_current prepared.current in
     match prepared.input with
     | Lexical _ -> Ok None
     | Semantic (target, _) ->
@@ -516,6 +557,7 @@ module Assistance = struct
            ; snapshot
            ; validated_graph
            ; indexes = []
+           ; external_indexes = []
            ; remaining_reads = 4
            }
        | Failed _ | Unavailable _ -> None)
@@ -595,64 +637,137 @@ module Assistance = struct
     | Unavailable _ -> None
   ;;
 
+  type qualified_members =
+    | Not_applicable
+    | Members of member list
+    | Unavailable
+
+  let first_use (prepared : prepared) ~byte_offset ~max_items ~replace ~otherwise =
+    let open Result.Let_syntax in
+    let%bind prefix =
+      check_prefix
+        prepared.client
+        ~current:prepared.current
+        ~context:prepared.context
+        ~source:prepared.source
+        ~byte_offset
+        A.Analysis.Target.project
+    in
+    match prefix with
+    | None -> otherwise ()
+    | Some receipt ->
+      let module Prefix = A.Analysis.Prefix in
+      let%bind () = check_current prepared.current in
+      let%bind request =
+        Query.Request.create
+          ~evidence:(Provisional receipt)
+          ~source:(Prefix.full_source receipt)
+          ~byte_offset:(Prefix.cursor_byte receipt)
+          ~kind:Check_configured_exports
+          ~max_items
+      in
+      let%bind answer = Client.query_semantics prepared.client request in
+      (match Query.payload answer with
+       | Configured_exports_result (Checked_members { items; _ }) ->
+         Ok
+           (Members
+              (List.map items ~f:(fun ({ name; signature } : Query.configured_member) ->
+                 { name; replace; display = Some signature; provisional = true })))
+       | Configured_exports_result Qualifier_shadowed -> Ok Not_applicable
+       | Configured_exports_result (Qualifier_unavailable | Configured_module_unchecked) ->
+         Ok Unavailable
+       | _ -> failure Conflict "The host returned different configured members.")
+  ;;
+
+  let captured_members
+        (prepared : prepared)
+        ~allow_prefix
+        ~byte_offset
+        ~max_items
+        (qualifier, prefix, alias_byte, replace)
+    =
+    let open Result.Let_syntax in
+    let%bind checked = check prepared in
+    let%map answer =
+      match checked with
+      | Some checked ->
+        query checked ~byte_offset:alias_byte ~kind:Configured_modules ~max_items
+        |> Result.map ~f:(fun answer -> Some (answer, false))
+      | None when allow_prefix ->
+        let%bind prefix =
+          check_prefix
+            prepared.client
+            ~current:prepared.current
+            ~context:prepared.context
+            ~source:prepared.source
+            ~byte_offset
+            A.Analysis.Target.project
+        in
+        (match prefix with
+         | None -> Ok None
+         | Some receipt ->
+           let%bind () = check_current prepared.current in
+           let%bind request =
+             Query.Request.create
+               ~evidence:(Provisional receipt)
+               ~source:(A.Analysis.Prefix.prefix_source receipt)
+               ~byte_offset:(A.Analysis.Prefix.end_byte receipt)
+               ~kind:Configured_modules
+               ~max_items
+           in
+           Client.query_semantics prepared.client request
+           |> Result.map ~f:(fun answer -> Some (Query.payload answer, true)))
+      | None -> Ok None
+    in
+    match answer with
+    | None -> Not_applicable
+    | Some (answer, provisional) ->
+      (match module_exports answer ~qualifier with
+       | None -> Not_applicable
+       | Some items ->
+         Members
+           (List.filter_map items ~f:(fun item ->
+              let name = Query.Item.binding_name item in
+              Option.some_if
+                (String.is_prefix name ~prefix)
+                { name
+                ; replace
+                ; display = Query.Item.binding_selected_signature item
+                ; provisional
+                })))
+  ;;
+
   let qualified_members (prepared : prepared) ~byte_offset ~max_items =
     let open Result.Let_syntax in
+    let%bind () = check_current prepared.current in
+    let%bind () =
+      if byte_offset >= 0 && byte_offset <= A.Source.byte_length prepared.source
+      then Ok ()
+      else failure Invalid_request "The caret is outside the selected source."
+    in
+    let first_use_selected =
+      Client.feature_selected prepared.client A.Features.configured_exports
+    in
+    let semantic_selected = Client.feature_selected prepared.client A.Features.semantic in
+    let lexical_selected = Client.feature_selected prepared.client A.Features.lexical in
     match prepared.input with
-    | Semantic (Project, Chatml) ->
-      let%bind () =
-        if prepared.current () then Ok () else failure Interrupted "The source changed."
-      in
-      let%bind qualifier = qualifier prepared ~byte_offset in
-      (match qualifier with
-       | None -> Ok []
-       | Some (qualifier, prefix, alias_byte, replace) ->
-         let%bind checked = check prepared in
-         let%map answer =
-           match checked with
-           | Some checked ->
-             query checked ~byte_offset:alias_byte ~kind:Configured_modules ~max_items
-             |> Result.map ~f:(fun answer -> Some (answer, false))
-           | None ->
-             let%bind prefix =
-               check_prefix
-                 prepared.client
-                 ~current:prepared.current
-                 ~context:prepared.context
-                 ~source:prepared.source
-                 ~byte_offset
-                 A.Analysis.Target.project
-             in
-             (match prefix with
-              | None -> Ok None
-              | Some receipt ->
-                let%bind () =
-                  if prepared.current ()
-                  then Ok ()
-                  else failure Interrupted "The source changed."
-                in
-                let%bind request =
-                  Query.Request.create
-                    ~evidence:(Provisional receipt)
-                    ~source:(A.Analysis.Prefix.prefix_source receipt)
-                    ~byte_offset:(A.Analysis.Prefix.end_byte receipt)
-                    ~kind:Configured_modules
-                    ~max_items
-                in
-                Client.query_semantics prepared.client request
-                |> Result.map ~f:(fun answer -> Some (Query.payload answer, true)))
+    | Semantic (Project, Chatml) when semantic_selected && lexical_selected ->
+      let%bind qualified = qualifier prepared ~byte_offset in
+      (match qualified with
+       | None -> Ok Not_applicable
+       | Some ((_, _, _, replace) as qualified) when first_use_selected ->
+         let otherwise () =
+           let%map captured =
+             captured_members prepared ~allow_prefix:false ~byte_offset ~max_items qualified
+           in
+           match captured with
+           | Not_applicable -> Unavailable
+           | Members _ | Unavailable -> captured
          in
-         Option.value_map answer ~default:[] ~f:(fun (answer, provisional) ->
-           let items = module_exports answer ~qualifier |> Option.value ~default:[] in
-           List.filter_map items ~f:(fun item ->
-             let name = Query.Item.binding_name item in
-             Option.some_if
-               (String.is_prefix name ~prefix)
-               { name
-               ; replace
-               ; display = Query.Item.binding_selected_signature item
-               ; provisional
-               })))
-    | Semantic ((Selected_script _ | Project), _) | Lexical _ -> Ok []
+         first_use prepared ~byte_offset ~max_items ~replace ~otherwise
+       | Some qualified ->
+         captured_members prepared ~allow_prefix:true ~byte_offset ~max_items qualified)
+    | Semantic _ | Lexical _ -> Ok Not_applicable
   ;;
 
   let type_at checked ~byte_offset =
@@ -726,26 +841,69 @@ module Assistance = struct
       index
   ;;
 
+  let external_index checked source ~member ~digest =
+    let prepared = checked.prepared in
+    let identity = A.Source.id source in
+    if
+      not
+        (String.equal member (Bytes.Id.relative_path identity)
+         && String.equal
+              (Bytes.Id.package_namespace identity)
+              (Bytes.Id.package_namespace (A.Source.id prepared.source))
+         && Bytes.Digest.equal digest (A.Source.digest source))
+    then None
+    else (
+      match List.Assoc.find checked.external_indexes source ~equal:A.Source.equal with
+      | Some index -> index
+      | None ->
+        let index =
+          let open Option.Let_syntax in
+          let%bind root = prepared.document_root in
+          let%bind () =
+            Option.some_if
+              (checked.remaining_reads > 0 && A.Source.byte_length source <= 256 * 1024)
+              ()
+          in
+          checked.remaining_reads <- checked.remaining_reads - 1;
+          let module Read = A.Source_read in
+          let%bind request = Read.Host_read_request.create ~root ~member |> Result.ok in
+          let%bind result = Client.read_host_member prepared.client request |> Result.ok in
+          (* Host_read assigns a fresh ID. Index the checked projection's
+             canonical source only after this root read proves its exact bytes. *)
+          Locations.create source ~contents:(Read.Host_read_result.contents result)
+        in
+        checked.external_indexes <- (source, index) :: checked.external_indexes;
+        index)
+  ;;
+
   let destination checked site =
     let open Result.Let_syntax in
     let prepared = checked.prepared in
     let%bind () =
       if prepared.current () then Ok () else failure Interrupted "The source changed."
     in
-    let range =
-      match A.Analysis.Site.projection site with
-      | Some (Authored_exact range) -> Some range
-      | None -> Some (A.Analysis.Site.native site)
-      | Some (Approximate_declaration _ | External_origin _) -> None
-    in
-    let reveal =
+    let native = A.Analysis.Site.native site in
+    let authored range =
       let open Option.Let_syntax in
-      let%bind range = range in
       let%bind member =
-        prepared.workspace_member (A.Source.id (A.Analysis.Byte_range.source range))
+        Workspace.member prepared.workspace (A.Source.id (A.Analysis.Byte_range.source range))
       in
       let%map location = Locations.exact_range range ~authored:(index checked) in
       { member; location }
+    in
+    let reveal =
+      match A.Analysis.Site.projection site with
+      | Some (Authored_exact range) -> authored range
+      | None -> authored native
+      | Some (Approximate_declaration _) -> None
+      | Some (External_origin _) ->
+        let source = A.Analysis.Byte_range.source native in
+        let projection =
+          Locations.project site ~authored:(fun _ -> None) ~external_read:(external_index checked source)
+        in
+        (match projection.attribution with
+         | External { member; admitted = Some location; _ } -> Some { member; location }
+         | _ -> None)
     in
     if prepared.current ()
     then Ok { site; reveal }

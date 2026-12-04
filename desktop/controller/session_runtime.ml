@@ -285,6 +285,7 @@ let authoring_features =
   ; P.Authoring.Features.assistance
   ; P.Authoring.Features.binding_navigation
   ; P.Authoring.Features.diagnostic_repairs
+  ; P.Authoring.Features.configured_exports
   ]
 ;;
 
