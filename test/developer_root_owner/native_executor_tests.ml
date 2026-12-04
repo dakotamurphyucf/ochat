@@ -17,7 +17,7 @@ module F = Developer_run_store_test_suite.Developer_run_store_tests
 module Selected = Developer_run_store_test_suite.Developer_run_selected_tests
 
 let ok = T.ok
-let command_capture root = O.Source.command_capture (O.source root) |> Option.value_exn
+let command_capture root = O.command_capture root |> Option.value_exn
 
 let registry ?unrelated ?(on_invocation = fun _ -> ()) ~custom calls =
   let module Definition = struct

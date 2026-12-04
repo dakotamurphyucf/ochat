@@ -371,7 +371,7 @@ module Developer : sig
   module Configuration = Developer_configuration
 
   module Approval : sig
-    module Pending = Developer_approval_owner.Pending
+    module Pending : module type of Developer_approval_owner.Pending
 
     type decision = Developer_approval_owner.decision =
       | Approve_once
