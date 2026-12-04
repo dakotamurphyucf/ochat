@@ -600,6 +600,7 @@ let render
   let details = if withheld then No_details else details in
   let expanded = Repl_placement.expanded placement in
   let compact = Float.(width <= 420.) in
+  let compact_dock = Repl_placement.equal placement Docked && Float.(width <= 570.) in
   let inset =
     match placement with
     | _ when Float.(width <= 570.) ->
@@ -712,6 +713,59 @@ let render
             (fun () -> on_action Create)
         ]
   in
+  let header =
+    enter_header
+      (header
+         ~placement
+         ~compact
+         ~resources
+         ~active
+         ~capture
+         ~host_name
+         ~enabled
+         ~close_enabled:(enabled && close_supported)
+         ~on_action)
+  in
+  let status =
+    status
+      ~snapshot
+      ~busy:working
+      ~authorized
+      ~close_supported
+      ~retry_available
+      ~notice
+      ~on_action
+  in
+  let chrome = [ header; status ] @ Option.to_list setup in
+  let assistance =
+    wrapped_row ~key:(key "studio-repl-assistance") ~properties:inert detail
+  in
+  let chrome, below_transcript =
+    if compact_dock
+    then (
+      (* Keep the retained transcript and composer outside the scrollable
+         controls. Wrapped host names, recovery and source controls can take
+         their full height inside that viewport. *)
+      let scroll key_name max_percent children =
+        View.column
+          ~key:(key key_name)
+          ~style:
+            (style
+               [ Max_height (Length.percent_exn max_percent)
+               ; Min_height (px 0.)
+               ; Overflow_y Scroll
+               ; Gap (px 5.)
+               ])
+          children
+      in
+      let below_transcript =
+        if List.is_empty continuation && List.is_empty detail
+        then []
+        else [ scroll "studio-repl-draft-details" 17. (continuation @ [ assistance ]) ]
+      in
+      [ scroll "studio-repl-controls" 42. chrome ], below_transcript)
+    else chrome, continuation @ [ assistance ]
+  in
   let glow =
     if expanded
     then
@@ -803,31 +857,6 @@ let render
                            else 10.))
                    ; Gap (px 5.)
                    ]))
-           ([ enter_header
-                (header
-                   ~placement
-                   ~compact
-                   ~resources
-                   ~active
-                   ~capture
-                   ~host_name
-                   ~enabled
-                   ~close_enabled:(enabled && close_supported)
-                   ~on_action)
-            ; status
-                ~snapshot
-                ~busy:working
-                ~authorized
-                ~close_supported
-                ~retry_available
-                ~notice
-                ~on_action
-            ]
-            @ Option.to_list setup
-            @ [ body ]
-            @ continuation
-            @ [ wrapped_row ~key:(key "studio-repl-assistance") ~properties:inert detail
-              ; composer
-              ])
+           (chrome @ [ body ] @ below_transcript @ [ composer ])
        ])
 ;;

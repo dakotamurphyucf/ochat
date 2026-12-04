@@ -580,6 +580,13 @@ let render
     Option.exists active ~f:(fun active -> Tab.id active = Tab.id tab)
   in
   let placement = Repl.placement repl in
+  let compact_dock =
+    Repl_placement.equal placement Docked && Float.(editor_width <= 570.)
+  in
+  (* A compact dock and the editor share the space below the actual Studio
+     header and optional publication banner. Keep two source lines available
+     before allocating the rest to the dock. *)
+  let source_minimum = Min_height (px (if compact_dock then 48. else 105.)) in
   let repl_active =
     match placement with
     | Editor_tab | Expanded _ -> true
@@ -631,7 +638,7 @@ let render
       ~style:
         (css
            ((if repl_active then [ Display Hidden ] else [])
-            @ [ Grow 1.; Min_height (px 105.); Width (pc 100.); fill base ]))
+            @ [ Grow 1.; source_minimum; Width (pc 100.); fill base ]))
       (Option.to_list empty
        @ List.filter_map (Docs.mountable_tabs docs) ~f:(fun tab ->
          match Map.find editors (Tab.id tab) with
@@ -646,12 +653,7 @@ let render
                     ~key:(key "studio-source-input")
                     ~config:pointer_input
                     ~style:
-                      (css
-                         [ Grow 1.
-                         ; Min_height (px 105.)
-                         ; Width (pc 100.)
-                         ; Direction Column
-                         ])
+                      (css [ Grow 1.; source_minimum; Width (pc 100.); Direction Column ])
                     ~on_event:(function
                       | Mouse_move { pressed_button = None; _ } ->
                         Assistance.pointer assistance tab
@@ -662,7 +664,7 @@ let render
                           (css
                              (Width (pc 100.)
                               :: Grow 1.
-                              :: Min_height (px 105.)
+                              :: source_minimum
                               :: fill source_surface
                               :: List.map
                                    (Theme.mono_style ~size:13.5 ~weight:400 ~tone:Primary)
@@ -684,7 +686,7 @@ let render
           ~width:editor_width
           ~window_height
       in
-      [ Height (px (height -. 42.)); Shrink 0. ]
+      [ Height (px (height -. 42.)); Shrink (if compact_dock then 1. else 0.) ]
     | Editor_tab | Expanded _ -> [ Grow 1. ]
   in
   (* A placement changes the same console slot's layout. Its input and

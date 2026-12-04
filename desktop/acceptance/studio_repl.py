@@ -87,6 +87,7 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
     observations from the existing disposable host's trace transport.
     """
     from test_canvas import screenshot
+    from test_gallery import element_rect
     from test_gallery_desktop_macos import panel_key
     from test_macos_text_selection import Selection
 
@@ -103,6 +104,24 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
 
     def text(value):
         return session.transcript_contains(mac, value)
+
+    def composer_bounds():
+        with session.retained(mac, mac.window(TITLE)) as window:
+            assert window, "Studio window is missing"
+            bounds = {"window": element_rect(mac, window)}
+        wx, wy, ww, wh = bounds["window"]
+        # The Workbench status bar reserves at least 26 logical points.
+        workbench_bottom = wy + wh - 26
+        for label, role in ((COMPOSER, "AXTextField"), ("Submit", "AXButton")):
+            with session.retained(mac, mac.find(TITLE, label, role)) as control:
+                if not control:
+                    return None
+                bounds[label] = element_rect(mac, control)
+            x, y, width, height = bounds[label]
+            if not (width > 0 and height > 0 and wx <= x and wy <= y
+                    and x + width <= wx + ww and y + height <= workbench_bottom):
+                return None
+        return bounds
 
     def reach_composer():
         for steps in range(33):
@@ -166,7 +185,8 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
             evidence = selection.expect(field, DRAFT[5:9], *DRAFT_RANGE)
         assert instance(mac) == facts["identity"], placement
         assert composer_count(mac) == 1, placement
-        facts["placements"][placement] = {"composerCount": 1, **evidence}
+        bounds = wait(composer_bounds, f"the visible composer and Submit in {placement}", child)
+        facts["placements"][placement] = {"composerCount": 1, "bounds": bounds, **evidence}
         screenshot(mac, output / f"repl-{placement}.png", title=TITLE)
         record(placement)
 
@@ -186,6 +206,8 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
     press("Use target")
     press("Create REPL")
     facts["identity"] = wait(lambda: instance(mac), "the exact admitted REPL instance and epoch", child)
+    record("created")
+    facts["createdBounds"] = wait(composer_bounds, "the visible docked composer and Submit", child)
     facts["composerKeyboardSteps"] = reach_composer()
     record("identity")
 
