@@ -29,7 +29,7 @@ import studio_assistance as assistance
 import studio_files as files
 import studio_publication as publication
 import studio_repl
-from studio_sensitive_input import clipboard_phase, controlled_interrupts
+from studio_sensitive_input import clipboard_phase, controlled_interrupts, ime_phase
 import studio_workspace as studio
 
 SIZES = ((1280, 800), (390, 760))
@@ -165,6 +165,10 @@ def validate_journeys(results):
         seen = row["native_interactions"]
         assert seen["local"]["reobserved"] and seen["local"]["conflict"]["member"] == analysis.DOCUMENT
         assert seen["local"]["definition"] and seen["local"]["hover"] and seen["local"]["completion"]
+        leases = seen["local"]["completionLeases"]
+        assert leases["typingUndo"]["undoRangeUtf16"] == leases["hideRemount"]["retainedRangeUtf16"]
+        assert leases["environment"]["alternate"] == analysis.ALTERNATE_ENVIRONMENT
+        assert leases["pathAuthority"]["permitted"] != leases["pathAuthority"]["withheld"]
         assert row["clipboard"] == {"clipboardRestored": True, "pasteUndoRedo": True}
         assert seen["local"]["matchingModulePixels"] > 0
         formats = seen["local"]["sourceKinds"]
@@ -174,11 +178,13 @@ def validate_journeys(results):
             paint = formats["files"][name]["glyphColorPixels"]
             assert len(paint) == count and min(paint.values()) >= 3
         if wide:
-            assert seen["local"]["ime"]["status"] == "marked text retained native ownership"
-            assert seen["local"]["ime"]["sourceRestored"]
+            assert row["ime"] == {"status": "marked text retained native ownership", "sourceRestored": True,
+                                  "visibleOfferRetired": True, "acceptedCompletionWhileMarked": False}
             assert seen["local"]["documentBound"]["bytes"] == 256 * 1024 + 1
         assert seen["namedSource"]["hostDocumentSha256"] and len(seen["workingCopy"]["savedMembers"]) == 4
         assert seen["namedSource"]["host"] == HOST
+        assert seen["namedSource"]["runtimeCompletionLease"]["named"] == HOST
+        assert seen["namedSource"]["runtimeCompletionLease"]["freshOffer"] == EXTERNAL_SCRIPT
         assert seen["namedSource"]["projectEnvironment"] == "default"
         assert seen["namedSource"]["capturedReadOnly"]
         assert bool(seen["uploadDenied"]) != wide
@@ -254,8 +260,12 @@ def main():
             name = "x".join(map(str, dimensions))
             clipboard = clipboard_phase(binary, dimensions, candidate, output)
             write_json(output / f"clipboard-{name}.json", clipboard)
+            ime = ime_phase(binary, dimensions, candidate.cli, output) if dimensions[0] > 510 else None
+            if ime:
+                write_json(output / f"ime-{name}.json", ime)
             result = drive(binary, output, dimensions, candidate, guard)
             result["clipboard"] = clipboard
+            result["ime"] = ime
             results.append(result)
             write_json(output / f"authoring-{name}.json", result)
     validate_journeys(results)

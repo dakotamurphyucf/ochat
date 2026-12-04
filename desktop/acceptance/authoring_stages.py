@@ -15,6 +15,7 @@ import library
 import session
 import studio_analysis as analysis
 import studio_assistance as assistance
+import studio_completion_lease as leases
 import studio_files as files
 import studio_publication as publication
 import studio_testing_dock as testing
@@ -30,19 +31,19 @@ OLDEST = "Authoring history receipt 01."
 
 
 def prepare_fixture(output):
-    workspace, policy = assistance.fixture(output)
+    workspace, policy = assistance.fixture(output, lease_checks=True)
     files.prepare_source_kinds(workspace, policy)
     return workspace, policy
 
 
-def local_source(mac, child, output, width, workspace, *, ime):
+def local_source(mac, child, output, width, workspace):
     assistance.open_project(mac, child, width, workspace)
     wait(lambda: find(mac, analysis.CHECKED_EMPTY), "the exact clean Project diagnostics", child)
     pixels = wait(
         lambda: analysis.colored_pixels(mac, output / "local-certified-module.png",
                                         assistance.ENTRY, "Review_policy", (139, 220, 204)),
         "the checked module paint at its actual native source geometry", child)
-    evidence = assistance.exercise_assistance(mac, child, output, width, workspace, ime=ime)
+    evidence = assistance.exercise_assistance(mac, child, output, width, workspace, lease_checks=True)
     evidence["matchingModulePixels"] = pixels
     document = workspace / analysis.DOCUMENT
     expected = assistance.DEPENDENCY.encode("utf-8")
@@ -215,8 +216,13 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire, *, server):
                                        byte_count=len(content), after=read_start)
     screenshot(mac, output / "named-chatmd.png", title=TITLE)
     external = document.with_name(EXTERNAL_SCRIPT)
+    if not external.is_file():
+        raise RuntimeError("The named fixture lacks the authorized external script.")
     scripts = selected_scripts(mac, child, output, contents, external, wire,
-                               admitted_document=admitted_document, server=server) if external.is_file() else {}
+                               admitted_document=admitted_document, server=server)
+    lease = leases.runtime(mac, child, leases.Probe(mac, child), contents, external.stem,
+                            external.name, host=HOST, document=document.name)
+    assert sha256(document.read_bytes()).hexdigest() == admitted_document["digest"]
     project_start = wire.mark()
     publication.open_capture(mac, child, compact)
     wait(lambda: find(mac, "Read-only capture", "AXStaticText"),
@@ -232,7 +238,7 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire, *, server):
         files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
     return {"hostDocument": document.name, "hostDocumentSha256": admitted_document["digest"],
             "host": HOST, "projectEnvironment": "default", "capturedMember": publication.ROOT,
-            "capturedReadOnly": True,
+            "capturedReadOnly": True, "runtimeCompletionLease": lease,
             "hostRead": wire.named_source(server=server, document=admitted_document, after=project_start), **scripts}
 
 
@@ -325,7 +331,7 @@ def local_edits(mac, child, output, width, workspace):
     from test_canvas import screenshot
 
     started = monotonic()
-    local = local_source(mac, child, output, width, workspace, ime=width > 510)
+    local = local_source(mac, child, output, width, workspace)
     local["openAndAssistanceSeconds"] = round(monotonic() - started, 3)
     if width > 510:
         bounded = workspace / "oversized.chatml"

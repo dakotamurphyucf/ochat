@@ -216,13 +216,8 @@ def clipboard_round_trip(mac, child, member, seed, marker, guard):
 
 
 def clipboard_phase(binary, dimensions, candidate, parent):
-    import library
-    import session
-    from smoke import COMMAND, KEY_Q
-    import studio_analysis as analysis
     import studio_files as files
     import studio_workspace as studio
-    from test_gallery_desktop_macos import panel_key
 
     marker = "é 😀 " + secrets.token_hex(16)
     seed = json.dumps({"fixture": marker}, ensure_ascii=False) + "\n"
@@ -233,12 +228,91 @@ def clipboard_phase(binary, dimensions, candidate, parent):
         (workspace / name).write_text(seed, encoding="utf-8")
         return workspace, policy
 
-    def edit(mac, child, _output, width, workspace):
+    def edit(mac, child, _output, width, workspace, guard):
         studio.enter_studio(mac, child)
         files.open_local(mac, child, workspace)
         files.open_file(mac, child, name, narrow=width <= 510)
         studio.expect_editor(mac, child, seed)
         return clipboard_round_trip(mac, child, workspace / name, seed, marker, guard)
+
+    return _quiet_phase(binary, dimensions, candidate.cli, parent, "clipboard", prepare, edit)
+
+
+def ime_phase(binary, dimensions, cli, parent):
+    """Check that native marked text retires a visible offer in an unrecorded app."""
+    from mac_input_source import MODE, PARENT, Sources, foreground_keys
+    import session
+    from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
+    import studio_analysis as analysis
+    import studio_assistance as assistance
+    import studio_completion_lease as lease
+    import studio_files as files
+    import studio_workspace as studio
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import utf16
+
+    def edit(mac, child, _output, width, workspace, guard):
+        assistance.open_project(mac, child, width, workspace)
+        wait(lambda: find(mac, analysis.CHECKED_EMPTY), "the disposable checked project", child)
+        prefix = assistance.PREFIX
+        start = assistance.ENTRY.index("normalize")
+        offset = utf16(prefix[:start])
+        files.editor_text(mac, prefix)
+        probe = lease.Probe(mac, child)
+        probe.settle(prefix, offset, focus=True)
+        samples = Sources(mac)
+        post_key = mac.post_key
+
+        def marked():
+            return (find(mac, "Composing text", "AXStaticText")
+                    and session.transcript_contains(mac, "に"))
+
+        def source_equals(text):
+            return session.field_equals(mac, studio.EDITOR, studio.ROLE, text)
+
+        try:
+            name = "x".join(map(str, dimensions))
+            with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE):
+                foreground_keys(mac)
+                probe.present("normalize", menu=True)
+                try:
+                    for key in (45, 34):
+                        guard.check()
+                        mac.key(key)
+                    wait(marked, "genuine native Japanese marked text", child, timeout=6)
+                    probe.dismissed()
+                    panel_key(mac, studio.SPACE, lease.CONTROL)
+                    assert marked() and samples.selected() == MODE
+                    probe.dismissed()
+                    panel_key(mac, studio.RETURN)
+                finally:
+                    with guard.defer():
+                        for _ in range(3):
+                            panel_key(mac, KEY_ESCAPE)
+                committed = prefix[:start] + "に" + prefix[start:]
+                wait(lambda: source_equals(prefix) or source_equals(committed),
+                     "only an expected disposition of the synthetic marked text", child, timeout=5)
+                if source_equals(committed):
+                    panel_key(mac, studio.UNDO, COMMAND)
+                wait(lambda: source_equals(prefix), "the restored synthetic editor bytes", child)
+                probe.dismissed()
+        finally:
+            with guard.defer():
+                mac.post_key = post_key
+                samples.close()
+        assert (workspace / analysis.ENTRY).read_bytes() == assistance.ENTRY.encode()
+        return {"status": "marked text retained native ownership", "sourceRestored": True,
+                "visibleOfferRetired": True, "acceptedCompletionWhileMarked": False}
+
+    return _quiet_phase(binary, dimensions, cli, parent, "IME", assistance.fixture, edit)
+
+
+def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit):
+    import library
+    import session
+    from smoke import COMMAND, KEY_Q
+    import studio_analysis as analysis
+    from test_gallery_desktop_macos import panel_key
 
     def finish(mac, child, _output):
         panel_key(mac, KEY_Q, COMMAND)
@@ -248,19 +322,19 @@ def clipboard_phase(binary, dimensions, candidate, parent):
                 library.press(mac, child, "Quit OChat")
                 break
             if monotonic() >= deadline:
-                raise RuntimeError("Disposable clipboard app did not acknowledge Quit.")
+                raise RuntimeError("Disposable input app did not acknowledge Quit.")
             sleep(.05)
 
     with controlled_interrupts() as guard, ExitStack() as resources:
         try:
-            temporary = resources.enter_context(TemporaryDirectory(dir=parent, prefix=".clipboard-"))
+            temporary = resources.enter_context(TemporaryDirectory(dir=parent, prefix=".input-"))
             endpoint, arrivals = resources.enter_context(session.serving())
             result = analysis.drive(binary, Path(temporary) / "native", dimensions,
-                                    endpoint, arrivals, cli=candidate.cli,
-                                    prepare_fixture=prepare, exercise_studio=edit,
+                                    endpoint, arrivals, cli=cli, prepare_fixture=prepare,
+                                    exercise_studio=lambda *args: edit(*args, guard),
                                     finish=finish, capture_evidence=False, cleanup=guard.defer)
         except Exception:
-            raise RuntimeError("Disposable clipboard exercise failed.") from None
+            raise RuntimeError(f"Disposable {name} exercise failed.") from None
         finally:
             with guard.defer():
                 resources.close()

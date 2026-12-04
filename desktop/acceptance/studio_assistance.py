@@ -5,11 +5,11 @@ import argparse
 import ctypes as C
 from functools import partial
 from pathlib import Path
-from time import sleep
 
 import library
 import session
 import studio_analysis as analysis
+import studio_completion_lease as lease
 import studio_files as files
 import studio_testing_dock as testing
 import studio_workspace as studio
@@ -65,7 +65,7 @@ def contains_rect(outer, inner):
             and x + row_width <= left + width and y + row_height <= top + height)
 
 
-def fixture(output, *, testing_dock=False):
+def fixture(output, *, testing_dock=False, lease_checks=False):
     workspace, policy = analysis.fixture(output, include_unshared_link=False)
     for member, contents in (
             (analysis.ENTRY, ENTRY), (analysis.HELPERS, HELPERS),
@@ -73,6 +73,8 @@ def fixture(output, *, testing_dock=False):
         (workspace / member).write_bytes(contents.encode("utf-8"))
     if testing_dock:
         testing.prepare_policy(policy)
+    if lease_checks:
+        lease.prepare(workspace)
     return workspace, policy
 
 
@@ -127,7 +129,7 @@ def hover_color_pixels(mac, screenshot_path, window, panel):
     return matches
 
 
-def exercise_assistance(mac, child, output, width, workspace, *, ime):
+def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=False):
     from test_canvas import screenshot
     from test_gallery import GalleryMouse, element_rect
     from test_gallery_desktop_macos import panel_key
@@ -203,6 +205,14 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     panel_key(mac, studio.UNDO, COMMAND)
     expect_editor(PREFIX)
     selected("", start, 0)
+
+    lease_evidence = {}
+    if lease_checks:
+        probe = lease.Probe(mac, child)
+        lease_evidence["environment"] = lease.environment(
+            mac, child, probe, PREFIX, start, "normalize", compact=compact,
+            original="Project default", alternate=analysis.ALTERNATE_ENVIRONMENT)
+        studio.focus(mac, child, studio.EDITOR, studio.ROLE)
 
     menu("Show completions")
     wait(lambda: belongs("Completions"), "menu-triggered native completions", child)
@@ -321,43 +331,6 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     library.press(mac, child, f"Close {analysis.HELPERS}")
     expect_editor(ENTRY)
 
-    ime_result = {"status": "untested"}
-    if ime:
-        from mac_input_source import MODE, PARENT, Sources, foreground_keys
-        from studio_sensitive_input import controlled_interrupts, japanese_session
-
-        with controlled_interrupts() as guard:
-            samples = Sources(mac)
-            post_key = mac.post_key
-            try:
-                with guard.defer(), japanese_session(samples, output / "ime", guard, PARENT, MODE):
-                    sleep(.5)
-                    foreground_keys(mac)
-                    caret(start + 3)
-                    try:
-                        for key in (45, 34):
-                            guard.check()
-                            mac.key(key)
-                            sleep(.14)
-                        wait(lambda: guard.check() or
-                             (belongs("Composing text") and session.transcript_contains(mac, "に")),
-                             "genuine native Japanese marked text", child, timeout=6)
-                        panel_key(mac, studio.SPACE, CONTROL)
-                        assert not belongs("Completions")
-                    finally:
-                        with guard.defer():
-                            for _ in range(3):
-                                panel_key(mac, KEY_ESCAPE)
-                                sleep(.13)
-                    wait(lambda: session.field_equals(mac, studio.EDITOR, studio.ROLE, ENTRY),
-                         "the source after cancelling IME composition", child, timeout=4)
-            finally:
-                with guard.defer():
-                    mac.post_key = post_key
-                    samples.close()
-        ime_result = {"status": "marked text retained native ownership",
-                      "sourceRestored": True}
-
     helper = workspace / analysis.HELPERS
     original_helper = helper.read_bytes()
     assert original_helper == HELPERS.encode("utf-8")
@@ -465,6 +438,12 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     expect_editor_focus()
     undo_range = selected("", path_caret, 0)
 
+    if lease_checks:
+        lease_evidence["typingUndo"] = lease.current_edit(mac, probe, path_draft, path_caret, analysis.HELPERS)
+        lease_evidence["hideRemount"] = lease.retained_remount(
+            mac, child, probe, path_draft, path_caret, analysis.HELPERS, analysis.DOCUMENT, compact=compact)
+        lease_evidence["pathAuthority"] = lease.paths(mac, child, output, DEPENDENCY)
+
     files.editor_text(mac, APPROXIMATE)
     expect_editor(APPROXIMATE)
     # RAW markup splits the range of the use "decode", but the "code"
@@ -492,10 +471,11 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
                                  "editorBounds": editor_bounds, "colorPixels": colors},
             "symbol": "checked details and both focused actions", "references": "focused admitted rows",
             "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",
-            "destination_refused": destination_result, "ime": ime_result, "source_unchanged": True}
+            "destination_refused": destination_result, "completionLeases": lease_evidence,
+            "source_unchanged": True}
 
 
-def exercise(mac, child, output, width, workspace, *, ime, testing_dock, testing_only):
+def exercise(mac, child, output, width, workspace, *, testing_dock, testing_only):
     open_project(mac, child, width, workspace)
     evidence = {}
     if testing_dock or testing_only:
@@ -506,7 +486,7 @@ def exercise(mac, child, output, width, workspace, *, ime, testing_dock, testing
         library.activate(mac, "Problems", studio.TAB_ROLE)
         files.editor_text(mac, ENTRY)
         studio.expect_editor(mac, child, ENTRY)
-    assistance = exercise_assistance(mac, child, output, width, workspace, ime=ime)
+    assistance = exercise_assistance(mac, child, output, width, workspace)
     if testing_dock:
         write_json(output / "assistance.json", assistance)
         return {**assistance, **evidence}
@@ -551,12 +531,17 @@ def main():
     sizes = args.size or (["1280x800", "390x760"] if testing_requested else ["1440x900", "390x760"])
     for size in sizes:
         dimensions = tuple(map(int, size.split("x")))
+        ime = {"status": "untested"}
+        if args.ime:
+            from studio_sensitive_input import ime_phase
+
+            ime = ime_phase(app, dimensions, cli, output)
         with session.serving() as (endpoint, arrivals):
             result = analysis.drive(app, output / size, dimensions, endpoint, arrivals, cli=cli,
                                     prepare_fixture=partial(fixture, testing_dock=testing_requested),
-                                    exercise_studio=partial(exercise, ime=args.ime,
-                                                            testing_dock=args.testing_dock,
+                                    exercise_studio=partial(exercise, testing_dock=args.testing_dock,
                                                             testing_only=args.testing_only))
+            result["native_interactions"]["ime"] = ime
             results.append({name: result[name] for name in (
                 "requested", "actual", "provider_calls", "native_interactions")})
     receipt = {"package": manifest, "binary_sha256": digest(app), "results": results}
