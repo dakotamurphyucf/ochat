@@ -496,12 +496,8 @@ let remote_detail hosts profile state ~resources ~compact ~browse =
                ~label:"Browse sessions"
                ~icon:Arrow_right
                (fun () ->
-                  Effect.bind
-                    (Effect.of_thunk (fun () -> Hosts.validate_verified verified))
-                    ~f:(function
-                      | Ok () ->
-                        browse (Library_hosts.Named (Hosts.verified_profile verified))
-                      | Error _ -> Effect.Ignore))
+                  Hosts.visit_verified verified ~f:(fun profile ->
+                    browse (Library_hosts.Named profile)))
            ; check Theme.Default ~loading:false
            ]
          | _ -> [ check Theme.Primary_button ~loading:false ]) )
