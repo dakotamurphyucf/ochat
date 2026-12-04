@@ -10,6 +10,7 @@ end
 
 val render
   :  ?configure:'action Gpuio.View.t
+  -> ?focus_request:int
   -> ?live_names:
        (Agent_protocol.Id.Prompt_definition.t
         -> Agent_protocol.Id.Workspace_definition.t

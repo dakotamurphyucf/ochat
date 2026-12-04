@@ -30,7 +30,7 @@ type panes =
 type dock =
   { panel : Dock.Panel.t
   ; expanded : bool
-  ; focus_body : bool
+  ; focus_request : int option
   }
 
 let runtime_selector studio (view : Studio.view) =
@@ -265,14 +265,18 @@ let component studio ~window ~clock ~files graph =
   let analysis = Studio.analysis studio in
   let paint = Studio_problem_paint.create ~window analysis in
   let dock =
-    Var.create { panel = Dock.Panel.Problems; expanded = false; focus_body = false }
+    Var.create { panel = Dock.Panel.Problems; expanded = false; focus_request = None }
   in
   let testing = Studio_testing_view.component studio ~window graph in
-  let select_panel ?(focus_body = false) testing panel =
-    Effect.Many
-      [ Studio_testing_view.close_review testing
-      ; Effect.of_thunk (fun () -> Var.set dock { panel; expanded = true; focus_body })
-      ]
+  let select_panel ?focus_request testing panel =
+    Effect.bind
+      (Effect.of_thunk (fun () ->
+         let previous = Var.get dock in
+         Var.set dock { panel; expanded = true; focus_request };
+         not (Dock.Panel.equal previous.panel panel)))
+      ~f:(function
+        | true -> Studio_testing_view.close_review testing
+        | false -> Effect.Ignore)
   in
   let on_open_testing =
     let%arr testing = testing in
@@ -280,7 +284,7 @@ let component studio ~window ~clock ~files graph =
       Effect.bind
         (Effect.of_thunk (fun () -> Studio.take_testing_request studio request))
         ~f:(function
-          | true -> select_panel ~focus_body:true testing Testing
+          | true -> select_panel ~focus_request:request testing Testing
           | false -> Effect.Ignore)
   in
   Cont.Edge.on_change
@@ -347,12 +351,14 @@ let component studio ~window ~clock ~files graph =
             in
             View.focus_scope
               ~key:(key "studio-testing-dock-focus")
-              ~config:
-                (Focus_scope.create
-                   ~auto_focus:shown_dock.focus_body
-                   ~restore_focus:true
-                   ())
-              [ Studio_testing_view.render testing ~width ~visible resources ]
+              ~config:(Focus_scope.create ~restore_focus:true ())
+              [ Studio_testing_view.render
+                  testing
+                  ?focus_request:shown_dock.focus_request
+                  ~width
+                  ~visible
+                  resources
+              ]
           | Problems | Traces | Repl -> problems
         in
         Dock.render_with_count
@@ -374,7 +380,7 @@ let component studio ~window ~clock ~files graph =
                   let current = Var.get dock in
                   Var.set
                     dock
-                    { current with expanded = not current.expanded; focus_body = false })
+                    { current with expanded = not current.expanded; focus_request = None })
               ]))
       context
       resources
