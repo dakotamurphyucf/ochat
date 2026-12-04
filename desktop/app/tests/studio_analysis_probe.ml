@@ -411,6 +411,7 @@ let chatmd_completion_probe scope ~path ~baseline ~contents ~root ~member =
   let module Assistance = Service.Assistance in
   let module S = Assistance.Suggestions in
   let module Values = Studio_assistance_values in
+  let module Completion = Gpuio.Editor_completion.Expert in
   let inspect ?script ?(revision = 1) contents ~f =
     let active = Scope.member ~path ~baseline ~contents ~editor_revision:revision in
     Scope.with_source ?script scope ~current:(fun () -> true) ~active ~related:[] ~f
@@ -427,14 +428,18 @@ let chatmd_completion_probe scope ~path ~baseline ~contents ~root ~member =
     | Values.Candidates batch ->
       optional
         (Option.exists
-           (Gpuio.Editor_completion.Expert.to_described_wire batch)
+           (Completion.to_described_wire batch)
            ~f:
-             (List.exists ~f:(fun { candidate; detail = visible_detail } ->
-                String.equal candidate.label label
-                && Option.equal String.equal visible_detail (Some detail)
-                && Int64.equal candidate.edit.start (Int64.of_int start_byte)
-                && Int64.equal candidate.edit.end_ (Int64.of_int end_byte)
-                && String.equal candidate.edit.replacement text)))
+             (List.exists
+                ~f:
+                  (fun
+                    ({ candidate; detail = visible_detail } : Completion.Wire.Described.t)
+                  ->
+                  String.equal candidate.label label
+                  && Option.equal String.equal visible_detail (Some detail)
+                  && Int64.equal candidate.edit.start (Int64.of_int start_byte)
+                  && Int64.equal candidate.edit.end_ (Int64.of_int end_byte)
+                  && String.equal candidate.edit.replacement text)))
     | Empty | Unavailable -> failwith "ChatMD completion was unavailable to the adapter"
   in
   let header_end = {|environment="alternate">|} in
