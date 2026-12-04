@@ -128,7 +128,9 @@ let release_metadata t retirement =
       (List.length keys <= Agent_client.Developer_repl_connection.maximum_pending - total)
       ()
   in
-  let { server_id; principal; _ } = Repl.receipt_origin owner.service in
+  let { Protocol.Initialize.Response.server_id; principal; _ } =
+    Repl.receipt_origin owner.service
+  in
   { retirement; custody = (server_id, principal.id, principal.authentication_kind), keys }
 ;;
 
