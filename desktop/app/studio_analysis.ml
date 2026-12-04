@@ -158,6 +158,18 @@ let equal_request a b =
   && List.equal equal_observation a.related b.related
 ;;
 
+let equal_pending_pointer original current =
+  let original =
+    match original.active.attachment with
+    | Some _ -> original
+    | None ->
+      { original with
+        active = { original.active with attachment = current.active.attachment }
+      }
+  in
+  original.authority_current () && equal_request original current
+;;
+
 let active_editor request =
   let active = request.active in
   Option.map active.attachment ~f:(fun attachment ->

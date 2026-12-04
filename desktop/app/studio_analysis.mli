@@ -48,6 +48,11 @@ val request
   -> request option
 
 val equal_request : request -> request -> bool
+
+(** A pointer movement can precede the first attachment observation. Otherwise
+    require the full same source request, including document and authority. *)
+val equal_pending_pointer : request -> request -> bool
+
 val submit : t -> request option -> unit Bonsai.Effect.t
 val state : t -> request option -> state
 val is_current : t -> receipt -> bool

@@ -58,6 +58,17 @@ module Explicit : sig
     -> admission
 end
 
+module First_pointer : sig
+  type t =
+    | Awaiting_eligibility
+    | Eligible
+  [@@deriving equal]
+
+  (** A movement before the first eligible native observation may be sampled
+      once after that observation. Losing focus later cannot re-arm that move. *)
+  val observe : t -> Gpuio.Editor_assistance.Context.t -> current_move:bool -> t * bool
+end
+
 val create
   :  Desktop_studio.t
   -> window:Gpuio_eio.App.Window.t
@@ -82,6 +93,7 @@ val command
   -> unit Bonsai.Effect.t
 
 val pointer : t -> Studio_analysis.Documents.Tab.t -> unit Bonsai.Effect.t
+val cancel_pointer_start : t -> Studio_analysis.Documents.Tab.t -> unit Bonsai.Effect.t
 val message : t -> string option Bonsai.Cont.t
 val popover : t -> popover option Bonsai.Cont.t
 

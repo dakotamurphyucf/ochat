@@ -15,6 +15,27 @@ module Service = Analysis.Service.Assistance
 module Values = Studio_assistance_values
 module Query = A.Analysis.Query
 
+module First_pointer = struct
+  type t =
+    | Awaiting_eligibility
+    | Eligible
+  [@@deriving equal]
+
+  let awaiting = function
+    | Eligible -> false
+    | Awaiting_eligibility -> true
+  ;;
+
+  let observe t context ~current_move =
+    if
+      Assistance.Context.available context
+      && Assistance.Context.focused context
+      && Option.is_none (Assistance.Context.composition context)
+    then Eligible, awaiting t && current_move
+    else t, false
+  ;;
+end
+
 type completion_kind =
   | Suggestions
   | Checked_template
@@ -82,6 +103,7 @@ type placement =
   ; mutable pending : Assistance.Request_id.t option
   ; mutable offered : bool
   ; mutable tracking_pointer : bool
+  ; mutable first_pointer : First_pointer.t
   ; mutable painted : Analysis.receipt option
   }
 
@@ -131,6 +153,7 @@ type t =
   ; mutable invocation : int64
   ; mutable acquiring : Scope.Task.t option
   ; mutable placement : placement option
+  ; mutable deferred_pointer : (Tab.t * Analysis.request) option
   ; mutable receipt : Analysis.receipt option
   ; mutable reader : Scope.Task.t option
   ; mutable work : Scope.Task.t option
@@ -323,6 +346,7 @@ let create studio ~window ~clock analysis =
   ; invocation = 0L
   ; acquiring = None
   ; placement = None
+  ; deferred_pointer = None
   ; receipt = None
   ; reader = None
   ; work = None
@@ -355,6 +379,47 @@ let document placement = Tab.document placement.editor.tab
 let active t placement =
   Option.exists t.placement ~f:(phys_equal placement)
   && Analysis.request_is_current placement.request
+;;
+
+let start_pointer t placement =
+  if
+    active t placement
+    && Option.is_none t.acquiring
+    && (not placement.tracking_pointer)
+    && Option.is_none placement.explicit
+    && Option.is_none placement.pending
+    && not placement.offered
+  then (
+    placement.tracking_pointer <- true;
+    match
+      start t (fun () ->
+        if active t placement && Option.is_none placement.explicit
+        then (
+          match await (Native.Assistance.trigger_at_pointer (document placement)) with
+          | Ok () -> ()
+          | Error _ -> placement.tracking_pointer <- false)
+        else placement.tracking_pointer <- false)
+    with
+    | Some _ -> ()
+    | None -> placement.tracking_pointer <- false)
+;;
+
+let observe_pointer_eligibility t placement context =
+  if active t placement && First_pointer.awaiting placement.first_pointer
+  then (
+    let current_move =
+      Option.exists t.deferred_pointer ~f:(fun (tab, original) ->
+        phys_equal tab placement.editor.tab
+        && Analysis.equal_pending_pointer original placement.request)
+    in
+    let state, should_sample =
+      First_pointer.observe placement.first_pointer context ~current_move
+    in
+    placement.first_pointer <- state;
+    if not (First_pointer.awaiting placement.first_pointer)
+    then (
+      t.deferred_pointer <- None;
+      if should_sample then start_pointer t placement))
 ;;
 
 let read t placement =
@@ -736,12 +801,24 @@ let route t placement request =
         placement.pending <- None;
         if Option.is_none pointer && still_requested () then report_unavailable t)
     in
+    let trigger = Request.trigger request in
+    (match trigger with
+     | Source_changed | Selection_changed | Pointer_left -> t.deferred_pointer <- None
+     | Eligibility_changed when Option.is_some (Assistance.Context.composition context) ->
+       t.deferred_pointer <- None
+     | Initial | Eligibility_changed | Explicit | At_pointer _ -> ());
+    let paint_and_admit_pointer () =
+      paint t placement request;
+      observe_pointer_eligibility t placement context
+    in
     match placement.explicit with
     | Some command ->
       (* This generation was initialized with the user's exact snapshot.
          Passive observations from the previous reader cannot claim it. *)
       placement.explicit <- None;
       placement.tracking_pointer <- false;
+      placement.first_pointer
+      <- fst (First_pointer.observe placement.first_pointer context ~current_move:false);
       (match
          Explicit.admit
            ~current:(command.still_requested ())
@@ -757,10 +834,10 @@ let route t placement request =
          report_unavailable t;
          paint t placement request)
     | None ->
-      (match Request.trigger request with
+      (match trigger with
        | Explicit ->
          placement.tracking_pointer <- false;
-         paint t placement request
+         paint_and_admit_pointer ()
        | At_pointer offset ->
          placement.offered <- false;
          if Option.is_none (Var.get t.popover)
@@ -772,15 +849,15 @@ let route t placement request =
        | Initial | Source_changed | Selection_changed | Eligibility_changed | Pointer_left
          ->
          placement.offered <- false;
-         (match Request.trigger request with
+         (match trigger with
           | Pointer_left | Eligibility_changed | Source_changed ->
             placement.tracking_pointer <- false
           | _ -> ());
-         (match Request.trigger request with
+         (match trigger with
           | Initial | Source_changed | Selection_changed -> Var.set t.popover None
           | _ -> ());
          Var.set t.message None;
-         paint t placement request))
+         paint_and_admit_pointer ()))
 ;;
 
 let retire_explicit t placement ~unavailable =
@@ -843,6 +920,9 @@ let set_placement t input ~explicit =
             (Option.map t.placement ~f:(fun placement -> placement.request)))
   then (
     External.observe_selection t.external_scripts;
+    t.deferred_pointer
+    <- Option.filter t.deferred_pointer ~f:(fun (_, original) ->
+         Option.exists input ~f:(Analysis.equal_pending_pointer original));
     let old = t.placement in
     Option.iter t.reader ~f:Scope.Task.cancel;
     Option.iter t.work ~f:Scope.Task.cancel;
@@ -865,6 +945,7 @@ let set_placement t input ~explicit =
       ; pending = None
       ; offered = false
       ; tracking_pointer = false
+      ; first_pointer = Awaiting_eligibility
       ; painted = None
       }
     in
@@ -901,6 +982,7 @@ let invoke t ~view tab intent =
     let docs = Desktop_studio.documents t.studio in
     if Option.exists (Analysis.Documents.current docs) ~f:(phys_equal tab)
     then (
+      t.deferred_pointer <- None;
       t.invocation <- Int64.succ t.invocation;
       let invocation = t.invocation in
       Option.iter t.acquiring ~f:Scope.Task.cancel;
@@ -981,28 +1063,31 @@ let close_popover t ~view tab =
              : Scope.Task.t option))))
 ;;
 
-let dismiss_popover t = Effect.of_thunk (fun () -> Var.set t.popover None)
+let dismiss_popover t =
+  Effect.of_thunk (fun () ->
+    t.deferred_pointer <- None;
+    Var.set t.popover None)
+;;
+
+let cancel_pointer_start t tab =
+  Effect.of_thunk (fun () ->
+    t.deferred_pointer
+    <- Option.filter t.deferred_pointer ~f:(fun (owner, _) -> not (phys_equal owner tab)))
+;;
 
 let pointer t tab =
   Effect.of_thunk (fun () ->
-    Option.iter t.placement ~f:(fun placement ->
-      if
-        active t placement
-        && phys_equal placement.editor.tab tab
-        && (not placement.tracking_pointer)
-        && Option.is_none placement.explicit
-        && Option.is_none placement.pending
-        && not placement.offered
-      then (
-        placement.tracking_pointer <- true;
-        ignore
-          (start t (fun () ->
-             if active t placement && Option.is_none placement.explicit
-             then (
-               match
-                 await (Native.Assistance.trigger_at_pointer (document placement))
-               with
-               | Ok () -> ()
-               | Error _ -> placement.tracking_pointer <- false))
-           : Scope.Task.t option))))
+    let docs = Desktop_studio.documents t.studio in
+    if
+      Option.is_none t.acquiring
+      && Option.exists (Analysis.Documents.current docs) ~f:(phys_equal tab)
+    then (
+      let remember request = t.deferred_pointer <- Some (tab, request) in
+      match t.placement with
+      | Some placement when active t placement && phys_equal placement.editor.tab tab ->
+        if First_pointer.awaiting placement.first_pointer
+        then (if Option.is_none placement.explicit then remember placement.request)
+        else start_pointer t placement
+      | Some _ | None ->
+        Option.iter (Desktop_studio.analysis_request t.studio) ~f:remember))
 ;;

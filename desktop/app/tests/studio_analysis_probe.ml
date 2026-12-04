@@ -1128,8 +1128,67 @@ let explicit_assistance_probe () =
     Unavailable
 ;;
 
+let first_pointer_probe () =
+  let module First_pointer = Studio_editor_assistance.First_pointer in
+  let module Assistance = Gpuio.Editor_assistance in
+  let module Wire = Assistance.Expert.Wire in
+  let first_paint : Wire.Context.t =
+    { revision = 0L
+    ; selection = { anchor = 0L; head = 0L }
+    ; composition = None
+    ; focused = true
+    ; available = true
+    }
+  in
+  let check state context ~current_move ~should_sample =
+    let context = Assistance.Expert.context_of_wire context |> Or_error.ok_exn in
+    let state, sample = First_pointer.observe state context ~current_move in
+    assert (Bool.equal sample should_sample);
+    state
+  in
+  let waiting = First_pointer.Awaiting_eligibility in
+  let state =
+    check
+      waiting
+      { first_paint with available = false }
+      ~current_move:true
+      ~should_sample:false
+  in
+  let state =
+    check
+      state
+      { first_paint with focused = false }
+      ~current_move:true
+      ~should_sample:false
+  in
+  let state =
+    check
+      state
+      { first_paint with composition = Some { anchor = 0L; head = 1L } }
+      ~current_move:true
+      ~should_sample:false
+  in
+  assert (First_pointer.equal state Awaiting_eligibility);
+  let state = check state first_paint ~current_move:true ~should_sample:true in
+  assert (First_pointer.equal state Eligible);
+  let state =
+    check
+      state
+      { first_paint with focused = false }
+      ~current_move:false
+      ~should_sample:false
+  in
+  ignore
+    (check state first_paint ~current_move:true ~should_sample:false : First_pointer.t);
+  (* A changed tab/revision or explicit dismissal removes the current move
+     before an otherwise eligible native observation arrives. *)
+  let state = check waiting first_paint ~current_move:false ~should_sample:false in
+  assert (First_pointer.equal state Eligible)
+;;
+
 let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
   explicit_assistance_probe ();
+  first_pointer_probe ();
   location_probe ();
   document_inventory_probe ();
   let path = "src/main.chatml" in

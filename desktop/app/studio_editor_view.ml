@@ -354,7 +354,12 @@ let pointer_input =
   let subscribe kind = Input_region.Subscription.create kind () |> Or_error.ok_exn in
   Input_region.Config.create
     ~label:"Source hover"
-    [ subscribe Mouse_move; subscribe Scroll ]
+    [ subscribe Mouse_move
+    ; subscribe Mouse_leave
+    ; subscribe Mouse_down
+    ; subscribe Key_down
+    ; subscribe Scroll
+    ]
   |> Or_error.ok_exn
 ;;
 
@@ -652,6 +657,8 @@ let render
                     ~on_event:(function
                       | Mouse_move { pressed_button = None; _ } ->
                         Assistance.pointer assistance tab
+                      | Mouse_leave | Mouse_down _ | Key_down _ ->
+                        Assistance.cancel_pointer_start assistance tab
                       | Scroll _ -> Assistance.dismiss_popover assistance
                       | _ -> Effect.Ignore)
                     [ Native.View.view
