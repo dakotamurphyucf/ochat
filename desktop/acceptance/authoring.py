@@ -34,6 +34,28 @@ import studio_workspace as studio
 SIZES = ((1280, 800), (390, 760))
 
 
+def restore_publication_copy(mac, child, output, screenshot, wire, denied):
+    """Select the retained local draft from the reverified named origin."""
+    before_selection = wire.mark()
+    studio.enter_studio(mac, child, NAME, expect_pinned_fallback=False)
+    assert not session.field_equals(mac, studio.EDITOR, studio.ROLE, publication.NEWER)
+    assert not session.enabled_button(mac, "Check status")
+
+    studio.reopen_explorer(mac, child, compact=True)
+    library.choose(mac, child, "Local working copy", publication.PACKAGE)
+    wait(lambda: session.field_equals(mac, "Local working copy", "AXPopUpButton", publication.PACKAGE),
+         "the previously imported local working copy", child)
+    files.close_pane(mac, child, "Explorer", "Toggle Explorer")
+    studio.expect_editor(mac, child, publication.NEWER)
+    wait(lambda: session.enabled_button(mac, "Check status")
+         and session.transcript_contains(mac, denied["key"]),
+         "the original publication on the restored local draft", child)
+    assert not session.enabled_button(mac, "Review new publication…")
+    assert all(not wire.reports(method, after=before_selection) for method in (
+        publication.BEGIN, publication.READ_BEGIN, publication.CHUNK, publication.COMMIT, publication.STATUS))
+    screenshot(mac, output / "publication-copy-restored.png", title=TITLE)
+
+
 def publish_after_denial(mac, child, output, screenshot, wire, denied):
     prior_key = denied["key"]
     before_check = wire.mark()
@@ -149,8 +171,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
             control = allow_upload()
             stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=False, width=width)
             assert profile_identity(output / "home", server, endpoint) == approval
-            studio.enter_studio(mac, child, NAME, expect_pinned_fallback=False)
-            studio.expect_editor(mac, child, publication.NEWER)
+            restore_publication_copy(mac, child, output, screenshot, wire, denied)
 
         if wide:
             publication.publish(mac, child, output, screenshot, wire.publication,
