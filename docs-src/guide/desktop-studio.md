@@ -37,7 +37,11 @@ the dot (for example, `Helpers.`) and press **Control-Space** or choose
 **Assistance** → **Show completions**. The suggestions come from the selected
 Project and environment. Use the arrow keys and **Tab** to insert a suggestion,
 or click its row. **Escape** returns to the editor without changing the draft.
-An accepted completion is one edit you can undo with **⌘Z**.
+An accepted completion is one edit you can undo with **⌘Z**. In an incomplete
+draft, suggestions may be marked **Provisional** or **Syntax only**.
+After editing the draft or switching Project, environment or runtime, open
+completions again for the new context.
+
 If you scroll the caret offscreen while the editor stays focused, use the same
 shortcut or Assistance menu. The list opens along the top edge of the editor
 when the visible editor has room for a complete suggestion.
@@ -46,7 +50,9 @@ Pause the pointer over a checked ChatML symbol to see its type. The hover
 card wraps long signatures, colors the parts of the type, and names the
 environment used to check it. For the keyboard equivalent, place the caret
 on the symbol and choose **Assistance** → **Show symbol info**. Press
-**Escape** to dismiss the card and continue editing.
+**Escape** to dismiss the card and continue editing. **Display shortened**
+means the card shows part of the type. Call hints that track the active
+argument are unavailable.
 
 ## Inspect a ChatMD script
 
@@ -57,6 +63,16 @@ string decoder in `decode(Embedded.value)` shows `fun(string) -> string` with
 the selected script and environment. **F12** goes to the checked definition
 when the runtime can map the location exactly. Markup and ambiguous source
 positions have no checked type at the caret.
+
+While editing a `src` value, use **Show completions** to suggest files and
+folders from the selected root. Eligible suggestions are labeled **Authorized
+path**. Access is checked again when you open the file.
+
+To try a compiler-checked example, choose **Assistance** → **Show checked
+script example** in a script body or selected ChatML Project entry. When
+available, the row tells you what accepting it replaces. Accepting replaces the
+whole body or entry in your draft. Use **Escape** to cancel or **⌘Z** to undo
+the replacement.
 
 For an external script, put the caret in its `src` attribute and choose
 **Assistance** → **Open external script**. The read-only tab identifies the
@@ -70,6 +86,8 @@ Choose **Open developer panel** if the dock is hidden, then **Problems**.
 Select a diagnostic to reveal its location in the current source. A **Quick
 fix** appears when the checker offers an applicable repair. It changes the
 editor draft. Use **Undo** to reverse it or **Save** to write it to disk.
+**Approximate declaration** identifies related ChatMD source when Studio
+cannot select an exact range.
 [Checked analysis and diagnostics](chatml-development-services.md#display-diagnostics-at-the-correct-position)
 
 If a file changes on disk while you edit, saving opens **File changed on disk**

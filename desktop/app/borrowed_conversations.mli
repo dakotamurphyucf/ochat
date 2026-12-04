@@ -117,6 +117,11 @@ val with_selection
 
 val has_pending_creation : t -> profile:Borrowed_host.Profile.t -> bool
 
+(** Whether quitting would discard a creation in flight or its unresolved
+    receipt under a retained original approval. This snapshot exposes no
+    receipt details and does not admit a host action. *)
+val has_creation_custody : t -> bool
+
 val check_current_creation
   :  t
   -> Borrowed_host.Profile.t

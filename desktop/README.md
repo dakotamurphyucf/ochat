@@ -80,6 +80,8 @@ A named profile saves the credential file reference and the verified server, pri
 
 In Sessions, open **New session** and enter a name. The form starts on the catalog you opened it from. In **All hosts**, it starts on **This Mac** when that runtime can create a session. Otherwise, choose a connected, approved runtime in **Runtime host**. Switching hosts keeps the typed name and checks the workspace against that runtime's catalog. Choose a workspace if the previous one is unavailable, then select a ready **Agent definition**. **Create session** opens the new conversation. The first message starts a turn.
 
+If Quit asks about an unresolved named creation, choose **Keep OChat open** to keep the original request available in the running app. If disconnected, use **Reconnect** in **Runtime hosts** for the original approved pairing. In **New session**, select that host and choose **Check creation receipt**. This checks the original request and opens the session if the host confirms creation. If the outcome is still unknown, check the same receipt again before creating another session.
+
 A retained conversation opens under the current approval and attachment mode. A read-only attachment includes the authorized transcript. The composer requires the daemon's send grant.
 
 Drafts and unresolved requests belong to the original approval and session. A new pairing cannot open those drafts or adopt those requests. If an approval changes in another process, an open conversation checks for the change once per second while idle and validates the approval separately when publishing new results. **Quit** closes OChat's borrowed connections. The daemon continues to own its running sessions and operations.
@@ -115,7 +117,8 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
 bridge=$(node -p 'require(process.argv[1]).bridgeSha256' "$work/gpuio/stage.json")
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   /usr/bin/python3 -B desktop/qualification.py package \
-  --output "$work/package" --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge"
+  --output "$work/package" --prefix "$work/gpuio/prefix" --bridge-sha256 "$bridge" \
+  --build-dir "$work/ochat-build"
 /usr/bin/open -a "$work/package/OChat.app"
 ```
 
@@ -123,7 +126,7 @@ Both build commands accept `--jobs 1` for memory-constrained hosts. The default 
 
 Pass `--build-dir` to reuse an isolated Dune build for the same checkout.
 
-`package` enables `OCHAT_DESKTOP` for its own build and finds the GPUIO libraries through the supplied prefix. Regular OChat builds use the existing toolchain without GPUIO. The resulting archive is `OChat.app.zip`. Its `package.json` records the executable and bundle resource digests, the GPUIO source and bridge, the macOS minimum, and the Mach-O loader dependencies. The package is intended for development and qualification on the recorded host. Installed-workflow qualification, signing and distribution are separate milestones.
+`package` enables `OCHAT_DESKTOP` for its own build and finds the GPUIO libraries through the supplied prefix. Regular OChat builds use the existing toolchain without GPUIO. The resulting archive is `OChat.app.zip`. Its `package.json` records the executable and bundle resource digests, the GPUIO source and bridge, the macOS minimum, and the Mach-O loader dependencies. The package is intended for development and qualification on the recorded host. See [Native qualification](#native-qualification) to verify the packaged app and its installed workflows from this checkout. Production signing and standalone distribution are planned for a later milestone.
 
 Use **⌘K** to search commands, **⌘1** for Sessions, and **⌘[** and **⌘]** to move through available route history. The rail moves into a sidebar drawer on narrow windows. When the title bar runs out of room, Back and Forward move into that drawer. Escape closes the launcher or drawer. Closing the last window keeps the app running, so clicking the Dock icon reopens the workbench. Bundled resources include IBM Plex Mono Regular and Medium with the upstream SIL Open Font License and the Lucide icon license. The app verifies the fonts through CoreText and falls back to Menlo if either face fails to load.
 
@@ -157,6 +160,8 @@ CI routes desktop smoke and integrated profiles through the same producer. `pack
 
 Integrated desktop CI passes `--check-local-catalog` to the package producer. The same build checks local catalog authority, durable source pins and validation offline. Ordinary PR smoke qualifies the packaged app's loader, resources and shell workflow. When changing the catalog or controller, run `OCHAT_DESKTOP=true dune build @desktop/controller/test/desktop-local-catalog` in the repository toolchain. The package option is also available for a local smoke build.
 
+For the focused session-controller check, use `OCHAT_DESKTOP=true dune build @desktop/controller/test/desktop-session-controller`.
+
 Integrated qualification verifies the pinned SDK and helper receipt before launch. It requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. The session and authoring drivers receive `--embedded-cli` with the verified helper path and run with system Python and a system-only `PATH`. The integrated session driver also receives `--command-center --runtime-fixture` with the named-runtime helper path. Its receipt identifies the command-center workflow and records both helper digests. For a direct session drive, pass `--embedded-cli "$work/package/fixture/ochat"` to use that helper, or omit the option to use the checkout's local build.
 
 Draft pull requests skip native desktop qualification. On ordinary pull requests, verified prose-only edits to this README use the documentation checks. Changes to the app, its resources or its package pins select desktop smoke.
@@ -165,7 +170,7 @@ For focused Runtime hosts qualification, build the loopback fixture and run its 
 
 ```sh
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
-  dune build --build-dir _build --no-config --cache=disabled \
+  /usr/bin/env OCHAT_DESKTOP=true dune build --build-dir _build --no-config --cache=disabled \
   @desktop/hosts/test/desktop-hosts bin/main.exe
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   /usr/bin/python3 -B desktop/acceptance/runtime_hosts.py \

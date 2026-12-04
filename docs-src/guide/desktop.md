@@ -1,7 +1,10 @@
 # OChat Desktop
 
-Use the provisioned OChat application on an Apple Silicon Mac. On first launch,
-`OChat.app` opens **Sessions**. Choose **Sessions** in the sidebar at any time.
+Open `OChat.app` on the Apple Silicon Mac where it was built or provisioned.
+The current development bundle uses native libraries installed on that Mac.
+To build your own copy, follow the [desktop build instructions](https://github.com/dakotamurphyucf/ochat/blob/main/desktop/README.md#build-and-open).
+
+On first launch, OChat opens **Sessions**. Choose **Sessions** in the sidebar at any time.
 You can run a conversation on **This Mac** or use an account on a named runtime.
 The runtime you choose owns the session, its provider settings and its tool
 permissions.
@@ -42,6 +45,13 @@ writable attachment with the host's current grant. If disconnected, use
 **Reconnect** and review any change in host identity or account before pairing
 again. Quitting the desktop app releases its connection to a named runtime.
 Work that runtime owns can continue.
+
+If the host loses its connection while creating a session, it may already have
+created it. Choose **Keep OChat open** if you are prompted to quit. Reconnect
+to the original pairing in **Runtime hosts**, then select that runtime in
+**New session** and choose **Check creation receipt**. A confirmed receipt
+opens the session. If the outcome is still unknown, you can check the same
+receipt again.
 
 See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 [HTTP transport](../agent-server/transports/http.md).

@@ -167,9 +167,9 @@ In Studio, **Problems** follows the current draft and its selected host and
 environment. Activate a diagnostic to reveal its exact source range when the
 matching document is open. **Quick fix** applies the offered replacement to
 the current draft, selects the replacement and can be undone in one step.
-Saving remains a separate action. When the authoring scan exceeds the native
-foreground limit, Studio keeps the source editable and reports the plain-text
-fallback in Problems.
+Saving remains a separate action. Problems reports when full-file highlighting
+is unavailable or limited. The source stays editable, and its independently
+available syntax colors can remain visible.
 
 
 ## 4. Offer local assistance without executing the document

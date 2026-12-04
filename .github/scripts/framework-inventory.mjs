@@ -208,13 +208,24 @@ function checkNormalClosure(stanzas, filename) {
 }
 
 function hasNormalAlias(stanzas) {
-  return stanzas.some(
-    (stanza) =>
+  return stanzas.some((stanza) => {
+    // The normal plan runs without the opt-in used by the desktop producer.
+    const gate = field(stanza, "enabled_if")?.[1];
+    if (
+      Array.isArray(gate) &&
+      gate.length === 3 &&
+      gate[0] === "=" &&
+      gate[1] === "%{env:OCHAT_DESKTOP=false}" &&
+      gate[2] === "true"
+    )
+      return false;
+    return (
       (stanza[0] === "library" && field(stanza, "inline_tests")) ||
       ["test", "tests", "cram"].includes(stanza[0]) ||
       (stanza[0] === "rule" && ruleAliases(stanza).includes("runtest")) ||
-      (stanza[0] === "alias" && field(stanza, "name")?.[1] === "runtest"),
-  );
+      (stanza[0] === "alias" && field(stanza, "name")?.[1] === "runtest")
+    );
+  });
 }
 
 // The root Dune stanzas verified below exclude these paths from alias discovery.

@@ -1,6 +1,7 @@
 open! Core
 module P = Agent_protocol
 module Creation = Desktop_setup.Creation
+module Receipts = Borrowed_creation_receipts
 module Pool = Desktop_session_pool
 module Origin = Pool.Origin
 module Conversation = Desktop_conversation
@@ -51,9 +52,7 @@ module Create_selection = struct
 end
 
 type pending_create =
-  { origin : Origin.t
-  ; profile : Borrowed_host.Profile.t
-  ; selection : Create_selection.t
+  { selection : Create_selection.t
   ; original : Creation.t
   }
 
@@ -64,7 +63,7 @@ type t =
   ; drafts : Desktop_drafts.t
   ; runtimes : Borrowed_runtimes.t
   ; mutable destinations : destination list
-  ; mutable pending_creates : pending_create list
+  ; pending_creates : pending_create Receipts.t
   }
 
 let create ~env ~scope ~pool ~drafts =
@@ -74,7 +73,7 @@ let create ~env ~scope ~pool ~drafts =
   ; drafts
   ; runtimes = Borrowed_runtimes.create ~env ~scope ()
   ; destinations = []
-  ; pending_creates = []
+  ; pending_creates = Receipts.create ~capacity:Desktop_drafts.capacity
   }
 ;;
 
@@ -91,6 +90,9 @@ let watch t ~revoked ~confirmed ~unavailable ~failed =
   Borrowed_runtimes.watch
     t.runtimes
     ~revoked:(fun host ->
+      (* The retiring runtime owns local controller detachment. Drop this
+         approval's recovery slot before any late completion can install it. *)
+      Receipts.remove t.pending_creates ~origin:(Borrowed_host.origin host);
       release host;
       revoked host)
     ~confirmed
@@ -401,22 +403,20 @@ let with_selection t target ~still_selected ~f =
   with_profile t (Borrowed_target.profile target) ~still_selected ~f
 ;;
 
-let pending_create t profile =
-  List.find t.pending_creates ~f:(fun pending ->
-    match Borrowed_host.Profile.same_approval profile pending.profile with
-    | Ok true -> true
-    | Ok false | Error _ -> false)
+let pending_create t host =
+  Receipts.find t.pending_creates ~origin:(Borrowed_host.origin host)
 ;;
 
-let has_pending_creation t ~profile = Option.is_some (pending_create t profile)
+let has_pending_creation t ~profile =
+  Option.exists (Borrowed_runtimes.current t.runtimes profile) ~f:(fun host ->
+    Option.is_some (pending_create t host))
+;;
+
+let has_creation_custody t = Receipts.has_custody t.pending_creates
 
 let check_creation t origin original =
   let receipt, still_current = Creation.check original in
-  let clear () =
-    t.pending_creates
-    <- List.filter t.pending_creates ~f:(fun pending ->
-         not (Origin.equal pending.origin origin))
-  in
+  let clear () = Receipts.remove t.pending_creates ~origin in
   match receipt with
   | Creation.Created { session; reference; agent; workspace } when still_current () ->
     clear ();
@@ -431,10 +431,9 @@ let check_creation t origin original =
 let check_current_creation t profile ~still_selected =
   with_profile t profile ~still_selected ~f:(fun host ->
     let%bind.Result () = admission still_selected () in
-    match pending_create t profile with
-    | Some pending when Origin.equal (Borrowed_host.origin host) pending.origin ->
-      check_creation t pending.origin pending.original
-    | Some _ | None ->
+    match pending_create t host with
+    | Some pending -> check_creation t (Borrowed_host.origin host) pending.original
+    | None ->
       Error (P.Error.invalid_request "There is no original creation on this pairing."))
 ;;
 
@@ -443,10 +442,7 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
   let open Result.Let_syntax in
   let%bind () = admission still_selected () in
   let create_selection = Create_selection.of_selection selection in
-  let pending =
-    Option.bind create_selection ~f:(fun _ ->
-      List.find t.pending_creates ~f:(fun pending -> Origin.equal origin pending.origin))
-  in
+  let pending = Option.bind create_selection ~f:(fun _ -> pending_create t host) in
   match pending with
   | Some pending
     when Option.exists create_selection ~f:(Create_selection.equal pending.selection) ->
@@ -456,52 +452,67 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
       (P.Error.invalid_request
          "Check the original creation with its selected definition, workspace and name \
           before changing the request.")
-  | None
-    when Option.is_some create_selection
-         && List.length t.pending_creates >= Desktop_drafts.capacity ->
-    Error
-      (P.Error.invalid_request
-         "Check existing unconfirmed creation requests before creating another session.")
   | None ->
-    (match
-       Creation.select
-         (Borrowed_host.runtime host)
-         ~clock:(Eio.Stdenv.clock t.clock)
-         ~selection
-         ~mode:Read_write
-         ~can_dispatch:(admission still_selected)
-         ()
-     with
-     | Error _ as failure -> failure
-     | Ok (Selected (session, reference)) ->
-       let agent, workspace =
-         match Controller.borrowed_labels (Desktop_session.controller session) with
-         | None -> agent, workspace
-         | Some labels ->
-           ( Option.value labels.agent ~default:agent
-           , Option.value labels.workspace ~default:workspace )
-       in
-       Ok { session; reference; agent; workspace; custody = Fresh }
-     | Ok (Pending (session, pending)) ->
-       (match create_selection with
+    let open_session creation =
+      match
+        Creation.select
+          (Borrowed_host.runtime host)
+          ~clock:(Eio.Stdenv.clock t.clock)
+          ~selection
+          ~mode:Read_write
+          ~can_dispatch:(admission still_selected)
+          ()
+      with
+      | Error _ as failure -> failure
+      | Ok (Selected (session, reference)) ->
+        let agent, workspace =
+          match Controller.borrowed_labels (Desktop_session.controller session) with
+          | None -> agent, workspace
+          | Some labels ->
+            ( Option.value labels.agent ~default:agent
+            , Option.value labels.workspace ~default:workspace )
+        in
+        Ok { session; reference; agent; workspace; custody = Fresh }
+      | Ok (Pending (session, pending)) ->
+        (match creation with
+         | None ->
+           close t session;
+           Error
+             (P.Error.invalid_request
+                "The host could not confirm the original attachment.")
+         | Some (selection, reservation) ->
+           let original = Creation.original session pending ~agent ~workspace in
+           if Receipts.retain t.pending_creates reservation { selection; original }
+           then
+             Error
+               (P.Error.create
+                  Interrupted
+                  ~message:
+                    "Creation outcome unknown. Check the original receipt before trying \
+                     again."
+                  ~retryable:true
+                  ())
+           else (
+             close t session;
+             Error (interrupted ())))
+    in
+    (match create_selection with
+     | None -> open_session None
+     | Some _ when not (Borrowed_host.current host) -> Error (interrupted ())
+     | Some selection ->
+       (match
+          Receipts.reserve t.pending_creates ~origin ~current:(fun () ->
+            Borrowed_host.current host)
+        with
         | None ->
-          close t session;
           Error
             (P.Error.invalid_request
-               "The host could not confirm the original attachment.")
-        | Some selection ->
-          let original = Creation.original session pending ~agent ~workspace in
-          let profile = Borrowed_host.profile host in
-          t.pending_creates
-          <- { origin; profile; selection; original } :: t.pending_creates;
-          Error
-            (P.Error.create
-               Interrupted
-               ~message:
-                 "Creation outcome unknown. Check the original receipt before trying \
-                  again."
-               ~retryable:true
-               ())))
+               "Check existing unconfirmed creation requests before creating another \
+                session.")
+        | Some reservation ->
+          Exn.protect
+            ~f:(fun () -> open_session (Some (selection, reservation)))
+            ~finally:(fun () -> Receipts.release t.pending_creates reservation)))
 ;;
 
 let ready_or_pending opened =

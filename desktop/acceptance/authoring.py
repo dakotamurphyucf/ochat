@@ -17,13 +17,14 @@ from authoring_fixture import (
 import authoring_stages as stages
 from borrowed_conversation import write_credential
 from conversation_input import provider_requests, request_users
+from inspector import resize
 import library
 from loopback_link import interruptible_link
 from qualification import BINARY, PINS, check_host, digest, extract, write_json
 import runtime_hosts
 from send_receipt_relay import fault_link
 import session
-from smoke import TITLE, wait
+from smoke import TITLE, wait, window_dimensions
 import studio_analysis as analysis
 import studio_files as files
 import studio_publication as publication
@@ -66,6 +67,12 @@ def publish_after_denial(mac, child, output, screenshot, wire, denied):
     wire.original_lookup(denied, after=before_check)
     assert not session.enabled_button(mac, "Resume publication")
 
+    def review_ready():
+        return (session.focused(mac, "Cancel", "AXButton")
+                and session.transcript_contains(mac, "without the original session context")
+                and session.transcript_contains(mac, prior_key)
+                and session.enabled_button(mac, "Publish standalone revision"))
+
     def review_new():
         label = "Review new publication…"
         with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as invoker:
@@ -73,13 +80,19 @@ def publish_after_denial(mac, child, output, screenshot, wire, denied):
         wait(lambda: session.focused(mac, label, "AXButton"),
              "the focused independent-review opener", child)
         library.press(mac, child, label)
-        wait(lambda: session.focused(mac, "Cancel", "AXButton")
-             and session.transcript_contains(mac, "without the original session context")
-             and session.transcript_contains(mac, prior_key),
-             "the explicit separate saved-publication review and earlier key", child)
+        wait(review_ready, "the explicit separate saved-publication review and earlier key", child)
 
     review_new()
     screenshot(mac, output / "publication-standalone-review.png", title=TITLE)
+    compact = window_dimensions(mac)
+    assert compact and all(abs(actual - requested) <= 2 for actual, requested in zip(compact, SIZES[1]))
+    try:
+        resize(mac, child, *SIZES[0])
+        wait(review_ready, "the same safely focused wide publication review", child)
+        screenshot(mac, output / "publication-standalone-review-wide.png", title=TITLE)
+    finally:
+        resize(mac, child, *compact)
+    wait(review_ready, "the original compact publication review", child)
     library.press(mac, child, "Cancel")
     wait(lambda: session.focused(mac, "Review new publication…", "AXButton"),
          "Cancel returned to the independent review opener", child)
@@ -206,10 +219,8 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
              and not studio_repl.instance(mac), "the original REPL closed", child)
 
         library.press(mac, child, f"Back to {NAME}")
-        stages.reveal_conversation(mac, child, width)
-        wait(lambda: session.field_equals(mac, "Message", "AXTextArea", stages.DRAFT)
-             and session.transcript_contains(mac, stages.LATEST),
-             "the original Conversation and its unsubmitted draft", child)
+        stages.wait_for_conversation(mac, child, width, lambda: stages.conversation_ready(mac),
+                                     "the original Conversation and its unsubmitted draft")
         stages.assert_known_pin(mac, child, pin)
         if wide:
             before_turns, turns = stages.cancel_named_turn(
