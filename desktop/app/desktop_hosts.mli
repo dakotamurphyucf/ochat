@@ -35,10 +35,11 @@ val create
   :  env:Eio_unix.Stdenv.base
   -> app:Gpuio_eio.App.t
   -> window:Gpuio_eio.App.Window.t
+  -> catalog_peers:Library_read_peers.t
   -> approval_changed:(unit -> unit)
   -> t
 
-val changes : t -> int Bonsai.Cont.t
+val changes : t -> (int * int) Bonsai.Cont.t
 val visit : t -> Ochat_desktop_ui.Workbench.Route.t -> Ochat_desktop_ui.Workbench.action
 
 (** Enter Hosts and select the original saved approval after current readback.

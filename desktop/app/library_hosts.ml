@@ -20,9 +20,9 @@ type t =
   ; mutable request : unit ref
   }
 
-let create ~env =
+let create ?(home = Sys.getenv "HOME") ~env () =
   { env
-  ; store = Profiles.create ~home:(Sys.getenv "HOME")
+  ; store = Profiles.create ~home
   ; selected = None
   ; reselect = false
   ; rows = []

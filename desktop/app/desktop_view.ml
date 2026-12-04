@@ -433,8 +433,12 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let open Cont.Let_syntax in
   let changes = State.changes t in
   let hosts =
-    Desktop_hosts.create ~env ~app ~window ~approval_changed:(fun () ->
-      State.borrowed_profile_changed t)
+    Desktop_hosts.create
+      ~env
+      ~app
+      ~window
+      ~catalog_peers:(State.library_read_peers t)
+      ~approval_changed:(fun () -> State.borrowed_profile_changed t)
   in
   let selected_local =
     let%arr _revision = changes in

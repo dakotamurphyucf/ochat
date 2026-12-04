@@ -15,20 +15,20 @@ type t =
   ; store : (Borrowed_host.Profiles.t, P.Error.t) result
   ; mutable runtimes : Borrowed_host.t list
   ; mutable revoked : Borrowed_host.t -> unit
-  ; mutable library : Observation.t option
+  ; mutable observers : Observation.t list
   ; watch : Watch.t
   ; wake : Eio.Condition.t
   ; mutable refresh_requested : bool
   }
 
-let create ~env ~scope =
-  let store = Borrowed_host.Profiles.create ~home:(Sys.getenv "HOME") in
+let create ?(home = Sys.getenv "HOME") ~env ~scope () =
+  let store = Borrowed_host.Profiles.create ~home in
   { env
   ; scope
   ; store
   ; runtimes = []
   ; revoked = ignore
-  ; library = None
+  ; observers = []
   ; watch = Watch.create ()
   ; wake = Eio.Condition.create ()
   ; refresh_requested = false
@@ -46,15 +46,17 @@ let request_refresh t =
 
 let observe_approval t ~profile ~still_visible ~notify =
   let observer = Observation.create ~profile ~still_visible ~notify in
-  t.library <- Some observer;
+  t.observers <- observer :: t.observers;
   if watching t ()
   then request_refresh t
   else Observation.failed observer (Borrowed_host.watch_unavailable ());
-  fun () -> if Option.exists t.library ~f:(phys_equal observer) then t.library <- None
+  fun () ->
+    t.observers
+    <- List.filter t.observers ~f:(fun current -> not (phys_equal current observer))
 ;;
 
 let needs_observation t =
-  (not (List.is_empty t.runtimes)) || Option.exists t.library ~f:Observation.visible
+  (not (List.is_empty t.runtimes)) || List.exists t.observers ~f:Observation.visible
 ;;
 
 let reconcile t rows =
@@ -85,7 +87,7 @@ let watch t ~revoked ~confirmed ~unavailable ~failed =
       t.refresh_requested <- false;
       if needs_observation t
       then (
-        let library_at_read = t.library in
+        let observers_at_read = t.observers in
         Delivery.reconcile t.store ~env:t.env ~allowed:(watching t) ~apply:(fun current ->
           (match current with
            | Error error when not (List.is_empty t.runtimes) -> unavailable error
@@ -93,9 +95,9 @@ let watch t ~revoked ~confirmed ~unavailable ~failed =
            | Ok rows ->
              reconcile t rows;
              List.iter t.runtimes ~f:confirmed);
-          Option.iter library_at_read ~f:(fun library ->
-            if Option.exists t.library ~f:(phys_equal library)
-            then Observation.checked library current)))
+          List.iter observers_at_read ~f:(fun observer ->
+            if List.mem t.observers observer ~equal:phys_equal
+            then Observation.checked observer current)))
     done
   in
   let register ~on_exit =
@@ -121,13 +123,13 @@ let watch t ~revoked ~confirmed ~unavailable ~failed =
   Watch.start t.watch ~register ~on_failure:(fun () ->
     let owners = t.runtimes in
     t.runtimes <- [];
-    let library = t.library in
-    t.library <- None;
+    let observers = t.observers in
+    t.observers <- [];
     let error = Borrowed_host.watch_unavailable () in
     List.iter owners ~f:(fun owner ->
       Borrowed_host.retire owner;
       failed owner error);
-    Option.iter library ~f:(fun library -> Observation.failed library error))
+    List.iter observers ~f:(fun observer -> Observation.failed observer error))
 ;;
 
 let interrupted () =
