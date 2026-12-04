@@ -81,7 +81,7 @@ existing conversation or execution captures unchanged.
 
 | Authored file | What to look for |
 | --- | --- |
-| Markdown instructions such as `AGENTS.md` and `SKILL.md` | Headings, list markers, inline code, links and fenced blocks have distinct colors. Skill metadata distinguishes a key such as `description` from its value. The instruction inspector uses the same colors when you open an authorized source or its captured snapshot. See the [release-review skill](../examples/learning/goal-recurrence/guidance/release-review/SKILL.md). |
+| Markdown instructions such as `AGENTS.md` and `SKILL.md` | Headings, list markers, inline code, links and fenced blocks have distinct colors. Skill metadata distinguishes a key such as `description` from its value. See the [release-review skill](../examples/learning/goal-recurrence/guidance/release-review/SKILL.md). |
 | Agent-server, developer or recovery policy (`.sexp`) | Field names are blue, ordinary atoms teal, quoted paths green, numbers peach and booleans pink. Parentheses show structure. Line comments, nested block comments and expressions disabled with `#;` use the comment color. See the [documentation lab configuration](../examples/applications/documentation-lab/server.sexp). |
 | Project manifests, JSON and JSON-line streams | Keys and string values use different colors. Numbers, booleans, null and delimiters have distinct roles. OChat’s generated `authoring.lock` contains JSON. See a [project manifest](../examples/learning/context-recovery/chatml.project.json) and the [protocol stream example](../examples/agent-server/clients/discover.ndjson). |
 

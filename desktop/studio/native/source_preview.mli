@@ -21,6 +21,3 @@ module Paint : sig
   val admits : t -> revision:Gpuio.Text_input.Revision.t -> quality:quality -> bool
   val accepted : Gpuio.Text_input.Revision.t -> t
 end
-
-(** Style the exact Markdown bytes already disclosed by an authorized instruction preview. *)
-val markdown_text : contents:string -> Gpuio.Text_content.t option

@@ -62,20 +62,3 @@ let native iter foreground ~expected_digest ~contents =
 let json = native Tokens.Json_tokens.iter json_ink
 let sexp = native Tokens.Sexp_tokens.iter sexp_ink
 let markdown = native Tokens.Markdown_tokens.iter markdown_ink
-
-let markdown_text ~contents =
-  let open Option.Let_syntax in
-  let%bind spans =
-    ranges Tokens.Markdown_tokens.iter markdown_ink ~expected_digest:None ~contents
-  in
-  let%bind spans =
-    List.map spans ~f:(fun { start; stop; foreground } ->
-      Gpuio.Text_content.Span.create
-        ~start_byte:start
-        ~end_byte:stop
-        ~foreground:(Rgba.to_color foreground))
-    |> Or_error.combine_errors
-    |> Result.ok
-  in
-  Gpuio.Text_content.create ~spans contents |> Result.ok
-;;

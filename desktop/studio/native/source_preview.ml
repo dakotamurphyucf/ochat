@@ -139,8 +139,6 @@ let scan id ~expected_digest ~contents =
   | Plain_text -> None
 ;;
 
-let markdown_text = Config_preview.markdown_text
-
 let%test_unit "Studio paints the admitted authored syntax and preserves byte ranges" =
   let id path =
     Chatml_source.Id.create ~package_namespace:"studio" ~relative_path:path
