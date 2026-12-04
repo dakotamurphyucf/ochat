@@ -23,6 +23,17 @@ val header
   -> on_toggle:(unit -> 'action)
   -> 'action Gpuio.View.t
 
+val header_with_count
+  :  problems_count:string option
+  -> width:float
+  -> selected:Panel.t
+  -> expanded:bool
+  -> available:(Panel.t -> bool)
+  -> resources:Ochat_desktop_ui.Resources.registered
+  -> on_select:(Panel.t -> 'action)
+  -> on_toggle:(unit -> 'action)
+  -> 'action Gpuio.View.t
+
 val render
   :  selected:Panel.t
   -> expanded:bool

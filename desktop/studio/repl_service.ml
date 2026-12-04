@@ -21,6 +21,11 @@ module Selection = struct
   let create capture ~prompt ~workspace = { capture; prompt; workspace }
   let capture t = Capture.summary t.capture
   let uses_capture t capture = Capture.equal t.capture capture
+
+  let uses_target t ~prompt ~workspace =
+    Protocol.Id.Prompt_definition.equal t.prompt prompt
+    && Protocol.Id.Workspace_definition.equal t.workspace workspace
+  ;;
 end
 
 module Instance = struct
@@ -154,6 +159,8 @@ module Snapshot = struct
     ; notice = None
     }
   ;;
+
+  let unavailable message = { create with online = false; access = Unverified message }
 end
 
 module Action = struct

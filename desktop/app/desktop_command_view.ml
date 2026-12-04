@@ -167,15 +167,20 @@ let unselected_context =
     ~selection:None
 ;;
 
-let launcher mounted ~open_testing ~find_editor ~resources ~close_inspector =
+let launcher mounted ~open_testing ~open_repl ~find_editor ~resources ~close_inspector =
   let context =
     Option.value_map mounted ~default:unselected_context ~f:Mounted.command_context
   in
   Commands.help context ~surface:Launcher
   |> List.filter_map ~f:(fun row ->
     match row.metadata.id, mounted with
-    | Testing, _ ->
-      Some (launcher_row ~resources ~namespace:"ochat.studio." row ~invoke:open_testing)
+    | (Testing | Repl), _ ->
+      let invoke =
+        match row.metadata.id with
+        | Testing -> open_testing
+        | _ -> open_repl
+      in
+      Some (launcher_row ~resources ~namespace:"ochat.studio." row ~invoke)
     | command, Some mounted when is_selected command ->
       let invocation = Commands.select context ~surface:Launcher command () in
       let reject = Mounted.command_notice mounted in

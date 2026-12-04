@@ -99,6 +99,7 @@
   studio_testing_native
   studio_testing
   studio_repl
+  studio_repl_native
   studio_trace)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))

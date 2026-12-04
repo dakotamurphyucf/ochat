@@ -25,6 +25,10 @@ type details =
   | Inspected of string
   | Completions of string list
 
+type trace_target =
+  | Statement of Transcript.Entry.t
+  | Task of Transcript.Task.t
+
 (** A single keyed REPL console. The view owner keeps it under the same parent
     in every placement and supplies exactly one controller-backed input. *)
 val render
@@ -32,7 +36,8 @@ val render
   -> width:float
   -> resources:Ochat_desktop_ui.Resources.registered
   -> snapshot:Service.Snapshot.t
-  -> selected:Service.Selection.t option
+  -> capture:Service.Capture.Summary.t option
+  -> setup:'action Gpuio.View.t option
   -> host_name:(Agent_protocol.Id.Server.t -> string)
   -> create_available:bool
   -> authorized:bool
@@ -47,4 +52,5 @@ val render
   -> scroll:Gpuio.Virtual_list.Scroll_request.t option
   -> input:(Gpuio.Style.t -> 'action Gpuio.View.t)
   -> on_action:(action -> 'action)
+  -> trace:(trace_target -> (unit -> 'action) option)
   -> 'action Gpuio.View.t

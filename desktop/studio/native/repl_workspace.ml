@@ -17,6 +17,39 @@ module Dock_style = Studio_testing_native.Dock_style
 
 type action = unit Effect.t
 
+type trace_target = Repl_view.trace_target =
+  | Statement of Transcript.Entry.t
+  | Task of Transcript.Task.t
+
+module Access = struct
+  type t =
+    { service : Service.t
+    ; current : unit -> bool
+    ; verify : unit -> (unit, Agent_protocol.Error.t) result
+    ; perform :
+        Service.Action.t -> (Service.acknowledgement, Agent_protocol.Error.t) result
+    }
+
+  let create ~service ~current ~verify ~perform = { service; current; verify; perform }
+
+  let unavailable message =
+    Agent_protocol.Error.create Interrupted ~message ~retryable:true ()
+  ;;
+
+  let use t f =
+    let open Result.Let_syntax in
+    let check () =
+      if t.current ()
+      then Ok ()
+      else Error (unavailable "The Studio REPL binding changed.")
+    in
+    let%bind () = check () in
+    let%bind () = t.verify () in
+    let%bind () = check () in
+    f t.service
+  ;;
+end
+
 type assistance =
   | None_open
   | Type of string
@@ -24,6 +57,7 @@ type assistance =
 
 type local =
   { snapshot : Service.Snapshot.t
+  ; service : Service.t option
   ; placement : Repl_placement.t
   ; has_tab : bool
   ; has_draft : bool
@@ -38,7 +72,7 @@ type local =
   }
 
 type owner =
-  { service : Service.t
+  { access : unit -> (Access.t, string) result
   ; scope : Scope.t
   ; state : local Bonsai.Expert.Var.t
   ; mutable command : Scope.Task.t option
@@ -57,20 +91,65 @@ type t =
 let current owner = Bonsai.Expert.Var.get owner.state
 let update owner ~f = Bonsai.Expert.Var.update owner.state ~f
 
+let retained_row snapshot key =
+  Transcript.entries (Service.Snapshot.transcript snapshot)
+  |> List.exists ~f:(fun entry ->
+    Transcript.Entry.key entry
+    |> Agent_protocol.Idempotency_key.to_string
+    |> Key.of_string_exn
+    |> Key.equal key)
+;;
+
+let reading_anchor local =
+  match local.reading_anchor, local.viewport with
+  | Some _, _ -> local.reading_anchor
+  | None, Some viewport when not viewport.at_end -> viewport.anchor
+  | None, (None | Some _) -> None
+;;
+
+let snapshot access =
+  match access () with
+  | Ok (current : Access.t) -> Some current.service, Service.snapshot current.service
+  | Error message -> None, Service.Snapshot.unavailable message
+;;
+
 let refresh owner =
-  let snapshot = Service.snapshot owner.service in
+  let service, snapshot = snapshot owner.access in
   update owner ~f:(fun local ->
-    { local with
-      snapshot
-    ; assistance =
-        (if Option.is_some (Service.Snapshot.withheld snapshot)
-         then None_open
-         else local.assistance)
-    ; reading_anchor =
-        (if Option.is_some (Service.Snapshot.withheld snapshot)
-         then None
-         else local.reading_anchor)
-    })
+    match
+      Service.Snapshot.withheld local.snapshot, Service.Snapshot.withheld snapshot
+    with
+    | _, Some _ ->
+      { local with
+        snapshot
+      ; service
+      ; assistance = None_open
+      ; reading_anchor = reading_anchor local
+      ; viewport = None
+      ; scroll = None
+      }
+    | Some _, None ->
+      let anchor =
+        Option.filter local.reading_anchor ~f:(fun (key, _) -> retained_row snapshot key)
+      in
+      let scroll_serial = Int64.succ local.scroll_serial in
+      let scroll =
+        Option.map anchor ~f:(fun (key, offset) ->
+          Virtual_list.Scroll_request.to_row ~serial:scroll_serial ~offset key
+          |> Or_error.ok_exn)
+      in
+      { local with snapshot; service; reading_anchor = anchor; scroll_serial; scroll }
+    | None, None when Option.equal phys_equal service local.service ->
+      { local with snapshot; service }
+    | None, None ->
+      { local with
+        snapshot
+      ; service
+      ; assistance = None_open
+      ; reading_anchor = None
+      ; viewport = None
+      ; scroll = None
+      })
 ;;
 
 let report owner notice = update owner ~f:(fun local -> { local with notice })
@@ -107,6 +186,12 @@ let native_error owner error =
   report owner (Some text)
 ;;
 
+let with_access owner f =
+  match owner.access () with
+  | Ok access -> f access
+  | Error message -> Effect.of_thunk (fun () -> report owner (Some message))
+;;
+
 let start owner f ~finish =
   match Scope.start owner.scope ~f ~on_result:finish with
   | Ok task -> Some task
@@ -117,28 +202,29 @@ let start owner f ~finish =
 
 let update_working owner working = update owner ~f:(fun local -> { local with working })
 
-let finish_command owner input result =
+let finish_command owner input (access : Access.t) result =
   owner.command <- None;
   update_working owner false;
   refresh owner;
-  match result with
-  | Error error ->
+  match access.current (), result with
+  | false, _ -> Effect.Ignore
+  | true, Error error ->
     yield_error owner error;
     Effect.Ignore
-  | Ok acknowledgement ->
+  | true, Ok acknowledgement ->
     let previous = owner.draft in
     owner.draft <- None;
     report owner None;
     (match acknowledgement, previous with
      | Service.Applied, _ ->
-       if Option.is_some (Service.Snapshot.instance (Service.snapshot owner.service))
+       if Option.is_some (Service.Snapshot.instance (Service.snapshot access.service))
        then focus owner;
        Effect.Ignore
      | Statement { clear_draft = true }, Some sent ->
        Effect.map (Input.clear_if_unchanged input sent) ~f:(function
          | Error Stale_revision
            when Option.is_some
-                  (Service.Snapshot.continuation (Service.snapshot owner.service)) ->
+                  (Service.Snapshot.continuation (Service.snapshot access.service)) ->
            report
              owner
              (Some
@@ -147,7 +233,7 @@ let finish_command owner input result =
      | Statement _, _ -> Effect.Ignore)
 ;;
 
-let launch owner input ?draft ?(replace_draft = true) command =
+let launch owner input access ?draft ?(replace_draft = true) command =
   if Option.is_some owner.command
   then Effect.Ignore
   else (
@@ -158,27 +244,26 @@ let launch owner input ?draft ?(replace_draft = true) command =
     <- start owner command ~finish:(fun received ->
          let open Effect.Let_syntax in
          let%bind result = Effect.of_thunk (fun () -> received |> ok) in
-         finish_command owner input result);
+         finish_command owner input access result);
     if Option.is_none owner.command then update_working owner false;
     Effect.Ignore)
 ;;
 
 let submit owner input submission =
   let local = current owner in
-  match
-    Service.Snapshot.instance local.snapshot, Service.Snapshot.operation local.snapshot
-  with
-  | Some instance, Idle when Repl_placement.visible local.placement ->
+  match owner.access () with
+  | Ok access when Repl_placement.visible local.placement ->
+    let current = Service.snapshot access.service in
     let source = Native_input.Submission.text submission in
-    if String.is_empty (String.strip source)
-    then Effect.Ignore
-    else
-      launch owner input ~draft:submission (fun () ->
-        Service.perform owner.service (Submit { instance; source }))
+    (match Service.Snapshot.instance current, Service.Snapshot.operation current with
+     | Some instance, Idle when not (String.is_empty (String.strip source)) ->
+       launch owner input access ~draft:submission (fun () ->
+         access.perform (Submit { instance; source }))
+     | _ -> Effect.Ignore)
   | _ -> Effect.Ignore
 ;;
 
-let auxiliary owner producer consume =
+let auxiliary owner access producer consume =
   if Option.is_none owner.auxiliary
   then
     owner.auxiliary
@@ -187,39 +272,29 @@ let auxiliary owner producer consume =
          let%bind result =
            Effect.of_thunk (fun () ->
              owner.auxiliary <- None;
-             match result with
-             | Error error ->
+             match access.Access.current (), result with
+             | false, _ -> None
+             | true, Error error ->
                report owner (Some (Transcript.preview (Error.to_string_hum error)));
                None
-             | Ok result -> Some result)
+             | true, Ok result -> Some result)
          in
          Option.value_map result ~default:Effect.Ignore ~f:consume);
   Effect.Ignore
 ;;
 
-let retained_row snapshot key =
-  Transcript.entries (Service.Snapshot.transcript snapshot)
-  |> List.exists ~f:(fun entry ->
-    Transcript.Entry.key entry
-    |> Agent_protocol.Idempotency_key.to_string
-    |> Key.of_string_exn
-    |> Key.equal key)
-;;
-
 let change_placement owner to_ =
   update owner ~f:(fun local ->
     let reading_anchor =
-      match local.reading_anchor, local.viewport with
-      | Some _, _ -> local.reading_anchor
-      | None, Some viewport when not viewport.at_end -> viewport.anchor
-      | None, (None | Some _) -> None
-    in
-    let reading_anchor =
-      Option.filter reading_anchor ~f:(fun (key, _) -> retained_row local.snapshot key)
+      reading_anchor local
+      |> Option.filter ~f:(fun (key, _) ->
+        Option.is_some (Service.Snapshot.withheld local.snapshot)
+        || retained_row local.snapshot key)
     in
     let scroll_serial, scroll =
       match reading_anchor, Repl_placement.visible to_ with
-      | Some (key, offset), true ->
+      | Some (key, offset), true
+        when Option.is_none (Service.Snapshot.withheld local.snapshot) ->
         let serial = Int64.succ local.scroll_serial in
         serial, Some (Virtual_list.Scroll_request.to_row ~serial ~offset key |> ok)
       | _ -> local.scroll_serial, local.scroll
@@ -262,17 +337,22 @@ let move owner input to_ =
 ;;
 
 let inspect owner entry =
-  auxiliary
-    owner
-    (fun () ->
-       Service.inspect owner.service entry ~statement_index:0 ~selector:Expression)
-    (function
-      | Error error -> Effect.of_thunk (fun () -> yield_error owner error)
-      | Ok inspection ->
-        Effect.of_thunk (fun () ->
-          let rendered = Wire.Type_inspection.rendered inspection in
-          let text = Wire.Submission.Rendered_type.text rendered |> Transcript.preview in
-          update owner ~f:(fun local -> { local with assistance = Type text })))
+  with_access owner (fun access ->
+    auxiliary
+      owner
+      access
+      (fun () ->
+         Access.use access (fun service ->
+           Service.inspect service entry ~statement_index:0 ~selector:Expression))
+      (function
+        | Error error -> Effect.of_thunk (fun () -> yield_error owner error)
+        | Ok inspection ->
+          Effect.of_thunk (fun () ->
+            let rendered = Wire.Type_inspection.rendered inspection in
+            let text =
+              Wire.Submission.Rendered_type.text rendered |> Transcript.preview
+            in
+            update owner ~f:(fun local -> { local with assistance = Type text }))))
 ;;
 
 let complete owner input =
@@ -282,29 +362,33 @@ let complete owner input =
   | Error error -> Effect.of_thunk (fun () -> native_error owner error)
   | Ok snapshot ->
     (match
-       ( Repl_composer.site snapshot
-       , Service.Snapshot.instance (Service.snapshot owner.service) )
+       Repl_composer.site snapshot, Service.Snapshot.instance (current owner).snapshot
      with
      | Some site, Some instance ->
-       auxiliary
-         owner
-         (fun () ->
-            Service.complete
-              owner.service
-              ~instance
-              ~path:(Repl_composer.path site)
-              ~prefix:(Repl_composer.prefix site))
-         (function
-           | Error error -> Effect.of_thunk (fun () -> yield_error owner error)
-           | Ok page ->
-             let%bind current = Input.read_snapshot input in
-             Effect.of_thunk (fun () ->
-               if Result.ok current |> Option.exists ~f:(Repl_composer.unchanged site)
-               then
-                 update owner ~f:(fun local ->
-                   { local with
-                     assistance = Suggestions (site, Wire.Completion_page.names page)
-                   })))
+       with_access owner (fun access ->
+         auxiliary
+           owner
+           access
+           (fun () ->
+              Access.use access (fun service ->
+                Service.complete
+                  service
+                  ~instance
+                  ~path:(Repl_composer.path site)
+                  ~prefix:(Repl_composer.prefix site)))
+           (function
+             | Error error -> Effect.of_thunk (fun () -> yield_error owner error)
+             | Ok page ->
+               let%bind current = Input.read_snapshot input in
+               Effect.of_thunk (fun () ->
+                 if
+                   access.current ()
+                   && Result.ok current |> Option.exists ~f:(Repl_composer.unchanged site)
+                 then
+                   update owner ~f:(fun local ->
+                     { local with
+                       assistance = Suggestions (site, Wire.Completion_page.names page)
+                     }))))
      | _ ->
        Effect.of_thunk (fun () ->
          report owner (Some "Place the caret after an identifier")))
@@ -337,26 +421,35 @@ let show_latest owner =
 let dispatch t (action : Repl_view.action) =
   let owner = t.owner in
   let perform action =
-    launch owner t.input (fun () -> Service.perform owner.service action)
+    with_access owner (fun access ->
+      launch owner t.input access (fun () -> access.perform action))
   in
   let cancellation cancel =
-    auxiliary
-      owner
-      (fun () -> cancel owner.service ~observed:t.local.snapshot)
-      (fun result ->
-         Effect.of_thunk (fun () ->
-           match result with
-           | Ok () -> report owner None
-           | Error error -> yield_error owner error))
+    with_access owner (fun access ->
+      auxiliary
+        owner
+        access
+        (fun () ->
+           Access.use access (fun service -> cancel service ~observed:t.local.snapshot))
+        (fun result ->
+           Effect.of_thunk (fun () ->
+             match result with
+             | Ok () -> report owner None
+             | Error error -> yield_error owner error)))
   in
   match action with
   | Move to_ -> move owner t.input to_
   | Close_tab ->
-    let open Effect.Let_syntax in
-    let%bind () = move owner t.input Docked in
-    Effect.of_thunk (fun () ->
-      if Repl_placement.equal (current owner).placement Docked
-      then update owner ~f:(fun local -> { local with has_tab = false }))
+    (match (current owner).placement with
+     | Hidden | Docked ->
+       Effect.of_thunk (fun () ->
+         update owner ~f:(fun local -> { local with has_tab = false }))
+     | Editor_tab | Expanded _ ->
+       let open Effect.Let_syntax in
+       let%bind () = move owner t.input Docked in
+       Effect.of_thunk (fun () ->
+         if Repl_placement.equal (current owner).placement Docked
+         then update owner ~f:(fun local -> { local with has_tab = false })))
   | Create ->
     Option.value_map t.selected ~default:Effect.Ignore ~f:(fun selected ->
       perform (Create selected))
@@ -378,7 +471,9 @@ let dispatch t (action : Repl_view.action) =
      | Ok () -> Effect.Ignore
      | Error error -> Effect.of_thunk (fun () -> native_error owner error))
   | Retry ->
-    launch owner t.input ~replace_draft:false (fun () -> Service.retry owner.service)
+    with_access owner (fun access ->
+      launch owner t.input access ~replace_draft:false (fun () ->
+        Access.use access Service.retry))
   | Cancel_statement -> cancellation Service.cancel_statement
   | Cancel_task -> cancellation Service.cancel_task
   | Stop_waiting ->
@@ -393,7 +488,9 @@ let dispatch t (action : Repl_view.action) =
   | Transcript_viewport viewport ->
     Effect.of_thunk (fun () ->
       update owner ~f:(fun local ->
-        if Option.equal Virtual_list.Viewport.equal local.viewport (Some viewport)
+        if
+          Option.is_some (Service.Snapshot.withheld local.snapshot)
+          || Option.equal Virtual_list.Viewport.equal local.viewport (Some viewport)
         then local
         else
           { local with
@@ -419,14 +516,16 @@ let on_editor owner = function
   | Submitted _ | Search_changed _ -> Effect.Ignore
 ;;
 
-let create ~window ~service ~selected graph =
+let create_workspace ~window ~access ~changes ~observe ~selected graph =
   let scope = App.Window.scope window in
+  let service, snapshot = snapshot access in
   let owner =
-    { service
+    { access
     ; scope
     ; state =
         Bonsai.Expert.Var.create
-          { snapshot = Service.snapshot service
+          { snapshot
+          ; service
           ; placement = Hidden
           ; has_tab = false
           ; has_draft = false
@@ -465,7 +564,7 @@ let create ~window ~service ~selected graph =
              submit owner input submission)))
       graph
   in
-  let rec watch previous =
+  let rec watch service previous =
     owner.watcher
     <- start
          owner
@@ -474,7 +573,7 @@ let create ~window ~service ~selected graph =
            Effect.of_thunk (fun () ->
              ok result;
              refresh owner;
-             watch (Service.snapshot service)))
+             watch service (Service.snapshot service)))
   in
   let open Bonsai.Let_syntax in
   let remember_input =
@@ -485,7 +584,7 @@ let create ~window ~service ~selected graph =
     Bonsai.return
       (Effect.of_thunk (fun () ->
          refresh owner;
-         watch (Service.snapshot service)))
+         Option.iter observe ~f:(fun service -> watch service (Service.snapshot service))))
   in
   let on_deactivate =
     Bonsai.return
@@ -495,6 +594,11 @@ let create ~window ~service ~selected graph =
          input_handle := None))
   in
   Bonsai.Edge.lifecycle ~on_activate ~on_deactivate graph;
+  Bonsai.Edge.on_change
+    changes
+    ~equal:Int.equal
+    ~callback:(Bonsai.return (fun _ -> Effect.of_thunk (fun () -> refresh owner)))
+    graph;
   let local = Bonsai.Expert.Var.value owner.state in
   let focus_serial =
     let%arr local = local in
@@ -511,7 +615,34 @@ let create ~window ~service ~selected graph =
   { owner; local; selected; input }
 ;;
 
+let create ~window ~service ~selected graph =
+  let access =
+    Access.create
+      ~service
+      ~current:(fun () -> true)
+      ~verify:(fun () -> Ok ())
+      ~perform:(Service.perform service)
+  in
+  create_workspace
+    ~window
+    ~access:(fun () -> Ok access)
+    ~changes:(Bonsai.return 0)
+    ~observe:(Some service)
+    ~selected
+    graph
+;;
+
+let create_retained ~window ~access ~changes ~selected graph =
+  create_workspace ~window ~access ~changes ~observe:None ~selected graph
+;;
+
+let placement t = t.local.placement
+let current_placement t = (current t.owner).placement
 let expanded t = Repl_placement.expanded t.local.placement
+let has_tab t = t.local.has_tab
+let place t placement = dispatch t (Move placement)
+let request_focus t = Effect.of_thunk (fun () -> focus t.owner)
+let close_tab t = dispatch t Close_tab
 
 let composer_snapshot t =
   if Option.is_none (Service.Snapshot.withheld t.local.snapshot)
@@ -619,6 +750,44 @@ let tabs t ~source_label ~resources =
   |> ok
 ;;
 
+let render_console ?capture ?setup ?(trace = fun _ -> None) t ~width ~resources ~host_name
+  =
+  let service, snapshot = snapshot t.owner.access in
+  let retained =
+    Option.is_some service && Option.equal phys_equal service t.local.service
+  in
+  let details =
+    match if retained then t.local.assistance else None_open with
+    | None_open -> Repl_view.No_details
+    | Type text -> Inspected text
+    | Suggestions (_, names) -> Completions names
+  in
+  let service_allows f = Option.exists service ~f in
+  Repl_view.render
+    ~placement:t.local.placement
+    ~width
+    ~resources
+    ~snapshot
+    ~capture:
+      (Option.first_some capture (Option.map t.selected ~f:Service.Selection.capture))
+    ~setup
+    ~host_name
+    ~create_available:(Option.is_some t.selected && service_allows Service.can_create)
+    ~authorized:(service_allows Service.authorized)
+    ~close_supported:(service_allows Service.close_supported)
+    ~retry_available:(service_allows Service.can_retry)
+    ~working:t.local.working
+    ~has_draft:t.local.has_draft
+    ~notice:(if retained then t.local.notice else None)
+    ~details
+    ~viewport:(if retained then t.local.viewport else None)
+    ~has_reading_anchor:(retained && Option.is_some t.local.reading_anchor)
+    ~scroll:(if retained then t.local.scroll else None)
+    ~input:(fun style -> Input.view ~style ~on_event:(on_editor t.owner) t.input)
+    ~on_action:(dispatch t)
+    ~trace
+;;
+
 let render t ~layout ~resources ~host_name ~source_label ~source ?explorer ?inspector () =
   let width = Layout.width layout in
   let window_height = Layout.height layout in
@@ -640,9 +809,7 @@ let render t ~layout ~resources ~host_name ~source_label ~source ?explorer ?insp
         (style (pure_properties @ [ Grow 1.; Min_height (px 0.); Min_width (px 0.) ]))
       [ source ]
   in
-  let height =
-    Studio_testing_native.Developer_dock.height ~selected:Repl ~width ~window_height
-  in
+  let height = Dock.height ~selected:Repl ~width ~window_height in
   let dock =
     if expanded
     then []
@@ -658,38 +825,10 @@ let render t ~layout ~resources ~host_name ~source_label ~source ?explorer ?insp
             dispatch t (Move (if active_dock then Hidden else Docked)))
       ]
   in
-  let details =
-    match t.local.assistance with
-    | None_open -> Repl_view.No_details
-    | Type text -> Inspected text
-    | Suggestions (_, names) -> Completions names
-  in
   let left, right =
     if expanded
     then [], None
     else Option.to_list explorer, if compact then None else inspector
-  in
-  let console =
-    Repl_view.render
-      ~placement:t.local.placement
-      ~width
-      ~resources
-      ~snapshot:t.local.snapshot
-      ~selected:t.selected
-      ~host_name
-      ~create_available:(Option.is_some t.selected && Service.can_create t.owner.service)
-      ~authorized:(Service.authorized t.owner.service)
-      ~close_supported:(Service.close_supported t.owner.service)
-      ~retry_available:(Service.can_retry t.owner.service)
-      ~working:t.local.working
-      ~has_draft:t.local.has_draft
-      ~notice:t.local.notice
-      ~details
-      ~viewport:t.local.viewport
-      ~has_reading_anchor:(Option.is_some t.local.reading_anchor)
-      ~scroll:t.local.scroll
-      ~input:(fun style -> Input.view ~style ~on_event:(on_editor t.owner) t.input)
-      ~on_action:(dispatch t)
   in
   let console_slot =
     View.column
@@ -701,7 +840,7 @@ let render t ~layout ~resources ~host_name ~source_label ~source ?explorer ?insp
             | Docked -> [ Height (px (height -. 42.)); Shrink 0.; Min_width (px 0.) ]
             | Editor_tab | Expanded _ ->
               [ Grow 1.; Min_width (px 0.); Min_height (px 0.) ]))
-      [ console ]
+      [ render_console t ~width ~resources ~host_name ]
   in
   let center =
     View.column

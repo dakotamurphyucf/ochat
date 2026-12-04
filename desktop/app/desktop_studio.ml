@@ -123,6 +123,7 @@ type t =
   ; local : Local.t
   ; changes : int Var.t
   ; testing_requests : Testing_open.t
+  ; repl_requests : Testing_open.t
   ; mutable route : Route.t
   ; mutable visit_generation : int
   ; imports : (int, imported) Hashtbl.t
@@ -150,6 +151,7 @@ let create app ~env =
   ; local
   ; changes
   ; testing_requests = Testing_open.create ()
+  ; repl_requests = Testing_open.create ()
   ; route = Library
   ; visit_generation = 0
   ; imports = Int.Table.create ()
@@ -177,6 +179,9 @@ let publish t = Var.set t.changes (Var.get t.changes + 1)
 let testing_requests t = Testing_open.changes t.testing_requests
 let open_testing t = Effect.of_thunk (fun () -> Testing_open.issue t.testing_requests)
 let take_testing_request t = Testing_open.take t.testing_requests
+let repl_requests t = Testing_open.changes t.repl_requests
+let open_repl t = Effect.of_thunk (fun () -> Testing_open.issue t.repl_requests)
+let take_repl_request t = Testing_open.take t.repl_requests
 
 let route_active = function
   | Route.Studio _ -> true
@@ -1593,6 +1598,7 @@ let repl_origin (t : t) host (publication : imported option) =
     let visit = t.visit_generation in
     Option.map (services ~approval_epoch) ~f:(fun services ->
       { Console.scope = host.scope
+      ; host_name = Endpoint.name host.endpoint
       ; services
       ; current =
           (fun () ->
@@ -1665,6 +1671,7 @@ let repl_access t =
     |> Result.map ~f:(fun access ->
       { Console.binding =
           { scope = access.scope
+          ; host_name = Endpoint.name access.host.endpoint
           ; services = access.services
           ; current = access.current
           ; verify = access.verify

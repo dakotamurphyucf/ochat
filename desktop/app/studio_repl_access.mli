@@ -7,6 +7,7 @@ module Error = Agent_protocol.Error
 
 type binding =
   { scope : Scope.t
+  ; host_name : string
   ; services : Studio_host_services.t
   ; current : unit -> bool
   ; verify : unit -> (unit, Error.t) result
@@ -33,15 +34,23 @@ module Access : sig
     { scope : Scope.t
     ; connection : Agent_client.Connection.t
     ; service : Service.t
+    ; host_name : string
     ; capture : Capture.t option
     ; capture_reason : string
     ; current : unit -> bool
     ; verify : unit -> (unit, Error.t) result
     ; verify_capture : unit -> (unit, Error.t) result
-    ; dispatch : Service.Action.t -> (Service.acknowledgement, Error.t) result
+    ; dispatch :
+        admit:(unit -> bool)
+        -> Service.Action.t
+        -> (Service.acknowledgement, Error.t) result
     }
 
-  val perform : t -> Service.Action.t -> (Service.acknowledgement, Error.t) result
+  val perform
+    :  ?admit:(unit -> bool)
+    -> t
+    -> Service.Action.t
+    -> (Service.acknowledgement, Error.t) result
 end
 
 type t

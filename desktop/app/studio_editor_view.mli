@@ -23,6 +23,8 @@ val render
   -> leading_tool:Ochat_desktop_ui.Workbench.action Gpuio.View.t option
   -> trailing_tools:Ochat_desktop_ui.Workbench.action Gpuio.View.t list
   -> developer_dock:Ochat_desktop_ui.Workbench.action Gpuio.View.t option
+  -> repl:Studio_repl_native.Repl_workspace.t
+  -> console:Ochat_desktop_ui.Workbench.action Gpuio.View.t
   -> diagnostic:string option
   -> assistance:Studio_editor_assistance.t
   -> assistance_message:string option

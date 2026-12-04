@@ -4,6 +4,24 @@ module Service = Studio_repl.Repl_service
 type action = unit Bonsai.Effect.t
 type t
 
+type trace_target =
+  | Statement of Studio_repl.Repl_transcript.Entry.t
+  | Task of Studio_repl.Repl_transcript.Task.t
+
+module Access : sig
+  type t
+
+  (** A capability for one verified physical binding. Recheck [current]
+      after a potentially yielding verification before issuing an RPC. *)
+  val create
+    :  service:Service.t
+    -> current:(unit -> bool)
+    -> verify:(unit -> (unit, Agent_protocol.Error.t) result)
+    -> perform:
+         (Service.Action.t -> (Service.acknowledgement, Agent_protocol.Error.t) result)
+    -> t
+end
+
 (** One console per Studio window. Create this graph once outside route or pane
     branches. The service and sole developer endpoint observer are app-owned. *)
 val create
@@ -13,7 +31,32 @@ val create
   -> Bonsai.Cont.graph
   -> t Bonsai.Cont.t
 
+val create_retained
+  :  window:Gpuio_eio.App.Window.t
+  -> access:(unit -> (Access.t, string) result)
+  -> changes:int Bonsai.Cont.t
+  -> selected:Service.Selection.t option Bonsai.Cont.t
+  -> Bonsai.Cont.graph
+  -> t Bonsai.Cont.t
+
+val placement : t -> Repl_placement.t
+val current_placement : t -> Repl_placement.t
 val expanded : t -> bool
+val has_tab : t -> bool
+val place : t -> Repl_placement.t -> action
+val close_tab : t -> action
+val request_focus : t -> action
+
+(** The console is a stable child of the installed source editor's layout. *)
+val render_console
+  :  ?capture:Service.Capture.Summary.t
+  -> ?setup:action Gpuio.View.t
+  -> ?trace:(trace_target -> (unit -> action) option)
+  -> t
+  -> width:float
+  -> resources:Ochat_desktop_ui.Resources.registered
+  -> host_name:(Agent_protocol.Id.Server.t -> string)
+  -> action Gpuio.View.t
 
 (** The mounted native draft and transcript geometry. These are observations;
     they grant no editing, focus, scroll or host authority. *)
