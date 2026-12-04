@@ -33,6 +33,103 @@ let require_unknown publication =
   | _ -> failwith "a withheld reply released original publication custody"
 ;;
 
+let exact_key label = P.Idempotency_key.of_string label |> remote_ok
+
+let require_code expected result =
+  match result with
+  | Error error when P.Error.equal_code error.P.Error.code expected -> ()
+  | Error error -> raise_s [%sexp (error : P.Error.t)]
+  | Ok () -> failwith "unexpected success while checking publication authority"
+;;
+
+let exercise_pre_commit_check ~saved ~host ~authority_error =
+  let actual = S.Embedded.connect_host host |> remote_ok in
+  let begin_key = exact_key "publication-pre-commit-begin" in
+  let commit_key = exact_key "publication-pre-commit-commit" in
+  let allowed = ref true in
+  let revoke_during_read = ref false in
+  let reads = ref 0 in
+  let writes = ref 0 in
+  let original = ref None in
+  let authorize () = if !allowed then Ok () else Error authority_error in
+  let request command =
+    match command with
+    | P.Command.Authoring (Bundle_begin request) ->
+      incr writes;
+      original := Some request;
+      Error authority_error
+    | Authoring (Bundle_read_begin request) ->
+      incr reads;
+      let initial = Option.value_exn !original in
+      assert (P.Idempotency_key.equal initial.idempotency_key request.idempotency_key);
+      assert (B.Manifest.equal initial.manifest request.manifest);
+      assert (
+        Option.equal
+          P.Authoring.Context.Expected.equal
+          initial.parent_context
+          request.parent_context);
+      let result = C.Connection.request actual command in
+      if !revoke_during_read then allowed := false;
+      result
+    | Authoring (Bundle_chunk _ | Bundle_commit _) -> failwith "unexpected mutation"
+    | _ -> C.Connection.request actual command
+  in
+  let connection =
+    C.Transport.create
+      ~request
+      ~next_notification:(fun () -> C.Connection.next_notification actual)
+      ~close:(fun () -> C.Connection.close actual)
+    |> C.Connection.create
+  in
+  Exn.protect
+    ~finally:(fun () -> C.Connection.close connection)
+    ~f:(fun () ->
+      initialize connection;
+      let original =
+        Publication.prepare saved ~connection ~parent:Independent ~begin_key ~commit_key
+        |> remote_ok
+      in
+      let check () = Publication.check original ~connection ~authorize in
+      let require_eligible () =
+        require_code Invalid_request (check ());
+        require_unknown original;
+        match Publication.pre_commit_check original with
+        | Some Begin_receipt_unavailable -> ()
+        | Some Staging | None -> failwith "expected fresh check without a Begin receipt"
+      in
+      Publication.publish original ~connection ~authorize |> require_denial;
+      require_unknown original;
+      assert (Option.is_none (Publication.pre_commit_check original));
+      require_eligible ();
+      allowed := false;
+      require_denial (check ());
+      assert (Option.is_none (Publication.pre_commit_check original));
+      allowed := true;
+      require_eligible ();
+      let uninitialized = S.Embedded.connect_host host |> remote_ok in
+      Exn.protect
+        ~finally:(fun () -> C.Connection.close uninitialized)
+        ~f:(fun () ->
+          Publication.check original ~connection:uninitialized ~authorize
+          |> require_code Conflict);
+      assert (Option.is_none (Publication.pre_commit_check original));
+      revoke_during_read := true;
+      require_denial (check ());
+      assert (Option.is_none (Publication.pre_commit_check original));
+      allowed := true;
+      revoke_during_read := false;
+      require_eligible ();
+      Publication.retain_for_check original |> remote_ok;
+      assert (Option.is_none (Publication.pre_commit_check original));
+      Publication.publish original ~connection ~authorize |> require_code Conflict;
+      Publication.resume original ~connection ~authorize |> require_code Conflict;
+      require_code Invalid_request (check ());
+      assert (!writes = 1 && !reads = 5);
+      printf
+        "denied Begin retained read-only after exact checks; no chunk, Commit or second \
+         Begin\n")
+;;
+
 let exercise ~sw ~env ~root host =
   let project_root = Eio.Path.(Eio.Stdenv.fs env / root / "project") in
   let files =
@@ -61,6 +158,7 @@ let exercise ~sw ~env ~root host =
   let authority_error =
     P.Error.create Permission_denied ~message:"Approval expired" ~retryable:false ()
   in
+  exercise_pre_commit_check ~saved ~host ~authority_error;
   let permitted = ref true in
   let authorize () = if !permitted then Ok () else Error authority_error in
   let begun = ref None in
@@ -68,8 +166,15 @@ let exercise ~sw ~env ~root host =
   let begin_calls = ref 0 in
   let commit_calls = ref 0 in
   let actual = S.Embedded.connect_host host |> remote_ok in
+  let previous_status = ref None in
+  let replay_staging = ref false in
   let request command =
-    let result = C.Connection.request actual command in
+    let result =
+      match command with
+      | P.Command.Authoring (Bundle_status _) when !replay_staging ->
+        Option.value_exn !previous_status
+      | _ -> C.Connection.request actual command
+    in
     let reply =
       match result with
       | Ok (P.Public.Result.Non_history response) ->
@@ -93,6 +198,11 @@ let exercise ~sw ~env ~root host =
        | Published receipt -> published := Some receipt
        | _ -> failwith "expected real published receipt");
       permitted := false;
+      result
+    | Authoring (Bundle_status _), Some (Authoring (Bundle_status response)) ->
+      (match B.Status.state response with
+       | Staging _ -> previous_status := Some result
+       | Validating | Published _ | Rejected _ | Expired -> ());
       result
     | _ -> result
   in
@@ -125,9 +235,18 @@ let exercise ~sw ~env ~root host =
       (match Publication.state publication with
        | Observed (Staging _) -> ()
        | _ -> failwith "fresh lookup did not observe the original upload");
+      assert (Option.is_some (Publication.pre_commit_check publication));
       Publication.resume publication ~connection ~authorize |> require_denial;
       require_unknown publication;
+      assert (Option.is_none (Publication.pre_commit_check publication));
       permitted := true;
+      (* A staged observation can lag behind an already dispatched Commit.
+         It must not make the uncertain Commit eligible for replacement. *)
+      replay_staging := true;
+      Publication.check publication ~connection ~authorize |> remote_ok;
+      assert (Option.is_none (Publication.pre_commit_check publication));
+      Publication.retain_for_check publication |> require_code Conflict;
+      replay_staging := false;
       observe_status publication;
       (match Publication.state publication with
        | Observed (Published receipt) ->
@@ -157,5 +276,9 @@ let%expect_test "publication preserves custody when final authority hides real r
              ~root
              ~live:false
              (exercise ~sw ~env ~root))));
-  [%expect {| begin=1 commit=1 original receipt recovered |}]
+  [%expect
+    {|
+    denied Begin retained read-only after exact checks; no chunk, Commit or second Begin
+    begin=1 commit=1 original receipt recovered
+    |}]
 ;;

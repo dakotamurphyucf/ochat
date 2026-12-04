@@ -21,6 +21,12 @@ module State = struct
     | Observed of B.Status.state
 end
 
+module Pre_commit_check = struct
+  type t =
+    | Begin_receipt_unavailable
+    | Staging
+end
+
 type t =
   { saved : Saved.t
   ; request : B.Begin.request
@@ -31,6 +37,9 @@ type t =
   ; mutable begun : B.Begin.response option
   ; mutable state : State.t
   ; mutable busy : bool
+  ; mutable commit_dispatched : bool
+  ; mutable pre_commit_check : Pre_commit_check.t option
+  ; mutable read_only : bool
   }
 
 let error code message = P.Error.create code ~message ~retryable:false ()
@@ -73,6 +82,9 @@ let prepare saved ~connection ~parent ~begin_key ~commit_key =
   ; begun = None
   ; state = Not_started
   ; busy = false
+  ; commit_dispatched = false
+  ; pre_commit_check = None
+  ; read_only = false
   }
 ;;
 
@@ -81,6 +93,19 @@ let saved t = t.saved
 let revision t = Saved.fingerprint t.saved
 let key t = t.request.idempotency_key
 let state t = t.state
+let requires_original t = Option.is_some t.original_parent
+
+let pre_commit_check t =
+  if t.commit_dispatched || t.read_only then None else t.pre_commit_check
+;;
+
+let retain_for_check t =
+  if t.busy || Option.is_none (pre_commit_check t)
+  then Error changed
+  else (
+    t.read_only <- true;
+    Ok ())
+;;
 
 let guarded t connection ~authorize f =
   if t.busy
@@ -141,16 +166,25 @@ let status t client begin_ ~check =
   state
 ;;
 
-let find_begin t client ~check =
+let find_begin ?(record_check = false) t client ~check =
   match t.begun with
   | Some begun -> Ok begun
   | None ->
     let open Result.Let_syntax in
     let%bind () = check () in
-    let%bind begun = Client.read_begin client t.request in
-    let%map () = check () in
-    t.begun <- Some begun;
-    begun
+    let result = Client.read_begin client t.request in
+    let%bind () = check () in
+    (match result with
+     | Ok begun ->
+       t.begun <- Some begun;
+       Ok begun
+     | Error failure when record_check && P.Error.equal_code failure.code Invalid_request
+       ->
+       (* This exact lookup yielded no usable receipt. The original might
+          still exist; only the local absence of a Commit is known. *)
+       t.pre_commit_check <- Some Begin_receipt_unavailable;
+       Error failure
+     | Error _ as failure -> failure)
 ;;
 
 let send_members t client begun progress ~check =
@@ -196,6 +230,7 @@ let commit t client begun ~check =
       ~idempotency_key:t.commit_key
   in
   t.state <- Outcome_unknown None;
+  t.commit_dispatched <- true;
   let%bind receipt = Client.commit client ~expected_manifest:t.request.manifest request in
   let%map () = check () in
   set_status
@@ -207,10 +242,19 @@ let commit t client begun ~check =
 ;;
 
 let check t ~connection ~authorize =
+  t.pre_commit_check <- None;
   guarded t connection ~authorize (fun client ~check ->
     let open Result.Let_syntax in
-    let%bind begun = find_begin t client ~check in
-    status t client begun ~check |> Result.map ~f:ignore)
+    let record_check =
+      match t.state with
+      | Outcome_unknown _ -> true
+      | Not_started | Observed _ -> false
+    in
+    let%bind begun = find_begin ~record_check t client ~check in
+    let%map observed = status t client begun ~check in
+    match observed with
+    | Staging _ -> t.pre_commit_check <- Some Staging
+    | Validating | Published _ | Rejected _ | Expired -> ())
 ;;
 
 (* A final authority check can withhold an already committed receipt. A
@@ -222,9 +266,12 @@ let retain_outcome t = function
     result
 ;;
 
+let may_mutate t = if t.read_only then Error changed else Ok ()
+
 let publish t ~connection ~authorize =
   guarded t connection ~authorize (fun client ~check ->
     let open Result.Let_syntax in
+    let%bind () = may_mutate t in
     match t.state with
     | Not_started ->
       let%bind () = require_parent t connection in
@@ -241,6 +288,8 @@ let publish t ~connection ~authorize =
 let resume t ~connection ~authorize =
   guarded t connection ~authorize (fun client ~check ->
     let open Result.Let_syntax in
+    let%bind () = may_mutate t in
+    t.pre_commit_check <- None;
     let%bind begun = find_begin t client ~check in
     let%bind observed = status t client begun ~check in
     match observed with
@@ -257,6 +306,7 @@ let resume t ~connection ~authorize =
 let open_published t ~connection ~authoring ~expected ~authorize =
   guarded t connection ~authorize (fun client ~check ->
     let open Result.Let_syntax in
+    let%bind () = may_mutate t in
     let%bind begun = find_begin t client ~check in
     let%bind observed = status t client begun ~check in
     match

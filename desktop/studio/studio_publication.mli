@@ -18,6 +18,12 @@ module State : sig
     | Observed of B.Status.state
 end
 
+module Pre_commit_check : sig
+  type t =
+    | Begin_receipt_unavailable
+    | Staging
+end
+
 type t
 
 val prepare
@@ -33,6 +39,16 @@ val saved : t -> Saved.t
 val revision : t -> Chatml_source.Digest.t
 val key : t -> P.Idempotency_key.t
 val state : t -> State.t
+val requires_original : t -> bool
+
+(** Fresh evidence from [check] about an intent for which this client never
+    dispatched Commit. An unavailable Begin receipt leaves the outcome open. *)
+val pre_commit_check : t -> Pre_commit_check.t option
+
+(** Keep the original intent and allow only [check]. No remote action occurs.
+    The caller must verify the displayed intent and current approval before
+    retiring it to make room for a separately reviewed publication. *)
+val retain_for_check : t -> (unit, P.Error.t) result
 
 (** Dispatch once, after the caller's explicit snapshot review. Before every
     RPC [authorize] must approve the current exact application selection and

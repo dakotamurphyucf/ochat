@@ -21,6 +21,14 @@ module View = struct
     | Rejected
     | Expired
 
+  type retained =
+    { stage : stage
+    ; key : P.Idempotency_key.t
+    ; revision : Chatml_source.Digest.t
+    ; message : string option
+    ; busy : bool
+    }
+
   type t =
     { stage : stage
     ; revision : Chatml_source.Digest.t
@@ -47,6 +55,23 @@ type verified =
   ; label : string
   }
 
+module Review = struct
+  type t =
+    { attempt : Publication.t option
+    ; approval_epoch : int
+    ; independent : bool
+    }
+
+  let original_key t =
+    if t.independent then Option.map t.attempt ~f:Publication.key else None
+  ;;
+end
+
+type retained =
+  { attempt : Publication.t
+  ; mutable error : P.Error.t option
+  }
+
 type t =
   { runtime : Runtime.t
   ; scope : Scope.t
@@ -57,7 +82,8 @@ type t =
   ; mutable reviewing : Chatml_source.Digest.t option
   ; mutable attempt : Publication.t option
   ; mutable original_interrupted : bool
-  ; mutable previous_uncommitted : P.Idempotency_key.t option
+  ; mutable checked_epoch : int option
+  ; mutable retained : retained option
   ; mutable ready : binding option
   ; mutable error : P.Error.t option
   ; mutable busy : bool
@@ -74,7 +100,8 @@ let create ~runtime ~scope ~clock ~original ~parent ~changed =
   ; reviewing = None
   ; attempt = None
   ; original_interrupted = false
-  ; previous_uncommitted = None
+  ; checked_epoch = None
+  ; retained = None
   ; ready = None
   ; error = None
   ; busy = false
@@ -114,14 +141,16 @@ let ready ?approval_epoch t receipt =
     && B.Receipt.equal receipt current.receipt)
 ;;
 
-let independent_available t attempt =
-  Option.is_none t.previous_uncommitted
+let independent_available t attempt ~approval_epoch =
+  Option.is_none t.retained
+  && Option.equal Int.equal t.checked_epoch (Some approval_epoch)
   &&
-  match Publication.state attempt with
-  | Observed (Staging _) ->
-    t.original_interrupted
-    || Option.exists t.error ~f:(fun error -> P.Error.equal_code error.code Lease_stale)
-  | _ -> false
+  match Publication.pre_commit_check attempt with
+  | Some Begin_receipt_unavailable -> true
+  | Some Staging ->
+    Publication.requires_original attempt
+    && (t.original_interrupted || Option.is_none (C.initialization t.original))
+  | None -> false
 ;;
 
 let execution_blocks_replacement t =
@@ -129,19 +158,43 @@ let execution_blocks_replacement t =
     Services.testing_blocks_replacement binding.services)
 ;;
 
-let can_review t ~independent =
-  (not t.busy)
-  && (not (execution_blocks_replacement t))
-  &&
+let ordinary_available t =
+  (not (execution_blocks_replacement t))
+  && Option.for_all t.attempt ~f:(fun attempt ->
+    match Publication.state attempt with
+    | Observed (Rejected _ | Expired) -> true
+    | Observed (Published receipt) -> ready t receipt
+    | Not_started -> true
+    | Outcome_unknown _ | Observed (Staging _ | Validating) -> false)
+;;
+
+let choice_available t ~approval_epoch ~independent =
   if independent
-  then Option.exists t.attempt ~f:(independent_available t)
-  else
-    Option.for_all t.attempt ~f:(fun attempt ->
-      match Publication.state attempt with
-      | Observed (Rejected _ | Expired) -> true
-      | Observed (Published receipt) -> ready t receipt
-      | Not_started -> true
-      | Outcome_unknown _ | Observed (Staging _ | Validating) -> false)
+  then
+    (not (execution_blocks_replacement t))
+    && Option.exists t.attempt ~f:(fun attempt ->
+      independent_available t attempt ~approval_epoch)
+  else ordinary_available t
+;;
+
+let review t ~approval_epoch ~independent =
+  Option.some_if
+    ((not t.busy) && choice_available t ~approval_epoch ~independent)
+    { Review.attempt = t.attempt; approval_epoch; independent }
+;;
+
+let same_review_attempt t (review : Review.t) =
+  Option.equal phys_equal t.attempt review.attempt
+  && choice_available
+       t
+       ~approval_epoch:review.approval_epoch
+       ~independent:review.independent
+;;
+
+let review_current t (review : Review.t) ~approval_epoch =
+  (not t.busy)
+  && Int.equal approval_epoch review.approval_epoch
+  && same_review_attempt t review
 ;;
 
 let stage t ~approval_epoch (attempt : Publication.t) : View.stage =
@@ -178,8 +231,19 @@ let view t ~approval_epoch =
       ; message = Option.map t.error ~f:error_label
       ; busy = t.busy
       ; has_ready = Option.is_some t.ready
-      ; can_review_independent = can_review t ~independent:true
+      ; can_review_independent =
+          Option.is_some (review t ~approval_epoch ~independent:true)
       }))
+;;
+
+let retained_view t ~approval_epoch =
+  Option.map t.retained ~f:(fun original ->
+    { View.stage = stage t ~approval_epoch original.attempt
+    ; key = Publication.key original.attempt
+    ; revision = Publication.revision original.attempt
+    ; message = Option.map original.error ~f:error_label
+    ; busy = t.busy
+    })
 ;;
 
 let authorize t current () =
@@ -189,20 +253,25 @@ let authorize t current () =
   if current () then Ok () else Error changed
 ;;
 
-let finish t result =
+let finish ?report_error t result =
   t.busy <- false;
-  t.error <- Result.error result;
+  (match report_error with
+   | None -> t.error <- Result.error result
+   | Some report -> report (Result.error result));
   t.changed ()
 ;;
 
-let start ?(eligible = fun () -> true) ?(admit = ignore) t ~current ~f =
+let start ?(eligible = fun () -> true) ?(admit = ignore) ?report_error t ~current ~f =
   Effect.of_thunk (fun () ->
     if (not t.busy) && eligible () && current ()
     then (
       admit ();
       t.busy <- true;
-      t.show_stage <- true;
-      t.error <- None;
+      (match report_error with
+       | None ->
+         t.show_stage <- true;
+         t.error <- None
+       | Some report -> report None);
       t.changed ();
       match
         Scope.start
@@ -210,10 +279,13 @@ let start ?(eligible = fun () -> true) ?(admit = ignore) t ~current ~f =
           ~f:(fun () -> f (authorize t current))
           ~on_result:(fun result ->
             Effect.of_thunk (fun () ->
-              finish t (Result.map_error result ~f:(fun _ -> interrupted) |> Result.join)))
+              finish
+                ?report_error
+                t
+                (Result.map_error result ~f:(fun _ -> interrupted) |> Result.join)))
       with
       | Ok _ -> ()
-      | Error _ -> finish t (Error interrupted)))
+      | Error _ -> finish ?report_error t (Error interrupted)))
 ;;
 
 let fresh t ~f =
@@ -231,39 +303,57 @@ let request_key () =
   P.Id.Transaction.create () |> P.Id.Transaction.to_string |> P.Idempotency_key.of_string
 ;;
 
-let publish t saved ~independent ~current ~verify_saved =
+let recheck_original t (review : Review.t) connection ~authorize =
+  let open Result.Let_syntax in
+  match review.independent, review.attempt with
+  | false, _ -> Ok None
+  | true, None -> Error changed
+  | true, Some original ->
+    t.reviewing <- None;
+    let checked = Publication.check original ~connection ~authorize in
+    let%bind () = authorize () in
+    if same_review_attempt t review
+    then Ok (Some { attempt = original; error = Result.error checked })
+    else (
+      t.checked_epoch <- None;
+      match checked with
+      | Error _ as failure -> failure
+      | Ok () -> Error changed)
+;;
+
+let publish t saved ~(review : Review.t) ~current ~verify_saved =
   start
-    ~eligible:(fun () -> can_review t ~independent)
+    ~eligible:(fun () -> same_review_attempt t review)
     ~admit:(fun () -> t.reviewing <- Some (Publication.Saved.fingerprint saved))
     t
     ~current
     ~f:(fun authorize ->
       let open Result.Let_syntax in
       let%bind () = authorize () in
-      let%bind () = verify_saved () |> Result.map_error ~f:(error Conflict) in
-      let%bind () = authorize () in
-      let%bind begin_key = request_key () in
-      let%bind commit_key = request_key () in
       let start connection parent =
+        let%bind original = recheck_original t review connection ~authorize in
+        let%bind () = verify_saved () |> Result.map_error ~f:(error Conflict) in
+        let%bind begin_key = request_key () in
+        let%bind commit_key = request_key () in
         let%bind attempt =
           Publication.prepare saved ~connection ~parent ~begin_key ~commit_key
         in
         let%bind () = authorize () in
+        let%bind () = if same_review_attempt t review then Ok () else Error changed in
         let%bind () =
-          if execution_blocks_replacement t
-          then
-            Error
-              (error Conflict "Resolve the current Testing operation before publishing.")
-          else Ok ()
+          match original with
+          | None -> Ok ()
+          | Some original ->
+            let%map () = Publication.retain_for_check original.attempt in
+            t.retained <- Some original
         in
-        if independent
-        then t.previous_uncommitted <- Option.map t.attempt ~f:Publication.key;
         t.attempt <- Some attempt;
+        t.checked_epoch <- None;
         t.reviewing <- None;
         Scope.Expert.enqueue t.scope t.changed;
         Publication.publish attempt ~connection ~authorize
       in
-      if independent
+      if review.independent
       then fresh t ~f:(fun connection -> start connection Independent)
       else (
         let result = start t.original (Original t.parent) in
@@ -278,36 +368,65 @@ let on_original t ~f =
   if Option.is_some (C.initialization t.original) then f t.original else fresh t ~f
 ;;
 
-let with_attempt t ~current ~f =
+let with_attempt ?admit t ~current ~f =
   match t.attempt with
   | None -> Effect.Ignore
   | Some attempt ->
     let current () = current () && Option.exists t.attempt ~f:(phys_equal attempt) in
-    start t ~current ~f:(fun authorize ->
+    start ?admit t ~current ~f:(fun authorize ->
       let open Result.Let_syntax in
       let%bind () = authorize () in
       f attempt ~authorize)
 ;;
 
-let check t ~current =
-  with_attempt t ~current ~f:(fun attempt ~authorize ->
-    fresh t ~f:(fun connection -> Publication.check attempt ~connection ~authorize))
+let check t ~approval_epoch ~current =
+  with_attempt
+    t
+    ~admit:(fun () -> t.checked_epoch <- None)
+    ~current
+    ~f:(fun attempt ~authorize ->
+      fresh t ~f:(fun connection ->
+        let result = Publication.check attempt ~connection ~authorize in
+        if current () && Option.is_some (Publication.pre_commit_check attempt)
+        then t.checked_epoch <- Some approval_epoch;
+        result))
+;;
+
+let check_retained t ~key ~current =
+  match t.retained with
+  | Some original when P.Idempotency_key.equal key (Publication.key original.attempt) ->
+    let current () = current () && Option.exists t.retained ~f:(phys_equal original) in
+    start
+      t
+      ~report_error:(fun error -> original.error <- error)
+      ~current
+      ~f:(fun authorize ->
+        fresh t ~f:(fun connection ->
+          Publication.check original.attempt ~connection ~authorize))
+  | Some _ | None -> Effect.Ignore
 ;;
 
 let resume t ~current =
-  with_attempt t ~current ~f:(fun attempt ~authorize ->
-    if t.original_interrupted && Option.is_none t.previous_uncommitted
-    then
-      Error (error Lease_stale "The original connection and publication context ended.")
-    else
-      on_original t ~f:(fun connection ->
-        let result = Publication.resume attempt ~connection ~authorize in
-        if
-          Option.is_none t.previous_uncommitted
-          && Option.exists (Result.error result) ~f:(fun failure ->
-            P.Error.equal_code failure.code Interrupted)
-        then t.original_interrupted <- true;
-        result))
+  with_attempt
+    t
+    ~admit:(fun () -> t.checked_epoch <- None)
+    ~current
+    ~f:(fun attempt ~authorize ->
+      if not (Publication.requires_original attempt)
+      then
+        fresh t ~f:(fun connection -> Publication.resume attempt ~connection ~authorize)
+      else if t.original_interrupted
+      then
+        Error (error Lease_stale "The original connection and publication context ended.")
+      else
+        on_original t ~f:(fun connection ->
+          let result = Publication.resume attempt ~connection ~authorize in
+          if
+            Option.exists (Result.error result) ~f:(fun failure ->
+              P.Error.equal_code failure.code Interrupted
+              || P.Error.equal_code failure.code Lease_stale)
+          then t.original_interrupted <- true;
+          result))
 ;;
 
 let publication_to_open t =
@@ -602,7 +721,7 @@ let dismiss t =
         t.show_stage <- Option.is_some t.attempt;
         t.error <- None;
         t.changed ()
-      | None when can_review t ~independent:false ->
+      | None when ordinary_available t ->
         t.show_stage <- false;
         t.changed ()
       | None -> ()))
