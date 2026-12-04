@@ -125,6 +125,12 @@ class ImeStage(Enum):
     SOURCE_READ = "source-read"
     RECOVERY_PREPARE = "recovery-prepare"
     SOURCE_SELECT = "source-select"
+    EDITOR_OWNER = "editor-fixture-owner"
+    FOREGROUND_BEFORE_SWITCH = "editor-foreground-before-source-select"
+    ACTIVATE_BEFORE_SWITCH = "editor-activate-before-source-select"
+    ACTIVATE_AFTER_SWITCH = "editor-activate-after-source-select"
+    FOREGROUND_AFTER_RESTORE = "editor-foreground-after-source-restore"
+    ACTIVATE_AFTER_RESTORE = "editor-activate-after-source-restore"
     INPUT_ROUTE = "input-route"
     EDITOR_FOREGROUND = "editor-foreground-after-source-select"
     EDITOR_ACQUIRE = "editor-acquire-after-source-select"
@@ -173,6 +179,8 @@ class ImeProgress:
     def __init__(self):
         self.failure = None
         self.restoration = SourceRestoration.NOT_NEEDED
+        self.foreground = None
+        self.foreground_checks = {}
 
     @contextmanager
     def at(self, stage):
@@ -185,7 +193,15 @@ class ImeProgress:
 
     def failure_message(self):
         stage = self.failure or ImeStage.FIXTURE_RUN
-        return f"IME_FAILED stage={stage.value} source-restoration={self.restoration.value}"
+        message = f"IME_FAILED stage={stage.value} source-restoration={self.restoration.value}"
+        if self.foreground is not None:
+            message += f" foreground={self.foreground}"
+        return message
+
+    def observe_foreground(self, foreground):
+        observation = foreground.read()
+        self.foreground = "/".join(value.value for value in observation)
+        return foreground.owned(observation)
 
 
 @contextmanager
@@ -331,14 +347,45 @@ def _ax_true(mac, node, name):
         return bool(value and boolean(value))
 
 
+def _fixture_foreground(foreground, child, progress, observed_stage, activate_stage, guard):
+    from smoke import wait
+
+    progress.foreground = None
+    with progress.at(observed_stage):
+        owned = progress.observe_foreground(foreground)
+        initial = progress.foreground
+    if not owned:
+        with progress.at(activate_stage):
+            guard.check()
+            foreground.activate()
+        with progress.at(observed_stage):
+            wait(lambda: progress.observe_foreground(foreground),
+                 "the exact app owns foreground in AppKit and AX", child, timeout=5)
+    progress.foreground_checks[observed_stage.value] = {
+        "initial": initial, "verified": progress.foreground, "requestedActivation": not owned,
+    }
+
+
+def _fixture_event_route(mac, child, progress, foreground):
+    from mac_input_source import foreground_keys
+
+    foreground_keys(mac)
+    post = mac.post_key
+
+    def checked_post(pid, event):
+        if pid != child.pid or not progress.observe_foreground(foreground):
+            raise RuntimeError("Disposable Studio app lost foreground before a key")
+        post(pid, event)
+
+    mac.post_key = checked_post
+
+
 def _ime_editor_caret(mac, child, progress, selection, prefix, offset):
     """Observe the post-switch editor before requesting changes to its focus or caret."""
     import session
     from smoke import TITLE, verify_focus, wait
     import studio_workspace as studio
 
-    with progress.at(ImeStage.EDITOR_FOREGROUND):
-        wait(lambda: _ax_true(mac, mac.app, "AXFrontmost"), "the fixture foreground", child, timeout=5)
     with progress.at(ImeStage.EDITOR_ACQUIRE):
         node = wait(lambda: mac.find(TITLE, studio.EDITOR, studio.ROLE),
                     "the source editor in the fixture window", child, timeout=5)
@@ -397,9 +444,9 @@ def _ime_completion(mac, child, progress):
              "the visible normalize completion", child)
 
 
-def ime_phase(binary, dimensions, cli, parent):
+def ime_phase(binary, dimensions, cli, parent, *, progress=None):
     """Check that native marked text retires a visible offer in an unrecorded app."""
-    from mac_input_source import MODE, PARENT, Sources, foreground_keys
+    from mac_input_source import MODE, PARENT, Sources
     import session
     from smoke import COMMAND, KEY_ESCAPE, TITLE, find, verify_focus, wait
     import studio_analysis as analysis
@@ -407,10 +454,11 @@ def ime_phase(binary, dimensions, cli, parent):
     import studio_completion_lease as lease
     import studio_files as files
     import studio_workspace as studio
-    from test_gallery_desktop_macos import panel_key
+    from studio_fixture_foreground import OwnedFixtureForeground
     from test_macos_text_selection import utf16
 
-    progress = ImeProgress()
+    if progress is None:
+        progress = ImeProgress()
 
     def edit(mac, child, _output, width, workspace, guard):
         with progress.at(ImeStage.PROJECT_OPEN):
@@ -424,6 +472,10 @@ def ime_phase(binary, dimensions, cli, parent):
             files.editor_text(mac, prefix)
             probe = lease.Probe(mac, child)
             probe.settle(prefix, offset, focus=True)
+        with progress.at(ImeStage.EDITOR_OWNER):
+            foreground = OwnedFixtureForeground(mac, child, binary, TITLE)
+        _fixture_foreground(foreground, child, progress, ImeStage.FOREGROUND_BEFORE_SWITCH,
+                            ImeStage.ACTIVATE_BEFORE_SWITCH, guard)
         with progress.at(ImeStage.SOURCE_READ):
             samples = Sources(mac)
         post_key = mac.post_key
@@ -435,12 +487,17 @@ def ime_phase(binary, dimensions, cli, parent):
         def source_equals(text):
             return session.field_equals(mac, studio.EDITOR, studio.ROLE, text)
 
+        def owns_foreground():
+            return progress.observe_foreground(foreground)
+
         try:
             name = "x".join(map(str, dimensions))
             with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE,
                                   progress=progress):
+                _fixture_foreground(foreground, child, progress, ImeStage.EDITOR_FOREGROUND,
+                                    ImeStage.ACTIVATE_AFTER_SWITCH, guard)
                 with progress.at(ImeStage.INPUT_ROUTE):
-                    foreground_keys(mac)
+                    _fixture_event_route(mac, child, progress, foreground)
                 _ime_editor_caret(mac, child, progress, probe.selection, prefix, offset)
                 _ime_completion(mac, child, progress)
                 with progress.at(ImeStage.COMPLETION_EDITOR):
@@ -448,7 +505,7 @@ def ime_phase(binary, dimensions, cli, parent):
                                 "the current source editor after the visible offer", child, timeout=5)
                 with session.retained(mac, node) as editor:
                     with progress.at(ImeStage.COMPLETION_FOREGROUND):
-                        assert _ax_true(mac, mac.app, "AXFrontmost")
+                        assert owns_foreground()
                     with progress.at(ImeStage.COMPLETION_FOCUS):
                         try:
                             wait(lambda: verify_focus(mac, editor),
@@ -475,26 +532,29 @@ def ime_phase(binary, dimensions, cli, parent):
                         wait(marked, "genuine native Japanese marked text", child, timeout=6)
                     with progress.at(ImeStage.MARKED_OWNERSHIP):
                         probe.dismissed()
-                        panel_key(mac, studio.SPACE, lease.CONTROL)
+                        mac.key(studio.SPACE, lease.CONTROL)
                     with progress.at(ImeStage.SOURCE_WHILE_MARKED):
                         assert samples.selected() == MODE
                     with progress.at(ImeStage.MARKED_OWNERSHIP):
                         assert marked() and session.focused(mac, studio.EDITOR, studio.ROLE)
                         probe.dismissed()
                     with progress.at(ImeStage.COMPOSITION_FINISH):
-                        panel_key(mac, studio.RETURN)
+                        mac.key(studio.RETURN)
                 finally:
                     with guard.defer(), progress.at(ImeStage.COMPOSITION_DISMISS):
-                        if child.poll() is None and session.focused(mac, studio.EDITOR, studio.ROLE):
+                        if (child.poll() is None and owns_foreground()
+                                and session.focused(mac, studio.EDITOR, studio.ROLE)):
                             for _ in range(3):
-                                panel_key(mac, KEY_ESCAPE)
+                                mac.key(KEY_ESCAPE)
                 with progress.at(ImeStage.EDITOR_RESTORE):
                     wait(lambda: source_equals(prefix) or source_equals(marked_value),
                          "only an expected disposition of the synthetic marked text", child, timeout=5)
                     if source_equals(marked_value):
-                        panel_key(mac, studio.UNDO, COMMAND)
+                        mac.key(studio.UNDO, COMMAND)
                     wait(lambda: source_equals(prefix), "the restored synthetic editor bytes", child)
                     probe.dismissed()
+            _fixture_foreground(foreground, child, progress, ImeStage.FOREGROUND_AFTER_RESTORE,
+                                ImeStage.ACTIVATE_AFTER_RESTORE, guard)
         finally:
             with guard.defer(), progress.at(ImeStage.SOURCE_CLOSE):
                 mac.post_key = post_key
@@ -510,7 +570,7 @@ def ime_phase(binary, dimensions, cli, parent):
 def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, progress=None):
     import library
     import session
-    from smoke import COMMAND, KEY_Q
+    from smoke import COMMAND, KEY_Q, TITLE
     import studio_analysis as analysis
     from test_gallery_desktop_macos import panel_key
 
@@ -519,7 +579,18 @@ def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, progre
 
     def finish(mac, child, _output):
         with at(ImeStage.FIXTURE_QUIT):
-            panel_key(mac, KEY_Q, COMMAND)
+            if progress is None:
+                panel_key(mac, KEY_Q, COMMAND)
+            else:
+                from studio_fixture_foreground import OwnedFixtureForeground
+
+                foreground = OwnedFixtureForeground(mac, child, binary, TITLE)
+                initial_post = mac.post_key
+                try:
+                    _fixture_event_route(mac, child, progress, foreground)
+                    mac.key(KEY_Q, COMMAND)
+                finally:
+                    mac.post_key = initial_post
             deadline = monotonic() + 8
             while child.poll() is None:
                 if session.enabled_button(mac, "Quit OChat"):
