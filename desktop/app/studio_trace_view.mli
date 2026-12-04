@@ -7,7 +7,7 @@ type action = unit Bonsai.Effect.t
 val component
   :  Desktop_studio.t
   -> window:Gpuio_eio.App.Window.t
-  -> clock:_ Eio.Time.clock
+  -> clock:_ Eio.Time.Mono.t
   -> Bonsai.Cont.graph
   -> t Bonsai.Cont.t
 

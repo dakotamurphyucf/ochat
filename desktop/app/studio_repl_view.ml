@@ -19,6 +19,9 @@ module P = Agent_protocol
 module Theme = Ochat_desktop_ui.Desktop_theme
 open Studio_widgets
 
+let css = Style.create_exn
+let px = Length.px_exn
+
 type candidate =
   { access : Access.t
   ; capture : Capture.t
@@ -127,6 +130,7 @@ let component studio ~window graph =
     Native.create_retained
       ~window
       ~access:(fun () -> native_access state)
+      ~offline:(fun () -> Option.map (Studio.repl_offline studio) ~f:fst)
       ~changes:sources
       ~selected:selection
       graph
@@ -360,11 +364,19 @@ let render ?(on_trace = fun _ -> Effect.Ignore) t ~width ~resources =
   let capture =
     Option.bind access ~f:(fun access -> Option.map access.capture ~f:Capture.summary)
   in
+  let named_service =
+    match access with
+    | Some access -> Some (access.service, access.host_name)
+    | None -> Studio.repl_offline t.state.studio
+  in
   let host_name id =
-    Option.value_map access ~default:(P.Id.Server.to_string id) ~f:(fun access ->
-      if P.Id.Server.equal id (Service.receipt_origin access.service).server_id
-      then access.host_name
-      else P.Id.Server.to_string id)
+    Option.value_map
+      named_service
+      ~default:(P.Id.Server.to_string id)
+      ~f:(fun (service, name) ->
+        if P.Id.Server.equal id (Service.receipt_origin service).server_id
+        then name
+        else P.Id.Server.to_string id)
   in
   let trace target =
     Option.map (receipt t target) ~f:(fun shown () ->

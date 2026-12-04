@@ -5,7 +5,7 @@ type t =
       -> Ochat_desktop_ui.Resources.registered
       -> Ochat_desktop_ui.Workbench.content
   ; repl_expanded : bool
-  ; overlay :
+  ; tool_overlay :
       width:float
       -> resources:Ochat_desktop_ui.Resources.registered
       -> Ochat_desktop_ui.Workbench.action Gpuio.View.t option

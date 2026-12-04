@@ -240,6 +240,7 @@ module Repl_access : sig
 end
 
 val repl_access : t -> (Repl_access.t, string) result
+val repl_offline : t -> (Repl_access.Service.t * string) option
 val trace_receipts : t -> Studio_trace.Trace_receipt.t list
 
 val trace_route

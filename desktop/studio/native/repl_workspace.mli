@@ -34,6 +34,7 @@ val create
 val create_retained
   :  window:Gpuio_eio.App.Window.t
   -> access:(unit -> (Access.t, string) result)
+  -> offline:(unit -> Service.t option)
   -> changes:int Bonsai.Cont.t
   -> selected:Service.Selection.t option Bonsai.Cont.t
   -> Bonsai.Cont.graph

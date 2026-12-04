@@ -18,7 +18,7 @@ type t =
 let ordered_receipts t ?prioritize available =
   (* Each producer orders its own receipts. Keep their relative arrival order
      in this window without deriving time from an opaque receipt identifier. *)
-  let retained = !t.observed in
+  let retained = Ref.get t.observed in
   let new_receipts =
     List.filter available ~f:(fun receipt ->
       not (List.exists retained ~f:(Receipt.equal receipt)))
@@ -70,7 +70,7 @@ let component studio ~window ~clock graph =
   let service = Service.create_routed ~route:(Studio.trace_route studio) in
   let reveal =
     Studio_editor_navigation.reveal_trace studio ~window ~pause:(fun () ->
-      Eio.Time.sleep clock 0.015)
+      Eio.Time.Mono.sleep clock 0.015)
   in
   let panel = Panel.create window ~service ~reveal graph in
   let observed = ref [] in

@@ -763,6 +763,8 @@ let verify_publication_custody ~env ~root ~clock host =
                     (fun () ->
                       Option.map (selected ()) ~f:(fun (services, _) ->
                         projection services))
+                ; permits_offline_view = (fun () -> current ())
+                ; host_name = "Published fixture"
                 ; can_reconnect =
                     (fun () -> Owner.can_open_published owner ~approval_epoch)
                 ; reconnect =
