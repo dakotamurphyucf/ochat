@@ -21,6 +21,7 @@ PINS = json.loads((DESKTOP / "pins.json").read_text())
 BUNDLE = "OChat.app"
 BINARY = f"{BUNDLE}/Contents/MacOS/ochat-desktop"
 TARGET = "desktop/app/ochat_desktop.exe"
+LOCAL_CATALOG_CHECK = "@desktop/controller/test/desktop-local-catalog"
 FIXTURE_TARGET = "bin/main.exe"
 FIXTURE_CLI = "fixture/ochat"
 SESSION_FIXTURE_TARGET = "desktop/hosts/test/runtime_hosts_test.exe"
@@ -140,7 +141,8 @@ def check_arm64_executable(file):
         raise ValueError(f"Expected a native arm64 executable: {file}")
 
 
-def package(output, prefix, expected_bridge, build_dir, jobs=2, *, profile="smoke"):
+def package(output, prefix, expected_bridge, build_dir, jobs=2, *, profile="smoke",
+            check_local_catalog=False):
     check_host()
     integrated = profile == "integrated"
     candidate = source_identity() if integrated else None
@@ -162,6 +164,8 @@ def package(output, prefix, expected_bridge, build_dir, jobs=2, *, profile="smok
         if not resolved.resolve().is_relative_to(prefix):
             raise ValueError(f"{library} must resolve inside the exact GPUIO prefix")
     targets = (TARGET, FIXTURE_TARGET, SESSION_FIXTURE_TARGET) if integrated else (TARGET,)
+    if check_local_catalog:
+        targets += (LOCAL_CATALOG_CHECK,)
     run("dune", "build", "--build-dir", build_dir, "--no-config", "--cache=disabled", "-j", str(jobs),
         *targets, cwd=REPO, env=env, timeout=3600)
     executable = build_dir / "default" / TARGET
@@ -333,6 +337,8 @@ def main():
     package_command.add_argument("--bridge-sha256", required=True)
     package_command.add_argument("--profile", choices=("smoke", "integrated"), default="smoke",
                                  help="Build the CLI and named-runtime fixtures with the integrated profile")
+    package_command.add_argument("--check-local-catalog", action="store_true",
+                                 help="Run the offline Desktop local-catalog check in the package build")
     package_command.add_argument("--build-dir", type=Path, default=REPO / "_build",
                                  help="Reuse the Dune build directory for this checkout")
     for producer in (stage_command, package_command):
@@ -352,7 +358,7 @@ def main():
         stage(output, args.source_archive and args.source_archive.resolve(strict=True), args.rustup.resolve(), args.jobs)
     elif args.command == "package":
         package(output, args.prefix.resolve(strict=True), args.bridge_sha256, args.build_dir.resolve(),
-                args.jobs, profile=args.profile)
+                args.jobs, profile=args.profile, check_local_catalog=args.check_local_catalog)
     else:
         run_scenarios(args.profile, args.package.resolve(strict=True),
                       args.gpuio_source.resolve(strict=True), args.prefix.resolve(strict=True), output)

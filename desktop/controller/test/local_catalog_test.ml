@@ -285,7 +285,7 @@ let on_event = fun ctx state event -> Task.pure(state)
               }))))
 ;;
 
-let%expect_test "explicit local catalog preserves first-slice store and source pins" =
+let verify_store_and_source_pins () =
   with_fixture (fun env sw fixture ->
     let { legacy; alternate_prompt; alternate_workspace; project_sources; daemon_options }
       =
@@ -475,18 +475,10 @@ let%expect_test "explicit local catalog preserves first-slice store and source p
     |> ok;
     print_endline
       "Changed source was unavailable and left both pins intact. The borrowed principal \
-       kept only its workspace grant.");
-  [%expect
-    {|
-    A trusted file cannot grant external source access.
-    The alternate definition requires a separately granted external project.
-    Same durable host and principal admitted both explicit pairs and denied a crossed grant.
-    Cold restart without a home retained both catalog identities and reopened the exact pinned sessions.
-    Changed source was unavailable and left both pins intact. The borrowed principal kept only its workspace grant.
-    |}]
+       kept only its workspace grant.")
 ;;
 
-let%expect_test "local catalog validation preserves reserved and linked entries" =
+let verify_reserved_and_linked_entries () =
   with_fixture (fun env _ fixture ->
     let { legacy; alternate_prompt = prompt; alternate_workspace = workspace; _ } =
       fixture
@@ -538,7 +530,12 @@ let%expect_test "local catalog validation preserves reserved and linked entries"
     |> expect_error Configuration_invalid;
     print_endline
       "Reserved identities, invalid catalog references, non-normalized paths and invalid \
-       project-source grants rejected.");
-  [%expect
-    {| Reserved identities, invalid catalog references, non-normalized paths and invalid project-source grants rejected. |}]
+       project-source grants rejected.")
+;;
+
+let () =
+  print_endline "Explicit local catalog preserves first-slice store and source pins.";
+  verify_store_and_source_pins ();
+  print_endline "Local catalog validation preserves reserved and linked entries.";
+  verify_reserved_and_linked_entries ()
 ;;

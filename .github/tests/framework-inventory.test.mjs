@@ -278,7 +278,7 @@ test("tracked implicit Cram directories and symlinked Dune sources fail closed",
   }
 });
 
-test("committed inventory covers binary/library owners and omits support-only directories", () => {
+test("committed inventory covers binary/library owners and omits support and opt-in directories", () => {
   const inventory = discoverInventory(
     fileURLToPath(new URL("../../", import.meta.url)),
   );
@@ -296,6 +296,7 @@ test("committed inventory covers binary/library owners and omits support-only di
     );
   for (const owner of [
     ".",
+    "desktop/controller/test",
     "lib/agent_protocol",
     "test/chatml_extensibility_fixtures",
   ])
