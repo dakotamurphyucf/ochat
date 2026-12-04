@@ -13,29 +13,7 @@ type t =
       ; partial : bool
       }
 
-let rgba hex = Rgba.of_hex hex |> Or_error.ok_exn
-let keyword = rgba "#cbb5fa"
-let string_literal = rgba "#b6d49b"
-let number_literal = rgba "#efbb8d"
-let type_label = rgba "#a3c4ff"
-let variant = rgba "#f0add6"
-let punctuation = rgba "#939db1"
-let comment = rgba "#9099b1"
-let operator = rgba "#e4a7c9"
-let module_name = rgba "#8bdccc"
-let member = rgba "#abc7fb"
-
-let color : Lexical.Role.t -> Rgba.t option = function
-  | Keyword | Tag_name -> Some keyword
-  | String_literal | Attribute_value -> Some string_literal
-  | Number_literal -> Some number_literal
-  | Type_variable | Attribute_name -> Some type_label
-  | Boolean_literal | Variant_tag -> Some variant
-  | Raw_delimiter | Punctuation -> Some punctuation
-  | Comment -> Some comment
-  | Operator -> Some operator
-  | Identifier | Raw_text | Script_body -> None
-;;
+open Source_ink
 
 let classified_color : Classification.role -> Rgba.t = function
   | Module -> module_name
@@ -44,36 +22,88 @@ let classified_color : Classification.role -> Rgba.t = function
   | Variant -> variant
 ;;
 
-type span =
-  { start : int
-  ; stop : int
-  ; foreground : Rgba.t
-  }
+module Display = Language_highlighting.Highlight_snapshot
 
-let coalesce input ~get ~limit =
-  let rec collect count reversed = function
-    | [] -> Some (List.rev reversed)
-    | item :: rest ->
-      (match get item, reversed with
-       | None, _ -> collect count reversed rest
-       | Some span, prior :: tail
-         when span.start = prior.stop && Rgba.equal span.foreground prior.foreground ->
-         collect count ({ prior with stop = span.stop } :: tail) rest
-       | Some _, _ when count = limit -> None
-       | Some span, _ -> collect (count + 1) (span :: reversed) rest)
+let hover_limit = A.Analysis.Limits.max_display_bytes
+let hover_span_limit = Gpuio.Editor_information.Hover.max_spans
+
+let display_source =
+  Chatml_source.Id.create ~package_namespace:"studio-display" ~relative_path:"type.chatml"
+  |> Or_error.ok_exn
+;;
+
+let display_limits =
+  Display.Limits.create
+    ~max_source_bytes:hover_limit
+    ~max_identity_bytes:64
+    ~max_spans:hover_span_limit
+    ~max_issues:8
+    ~max_work_units:(hover_limit * 16)
+    ~max_nesting:32
+  |> Or_error.ok_exn
+;;
+
+let hover_content ~type_text ~provenance =
+  let text = type_text ^ "\n" ^ provenance in
+  let open Result.Let_syntax in
+  (* The scanner supplies paint hints for the rendered type. Its artificial identity
+     never enters analysis, assistance or source navigation. *)
+  let%bind source =
+    Chatml_source.create
+      display_source
+      ~contents:type_text
+      ~expected_digest:None
+      ~max_bytes:(Some hover_limit)
+      ~checkpoint:ignore
   in
-  collect 0 [] input
+  let%bind display =
+    Display.scan_chatml source ~limits:display_limits ~checkpoint:ignore
+    |> Result.map_error ~f:(fun error ->
+      Error.create "Could not highlight the displayed type" error Display.Error.sexp_of_t)
+  in
+  let bounds span =
+    let range = Display.Span.range span in
+    Display.Range.start_byte range, Display.Range.end_byte range
+  in
+  let spelling span =
+    let start, stop = bounds span in
+    String.sub type_text ~pos:start ~len:(stop - start)
+  in
+  let rec paint reversed = function
+    | [] -> Ok (List.rev reversed)
+    | span :: rest ->
+      let foreground =
+        match Display.Span.role span with
+        | Identifier when String.equal (spelling span) "mu" -> Some keyword
+        | Identifier
+          when List.hd rest
+               |> Option.exists ~f:(fun span -> String.equal (spelling span) ":") ->
+          Some member
+        | Identifier | Type_variable -> Some type_label
+        | Keyword -> Some keyword
+        | Variant_tag | Boolean_literal -> Some variant
+        | Punctuation -> Some punctuation
+        | Operator -> Some operator
+        | _ -> None
+      in
+      (match foreground with
+       | None -> paint reversed rest
+       | Some foreground ->
+         let start_byte, end_byte = bounds span in
+         let%bind colored =
+           Gpuio.Text_content.Span.create
+             ~start_byte
+             ~end_byte
+             ~foreground:(Rgba.to_color foreground)
+         in
+         paint (colored :: reversed) rest)
+  in
+  let%bind spans = paint [] (Display.spans display) in
+  Gpuio.Text_content.create ~spans text
 ;;
 
 let paint spans ~partial =
-  let make { start; stop; foreground } =
-    Native.Highlight.Span.create ~byte_start:start ~byte_end:stop ~foreground
-  in
-  match
-    List.map spans ~f:make
-    |> Or_error.combine_errors
-    |> Result.bind ~f:Native.Highlight.Spans.create
-  with
+  match native_spans spans with
   | Ok spans -> Colored { spans; partial }
   | Error _ -> Unavailable
 ;;

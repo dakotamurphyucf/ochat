@@ -248,8 +248,8 @@ let scan_detail scan =
 
 let highlight_note receipt =
   match Analysis.highlights receipt, Analysis.classified_highlights receipt with
-  | Plain_at_limit, _ -> " · Plain text at highlight limit"
-  | Unavailable, _ -> " · Lexical highlighting unavailable"
+  | Plain_at_limit, _ -> " · Full-file highlighting exceeded the limit"
+  | Unavailable, _ -> " · Full-file lexical highlighting unavailable"
   | Colored { partial = true; _ }, _
   | _, Some (Colored { partial = true; _ } | Plain_at_limit | Unavailable) ->
     " · Partial highlighting"
@@ -262,7 +262,7 @@ let describe state ~actions ~compact resources =
   | Updating -> info "Draft analysis" "Updating analysis…"
   | Refreshing -> info "Draft analysis" "Refreshing stale evidence…"
   | Unavailable { code = Resource_limit; _ } ->
-    info "Analysis limit reached" "Plain text · No current highlighting or diagnostics"
+    info "Analysis limit reached" "No current host diagnostics or full-file highlighting"
   | Unavailable error -> info "Host analysis unavailable" (describe_error error)
   | Ready receipt ->
     let result = Analysis.result receipt in

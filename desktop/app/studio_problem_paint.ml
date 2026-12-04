@@ -31,14 +31,14 @@ let await request =
 
 let document (editor : Analysis.editor) = Tab.document editor.tab
 
-let read (editor : Analysis.editor) ~exact =
+let read (editor : Analysis.editor) =
   Result.ok (await (Native.read (document editor)))
   |> Option.filter ~f:(fun snapshot ->
     let value = Native.Snapshot.value snapshot in
     Option.exists
       (Value.Snapshot.attachment value)
       ~f:(Value.Attachment.equal editor.attachment)
-    && ((not exact) || Value.Guard.equal (Value.Snapshot.guard value) editor.guard)
+    && Value.Guard.equal (Value.Snapshot.guard value) editor.guard
     && Option.is_none (Value.Snapshot.composition value))
 ;;
 
@@ -48,13 +48,14 @@ let replace_layer editor snapshot ~layer ~spans =
      : (_, _) result)
 ;;
 
-let clear editor ~current =
-  match read editor ~exact:false with
+let same_placement (a : Analysis.editor) (b : Analysis.editor) =
+  Value.Attachment.equal a.attachment b.attachment && Value.Guard.equal a.guard b.guard
+;;
+
+let clear_semantic editor ~current =
+  match read editor with
   | Some snapshot when current () ->
-    if current ()
-    then replace_layer editor snapshot ~layer:Lexical ~spans:Value.Highlight.Spans.empty;
-    if current ()
-    then replace_layer editor snapshot ~layer:Semantic ~spans:Value.Highlight.Spans.empty
+    replace_layer editor snapshot ~layer:Semantic ~spans:Value.Highlight.Spans.empty
   | _ -> ()
 ;;
 
@@ -98,25 +99,25 @@ let diagnostic_batch (result : Service.t) =
   |> Option.value ~default:Diagnostic.Batch.empty
 ;;
 
-let paint t receipt ~current =
-  let result = Analysis.result receipt in
+let paint t receipt editor ~current =
   let current () = current () && Analysis.is_current t.analysis receipt in
-  match Analysis.editor receipt result.source with
-  | Some editor when current () ->
-    (match read editor ~exact:true with
-     | Some snapshot when current () ->
-       t.previous <- Some editor;
-       let paint layer = function
-         | Analysis.Highlights.Colored { spans; _ } when current () ->
-           replace_layer editor snapshot ~layer ~spans
-         | Colored _ | Unavailable | Plain_at_limit -> ()
-       in
-       (match Analysis.highlights receipt with
-        | Plain_at_limit -> ()
-        | (Colored _ | Unavailable) as lexical ->
-          paint Lexical lexical;
-          Option.iter (Analysis.classified_highlights receipt) ~f:(paint Semantic))
-     | _ -> ())
+  match read editor with
+  | Some snapshot when current () ->
+    (match Analysis.highlights receipt with
+     | Colored { spans; _ } -> replace_layer editor snapshot ~layer:Lexical ~spans
+     | Plain_at_limit | Unavailable -> ());
+    if current ()
+    then (
+      match Analysis.classified_highlights receipt with
+      | Some (Colored { spans; _ }) ->
+        (* Track the write before it can yield. A superseding update owns cleanup. *)
+        t.previous <- Some editor;
+        replace_layer editor snapshot ~layer:Semantic ~spans
+      | Some (Unavailable | Plain_at_limit) | None ->
+        if Option.is_some t.previous
+        then (
+          replace_layer editor snapshot ~layer:Semantic ~spans:Value.Highlight.Spans.empty;
+          if current () then t.previous <- None))
   | _ -> ()
 ;;
 
@@ -127,11 +128,20 @@ let update t wanted =
     let serial = t.serial in
     let current () = Int64.equal serial t.serial in
     let f () =
-      Option.iter t.previous ~f:(fun editor -> clear editor ~current);
+      let next =
+        Option.bind wanted ~f:(fun receipt ->
+          Option.map
+            (Analysis.editor receipt (Analysis.result receipt).source)
+            ~f:(fun editor -> receipt, editor))
+      in
+      (match t.previous, next with
+       | Some old, Some (_, editor) when same_placement old editor -> ()
+       | Some old, _ ->
+         clear_semantic old ~current;
+         if current () then t.previous <- None
+       | None, _ -> ());
       if current ()
-      then (
-        t.previous <- None;
-        Option.iter wanted ~f:(fun receipt -> paint t receipt ~current))
+      then Option.iter next ~f:(fun (receipt, editor) -> paint t receipt editor ~current)
     in
     t.pending
     <- Scope.start (Gpuio_eio.App.Window.scope t.window) ~f ~on_result:(fun _ ->
