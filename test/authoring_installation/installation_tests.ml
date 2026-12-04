@@ -699,6 +699,14 @@ let%expect_test
 let%expect_test
     "upload-only daemon advertises only bundle handlers and no position encoding"
   =
+  let module Features = P.Authoring.Features in
+  let without_handlers =
+    [ Features.core
+    ; Features.semantic
+    ; Features.binding_navigation
+    ; Features.diagnostic_repairs
+    ]
+  in
   let upload =
     S.Authoring_installation.Host_policy.Upload.create
       ~limits:(upload_limits ())
@@ -719,25 +727,16 @@ let%expect_test
   with_daemon
     ~options:
       { S.Daemon.default_options with
-        startup_mode = Operator_only
+        startup_mode = On_demand
       ; authoring = Some policy
+      ; features = without_handlers
       }
     (fun _ _ _ daemon ->
        let _, transport = connect daemon in
-       let response =
-         initialize transport [ P.Authoring.Features.core; P.Authoring.Features.bundle ]
-       in
-       assert (
-         not
-           (List.mem
-              response.enabled_features
-              P.Authoring.Features.core
-              ~equal:String.equal));
-       assert (
-         List.mem
-           response.enabled_features
-           P.Authoring.Features.bundle
-           ~equal:String.equal);
+       let response = initialize transport (Features.bundle :: without_handlers) in
+       let selected = List.mem response.enabled_features ~equal:String.equal in
+       [%test_eq: string list] (List.filter without_handlers ~f:selected) [];
+       assert (selected Features.bundle);
        let capability =
          match authoring transport P.Authoring.Wire.Request.Capabilities |> ok with
          | Capabilities value -> value

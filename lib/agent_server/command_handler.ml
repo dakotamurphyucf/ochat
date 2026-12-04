@@ -154,14 +154,18 @@ let create
           |> Time_ns.of_span_since_epoch
           |> Agent_protocol.Timestamp.of_time_ns))
   in
+  let module Authoring_features = Agent_protocol.Authoring.Features in
+  let semantic_extensions =
+    [ Authoring_features.binding_navigation; Authoring_features.diagnostic_repairs ]
+  in
   let authoring_features =
-    [ Agent_protocol.Authoring.Features.core
-    ; Agent_protocol.Authoring.Features.bundle
-    ; Agent_protocol.Authoring.Features.semantic
-    ; Agent_protocol.Authoring.Features.binding_navigation
-    ; Agent_protocol.Authoring.Features.lexical
-    ; Agent_protocol.Authoring.Features.assistance
+    [ Authoring_features.core
+    ; Authoring_features.bundle
+    ; Authoring_features.semantic
+    ; Authoring_features.lexical
+    ; Authoring_features.assistance
     ]
+    @ semantic_extensions
   in
   let installed_authoring =
     Option.value_map authoring ~default:[] ~f:Authoring_installation.available_features
@@ -221,14 +225,13 @@ let create
       in
       let selected feature = List.mem requested feature ~equal:String.equal in
       let requested =
-        if selected Agent_protocol.Authoring.Features.core
-        then
-          List.filter requested ~f:(fun feature ->
-            (not (String.equal feature Agent_protocol.Authoring.Features.binding_navigation))
-            || selected Agent_protocol.Authoring.Features.semantic)
+        if not (selected Authoring_features.core)
+        then List.filter requested ~f:(String.equal Authoring_features.bundle)
+        else if selected Authoring_features.semantic
+        then requested
         else
           List.filter requested ~f:(fun feature ->
-            String.equal feature Agent_protocol.Authoring.Features.bundle)
+            not (List.mem semantic_extensions feature ~equal:String.equal))
       in
       let bounded_history =
         List.mem

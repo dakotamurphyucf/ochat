@@ -294,6 +294,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
   let module Daemon = Agent_server.Daemon in
   let module Policy = Agent_server.Authoring_installation.Host_policy in
   let module Client = Agent_client.Authoring in
+  let module Features = P.Authoring.Features in
   let compiled = "let main input = let ignored = Imported.value in Task.pure(input)" in
   let authored =
     String.substr_replace_first compiled ~pattern:"main input" ~with_:"main inRAW|put|RAW"
@@ -310,14 +311,11 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
           ~original_actor:_ ~actor:_ ~current:_ ~parsed:_ ~declaration:_ ~metadata:_ ->
         Option.some_if !allowed selected)
   in
-  let qualify connection ~navigation_selected =
-    let core_and_semantic =
-      [ P.Authoring.Features.core; P.Authoring.Features.semantic ]
-    in
-    let navigation = P.Authoring.Features.binding_navigation in
-    let features =
-      if navigation_selected then navigation :: core_and_semantic else core_and_semantic
-    in
+  let semantic_extensions =
+    [ Features.binding_navigation; Features.diagnostic_repairs ]
+  in
+  let core_and_semantic = [ Features.core; Features.semantic ] in
+  let initialize connection ~features ~expected =
     let initialized =
       Agent_client.Session_handle.initialize_with_features
         connection
@@ -327,8 +325,17 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
       |> Support.protocol_ok
     in
     let has_feature = List.mem initialized.enabled_features ~equal:String.equal in
-    assert (List.for_all core_and_semantic ~f:has_feature);
-    [%test_eq: bool] (has_feature navigation) navigation_selected;
+    [%test_eq: string list]
+      (List.filter (core_and_semantic @ semantic_extensions) ~f:has_feature)
+      expected
+  in
+  let qualify connection ~navigation_selected =
+    let features =
+      if navigation_selected
+      then core_and_semantic @ semantic_extensions
+      else core_and_semantic
+    in
+    initialize connection ~features ~expected:features;
     let client = Client.create connection |> Support.protocol_ok in
     let context =
       P.Authoring.Context.Open_request.create_supplied_document
@@ -499,11 +506,20 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
               let principal =
                 Support.principal_with_scopes "pri_authoring_navigation" P.Scope.Set.empty
               in
-              List.iter [ false; true ] ~f:(fun navigation_selected ->
+              let with_connection f =
                 let connection = Support.connection daemon principal in
                 Exn.protect
                   ~finally:(fun () -> Agent_client.Connection.close connection)
-                  ~f:(fun () -> qualify connection ~navigation_selected))))));
+                  ~f:(fun () -> f connection)
+              in
+              with_connection (fun connection ->
+                initialize
+                  connection
+                  ~features:(Features.core :: semantic_extensions)
+                  ~expected:[ Features.core ]);
+              List.iter [ false; true ] ~f:(fun navigation_selected ->
+                with_connection (fun connection ->
+                  qualify connection ~navigation_selected))))));
   [%expect
     {|
     unselected navigation was unavailable; References worked
