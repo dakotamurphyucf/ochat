@@ -1,6 +1,8 @@
 """Package inputs and host observations for the installed authoring journey."""
 
+from base64 import b64decode
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -11,6 +13,21 @@ from qualification import (
     AUTHORING_WORKFLOW, BRIDGE, FIXTURE_CLI, PINS, SESSION_FIXTURE, digest, source_identity,
     verified_fixture, verified_sdk,
 )
+from smoke import wait
+import studio_publication as publication
+
+HOST = "Authoring build host"
+NAME = "Review the authoring fixture"
+PRINCIPAL = "pri_named_fixture"
+CONTEXT_OPEN = "authoring.context.open"
+HOST_READ = "authoring.host.read"
+SOURCE_READ = "authoring.source.read"
+SCRIPT_ANALYSIS = "authoring.analysis"
+QUERY = "authoring.query"
+TRACE_PAGE = "developer.trace.page"
+EXTERNAL_SCRIPT = "external-authoring.chatml"
+SCRIPT_ENVIRONMENTS = {"embedded": "embedded-review", "external": "external-review"}
+TASK_RECEIPTS = ("developer.repl.task.submit", "developer.repl.task.await_terminal")
 
 
 @dataclass(frozen=True)
@@ -133,6 +150,256 @@ class SessionPins:
     def checkpoint(self):
         with self._lock:
             return len(self._readbacks)
+
+
+class AuthoringWire:
+    """Record only bounded identities from the fixture's actual authenticated responses."""
+
+    def __init__(self, *, lose_begin):
+        self.pins = SessionPins(NAME)
+        self._lost_method = publication.BEGIN if lose_begin else publication.COMMIT
+        self.publication = publication.PublicationFault(self._lost_method)
+        self._lock = Lock()
+        self._reports = []
+
+    def response(self, request, encoded):
+        self.pins.response(request, encoded)
+        method = request.get("method", "")
+        params = request.get("params", {})
+        bundle_methods = (publication.BEGIN, publication.READ_BEGIN, publication.COMMIT,
+                          publication.STATUS)
+        observed = (*bundle_methods, CONTEXT_OPEN, HOST_READ, SOURCE_READ, SCRIPT_ANALYSIS,
+                    QUERY, TRACE_PAGE, *TASK_RECEIPTS)
+        if method in observed:
+            reply = json.loads(encoded)
+            result = reply.get("result") or {}
+            if method in bundle_methods:
+                report = {"upload": result.get("upload_id"),
+                          "requestedUpload": params.get("upload_id"),
+                          "owner": result.get("owner"),
+                          "key": params.get("idempotency_key"),
+                          "acknowledgedKey": result.get("idempotency_key"),
+                          "error": (reply.get("error") or {}).get("code")}
+                if method in (publication.BEGIN, publication.READ_BEGIN) and result:
+                    report["manifest"] = result["manifest_fingerprint"]
+                if method == publication.BEGIN and result:
+                    manifest_members = params["manifest"]["members"]
+                    report["members"] = {member["id"]["member"]: member["digest"]
+                                         for member in manifest_members}
+                    if len(report["members"]) != len(manifest_members):
+                        raise RuntimeError("The authoring fixture manifest has duplicate paths")
+                if method == publication.STATUS and result:
+                    report["published"] = result["state"].get("receipt")
+                elif method == publication.COMMIT and result:
+                    report["published"] = result["outcome"].get("receipt")
+            elif method == CONTEXT_OPEN and result:
+                report = {"context": result["id"], "origin": result["origin"], "host": result["host"],
+                          "environment": (result["basis"].get("selection") or {}).get("environment")}
+            elif method in (HOST_READ, SOURCE_READ) and result:
+                source = result["source"]
+                body = b64decode(result["contents_base64"], validate=True)
+                assert sha256(body).hexdigest() == source["digest"]
+                report = {"source": source["id"], "digest": source["digest"], "bytes": len(body)}
+                if method == HOST_READ:
+                    assert (result["root"], result["member"]) == (params["root"], params["member"])
+                    report["member"] = result["member"]
+                else:
+                    assert result["context"] == params["context"]
+                    assert source["id"] == params["source_id"]
+                    report["context"] = result["context"]
+            elif method == SCRIPT_ANALYSIS:
+                if params.get("target", {}).get("kind") != "selected_script" or result.get("status") != "complete":
+                    return encoded
+                capture = result["capture"]
+                target = capture["target"]
+                assert target["kind"] == "selected_script" and target["script_id"] == params["target"]["script_id"]
+                report = {"script": target["script_id"], "environment": capture["environment"],
+                          "fingerprint": capture["input_fingerprint"],
+                          "documentDigest": target["document_source"]["digest"],
+                          "source": target["selected_script_source"]["id"],
+                          "sourceDigest": target["selected_script_source"]["digest"]}
+            elif method == QUERY:
+                kind = params.get("kind", {})
+                if (kind.get("kind"), kind.get("coordinates")) != ("navigate", "compiled_source") or not result:
+                    return encoded
+                evidence = params["evidence"]
+                if evidence["kind"] != "certified":
+                    return encoded
+                capture = evidence["capture"]
+                if capture["target"]["kind"] != "selected_script":
+                    return encoded
+                assert result["request"] == params
+                navigation = result["payload"]["result"]
+                report = {"script": capture["target"]["script_id"], "environment": capture["environment"],
+                          "fingerprint": capture["input_fingerprint"],
+                          "offset": params["byte_offset"], "purpose": kind["purpose"],
+                          "source": params["source"],
+                          "sites": navigation["page"]["items"] if navigation["status"] == "available" else []}
+            elif method in TASK_RECEIPTS and result:
+                report = {"command": result["command_id"], "key": result["key"],
+                          "run": result["owner"]["run_id"],
+                          "submission": result["request_fingerprint"]}
+            elif method == TRACE_PAGE and result.get("kind") == "retained":
+                page = result["page"]
+                if page["locator"] != params.get("locator"):
+                    raise RuntimeError("The host trace changed the selected locator")
+                report = {"locator": page["locator"], "header": page["header"],
+                          "state": page["state"], "lastSequence": page["last_sequence"],
+                          "sites": [row["site"] for row in page["events"] if "site" in row]}
+            else:
+                return encoded
+            with self._lock:
+                self._reports.append((method, report))
+            if method == publication.BEGIN and report["error"] == "permission_denied":
+                return encoded
+        return self.publication.response(request, encoded)
+
+    def reports(self, method):
+        with self._lock:
+            return [report for observed, report in self._reports if observed == method]
+
+    def checkpoints(self):
+        with self._lock:
+            return [{"method": method, **report} for method, report in self._reports]
+
+    def rejected_upload(self):
+        denied, = self.reports(publication.BEGIN)
+        assert denied["error"] == "permission_denied" and denied["upload"] is None, denied
+        assert not self.reports(publication.COMMIT)
+        return denied
+
+    def verified_publication(self, *, server, members):
+        begun = [row for row in self.reports(publication.BEGIN) if row["upload"]]
+        commit, = self.reports(publication.COMMIT)
+        owner = {"host": server, "principal": PRINCIPAL}
+        lost_begin = self._lost_method == publication.BEGIN
+        assert len(begun) == (2 if lost_begin else 1)
+        assert all(row["owner"] == owner and row["members"] == members for row in begun)
+        assert all(row["manifest"] == begun[0]["manifest"] and row["key"] == row["acknowledgedKey"]
+                   for row in begun)
+        active = begun[-1]
+        assert commit["owner"] == owner and commit["acknowledgedKey"] == commit["key"]
+        assert active["key"] and commit["key"] and active["key"] != commit["key"]
+        assert active["upload"] == commit["requestedUpload"] == commit["upload"]
+        read_begins = self.reports(publication.READ_BEGIN)
+        if lost_begin:
+            readback, = read_begins
+            original = begun[0]
+            assert readback["owner"] == owner
+            assert readback["key"] == readback["acknowledgedKey"] == original["key"] != active["key"]
+            assert readback["manifest"] == original["manifest"]
+            assert readback["upload"] == original["upload"] != active["upload"]
+        else:
+            assert not read_begins
+        statuses = self.reports(publication.STATUS)
+        assert statuses and all(
+            row["requestedUpload"] == row["upload"] and row["owner"] == owner
+            and row["upload"] in {item["upload"] for item in begun} for row in statuses)
+        receipts = [row["published"] for row in statuses if row["published"]]
+        assert lost_begin or receipts, "The original Commit did not settle through Status"
+        if commit["published"]:
+            receipts.append(commit["published"])
+        assert receipts and all(row == receipts[0] for row in receipts)
+        receipt = receipts[0]
+        assert (receipt["owner"], receipt["upload_id"], receipt["manifest_fingerprint"]) == (
+            owner, active["upload"], active["manifest"]
+        )
+        bundle = receipt["bundle_id"]
+        assert any(row["origin"] == {"kind": "uploaded_project", "bundle": bundle}
+                   and row["host"] == server for row in self.reports(CONTEXT_OPEN))
+        dropped, = [row for row in self.publication.events if row["lostReply"]]
+        expected_lost_key = begun[0]["key"] if lost_begin else commit["key"]
+        assert (dropped["method"], dropped["key"]) == (self._lost_method, expected_lost_key)
+        return {"bundle": bundle, "upload": active["upload"], "manifest": active["manifest"],
+                "lostMethod": self._lost_method, "originalKey": expected_lost_key,
+                "originalUpload": begun[0]["upload"], "statusReads": len(statuses), "owner": owner}
+
+    def named_source(self, *, server, document, digest):
+        reads = [report for report in self.reports(HOST_READ) if report["member"] == document]
+        assert reads and all(report["digest"] == digest for report in reads)
+        contexts = [report for report in self.reports(CONTEXT_OPEN)
+                    if report["origin"]["kind"] == "host_project"
+                    and report["origin"]["project_member"] == publication.PROJECT]
+        assert contexts and all(report["host"] == server and report["environment"] == "default"
+                                and report["origin"]["selection"]["entry"] == "main"
+                                for report in contexts)
+        return {"document": reads[-1], "project": contexts[-1]}
+
+    def selected_script(self, script, *, document_digest):
+        matches = [report for report in self.reports(SCRIPT_ANALYSIS)
+                   if report["script"] == script and report["documentDigest"] == document_digest]
+        assert matches and all(report == matches[0] for report in matches)
+        selected = matches[-1]
+        assert selected["environment"] == SCRIPT_ENVIRONMENTS[script]
+        return selected
+
+    def external_definition(self, script, *, call, start, end):
+        assert script["script"] == "external" and script["source"]["member"] == EXTERNAL_SCRIPT
+        queries = [report for report in self.reports(QUERY)
+                   if (report["script"], report["environment"], report["fingerprint"], report["offset"],
+                       report["purpose"]) == ("external", script["environment"], script["fingerprint"],
+                                              call, "declaration")]
+        assert queries and all(row == queries[0] for row in queries)
+        query = queries[-1]
+        assert query["source"]["id"] == script["source"]
+        assert query["source"]["digest"] == script["sourceDigest"]
+        site, = query["sites"]
+        assert site["projection"] == {"kind": "external_origin", "member": EXTERNAL_SCRIPT,
+                                       "body_digest": script["sourceDigest"],
+                                       "start_byte": start, "end_byte": end}, site
+        return query
+
+    def trace(self, kind, label):
+        locator_kind = {"Fixture": "command", "Statement": "repl_statement", "Task": "repl_task"}[kind]
+        traces = [row for row in self.reports(TRACE_PAGE)
+                  if row["locator"]["kind"] == locator_kind]
+        assert traces and all(row["locator"] == traces[0]["locator"] for row in traces)
+        row = traces[-1]
+        assert row["state"]["kind"] == "complete", row["state"]
+        assert row["state"]["terminal"]["disposition"]["kind"] == "succeeded"
+        if kind == "Statement":
+            key = row["locator"]["key"].encode("utf-8")
+            assert label.startswith(sha256(key).hexdigest()[:8] + " · Statement · ")
+        if kind == "Task":
+            submitted, = self.reports(TASK_RECEIPTS[0])
+            lookup = row["locator"]["lookup"]
+            assert (lookup["run_id"], lookup["key"]) == (submitted["run"], submitted["key"])
+            assert row["header"]["submission_fingerprint"] == submitted["submission"]
+            assert all(receipt == submitted for receipt in self.reports(TASK_RECEIPTS[1]))
+            assert label.startswith(sha256(submitted["command"].encode()).hexdigest()[:8] + " · Task · ")
+        return row
+
+
+def profile_identity(home, server, endpoint):
+    path = home / ".ochat/desktop/runtime-hosts.json"
+    if not path.is_file():
+        return None
+    profile, = json.loads(path.read_text())["payload"]["profiles"]
+    assert (profile["server"], profile["principal"], profile["authentication_kind"]) == (
+        server, PRINCIPAL, "synthetic.bearer"
+    )
+    descriptor = profile["descriptor"]["payload"]
+    assert (descriptor["name"], descriptor["endpoint"]) == (HOST, endpoint)
+    assert profile["approval"]
+    return profile["approval"]
+
+
+def terminal(path, pin, control, child, *, name="authoring-terminal.json"):
+    report = path / "authoring-terminal.json"
+    saved = path / name
+    assert not report.exists() and not saved.exists()
+    control("read-terminal")
+    wait(report.is_file, "the host's independent authoring terminal record", child)
+    data = json.loads(report.read_text())
+    report.rename(saved)
+    summary = data["session"]
+    assert SessionPin.of_summary(summary) == pin
+    assert summary["observed_state"]["type"] == "idle" and "active_operation" not in summary
+    events = data["events"]
+    assert all(event["session_id"] == pin.session for event in events)
+    assert all(int(a["sequence"]) < int(b["sequence"]) for a, b in zip(events, events[1:]))
+    assert int(events[-1]["sequence"]) <= int(summary["latest_event_sequence"])
+    return data
 
 
 def main():

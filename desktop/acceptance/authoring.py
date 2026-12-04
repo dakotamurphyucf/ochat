@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Qualify the installed local and authenticated named Studio workflow."""
+
+import argparse
+from contextlib import ExitStack
+from dataclasses import asdict
+from functools import partial
+from pathlib import Path
+import platform
+import re
+import sys
+
+from authoring_fixture import (
+    AuthoringWire, Candidate, EXTERNAL_SCRIPT, HOST, NAME, PRINCIPAL, SCRIPT_ENVIRONMENTS,
+    profile_identity, terminal,
+)
+import authoring_stages as stages
+from borrowed_conversation import write_credential
+from conversation_input import provider_requests, request_users
+import library
+from loopback_link import interruptible_link
+from qualification import BINARY, PINS, check_host, digest, extract, write_json
+import runtime_hosts
+from send_receipt_relay import fault_link
+import session
+from smoke import TITLE, wait
+import studio_analysis as analysis
+import studio_assistance as assistance
+import studio_files as files
+import studio_publication as publication
+import studio_repl
+import studio_workspace as studio
+
+SIZES = ((1280, 800), (390, 760))
+
+
+def scenario(mac, child, output, width, workspace, *, runtime, online, wire, endpoint):
+    from test_canvas import screenshot
+
+    daemon_root, server, control, allow_upload = runtime
+    local = stages.local_edits(mac, child, output, width, workspace)
+    write_json(output / "local-source.json", local)
+    credential = output / "authoring.token"
+    write_credential(credential, "fixture-daemon-authoring")
+    try:
+        publication.create_named_session(mac, child, credential, endpoint, host=HOST, name=NAME)
+        approval = wait(lambda: profile_identity(output / "home", server, endpoint),
+                        "the saved named Studio authority", child)
+        pin = wire.pins.initial()
+        assert pin.principal == PRINCIPAL
+        before_turns, turns = stages.named_turns(mac, child, output, daemon_root, pin, control)
+        checkpoint = wire.pins.checkpoint()
+        source = stages.named_sources(mac, child, output, width, daemon_root, pin, wire)
+        source["hostRead"] = wire.named_source(server=server, document=source["hostDocument"],
+                                               digest=source["hostDocumentSha256"])
+        copy, saved = stages.save_named_copy(mac, child, output, width, daemon_root)
+        write_json(output / "named-source.json", {"source": source, "copy": saved, "pin": asdict(pin)})
+
+        denied = None
+        if width <= 510:
+            files.editor_text(mac, publication.NEWER)
+            studio.expect_editor(mac, child, publication.NEWER)
+            publication.review_publish(mac, child)
+            library.press(mac, child, "Publish revision")
+            wait(lambda: session.transcript_contains(mac, "Publication refused")
+                 and session.transcript_contains(mac, "did not authorize this publication step"),
+                 "the actual narrow named grant refuses upload", child)
+            denied = wire.rejected_upload()
+            studio.expect_editor(mac, child, publication.NEWER)
+            assert (copy / publication.ROOT).read_text() == publication.EDITED_ROOT
+            assert not session.enabled_button(mac, "Open published bundle")
+            screenshot(mac, output / "upload-denied.png", title=TITLE)
+            library.press(mac, child, "Dismiss")
+            online(False)
+            library.press(mac, child, f"Back to {NAME}")
+            control = allow_upload()
+            stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=False)
+            assert profile_identity(output / "home", server, endpoint) == approval
+            studio.enter_studio(mac, child, NAME, expect_pinned_fallback=False)
+            studio.expect_editor(mac, child, publication.NEWER)
+
+        publication.publish(mac, child, output, screenshot, wire.publication,
+                            lose_begin=width <= 510, allow_rebind=None, host=HOST)
+        published = wire.verified_publication(server=server, members=saved["savedMembers"])
+        assert all(digest(daemon_root / "project" / member) == sha
+                   for member, sha in saved["originalMembers"].items())
+        assert all(digest(copy / member) == sha for member, sha in saved["savedMembers"].items())
+        studio.expect_editor(mac, child, publication.NEWER)
+        write_json(output / "publication.json", {"published": published, "denied": denied})
+        runs = stages.verify_published_runs(mac, child, output, copy, wire)
+        write_json(output / "testing.json", runs)
+        repl = studio_repl.exercise(
+            mac, child, output, width, source=publication.NEWER, trace_receipt=wire.trace)
+        assert all(trace["capturePrefix"] == runs["basis"][:8] for trace in repl["traces"].values())
+        statement = repl["traces"]["Statement"]["hostReceipt"]["locator"]
+        assert {key: statement[key] for key in ("instance", "epoch")} == repl["identity"]
+        library.press(mac, child, "Close REPL")
+        wait(lambda: session.enabled_button(mac, "Create REPL")
+             and not studio_repl.instance(mac), "the original REPL closed", child)
+
+        library.press(mac, child, f"Back to {NAME}")
+        wait(lambda: session.field_equals(mac, "Message", "AXTextArea", stages.DRAFT)
+             and session.transcript_contains(mac, stages.LATEST),
+             "the original Conversation and its unsubmitted draft", child)
+        stages.assert_known_pin(mac, child, pin)
+        stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=True)
+        wire.pins.unchanged_after(checkpoint)
+        assert profile_identity(output / "home", server, endpoint) == approval
+        after_turns = terminal(daemon_root, pin, control, child, name="authoring-terminal-after.json")
+        assert after_turns["events"] == before_turns["events"], "Authoring altered the original operations"
+        assert set(provider_requests(daemon_root)) == {"provider-request-1", "provider-request-2"}
+        for provider in provider_requests(daemon_root).values():
+            assert stages.DRAFT not in list(request_users(provider)), "The private draft reached inference"
+        return {"local": local, "namedSource": source, "workingCopy": saved,
+                "uploadDenied": denied, "publication": published, "testing": runs, "repl": repl,
+                "sessionPin": asdict(pin), "server": server, "approval": approval,
+                "originalTurns": turns, "reconnected": asdict(pin),
+                "terminalCursor": after_turns["session"]["latest_event_sequence"]}
+    finally:
+        credential.unlink(missing_ok=True)
+
+
+def drive(binary, output, dimensions, candidate):
+    name = "x".join(map(str, dimensions))
+    compact = dimensions[0] <= 510
+    daemon_root = output / f"daemon-{name}"
+    allowed_mode = "--serve-studio-authoring"
+    first_mode = "--serve-studio-authoring-denied-upload" if compact else allowed_mode
+    wire = AuthoringWire(lose_begin=compact)
+    with ExitStack() as resources:
+        endpoint, server, control = resources.enter_context(
+            runtime_hosts.daemon(candidate.runtime, daemon_root, mode=first_mode))
+
+        def allow_upload():
+            nonlocal endpoint
+            control()
+            endpoint, next_server, next_control = resources.enter_context(
+                runtime_hosts.daemon(candidate.runtime, daemon_root, mode=allowed_mode, resume=True))
+            assert next_server == server, "The original named runtime changed identity"
+            return next_control
+
+        relay, _ = resources.enter_context(fault_link(lambda: endpoint, faults=wire))
+        named_endpoint, online = resources.enter_context(interruptible_link(relay))
+        local_endpoint, arrivals = resources.enter_context(session.serving())
+        perform = partial(scenario, runtime=(daemon_root, server, control, allow_upload),
+                          online=online, wire=wire, endpoint=named_endpoint)
+        try:
+            result = analysis.drive(
+                binary, output / name, dimensions, local_endpoint, arrivals, cli=candidate.cli,
+                prepare_fixture=assistance.fixture, exercise_studio=perform,
+                finish=stages.quit_confirmed)
+        finally:
+            if (output / name).is_dir():
+                write_json(output / name / "named-wire.json", wire.checkpoints())
+        result["normalExit"] = True
+        return result
+
+
+def validate_journeys(results):
+    assert [row["requested"] for row in results] == list(SIZES)
+    for row in results:
+        wide = row["requested"][0] > 510
+        assert row["normalExit"] and row["provider_calls"] == 0
+        assert all(abs(a - b) <= 2 for a, b in zip(row["requested"], row["actual"]))
+        seen = row["native_interactions"]
+        assert seen["local"]["reobserved"] and seen["local"]["conflict"]["member"] == analysis.DOCUMENT
+        assert seen["local"]["definition"] and seen["local"]["hover"] and seen["local"]["completion"]
+        assert seen["local"]["clipboard"]["pasteUndoRedo"] and seen["local"]["matchingModulePixels"] > 0
+        if wide:
+            assert seen["local"]["ime"]["status"] == "marked text retained native ownership"
+            assert seen["local"]["documentBound"]["bytes"] == 256 * 1024 + 1
+        assert seen["namedSource"]["hostDocumentSha256"] and len(seen["workingCopy"]["savedMembers"]) == 4
+        assert seen["namedSource"]["host"] == HOST
+        assert seen["namedSource"]["projectEnvironment"] == "default"
+        assert bool(seen["uploadDenied"]) != wide
+        assert seen["publication"]["bundle"] and seen["publication"]["originalKey"]
+        assert seen["publication"]["lostMethod"] == (publication.COMMIT if wide else publication.BEGIN)
+        assert seen["sessionPin"] == seen["reconnected"]
+        assert seen["originalTurns"]["providerCalls"] == 2 and seen["terminalCursor"]
+        assert seen["testing"]["check"] != seen["testing"]["fixture"]
+        assert seen["testing"]["exactSource"]["end_byte"] > seen["testing"]["exactSource"]["start_byte"]
+        assert seen["testing"]["overlaySha256"] != seen["testing"]["exactSource"]["digest"]
+        assert set(seen["repl"]["traces"]) == {"Statement", "Task"}
+        assert set(seen["repl"]["placements"]) == {
+            "dock", "tab", "expanded", "returned-tab", "returned-dock"
+        }
+    for row in results:
+        seen = row["native_interactions"]
+        named = seen["namedSource"]
+        selections = named.get("scriptSelections")
+        external = named.get("externalNavigation")
+        if not selections or not external:
+            raise RuntimeError(
+                "The named Studio journey requires observed per-script selection and exact "
+                "external source navigation (OCH-876). Only stage evidence is available."
+            )
+        assert set(selections) == {"embedded", "external"}
+        for script, selection in selections.items():
+            assert selection["script"] == script and selection["environment"] == SCRIPT_ENVIRONMENTS[script]
+            assert selection["documentDigest"] == named["hostDocumentSha256"]
+            assert re.fullmatch(r"[0-9a-f]{64}", selection["sourceDigest"])
+        assert external["member"] == external["sourceRead"]["member"] == EXTERNAL_SCRIPT
+        assert selections["embedded"]["sourceDigest"] != selections["external"]["sourceDigest"]
+        assert (external["sourceDigest"] == selections["external"]["sourceDigest"]
+                == external["sourceRead"]["digest"])
+        assert 0 <= external["startByte"] < external["endByte"]
+        anchor, length = external["utf16Selection"]
+        assert anchor >= 0 and length > 0
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Authoring qualification requires enabled assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ("package", "output", "gpuio-scripts", "gpuio-prefix", "embedded-cli", "runtime-fixture"):
+        parser.add_argument("--" + option, type=Path, required=True)
+    args = parser.parse_args()
+    check_host()
+    candidate = Candidate.read(args.package, args.gpuio_prefix, args.embedded_cli, args.runtime_fixture)
+    sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
+    from test_agent_chat import Mac
+
+    Mac.require_accessibility()
+    output = args.output.resolve()
+    output.mkdir(mode=0o700)
+    extract(candidate.package, output / "extracted")
+    binary = output / "extracted" / BINARY
+    binary_sha = digest(binary)
+    results = []
+    for dimensions in SIZES:
+        results.append(drive(binary, output, dimensions, candidate))
+        name = "x".join(map(str, dimensions))
+        write_json(output / f"authoring-{name}.json", results[-1])
+    validate_journeys(results)
+    candidate.recheck()
+    assert digest(binary) == binary_sha
+    write_json(output / "authoring.json", {
+        **candidate.receipt_identity(), "outcome": "pass", "binarySha256": binary_sha,
+        "gpuio": PINS["gpuio"]["commit"], "macOS": platform.mac_ver()[0],
+        "architecture": platform.machine(), "results": results,
+    })
+
+
+if __name__ == "__main__":
+    main()

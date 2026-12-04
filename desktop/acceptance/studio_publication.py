@@ -104,7 +104,7 @@ def select_paired_host(mac, child, host):
          "selected the exact named Library host", child)
 
 
-def pair(mac, child, credential, endpoint, *, host=HOST, name=SESSION):
+def create_named_session(mac, child, credential, endpoint, *, host, name):
     runtime_hosts.activate(mac, child)
     runtime_hosts.pair_form(mac, child, credential, endpoint, name=host)
     library.press(mac, child, "Review pairing")
@@ -116,6 +116,10 @@ def pair(mac, child, credential, endpoint, *, host=HOST, name=SESSION):
     library.in_sidebar(mac, child, "Sessions")
     select_paired_host(mac, child, host)
     library.choose_session(mac, child, name, "restart.workspace", "restart.prompt")
+
+
+def pair(mac, child, credential, endpoint, *, host=HOST, name=SESSION):
+    create_named_session(mac, child, credential, endpoint, host=host, name=name)
     studio.enter_studio(mac, child, name)
 
 
@@ -182,7 +186,7 @@ def verify_compact_editor(mac, child):
     return height
 
 
-def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
+def review_publish(mac, child):
     if not find(mac, "Capture saved sources", "AXButton"):
         library.press(mac, child, "Toggle agent definition")
     library.press(mac, child, "Capture saved sources")
@@ -192,6 +196,10 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
         studio_files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
     library.press(mac, child, "Publish…")
     wait(lambda: session.focused(mac, "Cancel", "AXButton"), "safe Publish confirmation", child)
+
+
+def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind, *, host=HOST):
+    review_publish(mac, child)
     screenshot(mac, path / "publish-review.png", title=TITLE)
     library.press(mac, child, "Publish revision")
     wait(lambda: session.transcript_contains(mac, "Publish outcome unknown"),
@@ -241,7 +249,7 @@ def publish(mac, child, path, screenshot, faults, lose_begin, allow_rebind):
         allow_rebind()
         library.press(mac, child, "Open published bundle")
     wait(lambda: session.transcript_contains(mac, "Bundle ready"), "the checked runtime rebind", child)
-    wait(lambda: find(mac, HOST, "AXGroup"), "the rebound Studio host footer", child)
+    wait(lambda: find(mac, host, "AXGroup"), "the rebound Studio host footer", child)
     studio.expect_editor(mac, child, NEWER)
     assert find(mac, "Saved the earlier revision. Newer edits remain unsaved.", "AXStaticText")
     screenshot(mac, path / "bundle-ready.png", title=TITLE)

@@ -1,22 +1,41 @@
 """Checked source and working-copy steps for a single installed Studio run."""
 
+from hashlib import sha256
 from pathlib import Path
+from time import monotonic
+
+from authoring_fixture import EXTERNAL_SCRIPT, HOST, HOST_READ, SOURCE_READ, terminal
+from conversation_input import provider_requests, request_users
+from qualification import digest
 
 import library
 import session
+import studio_analysis as analysis
 import studio_assistance as assistance
 import studio_files as files
 import studio_publication as publication
+import studio_testing_dock as testing
 import studio_workspace as studio
-from smoke import COMMAND, TITLE, find, wait
+from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
+
+
+HISTORY = "Show the exact retained authoring history."
+CANCEL = "Hold this authoring turn for cancellation."
+DRAFT = "Retain this conversation draft through Studio and reconnect."
+LATEST = "Authoring history receipt 33."
+OLDEST = "Authoring history receipt 01."
 
 
 def local_source(mac, child, output, width, workspace, *, ime):
-    from studio_analysis import DOCUMENT
-
     assistance.open_project(mac, child, width, workspace)
+    wait(lambda: find(mac, analysis.CHECKED_EMPTY), "the exact clean Project diagnostics", child)
+    pixels = wait(
+        lambda: analysis.colored_pixels(mac, output / "local-certified-module.png",
+                                        assistance.ENTRY, "Review_policy", (139, 220, 204)),
+        "the checked module paint at its actual native source geometry", child)
     evidence = assistance.exercise_assistance(mac, child, output, width, workspace, ime=ime)
-    document = workspace / DOCUMENT
+    evidence["matchingModulePixels"] = pixels
+    document = workspace / analysis.DOCUMENT
     expected = assistance.DEPENDENCY.encode("utf-8")
     if document.read_bytes() != expected:
         raise RuntimeError("The local ChatMD source changed during analysis")
@@ -48,6 +67,7 @@ def local_conflict(mac, child, output, member, *, width, saved, draft, replaced)
     files.action(mac, child, "Restore backed-up draft")
     studio.expect_editor(mac, child, draft)
     studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    started = monotonic()
     panel_key(mac, files.CLOSE, COMMAND)
     wait(lambda: session.focused(mac, "Keep editing", "AXButton"),
          "safe focus in the real dirty-close review", child)
@@ -55,11 +75,14 @@ def local_conflict(mac, child, output, member, *, width, saved, draft, replaced)
     library.press(mac, child, "Keep draft and close")
     wait(lambda: not find(mac, f"Close {member.name}", "AXButton"),
          "detached the selected dirty tab", child)
+    close_seconds = monotonic() - started
+    started = monotonic()
     files.open_file(mac, child, member.name, narrow=width <= 510)
     studio.expect_editor(mac, child, draft)
     if member.read_bytes() != replaced.encode("utf-8"):
         raise RuntimeError("Closing the draft changed its newer disk backing")
-    return {"member": member.name, "diskBytes": member.stat().st_size}
+    return {"member": member.name, "diskBytes": member.stat().st_size,
+            "closeSeconds": round(close_seconds, 3), "reopenSeconds": round(monotonic() - started, 3)}
 
 
 def assert_known_pin(mac, child, pin):
@@ -72,30 +95,107 @@ def assert_known_pin(mac, child, pin):
         pass
 
 
-def named_sources(mac, child, output, width, daemon_root, pin):
+def selected_scripts(mac, child, output, document, external, wire):
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection, utf16
+
+    def caret(text, prefix):
+        start = text.index(prefix) + 2
+        studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+        location = utf16(text[:start])
+        with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+            selector.set(editor, location, 0)
+            selector.expect(editor, "", location, 0)
+        return len(text[:start].encode("utf-8"))
+
+    def assistance_action(label):
+        with session.retained(mac, mac.wait_find(TITLE, "Assistance")) as node:
+            mac.perform(node, "AXPress")
+        with session.retained(mac, mac.wait_find(TITLE, label)) as node:
+            mac.perform(node, "AXPress")
+
+    selector = Selection(mac)
+    contents = document.read_bytes().decode("utf-8")
+    document_digest = digest(document)
+    caret(contents, "decode(Embedded.value)")
+    assistance_action("Show symbol info")
+    wait(lambda: session.transcript_contains(mac, "Checked · embedded · embedded-review"),
+         "checked embedded script from the active ChatMD caret", child)
+    embedded = wire.selected_script("embedded", document_digest=document_digest)
+    screenshot(mac, output / "named-embedded-symbol.png", title=TITLE)
+    panel_key(mac, KEY_ESCAPE)
+
+    caret(contents, f'src="{EXTERNAL_SCRIPT}"')
+    assistance_action("Open external script")
+    external_bytes = external.read_bytes()
+    external_text = external_bytes.decode("utf-8")
+    studio.expect_editor(mac, child, external_text)
+    tab_label = f"External script {EXTERNAL_SCRIPT}"
+    assert find(mac, tab_label, studio.TAB_ROLE)
+    wait(lambda: session.transcript_contains(mac, "Read-only script · external · external-review"),
+         "the exact verified external source tab", child)
+    compiled = wire.selected_script("external", document_digest=document_digest)
+    external_sha = digest(external)
+    assert compiled["sourceDigest"] == external_sha
+    reads = [report for report in wire.reports(HOST_READ) if report["member"] == EXTERNAL_SCRIPT]
+    assert reads and all(row["digest"] == external_sha and row["bytes"] == len(external_bytes) for row in reads)
+
+    call = caret(external_text, "decode(External.value)")
+    before = external_text[:external_text.index("decode value")]
+    declaration = len(before.encode("utf-8"))
+    end = declaration + len(b"decode")
+    panel_key(mac, assistance.F12)
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        picked = selector.expect(editor, "decode", utf16(before), utf16("decode"))
+    wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE)
+         and find(mac, tab_label, studio.TAB_ROLE), "external declaration selection and focus", child)
+    query = wire.external_definition(compiled, call=call, start=declaration, end=end)
+    screenshot(mac, output / "named-external-definition.png", title=TITLE)
+    library.press(mac, child, f"Close {tab_label}")
+    studio.expect_editor(mac, child, contents)
+    return {"scriptSelections": {"embedded": embedded, "external": compiled},
+            "externalNavigation": {"member": external.name, "sourceDigest": external_sha,
+                                   "sourceRead": reads[-1], "callByte": call,
+                                   "startByte": declaration, "endByte": end,
+                                   "utf16Selection": picked["range_utf16"], "query": query}}
+
+
+def named_sources(mac, child, output, width, daemon_root, pin, wire):
     """Read the granted authored ChatMD and its selected Project closure."""
     from test_canvas import screenshot
-    from qualification import digest
 
     compact = width <= 510
     assert_known_pin(mac, child, pin)
     studio.enter_studio(mac, child, "Review the authoring fixture", expect_pinned_fallback=False)
+    library.choose(mac, child, "Studio runtime", HOST)
+    wait(lambda: session.field_equals(mac, "Studio runtime", "AXPopUpButton", HOST)
+         and find(mac, HOST, "AXGroup"), "authorized named Studio runtime", child)
     studio.reopen_explorer(mac, child, compact=compact)
     library.choose(mac, child, "Source root", "Root 1")
     document = Path(daemon_root) / "project/authoring.chatmd"
     library.press(mac, child, f"Open {document.name}")
     studio.expect_editor(mac, child, document.read_bytes().decode("utf-8"))
     screenshot(mac, output / "named-chatmd.png", title=TITLE)
+    external = document.with_name(EXTERNAL_SCRIPT)
+    scripts = selected_scripts(mac, child, output, document, external, wire) if external.is_file() else {}
     publication.open_capture(mac, child, compact)
+    if compact and not find(mac, "Project environment", "AXPopUpButton"):
+        if find(mac, "Hide Explorer", "AXButton"):
+            files.close_pane(mac, child, "Explorer", "Toggle Explorer")
+        library.press(mac, child, "Toggle agent definition")
+    wait(lambda: session.field_equals(mac, "Project environment", "AXPopUpButton", "Project default"),
+         "the selected captured Project environment", child)
     screenshot(mac, output / "named-capture.png", title=TITLE)
+    if compact and find(mac, "Hide Agent definition", "AXButton"):
+        files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
     return {"hostDocument": document.name, "hostDocumentSha256": digest(document),
-            "capturedMember": publication.ROOT}
+            "host": HOST, "projectEnvironment": "default", "capturedMember": publication.ROOT, **scripts}
 
 
 def save_named_copy(mac, child, output, width, daemon_root):
     """Use the real copy review and reobserve both saved members."""
     from test_canvas import screenshot
-    from qualification import digest
 
     compact = width <= 510
     parent = output / "local-copy-parent"
@@ -123,3 +223,246 @@ def save_named_copy(mac, child, output, width, daemon_root):
     screenshot(mac, output / "named-working-copy-saved.png", title=TITLE)
     return local, {"originalMembers": before,
                    "savedMembers": {member: digest(local / member) for member in sorted(expected)}}
+
+
+def named_turns(mac, child, output, path, pin, control):
+    from test_canvas import screenshot
+
+    def submit(number, text):
+        name = f"provider-request-{number}"
+        admission = path / name
+        assert not admission.exists()
+        session.set_field(mac, "Message", "AXTextArea", text)
+        library.press(mac, child, "Send")
+        wait(admission.is_file, f"the named provider admitted turn {number}", child)
+        assert list(request_users(provider_requests(path)[name]))[-1] == text
+
+    started = monotonic()
+    submit(1, HISTORY)
+    wait(lambda: session.transcript_contains(mac, LATEST)
+         and session.transcript_contains(mac, "Turn completed"),
+         "numbered output from the actual named streaming turn", child)
+    stream_seconds = monotonic() - started
+    screenshot(mac, output / "named-history-tail.png", title=TITLE)
+    session.scroll_to_history_controls(mac, child, "Load older history")
+    assert not session.transcript_contains(mac, OLDEST)
+    library.press(mac, child, "Load older history")
+    wait(lambda: session.enabled_button(mac, "Jump to latest")
+         and session.transcript_contains(mac, OLDEST),
+         "an independent, bounded page of earlier authoring output", child)
+    assert not session.transcript_contains(mac, LATEST)
+    screenshot(mac, output / "named-history-older.png", title=TITLE)
+    library.press(mac, child, "Jump to latest")
+    wait(lambda: session.transcript_contains(mac, LATEST)
+         and not session.enabled_button(mac, "Jump to latest"), "the restored tail", child)
+    submit(2, CANCEL)
+    library.press(mac, child, "Cancel operation")
+    wait(lambda: session.transcript_contains(mac, "Turn cancelled")
+         and not session.enabled_button(mac, "Cancel operation"),
+         "the exact held Conversation operation cancelled", child)
+    screenshot(mac, output / "named-turn-cancelled.png", title=TITLE)
+    (path / "release-2").touch(exist_ok=False)
+    observed = terminal(path, pin, control, child, name="authoring-terminal-before.json")
+    events = observed["events"]
+    assert [event["kind"] for event in events] == [
+        "operation.started", "operation.completed", "operation.started", "operation.cancelled"
+    ], events
+    first, completed, second, cancelled = [event["payload"]["id"] for event in events]
+    assert first == completed and second == cancelled and first != second
+    assert set(provider_requests(path)) == {"provider-request-1", "provider-request-2"}
+    session.set_field(mac, "Message", "AXTextArea", DRAFT)
+    wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT),
+         "the private Conversation draft", child)
+    return observed, {"completedOperation": first, "cancelledOperation": second,
+                      "older": OLDEST, "latest": LATEST, "providerCalls": 2,
+                      "streamSeconds": round(stream_seconds, 3)}
+
+
+def clipboard_round_trip(mac, child, contents):
+    import ctypes
+    from mac_clipboard import preserved_clipboard
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection, utf16
+
+    copied = "é 😀"
+    offset = utf16(contents[:contents.index(copied)])
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    with preserved_clipboard() as board, session.retained(
+            mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        selection = Selection(mac)
+        selection.set(editor, offset, utf16(copied))
+        selection.expect(editor, copied, offset, utf16(copied))
+        before_copy = board.call(board.board, "changeCount", result=ctypes.c_long)
+        panel_key(mac, 8, COMMAND)
+        wait(lambda: board.call(board.board, "changeCount", result=ctypes.c_long) != before_copy
+             and board.text() == copied, "the exact native copy of combining and supplementary text", child)
+        end = utf16(contents)
+        selection.set(editor, end, 0)
+        selection.expect(editor, "", end, 0)
+        panel_key(mac, 9, COMMAND)
+        studio.expect_editor(mac, child, contents + copied)
+        panel_key(mac, studio.UNDO, COMMAND)
+        studio.expect_editor(mac, child, contents)
+        panel_key(mac, studio.UNDO, COMMAND | studio.SHIFT)
+        studio.expect_editor(mac, child, contents + copied)
+    return {"selectedUtf16": [offset, utf16(copied)], "pasteUndoRedo": True}
+
+
+def local_edits(mac, child, output, width, workspace):
+    from test_canvas import screenshot
+
+    started = monotonic()
+    local = local_source(mac, child, output, width, workspace, ime=width > 510)
+    local["openAndAssistanceSeconds"] = round(monotonic() - started, 3)
+    if width > 510:
+        bounded = workspace / "oversized.chatml"
+        count = bounded.stat().st_size
+        assert count == 256 * 1024 + 1
+        before = digest(bounded)
+        library.press(mac, child, f"Open {bounded.name}")
+        wait(lambda: session.transcript_contains(mac, "byte limit"),
+             "the native oversized-source admission bound", child)
+        studio.expect_editor(mac, child, assistance.APPROXIMATE)
+        assert digest(bounded) == before
+        screenshot(mac, output / "local-document-bound.png", title=TITLE)
+        local["documentBound"] = {"bytes": count, "unchanged": before}
+    local["clipboard"] = clipboard_round_trip(mac, child, assistance.APPROXIMATE)
+    member = workspace / analysis.DOCUMENT
+    saved = assistance.DEPENDENCY + "<!-- authoring save -->\r\n"
+    publication.save(mac, child, member, saved)
+    assert member.read_bytes() == saved.encode("utf-8")
+    local["reobserved"] = digest(member)
+    screenshot(mac, output / "local-reobserved.png", title=TITLE)
+    draft = saved + "<!-- newer retained draft é 😀 -->\r\n"
+    files.editor_text(mac, draft)
+    local["conflict"] = local_conflict(
+        mac, child, output, member, width=width, saved=saved, draft=draft,
+        replaced=saved + "<!-- actual external overwrite -->\r\n"
+    )
+    return local
+
+
+def verify_published_runs(mac, child, output, local, wire):
+    from test_canvas import screenshot
+    from test_macos_text_selection import Selection, utf16
+
+    word = "Imported"
+    start = utf16(publication.NEWER[:publication.NEWER.index(word)])
+    selector = Selection(mac)
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        selector.set(editor, start, utf16(word))
+        selector.expect(editor, word, start, utf16(word))
+    library.press(mac, child, "Run & test")
+    wait(lambda: session.enabled_button(mac, "Run check")
+         and find(mac, "Draft edits excluded"), "published capture Check with a newer draft", child)
+    library.press(mac, child, "Run check")
+    wait(lambda: session.enabled_button(mac, "View receipt") and find(mac, "Passed"),
+         "the real compiler receipt", child)
+    library.press(mac, child, "View receipt")
+    check, basis = wait(lambda: testing.receipt_sheet(mac), "the exact Check receipt and revision", child)
+    assert find(mac, "Check receipt") and not session.enabled_button(mac, "View trace")
+    screenshot(mac, output / "check.png", title=TITLE)
+    library.press(mac, child, "Done")
+    wait(lambda: find(mac, f"Published {basis[:12]} · verified"),
+         "verified authoring revision retained in Testing", child)
+    library.activate(mac, "Fixture", testing.RADIO)
+    library.press(mac, child, "Configure fixture…")
+    session.set_field(mac, testing.INPUT, "AXTextArea", testing.FIXTURE_INPUT)
+    wait(lambda: session.field_equals(mac, testing.INPUT, "AXTextArea", testing.FIXTURE_INPUT),
+         "the deterministic fixture input", child)
+    library.press(mac, child, "Apply input")
+    library.press(mac, child, "Run fixture")
+
+    def fixture_receipt():
+        receipt = testing.receipt_row(mac, basis)
+        return receipt if receipt and receipt != check and find(mac, "Passed") else None
+
+    fixture = wait(fixture_receipt, "a separate Fixture receipt for the same published basis", child)
+    library.press(mac, child, "View trace")
+    badge = sha256(fixture.encode("utf-8")).hexdigest()[:8]
+    label = f"{badge} · Fixture · {basis[:8]}"
+
+    def trace_selected():
+        with session.retained(mac, mac.find(TITLE, "Execution receipt", "AXPopUpButton")) as node:
+            return node and mac.text(node, "AXValue") == label and find(mac, "Page 1")
+
+    wait(trace_selected, "the exact Fixture trace selected by its receipt", child)
+    screenshot(mac, output / "fixture-trace.png", title=TITLE)
+    for page_number in range(1, 9):
+        wait(lambda: find(mac, f"Page {page_number}"), "the mounted Fixture trace page", child)
+        wire_trace = wire.trace("Fixture", label)
+        sites = [site for site in wire_trace["sites"] if site["source"]["member"] == publication.ROOT]
+        if sites:
+            break
+        if page_number == 8 or not session.enabled_button(mac, "Next trace page"):
+            raise RuntimeError("The actual Fixture trace did not expose an authored Project site")
+        library.press(mac, child, "Next trace page")
+    site = sites[0]
+    saved_file = local / publication.ROOT
+    saved = saved_file.read_bytes()
+    assert digest(saved_file) == site["digest"]
+    assert 0 <= site["start_byte"] < site["end_byte"] <= len(saved)
+    source_label = f"{saved_file.name}:{site['start_line']}:{site['start_column'] + 1}"
+    previous_reads = len(wire.reports(SOURCE_READ))
+    library.press(mac, child, source_label)
+    wait(lambda: find(mac, "Captured source") and session.enabled_button(mac, "Done"),
+         "exact read-only captured source while newer bytes remain in the editor", child)
+    intent = (f"{publication.ROOT}:{site['start_line']}:{site['start_column'] + 1} · UTF-8 bytes "
+              f"{site['start_byte']}–{site['end_byte']}")
+    assert session.transcript_contains(mac, intent)
+    reads = wire.reports(SOURCE_READ)[previous_reads:]
+    assert any(read["source"] == site["source"] and read["digest"] == site["digest"]
+               and read["bytes"] == len(saved) for read in reads)
+    screenshot(mac, output / "exact-captured-source.png", title=TITLE)
+    library.press(mac, child, "Done")
+    wait(lambda: session.focused(mac, source_label, "AXButton"),
+         "captured source returns focus to its exact trace link", child)
+    studio.expect_editor(mac, child, publication.NEWER)
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        overlay_selection = selector.expect(editor, word, start, utf16(word))
+        overlay = sha256(mac.text(editor, "AXValue").encode("utf-8")).hexdigest()
+    assert overlay != site["digest"]
+    return {"check": check, "fixture": fixture, "basis": basis, "overlaySha256": overlay,
+            "overlaySelection": overlay_selection, "fixtureTrace": wire_trace, "exactSource": site}
+
+
+def reconnect(mac, child, output, set_online, pins, pin, *, cut_link):
+    from test_canvas import screenshot
+
+    checkpoint = pins.checkpoint()
+    if cut_link:
+        set_online(False)
+    wait(lambda: session.enabled_button(mac, "Reconnect")
+         and not find(mac, "Message", "AXTextArea")
+         and not session.transcript_contains(mac, LATEST),
+         "real connection loss fences the exact named Conversation", child, timeout=30)
+    library.press(mac, child, "Manage connection")
+    wait(lambda: session.transcript_contains(mac, HOST)
+         and session.enabled_button(mac, "Forget profile"),
+         "the original saved runtime in Manage connection", child)
+    image = "manage-named-connection.png" if cut_link else "manage-publish-grant.png"
+    screenshot(mac, output / image, title=TITLE)
+    library.in_sidebar(mac, child, "Go back")
+    wait(lambda: session.enabled_button(mac, "Reconnect"), "return to the original route", child)
+    set_online(True)
+    library.press(mac, child, "Reconnect")
+    wait(lambda: session.field_equals(mac, "Message", "AXTextArea", DRAFT)
+         and session.transcript_contains(mac, LATEST),
+         "same named Conversation and draft after reconnect", child, timeout=30)
+    assert_known_pin(mac, child, pin)
+    pins.unchanged_after(checkpoint)
+    image = "named-reconnected.png" if cut_link else "publish-grant-reconnected.png"
+    screenshot(mac, output / image, title=TITLE)
+
+
+def quit_confirmed(mac, child, output):
+    from test_canvas import screenshot
+    from test_agent_chat import Mac
+
+    assert session.field_equals(mac, "Message", "AXTextArea", DRAFT)
+    session.dock_quit(Mac, Path(child.args[0]), child)
+    wait(lambda: session.transcript_contains(mac, "Quit with unsent drafts?")
+         and session.focused(mac, "Keep OChat open", "AXButton"),
+         "the fixture-owned quit review and safe focus", child)
+    screenshot(mac, output / "quit-draft-review.png", title=TITLE)
+    library.press(mac, child, "Quit OChat")

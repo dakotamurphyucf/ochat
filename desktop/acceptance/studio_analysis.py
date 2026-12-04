@@ -88,12 +88,35 @@ def fixture(path, *, include_unshared_link=True):
     return working, policy
 
 
+def colored_pixels(mac, file, text, word, rgb, *, extra_height=0):
+    from test_canvas import screenshot
+    from test_gallery import element_rect
+    from test_macos_text_selection import Geometry, utf16
+    from window_pixels import read_png
+
+    offset = utf16(text[:text.index(word)])
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        rect = Geometry(mac, editor).bounds(offset, utf16(word))
+    with session.retained(mac, mac.window(TITLE)) as window:
+        x, y, width, height = element_rect(mac, window)
+    screenshot(mac, file, title=TITLE)
+    pixels = read_png(mac, file)
+    sx, sy = pixels.width / width, pixels.height / height
+    left = max(0, int((rect["x"] - x) * sx))
+    top = max(0, int((rect["y"] - y) * sy))
+    right = min(pixels.width, int((rect["x"] + rect["width"] - x) * sx))
+    bottom = min(pixels.height,
+                 int((rect["y"] + rect["height"] + extra_height - y) * sy))
+    assert left < right and top < bottom, (rect, width, height)
+    return sum(max(abs(c - target) for c, target in zip(pixels.rgb(px, py), rgb)) <= 28
+               for py in range(top, bottom) for px in range(left, right))
+
+
 def exercise(mac, child, path, width, working):
     from test_canvas import screenshot
     from test_gallery import GalleryMouse, element_rect
     from test_gallery_desktop_macos import panel_key
-    from test_macos_text_selection import Geometry, Selection
-    from window_pixels import read_png
+    from test_macos_text_selection import Selection
 
     def utf16_offset(text, word):
         return len(text[:text.index(word)].encode("utf-16-le")) // 2
@@ -109,24 +132,6 @@ def exercise(mac, child, path, width, working):
             start = utf16_offset(text, "let dense")
             caret.set(editor, start, 0)
             wait(lambda: caret.read(editor) == [start, 0], "the start of the dense line", child)
-
-    def colored_pixels(file, text, word, rgb, *, extra_height=0):
-        offset = utf16_offset(text, word)
-        with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
-            rect = Geometry(mac, editor).bounds(offset, len(word))
-        with session.retained(mac, mac.window(TITLE)) as window:
-            x, y, width, height = element_rect(mac, window)
-        screenshot(mac, file, title=TITLE)
-        pixels = read_png(mac, file)
-        sx, sy = pixels.width / width, pixels.height / height
-        left = max(0, int((rect["x"] - x) * sx))
-        top = max(0, int((rect["y"] - y) * sy))
-        right = min(pixels.width, int((rect["x"] + rect["width"] - x) * sx))
-        bottom = min(pixels.height,
-                     int((rect["y"] + rect["height"] + extra_height - y) * sy))
-        assert left < right and top < bottom, (rect, width, height)
-        return sum(max(abs(c - target) for c, target in zip(pixels.rgb(px, py), rgb)) <= 28
-                   for py in range(top, bottom) for px in range(left, right))
 
     def reveal_node(name="Reveal Error"):
         return mac.wait_find(TITLE, name, "AXButton", contains=True)
@@ -188,7 +193,7 @@ def exercise(mac, child, path, width, working):
     click(reveal_node())
     pointer = selection(TYPO, "normaliz")
     diagnostic_paint = wait(
-        lambda: colored_pixels(path / "diagnostic-selected.png",
+        lambda: colored_pixels(mac, path / "diagnostic-selected.png",
                                TYPO, "normaliz", (255, 149, 156), extra_height=4),
         "native diagnostic underline at the revealed range", child)
     studio.focus(mac, child, studio.EDITOR, studio.ROLE)
@@ -208,11 +213,11 @@ def exercise(mac, child, path, width, working):
     wait(lambda: evidence(CHECKED_EMPTY),
          "the exact compiler repair to clear the result", child)
     fix_seconds = monotonic() - started
-    clear_pixels = colored_pixels(path / "repair-cleared.png", ORIGINAL,
+    clear_pixels = colored_pixels(mac, path / "repair-cleared.png", ORIGINAL,
                                  "normalize", (255, 149, 156), extra_height=4)
     assert clear_pixels == 0, clear_pixels
     certified_paint = wait(
-        lambda: colored_pixels(path / "certified-module.png",
+        lambda: colored_pixels(mac, path / "certified-module.png",
                                ORIGINAL, "Review_policy", (139, 220, 204)),
         "certified module foreground at the authored identifier", child)
     assert (working / ENTRY).read_bytes() == ORIGINAL.encode("utf-8")
@@ -293,7 +298,7 @@ def exercise(mac, child, path, width, working):
     show_dense_start(DENSE_AUTHORED)
     wait(lambda: evidence("Lexical scan only"), "the eligible authored lexical result", child)
     paint_authored = wait(
-        lambda: colored_pixels(path / "dense-authored.png", DENSE_AUTHORED, "1", (239, 187, 141)),
+        lambda: colored_pixels(mac, path / "dense-authored.png", DENSE_AUTHORED, "1", (239, 187, 141)),
         "native lexical foreground in the dense ChatMD line", child)
     studio_files.editor_text(mac, EXACT_DOCUMENT)
     wait(lambda: accessible_button("Reveal Error") and evidence(f"{DOCUMENT} · 3:"),
@@ -308,10 +313,10 @@ def exercise(mac, child, path, width, working):
          and not accessible_button("Reveal Error") and not accessible_button("Quick fix ·"),
          "the explicit host-limit status and withdrawal of Problems actions", child)
     dense_seconds = monotonic() - started
-    plain_pixels = colored_pixels(path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
+    plain_pixels = colored_pixels(mac, path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
                                   "1", (239, 187, 141))
     assert plain_pixels == 0, plain_pixels
-    assert colored_pixels(path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
+    assert colored_pixels(mac, path / "dense-host-limit.png", DENSE_ABOVE_HOST_REPLY,
                           "1", (255, 149, 156), extra_height=4) == 0
     studio.focus(mac, child, studio.EDITOR, studio.ROLE)
     with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
@@ -333,7 +338,7 @@ def exercise(mac, child, path, width, working):
     studio_files.editor_text(mac, DENSE_PROJECT)
     show_dense_start(DENSE_PROJECT)
     paint_project = wait(
-        lambda: colored_pixels(path / "dense-project.png", DENSE_PROJECT, "1", (239, 187, 141)),
+        lambda: colored_pixels(mac, path / "dense-project.png", DENSE_PROJECT, "1", (239, 187, 141)),
         "native foreground in the dense Project line near the layer cap", child)
     studio_files.editor_text(mac, TYPO)
     library.press(mac, child, "Close src/review.chatml")
@@ -358,7 +363,7 @@ def exercise(mac, child, path, width, working):
 
 
 def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
-          prepare_fixture=fixture, exercise_studio=exercise):
+          prepare_fixture=fixture, exercise_studio=exercise, finish=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
@@ -386,8 +391,11 @@ def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
         assert all(abs(a - b) <= 2 for a, b in zip(measured, dimensions)), measured
         session.create_saved(mac, child, studio.NAME)
         interactions = exercise_studio(mac, child, output, dimensions[0], working)
-        panel_key(mac, KEY_Q, COMMAND)
-        library.press(mac, child, "Quit OChat")
+        if finish is None:
+            panel_key(mac, KEY_Q, COMMAND)
+            library.press(mac, child, "Quit OChat")
+        else:
+            finish(mac, child, output)
         assert child.wait(timeout=20) == 0
         assert arrivals.empty()
         return {"requested": dimensions, "actual": measured, "provider_calls": 0,
