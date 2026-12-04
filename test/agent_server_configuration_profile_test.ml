@@ -17,7 +17,9 @@ let ok result =
   |> Result.ok_or_failwith
 ;;
 
-let%expect_test "configuration RPC selects a declared same-owner profile at next root" =
+let%expect_test
+    "configuration RPC selects a same-owner profile after the active root settles"
+  =
   Bridge_fixture.with_fixture (fun env sw anchor ->
     Mirage_crypto_rng_unix.use_default ();
     let requests = ref [] in
@@ -42,7 +44,7 @@ let%expect_test "configuration RPC selects a declared same-owner profile at next
                  ; "item", call
                  ])
            ^ Provider_fixture.terminal [ call ]
-         | 2 | 3 -> Provider_fixture.terminal []
+         | 2 | 3 | 4 -> Provider_fixture.terminal []
          | _ -> failwith "unexpected extra paid-request fixture dispatch")
       (fun _ endpoint ->
          let original, identity = Bridge_fixture.mapping "one" in
@@ -349,18 +351,20 @@ let%expect_test "configuration RPC selects a declared same-owner profile at next
                  A.add_job entry.actor (State_fixture.job (state ()))
                  |> protocol_ok
                  |> ignore;
-                 Agent_client.Connection.request_without_history
-                   connection
-                   (P.Command.Session_send_message
-                      { session_id = session.id
-                      ; attachment_id = attachment.id
-                      ; content = { kind = Plain_text; text = "hello"; attachments = [] }
-                      ; idempotency_key =
-                          P.Idempotency_key.of_string "profile-message" |> protocol_ok
-                      ; timing = Agent_protocol.Pending_input.Timing.Safe_boundary
-                      })
-                 |> protocol_ok
-                 |> ignore;
+                 let send ~key text =
+                   Agent_client.Connection.request_without_history
+                     connection
+                     (P.Command.Session_send_message
+                        { session_id = session.id
+                        ; attachment_id = attachment.id
+                        ; content = { kind = Plain_text; text; attachments = [] }
+                        ; idempotency_key = P.Idempotency_key.of_string key |> protocol_ok
+                        ; timing = P.Pending_input.Timing.Safe_boundary
+                        })
+                   |> protocol_ok
+                   |> ignore
+                 in
+                 send ~key:"profile-message" "hello";
                  let fail_before_tool reason =
                    let current = state () in
                    raise_s
@@ -389,7 +393,6 @@ let%expect_test "configuration RPC selects a declared same-owner profile at next
                            await_terminal ()))
                   with
                   | Eio.Time.Timeout -> fail_before_tool "tool boundary timed out");
-                 let before = state () in
                  let patch =
                    P.Session_configuration.Patch.create
                      ~profile:"alternative"
@@ -404,7 +407,7 @@ let%expect_test "configuration RPC selects a declared same-owner profile at next
                      ()
                    |> protocol_ok
                  in
-                 let result =
+                 let update_configuration (before : Agent_session.Session_state.t) ~key =
                    Agent_client.Connection.request_without_history
                      connection
                      (P.Command.Session_configuration_update
@@ -413,48 +416,50 @@ let%expect_test "configuration RPC selects a declared same-owner profile at next
                         ; expected_generation = before.identity.generation
                         ; expected_revision = before.spec.configuration_revision
                         ; patch
-                        ; idempotency_key =
-                            P.Idempotency_key.of_string "select-compatible-profile"
-                            |> protocol_ok
+                        ; idempotency_key = P.Idempotency_key.of_string key |> protocol_ok
                         })
-                   |> function
-                   | Ok result -> result
-                   | Error rpc_error ->
-                     (* Diagnose the exact retained history against the proposed
-                        real host Context, without stripping or rewriting it. *)
-                     let profile_target =
-                       Inference_host.capture_profile
-                         host
-                         ~current:selected
-                         ~profile:"alternative"
-                       |> ok
-                     in
-                     let proposed =
-                       Agent_session.Configuration_transition.apply
-                         selected
-                         ~patch
-                         ~profile_target:(Some profile_target)
-                       |> protocol_ok
-                     in
-                     let context = Inference_host.resolve host proposed |> ok in
-                     let history =
-                       Agent_session.History_codec.all_of_protocol
-                         (before.conversation.canonical_history
-                          @ List.map
-                              before.conversation.deferred_user_entries
-                              ~f:Agent_session.Pending_input_document.entry)
-                       |> protocol_ok
-                     in
-                     let preflight = RT.Context.preflight_history context history in
-                     raise_s
-                       [%sexp
-                         "configuration RPC rejected actual retained history"
-                       , (rpc_error : P.Error.t)
-                       , (preflight : (unit, RT.Preparation_error.t) Result.t)]
                  in
-                 (match result with
+                 let before = state () in
+                 (match update_configuration before ~key:"select-during-operation" with
+                  | Error error -> assert (P.Error.equal_code error.code Conflict)
+                  | Ok _ -> failwith "different profile accepted before capture settled");
+                 let rejected = state () in
+                 [%test_eq: int64]
+                   before.spec.configuration_revision
+                   rejected.spec.configuration_revision;
+                 (match Inference.Selection.view rejected.spec.inference_target with
+                  | Captured target -> assert (R.Target.equal selected target)
+                  | Unresolved -> failwith "rejection lost the selected target");
+                 let await_idle ~requests_seen =
+                   Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 10. (fun () ->
+                     let rec await () =
+                       let current = state () in
+                       if
+                         List.length !requests >= requests_seen
+                         && Option.is_none current.active_operation
+                         && observed_idle current.lifecycle.observed
+                       then current
+                       else (
+                         Eio.Fiber.yield ();
+                         await ())
+                     in
+                     await ())
+                 in
+                 Eio.Promise.resolve release_r ();
+                 let settled = await_idle ~requests_seen:3 in
+                 [%test_eq: string list] [ "one"; "one"; "one" ] !profiles;
+                 [%test_eq: int64]
+                   before.spec.configuration_revision
+                   settled.spec.configuration_revision;
+                 (match
+                    update_configuration settled ~key:"select-after-operation"
+                    |> protocol_ok
+                  with
                   | P.Method_result.Session_configuration_update _ -> ()
                   | _ -> failwith "wrong RPC result");
+                 [%test_eq: int64]
+                   (Int64.succ settled.spec.configuration_revision)
+                   (state ()).spec.configuration_revision;
                  let next =
                    match Inference.Selection.view (state ()).spec.inference_target with
                    | Captured target -> target
@@ -472,20 +477,10 @@ let%expect_test "configuration RPC selects a declared same-owner profile at next
                  (match job_target with
                   | Captured target -> [%test_eq: string] "one" (R.Target.profile target)
                   | Unresolved -> assert false);
-                 Eio.Promise.resolve release_r ();
-                 Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 10. (fun () ->
-                   let rec await () =
-                     if
-                       Option.is_none (state ()).active_operation
-                       && observed_idle (state ()).lifecycle.observed
-                     then ()
-                     else (
-                       Eio.Fiber.yield ();
-                       await ())
-                   in
-                   await ());
-                 [%test_eq: string list] [ "one"; "one"; "alternative" ] !profiles;
-                 [%test_eq: int] 3 (List.length !requests);
+                 send ~key:"next-profile-message" "continue";
+                 let final = await_idle ~requests_seen:4 in
+                 [%test_eq: string list] [ "one"; "one"; "one"; "alternative" ] !profiles;
+                 [%test_eq: int] 4 (List.length !requests);
                  let body = List.last_exn !requests in
                  let input =
                    match Document_schema.Json.field body ~name:"input" with
@@ -514,7 +509,7 @@ let%expect_test "configuration RPC selects a declared same-owner profile at next
                   | _ -> failwith "next root lost the authored native tool result");
                  let canonical =
                    Agent_session.History_codec.all_of_protocol
-                     (state ()).conversation.canonical_history
+                     final.conversation.canonical_history
                    |> protocol_ok
                  in
                  let retained_call =
@@ -544,8 +539,8 @@ let%expect_test "configuration RPC selects a declared same-owner profile at next
                   | Value (`Number value) -> [%test_eq: float] 0.5 (Float.of_string value)
                   | _ -> failwith "real next root HTTP body omitted B settings");
                  print_endline
-                   "actual RPC: root A, captured child A, next root B HTTP body; one \
-                    binding and job A"))));
+                   "actual RPC: active profile change refused; root and child A \
+                    retained; next root B replays the original tool pair"))));
   [%expect
-    {|actual RPC: root A, captured child A, next root B HTTP body; one binding and job A|}]
+    {| actual RPC: active profile change refused; root and child A retained; next root B replays the original tool pair |}]
 ;;
