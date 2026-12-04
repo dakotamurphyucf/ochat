@@ -37,7 +37,7 @@ let wire_role : Display.Role.t -> Lexical.Role.t = function
   | Punctuation -> Punctuation
 ;;
 
-let scan id ~expected_digest ~contents =
+let scan_chat_source id ~expected_digest ~contents =
   let path = Chatml_source.Id.relative_path id in
   let max_bytes = Native.Limits.max_source_bytes in
   let open Option.Let_syntax in
@@ -107,6 +107,43 @@ let scan id ~expected_digest ~contents =
   Result.ok (native_spans spans)
 ;;
 
+let json_preview id ~expected_digest ~contents =
+  let open Option.Let_syntax in
+  let%bind _source =
+    Chatml_source.create
+      id
+      ~contents
+      ~expected_digest
+      ~max_bytes:(Some Native.Limits.max_source_bytes)
+      ~checkpoint:ignore
+    |> Result.ok
+  in
+  let spans = ref [] in
+  Language_highlighting.Json_tokens.iter
+    contents
+    ~max_bytes:65_536
+    ~max_tokens:1024
+    ~f:(fun role ~start ~stop ->
+      let lexical : Lexical.Role.t option =
+        match role with
+        | Key -> Some Attribute_name
+        | String_literal -> Some String_literal
+        | Number -> Some Number_literal
+        | Literal -> Some Boolean_literal
+        | Punctuation -> Some Punctuation
+        | Plain -> None
+      in
+      Option.iter (Option.bind lexical ~f:color) ~f:(fun foreground ->
+        spans := { start; stop; foreground } :: !spans));
+  Result.ok (native_spans (List.rev !spans))
+;;
+
+let scan id ~expected_digest ~contents =
+  if String.is_suffix (Chatml_source.Id.relative_path id) ~suffix:".json"
+  then json_preview id ~expected_digest ~contents
+  else scan_chat_source id ~expected_digest ~contents
+;;
+
 let%test_unit "paint stays bound to these bytes and survives a dense ChatMD body" =
   let id path =
     Chatml_source.Id.create ~package_namespace:"studio" ~relative_path:path
@@ -122,6 +159,19 @@ let%test_unit "paint stays bound to these bytes and survives a dense ChatMD body
       Int64.equal span.foreground rgb
       && String.equal word (String.sub text ~pos:start ~len:(stop - start)))
   in
+  let json = "{\r\n  \"é🌿\" : [true, null, -1.5e2, \"text\"]}" in
+  let spans =
+    scan (id "chatml.project.json") ~expected_digest:None ~contents:json
+    |> Option.value_exn
+  in
+  List.iter
+    [ "\"é🌿\"", 0xa3c4ffL
+    ; "true", 0xf0add6L
+    ; "null", 0xf0add6L
+    ; "-1.5e2", 0xefbb8dL
+    ; "\"text\"", 0xb6d49bL
+    ]
+    ~f:(fun (word, rgb) -> assert (has_color spans ~word ~rgb ~text:json));
   List.iter [ "review.chatml"; "review.chatmli" ] ~f:(fun path ->
     let scan contents = scan (id path) ~expected_digest:(Some digest) ~contents in
     let spans = scan text |> Option.value_exn in
