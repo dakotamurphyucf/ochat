@@ -400,6 +400,132 @@ let definitions_at t point ~limits ~checkpoint =
       Available (page limits items ~checkpoint)))
 ;;
 
+module Binding_at = struct
+  type t =
+    | Resolved of Symbol.t
+    | Absent
+    | Ambiguous
+    | Unlocated
+    | Unchecked
+end
+
+let binding_at t point ~limits ~checkpoint =
+  Query.run limits ~checkpoint ~f:(fun ~checkpoint ->
+    check_point t point;
+    if not (checked t point ~checkpoint)
+    then Binding_at.Unchecked
+    else (
+      let consider best location finding =
+        checkpoint ();
+        if not (selected_at point location ~checkpoint)
+        then best
+        else (
+          let span = Captured.Location.span location in
+          let length = span.right.offset - span.left.offset in
+          match best with
+          | None -> Some (length, finding)
+          | Some (previous, _) when length < previous -> Some (length, finding)
+          | Some (previous, _) when length > previous -> best
+          | Some (_, Binding_at.Resolved prior) ->
+            (match finding with
+             | Binding_at.Resolved candidate
+               when Symbol_id.equal (Symbol.id prior) (Symbol.id candidate) -> best
+             | _ -> Some (length, Binding_at.Ambiguous))
+          | Some (_, Binding_at.Unlocated) ->
+            (match finding with
+             | Binding_at.Unlocated -> best
+             | _ -> Some (length, Binding_at.Ambiguous))
+          | Some _ -> best)
+      in
+      let definitions =
+        Array.fold t.symbols ~init:None ~f:(fun best symbol ->
+          checkpoint ();
+          match Symbol.origin symbol with
+          | Host _ -> best
+          | Authored location | Implicit_specification_parameter location ->
+            consider best location (Binding_at.Resolved symbol))
+      in
+      let best =
+        List.fold t.references ~init:definitions ~f:(fun best reference ->
+          let finding =
+            match Reference.target reference with
+            | Symbol id -> Binding_at.Resolved t.symbols.(Symbol_id.index id)
+            | Configured_module _
+            | Structural_label
+            | Unlocated_module_member
+            | Language_type _ -> Binding_at.Unlocated
+          in
+          consider best (Reference.selection reference) finding)
+      in
+      match best with
+      | Some (_, finding) -> finding
+      | None -> Binding_at.Absent))
+;;
+
+let binding_references t id ~start ~limits ~checkpoint =
+  Result.bind (symbol t id) ~f:(fun _ ->
+    Query.run limits ~checkpoint ~f:(fun ~checkpoint ->
+      if start < 0 then Query.reject Invalid_reference_start;
+      let compare_locations left right =
+        checkpoint ();
+        let left_id = Captured.Location.source left in
+        let right_id = Captured.Location.source right in
+        let compare get = Query.compare_string (get left_id) (get right_id) ~checkpoint in
+        let order =
+          if phys_equal left_id right_id
+          then 0
+          else (
+            match compare Captured.Id.package_namespace with
+            | 0 -> compare Captured.Id.relative_path
+            | order -> order)
+        in
+        match order with
+        | 0 ->
+          let a = Captured.Location.span left in
+          let b = Captured.Location.span right in
+          (match Int.compare a.left.offset b.left.offset with
+           | 0 -> Int.compare a.right.offset b.right.offset
+           | order -> order)
+        | order -> order
+      in
+      let module Site = struct
+        module T = struct
+          type t = Captured.Location.t
+
+          let compare = compare_locations
+          let sexp_of_t = Captured.Location.sexp_of_t
+        end
+
+        include T
+        include Comparator.Make (T)
+      end
+      in
+      let rec collect references seen skip remaining selected =
+        checkpoint ();
+        match references with
+        | [] when skip > 0 -> Query.reject Invalid_reference_start
+        | [] -> { items = reverse selected ~checkpoint; truncated = false }
+        | reference :: rest ->
+          (match Reference.target reference with
+           | Symbol target when Symbol_id.equal id target ->
+             let site = Reference.selection reference in
+             if Set.mem seen site
+             then collect rest seen skip remaining selected
+             else if skip > 0
+             then collect rest (Set.add seen site) (skip - 1) remaining selected
+             else if remaining = 0
+             then { items = reverse selected ~checkpoint; truncated = true }
+             else collect rest (Set.add seen site) 0 (remaining - 1) (site :: selected)
+           | _ -> collect rest seen skip remaining selected)
+      in
+      collect
+        t.references
+        (Set.empty (module Site))
+        start
+        (Query_limits.max_results limits)
+        []))
+;;
+
 let selection limits values ~equal ~missing ~checkpoint =
   let values =
     List.fold values ~init:[] ~f:(fun unique value ->

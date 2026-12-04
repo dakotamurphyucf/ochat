@@ -31,6 +31,8 @@ module Features : sig
       corresponding analyze/query or lexical/assistance handlers are installed. *)
   val semantic : string
 
+  val binding_navigation : string
+
   (** Optional checked member repairs on Analyze responses. Also requires
       the ordinary semantic feature; selection alone grants no source access. *)
   val diagnostic_repairs : string

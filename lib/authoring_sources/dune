@@ -514,6 +514,9 @@
     lib/agent_server/developer_historical_source.ml %{dep:../agent_server/developer_historical_source.ml}
     lib/agent_server/authoring_context_service_core.ml %{dep:../agent_server/authoring_context_service_core.ml}
     lib/agent_server/authoring_context_service.ml %{dep:../agent_server/authoring_context_service.ml}
+    lib/agent_server/pagination.ml %{dep:../agent_server/pagination.ml}
+    lib/agent_server/authoring_semantic_service.ml %{dep:../agent_server/authoring_semantic_service.ml}
+    lib/agent_server/authoring_semantic_query.ml %{dep:../agent_server/authoring_semantic_query.ml}
     lib/agent_server/authoring_host_policy.ml %{dep:../agent_server/authoring_host_policy.ml}
     lib/agent_server/authoring_upload_host.ml %{dep:../agent_server/authoring_upload_host.ml}
     lib/agent_server/authoring_configured_upload_policy.ml %{dep:../agent_server/authoring_configured_upload_policy.ml}

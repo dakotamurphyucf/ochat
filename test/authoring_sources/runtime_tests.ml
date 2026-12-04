@@ -69,13 +69,13 @@ let%expect_test "runtime coverage follows the selected surface and detects stale
     , (List.length paths : int)];
   [%expect
     {|
-    (one_off_v1 28)
-    (tool_v1 28)
-    (moderator_v1 38)
-    (delegated_moderator_v1 38)
+    (one_off_v1 29)
+    (tool_v1 29)
+    (moderator_v1 39)
+    (delegated_moderator_v1 39)
     (delegated_moderator_v1/runtime/timers.lifecycle)
     delegated_moderator_v1/runtime/timers.lifecycle: compiler contract changed; review documentation coverage
     delegated_moderator_v1/runtime/timers.lifecycle: topic changed; review documentation coverage
-    (38 132 378)
+    (39 136 381)
     |}]
 ;;

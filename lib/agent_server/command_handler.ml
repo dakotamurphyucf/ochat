@@ -158,6 +158,7 @@ let create
     [ Agent_protocol.Authoring.Features.core
     ; Agent_protocol.Authoring.Features.bundle
     ; Agent_protocol.Authoring.Features.semantic
+    ; Agent_protocol.Authoring.Features.binding_navigation
     ; Agent_protocol.Authoring.Features.lexical
     ; Agent_protocol.Authoring.Features.assistance
     ]
@@ -218,9 +219,13 @@ let create
             feature
             ~equal:String.equal)
       in
+      let selected feature = List.mem requested feature ~equal:String.equal in
       let requested =
-        if List.mem requested Agent_protocol.Authoring.Features.core ~equal:String.equal
-        then requested
+        if selected Agent_protocol.Authoring.Features.core
+        then
+          List.filter requested ~f:(fun feature ->
+            (not (String.equal feature Agent_protocol.Authoring.Features.binding_navigation))
+            || selected Agent_protocol.Authoring.Features.semantic)
         else
           List.filter requested ~f:(fun feature ->
             String.equal feature Agent_protocol.Authoring.Features.bundle)

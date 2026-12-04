@@ -152,6 +152,123 @@ let certified_request snapshot contract source ~byte_offset ~kind ~max_items =
   |> wire_ok
 ;;
 
+let%expect_test "checked navigation follows exact cross-file bindings and shadowing" =
+  let contract = H.contract () in
+  let entry =
+    "let first = Catalog.identity(3);; let second = Consumer.invoke(4);; let shadow = \
+     fun identity -> identity(5);; let last = Catalog.identity(6)"
+  in
+  let consumer = "let invoke value = Catalog.identity(value)" in
+  let input =
+    H.input
+      contract
+      [ ( "entry.chatml"
+        , entry
+        , [ "Catalog", "catalog.chatml"; "Consumer", "consumer.chatml" ] )
+      ; "catalog.chatml", "let identity value = value", []
+      ; "consumer.chatml", consumer, [ "Catalog", "catalog.chatml" ]
+      ]
+  in
+  let snapshot = H.complete contract input in
+  let source = H.source input "entry.chatml" in
+  let first = String.substr_index_exn entry ~pattern:"identity(3)" in
+  let last = String.substr_index_exn entry ~pattern:"identity(6)" in
+  let shadow = String.substr_index_exn entry ~pattern:"identity(5)" in
+  let source_of_site site =
+    let native = W.Site.native site in
+    let source = W.Byte_range.source native |> P.Authoring.Source.id in
+    S.Id.relative_path source, W.Byte_range.start_byte native
+  in
+  let query_navigation purpose ~byte_offset ~after ~start ~max_items =
+    let request =
+      certified_request
+        snapshot
+        contract
+        source
+        ~byte_offset
+        ~kind:(Navigate { purpose; coordinates = Compiled_source; after })
+        ~max_items
+    in
+    let payload =
+      Q.navigate
+        snapshot
+        ~request
+        ~compiled_point:(Some (wire_source source, byte_offset))
+        ~start
+        ~next_cursor:(fun next -> P.Page.Cursor.of_string (Int.to_string next))
+        ~sites:(site_projection (A.Snapshot.sources snapshot))
+        ~limits:(limits ())
+        ~checkpoint:ignore
+      |> ok
+    in
+    let answer = W.Query.create ~request ~payload |> wire_ok in
+    let decoded = W.Query.of_json (W.Query.to_json answer) |> wire_ok in
+    assert (W.Query.Request.equal (W.Query.request decoded) request);
+    W.Query.payload decoded
+  in
+  let read purpose ~byte_offset ~after ~start ~max_items =
+    match query_navigation purpose ~byte_offset ~after ~start ~max_items with
+    | Navigation_result (Navigation_page { items; next_cursor }) ->
+      List.map items ~f:source_of_site, next_cursor
+    | _ -> failwith "expected navigation page"
+  in
+  let declaration, end_of_declaration =
+    read Declaration ~byte_offset:first ~after:None ~start:0 ~max_items:1
+  in
+  [%test_eq: (string * int) list] declaration [ "catalog.chatml", 4 ];
+  assert (Option.is_none end_of_declaration);
+  let qualifier = String.substr_index_exn entry ~pattern:"Catalog.identity(3)" in
+  (match
+     query_navigation Declaration ~byte_offset:qualifier ~after:None ~start:0 ~max_items:1
+   with
+   | Navigation_result Unlocated_binding -> ()
+   | _ -> failwith "a configured qualifier lacks a binding declaration");
+  let first_page, next =
+    read Binding_references ~byte_offset:first ~after:None ~start:0 ~max_items:1
+  in
+  assert (List.length first_page = 1);
+  let next = Option.value_exn next in
+  let rest, end_of_references =
+    read
+      Binding_references
+      ~byte_offset:first
+      ~after:(Some next)
+      ~start:(P.Page.Cursor.to_string next |> Int.of_string)
+      ~max_items:2
+  in
+  assert (Option.is_none end_of_references);
+  let all, end_of_all =
+    read Binding_references ~byte_offset:first ~after:None ~start:0 ~max_items:4
+  in
+  [%test_eq: (string * int) list] (first_page @ rest) all;
+  [%test_eq: (string * int) list]
+    (List.sort all ~compare:[%compare: string * int])
+    [ "consumer.chatml", String.substr_index_exn consumer ~pattern:"identity"
+    ; "entry.chatml", first
+    ; "entry.chatml", last
+    ];
+  assert (Option.is_none end_of_all);
+  let local, local_end =
+    read Binding_references ~byte_offset:shadow ~after:None ~start:0 ~max_items:16
+  in
+  [%test_eq: (string * int) list] local [ "entry.chatml", shadow ];
+  assert (Option.is_none local_end);
+  (match
+     query
+       snapshot
+       contract
+       source
+       ~byte_offset:first
+       ~kind:Definitions
+       ~max_items:1
+       ~limits:(limits ())
+   with
+   | Definitions_result (Available { items = []; truncated = false }) -> ()
+   | _ -> failwith "legacy definitions stopped describing the point");
+  print_endline "import, paged uses, shadowing and legacy point query";
+  [%expect {| import, paged uses, shadowing and legacy point query |}]
+;;
+
 let%expect_test "source-owned semantic payloads retain selected public view" =
   let contract = H.contract () in
   let entry = "open Catalog;; let result = identity(3)" in

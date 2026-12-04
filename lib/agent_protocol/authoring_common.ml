@@ -9,6 +9,7 @@ module Features = struct
   let core = "authoring.core.v1"
   let bundle = "authoring.bundle.v1"
   let semantic = "authoring.semantic.v1"
+  let binding_navigation = "authoring.binding_navigation.v1"
   let diagnostic_repairs = "authoring.diagnostic_repairs.v1"
   let lexical = "authoring.lexical.v1"
   let assistance = "authoring.assistance.v1"

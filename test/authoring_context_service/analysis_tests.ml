@@ -280,6 +280,125 @@ let%expect_test "only a negotiated, exact miss of one configured export offers a
     |}]
 ;;
 
+let%expect_test
+    "navigation is negotiated and preserves discontinuous declaration evidence"
+  =
+  let compiled = "let main input = let ignored = Imported.value in Task.pure(input)" in
+  let authored =
+    String.substr_replace_first compiled ~pattern:"main input" ~with_:"main inRAW|put|RAW"
+  in
+  let contents =
+    sprintf {|<script id="s" language="chatml" kind="tool">%s</script>|} authored
+  in
+  let _, selected = selected_build compiled in
+  List.iter [ false; true ] ~f:(fun feature ->
+    let allowed = ref true in
+    let selection =
+      Selection.Policy.create
+        ~select_script:
+          (fun
+            ~original_actor:_ ~actor:_ ~current:_ ~parsed:_ ~declaration:_ ~metadata:_ ->
+          Option.some_if !allowed selected)
+    in
+    Foundation_tests.with_supplied_owner
+      ~contents
+      ~result_bytes:65_536
+      ~extra_features:
+        (if feature then [ P.Authoring.Features.binding_navigation ] else [])
+      ~analysis_policy:
+        (Service_tests.analysis_policy
+           ~compilation:{ wall_seconds = 10.; max_source_bytes = 512 * 1024 }
+           ())
+      (fun owner actor connection expected env ->
+         let semantic = analyzer ~script_selection:(Some selection) owner env in
+         let evidence, source, compiled_source =
+           match
+             Analyze.analyze
+               semantic
+               ~actor
+               ~connection
+               (A.Analyze.Request.create
+                  ~context:expected
+                  ~target:(A.Target.selected_script "s" |> ok)
+                |> ok)
+             |> ok
+           with
+           | Complete { capture; snapshot; validated_graph; _ } ->
+             (match A.Capture.target capture with
+              | Script_input target ->
+                ( Q.Certified { capture; snapshot; validated_graph }
+                , A.Target.document_source target
+                , A.Target.selected_script_source target )
+              | Project_input -> failwith "selected script lost its source")
+           | _ -> failwith "navigation fixture did not check"
+         in
+         let authored_query pattern skip =
+           Q.Request.create
+             ~evidence
+             ~source
+             ~byte_offset:(String.substr_index_exn contents ~pattern + String.length skip)
+             ~kind:
+               (Navigate
+                  { purpose = Declaration; coordinates = Authored_document; after = None })
+             ~max_items:1
+           |> ok
+         in
+         let authored_use = authored_query "Task.pure(input)" "Task.pure(" in
+         if not feature
+         then (
+           (match Analyze.query semantic ~actor ~connection authored_use with
+            | Error Core_owner.Error.Unselected_feature -> ()
+            | _ -> failwith "unselected navigation feature responded");
+           let legacy =
+             Q.Request.create
+               ~evidence
+               ~source:compiled_source
+               ~byte_offset:
+                 (String.substr_index_exn compiled ~pattern:"Task.pure(input)"
+                  + String.length "Task.pure(")
+               ~kind:References
+               ~max_items:1
+             |> ok
+           in
+           (match Analyze.query semantic ~actor ~connection legacy |> ok |> Q.payload with
+            | References_result (Available { items = [ _ ]; truncated = false }) -> ()
+            | _ -> failwith "legacy point lookup required navigation feature");
+           print_endline "legacy point lookup remains available")
+         else (
+           (match
+              Analyze.query semantic ~actor ~connection authored_use |> ok |> Q.payload
+            with
+            | Navigation_result (Navigation_page { items = [ site ]; next_cursor = None })
+              ->
+              (match A.Site.projection site with
+               | Some (Approximate_declaration _) -> ()
+               | _ -> failwith "discontinuous declaration lost its attribution")
+            | _ -> failwith "expected the compiler-owned parameter declaration");
+           let imported = authored_query "Imported.value" "Imported." in
+           (match
+              Analyze.query semantic ~actor ~connection imported |> ok |> Q.payload
+            with
+            | Navigation_result (Navigation_page { items = [ site ]; next_cursor = None })
+              ->
+              let destination =
+                A.Site.native site |> A.Byte_range.source |> P.Authoring.Source.id
+              in
+              [%test_eq: string] (Captured.Id.package_namespace destination) "lib";
+              [%test_eq: string] (Captured.Id.relative_path destination) "src/util.chatml"
+            | _ -> failwith "expected the checked imported member declaration");
+           allowed := false;
+           (match Analyze.query semantic ~actor ~connection imported with
+            | Error Core_owner.Error.Selection_unavailable -> ()
+            | _ -> failwith "revoked script navigation returned source evidence");
+           print_endline
+             "approximate authored declaration, checked import, and selection revocation")));
+  [%expect
+    {|
+    legacy point lookup remains available
+    approximate authored declaration, checked import, and selection revocation
+    |}]
+;;
+
 let selected_assistance owner selection =
   let module Assistance = Core_owner.Assistance in
   Assistance.create

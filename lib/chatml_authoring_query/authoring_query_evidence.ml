@@ -68,15 +68,19 @@ let find_source sources wire ~budget =
   search sources
 ;;
 
+let certified snapshot capture ~source ~budget =
+  if not (equal_identity (Semantics.Snapshot.identity snapshot) capture ~budget)
+  then Error Evidence_mismatch
+  else
+    find_source (Semantics.Snapshot.sources snapshot) source ~budget
+    |> Result.map ~f:(fun source -> snapshot, source)
+;;
+
 let semantic evidence request ~budget =
   let wire_source = Wire.Query.Request.source request in
   match evidence, Wire.Query.Request.evidence request with
   | Evidence.Complete snapshot, Wire.Query.Certified { capture; _ } ->
-    if not (equal_identity (Semantics.Snapshot.identity snapshot) capture ~budget)
-    then Error Evidence_mismatch
-    else
-      find_source (Semantics.Snapshot.sources snapshot) wire_source ~budget
-      |> Result.map ~f:(fun source -> snapshot, source)
+    certified snapshot capture ~source:wire_source ~budget
   | ( Evidence.Provisional { provisional; full_source = captured_full }
     , Wire.Query.Provisional prefix ) ->
     let snapshot = Semantics.Provisional.snapshot provisional in

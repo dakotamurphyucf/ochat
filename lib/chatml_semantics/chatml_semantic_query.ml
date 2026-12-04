@@ -25,6 +25,7 @@ module Error = struct
     | Invalid_location
     | Nonzero_point_range
     | Query_work_limit
+    | Invalid_reference_start
   [@@deriving sexp_of]
 end
 

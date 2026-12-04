@@ -414,7 +414,7 @@ let implementation_sources =
   ; ( "lib/agent_server/authorization.ml"
     , "f68c3fa570e1800b6fd94f2feb9b412da09ceb0e63ec1dbc266fd0d080b89486" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "682bb00abac6980b0b02f0e434d81a6d072585a21a6d20928ba77fb088406c5f" )
+    , "57899e0e00231103fef0073adbd7caa9f35556102249865e79dafab762bc8543" )
   ; ( "lib/agent_server/daemon.ml"
     , "013002721b4eeaf32fa2e5705f1a3edbfd21be576382642f634224e7696a09cf" )
   ; ( "lib/agent_server/instruction_operator_service.ml"

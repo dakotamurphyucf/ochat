@@ -89,6 +89,7 @@ type t =
   ; limits : Limits.t
   ; prefix_limits : Prefix.Limits.t
   ; query_limits : Query.Limits.t
+  ; navigation_pages : Pagination.t
   ; row_preparation : Authoring_document_row_preparation.t
   }
 
@@ -142,6 +143,7 @@ let create
   ; limits
   ; prefix_limits
   ; query_limits
+  ; navigation_pages = Pagination.create ()
   ; row_preparation
   }
 ;;
@@ -493,10 +495,15 @@ let query t ~actor ~connection request =
     | Provisional provisional -> Analysis.Prefix.capture provisional
   in
   let expected = Analysis.Capture.context capture in
+  let feature : Owner.Selected_feature.t =
+    match Analysis.Query.Request.kind request with
+    | Navigate _ -> Binding_navigation
+    | _ -> Semantic
+  in
   let final_check = ref (fun () -> Ok ()) in
   let result =
     Host.with_current
-      ~feature:Owner.Selected_feature.Semantic
+      ~feature
       ~final_check:(fun () -> !final_check ())
       t.owner
       ~actor
@@ -526,6 +533,7 @@ let query t ~actor ~connection request =
             ~project_build_limits:t.project_build_limits
             ~max_document_body_bytes:t.limits.max_document_bundle_bytes
             ~limits:t.query_limits
+            ~navigation_pages:t.navigation_pages
             request
             ~checkpoint:query_checkpoint
         in

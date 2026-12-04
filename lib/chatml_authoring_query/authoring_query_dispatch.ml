@@ -106,9 +106,8 @@ let namespace = function
   | Type_parameter -> Type_parameter
 ;;
 
-let project_snapshot snapshot source request ~sites ~budget =
+let point snapshot source byte_offset ~budget =
   let open Result.Let_syntax in
-  let byte_offset = Wire.Query.Request.byte_offset request in
   let%bind location =
     Captured.locate
       source
@@ -117,7 +116,14 @@ let project_snapshot snapshot source request ~sites ~budget =
       ~checkpoint:(fun () -> Budget.checkpoint budget)
     |> Result.map_error ~f:(fun _ -> Error.Stale_source)
   in
-  let%bind point = Snapshot.point snapshot location |> query in
+  Snapshot.point snapshot location |> query
+;;
+
+let project_snapshot snapshot source request ~sites ~budget =
+  let open Result.Let_syntax in
+  let%bind point =
+    point snapshot source (Wire.Query.Request.byte_offset request) ~budget
+  in
   let query_limits = limits budget request in
   let checkpoint () = Budget.checkpoint budget in
   let facts =
@@ -213,14 +219,14 @@ let project_snapshot snapshot source request ~sites ~budget =
       selected_page budget request contexts ~charge_ambiguous_items:false ~f:selected
     in
     Wire.Query.Configured_modules_result selected
-  | Syntax_at -> Error Error.Unsupported_kind
+  | Syntax_at | Navigate _ -> Error Error.Unsupported_kind
 ;;
 
 let project evidence ~request ~sites ~limits ~checkpoint =
   let budget = Budget.create limits ~checkpoint in
   Budget.run budget ~f:(fun () ->
     match Wire.Query.Request.kind request with
-    | Syntax_at -> Error Error.Unsupported_kind
+    | Syntax_at | Navigate _ -> Error Error.Unsupported_kind
     | References | Definitions | Type_at | Candidates _ | Configured_modules ->
       Result.bind
         (Evidence.semantic evidence request ~budget |> Result.map_error ~f:evidence_error)
@@ -229,6 +235,84 @@ let project evidence ~request ~sites ~limits ~checkpoint =
   |> Result.map_error ~f:budget_error
   |> Result.join
   |> Result.bind ~f:(admit_payload request)
+;;
+
+let navigate
+      snapshot
+      ~request
+      ~compiled_point
+      ~start
+      ~next_cursor
+      ~sites
+      ~limits:policy
+      ~checkpoint
+  =
+  let open Result.Let_syntax in
+  let budget = Budget.create policy ~checkpoint in
+  let checkpoint () = Budget.checkpoint budget in
+  let result =
+    Budget.run budget ~f:(fun () ->
+      match Wire.Query.Request.kind request, Wire.Query.Request.evidence request with
+      | Navigate { purpose; _ }, Certified { capture; _ } ->
+        (match compiled_point with
+         | None -> Ok Wire.Query.No_exact_document_point
+         | Some (source, byte_offset) ->
+           let%bind _, source =
+             Evidence.certified snapshot capture ~source ~budget
+             |> Result.map_error ~f:evidence_error
+           in
+           let%bind point = point snapshot source byte_offset ~budget in
+           let limits = limits budget request in
+           let%bind binding =
+             Snapshot.binding_at snapshot point ~limits ~checkpoint |> query
+           in
+           let locate location =
+             Site.project (Snapshot.sources snapshot) location ~projection:sites ~budget
+           in
+           (match binding with
+            | Absent -> Ok Wire.Query.No_binding
+            | Ambiguous -> Ok Ambiguous_binding
+            | Unlocated -> Ok Unlocated_binding
+            | Unchecked -> Ok Unchecked_source
+            | Resolved symbol ->
+              (match purpose with
+               | Declaration ->
+                 (match Snapshot.Symbol.origin symbol with
+                  | Authored location ->
+                    let%map site = locate location in
+                    Wire.Query.Navigation_page { items = [ site ]; next_cursor = None }
+                  | Host _ | Implicit_specification_parameter _ -> Ok Unlocated_binding)
+               | Binding_references ->
+                 let%bind page =
+                   Snapshot.binding_references
+                     snapshot
+                     (Snapshot.Symbol.id symbol)
+                     ~start
+                     ~limits
+                     ~checkpoint
+                   |> query
+                 in
+                 let%bind reversed =
+                   List.fold_result page.items ~init:[] ~f:(fun previous location ->
+                     let%map site = locate location in
+                     site :: previous)
+                 in
+                 let items = List.rev reversed in
+                 let%map next_cursor =
+                   if page.truncated
+                   then
+                     next_cursor (start + List.length items)
+                     |> Result.map_error ~f:(fun error -> Error.Wire error)
+                     |> Result.map ~f:Option.some
+                   else Ok None
+                 in
+                 Wire.Query.Navigation_page { items; next_cursor })))
+      | _ -> Error Error.Unsupported_kind)
+    |> Result.map_error ~f:budget_error
+    |> Result.join
+  in
+  let%bind result = result in
+  admit_payload request (Navigation_result result)
 ;;
 
 let syntax_role = function

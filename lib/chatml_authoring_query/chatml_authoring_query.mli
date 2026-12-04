@@ -162,6 +162,21 @@ val project
   -> checkpoint:(unit -> unit)
   -> (Wire.Query.payload, Error.t) Result.t
 
+(** Resolve a checked binding from the host-admitted point, then project its
+    declaration or a bounded page of actual references. For an authored
+    document, the host supplies an exact compiled point or None. The host
+    verifies the request-bound continuation before passing [start]. *)
+val navigate
+  :  Semantics.Snapshot.t
+  -> request:Wire.Query.Request.t
+  -> compiled_point:(Wire.Source.t * int) option
+  -> start:int
+  -> next_cursor:(int -> (Agent_protocol.Page.Cursor.t, Agent_protocol.Error.t) Result.t)
+  -> sites:Site_projection.t
+  -> limits:Limits.t
+  -> checkpoint:(unit -> unit)
+  -> (Wire.Query.payload, Error.t) Result.t
+
 (** Same-run Failed/Partial syntax only. The request must carry Syntax_only
     evidence for the same full input Capture and exact captured source. It
     projects parser-emitted Site roles/names only, not certified references,

@@ -95,6 +95,9 @@ val analyze_prefix
   -> P.Analysis.Prefix.Request.t
   -> (P.Analysis.Prefix.t, Agent_protocol.Error.t) result
 
+(** [Navigate] additionally requires selected [Features.binding_navigation]
+    and a current certified snapshot. Continue a references page with its
+    opaque cursor and the same source, point, context, purpose and page size. *)
 val query_semantics
   :  t
   -> P.Analysis.Query.Request.t
