@@ -7,3 +7,5 @@ type scanner =
 
 val json : scanner
 val sexp : scanner
+val markdown : scanner
+val markdown_text : contents:string -> Gpuio.Text_content.t option

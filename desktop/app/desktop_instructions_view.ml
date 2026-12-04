@@ -83,11 +83,15 @@ let note ~key:note_key (preview : W.Preview.t) =
          ; Max_height (px 220.)
          ; Overflow_y Scroll
          ])
-    [ View.text
-        ~style:
-          (style
-             (User_select true :: Theme.text_style ~size:12. ~weight:500 ~tone:Secondary))
-        preview.contents
+    [ (let style =
+         style (User_select true :: Theme.text_style ~size:12. ~weight:500 ~tone:Secondary)
+       in
+       match
+         Studio_source_highlighting.Source_preview.markdown_text
+           ~contents:preview.contents
+       with
+       | Some content -> View.styled_text ~style content
+       | None -> View.text ~style preview.contents)
     ]
 ;;
 

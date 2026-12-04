@@ -141,8 +141,12 @@ let scan id ~expected_digest ~contents =
   then Config_preview.json ~expected_digest ~contents
   else if String.is_suffix path ~suffix:".sexp"
   then Config_preview.sexp ~expected_digest ~contents
+  else if String.is_suffix path ~suffix:".md"
+  then Config_preview.markdown ~expected_digest ~contents
   else scan_chat_source id ~expected_digest ~contents
 ;;
+
+let markdown_text = Config_preview.markdown_text
 
 let%test_unit "Studio paints the admitted authored syntax and preserves byte ranges" =
   let id path =
