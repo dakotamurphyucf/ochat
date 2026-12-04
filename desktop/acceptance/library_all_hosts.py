@@ -167,6 +167,74 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             assert offer["permission"]["state"] == "pending"
             return offer
 
+        def workspace_choices(trigger, expected_host, restarts, *, current=None):
+            if not enabled(trigger):
+                press(mac, child, "Toggle sidebar")
+            runtime_hosts.invoke_from_focus(mac, child, trigger)
+            restart_label = f"restart.workspace, {restarts} {'session' if restarts == 1 else 'sessions'}"
+            secondary_label = "library.secondary, 0 sessions"
+            if current == "restart.workspace":
+                restart_label += ", current workspace"
+            if current == "library.secondary":
+                secondary_label += ", current workspace"
+            wait(lambda: contains("Workspaces") and contains(expected_host)
+                 and enabled(restart_label) and enabled(secondary_label),
+                 "the selected runtime's exact workspace names, counts and current choice")
+            return secondary_label
+
+        def current_filter(label):
+            with session.retained(mac, mac.find(TITLE, label, "AXButton")) as control:
+                return bool(control and mac.text(control, "AXHelp") == "Current filter")
+
+        def exercise_workspace_switch():
+            field = "Search this runtime"
+            enter_library(BETA, field)
+            press(mac, child, "Archived")
+            wait(lambda: current_filter("Archived"), "the previous named catalog filter")
+            session.set_field(mac, field, "AXTextField", "retain this search")
+            panel_key(mac, session.RETURN)
+            wait(lambda: session.field_equals(mac, field, "AXTextField", "retain this search"),
+                 "the named Library's previous search")
+            secondary = workspace_choices("Choose workspace", BETA, 1)
+            capture("workspaces-named")
+            panel_key(mac, session.KEY_ESCAPE)
+            wait(lambda: session.focused(mac, "Choose workspace", "AXButton")
+                 and session.field_equals(mac, field, "AXTextField", "retain this search")
+                 and current_filter("Archived"),
+                 "Escape restores the invoker and leaves the previous query alone")
+            workspace_choices("Choose workspace", BETA, 1)
+            # Select with keyboard from the verified exact choice.
+            runtime_hosts.invoke_from_focus(mac, child, secondary)
+            wait(lambda: session.field_equals(mac, field, "AXTextField", "")
+                 and session.field_equals(mac, "Runtime host", "AXPopUpButton", BETA)
+                 and current_filter("All")
+                 and contains("library.secondary") and not enabled(COLLISION),
+                 "the authorized empty workspace opens with a fresh catalog")
+            capture("workspace-selected")
+            workspace_choices("Workspace: library.secondary", BETA, 1, current="library.secondary")
+            press(mac, child, "Cancel")
+            wait(lambda: session.focused(mac, "Workspace: library.secondary", "AXButton"),
+                 "Cancel restores the exact selected workspace control")
+            in_sidebar(mac, child, "Go back")
+            wait(lambda: session.field_equals(mac, field, "AXTextField", "retain this search")
+                 and current_filter("Archived"),
+                 "Back restores the previous named Library filter and query")
+            in_sidebar(mac, child, "Go forward")
+            wait(lambda: session.field_equals(mac, field, "AXTextField", "")
+                 and current_filter("All") and contains("library.secondary"),
+                 "Forward restores the empty selected workspace and cleared query")
+            in_sidebar(mac, child, "Go back")
+            wait(lambda: session.field_equals(mac, field, "AXTextField", "retain this search"),
+                 "return to exact named scope before continuing the established workflow")
+            # Reset the ordinary filter/string before re-opening the existing Beta session.
+            press(mac, child, "All")
+            session.set_field(mac, field, "AXTextField", "")
+            panel_key(mac, session.RETURN)
+            wait(lambda: enabled(COLLISION), "the authorized original Beta session")
+            press(mac, child, COLLISION)
+            wait(lambda: session.find(mac, "Message", "AXTextArea"),
+                 "the original Beta composer is available for the existing operation")
+
         def approvals():
             store = run / "home/.ochat/desktop/runtime-hosts.json"
             profiles = json.loads(store.read_text())["payload"]["profiles"]
@@ -180,6 +248,18 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
 
         try:
             mac = Mac(child.pid, child)
+            if size[0] <= 660:
+                press(mac, child, "Toggle sidebar")
+            runtime_hosts.invoke_from_focus(mac, child, "Choose workspace")
+            wait(lambda: contains("No verified runtime is available.") and enabled("Cancel")
+                 and not contains("restart.workspace"),
+                 "fresh Workspaces shows no choices before authorized runtime selection")
+            capture("workspaces-no-runtime")
+            panel_key(mac, session.KEY_ESCAPE)
+            wait(lambda: session.focused(mac, "Choose workspace", "AXButton"),
+                 "the empty Workspaces sheet returns focus to its trigger")
+            if size[0] <= 660:
+                press(mac, child, "Close")
             session.connect_local(mac, child, workspace, definition, expected="New session")
             pair(ALPHA, alpha_credential, alpha_link)
             choose_session(mac, child, COLLISION, "restart.workspace", "restart.prompt")
@@ -187,6 +267,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             choose_session(mac, child, COLLISION, "restart.workspace", "restart.prompt")
             original = approvals()
             assert original.keys() == {ALPHA, BETA}
+            exercise_workspace_switch()
             beta_offer = start_offer(beta_ctl, beta, BETA_APPROVAL)
             enter_library(BETA, "Search this runtime")
             wait(lambda: enabled(COLLISION) and contains("Work active"),
@@ -353,10 +434,36 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             panel_key(mac, session.RETURN)
             alpha_catalog = f"{COLLISION} · {ALPHA}"
             beta_catalog = f"{COLLISION} · {BETA}"
+            recovery = f"View {ALPHA} in Runtime hosts"
             wait(lambda: session.field_equals(mac, "Search all hosts", "AXTextField", "")
                  and enabled(alpha_catalog) and enabled(beta_catalog)
                  and contains(FRONTIER_FIRST),
                  "the cleared search exposes both retained catalog sources before transport loss")
+            enter_library(ALPHA, "Search this runtime")
+            workspace_choices("Choose workspace", ALPHA, 22)
+            set_alpha_online(False)
+            wait(lambda: contains("This runtime changed. Reopen Workspaces.")
+                 and not enabled("restart.workspace, 22 sessions")
+                 and not enabled("library.secondary, 0 sessions") and enabled("Cancel"),
+                 "withdraw retired workspace rows and counts before allowing a new choice")
+            capture("workspaces-scope-retired")
+            panel_key(mac, session.KEY_ESCAPE)
+            enter_library("All hosts", "Search all hosts")
+            wait(lambda: enabled(recovery) and not enabled(alpha_catalog) and enabled(beta_catalog),
+                 "the disconnected workspace source withdraws while Beta stays usable")
+
+            # Re-admit the same saved profile explicitly before testing a separate open sheet.
+            set_alpha_online(True)
+            assert enabled(recovery) and not enabled(alpha_catalog)
+            press(mac, child, recovery)
+            wait(lambda: enabled("Reconnect"), "the saved Alpha profile remains disconnected")
+            press(mac, child, "Reconnect")
+            wait(lambda: enabled("Browse sessions"), "the same Alpha profile reconnected explicitly")
+            assert approvals() == original
+            press(mac, child, "Browse sessions")
+            enter_library("All hosts", "Search all hosts")
+            wait(lambda: enabled(alpha_catalog) and enabled(beta_catalog) and contains(FRONTIER_FIRST),
+                 "both retained catalogs are usable again before the creation test")
             press(mac, child, "New session")
             wait(lambda: session.focused(mac, "Session name", "AXTextField"),
                  "a new creation form starts with its own editor")
@@ -373,7 +480,6 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  "a retired Alpha selection loses Create without discarding the typed name")
             capture("new-session-host-retired")
             panel_key(mac, session.KEY_ESCAPE)
-            recovery = f"View {ALPHA} in Runtime hosts"
             wait(lambda: enabled(recovery) and not enabled(alpha_catalog)
                  and not contains(FRONTIER_FIRST) and enabled(beta_catalog),
                  "transport loss withdraws Alpha while Beta remains usable")
@@ -454,5 +560,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                 "betaServer": beta_server, "terminal": receipt, "normalExit": True,
                 "restoredSecondAttentionPage": True,
                 "sessionsLeavesAttention": True, "explicitCreationHostAndCancel": True,
+                "workspaceSelectionAndHistory": True, "retiredWorkspaceChoicesWithheld": True,
+                "retiredCreationHostWithNameRetained": True,
                 "retainedBetaApproval": replacement[BETA] == original[BETA],
                 "explicitAlphaRepair": replacement[ALPHA] != original[ALPHA]}

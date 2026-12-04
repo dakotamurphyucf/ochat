@@ -1623,7 +1623,25 @@ let serve_command_center ?(library = false) env root =
     then Fixture.library_control fixture ~clock:(Eio.Stdenv.clock env)
     else Fixture.control fixture
   in
+  let configure (config : Agent_server.Config.t) =
+    if not library
+    then config
+    else (
+      let id = "library.secondary" in
+      let path = Filename.concat root id in
+      Eio.Path.mkdir ~perm:0o700 Eio.Path.(Eio.Stdenv.fs env / path);
+      let workspace : Agent_server.Config.Workspace.t =
+        { id
+        ; source = Physical path
+        ; access = Shared_write
+        ; conflict_domain = None
+        ; prompt_limits = []
+        }
+      in
+      { config with workspaces = config.workspaces @ [ workspace ] })
+  in
   serve_conversation
+    ~configure
     ~profile
     ~prompt_source:Fixture.prompt_source
     ~tool_approval:(Fixture.tool_approval fixture)
