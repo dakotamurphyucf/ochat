@@ -440,7 +440,7 @@ let select_catalog ?search t target =
       publish t))
 ;;
 
-let select_library_host t target =
+let select_library_host t (target : Library_hosts.selection) =
   Effect.of_thunk (fun () ->
     let already_selected =
       match target, Library_hosts.selection t.library_hosts with
