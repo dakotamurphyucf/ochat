@@ -765,26 +765,36 @@ let component studio ~window graph =
   Cont.Edge.on_change focus ~equal:[%equal: (int * int) option] ~callback:on_focus graph;
   let lexical_placement =
     let%arr _documents = Docs.changes docs
-    and _studio = Studio.changes studio in
+    and _studio = Studio.changes studio
+    and editors = editors in
     if Studio.visible studio
     then
-      Option.map (Docs.current docs) ~f:(fun tab ->
-        let detached = Option.is_none (Tab.attachment tab) in
-        Tab.id tab, if detached then Tab.pending_lexical tab else None)
+      let open Option.Let_syntax in
+      let%bind tab = Docs.current docs in
+      let id = Tab.id tab in
+      let%bind () =
+        Option.some_if
+          (Option.is_none (Tab.attachment tab)
+           && Option.exists (Map.find editors id) ~f:Result.is_ok)
+          ()
+      in
+      let%map revision = Tab.pending_lexical tab in
+      id, revision
     else None
   in
-  let refresh = function
-    | None -> Effect.Ignore
-    | Some (id, _) ->
-      Option.filter (Docs.current docs) ~f:(fun tab -> Int.equal id (Tab.id tab))
-      |> Option.value_map ~default:Effect.Ignore ~f:(fun tab ->
-        Docs.refresh_lexical docs window tab ~current:(fun () -> Studio.visible studio))
+  let refresh placement =
+    let selected =
+      Option.bind placement ~f:(fun (id, _) ->
+        Option.filter (Docs.current docs) ~f:(fun tab -> Int.equal id (Tab.id tab)))
+    in
+    Docs.refresh_lexical docs window selected ~current:(fun () -> Studio.visible studio)
   in
   Cont.Edge.on_change
     lexical_placement
-    ~equal:[%equal: (int * Gpuio.Text_input.Revision.t option) option]
+    ~equal:[%equal: (int * Gpuio.Text_input.Revision.t) option]
     ~callback:(Cont.return refresh)
     graph;
+  Cont.Edge.lifecycle ~on_deactivate:(Cont.return (refresh None)) graph;
   editors
 ;;
 

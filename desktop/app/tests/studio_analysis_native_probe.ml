@@ -246,9 +246,16 @@ let verify app ~clock ~mono ~workspace ~scope ~environment_scope =
              (Docs.Tab.pending_lexical tab)
              ~f:(Gpuio.Text_input.Revision.equal revision))
          : Gpuio.Text_input.Revision.t);
+      await (Docs.refresh_lexical docs retained (Some tab) ~current:(fun () -> true));
+      (* Hold this mount beyond the previous half-second retry cutoff. The
+         source journal must remain unchanged while the selected view waits. *)
+      Eio.Time.sleep clock 0.65;
+      let still_detached =
+        await (Native.read doc) |> native_ok |> Native.Snapshot.value
+      in
+      assert (Option.is_none (Value.Snapshot.attachment still_detached));
+      assert (Option.is_some (Docs.Tab.pending_lexical tab));
       Var.set show_source true;
-      await
-        (Docs.refresh_lexical docs retained tab ~current:(fun () -> Var.get show_source));
       let remounted =
         until (fun () ->
           let snapshot = await (Native.read doc) |> native_ok |> Native.Snapshot.value in

@@ -116,12 +116,13 @@ val update_status : t -> Tab.t -> Native.Snapshot.t -> unit
     Use at a known placement boundary, for which the journal has no event. *)
 val observe_snapshot : t -> Tab.t -> Native.Snapshot.t -> unit
 
-(** The source journal does not wake on a same-revision remount. Reconcile a
-    selected tab that still needs lexical paint when its Studio view returns. *)
+(** The source journal does not wake on a same-revision remount. Keep one
+    paint reconciliation for the current selected tab, and cancel it on [None]
+    or replacement. The supplied predicate must still admit the Studio view. *)
 val refresh_lexical
   :  t
   -> Gpuio_eio.App.Window.t
-  -> Tab.t
+  -> Tab.t option
   -> current:(unit -> bool)
   -> unit Bonsai.Effect.t
 

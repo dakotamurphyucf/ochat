@@ -109,6 +109,8 @@ type t =
   ; mutable selection_revision : int
   ; mutable focus_editor : bool
   ; mutable focus_current : unit -> bool
+  ; mutable lexical_refresh : Scope.Task.t option
+  ; mutable lexical_refresh_serial : int
   }
 
 let create app ~clock =
@@ -125,6 +127,8 @@ let create app ~clock =
   ; selection_revision = 0
   ; focus_editor = false
   ; focus_current = (fun () -> true)
+  ; lexical_refresh = None
+  ; lexical_refresh_serial = 0
   }
 ;;
 
@@ -361,31 +365,44 @@ let paint_preview tab snapshot ~current =
     Preview.scan (Sources.A.Source.id tab.source) ~expected_digest:None ~contents)
 ;;
 
-let refresh_lexical t window (tab : Tab.t) ~current:visible =
+let refresh_lexical t window selected ~current:visible =
   Effect.of_thunk (fun () ->
-    let current_tab () = visible () && Option.exists (current t) ~f:(phys_equal tab) in
-    let needs_paint () = current_tab () && Option.is_some (Tab.pending_lexical tab) in
-    let rec wait_for_attachment remaining =
+    Option.iter t.lexical_refresh ~f:Scope.Task.cancel;
+    t.lexical_refresh <- None;
+    t.lexical_refresh_serial <- t.lexical_refresh_serial + 1;
+    let serial = t.lexical_refresh_serial in
+    Option.iter selected ~f:(fun (tab : Tab.t) ->
+      let current_tab () =
+        Int.equal serial t.lexical_refresh_serial
+        && visible ()
+        && Option.exists (current t) ~f:(phys_equal tab)
+      in
+      let needs_paint () = current_tab () && Option.is_some (Tab.pending_lexical tab) in
+      (* A same-revision mount has no document journal event. This one scoped
+         probe stays eligible only while the editor is selected, with a
+         backoff for a delayed or unavailable mount. *)
+      let rec wait_for_attachment delay =
+        if needs_paint ()
+        then (
+          match await_effect (Native.read tab.document) with
+          | Ok snapshot when needs_paint () ->
+            let value = Native.Snapshot.value snapshot in
+            if Option.is_some (Value.Snapshot.attachment value)
+            then paint_preview tab snapshot ~current:current_tab;
+            if needs_paint ()
+            then (
+              Eio.Time.Mono.sleep t.clock delay;
+              wait_for_attachment (Float.min 0.5 (delay *. 2.)))
+          | Ok _ | Error _ -> ())
+      in
       if needs_paint ()
-      then (
-        match await_effect (Native.read tab.document) with
-        | Ok snapshot when needs_paint () ->
-          let value = Native.Snapshot.value snapshot in
-          if Option.is_some (Value.Snapshot.attachment value)
-          then paint_preview tab snapshot ~current:current_tab
-          else if remaining > 0
-          then (
-            Eio.Time.Mono.sleep t.clock 0.025;
-            wait_for_attachment (remaining - 1))
-        | Ok _ | Error _ -> ())
-    in
-    if needs_paint ()
-    then
-      Scope.start
-        (App.Window.scope window)
-        ~f:(fun () -> wait_for_attachment 20)
-        ~on_result:(fun _ -> Effect.Ignore)
-      |> ignore)
+      then
+        t.lexical_refresh
+        <- Scope.start
+             (App.Window.scope window)
+             ~f:(fun () -> wait_for_attachment 0.025)
+             ~on_result:(fun _ -> Effect.Ignore)
+           |> Result.ok))
 ;;
 
 let observe t (tab : Tab.t) =
