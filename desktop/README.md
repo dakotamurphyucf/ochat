@@ -22,6 +22,10 @@ Use **View goal run** to inspect the associated Run and its receipt. If the work
 
 Open **Schedules** in the session inspector and choose **Create schedule**. Select the existing session to send it a message, or choose an authored worker to start a fresh Run. An interval takes a first due time in UTC. A calendar rule takes a local time, a time zone and a policy for daylight-saving gaps and repeated times.
 
+For example, to run a review every Monday and Wednesday at 09:00 Chicago time, choose **Weekday calendar**, select both days, and enter the start date, local time and `America/Chicago`. To run on the 2nd and 9th of each month, choose **Day of month calendar** and select those dates. A last date is optional. Use **Apply last date** to confirm it or **Clear last date** to remove it.
+
+Under **Missed occurrences**, choose how the host handles overdue work. Selecting **Catch up** reveals **Maximum catch-up slots**, from 1 to 32. Enter the grace period in whole milliseconds.
+
 For a fresh Run, enter the exact case-sensitive tool name from the controller’s ChatMD in **Declared worker name**. The target must be a persistent authored worker with one versioned lifecycle moderator. For example, a controller that declares a worker tool named `weekly_worker` uses `weekly_worker` here. [Controller and worker example](../docs-src/agent-server/recurring-automation.md)
 
 **Save paused** lets you review the definition before any work starts. Choose **Resume** to enable it. The runtime host owns execution, so you can close the inspector and return later to see what happened. Expand **Occurrence details** to inspect an attempt, and use **View run receipt** when the host has an admitted Run to show.
@@ -133,9 +137,9 @@ node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   --output "$work/shell-fixture"
 ```
 
-CI routes desktop smoke and integrated profiles through the same producer. `package --profile integrated` builds `bin/main.exe` together with the app from the same clean checkout and locked toolchain. The fixture CLI is stored as `fixture/ochat` beside the app archive, and `package.json` records its source revision and SHA-256. The fixture stays outside the distributable archive and the evidence upload. Smoke and the default development package build only the app.
+CI routes desktop smoke and integrated profiles through the same producer. `package --profile integrated` builds the app, the OChat CLI and a named-runtime test helper from the same clean checkout and locked toolchain. The helpers live beside the app archive at `fixture/ochat` and `fixture/runtime-hosts`. The package manifest records the source revision and SHA-256 for each. Smoke and the default development package build only the app.
 
-Integrated qualification verifies the pinned SDK and helper receipt before launch. It requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. The session and authoring drivers receive `--embedded-cli` with the verified helper path and run with system Python and a system-only `PATH`. The session receipt also records the SHA-256 of the helper it used. For a direct session drive, pass `--embedded-cli "$work/package/fixture/ochat"` to use that helper, or omit the option to use the checkout's local build.
+Integrated qualification verifies the pinned SDK and helper receipt before launch. It requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. The session and authoring drivers receive `--embedded-cli` with the verified helper path and run with system Python and a system-only `PATH`. The integrated session driver also receives `--command-center --runtime-fixture` with the named-runtime helper path. Its receipt identifies the command-center workflow and records both helper digests. For a direct session drive, pass `--embedded-cli "$work/package/fixture/ochat"` to use that helper, or omit the option to use the checkout's local build.
 
 Draft pull requests skip native desktop qualification. On ordinary pull requests, verified prose-only edits to this README use the documentation checks. Changes to the app, its resources or its package pins select desktop smoke.
 

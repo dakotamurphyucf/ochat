@@ -2337,7 +2337,7 @@ module Coverage = struct
   let run_mappings =
     List.concat_map
       [ ( "moderator_v1"
-        , "8a4b3994cc50a46fdfa1e9a336182ec65366be6cee2311ba2dbe7ba5569f581a"
+        , "97db47ab99c13eb8e2c09a7e3d8c15e718739d304a1fb0b907c3b5f05dc5fcfc"
         , [ ( "module/Run"
             , "6eb6e335f86f30019f0bf3f7ff05141fbe26e7c95312a31501ab52bc016ef0e0" )
           ; ( "module_export/Run.continue"
@@ -2350,7 +2350,7 @@ module Coverage = struct
             , "0528813359f5ea7555fd58d60e0f224a65c7056314e8fb3738f00efb6a5704e2" )
           ] )
       ; ( "delegated_moderator_v1"
-        , "c71b115f647584b84bdc6d69a3d3f8dfb39ead8628c4cfdf84db2884717d2aa0"
+        , "c427ead0064d13a420a211d566af7f46661add9a012e53bc350259008a24e2b1"
         , [ ( "module/Run"
             , "845fbe661e06d288d0974a92ecb3b14cde3918f2d126dfb0f4b8cc7c49de919b" )
           ; ( "module_export/Run.continue"
@@ -3971,7 +3971,7 @@ let runtime_foundation ~sources =
          ; review =
              Audited
                { excerpt_sha256 =
-                   [ "56cc196d1d1c1d04622f7ce7831ba168b70c76b9d62997167bd26f179ce8bbdb" ]
+                   [ "78778f34d8c69db1f5d8ae0034ac27c4caeb5d85771b76849bf4c0dcdc47e15c" ]
                ; evidence =
                    [ "test/agent_session/run_action_scope_tests.ml"
                    ; "test/run_lifecycle_protocol_test.ml"

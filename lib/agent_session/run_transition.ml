@@ -22,6 +22,23 @@ let delta t = t.delta
 let payloads _ = []
 let conflict message = P.Error.create Conflict ~message ~retryable:false ()
 
+let pending_authored_startup_run index ~(run : P.Run.t) ~execution_id =
+  let pending_continue (intent : Run_intent.t) =
+    match intent.disposition, intent.action with
+    | Pending, Continue ->
+      P.Id.Run.equal intent.receipt.run_id run.id
+      && P.Id.Moderator_execution.equal intent.execution_id execution_id
+    | (Pending | Retired | Consumed _), (Continue | Finish _ | Wait _) -> false
+  in
+  Option.some_if
+    (P.Run.Mode.equal run.mode Single_turn
+     && P.Run.Lifecycle.equal run.lifecycle Active
+     && List.for_all run.terminal_work ~f:(fun proof ->
+       P.Run_work.Terminal.equal_outcome proof.outcome Succeeded)
+     && List.exists (Run_state.intents index) ~f:pending_continue)
+    run
+;;
+
 let rebuild
       (previous : P.Run.t)
       ~lifecycle
