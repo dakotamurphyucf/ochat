@@ -123,7 +123,7 @@ let selection t =
     let state =
       match Library_read_peers.initialization t.catalog_peers profile, state with
       | Some initialized, _ -> Verified initialized
-      | None, Verified _ -> Offline "The runtime connection was interrupted."
+      | None, Verified _ -> Saved
       | None, (Saved | Checking | Identity_changed _ | Offline _) -> state
     in
     Named (profile, state)
@@ -299,8 +299,16 @@ type verified =
   }
 
 let verified t =
-  match selection t with
-  | Named (profile, Verified initialized) when active t && not t.writing ->
+  let observed =
+    (* The route retains its verified host identity independently of the
+       catalog's physical event lane. Other roles still reverify their own
+       connections and the durable approval before acting. *)
+    match t.selection with
+    | Named (_, Verified _) -> t.selection
+    | _ -> selection t
+  in
+  match observed with
+  | Named (profile, Verified _) when active t && not t.writing ->
     let generation = t.generation
     and authority_revision = t.authority_revision in
     Some
@@ -312,9 +320,7 @@ let verified t =
             && (not t.writing)
             && Int.equal generation t.generation
             && Int.equal authority_revision t.authority_revision
-            && Option.exists
-                 (Library_read_peers.initialization t.catalog_peers profile)
-                 ~f:(phys_equal initialized))
+            && current_profile t profile)
       }
   | _ -> None
 ;;
@@ -450,7 +456,13 @@ let select t profile =
     if active t && (not t.writing) && List.exists t.profiles ~f:(phys_equal profile)
     then (
       reset t;
-      t.selection <- Named (profile, Saved);
+      let state =
+        Option.value_map
+          (Library_read_peers.initialization t.catalog_peers profile)
+          ~default:Saved
+          ~f:(fun initialized -> Verified initialized)
+      in
+      t.selection <- Named (profile, state);
       publish t))
 ;;
 
@@ -502,6 +514,40 @@ let reconnect t profile =
                t.notice <- Some ("The saved runtime approval changed.", Attention)
              | Retired -> ()));
       publish t))
+;;
+
+let disconnect t profile initialized =
+  Effect.of_thunk (fun () ->
+    let generation = t.generation in
+    let current () =
+      active t
+      && (not t.writing)
+      && Int.equal generation t.generation
+      && current_profile t profile
+      && Option.is_none t.modal
+    in
+    if current ()
+    then
+      ignore
+        (Scope.start
+           t.scope
+           ~f:(fun () ->
+             Library_read_peers.disconnect
+               t.catalog_peers
+               profile
+               initialized
+               ~still_selecting:current)
+           ~on_result:(function
+             | Ok (Error error) when current () ->
+               Effect.of_thunk (fun () ->
+                 if
+                   Option.exists
+                     (Library_read_peers.initialization t.catalog_peers profile)
+                     ~f:(phys_equal initialized)
+                 then (
+                   t.notice <- Some (display_error error, Attention);
+                   publish t))
+             | _ -> Effect.Ignore)))
 ;;
 
 let open_modal t stage =

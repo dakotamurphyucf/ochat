@@ -7,8 +7,9 @@ from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import socket
 import subprocess
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.parse import urlsplit
 
@@ -26,6 +27,8 @@ def drop_one_logout_reply(daemon_endpoint):
         raise ValueError("The synthetic reply fault requires the fixture loopback daemon")
     dropped = Event()
     submitted = []
+    upstreams = set()
+    lock = Lock()
 
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -33,15 +36,23 @@ def drop_one_logout_reply(daemon_endpoint):
 
         def forward(self):
             upstream = HTTPConnection("127.0.0.1", daemon.port, timeout=30)
+            connection = None
             try:
                 body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 headers = {
                     name: value for name, value in self.headers.items()
                     if name.lower() not in ("connection", "transfer-encoding", "host")
                 }
+                upstream.connect()
+                connection = upstream.sock
+                with lock:
+                    upstreams.add(connection)
                 upstream.request(self.command, self.path, body=body or None, headers=headers)
                 response = upstream.getresponse()
                 stream = "text/event-stream" in response.getheader("Content-Type", "")
+                if stream:
+                    # An idle event subscription is a live transport, as on the host.
+                    connection.settimeout(None)
                 result = None if stream else response.read()
                 if self.command == "POST" and body:
                     request = json.loads(body)
@@ -69,6 +80,8 @@ def drop_one_logout_reply(daemon_endpoint):
                 pass  # The fixture intentionally closes per-operation and event lanes.
             finally:
                 upstream.close()
+                with lock:
+                    upstreams.discard(connection)
 
         do_GET = forward
         do_POST = forward
@@ -82,6 +95,12 @@ def drop_one_logout_reply(daemon_endpoint):
             assert len(submitted) == 1, "the exact logout must not be automatically repeated"
         finally:
             relay.shutdown()
+            with lock:
+                for connection in upstreams:
+                    try:
+                        connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
             worker.join(timeout=3)
 
 

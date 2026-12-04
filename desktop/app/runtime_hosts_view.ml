@@ -500,7 +500,15 @@ let remote_detail hosts profile state ~resources ~compact ~browse =
                     browse (Library_hosts.Named profile)))
            ; check Theme.Default ~loading:false
            ]
-         | _ -> [ check Theme.Primary_button ~loading:false ]) )
+         | _ -> [ check Theme.Primary_button ~loading:false ])
+        @ [ control
+              resources
+              ~compact
+              ~kind:Default
+              ~label:"Disconnect catalog"
+              ~icon:Unplug
+              (fun () -> Hosts.disconnect hosts profile initialized)
+          ] )
     | Identity_changed mismatch ->
       let title =
         match mismatch with

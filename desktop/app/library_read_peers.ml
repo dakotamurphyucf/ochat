@@ -87,19 +87,33 @@ let retire t entry error =
     publish t)
 ;;
 
-let connected t profile =
+let selected_entry t profile =
   Option.bind
     (Map.find t.peers (Profile.name profile))
     ~f:(fun entry ->
       match Profile.same_approval entry.profile profile with
-      | Ok true when current t entry -> entry.connected
+      | Ok true when current t entry -> Some entry
       | Ok _ | Error _ -> None)
+;;
+
+let connected t profile =
+  Option.bind (selected_entry t profile) ~f:(fun entry -> entry.connected)
 ;;
 
 let authority t profile = Option.map (connected t profile) ~f:(fun c -> c.authority)
 
 let initialization t profile =
   Option.map (connected t profile) ~f:(fun c -> c.initialized)
+;;
+
+let disconnect t profile initialized ~still_selecting =
+  match selected_entry t profile with
+  | Some ({ connected = Some connected; _ } as entry)
+    when phys_equal initialized connected.initialized && still_selecting () ->
+    Authority.publish
+      (Authority.restrict connected.authority ~current:still_selecting)
+      (fun () -> retire t entry (retired ()))
+  | _ -> Error (retired ())
 ;;
 
 let rec await_disconnect notifications =

@@ -31,6 +31,16 @@ val connect
   -> still_selecting:(unit -> bool)
   -> (P.Initialize.Response.t Profile.verification, P.Error.t) result
 
+(** Retire only the exact admitted catalog connection, under the current
+    saved approval. A replaced connection or approval cannot be disconnected
+    by an earlier control. No other physical role is owned by this service. *)
+val disconnect
+  :  t
+  -> Profile.t
+  -> P.Initialize.Response.t
+  -> still_selecting:(unit -> bool)
+  -> (unit, P.Error.t) result
+
 (** No opens or disk I/O. A successful result borrows the original peer and
     retains its retirement check. Use Scope.read/publish to enforce current
     durable approval and the actual request's server authorization. *)
