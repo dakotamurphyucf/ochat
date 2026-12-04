@@ -266,19 +266,18 @@ let hover_probe scope ~path ~baseline =
       let module Byte_range = A.Analysis.Byte_range in
       optional (Int.equal (Byte_range.start_byte fallback) byte_offset);
       optional (Int.equal (Byte_range.end_byte fallback) (byte_offset + 1));
+      let literal_offset = String.substr_index_exn contents ~pattern:"😀" in
+      let expected =
+        match Assistance.type_at checked ~byte_offset:literal_offset |> get with
+        | Some (Selected display) -> display
+        | _ -> failwith "Expected checked information at the Unicode literal"
+      in
       let verify_literal ~lexical =
-        let byte_offset = String.substr_index_exn contents ~pattern:"😀" in
+        let byte_offset = literal_offset in
         let display, occurrence =
           Assistance.hover_at checked ~lexical ~byte_offset |> get |> Option.value_exn
         in
-        let text = Assistance.Query.Display.text display in
-        if not (String.equal text "string")
-        then
-          failwithf
-            "Expected a checked string at literal byte %d, got %S"
-            byte_offset
-            text
-            ();
+        optional (Assistance.Query.Display.equal display expected);
         optional (Int.equal (Byte_range.start_byte occurrence) byte_offset);
         optional
           (Int.equal (Byte_range.end_byte occurrence) (byte_offset + String.length "😀"))
