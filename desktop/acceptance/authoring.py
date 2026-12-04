@@ -236,6 +236,8 @@ def validate_journeys(results):
             assert recovered is None and running is None
         assert seen["testing"]["check"] != seen["testing"]["fixture"]
         assert seen["testing"]["exactSource"]["end_byte"] > seen["testing"]["exactSource"]["start_byte"]
+        assert int(seen["testing"]["exactSource"]["sequence"]) > 0
+        assert seen["testing"]["sourceFocusReturn"] == ["pointer", "focused-ax"]
         assert seen["testing"]["overlaySha256"] != seen["testing"]["exactSource"]["digest"]
         assert set(seen["repl"]["traces"]) == {"Statement", "Task"}
         assert set(seen["repl"]["placements"]) == {

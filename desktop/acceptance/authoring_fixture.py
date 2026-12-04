@@ -343,7 +343,8 @@ class AuthoringWire:
                     raise RuntimeError("The host trace changed the selected locator")
                 report = {"locator": page["locator"], "header": page["header"],
                           "state": page["state"], "lastSequence": page["last_sequence"],
-                          "sites": [row["site"] for row in page["events"] if "site" in row]}
+                          "sites": [{**row["site"], "sequence": row["sequence"]}
+                                    for row in page["events"] if "site" in row]}
             else:
                 return encoded
             with self._lock:

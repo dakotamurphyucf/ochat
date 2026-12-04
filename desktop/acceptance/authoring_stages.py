@@ -489,7 +489,7 @@ def local_edits(mac, child, output, width, workspace):
     return local
 
 
-def reveal_dock_action(mac, child, panel, label):
+def reveal_dock_action(mac, child, panel, label, *, locate=None):
     from test_gallery import element_rect
 
     with session.retained(mac, mac.wait_find(TITLE, panel, "AXGroup")) as node:
@@ -499,8 +499,12 @@ def reveal_dock_action(mac, child, panel, label):
     if not (width > 0 and height > 0 and top + height <= footer_top + 1):
         raise RuntimeError(f"{panel} viewport {viewport} exceeds the Studio footer at {footer_top}")
 
+    if locate is None:
+        def locate():
+            return mac.find(TITLE, label, "AXButton")
+
     def action_rect():
-        with session.retained(mac, mac.find(TITLE, label, "AXButton")) as node:
+        with session.retained(mac, locate()) as node:
             return element_rect(mac, node) if node else None
 
     def visible(rect):
@@ -508,7 +512,7 @@ def reveal_dock_action(mac, child, panel, label):
         return (w > 0 and h > 0 and left - 1 <= x and x + w <= left + width + 1
                 and top - 1 <= y and y + h <= top + height + 1)
 
-    with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as action:
+    with session.retained(mac, wait(locate, f"the {panel} action {label}", child)) as action:
         with suppress(RuntimeError):
             mac.perform(action, "AXScrollToVisible")
     before = wait(action_rect, f"the {panel} action {label}", child)
@@ -532,6 +536,48 @@ def reveal_dock_action(mac, child, panel, label):
         ) from error
     return {"viewport": viewport, "footerTop": footer_top, "before": before, "action": action,
             "wheelDelta": wheel_delta}
+
+
+def trace_source_link(mac, label, location):
+    def matching(node):
+        values, children = mac.node_values(node)
+        try:
+            if (values[0] == "AXButton" and label in values[1:]
+                    and (location in values[1:] or mac.text(node, "AXHelp") == location)):
+                return [mac.retain(node)]
+            return [target for child in children for target in matching(child)]
+        finally:
+            for child in children:
+                mac.release(child)
+
+    with session.retained(mac, mac.find(TITLE, "Trace events and controls", "AXGroup")) as panel:
+        if not panel:
+            return None
+        links = matching(panel)
+    if len(links) > 1:
+        for link in links:
+            mac.release(link)
+        raise RuntimeError(f"Multiple trace events expose the full location {location}")
+    return links[0] if links else None
+
+
+def open_trace_source_by_pointer(mac, child, link, viewport):
+    from test_gallery import GalleryMouse, element_rect
+
+    rect = element_rect(mac, link)
+    with session.retained(mac, mac.window(TITLE)) as window:
+        assert window and assistance.contains_rect(element_rect(mac, window), rect), rect
+    assert assistance.contains_rect(viewport, rect), rect
+    x, y, width, height = rect
+    center = x + width / 2, y + height / 2
+    mouse = GalleryMouse(mac)
+    assistance.require_pointer_owner(mac, child.pid, center)
+    mouse.send(5, center)
+    mouse.send(1, center)
+    try:
+        wait(lambda: verify_focus(mac, link), "physical focus on the exact trace link", child, timeout=2)
+    finally:
+        mouse.send(2, center)
 
 
 def verify_published_runs(mac, child, output, local, wire):
@@ -585,11 +631,11 @@ def verify_published_runs(mac, child, output, local, wire):
     badge = sha256(fixture.encode("utf-8")).hexdigest()[:8]
     label = f"{badge} · Fixture · {basis[:8]}"
 
-    def trace_selected():
+    def trace_selected(page_number):
         with session.retained(mac, mac.find(TITLE, "Execution receipt", "AXPopUpButton")) as node:
-            return node and mac.text(node, "AXValue") == label and find(mac, "Page 1")
+            return node and mac.text(node, "AXValue") == label and find(mac, f"Page {page_number}")
 
-    wait(trace_selected, "the exact Fixture trace selected by its receipt", child)
+    wait(lambda: trace_selected(1), "the exact Fixture trace selected by its receipt", child)
     screenshot(mac, output / "fixture-trace.png", title=TITLE)
     for page_number in range(1, 9):
         wait(lambda: find(mac, f"Page {page_number}"), "the mounted Fixture trace page", child)
@@ -607,22 +653,37 @@ def verify_published_runs(mac, child, output, local, wire):
     assert digest(saved_file) == site["digest"]
     assert 0 <= site["start_byte"] < site["end_byte"] <= len(saved)
     source_label = f"{saved_file.name}:{site['start_line']}:{site['start_column'] + 1}"
-    previous_reads = len(wire.reports(SOURCE_READ))
-    source_action = reveal_dock_action(mac, child, "Trace events and controls", source_label)
-    library.press(mac, child, source_label)
-    wait(lambda: find(mac, "Captured source") and session.enabled_button(mac, "Done"),
-         "exact read-only captured source while newer bytes remain in the editor", child)
-    intent = (f"{publication.ROOT}:{site['start_line']}:{site['start_column'] + 1} · UTF-8 bytes "
+    location = (f"{publication.ROOT}:{site['start_line']}:{site['start_column'] + 1} · UTF-8 bytes "
               f"{site['start_byte']}–{site['end_byte']}")
-    assert session.transcript_contains(mac, intent)
-    reads = wire.reports(SOURCE_READ)[previous_reads:]
-    assert any(read["context"] == execution["route"]["expected"]
-               and read["source"] == site["source"] and read["digest"] == site["digest"]
-               and read["bytes"] == len(saved) for read in reads)
-    screenshot(mac, output / "exact-captured-source.png", title=TITLE)
-    library.press(mac, child, "Done")
-    wait(lambda: session.focused(mac, source_label, "AXButton"),
-         "captured source returns focus to its exact trace link", child)
+
+    def locate():
+        return trace_source_link(mac, source_label, location)
+
+    source_action = reveal_dock_action(mac, child, "Trace events and controls", source_label, locate=locate)
+    focus_return = []
+    with session.retained(mac, wait(locate, "the exact Fixture source event", child)) as source_link:
+        for activation, capture in (("pointer", "exact-captured-source.png"),
+                                    ("focused-ax", "exact-captured-source-ax.png")):
+            start_read = wire.mark()
+            if activation == "pointer":
+                open_trace_source_by_pointer(mac, child, source_link, source_action["viewport"])
+            else:
+                # The previous dismissal must have left native focus on this exact node.
+                assert verify_focus(mac, source_link)
+                mac.perform(source_link, "AXPress")
+            wait(lambda: find(mac, "Captured source") and session.focused(mac, "Done", "AXButton"),
+                 "the authorized excerpt opens with Done focused", child)
+            assert session.transcript_contains(mac, location)
+            reads = wire.reports(SOURCE_READ, after=start_read)
+            assert any(read["context"] == execution["route"]["expected"]
+                       and read["source"] == site["source"] and read["digest"] == site["digest"]
+                       and read["bytes"] == len(saved) for read in reads)
+            screenshot(mac, output / capture, title=TITLE)
+            library.press(mac, child, "Done")
+            wait(lambda: not find(mac, "Captured source") and verify_focus(mac, source_link),
+                 f"{activation} excerpt returns focus to trace event {site['sequence']}", child)
+            assert trace_selected(page_number)
+            focus_return.append(activation)
     studio.expect_editor(mac, child, publication.NEWER)
     with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
         overlay_selection = selector.expect(editor, word, start, utf16(word))
@@ -631,7 +692,8 @@ def verify_published_runs(mac, child, output, local, wire):
     assert overlay != site["digest"]
     return {"check": check, "fixture": fixture, "basis": basis, "overlaySha256": overlay,
             "overlaySelection": overlay_selection, "fixtureTrace": wire_trace, "exactSource": site,
-            "fixtureActionGeometry": fixture_action, "sourceActionGeometry": source_action}
+            "fixtureActionGeometry": fixture_action, "sourceActionGeometry": source_action,
+            "sourceFocusReturn": focus_return}
 
 
 def reconnect(mac, child, output, set_online, pins, pin, *, cut_link):
