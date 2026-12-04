@@ -409,6 +409,11 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
         ~kind:Check_configured_exports
         ~max_items:1
     in
+    let query_on_connection request =
+      Agent_client.Connection.request_without_history
+        connection
+        (Authoring (Query request))
+    in
     let expect_error code = function
       | Error { P.Error.code = actual; _ } -> [%test_eq: P.Error.code] actual code
       | Ok _ -> failwith "unexpected configured-export success"
@@ -470,7 +475,8 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
       let next_draft =
         replace draft.version ~next_editor_revision:2 ~contents:next_contents
       in
-      (match Client.query_semantics client request with
+      expect_error Conflict (Client.query_semantics client request);
+      (match query_on_connection request with
        | Error error ->
          [%test_eq: P.Authoring.Failure.reason]
            (P.Authoring.Failure.classify error)
@@ -497,11 +503,7 @@ let%expect_test "Initialize negotiates navigation and preserves checked site pro
         "first-use public exports were exact and invalidated by authority and edit")
     else (
       expect_error Incompatible_protocol (Client.query_semantics client request);
-      expect_error
-        Method_not_found
-        (Agent_client.Connection.request_without_history
-           connection
-           (Authoring (Query request)));
+      expect_error Method_not_found (query_on_connection request);
       let next_draft =
         replace draft.version ~next_editor_revision:2 ~contents:next_contents
       in
