@@ -102,7 +102,11 @@ let open_script t request (editor : Analysis.editor) ~current ~consume script =
   let finish_open () = if pending () then t.opening <- None in
   let opening_current () = pending () && current () in
   let retaining () =
-    !transferred && (pending () || !installed) && not (Eio.Promise.is_resolved stopped)
+    !transferred
+    && (pending () || !installed)
+    && (not (Eio.Promise.is_resolved stopped))
+    && List.exists (Docs.tabs t.docs) ~f:(fun tab ->
+      Int.equal (Tab.id editor.tab) (Tab.id tab))
   in
   let owner_current () = retaining () && Analysis.request_authority_current request in
   let run () =
