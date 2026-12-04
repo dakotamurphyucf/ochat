@@ -157,7 +157,12 @@ let search_field ?focus_scope editor ~text ~layout ~resources =
       (* Join the route's post-paint focus pass. Editor mount autofocus can be
          superseded by the enclosing workbench route entering on the same frame.
          Updating an already mounted scope leaves the operator's focus alone. *)
-      let config = Gpuio.Focus_scope.create ~auto_focus:(not (String.is_empty text)) () in
+      let config =
+        Gpuio.Focus_scope.create
+          ~auto_focus:(not (String.is_empty text))
+          ~restore_focus:false
+          ()
+      in
       Gpuio.View.focus_scope ~key ~config ~style:shell_style children)
 ;;
 
