@@ -211,36 +211,23 @@ let open_for_analysis authoring ~root saved =
       context, members)
 ;;
 
-let prepare service ~root saved =
+let prepare_using ~open_capture ~root saved =
   let open Result.Let_syntax in
-  if not (can_prepare service)
-  then error Permission_denied "The selected runtime has no authorized Developer mode."
-  else (
-    let%bind request, target, entrypoint, verify = prepared_request ~root saved in
-    Testing.open_capture_checked
-      service
-      ~request
-      ~selection:Project
-      ~target
-      ~entrypoint
-      ~verify:(fun authoring context -> Result.map (verify authoring context) ~f:ignore))
+  let%bind request, target, entrypoint, verify = prepared_request ~root saved in
+  open_capture
+    ~request
+    ~selection:Run.Selection.Project
+    ~target
+    ~entrypoint
+    ~verify:(fun authoring context -> Result.map (verify authoring context) ~f:ignore)
 ;;
 
-let rec retire_capture testing capture =
-  let snapshot = Testing.snapshot testing in
-  let activity = Testing.Snapshot.activity snapshot in
-  let attempt =
-    match activity with
-    | Submitting attempt | Submission_unknown { attempt; _ } | Tracked { attempt; _ } ->
-      Some attempt
-    | Idle | Rejected _ -> None
-  in
-  if
-    Testing.Activity.blocks_submission activity
-    && Option.exists attempt ~f:(fun attempt ->
-      Run.Summary.equal (Run.summary capture) (Testing.Attempt.capture attempt))
-  then (
-    Testing.await_after testing snapshot;
-    retire_capture testing capture)
-  else ignore (Run.close capture : (unit, P.Error.t) result)
+let prepare service ~root saved =
+  if not (can_prepare service)
+  then error Permission_denied "The selected runtime has no authorized Developer mode."
+  else prepare_using ~open_capture:(Testing.open_capture_checked service) ~root saved
+;;
+
+let prepare_checked authoring ~root saved =
+  prepare_using ~open_capture:(Run.open_checked authoring) ~root saved
 ;;

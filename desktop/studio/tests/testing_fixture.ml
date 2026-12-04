@@ -41,8 +41,7 @@ let policy ~project_root ~live ~repl ~bundle ~uploaded_testing =
   let capacity = Capacity.sexp_of_t Capacity.standard_v1 |> Sexp.to_string_mach in
   let root = Sexp.to_string_mach (Sexp.Atom project_root) in
   let scopes =
-    (if live || repl then " developer.live.run" else "")
-    ^ if repl then " developer.repl" else ""
+    (if live then " developer.live.run" else "") ^ if repl then " developer.repl" else ""
   in
   let upload_policy =
     if not bundle
@@ -181,11 +180,11 @@ let with_host
   |> ok
 ;;
 
-let open_connection ?lose_first_submit host =
+let open_connection ?lose_first_submit ?after_developer ?after_repl host =
   let inner = S.Embedded.connect_host host |> ok in
-  match lose_first_submit with
-  | None -> inner
-  | Some should_lose ->
+  match lose_first_submit, after_developer, after_repl with
+  | None, None, None -> inner
+  | _ ->
     (* Deliver to the real Embedded dispatcher, then fail exactly the first
        Submit response at the test transport boundary. *)
     let request_developer ~bound:_ request =
@@ -193,8 +192,11 @@ let open_connection ?lose_first_submit host =
       let%bind capabilities = C.Connection.developer_capabilities inner in
       let limits = D.Capabilities.limits capabilities in
       let%bind response = C.Connection.request_developer inner ~limits request in
-      match request, !should_lose with
-      | W.Request.Submit _, true ->
+      let%bind () =
+        Option.value_map after_developer ~default:(Ok ()) ~f:(fun after -> after request)
+      in
+      match request, lose_first_submit with
+      | W.Request.Submit _, Some should_lose when !should_lose ->
         should_lose := false;
         Error
           (P.Error.create
@@ -204,30 +206,54 @@ let open_connection ?lose_first_submit host =
              ())
       | _ -> W.Response.to_json response ~limits
     in
+    let request_repl ~max_request_bytes:_ ~bound:_ request =
+      let module R = P.Developer_repl_wire in
+      let open Result.Let_syntax in
+      let%bind capabilities = C.Connection.repl_capabilities inner in
+      let limits = R.Capabilities.limits capabilities in
+      let%bind response =
+        match (request : R.Request.t) with
+        | Capabilities -> Ok (R.Response.Capabilities capabilities)
+        | _ -> C.Connection.request_repl inner ~limits request
+      in
+      let%bind () =
+        Option.value_map after_repl ~default:(Ok ()) ~f:(fun after ->
+          after request response)
+      in
+      R.Response.to_json response ~limits
+    in
     let transport =
-      C.Transport.create_with_developer
+      C.Transport.create_with_developer_repl
         ~request:(C.Connection.request inner)
         ~request_developer
+        ~request_repl
         ~next_notification:(fun () -> C.Connection.next_notification inner)
         ~close:(fun () -> C.Connection.close inner)
     in
     C.Connection.create transport
 ;;
 
-let connect ?lose_first_submit ?(repl = false) ?(bundle = false) host =
-  let connection = open_connection ?lose_first_submit host in
+let connect
+      ?lose_first_submit
+      ?after_developer
+      ?after_repl
+      ?(testing = true)
+      ?(repl = false)
+      ?(bundle = false)
+      host
+  =
+  let connection = open_connection ?lose_first_submit ?after_developer ?after_repl host in
   let response =
     C.Session_handle.initialize_with_features
       connection
       ~implementation_name:"ochat Testing component acceptance"
       ~implementation_version:"1"
       ~features:
-        ([ A.Features.core
-         ; A.Features.semantic
-         ; D.Features.run
-         ; D.Features.events
-         ; P.Developer_trace_wire.Features.trace
-         ]
+        ([ A.Features.core; A.Features.semantic ]
+         @ (if testing
+            then
+              [ D.Features.run; D.Features.events; P.Developer_trace_wire.Features.trace ]
+            else [])
          @ (if bundle then [ A.Features.bundle ] else [])
          @
          if repl
@@ -238,7 +264,9 @@ let connect ?lose_first_submit ?(repl = false) ?(bundle = false) host =
     |> ok
   in
   require
-    (List.mem response.enabled_features D.Features.events ~equal:String.equal)
+    (Bool.equal
+       testing
+       (List.mem response.enabled_features D.Features.events ~equal:String.equal))
     "Testing acceptance requires the real watch event feature";
   connection
 ;;
@@ -342,8 +370,19 @@ let admission ?(input = `String "saved fixture result") connection capture =
     }
 ;;
 
-let with_connection ?lose_first_submit ?repl ?bundle host f =
-  let connection = connect ?lose_first_submit ?repl ?bundle host in
+let with_connection
+      ?lose_first_submit
+      ?after_developer
+      ?after_repl
+      ?testing
+      ?repl
+      ?bundle
+      host
+      f
+  =
+  let connection =
+    connect ?lose_first_submit ?after_developer ?after_repl ?testing ?repl ?bundle host
+  in
   Exn.protect
     ~f:(fun () -> f connection)
     ~finally:(fun () -> C.Connection.close connection)

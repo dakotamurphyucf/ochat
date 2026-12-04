@@ -8,6 +8,7 @@ module Effect = Bonsai.Effect
 module Publication = Studio_publication
 module Testing = Studio_testing.Testing_service
 module Run = Studio_testing.Run_capture
+module Services = Studio_host_services
 
 module View = struct
   type stage =
@@ -35,10 +36,9 @@ type binding =
   { receipt : B.Receipt.t
   ; publication : Publication.t
   ; approval_epoch : int
-  ; connection : C.t
-  ; testing : Testing.t option
+  ; services : Services.t
   ; run : Run.t
-  ; retire : unit Eio.Promise.u
+  ; owned_run : Run.t ref
   }
 
 type verified =
@@ -102,15 +102,14 @@ let error_label (error : P.Error.t) =
 ;;
 
 let testing_online binding testing =
-  Option.is_some (C.initialization binding.connection)
-  && Testing.is_on_connection testing binding.connection
+  Services.is_current binding.services
+  && Testing.is_on_connection testing (Services.connection binding.services)
   && Testing.Snapshot.online (Testing.snapshot testing)
 ;;
 
 let ready ?approval_epoch t receipt =
   Option.exists t.ready ~f:(fun current ->
-    Option.is_some (C.initialization current.connection)
-    && Option.for_all current.testing ~f:(testing_online current)
+    Services.is_current current.services
     && Option.for_all approval_epoch ~f:(Int.equal current.approval_epoch)
     && B.Receipt.equal receipt current.receipt)
 ;;
@@ -125,16 +124,14 @@ let independent_available t attempt =
   | _ -> false
 ;;
 
-let testing_blocks_replacement t =
+let execution_blocks_replacement t =
   Option.exists t.ready ~f:(fun binding ->
-    Option.exists binding.testing ~f:(fun testing ->
-      Testing.Activity.blocks_submission
-        (Testing.Snapshot.activity (Testing.snapshot testing))))
+    Services.testing_blocks_replacement binding.services)
 ;;
 
 let can_review t ~independent =
   (not t.busy)
-  && (not (testing_blocks_replacement t))
+  && (not (execution_blocks_replacement t))
   &&
   if independent
   then Option.exists t.attempt ~f:(independent_available t)
@@ -253,7 +250,7 @@ let publish t saved ~independent ~current ~verify_saved =
         in
         let%bind () = authorize () in
         let%bind () =
-          if testing_blocks_replacement t
+          if execution_blocks_replacement t
           then
             Error
               (error Conflict "Resolve the current Testing operation before publishing.")
@@ -314,9 +311,11 @@ let resume t ~current =
 ;;
 
 let publication_to_open t =
-  (* Retain a recovery route for the original binding even when a later
-     publication was admitted before its Testing operation began. *)
-  if testing_blocks_replacement t
+  (* A later publish can start before work on the original binding begins. *)
+  if
+    execution_blocks_replacement t
+    || Option.exists t.ready ~f:(fun binding ->
+      Services.owns_repl binding.services && not (Services.is_current binding.services))
   then Option.map t.ready ~f:(fun binding -> binding.publication, binding.receipt)
   else
     Option.first_some
@@ -330,131 +329,163 @@ let publication_to_open t =
 let can_open_published t ~approval_epoch =
   (not t.busy)
   && Option.exists (publication_to_open t) ~f:(fun (_, receipt) ->
-    (not (ready ~approval_epoch t receipt))
-    && Option.for_all t.ready ~f:(fun binding ->
-      Option.for_all binding.testing ~f:(fun testing ->
-        (not (Testing.Snapshot.online (Testing.snapshot testing)))
-        || (Int.equal binding.approval_epoch approval_epoch
-            && not (B.Receipt.equal binding.receipt receipt)))))
+    Option.for_all t.ready ~f:(fun binding ->
+      (not (Services.is_current binding.services))
+      || (Int.equal binding.approval_epoch approval_epoch
+          && ((not (B.Receipt.equal binding.receipt receipt))
+              || Services.can_retry_admission binding.services))))
 ;;
 
-let open_published t ~approval_epoch ~current =
-  match publication_to_open t with
-  | Some (attempt, receipt) ->
-    Effect.of_thunk (fun () ->
-      let reopening =
-        Option.filter t.ready ~f:(fun binding ->
-          B.Receipt.equal binding.receipt receipt
-          && phys_equal binding.publication attempt)
-      in
-      let current () =
+let open_capture attempt ~receipt ~authorize services =
+  Publication.open_published
+    attempt
+    ~connection:(Services.connection services)
+    ~authoring:(Services.authoring services)
+    ~expected:receipt
+    ~authorize
+;;
+
+let replace_capture t previous attempt receipt ~current =
+  let current () =
+    current ()
+    && Option.exists t.ready ~f:(phys_equal previous)
+    && Services.is_current previous.services
+    && not (execution_blocks_replacement t)
+  in
+  start t ~current ~f:(fun authorize ->
+    let open Result.Let_syntax in
+    let%bind run = open_capture attempt ~receipt ~authorize previous.services in
+    let committed = ref false in
+    let accepting = ref true in
+    Exn.protect
+      ~finally:(fun () ->
+        accepting := false;
+        if !committed
+        then Services.retire_saved previous.services previous.run
+        else
+          Eio.Cancel.protect (fun () -> ignore (Run.close run : (unit, P.Error.t) result)))
+      ~f:(fun () ->
+        let%bind () = authorize () in
+        let result, answer = Eio.Promise.create () in
+        let queued =
+          Scope.Expert.try_enqueue t.scope (fun () ->
+            if !accepting && current ()
+            then (
+              previous.owned_run := run;
+              t.ready <- Some { previous with receipt; publication = attempt; run };
+              committed := true;
+              Eio.Promise.resolve answer (Ok ()))
+            else Eio.Promise.resolve answer (Error changed))
+        in
+        if queued then Eio.Promise.await result else Error interrupted))
+;;
+
+let retry_services t ~approval_epoch ~current =
+  match t.ready with
+  | Some binding when Int.equal binding.approval_epoch approval_epoch ->
+    start
+      t
+      ~current:(fun () ->
         current ()
-        && (Option.exists reopening ~f:(fun original ->
-              Option.exists t.ready ~f:(phys_equal original))
-            || Option.exists (publication_to_open t) ~f:(fun (selected, expected) ->
-              phys_equal selected attempt && B.Receipt.equal expected receipt))
-      in
-      if can_open_published t ~approval_epoch && current ()
-      then (
-        t.busy <- true;
-        t.changed ();
-        let committed = ref false in
-        match
-          Scope.start
-            t.scope
-            ~f:(fun () ->
-              let open Result.Let_syntax in
-              let authorize = authorize t current in
-              let%bind () = authorize () in
-              fresh t ~f:(fun connection ->
-                let previous =
-                  Option.bind t.ready ~f:(fun binding ->
-                    Option.filter binding.testing ~f:(fun testing ->
-                      B.Receipt.equal binding.receipt receipt
-                      && not (Testing.Snapshot.online (Testing.snapshot testing))))
-                in
-                (* Reconnect only after the old physical observer has joined
-                      and only for the same reviewed immutable receipt. *)
-                let%bind testing =
-                  match previous with
-                  | None -> Ok (Result.ok (Testing.create connection))
-                  | Some testing ->
-                    Testing.reconnect testing ~connection
-                    |> Result.map ~f:(fun () -> Some testing)
-                in
+        && Option.exists t.ready ~f:(phys_equal binding)
+        && Services.can_retry_admission binding.services)
+      ~f:(fun authorize ->
+        let open Result.Let_syntax in
+        let%bind () = authorize () in
+        Services.retry_admission binding.services)
+  | Some _ | None -> Effect.Ignore
+;;
+
+let rec open_published t ~approval_epoch ~current =
+  let active =
+    Option.filter t.ready ~f:(fun binding ->
+      Int.equal binding.approval_epoch approval_epoch
+      && Services.is_current binding.services)
+  in
+  match publication_to_open t, active with
+  | Some (_, receipt), Some binding when B.Receipt.equal binding.receipt receipt ->
+    retry_services t ~approval_epoch ~current
+  | Some (attempt, receipt), Some binding ->
+    replace_capture t binding attempt receipt ~current
+  | Some (attempt, receipt), None -> open_fresh t attempt receipt ~approval_epoch ~current
+  | None, _ -> Effect.Ignore
+
+and open_fresh t attempt receipt ~approval_epoch ~current =
+  Effect.of_thunk (fun () ->
+    let reopening =
+      Option.filter t.ready ~f:(fun binding ->
+        B.Receipt.equal binding.receipt receipt && phys_equal binding.publication attempt)
+    in
+    let current () =
+      current ()
+      && (Option.exists reopening ~f:(fun original ->
+            Option.exists t.ready ~f:(phys_equal original))
+          || Option.exists (publication_to_open t) ~f:(fun (selected, expected) ->
+            phys_equal selected attempt && B.Receipt.equal expected receipt))
+    in
+    if can_open_published t ~approval_epoch && current ()
+    then (
+      t.busy <- true;
+      t.changed ();
+      let committed = ref false in
+      match
+        Scope.start
+          t.scope
+          ~f:(fun () ->
+            let open Result.Let_syntax in
+            let authorize = authorize t current in
+            let%bind () = authorize () in
+            fresh t ~f:(fun connection ->
+              let previous = Option.map reopening ~f:(fun binding -> binding.services) in
+              Option.iter previous ~f:(fun services ->
+                Services.retire services;
+                Services.await_retired services;
+                C.close (Services.connection services));
+              Services.with_connection ?previous connection ~f:(fun services ->
+                let%bind run = open_capture attempt ~receipt ~authorize services in
+                let owned_run = ref run in
                 Exn.protect
                   ~finally:(fun () ->
-                    Option.iter testing ~f:(fun testing ->
-                      Testing.disconnected testing ~connection))
+                    Eio.Cancel.protect (fun () ->
+                      ignore (Run.close !owned_run : (unit, P.Error.t) result)))
                   ~f:(fun () ->
-                    let%bind run =
-                      Publication.open_published
-                        attempt
-                        ~connection
-                        ~testing
-                        ~expected:receipt
-                        ~authorize
+                    let%bind () = authorize () in
+                    Option.iter t.ready ~f:(fun previous ->
+                      Services.retire previous.services;
+                      Services.await_retired previous.services);
+                    let%bind () = authorize () in
+                    let binding =
+                      { receipt
+                      ; publication = attempt
+                      ; approval_epoch
+                      ; services
+                      ; run
+                      ; owned_run
+                      }
                     in
-                    Exn.protect
-                      ~finally:(fun () ->
-                        Eio.Cancel.protect (fun () ->
-                          ignore (Run.close run : (unit, P.Error.t) result)))
-                      ~f:(fun () ->
-                        let%bind () = authorize () in
-                        let%bind lease =
-                          Option.value_map testing ~default:(Ok None) ~f:(fun _ ->
-                            Result.map (C.claim_notifications connection) ~f:Option.some)
-                        in
-                        let retirement, retire = Eio.Promise.create () in
-                        let binding =
-                          { receipt
-                          ; publication = attempt
-                          ; approval_epoch
-                          ; connection
-                          ; testing
-                          ; run
-                          ; retire
-                          }
-                        in
-                        let queued =
-                          Scope.Expert.try_enqueue t.scope (fun () ->
-                            if current ()
-                            then (
-                              Option.iter t.ready ~f:(fun previous ->
-                                ignore (Eio.Promise.try_resolve previous.retire () : bool));
-                              t.ready <- Some binding;
-                              committed := true;
-                              finish t (Ok ()))
-                            else Eio.Promise.resolve retire ())
-                        in
-                        if queued
+                    let queued =
+                      Scope.Expert.try_enqueue t.scope (fun () ->
+                        if current () && Services.is_current services
                         then (
-                          match testing, lease with
-                          | Some testing, Some lease ->
-                            Studio_testing_observer.run
-                              testing
-                              ~connection
-                              ~lease
-                              ~clock:t.clock
-                              ~changed:(fun () -> Scope.Expert.enqueue t.scope t.changed)
-                              ~until:retirement
-                          | _ ->
-                            Eio.Promise.await retirement;
-                            Ok ())
-                        else (
-                          Option.iter lease ~f:C.release_notifications;
-                          Error interrupted)))))
-            ~on_result:(fun result ->
-              Effect.of_thunk (fun () ->
-                if not !committed
-                then
-                  finish
-                    t
-                    (Result.map_error result ~f:(fun _ -> interrupted) |> Result.join)))
-        with
-        | Ok _ -> ()
-        | Error _ -> finish t (Error interrupted)))
-  | None -> Effect.Ignore
+                          t.ready <- Some binding;
+                          committed := true;
+                          finish t (Ok ()))
+                        else Services.retire services)
+                    in
+                    if queued
+                    then
+                      Services.observe services ~clock:t.clock ~changed:(fun () ->
+                        Scope.Expert.enqueue t.scope t.changed)
+                    else Error interrupted))))
+          ~on_result:(fun result ->
+            Effect.of_thunk (fun () ->
+              if not !committed
+              then
+                finish t (Result.map_error result ~f:(fun _ -> interrupted) |> Result.join)
+              else t.changed ()))
+      with
+      | Ok _ -> ()
+      | Error _ -> finish t (Error interrupted)))
 ;;
 
 let check_label snapshot =
@@ -499,8 +530,7 @@ let can_check binding testing =
 ;;
 
 let connection_available t =
-  Option.exists t.ready ~f:(fun binding ->
-    Option.is_some (C.initialization binding.connection))
+  Option.exists t.ready ~f:(fun binding -> Services.is_current binding.services)
   || ((not t.original_interrupted) && Option.is_some (C.initialization t.original))
 ;;
 
@@ -513,7 +543,7 @@ let verified t ~approval_epoch =
   Option.map (binding t ~approval_epoch) ~f:(fun binding ->
     let label, can_check =
       Option.value_map
-        binding.testing
+        (Services.testing binding.services)
         ~default:("Check is unavailable on this runtime", false)
         ~f:(fun testing ->
           if testing_online binding testing
@@ -523,18 +553,23 @@ let verified t ~approval_epoch =
     { summary = Run.summary binding.run; can_check = (not t.busy) && can_check; label })
 ;;
 
-let testing t ~approval_epoch =
+let services t ~approval_epoch =
+  Option.map (binding t ~approval_epoch) ~f:(fun binding -> binding.services)
+;;
+
+let execution_capture t ~approval_epoch =
   let open Option.Let_syntax in
   let%bind binding = binding t ~approval_epoch in
-  let%bind testing = binding.testing in
-  let%map () = Option.some_if (testing_online binding testing) () in
-  binding.connection, testing, binding.run
+  Option.some_if (Services.is_current binding.services) (binding.services, binding.run)
 ;;
 
 let check_verified t ~approval_epoch ~current =
-  match binding t ~approval_epoch with
-  | None | Some { testing = None; _ } -> Effect.Ignore
-  | Some ({ testing = Some testing; _ } as binding) ->
+  match
+    Option.bind (binding t ~approval_epoch) ~f:(fun binding ->
+      Option.map (Services.testing binding.services) ~f:(fun testing -> binding, testing))
+  with
+  | None -> Effect.Ignore
+  | Some (binding, testing) ->
     let current () = current () && Option.exists t.ready ~f:(phys_equal binding) in
     start
       t
@@ -545,10 +580,8 @@ let check_verified t ~approval_epoch ~current =
           Testing.submit testing ~capture:binding.run Check ~admit:current))
 ;;
 
-let retire_testing t =
-  Option.iter t.ready ~f:(fun binding ->
-    if Option.is_some binding.testing
-    then ignore (Eio.Promise.try_resolve binding.retire () : bool))
+let retire_services t =
+  Option.iter t.ready ~f:(fun binding -> Services.retire binding.services)
 ;;
 
 let dismiss t =

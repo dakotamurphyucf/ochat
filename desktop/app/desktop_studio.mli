@@ -201,9 +201,38 @@ type testing_setup = private
   }
 
 val testing_setup : t -> testing_setup
+val repl_setup : t -> testing_setup
+val reconnect_repl : t -> unit Bonsai.Effect.t
 val testing_access : t -> (Studio_testing_dock.Access.t, string) result
 val choose_testing_root : t -> Read.Root.t -> unit Bonsai.Effect.t
 val reconnect_testing : t -> unit Bonsai.Effect.t
+
+module Repl_access : sig
+  module Service = Studio_repl.Repl_service
+
+  type t = private
+    { scope : Gpuio_eio.Scope.t
+    ; connection : Agent_client.Connection.t
+    ; service : Service.t
+    ; capture : Studio_testing.Run_capture.t option
+    ; capture_reason : string
+    ; current : unit -> bool
+    ; verify : unit -> (unit, Agent_protocol.Error.t) result
+    ; verify_capture : unit -> (unit, Agent_protocol.Error.t) result
+    ; dispatch :
+        Service.Action.t -> (Service.acknowledgement, Agent_protocol.Error.t) result
+    }
+
+  (** Create needs the current selected capture. Operations on an existing
+      console stay on its original authorized service after selection changes. *)
+
+  val perform
+    :  t
+    -> Service.Action.t
+    -> (Service.acknowledgement, Agent_protocol.Error.t) result
+end
+
+val repl_access : t -> (Repl_access.t, string) result
 
 val open_captured
   :  t

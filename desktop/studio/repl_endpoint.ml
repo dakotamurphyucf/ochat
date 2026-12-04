@@ -10,7 +10,6 @@ type t =
   ; initialization : Protocol.Initialize.Response.t
   ; client : Client.t
   ; authoring : Agent_client.Authoring.t
-  ; developer_limits : Developer.Limits.t
   }
 
 let initialized connection =
@@ -32,21 +31,17 @@ let current t =
   Option.exists (Connection.initialization t.connection) ~f:(phys_equal t.initialization)
 ;;
 
-let create connection =
+let create ?authoring connection =
   let open Result.Let_syntax in
   let%bind initialization = initialized connection in
   let%bind client = Client.create connection in
-  let%bind authoring = Agent_client.Authoring.create connection in
-  let%bind developer = Connection.developer_capabilities connection in
-  let endpoint =
-    { connection
-    ; initialization
-    ; client
-    ; authoring
-    ; developer_limits = Developer.Capabilities.limits developer
-    }
+  let%bind authoring =
+    match authoring with
+    | Some authoring -> Ok authoring
+    | None -> Agent_client.Authoring.create connection
   in
-  if current endpoint
+  let endpoint = { connection; initialization; client; authoring } in
+  if current endpoint && Agent_client.Authoring.is_on_connection authoring connection
   then Ok endpoint
   else
     Error

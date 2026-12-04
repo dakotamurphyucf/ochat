@@ -20,6 +20,7 @@ module Selection = struct
 
   let create capture ~prompt ~workspace = { capture; prompt; workspace }
   let capture t = Capture.summary t.capture
+  let uses_capture t capture = Capture.equal t.capture capture
 end
 
 module Instance = struct
@@ -192,9 +193,9 @@ let unavailable message = error Invalid_state message
 let stale message = error Lease_stale message
 let interruption = error Interrupted "Stopped waiting for the original REPL request"
 
-let create connection =
+let create ?authoring connection =
   let open Result.Let_syntax in
-  let%bind endpoint = Endpoint.create connection in
+  let%bind endpoint = Endpoint.create ?authoring connection in
   if not (Endpoint.has_repl_grant endpoint.initialization)
   then Error (error Permission_denied "The host has no active REPL grant")
   else
@@ -238,6 +239,17 @@ let receipt_origin t = t.endpoint.initialization
 
 let await_after t previous =
   if phys_equal t.snapshot previous then Eio.Promise.await (fst t.changed)
+;;
+
+let rec await_retired_request t =
+  match t.state with
+  | Idle | Pending _ -> Ok ()
+  | In_flight _ ->
+    if Option.is_some (Connection.initialization t.endpoint.connection)
+    then Error (unavailable "The original REPL connection has not closed")
+    else (
+      await_after t (snapshot t);
+      await_retired_request t)
 ;;
 
 let current t = t.snapshot.online && Endpoint.current t.endpoint
@@ -303,7 +315,7 @@ let reconnect_access t endpoint =
         | Error error -> Error error))
 ;;
 
-let reconnect t ~connection =
+let reconnect ?authoring t ~connection =
   match t.state with
   | In_flight _ ->
     Error (unavailable "Stop waiting on the retired connection before reconnecting")
@@ -331,7 +343,7 @@ let reconnect t ~connection =
               then Ok ()
               else Error (error Permission_denied "The host removed the REPL grant")
             in
-            let%bind endpoint = Endpoint.create connection in
+            let%bind endpoint = Endpoint.create ?authoring connection in
             let%bind () =
               if phys_equal endpoint.initialization initialization
               then Ok ()
@@ -414,6 +426,21 @@ let can_create t =
   | Sending _ | Uncertain _ -> false
 ;;
 
+let blocks_replacement t =
+  match t.state with
+  | In_flight _ | Pending _ -> true
+  | Idle -> List.exists t.snapshot.tasks ~f:Task.active
+;;
+
+let owns_console t = Option.is_some t.snapshot.instance || blocks_replacement t
+
+let retains_capture t capture =
+  match t.state with
+  | Idle -> false
+  | In_flight call | Pending call ->
+    Option.exists (Call.capture call) ~f:(Capture.equal capture)
+;;
+
 let limits (endpoint : Endpoint.t) =
   Wire.Capabilities.limits (Client.capabilities endpoint.client)
 ;;
@@ -449,7 +476,7 @@ let build t action =
         Capture.route
           selection.capture
           ~authoring:endpoint.authoring
-          ~limits:endpoint.developer_limits
+          ~limits:(Wire.Limits.request limits)
       in
       let capture = Selection.capture selection in
       let%map request =
@@ -464,7 +491,7 @@ let build t action =
           ~requested_execution:None
           ~requested_max_output_bytes:None
       in
-      Call.create ~capture request)
+      Call.create ~capture:selection.capture request)
   | Submit { instance; source } ->
     let%bind active = live t in
     if not (Instance.equal active instance)
@@ -738,15 +765,24 @@ let ensure_ready t =
   else Error (error Permission_denied "The host has no active REPL grant")
 ;;
 
-let perform t action =
+let perform ?(admit = fun () -> true) t action =
   let open Result.Let_syntax in
   let%bind () = ensure_ready t in
   match t.state with
   | In_flight _ | Pending _ ->
     Error (unavailable "Resolve the current REPL action before starting another")
   | Idle ->
+    let endpoint = t.endpoint in
     let%bind call = build t action in
-    run t call (fun () -> Call.send call t.endpoint.client)
+    let%bind () = ensure_ready t in
+    if
+      phys_equal t.endpoint endpoint
+      && (match t.state with
+          | Idle -> true
+          | In_flight _ | Pending _ -> false)
+      && admit ()
+    then run t call (fun () -> Call.send call endpoint.client)
+    else Error (stale "The selected REPL changed before admitting this action")
 ;;
 
 let can_retry t =

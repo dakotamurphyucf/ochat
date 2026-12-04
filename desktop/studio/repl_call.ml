@@ -25,6 +25,7 @@ type target =
 type t =
   { kind : kind
   ; target : target option
+  ; capture : Studio_testing.Run_capture.t option
   ; send : Client.t -> (reply, Protocol.Error.t) result
   ; retry : Client.t -> (unit -> (reply, Protocol.Error.t) result) option
   ; abandon_close : (Client.t -> (unit, Protocol.Error.t) result) option
@@ -32,29 +33,43 @@ type t =
 
 let kind t = t.kind
 let target t = t.target
+let capture t = t.capture
 let send t = t.send
 let retry t = t.retry
 let abandon_close t client = Option.map t.abandon_close ~f:(fun abandon -> abandon client)
 
-let make kind ?target ?abandon_close ~key ~get_key ~pending ~send ~retry ~project () =
+let make
+      kind
+      ?target
+      ?capture
+      ?abandon_close
+      ~key
+      ~get_key
+      ~pending
+      ~send
+      ~retry
+      ~project
+      ()
+  =
   let send client = Result.map (send client) ~f:project in
   let retry client =
     pending (Client.pending client)
     |> List.find ~f:(fun item -> Protocol.Idempotency_key.equal key (get_key item))
     |> Option.map ~f:(fun item () -> Result.map (retry client item) ~f:project)
   in
-  { kind; target; send; retry; abandon_close }
+  { kind; target; capture; send; retry; abandon_close }
 ;;
 
 let create ~capture request =
   make
     Create
+    ~capture
     ~key:(Wire.Create.key request)
     ~get_key:(fun item -> (Client.Pending_create.identity item).key)
     ~pending:(fun pending -> pending.creates)
     ~send:(fun client -> Client.create_instance client request)
     ~retry:Client.retry_create
-    ~project:(fun view -> Created (capture, view))
+    ~project:(fun view -> Created (Studio_testing.Run_capture.summary capture, view))
     ()
 ;;
 

@@ -65,7 +65,7 @@ val summary : t -> Summary.t
 val route
   :  t
   -> authoring:Agent_client.Authoring.t
-  -> limits:Developer.Limits.t
+  -> limits:Document_schema.Limits.t
   -> (Developer.Route.t, Protocol.Error.t) result
 
 val close : t -> (unit, Protocol.Error.t) result
