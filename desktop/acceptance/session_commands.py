@@ -210,7 +210,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
             for key in (37, 34, 17, 14, 15, 0, 37):  # l i t e r a l
                 panel_key(mac, key)
             wait(lambda: field_equals(mac, LAUNCHER, "AXComboBox", "literal")
-                 and find(mac, f"Open message in {SESSION}"),
+                 and find(mac, f"Open message in {SESSION} · This Mac", "AXStaticText"),
                  "the scoped message result in the native launcher", child)
 
         search_literal()

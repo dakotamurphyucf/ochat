@@ -345,7 +345,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             capture("context-connected")
 
         launcher = "Search or run a command"
-        matched_message = f"Open message in {REMOTE}"
+        matched_message = f"Open message in {REMOTE} · {HOST}"
         if not context_access:
             panel_key(mac, KEY_K, COMMAND)
             wait(lambda: session.focused(mac, launcher, "AXComboBox"),
@@ -353,17 +353,17 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             for keycode in (14, 7, 0, 8, 17, 37, 16):  # e x a c t l y
                 panel_key(mac, keycode)
             wait(lambda: session.field_equals(mac, launcher, "AXComboBox", "exactly")
-                 and session.find(mac, matched_message),
+                 and session.find(mac, matched_message, "AXStaticText"),
                  "saved message on the original named host", child)
             capture("named-launcher-original-message")
 
         set_online(False)
         if not context_access:
-            wait(lambda: not session.find(mac, matched_message),
+            wait(lambda: not session.find(mac, matched_message, "AXStaticText"),
                  "disconnect retires the previously visible message result", child, timeout=30)
             if session.focused(mac, launcher, "AXComboBox"):
                 panel_key(mac, session.RETURN)
-                assert not session.find(mac, matched_message)
+                assert not session.find(mac, matched_message, "AXStaticText")
                 panel_key(mac, session.KEY_ESCAPE)
             wait(lambda: not session.find(mac, launcher, "AXComboBox"),
                  "unavailable result leaves the original conversation recoverable", child)

@@ -62,7 +62,7 @@ let shorten_label text ~max_bytes =
     String.prefix text (boundary (max_bytes - String.length ellipsis)) ^ ellipsis)
 ;;
 
-let all_hosts_label ~prefix ~title ~host ~workspace =
+let scoped_label ~prefix ~title ~host ~workspace =
   let source =
     Option.value_map workspace ~default:host ~f:(fun workspace ->
       shorten_label workspace ~max_bytes:1024 ^ " · " ^ host)
@@ -232,12 +232,12 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
           | Single _, Some excerpt -> excerpt
           | All_hosts _, Some excerpt -> host ^ " · " ^ excerpt
         in
-        let prefix = if Option.is_some excerpt then "Open message in " else "Open session " in
-        let label =
-          match item with
-          | Single _ -> prefix ^ title
-          | All_hosts _ -> all_hosts_label ~prefix ~title ~host ~workspace
+        let prefix =
+          if Option.is_some excerpt then "Open message in " else "Open session "
         in
+        (* The native palette paints custom row content separately from its
+           accessibility name. Include the authorized scope in that name. *)
+        let label = scoped_label ~prefix ~title ~host ~workspace in
         row
           ~resources
           request

@@ -133,9 +133,10 @@ def verify_launcher_escape(mac, child, output, workspace, draft, selected_text):
     launcher.open_launcher(mac, child)
     session.set_field(mac, launcher.LAUNCHER, "AXComboBox", studio.NAME)
     caption = f"{workspace.name} · This Mac"
-    wait(lambda: find(mac, f"Open session {studio.NAME}")
-         and session.transcript_contains(mac, caption),
-         "the authorized Studio-origin session and workspace subtitle", child)
+    result_label = f"Open session {studio.NAME} · {caption}"
+    wait(lambda: session.field_equals(mac, launcher.LAUNCHER, "AXComboBox", studio.NAME)
+         and find(mac, result_label, "AXStaticText"),
+         "the launcher result for the exact Studio session, workspace and host", child)
     screenshot(mac, output / "launcher-from-studio.png", title=TITLE)
     panel_key(mac, KEY_ESCAPE)
     wait(lambda: not find(mac, launcher.LAUNCHER, "AXComboBox")
@@ -146,7 +147,7 @@ def verify_launcher_escape(mac, child, output, workspace, draft, selected_text):
     assert restored == before
     screenshot(mac, output / "launcher-studio-restored.png", title=TITLE)
     evidence = {"session": studio.NAME, "workspaceHost": caption, "draftRetained": True,
-                "focusRestored": True, "selection": restored}
+                "focusRestored": True, "selection": restored, "resultLabel": result_label}
     write_json(output / "launcher-studio-escape.json", evidence)
     return evidence
 
