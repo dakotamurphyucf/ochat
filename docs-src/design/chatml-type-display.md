@@ -19,14 +19,18 @@ only accounting; per-graph cycle and sharing state is rebuilt for each render.
 
 Ordinary types use familiar help text: `fun(int, string) -> bool`,
 `(int * string)`, `{name: string}`, and ``[`Ready | `Next(int)]``. Nested
-functions and recursive binders are parenthesized when nested. Closed record
+functions and recursive binders are parenthesized when nested. The built-in
+JSON type displays as `json`, so a checked hover or completion can show
+`fun(json) -> string`. The renderer recognizes the recursive binder and full
+structure of the built-in declaration. A user type with the same binder name
+and a different structure retains its own recursive display. Closed record
 and variant rows with no shadowed labels display as fields and cases. Duplicate
 raw row layers stay explicit as
 `record_raw(row_layer{...} over ...)`; internal shape, payload and receiver
 nodes also carry explicit fallback names. The text keeps function argument and
 tuple arity, raw override order, module/record/variant distinctions,
 quantified and free variable identity, and lexical recursive binders. A
-a repeated compound node rendered explicitly, or a cycle, can get a
+repeated compound node rendered explicitly, or a cycle, can get a
 snapshot-local `#index` anchor;
 scalar and variable leaves display without extra anchors. These marks only
 explain sharing inside one display and never compare types across snapshots.
