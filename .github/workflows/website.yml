@@ -655,6 +655,24 @@ jobs:
             ${{ steps.candidate.outputs.root }}/qualification/authoring/authoring.json
             ${{ steps.candidate.outputs.root }}/qualification/**/*.log
             ${{ steps.candidate.outputs.root }}/qualification/**/*.png
+      - name: Retain disposable desktop failure receipts
+        if: ${{ failure() && startsWith(steps.candidate.outputs.root, format('{0}/ochat-desktop.', runner.temp)) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-failure-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          retention-days: 3
+          path: |
+            ${{ steps.candidate.outputs.root }}/darwin-toolchain.json
+            ${{ steps.candidate.outputs.root }}/gpuio/stage.json
+            ${{ steps.candidate.outputs.root }}/package/package.json
+            ${{ steps.candidate.outputs.root }}/qualification/provider-stdio.json
+            ${{ steps.candidate.outputs.root }}/qualification/smoke/smoke.json
+            ${{ steps.candidate.outputs.root }}/qualification/session/session.json
+            ${{ steps.candidate.outputs.root }}/qualification/authoring/1280x800/publication.json
+            ${{ steps.candidate.outputs.root }}/qualification/authoring/1280x800/testing.json
+            ${{ steps.candidate.outputs.root }}/qualification/authoring/390x760/publication.json
+            ${{ steps.candidate.outputs.root }}/qualification/authoring/390x760/testing.json
   release-gate:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     needs: [changes, semantics, framework-plan, framework, website, browser, website-qualification, darwin-prepare, darwin-qualify, desktop-qualify]
