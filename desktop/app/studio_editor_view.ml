@@ -199,7 +199,29 @@ let source_tabs docs resources ~compact tabs active =
   |> Or_error.ok_exn
 ;;
 
-let assistance_controls editors assistance active =
+let assistance_menu_style ~compact =
+  let transparent = Color.with_opacity toolbar 0. |> Or_error.ok_exn in
+  css
+    [ Display Flex
+    ; Align_items Center
+    ; Justify_content Center
+    ; Min_height (px (if compact then 44. else 32.))
+    ; Margin_right (px 4.)
+    ; Radius 6.
+    ; Border_color transparent
+    ; fill transparent
+    ; Foreground (Theme.color Secondary)
+    ]
+  |> fun style ->
+  Style.with_state_exn
+    style
+    Hovered
+    [ fill Theme.raised; Foreground (Theme.color Primary) ]
+  |> fun style ->
+  Style.with_state_exn style Focused [ Border_width 2.; Border_color Theme.focus ]
+;;
+
+let assistance_controls editors assistance active ~compact =
   let editable =
     Option.bind active ~f:(fun tab ->
       match Tab.origin tab with
@@ -244,7 +266,7 @@ let assistance_controls editors assistance active =
       let menu = Menu.create ~label:"Assistance" items |> Or_error.ok_exn in
       View.menu_button
         ~key:(key "studio-source-assistance")
-        ~style:(css [ Min_height (px 32.); Margin_right (px 4.) ])
+        ~style:(assistance_menu_style ~compact)
         ~menu
         ())
   in
@@ -455,7 +477,9 @@ let render
     Option.exists active ~f:(fun active -> Tab.id active = Tab.id tab)
   in
   let strip = source_tabs docs resources ~compact tabs active in
-  let commands, assistance_menu = assistance_controls editors assistance active in
+  let commands, assistance_menu =
+    assistance_controls editors assistance active ~compact
+  in
   let assistance_menu =
     Option.map
       assistance_menu
