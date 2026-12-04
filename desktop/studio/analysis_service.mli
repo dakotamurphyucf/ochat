@@ -174,12 +174,21 @@ module Assistance : sig
     -> byte_offset:int
     -> (Query.Display.t Query.selected option, P.Error.t) result
 
-  (** A current lexical scan can supply the containing symbol when it names
-      the same checked source. Otherwise anchor to the exact UTF-8 scalar (or
-      CRLF) at the pointer. Checking the display never depends on lexical
-      feature negotiation or sends another lexical request. *)
+  module Hover_scan : sig
+    (** One lexical scan owned by the current editor placement and revision.
+        Discard it when the placement or authority changes. *)
+    type t
+
+    val create : unit -> t
+  end
+
+  (** Reuse current lexical evidence or request it once from the checked source
+      when the current placement has no scan. The type is always checked.
+      Missing, denied or unsupported lexical evidence falls back to the exact
+      UTF-8 scalar (or CRLF) at the pointer. *)
   val hover_at
     :  checked
+    -> scan:Hover_scan.t
     -> lexical:A.Assistance.Lexical.Result.t option
     -> byte_offset:int
     -> ((Query.Display.t * A.Analysis.Byte_range.t) option, P.Error.t) result

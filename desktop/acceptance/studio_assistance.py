@@ -99,9 +99,12 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
         with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as node:
             selection.expect(node, text, index, length)
 
-    def point_at(index):
+    def source_bounds(index, length):
         with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as node:
-            bounds = Geometry(mac, node).bounds(index, 1)
+            return Geometry(mac, node).bounds(index, length)
+
+    def point_at(index):
+        bounds = source_bounds(index, 1)
         return bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
 
     def menu(label):
@@ -162,19 +165,35 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     screenshot(mac, output / "hover.png", title=TITLE)
     x, y, card_width, card_height = geometry("Hover information")
     source_x, source_y = symbol_point
-    assert x < source_x < x + card_width, "hover panel must overlap its source"
-    # Cross the gap over the active occurrence. A diagonal to the far edge of
-    # a compact panel can cross other symbols before ever reaching the card.
-    inside_y = y + card_height / 2
-    for step in range(1, 13):
-        target = source_x, source_y + (inside_y - source_y) * step / 12
+    occurrence = source_bounds(start, len("normalize"))
+    left = max(x, occurrence["x"])
+    right = min(x + card_width, occurrence["x"] + occurrence["width"])
+    travel = {"sourcePoint": symbol_point, "occurrence": occurrence,
+              "panel": [x, y, card_width, card_height], "overlap": [left, right], "moves": []}
+
+    def hover_move(target, leg):
         mouse.check_owner(target)
         mouse.send(5, target)
-        assert belongs(hover_type, contains=True), "hover disappeared crossing its source-to-panel gap"
-    inside = x + min(12, card_width / 2), inside_y
-    mouse.check_owner(inside)
-    mouse.send(5, inside)
-    assert belongs(hover_type, contains=True), "hover disappeared inside its panel"
+        visible = belongs(hover_type, contains=True)
+        travel["moves"].append({"point": target, "leg": leg, "visible": visible})
+        assert visible, f"hover disappeared {leg}"
+
+    try:
+        assert right - left >= 2, "hover panel has no usable overlap with the active occurrence"
+        # Move within the occurrence first if the panel is offset, then cross
+        # the actual shared gap. Every intermediate point must retain the card.
+        cross_x = min(max(source_x, left + 1), right - 1)
+        if cross_x != source_x:
+            for step in range(1, 5):
+                hover_move((source_x + (cross_x - source_x) * step / 4, source_y),
+                           "moving within the source occurrence")
+        inside_y = y + card_height / 2
+        for step in range(1, 13):
+            hover_move((cross_x, source_y + (inside_y - source_y) * step / 12),
+                       "crossing its source-to-panel gap")
+        hover_move((x + card_width / 2, inside_y), "moving inside its panel")
+    finally:
+        write_json(output / "hover-pointer-travel.json", travel)
     expect_editor_focus()
     selected("", start + 3, 0)
     panel_key(mac, KEY_ESCAPE)

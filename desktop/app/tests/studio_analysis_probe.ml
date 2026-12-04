@@ -274,16 +274,21 @@ let hover_probe scope ~path ~baseline =
     "(* é *)\r\n\
      let main input = Task.pure(`String(Helpers.normalize(`String(\"😀\"))))\r\n"
   in
-  let draft ~editor_revision = Scope.member ~path ~baseline ~contents ~editor_revision in
+  let draft ~contents ~editor_revision =
+    Scope.member ~path ~baseline ~contents ~editor_revision
+  in
   let scan active =
     let { Service.lexical; _ } =
       Scope.run scope ~current:(fun () -> true) ~active ~related:[] |> get
     in
     Some (Option.value_exn lexical)
   in
-  let active = draft ~editor_revision:1 in
+  let active = draft ~contents ~editor_revision:1 in
   let lexical = scan active in
-  let stale_scan = scan (draft ~editor_revision:2) in
+  let stale_contents =
+    String.substr_replace_first contents ~pattern:"normalize" ~with_:"normalization"
+  in
+  let stale_scan = scan (draft ~contents:stale_contents ~editor_revision:2) in
   Scope.with_source
     scope
     ~current:(fun () -> true)
@@ -297,8 +302,9 @@ let hover_probe scope ~path ~baseline =
       let byte_start = String.substr_index_exn contents ~pattern:"normalize" in
       let byte_end = byte_start + String.length "normalize" in
       let byte_offset = byte_start + 3 in
+      let scan = Assistance.Hover_scan.create () in
       let display, occurrence =
-        Assistance.hover_at checked ~lexical ~byte_offset |> get |> Option.value_exn
+        Assistance.hover_at checked ~scan ~lexical ~byte_offset |> get |> Option.value_exn
       in
       let environment = Assistance.environment checked in
       let make_hover ~source ~byte_offset =
@@ -317,14 +323,20 @@ let hover_probe scope ~path ~baseline =
          optional (String.equal text ("fun(json) -> string\nChecked · " ^ environment))
        | _ -> failwith "checked pointer display lost its native hover lease");
       optional (Option.is_none (make_hover ~source ~byte_offset:byte_end));
-      let _, fallback =
-        Assistance.hover_at checked ~lexical:stale_scan ~byte_offset
-        |> get
-        |> Option.value_exn
-      in
       let module Byte_range = A.Analysis.Byte_range in
-      optional (Int.equal (Byte_range.start_byte fallback) byte_offset);
-      optional (Int.equal (Byte_range.end_byte fallback) (byte_offset + 1));
+      let uncached = Assistance.Hover_scan.create () in
+      let verify_symbol ~lexical ~byte_offset =
+        let _, span =
+          Assistance.hover_at checked ~scan:uncached ~lexical ~byte_offset
+          |> get
+          |> Option.value_exn
+        in
+        optional (A.Source.equal (Byte_range.source span) source);
+        optional (Int.equal (Byte_range.start_byte span) byte_start);
+        optional (Int.equal (Byte_range.end_byte span) byte_end)
+      in
+      verify_symbol ~lexical:stale_scan ~byte_offset;
+      verify_symbol ~lexical:None ~byte_offset:(byte_offset + 1);
       let literal_offset = String.substr_index_exn contents ~pattern:"😀" in
       let expected =
         match Assistance.type_at checked ~byte_offset:literal_offset |> get with
@@ -343,7 +355,9 @@ let hover_probe scope ~path ~baseline =
       let verify_literal ~lexical =
         let byte_offset = literal_offset in
         let display, occurrence =
-          Assistance.hover_at checked ~lexical ~byte_offset |> get |> Option.value_exn
+          Assistance.hover_at checked ~scan ~lexical ~byte_offset
+          |> get
+          |> Option.value_exn
         in
         let text = Assistance.Query.Display.text in
         optional (String.equal (text display) (text expected));
@@ -591,7 +605,11 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
     optional
       (String.equal (Assistance.Query.Display.text (verified_type literal)) "string");
     let display, occurrence =
-      Assistance.hover_at checked ~lexical:None ~byte_offset:embedded_use
+      Assistance.hover_at
+        checked
+        ~scan:(Assistance.Hover_scan.create ())
+        ~lexical:None
+        ~byte_offset:embedded_use
       |> get
       |> Option.value_exn
     in
@@ -614,8 +632,9 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
     (match hover.anchor, Gpuio.Editor_information.Expert.to_wire hover.content with
      | Range range, Hover value ->
        let module Range = Gpuio.Editor_assistance.Range in
-       optional (Int.equal (Range.byte_start range) embedded_use);
-       optional (Int.equal (Range.byte_end range) (embedded_use + 1));
+       optional (Int.equal (Range.byte_start range) (embedded_use - 2));
+       optional
+         (Int.equal (Range.byte_end range) (embedded_use - 2 + String.length "decode"));
        optional
          (String.equal value (text selected ^ "\nChecked · review-source · alternate"))
      | _ -> failwith "the authored hover lost its editor-point range");

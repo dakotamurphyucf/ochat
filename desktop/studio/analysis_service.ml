@@ -453,13 +453,16 @@ let with_source ?admit_script client ~current ~open_context ~drafts ~input ~f =
       else failure Interrupted "The analysis context changed.")
 ;;
 
+let scan_lexical ~client ~current ~context ~source ~view =
+  let open Result.Let_syntax in
+  let%bind () = check_current current in
+  let%bind request = Lexical.Request.create ~context ~source ~view in
+  Client.lexical client request
+;;
+
 let analyze { client; current; input; admit_script; context; source; active; sources; _ } =
   let open Result.Let_syntax in
-  let scan view =
-    let%bind () = check_current current in
-    let%bind request = Lexical.Request.create ~context ~source ~view in
-    Client.lexical client request
-  in
+  let scan view = scan_lexical ~client ~current ~context ~source ~view in
   let%bind evidence, lexical, classification, provisional =
     match input with
     | Semantic (target, view) ->
@@ -868,21 +871,63 @@ module Assistance = struct
        | _ -> failure Conflict "The host returned different symbol information.")
   ;;
 
-  let lexical_symbol_range scan ~source ~byte_offset =
+  let lexical_source_matches scan ~source =
     match Lexical.Result.owner scan with
-    | (Chatml owner | Chatmd { captured_source = owner; view = Authored; _ })
-      when A.Source.equal source owner ->
-      List.find_map (Lexical.Result.spans scan) ~f:(fun span ->
-        match Lexical.Span.role span with
-        | Identifier | Type_variable | Variant_tag ->
-          let range = Lexical.Span.range span in
-          let start_byte = Lexical.Range.start_byte range in
-          let end_byte = Lexical.Range.end_byte range in
-          Option.some_if
-            (start_byte <= byte_offset && byte_offset < end_byte)
-            (start_byte, end_byte)
-        | _ -> None)
-    | Chatml _ | Chatmd _ -> None
+    | Chatml owner | Chatmd { captured_source = owner; view = Authored; _ } ->
+      A.Source.equal source owner
+    | Chatmd _ -> false
+  ;;
+
+  module Hover_scan = struct
+    type state =
+      | Unread
+      | Sampled of Lexical.Result.t option
+
+    type t = { mutable state : state }
+
+    let create () = { state = Unread }
+
+    let for_source t (prepared : prepared) ~lexical =
+      let { client; current; context; source; input; _ } = prepared in
+      let exact scan = lexical_source_matches scan ~source in
+      match Option.filter lexical ~f:exact with
+      | Some _ as scan ->
+        t.state <- Sampled scan;
+        scan
+      | None ->
+        (match t.state with
+         | Sampled scan -> Option.filter scan ~f:exact
+         | Unread ->
+           (* Reserve the single supplementary scan even if this hover is cancelled. *)
+           t.state <- Sampled None;
+           let view =
+             match input with
+             | Semantic (_, view) | Lexical view -> view
+           in
+           let scan =
+             if Client.feature_selected client A.Features.lexical
+             then
+               scan_lexical ~client ~current ~context ~source ~view
+               |> Result.ok
+               |> Option.filter ~f:exact
+             else None
+           in
+           t.state <- Sampled scan;
+           scan)
+    ;;
+  end
+
+  let lexical_symbol_range scan ~byte_offset =
+    List.find_map (Lexical.Result.spans scan) ~f:(fun span ->
+      match Lexical.Span.role span with
+      | Identifier | Type_variable | Variant_tag ->
+        let range = Lexical.Span.range span in
+        let start_byte = Lexical.Range.start_byte range in
+        let end_byte = Lexical.Range.end_byte range in
+        Option.some_if
+          (start_byte <= byte_offset && byte_offset < end_byte)
+          (start_byte, end_byte)
+      | _ -> None)
   ;;
 
   let pointer_range contents ~byte_offset =
@@ -901,14 +946,15 @@ module Assistance = struct
           (byte_offset, byte_offset + Stdlib.Uchar.utf_decode_length decoded))
   ;;
 
-  let hover_at checked ~lexical ~byte_offset =
+  let hover_at checked ~scan ~lexical ~byte_offset =
     let open Result.Let_syntax in
     let%map selected = type_at checked ~byte_offset in
     match selected with
     | Some (Selected display) ->
       let { source; active; _ } = checked.prepared in
       let occurrence =
-        match Option.bind lexical ~f:(lexical_symbol_range ~source ~byte_offset) with
+        let lexical = Hover_scan.for_source scan checked.prepared ~lexical in
+        match Option.bind lexical ~f:(lexical_symbol_range ~byte_offset) with
         | Some _ as symbol -> symbol
         | None -> pointer_range active.contents ~byte_offset
       in

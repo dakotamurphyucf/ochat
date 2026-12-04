@@ -77,6 +77,7 @@ type placement =
   { request : Analysis.request
   ; editor : Analysis.editor
   ; caller : Assistance.Caller_generation.t
+  ; hover_scan : Service.Hover_scan.t
   ; mutable explicit : explicit option
   ; mutable pending : Assistance.Request_id.t option
   ; mutable offered : bool
@@ -116,6 +117,7 @@ type t =
       -> current:(unit -> bool)
       -> byte_offset:int
       -> lexical:A.Assistance.Lexical.Result.t option
+      -> scan:Service.Hover_scan.t
       -> (Values.hover option, Agent_protocol.Error.t) result
   ; navigation :
       Analysis.request
@@ -256,10 +258,10 @@ let create studio ~window ~clock analysis =
           }
       | Some (Missing _ | Ambiguous _) | None -> None)
   in
-  let hover input ~current ~byte_offset ~lexical =
+  let hover input ~current ~byte_offset ~lexical ~scan =
     with_checked input ~current ~byte_offset ~f:(fun source checked ->
       let open Result.Let_syntax in
-      let%map hovered = Service.hover_at checked ~lexical ~byte_offset in
+      let%map hovered = Service.hover_at checked ~scan ~lexical ~byte_offset in
       Option.bind hovered ~f:(fun (display, occurrence) ->
         Values.hover
           ~source:(Service.source source)
@@ -611,7 +613,14 @@ let query t placement request intent ~pointer ~still_requested =
            Option.bind (current_receipt t placement) ~f:(fun receipt ->
              (Analysis.result receipt).lexical)
          in
-         (match t.hover placement.request ~current ~byte_offset ~lexical with
+         (match
+            t.hover
+              placement.request
+              ~current
+              ~byte_offset
+              ~lexical
+              ~scan:placement.hover_scan
+          with
           | Ok (Some { anchor; content }) when current () ->
             (match
                await
@@ -851,6 +860,7 @@ let set_placement t input ~explicit =
       { request
       ; editor
       ; caller = Assistance.Caller_generation.of_int64 serial |> Or_error.ok_exn
+      ; hover_scan = Service.Hover_scan.create ()
       ; explicit
       ; pending = None
       ; offered = false
