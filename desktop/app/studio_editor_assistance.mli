@@ -67,6 +67,10 @@ module First_pointer : sig
   (** A movement before the first eligible native observation may be sampled
       once after that observation. Losing focus later cannot re-arm that move. *)
   val observe : t -> Gpuio.Editor_assistance.Context.t -> current_move:bool -> t * bool
+
+  (** A scheduled sample still owns the identical queued movement after any
+      intervening click, dismissal or selection change. *)
+  val owns : queued:'move -> current:'move option -> bool
 end
 
 val create

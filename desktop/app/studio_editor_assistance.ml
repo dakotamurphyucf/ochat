@@ -15,6 +15,12 @@ module Service = Analysis.Service.Assistance
 module Values = Studio_assistance_values
 module Query = A.Analysis.Query
 
+let eligible_context context =
+  Assistance.Context.available context
+  && Assistance.Context.focused context
+  && Option.is_none (Assistance.Context.composition context)
+;;
+
 module First_pointer = struct
   type t =
     | Awaiting_eligibility
@@ -27,13 +33,10 @@ module First_pointer = struct
   ;;
 
   let observe t context ~current_move =
-    if
-      Assistance.Context.available context
-      && Assistance.Context.focused context
-      && Option.is_none (Assistance.Context.composition context)
-    then Eligible, awaiting t && current_move
-    else t, false
+    if eligible_context context then Eligible, awaiting t && current_move else t, false
   ;;
+
+  let owns ~queued ~current = Option.exists current ~f:(phys_equal queued)
 end
 
 type completion_kind =
@@ -381,7 +384,15 @@ let active t placement =
   && Analysis.request_is_current placement.request
 ;;
 
-let start_pointer t placement =
+let start_pointer t placement ~queued =
+  let claim () =
+    match queued with
+    | None -> true
+    | Some queued ->
+      let current = First_pointer.owns ~queued ~current:t.deferred_pointer in
+      if current then t.deferred_pointer <- None;
+      current
+  in
   if
     active t placement
     && Option.is_none t.acquiring
@@ -393,7 +404,12 @@ let start_pointer t placement =
     placement.tracking_pointer <- true;
     match
       start t (fun () ->
-        if active t placement && Option.is_none placement.explicit
+        let claimed = claim () in
+        if
+          claimed
+          && active t placement
+          && Option.is_none t.acquiring
+          && Option.is_none placement.explicit
         then (
           match await (Native.Assistance.trigger_at_pointer (document placement)) with
           | Ok () -> ()
@@ -401,7 +417,10 @@ let start_pointer t placement =
         else placement.tracking_pointer <- false)
     with
     | Some _ -> ()
-    | None -> placement.tracking_pointer <- false)
+    | None ->
+      ignore (claim () : bool);
+      placement.tracking_pointer <- false)
+  else ignore (claim () : bool)
 ;;
 
 let observe_pointer_eligibility t placement context =
@@ -417,9 +436,10 @@ let observe_pointer_eligibility t placement context =
     in
     placement.first_pointer <- state;
     if not (First_pointer.awaiting placement.first_pointer)
-    then (
-      t.deferred_pointer <- None;
-      if should_sample then start_pointer t placement))
+    then
+      if should_sample
+      then start_pointer t placement ~queued:t.deferred_pointer
+      else t.deferred_pointer <- None)
 ;;
 
 let read t placement =
@@ -450,10 +470,7 @@ module Explicit = struct
       (not current)
       || not (Selection.equal selection (Assistance.Context.selection context))
     then Retired
-    else if
-      Assistance.Context.available context
-      && Assistance.Context.focused context
-      && Option.is_none (Assistance.Context.composition context)
+    else if eligible_context context
     then Admitted
     else Unavailable
   ;;
@@ -630,11 +647,7 @@ let query t placement request intent ~pointer ~still_requested =
          tell (Some "The checked destination is unavailable in this working copy."))
   in
   if Option.is_some pointer then t.pause_hover ();
-  if
-    current ()
-    && Assistance.Context.available context
-    && Assistance.Context.focused context
-    && Option.is_none (Assistance.Context.composition context)
+  if current () && eligible_context context
   then (
     match intent with
     | Command (Completions kind) ->
@@ -1087,7 +1100,7 @@ let pointer t tab =
       | Some placement when active t placement && phys_equal placement.editor.tab tab ->
         if First_pointer.awaiting placement.first_pointer
         then (if Option.is_none placement.explicit then remember placement.request)
-        else start_pointer t placement
+        else start_pointer t placement ~queued:None
       | Some _ | None ->
         Option.iter (Desktop_studio.analysis_request t.studio) ~f:remember))
 ;;

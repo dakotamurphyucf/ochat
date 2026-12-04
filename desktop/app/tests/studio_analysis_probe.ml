@@ -307,7 +307,11 @@ let hover_probe scope ~path ~baseline =
       let byte_offset = byte_start + 3 in
       let scan = Assistance.Hover_scan.create () in
       let display, occurrence =
-        Assistance.hover_at checked ~scan ~lexical ~byte_offset |> get |> Option.value_exn
+        (* A ready pointer does not have to wait for a passive diagnostics
+           receipt. Its own fresh checked query can obtain lexical evidence. *)
+        Assistance.hover_at checked ~scan ~lexical:None ~byte_offset
+        |> get
+        |> Option.value_exn
       in
       let environment = Assistance.environment checked in
       let long_byte =
@@ -1183,7 +1187,11 @@ let first_pointer_probe () =
   (* A changed tab/revision or explicit dismissal removes the current move
      before an otherwise eligible native observation arrives. *)
   let state = check waiting first_paint ~current_move:false ~should_sample:false in
-  assert (First_pointer.equal state Eligible)
+  assert (First_pointer.equal state Eligible);
+  let queued = ref first_paint in
+  assert (First_pointer.owns ~queued ~current:(Some queued));
+  assert (not (First_pointer.owns ~queued ~current:None));
+  assert (not (First_pointer.owns ~queued ~current:(Some (ref first_paint))))
 ;;
 
 let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
