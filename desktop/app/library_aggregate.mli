@@ -13,6 +13,7 @@ type source
     only captures a retained peer or an already-open Embedded runtime. *)
 val source
   :  ?still_current:(unit -> bool)
+  -> ?legacy_labels:Library_browser.legacy_labels
   -> Library_hosts.selection
   -> Library_service.Scope.t option
   -> source
@@ -34,9 +35,11 @@ type row = private
   { source : source
   ; summary : P.Session_catalog.t
   ; reference : P.Session_ref.t
+  ; configured_workspace_name : string option
   }
 
 val row_key : row -> string
+val workspace_name : row -> string option
 val activity : row -> Library_service.Catalog_activity.t
 val permission : row -> P.Id.Permission.t option
 val can_open : row -> bool

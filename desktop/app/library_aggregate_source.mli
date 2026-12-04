@@ -11,11 +11,13 @@ type workspace =
 type source = private
   { selection : Library_hosts.selection
   ; authority : Authority.t option
+  ; legacy_labels : Library_browser.legacy_labels option
   ; still_current : unit -> bool
   }
 
 val source
   :  ?still_current:(unit -> bool)
+  -> ?legacy_labels:Library_browser.legacy_labels
   -> Library_hosts.selection
   -> Authority.t option
   -> source

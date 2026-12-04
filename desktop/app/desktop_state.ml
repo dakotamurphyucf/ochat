@@ -263,7 +263,13 @@ let sync_rollup t =
           t.embedded_catalog <- Some (host, authority);
           authority
       in
-      Aggregate.source This_mac (Some authority))
+      let source = Local_host.source host in
+      let legacy_labels =
+        { Library_browser.workspace_name = Local_host.Source.workspace_name source
+        ; agent_name = Local_host.Source.agent_name source
+        }
+      in
+      Aggregate.source ~legacy_labels This_mac (Some authority))
   in
   if Option.is_none local then t.embedded_catalog <- None;
   Rollup.sources (rollup t) (Option.to_list local @ named)

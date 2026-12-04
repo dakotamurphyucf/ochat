@@ -25,6 +25,7 @@ type row =
   { source : source
   ; summary : P.Session_catalog.t
   ; reference : P.Session_ref.t
+  ; configured_workspace_name : string option
   }
 
 let reference_for authority (summary : P.Session_catalog.t) =
@@ -65,6 +66,15 @@ let permission row =
   else Activity.pending (activity row)
 ;;
 
+let workspace_name row =
+  if
+    active row.source
+    && Option.exists row.source.authority ~f:(fun authority ->
+      Authority.has_scope authority List_workspaces)
+  then row.configured_workspace_name
+  else None
+;;
+
 let can_open row =
   active row.source
   && Option.exists row.source.authority ~f:(fun authority ->
@@ -94,6 +104,7 @@ type progress =
 type lane =
   { source : source
   ; pending : row list
+  ; workspace_names : (P.Id.Workspace_definition.t * string) list option
   ; progress : progress
   ; loaded : P.Page.Cursor.t option Library_lookahead.t option
   ; counts_complete : bool
@@ -135,6 +146,7 @@ type presentation =
 let lane source progress ~counts_complete =
   { source
   ; pending = []
+  ; workspace_names = None
   ; progress
   ; loaded = None
   ; counts_complete
@@ -176,6 +188,32 @@ let row_locator row =
 let running row = Activity.is_running (activity row)
 let fail lane error = { lane with pending = []; loaded = None; progress = Failed error }
 
+let workspace_names lane authority sessions =
+  match lane.workspace_names with
+  | Some _ as cached -> cached
+  | None ->
+    let has_configured_workspace (row : P.Session_catalog.t) =
+      Option.is_some (Service.original_workspace_id row.session)
+    in
+    if
+      Authority.has_scope authority List_workspaces
+      && List.exists sessions ~f:has_configured_workspace
+    then (
+      (* Labels are supplemental metadata. One bounded list on this exact
+         retained lane supplies names throughout its traversal. *)
+      let page = { P.Page.Request.limit = 32; cursor = None } in
+      let visible =
+        Result.ok (Service.workspaces authority page)
+        |> Option.value_map ~default:[] ~f:(fun page ->
+          List.filter_map page.items ~f:(fun offered ->
+            Option.map (Service.Offered.row offered) ~f:(fun (row : P.Workspace.t) ->
+              ( row.id
+              , Library_browser.workspace_label ~legacy:lane.source.legacy_labels row ))))
+      in
+      Some visible)
+    else None
+;;
+
 let refill lane ~workspace ~(filter : Library_browser.filter) progress =
   let read () =
     let open Result.Let_syntax in
@@ -185,12 +223,24 @@ let refill lane ~workspace ~(filter : Library_browser.filter) progress =
         authority
         { query with page = { query.page with cursor = progress } }
     in
+    let workspace_names = workspace_names lane authority page.items in
     let updated = ref lane in
     let%map () =
       Authority.publish authority (fun () ->
         let rows =
           List.map page.items ~f:(fun summary ->
-            { source = lane.source; summary; reference = reference_for authority summary })
+            let configured_workspace_name =
+              Option.bind (Service.original_workspace_id summary.session) ~f:(fun id ->
+                List.Assoc.find
+                  (Option.value workspace_names ~default:[])
+                  ~equal:P.Id.Workspace_definition.equal
+                  id)
+            in
+            { source = lane.source
+            ; summary
+            ; reference = reference_for authority summary
+            ; configured_workspace_name
+            })
         in
         let waiting row = Option.is_some (permission row) in
         let pending =
@@ -213,6 +263,7 @@ let refill lane ~workspace ~(filter : Library_browser.filter) progress =
         updated
         := { lane with
              pending
+           ; workspace_names
            ; progress
            ; loaded = Some loaded
            ; total = lane.total + List.length rows

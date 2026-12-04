@@ -583,6 +583,12 @@ let test_peers
       assert (not (P.Session_ref.equal a_row.reference b_row.reference));
       assert (P.Id.Session.equal a_row.summary.session.id a_session.id);
       assert (P.Id.Session.equal b_row.summary.session.id b_session.id);
+      assert (
+        Option.equal
+          String.equal
+          (Aggregate.workspace_name a_row)
+          (Some "restart.workspace"));
+      assert (Option.is_none (Aggregate.workspace_name b_row));
       verify_read_only_catalog_attach env alpha_daemon a_row ~authority:a_scope;
       assert (
         String.equal
@@ -665,6 +671,7 @@ let test_peers
                assert (
                  Desktop_creation_hosts.config runtime_choices ~busy:false
                  |> Gpuio.Choice.Config.is_disabled);
+               assert (Option.is_none (Aggregate.workspace_name a_row));
                assert (Result.is_error (Aggregate.admit a_row ~still_selected:live));
                assert (Result.is_error (Search.admit a_result ~still_selected:live));
                assert (

@@ -8,6 +8,7 @@ module P = Agent_protocol
 module Search = Aggregate.Search
 
 let px = Length.px_exn
+let pct = Length.percent_exn
 let rgb = Color.rgb_exn
 let style = Style.create_exn
 let key = Key.of_string_exn
@@ -106,10 +107,20 @@ let filters t (model : Rollup.presentation) =
          else control))
 ;;
 
-let workspace session =
+let workspace row session =
   match Library_service.original_workspace_id session with
-  | Some id -> P.Id.Workspace_definition.to_string id
+  | Some _ ->
+    Option.value (Aggregate.workspace_name row) ~default:"Workspace name unavailable"
   | None -> ""
+;;
+
+let warning message =
+  View.text
+    ~style:
+      (style
+         (Theme.text_style ~size:12. ~weight:500 ~tone:Attention
+          @ [ Width (pct 100.); Min_width (px 0.); White_space Normal ]))
+    message
 ;;
 
 let waiting_card ~resources ~open_row t rows known =
@@ -245,9 +256,7 @@ let render
   let failures errors =
     List.map errors ~f:(fun ((source, error) : Aggregate.source * P.Error.t) ->
       let label = Aggregate.label source in
-      let message =
-        Theme.text ~size:12. ~tone:Attention (label ^ " · " ^ error.message)
-      in
+      let message = warning (label ^ " · " ^ error.message) in
       let action =
         match Aggregate.selection source, error.code with
         | Named profile, Interrupted ->
@@ -258,8 +267,9 @@ let render
           ]
         | _ -> []
       in
-      View.row
-        ~style:(style [ Gap (px 8.); Wrap Wrap; Align_items Center ])
+      View.column
+        ~style:
+          (style [ Width (pct 100.); Min_width (px 0.); Gap (px 5.); Align_items Start ])
         (message :: action))
   in
   let retry errors =
@@ -324,7 +334,7 @@ let render
           in
           Library_session_rows.session_row
             ~activity:(Aggregate.activity row)
-            ~metadata:workspace
+            ~metadata:(workspace row)
             ~compact
             ~resources
             ~qualified_key:(Aggregate.row_key row)
@@ -402,7 +412,6 @@ let render
            ([ heading 19. "Session library" ] @ Option.to_list count_label)
        ; toolbar
        ]
-     @ List.map (Option.to_list model.notice) ~f:(fun error ->
-       Theme.text ~size:12. ~tone:Attention error.message)
+     @ List.map (Option.to_list model.notice) ~f:(fun error -> warning error.message)
      @ details)
 ;;

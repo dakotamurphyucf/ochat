@@ -14,11 +14,12 @@ type workspace =
 type source =
   { selection : Library_hosts.selection
   ; authority : Authority.t option
+  ; legacy_labels : Library_browser.legacy_labels option
   ; still_current : unit -> bool
   }
 
-let source ?(still_current = fun () -> true) selection authority =
-  { selection; authority; still_current }
+let source ?(still_current = fun () -> true) ?legacy_labels selection authority =
+  { selection; authority; legacy_labels; still_current }
 ;;
 
 let selection t = t.selection
