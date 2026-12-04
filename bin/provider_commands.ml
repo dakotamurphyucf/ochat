@@ -18,7 +18,49 @@ let principal =
   |> checked
 ;;
 
-let write env text = Eio.Flow.copy_string (text ^ "\n") (Eio.Stdenv.stdout env)
+let is_null_device fd =
+  match Core_unix.fstat fd with
+  | { st_kind = S_CHR; st_rdev; _ } ->
+    (match Core_unix.stat "/dev/null" with
+     | { st_kind = S_CHR; st_rdev = null_device; _ } -> Int.equal st_rdev null_device
+     | _ | (exception Core_unix.Unix_error _) -> false)
+  | _ -> false
+;;
+
+let write_to_null fd text =
+  let rec write_from pos =
+    if pos < String.length text
+    then (
+      Eio.Fiber.check ();
+      match Core_unix.single_write_substring fd ~buf:text ~pos with
+      | 0 -> raise (Core_unix.Unix_error (EIO, "write", "provider stdout"))
+      | written -> write_from (pos + written)
+      | exception Core_unix.Unix_error (EINTR, _, _) -> write_from pos)
+  in
+  try write_from 0 with
+  | Core_unix.Unix_error (code, call, arg) ->
+    raise (Eio.Exn.create (Eio.Exn.X (Eio_unix.Unix_error (code, call, arg))))
+;;
+
+let write env text =
+  Eio.Fiber.check ();
+  let stdout = Eio.Stdenv.stdout env in
+  let text = text ^ "\n" in
+  let written =
+    match Eio_unix.Resource.fd_opt stdout with
+    | None -> false
+    | Some fd ->
+      Eio_unix.Fd.use_exn "provider stdout" fd (fun fd ->
+        (* Darwin poll reports POLLNVAL for /dev/null. A verified null device
+           accepts a write immediately, without scheduler readiness. *)
+        if is_null_device fd
+        then (
+          write_to_null fd text;
+          true)
+        else false)
+  in
+  if not written then Eio.Flow.copy_string text stdout
+;;
 
 let require = function
   | Ok value -> value

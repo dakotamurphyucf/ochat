@@ -13,6 +13,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 from time import monotonic
 import zipfile
 
@@ -308,6 +309,59 @@ def run_installed_authoring(command, *, environment, timeout=900, cleanup_grace=
             signal.signal(signum, handler)
 
 
+def verify_provider_stdio(cli, output):
+    """Exercise the packaged provider operator using only disposable local stores."""
+    server_id = "srv_local_provider_operator"
+    outcomes = {}
+    with tempfile.TemporaryDirectory(prefix="provider-stdio-", dir=output) as temporary:
+        for mode in ("pipe", "file", "null"):
+            home = Path(temporary) / mode
+            home.mkdir()
+            environment = {"HOME": str(home), "TMPDIR": str(home), "LC_ALL": "C",
+                           "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+
+            def provider(*args, stdout=subprocess.PIPE):
+                return subprocess.run((cli, "provider", *args), cwd=home, env=environment,
+                                      stdout=stdout, stderr=subprocess.PIPE, timeout=15)
+
+            def success(command, *args, destination="pipe"):
+                if destination == "pipe":
+                    result = provider(command, *args)
+                    data = result.stdout
+                else:
+                    path = home / f"{command}.json" if destination == "file" else Path(os.devnull)
+                    with path.open("wb") as stream:
+                        result = provider(command, *args, stdout=stream)
+                    data = path.read_bytes() if destination == "file" else None
+                if result.returncode != 0:
+                    raise ValueError(f"Packaged provider {command} with stdout to {destination} "
+                                     f"exited {result.returncode}")
+                return json.loads(data) if data is not None else None
+
+            setup = success("setup", "-key", "ochat-fixture-stdout-setup", destination=mode)
+            if setup is not None and (setup.get("server_id") != server_id
+                                      or not isinstance(setup.get("revision"), str)
+                                      or not setup["revision"]):
+                raise ValueError(f"Unexpected packaged provider setup JSON via {mode}")
+            status = success("status", destination=mode)
+            readback = success("status")
+            if (readback.get("server_id"), readback.get("setup_required")) != (server_id, False):
+                raise ValueError(f"Packaged provider setup via {mode} did not persist")
+            if status is not None and status != readback:
+                raise ValueError(f"Unexpected packaged provider status JSON via {mode}")
+            outcomes[mode] = {"setup": "pass", "status": "pass", "storeReadback": "pass"}
+
+            if mode == "null":
+                with open(os.devnull, "wb") as stream:
+                    denied = provider("configure-environment", "-profile", "missing-profile",
+                                      "-key", "ochat-fixture-stdout-denied", stdout=stream)
+                if (denied.returncode != 1 or b"(Failure Denied)" not in denied.stderr
+                        or success("status") != readback):
+                    raise ValueError("Packaged provider did not preserve denied operation and store state")
+    write_json(output / "provider-stdio.json",
+               {"fixtureCliSha256": digest(cli), "stdout": outcomes, "denied": "pass"})
+
+
 def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
     scenarios = ["smoke"] if profile == "smoke" else ["smoke", "session", "authoring"]
     scripts = {scenario: DESKTOP / "acceptance" / f"{scenario}.py" for scenario in scenarios}
@@ -334,6 +388,8 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
     if any(not script.is_file() for script in scripts.values()):
         raise ValueError(f"Missing native {profile} scenario scripts")
     output.mkdir()
+    if cli is not None:
+        verify_provider_stdio(cli, output)
     for scenario, script in scripts.items():
         evidence = output / scenario
         fixture = []
