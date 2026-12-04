@@ -592,7 +592,7 @@ let select_endpoint t endpoint =
       publish t))
 ;;
 
-let reconnect_host t host =
+let reconnect_host (t : t) host =
   (* Root IDs and authoring captures belong to the retired physical lease. *)
   host.copies <- [];
   host.copy <- None;
@@ -635,7 +635,7 @@ let with_copy t f =
 let is_copy t host copy = current t host && Option.exists host.copy ~f:(phys_equal copy)
 let testing_selected t host = Option.exists (testing_host t) ~f:(phys_equal host)
 
-let with_testing_host t f =
+let with_testing_host (t : t) f =
   Effect.bind
     (Effect.of_thunk (fun () ->
        Option.bind (testing_host t) ~f:(fun host ->
@@ -1242,7 +1242,7 @@ let verified_bundle t =
 
 let check_verified_bundle t = publication_action t Publication.check_verified
 
-let saved_prepared t (host : host) (copy : copy) =
+let saved_prepared (t : t) (host : host) (copy : copy) =
   Option.filter copy.prepared ~f:(fun prepared ->
     Int.equal host.approval_epoch prepared.approval_epoch
     && Option.exists
@@ -1252,7 +1252,7 @@ let saved_prepared t (host : host) (copy : copy) =
       Int.equal id prepared.saved_id))
 ;;
 
-let prepare_saved t id =
+let prepare_saved (t : t) id =
   with_testing_host t (fun host _ _ ->
     match host.connection, host.copy, Local.saved_project t.local id with
     | Ready (connection, _, _, Some testing), Some copy, Some saved
@@ -1353,7 +1353,7 @@ type testing_setup =
   ; notice : string option
   }
 
-let testing_setup t =
+let testing_setup (t : t) =
   let source_actions = testing_source_actions t in
   let saved_copy =
     Option.bind (Local.view t.local).active ~f:(fun (_, id) ->
@@ -1390,13 +1390,13 @@ let testing_setup t =
     }
 ;;
 
-let reconnect_testing t =
+let reconnect_testing (t : t) =
   Effect.of_thunk (fun () ->
     if (testing_setup t).can_reconnect
     then Option.iter (testing_host t) ~f:(reconnect_host t))
 ;;
 
-let testing_access t =
+let testing_access (t : t) =
   let private_error = "The selected runtime has no current Studio authorization." in
   let dirty =
     List.exists (Documents.tabs t.documents) ~f:(fun tab ->
