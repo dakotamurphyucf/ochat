@@ -262,7 +262,7 @@ let verify_catalog_conflict peers ~current ~other ~other_initialized other_daemo
   assert (Option.is_some (authority current))
 ;;
 
-let verify_positions sources a b first second ~term =
+let verify_positions sources a b first second ~other_authority ~term =
   let seed_page daemon index =
     let key = sprintf "detached-page-%02d" index in
     ignore (seed ~key daemon : P.Session.t)
@@ -288,6 +288,24 @@ let verify_positions sources a b first second ~term =
   assert (not (List.is_empty expected.rows));
   assert (List.is_empty reopened.unavailable);
   assert (List.equal String.equal (keys expected.rows) (keys reopened.rows));
+  let other_source = List.nth_exn sources 1 in
+  let rebound =
+    Aggregate.resume
+      saved
+      [ Aggregate.source (Named a) (Some other_authority); other_source ]
+    |> Aggregate.read
+    |> Aggregate.current
+  in
+  assert (not (List.is_empty rebound.rows));
+  assert (
+    List.for_all rebound.rows ~f:(fun row ->
+      String.equal (Aggregate.label row.source) (Profile.name b)));
+  assert (
+    match rebound.unavailable with
+    | [ (source, error) ] ->
+      String.equal (Aggregate.label source) (Profile.name a)
+      && P.Error.equal_code error.code Permission_denied
+    | _ -> false);
   let scope sources =
     Search.capture sources ~workspace:Authorized_catalog ~filter:All ~current:live
   in
@@ -562,7 +580,14 @@ let test_peers
         ; Aggregate.source (Named b) (Some b_scope)
         ]
       in
-      verify_positions sources replacement b alpha_daemon beta_daemon ~term;
+      verify_positions
+        sources
+        replacement
+        b
+        alpha_daemon
+        beta_daemon
+        ~other_authority:b_scope
+        ~term;
       verify_catalog_conflict
         peers
         ~current:replacement

@@ -423,7 +423,12 @@ let can_refill lane =
   | End | Failed _ -> false
 ;;
 
-let fence lane = if active lane.source then lane else fail lane (unavailable ())
+let fence lane =
+  match lane.progress, lane.source.authority with
+  | Failed _, None -> lane
+  | _ when active lane.source -> lane
+  | _ -> fail lane (unavailable ())
+;;
 
 let lane_conflict lane =
   match lane.progress with
@@ -755,8 +760,8 @@ module Search = struct
   ;;
 
   let fence (lane : lane) =
-    match lane.progress with
-    | Error _ -> lane
+    match lane.progress, lane.source.authority with
+    | Error _, None -> lane
     | _ when active lane.source -> lane
     | _ -> fail lane (unavailable ())
   ;;
