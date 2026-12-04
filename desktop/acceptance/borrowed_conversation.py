@@ -186,10 +186,14 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         return session.field_equals(mac, "Message", "AXTextArea", text)
 
     def history_way(direction, expected_draft):
-        in_sidebar(mac, child, direction)
-        wait(lambda: session.find(mac, "Search this runtime", "AXTextField")
-             and not session.find(mac, "Message", "AXTextArea"),
-             "the intervening Library route", child)
+        # Entering Sessions and then choosing a different host create distinct visits.
+        catalogs = (ALTERNATE, HOST) if direction == "Go back" else (HOST, ALTERNATE)
+        for catalog in catalogs:
+            in_sidebar(mac, child, direction)
+            wait(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", catalog)
+                 and session.find(mac, "Search this runtime", "AXTextField")
+                 and not session.find(mac, "Message", "AXTextArea"),
+                 f"the intervening Library visit on {catalog}", child)
         in_sidebar(mac, child, direction)
         wait(lambda: contains(mac, REMOTE) and draft(expected_draft),
              "the exact approval's Conversation history and draft", child)
