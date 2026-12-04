@@ -3,7 +3,6 @@
 
 import argparse
 from contextlib import suppress
-from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -41,8 +40,8 @@ CHILD_PROVIDER_PROMPT = "The captured child owns its private workspace read."
 READ_FILE = "fresh-worker-value.txt"
 READ_VALUE = "OCHAT-FRESH-NATIVE-VALUE"
 READ_ARGUMENTS = {"root": "private", "file": READ_FILE}
+READ_INPUT = json.dumps(READ_ARGUMENTS, separators=(",", ":"))
 READ_CALL_ID = "permission-call-3"
-READ_SCOPE = sha256(b"function\0read_file\0" + json.dumps(READ_ARGUMENTS, separators=(",", ":")).encode()).hexdigest()
 FIXTURE_TOKEN = "fixture-daemon-inputs"
 EMBEDDED_PARENT = f'''<developer>Exercise the embedded authored Run parent.</developer>
 <tool name="{WORKER}" agent="fresh-worker.chatmd" local persistence="optional"/>
@@ -144,9 +143,45 @@ def exact_read_output(items):
 
 def verify_read_permission(request, child_id, permission_id, generation, state):
     assert (request["id"], request["session_id"], request["generation"], request["call_id"],
-            request["tool_name"], request["runtime_identity"], request["state"]) == (
-        permission_id, child_id, generation, READ_CALL_ID, "read_file", READ_SCOPE, state)
-    assert request["operation_id"] and "approve_once" in request["choices"]
+            request["tool_name"], request["state"]) == (
+        permission_id, child_id, generation, READ_CALL_ID, "read_file", state)
+    assert request["invocation_id"] and "approve_once" in request["choices"]
+    assert len(request["runtime_identity"]) == 64
+    assert all(c in "0123456789abcdef" for c in request["runtime_identity"])
+
+
+def pending_read(rpc, child_ref, view, admission):
+    child_id = child_ref["session_id"]
+    generation = admission["source"]["generation"]
+    permission_id = view["current_permission"]
+    assert view["admission_receipt"] == admission
+    assert view["run"]["id"] == admission["run_id"] and view["run"]["mode"] == "workflow"
+    child = rpc("session.get", {"session_id": child_id, "history": {
+        "position": "tail", "tail_count": 8, "limit": 8, "effective": False}})
+    assert child["session"]["id"] == child_id and view["run"]["session"] == child_ref
+    pending, = [request for request in child["permissions"] if request["state"] == "pending"]
+    verify_read_permission(pending, child_id, permission_id, generation, "pending")
+    invocation, = [entry for entry in child["extension_status"]
+                   if entry["kind"] == "invocation" and entry["state"] == "dispatching"]
+    assert (invocation["id"], invocation["generation"]) == (pending["invocation_id"], generation)
+
+    call = None
+    for entry in child["canonical_history"]["entries"]:
+        body = entry["body"]
+        if body["type"] != "full":
+            continue
+        semantic = body["payload"]["payload"]["semantic"]
+        if semantic["type"] == "call" and semantic["metadata"].get("call_id") == READ_CALL_ID:
+            assert call is None, "the same Fresh read call was published twice"
+            assert (semantic["kind"], semantic["name"], semantic["input_bytes"]) == (
+                "function", "read_file", READ_INPUT)
+            call = {"entry": entry["id"], "input": semantic["input_bytes"]}
+    assert call is not None, "the exact canonical read arguments must be visible under the fixture authority"
+    operation = child["session"]["active_operation"]
+    assert operation["generation"] == generation
+    work = {"key": {"kind": "operation", "id": operation["id"]}, "generation": generation}
+    assert work in view["run"]["owned_work"]
+    return {"permission": pending, "work": work, "call": call}
 
 
 def drive(binary, output, size, sandbox, endpoint, daemon):
@@ -359,8 +394,8 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
                  and seen(f"Call {READ_CALL_ID}") and enabled("Allow once"),
                  "visible Allow once is the exact read call and child permission")
             with independent_client(endpoint, token=FIXTURE_TOKEN, features=()) as rpc:
-                pending, = rpc("permission.list", {"session_id": child_id, "limit": 2, "state": "pending"})["items"]
-            verify_read_permission(pending, child_id, permission, generation, "pending")
+                pending = pending_read(rpc, receipt["child"], exact_child_view(receipt["child"], run_id), child_admission)
+            assert pending["permission"]["id"] == permission
             write_json(output / "fresh-read-pending.json", pending)
             assert not faults.facts()["approvals"] and not (daemon / "provider-request-4").exists()
             capture("read-approval")
@@ -404,13 +439,15 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             assert params["attachment_id"] == child_writer
             resolved = approved["result"]["permission"]
             verify_read_permission(resolved, child_id, permission, generation, "approved")
+            for field in ("invocation_id", "runtime_identity"):
+                assert resolved[field] == pending["permission"][field]
             assert resolved["resolution"]["choice"] == "approve_once"
             terminal = exact_child_view(receipt["child"], run_id)
             assert terminal["run"]["session"] == receipt["child"]
             assert terminal["admission_receipt"] == child_admission
             assert terminal["terminal_receipt"]["run_id"] == run_id
             assert terminal["run"]["lifecycle"]["terminal"]["kind"] == "completed"
-            assert any(work["work"]["key"] == {"kind": "operation", "id": resolved["operation_id"]}
+            assert any(work["work"] == pending["work"]
                        and work["outcome"] == "succeeded" for work in terminal["run"]["terminal_work"])
             capture("child-terminal")
 
