@@ -22,6 +22,7 @@ type approval_update = Ochat_desktop_hosts.Profile_observation.update =
 
 type custody =
   | Fresh
+  | Created of Pool.slot
   | Retained of Conversation.owned
 
 type opened =
@@ -51,9 +52,14 @@ module Create_selection = struct
   ;;
 end
 
+type creation_outcome =
+  | Checking of Creation.t
+  | Committed of Creation.recovered
+
 type pending_create =
   { selection : Create_selection.t
-  ; original : Creation.t
+  ; slot : Pool.slot
+  ; mutable outcome : creation_outcome
   }
 
 type t =
@@ -82,17 +88,15 @@ let observe_approval t = Borrowed_runtimes.observe_approval t.runtimes
 
 let watch t ~revoked ~confirmed ~unavailable ~failed =
   let release host =
-    Pool.retire_origin
-      t.pool
-      ~origin:(Borrowed_host.origin host)
-      ~retain:Conversation.has_receipt_custody
+    let origin = Borrowed_host.origin host in
+    Receipts.remove t.pending_creates ~origin;
+    Pool.retire_origin t.pool ~origin ~retain:Conversation.has_receipt_custody
   in
   Borrowed_runtimes.watch
     t.runtimes
     ~revoked:(fun host ->
       (* The retiring runtime owns local controller detachment. Drop this
          approval's recovery slot before any late completion can install it. *)
-      Receipts.remove t.pending_creates ~origin:(Borrowed_host.origin host);
       release host;
       revoked host)
     ~confirmed
@@ -257,7 +261,7 @@ let close t session =
 
 let close_uninstalled opened =
   match opened.custody with
-  | Retained _ -> ()
+  | Created _ | Retained _ -> ()
   | Fresh -> Desktop_session.close opened.session
 ;;
 
@@ -279,84 +283,134 @@ let same_incarnation old fresh =
   | _ -> false
 ;;
 
-let install_fresh t host (opened : opened) ~changed ~describe_error ~before_renew =
-  let origin = Borrowed_host.origin host in
-  let principal = principal host in
-  let fresh = opened.session in
-  let add owned = Pool.add t.pool ~origin ~principal opened.reference owned in
-  match find_owner t host opened.reference with
-  | None ->
-    (match Pool.reserve t.pool ~is_busy:owner_busy with
-     | Full ->
-       close t fresh;
-       Error owner_pressure
-     | Place reclaim ->
-       Option.iter reclaim ~f:(fun owned -> close t (Conversation.session owned));
-       let owned =
-         Conversation.own
-           ~scope:t.scope
-           ~session:fresh
-           ~reference:opened.reference
-           ~principal
-           ~agent:opened.agent
-           ~workspace:opened.workspace
-           ~host_name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
-           ~changed
-           ~describe_error
-       in
-       add owned;
-       Ok owned)
-  | Some owned ->
-    let old = Conversation.session owned in
-    let same = same_incarnation old fresh in
-    let mode session = Option.map (Desktop_session.current session) ~f:snd in
-    if
-      same
-      && Option.is_some (mode old)
-      && Option.equal P.Session.equal_attachment_mode (mode old) (mode fresh)
-    then (
-      close t fresh;
-      Ok owned)
-    else (
-      let custody =
-        if not (Conversation.has_receipt_custody owned)
-        then Ok ()
-        else if same && Conversation.needs_reopen owned
-        then Conversation.take_receipts owned fresh
-        else
-          Error
-            (P.Error.invalid_request
-               "Check original requests before replacing this conversation.")
-      in
-      match custody with
-      | Error _ as failure ->
-        close t fresh;
-        failure
-      | Ok () ->
-        before_renew owned;
-        let previous = Conversation.renew owned fresh in
-        add owned;
-        close t previous;
-        Ok owned)
-;;
-
-let install t host opened ~changed ~describe_error ~before_renew =
-  match opened.custody with
-  | Fresh -> install_fresh t host opened ~changed ~describe_error ~before_renew
-  | Retained owned ->
-    if
-      phys_equal opened.session (Conversation.session owned)
-      && Option.exists (find_owner t host opened.reference) ~f:(phys_equal owned)
-    then Ok owned
-    else Error (P.Error.invalid_request "Select this session again in Library.")
-;;
-
 let interrupted () =
   P.Error.create
     Interrupted
     ~message:"The originating Library selection is no longer active."
     ~retryable:false
     ()
+;;
+
+let pending_create t host =
+  Receipts.find t.pending_creates ~origin:(Borrowed_host.origin host)
+;;
+
+let clear_creation t host pending =
+  if Option.exists (pending_create t host) ~f:(phys_equal pending)
+  then (
+    Receipts.remove t.pending_creates ~origin:(Borrowed_host.origin host);
+    Pool.release t.pool pending.slot)
+;;
+
+let install_fresh
+      t
+      host
+      (opened : opened)
+      ~creation
+      ~changed
+      ~describe_error
+      ~before_renew
+  =
+  let origin = Borrowed_host.origin host in
+  let principal = principal host in
+  let fresh = opened.session in
+  let reject failure =
+    if Option.is_none creation then close t fresh;
+    Error failure
+  in
+  let install slot =
+    let owned =
+      Conversation.own
+        ~scope:t.scope
+        ~session:fresh
+        ~reference:opened.reference
+        ~principal
+        ~agent:opened.agent
+        ~workspace:opened.workspace
+        ~host_name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
+        ~changed
+        ~describe_error
+    in
+    match Pool.commit t.pool slot opened.reference owned with
+    | Ok () -> Ok owned
+    | Error _ -> reject (interrupted ())
+  in
+  if not (Borrowed_host.current host)
+  then reject (interrupted ())
+  else (
+    match find_owner t host opened.reference with
+    | None ->
+      (match creation with
+       | Some pending -> install pending.slot
+       | None ->
+         (match
+            Pool.reserve
+              t.pool
+              ~origin
+              ~principal
+              ~reference:(Some opened.reference)
+              ~is_busy:owner_busy
+          with
+          | Full -> reject owner_pressure
+          | Place { slot; reclaim } ->
+            Option.iter reclaim ~f:(fun owned -> close t (Conversation.session owned));
+            Exn.protect
+              ~f:(fun () -> install slot)
+              ~finally:(fun () -> Pool.release t.pool slot)))
+    | Some owned ->
+      let old = Conversation.session owned in
+      let same = same_incarnation old fresh in
+      let mode session = Option.map (Desktop_session.current session) ~f:snd in
+      if
+        same
+        && Option.is_some (mode old)
+        && Option.equal P.Session.equal_attachment_mode (mode old) (mode fresh)
+      then (
+        close t fresh;
+        Ok owned)
+      else if Option.is_some creation && not same
+      then reject (interrupted ())
+      else (
+        let custody =
+          if not (Conversation.has_receipt_custody owned)
+          then Ok ()
+          else if same && Conversation.needs_reopen owned
+          then Conversation.take_receipts owned fresh
+          else
+            Error
+              (P.Error.invalid_request
+                 "Check original requests before replacing this conversation.")
+        in
+        match custody with
+        | Error failure -> reject failure
+        | Ok () ->
+          before_renew owned;
+          let previous = Conversation.renew owned fresh in
+          ignore (Pool.touch t.pool ~origin ~principal opened.reference owned : bool);
+          close t previous;
+          Ok owned))
+;;
+
+let install t host opened ~changed ~describe_error ~before_renew =
+  let install creation =
+    install_fresh t host opened ~creation ~changed ~describe_error ~before_renew
+  in
+  match opened.custody with
+  | Fresh -> install None
+  | Created slot ->
+    (match pending_create t host with
+     | Some pending when phys_equal pending.slot slot ->
+       let%map.Result owned = install (Some pending) in
+       clear_creation t host pending;
+       owned
+     | Some _ | None -> Error (interrupted ()))
+  | Retained owned ->
+    if
+      Borrowed_host.current host
+      && phys_equal opened.session (Conversation.session owned)
+      && Option.exists (find_owner t host opened.reference) ~f:(phys_equal owned)
+    then Ok owned
+    else Error (P.Error.invalid_request "Select this session again in Library.")
 ;;
 
 let admission still_selected () =
@@ -403,10 +457,6 @@ let with_selection t target ~still_selected ~f =
   with_profile t (Borrowed_target.profile target) ~still_selected ~f
 ;;
 
-let pending_create t host =
-  Receipts.find t.pending_creates ~origin:(Borrowed_host.origin host)
-;;
-
 let has_pending_creation t ~profile =
   Option.exists (Borrowed_runtimes.current t.runtimes profile) ~f:(fun host ->
     Option.is_some (pending_create t host))
@@ -414,25 +464,35 @@ let has_pending_creation t ~profile =
 
 let has_creation_custody t = Receipts.has_custody t.pending_creates
 
-let check_creation t origin original =
-  let receipt, still_current = Creation.check original in
-  let clear () = Receipts.remove t.pending_creates ~origin in
-  match receipt with
-  | Creation.Created { session; reference; agent; workspace } when still_current () ->
-    clear ();
-    Ok { session; reference; agent; workspace; custody = Fresh }
-  | Failed failure ->
-    clear ();
-    Error failure
-  | Created _ -> Error (interrupted ())
-  | Unknown failure -> Error failure
+let created slot ({ session; reference; agent; workspace } : Creation.recovered) =
+  { session; reference; agent; workspace; custody = Created slot }
+;;
+
+let check_creation t host pending =
+  let current () = Option.exists (pending_create t host) ~f:(phys_equal pending) in
+  match pending.outcome with
+  | Committed recovered -> Ok (created pending.slot recovered)
+  | Checking original ->
+    let receipt, still_current = Creation.check original in
+    if not (current ())
+    then Error (interrupted ())
+    else (
+      match receipt with
+      | Creation.Created recovered when still_current () ->
+        pending.outcome <- Committed recovered;
+        Ok (created pending.slot recovered)
+      | Failed failure ->
+        clear_creation t host pending;
+        Error failure
+      | Created _ -> Error (interrupted ())
+      | Unknown failure -> Error failure)
 ;;
 
 let check_current_creation t profile ~still_selected =
   with_profile t profile ~still_selected ~f:(fun host ->
     let%bind.Result () = admission still_selected () in
     match pending_create t host with
-    | Some pending -> check_creation t (Borrowed_host.origin host) pending.original
+    | Some pending -> check_creation t host pending
     | None ->
       Error (P.Error.invalid_request "There is no original creation on this pairing."))
 ;;
@@ -446,58 +506,41 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
   match pending with
   | Some pending
     when Option.exists create_selection ~f:(Create_selection.equal pending.selection) ->
-    check_creation t origin pending.original
+    check_creation t host pending
   | Some _ ->
     Error
       (P.Error.invalid_request
          "Check the original creation with its selected definition, workspace and name \
           before changing the request.")
   | None ->
-    let open_session creation =
-      match
-        Creation.select
-          (Borrowed_host.runtime host)
-          ~clock:(Eio.Stdenv.clock t.clock)
-          ~selection
-          ~mode:Read_write
-          ~can_dispatch:(admission still_selected)
-          ()
-      with
-      | Error _ as failure -> failure
-      | Ok (Selected (session, reference)) ->
-        let agent, workspace =
-          match Controller.borrowed_labels (Desktop_session.controller session) with
-          | None -> agent, workspace
-          | Some labels ->
-            ( Option.value labels.agent ~default:agent
-            , Option.value labels.workspace ~default:workspace )
-        in
-        Ok { session; reference; agent; workspace; custody = Fresh }
-      | Ok (Pending (session, pending)) ->
-        (match creation with
-         | None ->
-           close t session;
-           Error
-             (P.Error.invalid_request
-                "The host could not confirm the original attachment.")
-         | Some (selection, reservation) ->
-           let original = Creation.original session pending ~agent ~workspace in
-           if Receipts.retain t.pending_creates reservation { selection; original }
-           then
-             Error
-               (P.Error.create
-                  Interrupted
-                  ~message:
-                    "Creation outcome unknown. Check the original receipt before trying \
-                     again."
-                  ~retryable:true
-                  ())
-           else (
-             close t session;
-             Error (interrupted ())))
+    let open_session () =
+      Creation.select
+        (Borrowed_host.runtime host)
+        ~clock:(Eio.Stdenv.clock t.clock)
+        ~selection
+        ~mode:Read_write
+        ~can_dispatch:(admission still_selected)
+        ()
+    in
+    let labels session =
+      match Controller.borrowed_labels (Desktop_session.controller session) with
+      | None -> agent, workspace
+      | Some labels ->
+        ( Option.value labels.agent ~default:agent
+        , Option.value labels.workspace ~default:workspace )
     in
     (match create_selection with
-     | None -> open_session None
+     | None ->
+       (match open_session () with
+        | Error _ as failure -> failure
+        | Ok (Selected (session, reference)) ->
+          let agent, workspace = labels session in
+          Ok { session; reference; agent; workspace; custody = Fresh }
+        | Ok (Pending (session, _)) ->
+          close t session;
+          Error
+            (P.Error.invalid_request
+               "The host could not confirm the original attachment."))
      | Some _ when not (Borrowed_host.current host) -> Error (interrupted ())
      | Some selection ->
        (match
@@ -509,10 +552,60 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
             (P.Error.invalid_request
                "Check existing unconfirmed creation requests before creating another \
                 session.")
-        | Some reservation ->
+        | Some receipt ->
           Exn.protect
-            ~f:(fun () -> open_session (Some (selection, reservation)))
-            ~finally:(fun () -> Receipts.release t.pending_creates reservation)))
+            ~finally:(fun () -> Receipts.release t.pending_creates receipt)
+            ~f:(fun () ->
+              match
+                Pool.reserve
+                  t.pool
+                  ~origin
+                  ~principal:(principal host)
+                  ~reference:None
+                  ~is_busy:owner_busy
+              with
+              | Full -> Error owner_pressure
+              | Place { slot; reclaim } ->
+                let keep session outcome =
+                  if
+                    Receipts.retain t.pending_creates receipt { selection; slot; outcome }
+                  then Ok ()
+                  else (
+                    close t session;
+                    Error (interrupted ()))
+                in
+                Exn.protect
+                  ~finally:(fun () ->
+                    if
+                      not
+                        (Option.exists (pending_create t host) ~f:(fun pending ->
+                           phys_equal pending.slot slot))
+                    then Pool.release t.pool slot)
+                  ~f:(fun () ->
+                    Option.iter reclaim ~f:(fun owned ->
+                      close t (Conversation.session owned));
+                    match open_session () with
+                    | Error _ as failure -> failure
+                    | Ok (Selected (session, reference)) ->
+                      let agent, workspace = labels session in
+                      let recovered : Creation.recovered =
+                        { session; reference; agent; workspace }
+                      in
+                      let%map () = keep session (Committed recovered) in
+                      created slot recovered
+                    | Ok (Pending (session, pending)) ->
+                      let original =
+                        Creation.original session pending ~agent ~workspace
+                      in
+                      let%bind () = keep session (Checking original) in
+                      Error
+                        (P.Error.create
+                           Interrupted
+                           ~message:
+                             "Creation outcome unknown. Check the original receipt \
+                              before trying again."
+                           ~retryable:true
+                           ())))))
 ;;
 
 let ready_or_pending opened =

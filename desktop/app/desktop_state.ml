@@ -47,6 +47,15 @@ type catalog_request =
   ; still_current : unit -> bool
   }
 
+type creation_outcome =
+  | Checking of Creation.t
+  | Committed of Creation.recovered
+
+type pending_creation =
+  { slot : Pool.slot
+  ; mutable outcome : creation_outcome
+  }
+
 type t =
   { env : Eio_unix.Stdenv.base
   ; app : App.t
@@ -74,7 +83,7 @@ type t =
   ; mutable notice : (notice * session_recovery) option
   ; mutable form : Setup.t option
   ; mutable selecting : bool
-  ; mutable pending_creation : Creation.t option
+  ; mutable pending_creation : pending_creation option
   ; borrowed : Borrowed.t
   ; mutable borrowing : bool
   ; mutable watching_approvals : bool
@@ -991,10 +1000,11 @@ let pick_definition t form window =
     ~changed:(fun () -> publish t)
 ;;
 
-let run t ~f ~deliver =
+let run ?(on_unavailable = ignore) t ~f ~deliver =
   match Scope.start (App.scope t.app) ~f ~on_result:deliver with
   | Ok _ -> ()
   | Error _ ->
+    on_unavailable ();
     set_notice t ~title:"Operation unavailable" ~tone:Danger "The application is closing."
 ;;
 
@@ -1158,41 +1168,54 @@ let owner_busy owned =
   Conversation.may_own_work owned || Conversation.has_receipt_custody owned
 ;;
 
-let retain_owner t ~origin ~principal ~host_name session ~reference ~agent ~workspace =
-  let owned =
-    Conversation.own
-      ~scope:(App.scope t.app)
-      ~session
-      ~reference
-      ~principal
-      ~agent
-      ~workspace
-      ~host_name
-      ~changed:(fun () -> publish t)
-      ~describe_error:format_error
-  in
-  Pool.add t.owned ~origin ~principal reference owned;
-  owned
+let close_session t session =
+  run t ~f:(fun () -> Desktop_session.close session) ~deliver:(fun _ -> Effect.Ignore)
 ;;
 
-let retain t host session ~reference ~agent ~workspace =
-  let owned =
-    retain_owner
-      t
-      ~origin:local_origin
-      ~principal:(Local_host.principal host)
-      ~host_name:"This Mac"
-      session
-      ~reference
-      ~agent
-      ~workspace
+let retain t host slot session ~reference ~agent ~workspace =
+  let principal = Local_host.principal host in
+  let result =
+    let same_incarnation other =
+      let observed session =
+        Controller.observed_incarnation (Desktop_session.controller session)
+      in
+      let module Expected = P.Session_lifecycle.Expected in
+      match observed session, observed other with
+      | Some left, Some right ->
+        P.Session_ref.equal (Expected.reference left) (Expected.reference right)
+        && Int.equal (Expected.generation left) (Expected.generation right)
+        && P.Session_lifecycle.Revision.equal
+             (Expected.lifecycle_revision left)
+             (Expected.lifecycle_revision right)
+      | _ -> false
+    in
+    match Pool.find t.owned ~origin:local_origin ~principal reference with
+    | Some owned when same_incarnation (Conversation.session owned) ->
+      Pool.release t.owned slot;
+      close_session t session;
+      Ok owned
+    | Some _ -> Error (session_changed ())
+    | None ->
+      let owned =
+        Conversation.own
+          ~scope:(App.scope t.app)
+          ~session
+          ~reference
+          ~principal
+          ~agent
+          ~workspace
+          ~host_name:"This Mac"
+          ~changed:(fun () -> publish t)
+          ~describe_error:format_error
+      in
+      Result.map_error (Pool.commit t.owned slot reference owned) ~f:(fun _ ->
+        session_changed ())
+      |> Result.map ~f:(fun () -> owned)
   in
-  if
-    match Library_hosts.selection t.library_hosts with
-    | This_mac -> true
-    | Named _ -> false
-  then Library_browser.refresh t.library;
-  owned
+  (match result, Library_hosts.selection t.library_hosts with
+   | Ok _, This_mac -> Library_browser.refresh t.library
+   | Error _, _ | Ok _, Named _ -> ());
+  result
 ;;
 
 let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
@@ -1694,7 +1717,7 @@ let rec choose
     (match verify_generation expected_generation (Conversation.session owned) with
      | Error error -> finish (Error error)
      | Ok () ->
-       Pool.add t.owned ~origin:local_origin ~principal reference owned;
+       ignore (Pool.touch t.owned ~origin:local_origin ~principal reference owned : bool);
        mount t host reference owned;
        finish (Ok reference))
   | None when t.selecting -> Effect.Ignore
@@ -1706,9 +1729,12 @@ let rec choose
   | None when not (Drafts.can_open t.drafts ~origin:local_origin ~principal ~reference) ->
     finish (Error draft_pressure)
   | None ->
-    (match Pool.reserve t.owned ~is_busy:owner_busy with
+    (match
+       Pool.reserve t.owned ~origin:local_origin ~principal ~reference ~is_busy:owner_busy
+     with
      | Full -> finish (Error owner_pressure)
-     | Place reclaim ->
+     | Place { slot; reclaim } ->
+       let release () = Pool.release t.owned slot in
        let route_epoch = Pool.Selection.capture t.route_epoch in
        let current_route () = Pool.Selection.is_current t.route_epoch route_epoch in
        t.selecting <- true;
@@ -1734,6 +1760,9 @@ let rec choose
        in
        publish t;
        run
+         ~on_unavailable:(fun () ->
+           release ();
+           t.selecting <- false)
          t
          ~f:(fun () ->
            let open Result.Let_syntax in
@@ -1766,32 +1795,58 @@ let rec choose
            t.selecting <- false;
            publish t;
            if not (same host t.host)
-           then Effect.Ignore
+           then (
+             release ();
+             (match result with
+              | Ok
+                  (Ok (Some (_, (Creation.Selected (session, _) | Pending (session, _)))))
+                -> close_session t session
+              | Ok (Ok None | Error _) | Error _ -> ());
+             Effect.Ignore)
            else (
              match
                Result.join
                  (Result.map_error result ~f:(fun _ ->
                     runtime_failure "The local session could not be opened."))
              with
-             | Error error -> if current_route () then rejected error else superseded ()
-             | Ok None -> superseded ()
+             | Error error ->
+               release ();
+               if current_route () then rejected error else superseded ()
+             | Ok None ->
+               release ();
+               superseded ()
              | Ok (Some ({ agent; workspace; _ }, Pending (session, pending))) ->
-               t.pending_creation
-               <- Some (Creation.original session pending ~agent ~workspace);
+               let original = Creation.original session pending ~agent ~workspace in
+               t.pending_creation <- Some { slot; outcome = Checking original };
                finish
                  (Error
                     (runtime_failure
                        "Creation outcome unknown. Check the original receipt before \
                         trying again."))
              | Ok (Some ({ agent; workspace; _ }, Selected (session, selected))) ->
-               let owned = retain t host session ~reference:selected ~agent ~workspace in
-               (match reference with
-                | None -> finish (Ok selected)
-                | Some reference
-                  when current_route () && P.Session_ref.equal selected reference ->
-                  mount t host reference owned;
-                  finish (Ok reference)
-                | Some _ -> superseded ())));
+               (match
+                  retain t host slot session ~reference:selected ~agent ~workspace
+                with
+                | Error error ->
+                  (match reference with
+                   | None ->
+                     let recovered : Creation.recovered =
+                       { session; reference = selected; agent; workspace }
+                     in
+                     t.pending_creation <- Some { slot; outcome = Committed recovered };
+                     finish (Error error)
+                   | Some _ ->
+                     release ();
+                     close_session t session;
+                     if current_route () then rejected error else superseded ())
+                | Ok owned ->
+                  (match reference with
+                   | None -> finish (Ok selected)
+                   | Some reference
+                     when current_route () && P.Session_ref.equal selected reference ->
+                     mount t host reference owned;
+                     finish (Ok reference)
+                   | Some _ -> superseded ()))));
        Effect.Ignore)
 
 and reopen_owned t host reference owned ~expected_generation ~finish =
@@ -1849,15 +1904,16 @@ and reopen_owned t host reference owned ~expected_generation ~finish =
              runtime_failure "Could not recheck this session on the original runtime."))
       with
       | Error error -> finish_route (Error error)
-      | Ok session when same host t.host ->
+      | Ok session
+        when same host t.host
+             && Pool.touch
+                  t.owned
+                  ~origin:local_origin
+                  ~principal:(Local_host.principal host)
+                  reference
+                  owned ->
         Option.iter (active t reference) ~f:(fun _ -> retire_view t);
         let previous = Conversation.renew owned session in
-        Pool.add
-          t.owned
-          ~origin:local_origin
-          ~principal:(Local_host.principal host)
-          reference
-          owned;
         if still_selected () then mount t host reference owned;
         run
           t
@@ -1925,10 +1981,6 @@ and select_current t ~window =
           ~tone:Attention
           "Select this session again under a current pairing in Library.")
   | None, None, None -> Effect.Ignore
-;;
-
-let close_session t session =
-  run t ~f:(fun () -> Desktop_session.close session) ~deliver:(fun _ -> Effect.Ignore)
 ;;
 
 let install_named t host opened =
@@ -3011,25 +3063,33 @@ let check_creation t form host pending =
   publish t;
   run
     t
-    ~f:(fun () -> Creation.check pending)
+    ~f:(fun () ->
+      match pending.outcome with
+      | Checking original -> Creation.check original
+      | Committed recovered -> Creation.Created recovered, fun () -> true)
     ~deliver:(fun result ->
-      if not (same pending t.pending_creation)
+      if not (same pending t.pending_creation && same host t.host)
       then Effect.Ignore
       else (
         match result with
         | Ok (Creation.Created recovered, fresh) when fresh () ->
-          t.pending_creation <- None;
-          ignore
-            (retain
+          pending.outcome <- Committed recovered;
+          (match
+             retain
                t
                host
+               pending.slot
                recovered.session
                ~reference:recovered.reference
                ~agent:recovered.agent
                ~workspace:recovered.workspace
-             : Conversation.owned);
-          finish (Ok recovered.reference)
+           with
+           | Ok _ ->
+             t.pending_creation <- None;
+             finish (Ok recovered.reference)
+           | Error error -> finish (Error error))
         | Ok (Failed error, _) ->
+          Pool.release t.owned pending.slot;
           t.pending_creation <- None;
           finish (Error error)
         | Ok (Unknown error, fresh) when fresh () -> finish (Error error)

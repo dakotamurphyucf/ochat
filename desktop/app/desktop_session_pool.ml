@@ -28,18 +28,33 @@ module Key = struct
   let create ~origin ~principal ~reference = { origin; principal; reference }
 end
 
+type slot =
+  { origin : Origin.t
+  ; principal : P.Id.Principal.t
+  ; reference : P.Session_ref.t option
+  }
+
 type 'a t =
   { capacity : int
   ; mutable recent : (Key.t * 'a) list
+  ; mutable held : slot list
   }
 
 type 'a reservation =
-  | Place of 'a option
+  | Place of
+      { slot : slot
+      ; reclaim : 'a option
+      }
   | Full
+
+type commit_error =
+  | Reservation_retired
+  | Reference_changed
+  | Existing_owner
 
 let create ~capacity =
   if capacity <= 0 then invalid_arg "session owner capacity must be positive";
-  { capacity; recent = [] }
+  { capacity; recent = []; held = [] }
 ;;
 
 let find t ~origin ~principal reference =
@@ -71,34 +86,77 @@ let exists t ~origin ~f =
 let exists_any t ~f = List.exists t.recent ~f:(fun (_, owner) -> f owner)
 
 let retire_origin t ~origin ~retain =
+  t.held <- List.filter t.held ~f:(fun slot -> not (Origin.equal slot.origin origin));
   t.recent
   <- List.filter t.recent ~f:(fun (key, owner) ->
        (not (Origin.equal key.origin origin)) || retain owner)
 ;;
 
-let clear t = t.recent <- []
-
-let add t ~origin ~principal reference owner =
-  let key = Key.create ~origin ~principal ~reference in
-  let rest = List.filter t.recent ~f:(fun (current, _) -> not (Key.equal key current)) in
-  if List.length rest >= t.capacity then failwith "session owner slot was not reserved";
-  t.recent <- (key, owner) :: rest
+let clear t =
+  t.held <- [];
+  t.recent <- []
 ;;
+
+let touch t ~origin ~principal reference owner =
+  let key = Key.create ~origin ~principal ~reference in
+  match List.Assoc.find t.recent key ~equal:Key.equal with
+  | Some indexed when phys_equal indexed owner ->
+    t.recent <- (key, owner) :: List.Assoc.remove t.recent key ~equal:Key.equal;
+    true
+  | Some _ | None -> false
+;;
+
+let has_room t = List.length t.recent + List.length t.held < t.capacity
 
 let can_reserve t ~is_busy =
-  List.length t.recent < t.capacity
-  || List.exists t.recent ~f:(fun (_, owner) -> not (is_busy owner))
+  has_room t || List.exists t.recent ~f:(fun (_, owner) -> not (is_busy owner))
 ;;
 
-let reserve t ~is_busy =
-  if List.length t.recent < t.capacity
-  then Place None
+let reserve t ~origin ~principal ~reference ~is_busy =
+  let occupied reference =
+    Option.is_some (find t ~origin ~principal reference)
+    || List.exists t.held ~f:(fun slot ->
+      Origin.equal slot.origin origin
+      && P.Id.Principal.equal slot.principal principal
+      && Option.exists slot.reference ~f:(P.Session_ref.equal reference))
+  in
+  let hold reclaim =
+    let slot = { origin; principal; reference } in
+    t.held <- slot :: t.held;
+    Place { slot; reclaim }
+  in
+  if Option.exists reference ~f:occupied
+  then Full
+  else if has_room t
+  then hold None
   else (
     match List.find (List.rev t.recent) ~f:(fun (_, owner) -> not (is_busy owner)) with
     | None -> Full
     | Some (victim, owner) ->
-      t.recent <- List.filter t.recent ~f:(fun (key, _) -> not (Key.equal victim key));
-      Place (Some owner))
+      t.recent <- List.Assoc.remove t.recent victim ~equal:Key.equal;
+      hold (Some owner))
+;;
+
+let release t slot =
+  t.held <- List.filter t.held ~f:(fun held -> not (phys_equal held slot))
+;;
+
+let commit t slot reference owner =
+  if not (List.mem t.held slot ~equal:phys_equal)
+  then Error Reservation_retired
+  else if
+    Option.exists slot.reference ~f:(fun expected ->
+      not (P.Session_ref.equal expected reference))
+  then Error Reference_changed
+  else (
+    let { origin; principal; _ } = slot in
+    let key = Key.create ~origin ~principal ~reference in
+    if List.Assoc.mem t.recent key ~equal:Key.equal
+    then Error Existing_owner
+    else (
+      release t slot;
+      t.recent <- (key, owner) :: t.recent;
+      Ok ()))
 ;;
 
 module Selection = struct
@@ -163,10 +221,19 @@ let%expect_test "return to a busy owner, reclaim idle, never drop unresolved wor
     | State.Running | Unresolved -> true
     | Idle -> false
   in
-  let reserve () = reserve pool ~is_busy in
   let origin = Origin.embedded in
-  add pool ~origin ~principal a State.Running;
-  add pool ~origin ~principal b State.Unresolved;
+  let reserve reference =
+    reserve pool ~origin ~principal ~reference:(Some reference) ~is_busy
+  in
+  let add reference owner =
+    match reserve reference with
+    | Place { slot; reclaim = None } ->
+      assert (Result.is_ok (commit pool slot reference owner))
+    | Place _ | Full -> assert false
+  in
+  let running = State.Running in
+  add a running;
+  add b State.Unresolved;
   let separate_approval = Origin.named_approval () in
   assert (Option.is_none (find pool ~origin:separate_approval ~principal a));
   assert (not (exists pool ~origin:separate_approval ~f:is_busy));
@@ -180,14 +247,15 @@ let%expect_test "return to a busy owner, reclaim idle, never drop unresolved wor
   assert (List.equal P.Session_ref.equal (outstanding ~origin ~principal) [ b ]);
   assert (List.is_empty (outstanding ~origin:separate_approval ~principal));
   assert (List.is_empty (outstanding ~origin ~principal:other));
-  (match find pool ~origin ~principal a, reserve () with
+  (match find pool ~origin ~principal a, reserve c with
    | Some Running, Full ->
      print_endline "running and uncertain entries remain accessible at capacity"
    | _ -> assert false);
-  add pool ~origin ~principal a State.Idle;
-  (match reserve () with
-   | Place (Some Idle) ->
-     add pool ~origin ~principal c State.Idle;
+  ignore (take pool ~origin ~principal a : State.t option);
+  add a State.Idle;
+  (match reserve c with
+   | Place { slot; reclaim = Some Idle } ->
+     assert (Result.is_ok (commit pool slot c State.Idle));
      assert (Option.is_none (find pool ~origin ~principal a));
      assert (Option.is_some (find pool ~origin ~principal b));
      print_endline "a terminal owner makes space and leaves the original receipt"
@@ -196,5 +264,80 @@ let%expect_test "return to a busy owner, reclaim idle, never drop unresolved wor
     {|
     running and uncertain entries remain accessible at capacity
     a terminal owner makes space and leaves the original receipt
+    |}]
+;;
+
+let%expect_test "a held shell place remains owned through Create uncertainty" =
+  let value result = Result.ok result |> Option.value_exn in
+  let server_id = value (P.Id.Server.of_string "srv_pool_interleave") in
+  let principal = value (P.Id.Principal.of_string "pri_pool_interleave") in
+  let reference index =
+    let session_id = value (P.Id.Session.of_string (sprintf "ses_pool_%d" index)) in
+    P.Session_ref.create ~server_id ~session_id
+  in
+  let origin = Origin.embedded in
+  let named = Origin.named_approval () in
+  let pool = create ~capacity:8 in
+  let reserve origin reference =
+    reserve pool ~origin ~principal ~reference ~is_busy:(fun _ -> true)
+  in
+  let claim origin reference =
+    match reserve origin reference with
+    | Place { slot; reclaim = None } -> slot
+    | Place _ | Full -> assert false
+  in
+  for index = 0 to 6 do
+    let reference = reference index in
+    let slot = claim origin (Some reference) in
+    assert (Result.is_ok (commit pool slot reference (ref index)))
+  done;
+  let attach = claim origin (Some (reference 7)) in
+  assert (not (can_reserve pool ~is_busy:(fun _ -> true)));
+  let blocked origin reference =
+    match reserve origin (Some reference) with
+    | Full -> ()
+    | Place _ -> assert false
+  in
+  blocked origin (reference 8);
+  blocked named (reference 8);
+  let original = ref 7 in
+  assert (Result.is_ok (commit pool attach (reference 7) original));
+  assert (touch pool ~origin ~principal (reference 7) original);
+  assert (not (touch pool ~origin ~principal (reference 7) (ref 7)));
+  ignore (take pool ~origin ~principal (reference 7) : int ref option);
+  print_endline "only the original shell attachment can use the last place";
+  let pending = claim named None in
+  blocked origin (reference 8);
+  let previous_origin = Origin.named_approval () in
+  retire_origin pool ~origin:previous_origin ~retain:(fun _ -> false);
+  blocked origin (reference 8);
+  let recovered = ref 8 in
+  assert (Result.is_ok (commit pool pending (reference 8) recovered));
+  assert (touch pool ~origin:named ~principal (reference 8) recovered);
+  (match commit pool pending (reference 8) (ref 8) with
+   | Error Reservation_retired -> ()
+   | Error (Reference_changed | Existing_owner) | Ok () -> assert false);
+  print_endline "Create keeps its place while unconfirmed and converts it once";
+  ignore (take pool ~origin:named ~principal (reference 8) : int ref option);
+  let retired = claim named None in
+  retire_origin pool ~origin:named ~retain:(fun _ -> false);
+  let next = claim origin (Some (reference 9)) in
+  (match commit pool retired (reference 8) recovered with
+   | Error Reservation_retired -> ()
+   | Error (Reference_changed | Existing_owner) | Ok () -> assert false);
+  release pool retired;
+  blocked origin (reference 8);
+  (match commit pool next (reference 8) recovered with
+   | Error Reference_changed -> ()
+   | Error (Reservation_retired | Existing_owner) | Ok () -> assert false);
+  release pool next;
+  let replacement = claim origin (Some (reference 8)) in
+  assert (Result.is_ok (commit pool replacement (reference 8) recovered));
+  print_endline "retired and rejected admissions cannot consume a successor's place";
+  [%expect
+    {|
+    only the original shell attachment can use the last place
+    Create keeps its place while unconfirmed and converts it once
+    retired and rejected admissions cannot consume a successor's place
     |}]
 ;;

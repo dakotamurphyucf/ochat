@@ -111,10 +111,7 @@ let describe_error (error : P.Error.t) = error.message
 
 let install_local t host reference ~generation ~agent ~workspace session =
   let principal = Local_host.principal host in
-  let add owned =
-    Pool.add t.pool ~origin:Pool.Origin.embedded ~principal reference owned;
-    Ok (Conversation.session owned)
-  in
+  let origin = Pool.Origin.embedded in
   let rejected error =
     Desktop_session.close session;
     Error error
@@ -127,27 +124,35 @@ let install_local t host reference ~generation ~agent ~workspace session =
   | Some owned ->
     t.before_renew owned;
     let previous = Conversation.renew owned session in
-    let result = add owned in
+    ignore (Pool.touch t.pool ~origin ~principal reference owned : bool);
     Desktop_session.close previous;
-    result
+    Ok session
   | None ->
-    (match Pool.reserve t.pool ~is_busy:busy with
+    (match
+       Pool.reserve t.pool ~origin ~principal ~reference:(Some reference) ~is_busy:busy
+     with
      | Full -> rejected (pressure ())
-     | Place reclaim ->
+     | Place { slot; reclaim } ->
+       let owned =
+         Conversation.own
+           ~scope:t.scope
+           ~session
+           ~reference
+           ~principal
+           ~agent
+           ~workspace
+           ~host_name:"This Mac"
+           ~changed:t.changed
+           ~describe_error
+       in
+       let committed = Pool.commit t.pool slot reference owned in
+       Pool.release t.pool slot;
        Option.iter reclaim ~f:(fun owned ->
          t.before_renew owned;
          Conversation.close owned);
-       Conversation.own
-         ~scope:t.scope
-         ~session
-         ~reference
-         ~principal
-         ~agent
-         ~workspace
-         ~host_name:"This Mac"
-         ~changed:t.changed
-         ~describe_error
-       |> add)
+       (match committed with
+        | Ok () -> Ok session
+        | Error _ -> rejected (pressure ())))
 ;;
 
 let can_attach t identity reference =
@@ -192,6 +197,7 @@ let attach_local t scope identity host expected ~still_selected =
     match outcome with
     | Selected (session, opened)
       when P.Session_ref.equal reference opened
+           && Option.exists (local t identity) ~f:(phys_equal host)
            && (is_current_writer
                  session
                  ~generation:(Lifecycle.Expected.generation expected)
