@@ -58,6 +58,14 @@ val take
   -> Agent_protocol.Session_ref.t
   -> 'a option
 
+(** Inspect bounded owners for exactly one approved runtime and account. *)
+val filter_map
+  :  'a t
+  -> origin:Origin.t
+  -> principal:Agent_protocol.Id.Principal.t
+  -> f:(Agent_protocol.Session_ref.t -> 'a -> 'b option)
+  -> 'b list
+
 val exists : 'a t -> origin:Origin.t -> f:('a -> bool) -> bool
 val exists_any : 'a t -> f:('a -> bool) -> bool
 val retire_origin : 'a t -> origin:Origin.t -> retain:('a -> bool) -> unit

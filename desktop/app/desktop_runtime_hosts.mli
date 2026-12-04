@@ -23,6 +23,7 @@ val create
   -> hosts:Desktop_hosts.t
   -> window:Gpuio_eio.App.Window.t
   -> receipts:Provider_receipts.t
+  -> run_recovery:Desktop_host_run_recovery.row list Bonsai.Cont.t
   -> selected_local:Local_host.t option Bonsai.Cont.t
   -> local:(unit -> Local_host.t option)
   -> ?open_browser:(Uri.t -> bool)

@@ -211,8 +211,30 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         open_runs()
         wait(lambda: enabled("Check receipt"), "original Run pending after verified reconnect")
         capture("run-receipt-unknown")
-        click("Check receipt")
         first = faults.facts()["admissions"][0]["receipt"]["run_id"]
+        from_hosts = size[0] >= 1000
+        if from_hosts:
+            if enabled("Close inspector"):
+                click("Close inspector")
+            runtime_hosts.activate(mac, child)
+            click(HOST)
+            click("Reconnect")
+            original_key = faults.facts()["admissions"][0]["params"]["key"]
+            wait(lambda: seen(original_key) and enabled("Check receipt")
+                 and seen("Result unknown"), "original managed run on the selected host")
+            capture("host-run-unknown")
+            click("Check receipt")
+            wait(lambda: seen("Committed on host") and seen(first),
+                 "host confirms exact run admission independently of its ongoing work")
+            assert len(faults.facts()["admissions"]) == 1
+            assert len(faults.facts()["receipts"]) == 1
+            capture("host-run-committed")
+            click("Browse sessions")
+            click(NAME)
+            open_runs()
+            click("Run receipt")
+        else:
+            click("Check receipt")
         wait(lambda: bool(faults.facts()["receipts"]) and seen(first)
              and seen("native_runs"), "the recovered Run ID and exact compiled-source receipt")
         capture("run-receipt-admitted")
@@ -278,7 +300,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         write_json(directory / "run-wire.json", faults.facts())
 
     return {"requestedContentSize": list(size), "windowDimensions": dimensions,
-            "exactOriginalReceipt": True, "ownedWorkCancellation": True,
+            "exactOriginalReceipt": True, "checkedFromHosts": from_hosts, "ownedWorkCancellation": True,
             "composerDraftPreserved": True, "syntheticProviderOnly": True}
 
 

@@ -261,6 +261,7 @@ let run ?on_refused owned ~f ~deliver =
       "The application is closing."
 ;;
 
+let remember_run owned = Runs.remember owned.runs_owner
 let owner t = t.owned
 let session owned = owned.local
 let local t = t.owned.local

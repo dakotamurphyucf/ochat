@@ -17,7 +17,17 @@ type t =
   ; visit : Workbench.Route.t -> Workbench.action
   }
 
-let create ~env ~hosts ~window ~receipts ~selected_local ~local ?open_browser graph =
+let create
+      ~env
+      ~hosts
+      ~window
+      ~receipts
+      ~run_recovery
+      ~selected_local
+      ~local
+      ?open_browser
+      graph
+  =
   let module Cont = Bonsai.Cont in
   let open Cont.Let_syntax in
   let provider = Provider_window.create ~env ~window ~receipts ?open_browser () in
@@ -36,8 +46,9 @@ let create ~env ~hosts ~window ~receipts ~selected_local ~local ?open_browser gr
   let content =
     let%arr local = selected_local
     and _host_revision = host_changes
-    and _provider_revision = provider_changes in
-    Runtime_hosts_view.render hosts ~provider ~local
+    and _provider_revision = provider_changes
+    and run_recovery = run_recovery in
+    Runtime_hosts_view.render hosts ~provider ~local ~run_recovery
   in
   let overlay =
     let host_overlay = Runtime_host_sheet.overlay hosts ~window graph in

@@ -94,6 +94,10 @@ type presentation =
 
 val own : reference:P.Session_ref.t -> owner
 val has_fresh_receipt_custody : owner -> bool
+
+(** Remember a validated admission settled from either Runs or Runtime Hosts. *)
+val remember : owner -> P.Run_receipt.t -> unit
+
 val mount : owner -> t
 val hide : t -> unit
 val observe : t -> access -> unit

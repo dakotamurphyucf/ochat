@@ -161,6 +161,14 @@ let toggle_sidebar_section t section =
 
 let organizer t = Lazy.force t.organizer
 let library_hosts t = t.library_hosts
+
+let host_run_access t =
+  { Desktop_host_run_recovery.authority = Library_hosts.authority t.library_hosts
+  ; pending = Borrowed.pending_host_runs t.borrowed
+  ; owns = Borrowed.owns_host_run t.borrowed
+  }
+;;
+
 let named_creation_pending t ~profile = Borrowed.has_pending_creation t.borrowed ~profile
 let form t = t.form
 let notice t = Option.map t.notice ~f:fst

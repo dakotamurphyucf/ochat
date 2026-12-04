@@ -63,6 +63,7 @@ val id : t -> Mount_id.t
 val retire : t -> unit
 val owner : t -> owned
 val session : owned -> Desktop_session.t
+val remember_run : owned -> Agent_protocol.Run_receipt.t -> unit
 val set_editor : t -> Gpuio_eio.Text_input.t -> unit
 
 (** Transfer requested focus once the receiving editor and any modal dismissal are displayed. *)

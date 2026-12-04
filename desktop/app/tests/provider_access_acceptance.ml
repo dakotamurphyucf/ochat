@@ -414,6 +414,7 @@ let window ~app ~env ~root ~resources ~width ~height local =
        let open Bonsai.Cont.Let_syntax in
        let mounts =
          Desktop_runtime_hosts.create
+           ~run_recovery:(Bonsai.Cont.return [])
            ~env
            ~hosts:(Desktop_hosts.create ~env ~app ~window ~approval_changed:ignore)
            ~window

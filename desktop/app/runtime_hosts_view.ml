@@ -296,7 +296,7 @@ let notice resources ~title ~detail ~icon =
   |> role (Some Status)
 ;;
 
-let supporting resources ~stack ~compact ~local ~provider ~permission =
+let supporting resources ~stack ~compact ~local ~provider ~permission ~run_recovery =
   let card icon title body =
     View.column
       ~style:
@@ -347,12 +347,12 @@ let supporting resources ~stack ~compact ~local ~provider ~permission =
          card
            History
            "Session recovery"
-           [ Theme.text
-               ~size:13.
-               ~tone:Secondary
-               "Reconnect to verify this runtime and its account. Named runtime work can \
-                continue independently."
-           ])
+           (Theme.text
+              ~size:13.
+              ~tone:Secondary
+              "Reconnect to verify this runtime and its account. Named runtime work can \
+               continue independently."
+            :: List.map run_recovery ~f:(Runtime_run_receipt_view.render ~compact)))
     ]
 ;;
 
@@ -628,7 +628,7 @@ let overview resources ~compact ~stack ~local details =
        ])
 ;;
 
-let render hosts ~provider ~local ~layout ~resources ~browse ~setup_local =
+let render hosts ~provider ~run_recovery ~local ~layout ~resources ~browse ~setup_local =
   let width = Workbench.Layout.width layout in
   let inset = Float.clamp_exn (0.039 *. width) ~min:24. ~max:54. in
   let available =
@@ -804,6 +804,7 @@ let render hosts ~provider ~local ~layout ~resources ~browse ~setup_local =
                          ~compact
                          ~provider
                          ~permission:details.provider
+                         ~run_recovery
                      ]
                  ]
              ]

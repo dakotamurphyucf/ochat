@@ -174,6 +174,34 @@ let find_profile_owner t profile reference =
     find_owner t host reference)
 ;;
 
+let pending_host_runs t profile =
+  Option.value_map
+    (Borrowed_runtimes.current t.runtimes profile)
+    ~default:[]
+    ~f:(fun host ->
+      Pool.filter_map
+        t.pool
+        ~origin:(Borrowed_host.origin host)
+        ~principal:(principal host)
+        ~f:(fun reference owner ->
+          match
+            Desktop_host_run_request.pending
+              (Conversation.session owner)
+              ~reference
+              ~on_admission:(Conversation.remember_run owner)
+          with
+          | [] -> None
+          | requests -> Some requests)
+      |> List.concat)
+;;
+
+let owns_host_run t profile request =
+  Option.exists
+    (find_profile_owner t profile (Desktop_host_run_request.reference request))
+    ~f:(fun owner ->
+      phys_equal (Conversation.session owner) (Desktop_host_run_request.session request))
+;;
+
 let forget_removed t profile expected =
   let module Expected = P.Session_lifecycle.Expected in
   Option.map (Borrowed_runtimes.current t.runtimes profile) ~f:(fun host ->

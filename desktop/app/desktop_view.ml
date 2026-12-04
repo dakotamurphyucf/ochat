@@ -440,8 +440,17 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     let%arr _revision = changes in
     State.local_host t
   in
+  let run_recovery =
+    Desktop_host_run_recovery.component
+      ~hosts
+      ~window
+      ~model_changes:changes
+      ~access:(State.host_run_access t)
+      graph
+  in
   let runtimes =
     Desktop_runtime_hosts.create
+      ~run_recovery
       ~env
       ~hosts
       ~window

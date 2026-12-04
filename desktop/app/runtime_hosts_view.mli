@@ -3,6 +3,7 @@ open Ochat_desktop_ui
 val render
   :  Desktop_hosts.t
   -> provider:Provider_window.t
+  -> run_recovery:Desktop_host_run_recovery.row list
   -> local:Local_host.t option
   -> layout:Workbench.Layout.t
   -> resources:Resources.registered
