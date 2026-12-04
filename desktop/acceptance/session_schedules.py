@@ -282,7 +282,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                 rect = verify_button_bounds(dialog, label, min_width=36, min_height=36 if wide else 44)
                 print(f"AX_FOOTER {title} {label} {rect} in {element_rect(mac, dialog)}", flush=True)
 
-    def occurrence_node(nominal, target_session, *, label=None, role="AXButton"):
+    def schedule_row_node(identity, *, label=None, role="AXButton"):
         with session.retained(mac, mac.find(TITLE, PANEL, "AXGroup")) as panel:
             if not panel:
                 return None
@@ -292,8 +292,6 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                     return None
                 rows = mac.children(entries)
                 try:
-                    identity = (f"Slot {nominal['occurrence']['slot']}", nominal["at"], target_session, "Completed")
-
                     def row_displays(row, field):
                         with session.retained(
                             mac, find_under(row, field, "AXStaticText",
@@ -314,6 +312,10 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                 finally:
                     for row in rows:
                         mac.release(row)
+
+    def occurrence_node(nominal, target_session, *, label=None, role="AXButton"):
+        identity = (f"Slot {nominal['occurrence']['slot']}", nominal["at"], target_session, "Completed")
+        return schedule_row_node(identity, label=label, role=role)
 
     def occurrence_visible(nominal, target_session, label=None):
         with session.retained(mac, occurrence_node(nominal, target_session, label=label, role="AXStaticText")) as node:
@@ -797,13 +799,26 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         capture("calendar-paused")
         if wide:
             expect_background()
-            click_schedule("Edit", direction=1)
-            wait(lambda: seen("Edit paused schedule") and enabled(date_trigger(last_date))
-                 and session.field_equals(mac, GRACE_FIELD, "AXTextField", grace),
-                 "reopened paused edit shows its saved date and grace")
-            pointer_press(mac, child, "Cancel")
-            wait(lambda: not seen("Edit paused schedule") and session.focused(mac, "Edit", "AXButton"),
-                 "pointer Cancel returns accessible focus to the exact Edit opener")
+            identity = (rule_name, "Paused", "Fresh run · authored worker", "America/Chicago")
+
+            def calendar_edit():
+                return schedule_row_node(identity, label="Edit")
+
+            def edit_visible():
+                with session.retained(mac, calendar_edit()) as edit:
+                    return bool(edit)
+
+            reveal_schedule(edit_visible, "Edit in the matched paused calendar", direction=1)
+            with session.retained(mac, calendar_edit()) as edit:
+                mac.set(edit, "AXFocused", mac.true)
+                wait(lambda: session.verify_focus(mac, edit), "initial focus on the exact calendar Edit opener")
+                panel_key(mac, SPACE)
+                wait(lambda: seen("Edit paused schedule") and enabled(date_trigger(last_date))
+                     and session.field_equals(mac, GRACE_FIELD, "AXTextField", grace),
+                     "reopened paused edit shows its saved date and grace")
+                pointer_press(mac, child, "Cancel")
+                wait(lambda: not seen("Edit paused schedule") and session.verify_focus(mac, edit),
+                     "pointer Cancel returns accessible focus to the same focused calendar Edit opener")
             draft_selection = expect_background()
             write_json(directory / "calendar-background.json", {
                 "findQuery": FIND_QUERY, "matchingMessage": WARMUP, "composerDraft": DRAFT,
