@@ -39,6 +39,12 @@ Project and environment. Use the arrow keys and **Tab** to insert a suggestion,
 or click its row. **Escape** returns to the editor without changing the draft.
 An accepted completion is one edit you can undo with **⌘Z**.
 
+Pause the pointer over a checked ChatML symbol to see its type. The hover
+card wraps long signatures, colors the parts of the type, and names the
+environment used to check it. For the keyboard equivalent, place the caret
+on the symbol and choose **Assistance** → **Show symbol info**. Press
+**Escape** to dismiss the card and continue editing.
+
 ## Inspect a ChatMD script
 
 Open the editable ChatMD working copy. Use **Assistance** → **Select ChatMD
