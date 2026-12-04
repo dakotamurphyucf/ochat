@@ -92,6 +92,12 @@ An unowned scheduling request without a scoped decision rejects the new
 single-turn startup checkpoint. Explicit session-end requests retain their
 separate session disposition.
 
+For example, a scheduled worker can call `Run.continue()` from `Session_start`
+to request a model turn. Its single-turn Run stays active while that operation
+is in progress. To verify success, inspect the Run’s terminal work for the
+completed operation. An assistant reply can already be in history while the
+worker’s `Turn_end` handler is still running.
+
 Native staging and rollback invariants are exercised by
 `test/agent_session/run_action_scope_tests.ml`; the bounded domains and immutable
 outcome evidence are exercised by `test/run_lifecycle_protocol_test.ml`. The native
