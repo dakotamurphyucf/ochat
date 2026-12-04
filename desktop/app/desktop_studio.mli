@@ -31,6 +31,9 @@ val testing_requests : t -> int Bonsai.Cont.t
 (** Consume the current explicit Testing request once, even if the view is remounted. *)
 val take_testing_request : t -> int -> bool
 
+val open_repl : t -> unit Bonsai.Effect.t
+val repl_requests : t -> int Bonsai.Cont.t
+val take_repl_request : t -> int -> bool
 val runtime_status : t -> string
 val documents : t -> Documents.t
 val visit_generation : t -> int
@@ -214,25 +217,56 @@ module Repl_access : sig
     { scope : Gpuio_eio.Scope.t
     ; connection : Agent_client.Connection.t
     ; service : Service.t
+    ; host_name : string
     ; capture : Studio_testing.Run_capture.t option
     ; capture_reason : string
     ; current : unit -> bool
     ; verify : unit -> (unit, Agent_protocol.Error.t) result
     ; verify_capture : unit -> (unit, Agent_protocol.Error.t) result
     ; dispatch :
-        Service.Action.t -> (Service.acknowledgement, Agent_protocol.Error.t) result
+        admit:(unit -> bool)
+        -> Service.Action.t
+        -> (Service.acknowledgement, Agent_protocol.Error.t) result
     }
 
   (** Create needs the current selected capture. Operations on an existing
       console stay on its original authorized service after selection changes. *)
 
   val perform
-    :  t
+    :  ?admit:(unit -> bool)
+    -> t
     -> Service.Action.t
     -> (Service.acknowledgement, Agent_protocol.Error.t) result
 end
 
 val repl_access : t -> (Repl_access.t, string) result
+val trace_receipts : t -> Studio_trace.Trace_receipt.t list
+
+val trace_route
+  :  t
+  -> Studio_trace.Trace_receipt.t
+  -> Studio_trace.Trace_service.Route.t option
+
+module Trace_destination : sig
+  type t = private
+    { copy : int
+    ; member : Source.Portable_path.t
+    ; source : Chatml_source.t
+    }
+end
+
+val trace_destination
+  :  t
+  -> Studio_trace.Trace_receipt.t
+  -> Agent_protocol.Developer_trace_wire.Location.t
+  -> Trace_destination.t option
+
+val observe_trace_member
+  :  t
+  -> Trace_destination.t
+  -> Documents.Files.Observation.t option
+
+val owns_local_copy : t -> int -> bool
 
 val open_captured
   :  t

@@ -297,6 +297,19 @@ let open_member t member ~on_selected =
      | Ok _ | Error _ -> Effect.Ignore)
 ;;
 
+let observe_trace_member t ~copy:id member =
+  let open Option.Let_syntax in
+  let%bind copy =
+    Option.filter (selected_local t) ~f:(fun copy -> Int.equal id copy.id)
+  in
+  let%bind observed =
+    Files.observe (Studio_local_copy.files copy.folder) member |> Result.ok
+  in
+  Option.some_if (local_current t copy) observed
+;;
+
+let owns_copy t id = List.exists t.local_copies ~f:(fun copy -> Int.equal id copy.id)
+
 let open_navigation_member
       t
       (target : Studio_analysis_backend.Analysis_service.Assistance.reveal)

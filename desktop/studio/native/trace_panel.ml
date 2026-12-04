@@ -19,6 +19,7 @@ type owner =
       -> Service.Source.reveal Effect.t
   ; mutable watch : Scope.Task.t option
   ; mutable command : Scope.Task.t option
+  ; mutable command_token : unit ref
   }
 
 type t =
@@ -37,6 +38,7 @@ let create window ~service ~reveal graph =
     ; reveal
     ; watch = None
     ; command = None
+    ; command_token = ref ()
     }
   in
   let rec watch previous =
@@ -63,6 +65,7 @@ let create window ~service ~reveal graph =
       (Effect.of_thunk (fun () ->
          Option.iter owner.command ~f:Scope.Task.cancel;
          Option.iter owner.watch ~f:Scope.Task.cancel;
+         owner.command_token <- ref ();
          owner.command <- None;
          owner.watch <- None;
          Service.dismiss_source service))
@@ -76,30 +79,81 @@ let create window ~service ~reveal graph =
 let launch owner ~f ~finish =
   Effect.of_thunk (fun () ->
     Option.iter owner.command ~f:Scope.Task.cancel;
+    let token = ref () in
+    owner.command_token <- token;
     owner.command
     <- start owner ~f ~on_result:(fun result ->
          let open Effect.Let_syntax in
-         let%bind () =
+         let%bind current =
            Effect.of_thunk (fun () ->
-             owner.command <- None;
-             refresh owner)
+             if phys_equal owner.command_token token
+             then (
+               owner.command <- None;
+               refresh owner;
+               true)
+             else false)
          in
-         match result with
-         | Ok value -> finish value
-         | Error _ -> Effect.Ignore))
+         match result, current with
+         | Ok value, true -> finish value
+         | _ -> Effect.Ignore))
 ;;
 
 let run t f =
   launch t.owner ~f:(fun () -> f t.owner.service) ~finish:(fun () -> Effect.Ignore)
 ;;
 
-let show t locator = run t (fun service -> Service.select service locator)
+let show_receipt t receipt = run t (fun service -> Service.select_receipt service receipt)
+
+let show t locator =
+  List.find (Service.Snapshot.receipts t.snapshot) ~f:(fun receipt ->
+    Service.Wire.Locator.equal locator (Receipt.locator receipt))
+  |> Option.value_map ~default:Effect.Ignore ~f:(show_receipt t)
+;;
+
+let set_receipts t ?select receipts =
+  match select with
+  | Some _ -> run t (fun service -> Service.set_receipts service ?select receipts)
+  | None ->
+    Effect.of_thunk (fun () ->
+      ignore
+        (start
+           t.owner
+           ~f:(fun () -> Service.set_receipts t.owner.service receipts)
+           ~on_result:(fun _ -> Effect.of_thunk (fun () -> refresh t.owner))
+         : Scope.Task.t option))
+;;
+
+let activate t receipts =
+  run t (fun service ->
+    Service.set_receipts service receipts;
+    Service.activate service)
+;;
+
+let deactivate t =
+  Effect.of_thunk (fun () ->
+    let owner = t.owner in
+    owner.command_token <- ref ();
+    Option.iter owner.command ~f:Scope.Task.cancel;
+    owner.command <- None;
+    Service.dismiss_source owner.service;
+    refresh owner)
+;;
+
+let same_page t service =
+  let current = Service.snapshot service in
+  match Service.Snapshot.status t.snapshot, Service.Snapshot.status current with
+  | Page shown, Page actual -> phys_equal shown actual
+  | _ -> false
+;;
 
 let open_source t sequence =
   let owner = t.owner in
   launch
     owner
-    ~f:(fun () -> Service.open_source owner.service ~sequence)
+    ~f:(fun () ->
+      if same_page t owner.service
+      then Service.open_source owner.service ~sequence
+      else None)
     ~finish:(function
       | None -> Effect.Ignore
       | Some (receipt, excerpt) ->
@@ -117,20 +171,24 @@ let open_source t sequence =
 ;;
 
 let render t ~width ~resources ~on_testing =
+  let t = { t with snapshot = Service.snapshot t.owner.service } in
   Trace_view.render
     t.snapshot
     ~width
     ~resources
     ~on_select:(show t)
-    ~on_previous:(fun () -> run t Service.previous)
-    ~on_next:(fun () -> run t Service.next)
+    ~on_previous:(fun () ->
+      run t (fun service -> if same_page t service then Service.previous service))
+    ~on_next:(fun () ->
+      run t (fun service -> if same_page t service then Service.next service))
     ~on_resume:(fun () -> run t Service.resume)
     ~on_site:(open_source t)
     ~on_testing
 ;;
 
 let overlay t ~width ~resources =
-  match Service.Snapshot.source t.snapshot, Service.Snapshot.selected t.snapshot with
+  let snapshot = Service.snapshot t.owner.service in
+  match Service.Snapshot.source snapshot, Service.Snapshot.selected snapshot with
   | Historical_excerpt evidence, Some receipt ->
     Some
       (Trace_view.excerpt evidence ~receipt ~width ~resources ~dismiss:(fun () ->

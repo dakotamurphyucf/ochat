@@ -32,6 +32,14 @@ val open_member
   -> on_selected:(unit -> unit Bonsai.Effect.t)
   -> unit Bonsai.Effect.t
 
+val observe_trace_member
+  :  t
+  -> copy:int
+  -> Source.Portable_path.t
+  -> Documents.Files.Observation.t option
+
+val owns_copy : t -> int -> bool
+
 (** Reobserve one analysis-authorized member of the selected copy and select
     it only if its live backing matches the checked source revision. *)
 val open_navigation_member

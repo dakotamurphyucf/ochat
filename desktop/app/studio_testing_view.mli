@@ -18,6 +18,7 @@ val render
   -> ?focus_request:int
   -> width:float
   -> visible:(unit -> bool)
+  -> on_trace:(Studio_testing.Testing_service.Receipt_link.t -> unit Bonsai.Effect.t)
   -> Ochat_desktop_ui.Resources.registered
   -> unit Bonsai.Effect.t Gpuio.View.t
 

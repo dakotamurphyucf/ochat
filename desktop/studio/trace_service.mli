@@ -63,6 +63,22 @@ end
 
 type t
 
+module Route : sig
+  type t
+
+  val create
+    :  Agent_client.Connection.t
+    -> current:(unit -> bool)
+    -> verify:(unit -> (unit, Protocol.Error.t) result)
+    -> resolve_capture:(unit -> (Capture.t, Protocol.Error.t) result)
+    -> t
+end
+
+(** A window can read producer receipts from different authorized Studio roles.
+    Each chosen receipt uses its own existing physical connection. Looking up
+    a route does no I/O, and an old page is withheld when that route retires. *)
+val create_routed : route:(Trace_receipt.t -> Route.t option) -> t
+
 (** The workspace resolves a known capture using its own retained history or
     explicitly rebinds a published immutable capture on the supplied endpoint.
     A resolution must return the original capture identity. *)
@@ -79,9 +95,11 @@ val await_after : t -> Snapshot.t -> unit
 
 (** Replace the bounded producer links and withdraw any removed selection.
     Selecting a link captures its authority and starts a fresh first page. *)
-val set_receipts : t -> Trace_receipt.t list -> unit
+val set_receipts : t -> ?select:Trace_receipt.t -> Trace_receipt.t list -> unit
 
 val select : t -> Wire.Locator.t -> unit
+val select_receipt : t -> Trace_receipt.t -> unit
+val activate : t -> unit
 val previous : t -> unit
 val next : t -> unit
 val resume : t -> unit

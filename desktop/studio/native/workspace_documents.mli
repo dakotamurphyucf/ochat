@@ -65,6 +65,7 @@ val open_source
     The native document remains the sole owner of the draft. *)
 val open_local
   :  t
+  -> ?focus_editor:bool
   -> copy:int
   -> Files.Observation.t
   -> still_current:(unit -> bool)
@@ -91,6 +92,13 @@ val select_copy : t -> int option -> unit
 
 val select : t -> Tab.t -> unit Bonsai.Effect.t
 val select_for_reveal : t -> Tab.t -> unit Bonsai.Effect.t
+val local_tab : t -> copy:int -> Source.Portable_path.t -> Tab.t option
+
+(** Select the exact verified destination without taking editor focus away
+    from the originating source link before guarded navigation succeeds. *)
+val select_for_trace : t -> Tab.t -> current:(unit -> bool) -> int option Bonsai.Effect.t
+
+val focus_trace : t -> Tab.t -> current:(unit -> bool) -> unit Bonsai.Effect.t
 val selection_revision : t -> int
 val focus_request : t -> (int * int) option
 
@@ -125,6 +133,7 @@ val discard : t -> close_request -> unit Bonsai.Effect.t
     analysis of the current draft when its digest matches these exact bytes. *)
 val reveal
   :  t
+  -> ?current:(unit -> bool)
   -> Tab.t
   -> snapshot:Native.Snapshot.t
   -> Chatml_source.Location.t

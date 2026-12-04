@@ -74,17 +74,30 @@ let capture files ~manifest ~entry ~environment ~contract ~policy ~limits ~clock
   | _ -> Error "The prepared Project did not return a complete saved capture."
 ;;
 
+let index sources =
+  List.map sources ~f:(fun source -> Captured.id source, source)
+  |> Map.of_alist_exn (module Id)
+;;
+
+let layout lock sources =
+  Layout.create lock ~declaration:(fun id ->
+    Map.find sources id |> Result.of_option ~error:"A saved Project member is missing.")
+;;
+
+let member_path id ~sources ~lock =
+  layout lock (index sources)
+  |> Result.ok
+  |> Option.bind ~f:(fun layout -> Layout.member_path layout id)
+;;
+
 let verify t files =
   let open Result.Let_syntax in
-  let sources =
-    List.map t.sources ~f:(fun source -> Captured.id source, source)
-    |> Map.of_alist_exn (module Id)
-  in
+  let sources = index t.sources in
   let find id =
     Map.find sources id |> Result.of_option ~error:"A saved Project member is missing."
   in
   let%bind layout =
-    Layout.create t.lock ~declaration:find
+    layout t.lock sources
     |> Result.map_error ~f:(function
       | `Read message -> message
       | `Layout Limit_exceeded -> "The saved Project exceeds the working-copy limits."

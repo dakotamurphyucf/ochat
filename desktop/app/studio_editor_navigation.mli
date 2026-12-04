@@ -13,3 +13,12 @@ val reveal
   -> current:(unit -> bool)
   -> changed:(unit -> unit)
   -> unit
+
+val reveal_trace
+  :  Desktop_studio.t
+  -> window:Gpuio_eio.App.Window.t
+  -> pause:(unit -> unit)
+  -> Studio_trace.Trace_receipt.t
+  -> Agent_protocol.Developer_trace_wire.Location.t
+  -> still_selected:(unit -> bool)
+  -> Studio_trace.Trace_service.Source.reveal Bonsai.Effect.t

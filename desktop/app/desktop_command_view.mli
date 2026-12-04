@@ -19,10 +19,11 @@ val composer
   -> composer
 
 (** Shared workbench commands plus actions for the current conversation, when
-    available. Opening Studio Testing selects a panel without running it. *)
+    available. Opening Studio Testing or REPL selects an existing surface. *)
 val launcher
   :  Desktop_conversation.t option
   -> open_testing:(unit -> Workbench.action)
+  -> open_repl:(unit -> Workbench.action)
   -> find_editor:Gpuio_eio.Text_input.t option
   -> resources:Resources.registered
   -> close_inspector:bool

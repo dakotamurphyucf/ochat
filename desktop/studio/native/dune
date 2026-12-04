@@ -24,7 +24,7 @@
 (library
  (name studio_repl_native)
  (modules repl_placement repl_view repl_workspace repl_composer repl_ink)
- (private_modules repl_placement repl_view repl_composer repl_ink)
+ (private_modules repl_view repl_composer repl_ink)
  (enabled_if
   (= %{env:OCHAT_DESKTOP=false} true))
  (libraries bonsai core eio gpuio gpuio.eio studio_repl studio_testing_native

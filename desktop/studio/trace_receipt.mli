@@ -11,6 +11,7 @@ type kind =
   | Live
   | Statement
   | Task
+[@@deriving equal]
 
 type outcome =
   | Pending
@@ -18,12 +19,14 @@ type outcome =
   | Failed
   | Cancelled
   | Interrupted
+[@@deriving equal]
 
 type t
 
 val testing : Studio_testing.Testing_service.t -> t list
 val repl : Studio_repl.Repl_service.t -> t list
 val command_locator : Studio_testing.Testing_service.Receipt_link.t -> Wire.Locator.t
+val matches_testing_link : t -> Studio_testing.Testing_service.Receipt_link.t -> bool
 val locator : t -> Wire.Locator.t
 val kind : t -> kind
 val outcome : t -> outcome

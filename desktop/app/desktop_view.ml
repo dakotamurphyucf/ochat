@@ -587,7 +587,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                     ; return_to_session
                     })
               in
-              studio ~origin context resources)
+              studio.render ~origin context resources)
       ; runtime_hosts =
           Some
             (fun context ->
@@ -612,6 +612,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and goal_sheet = goal_sheet
     and schedule_sheet = schedule_sheet
     and studio_files = studio_files
+    and studio = studio
     and organize = organize in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
@@ -662,9 +663,14 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         let route_sheet =
           match State.last_route t with
           | Studio _ ->
-            Option.first_some
-              (studio_files.sheet ~resources ~compact)
-              (Studio_editor_view.close_sheet (State.studio t) ~resources ~compact)
+            List.find_map
+              [ (fun () -> studio_files.sheet ~resources ~compact)
+              ; (fun () ->
+                  Studio_editor_view.close_sheet (State.studio t) ~resources ~compact)
+              ; (fun () ->
+                  studio.overlay ~width:(Workbench.Layout.content_width layout) ~resources)
+              ]
+              ~f:(fun sheet -> sheet ())
           | Conversation _ | Selected_conversation _ ->
             let stop =
               Option.bind (State.mounted t) ~f:(fun mounted ->
@@ -720,7 +726,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         let close_inspector =
           recovery_overlays (Workbench.Layout.content_width context.layout)
         in
-        let testing_destination () =
+        let studio_destination () =
           match context.route with
           | Studio _ as route -> route
           | Conversation _ | Selected_conversation _ ->
@@ -728,21 +734,22 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             Workbench.Route.Studio { origin }
           | Library | Runtime_hosts -> Studio { origin = None }
         in
-        let destination = testing_destination () in
-        let open_testing () =
+        let destination = studio_destination () in
+        let open_studio request () =
           if
             Workbench.Route.equal context.route (State.last_route t)
-            && Workbench.Route.equal destination (testing_destination ())
+            && Workbench.Route.equal destination (studio_destination ())
           then
             Effect.bind
-              (Desktop_studio.open_testing (State.studio t))
+              (request (State.studio t))
               ~f:(fun () -> context.navigate destination)
           else Effect.Ignore
         in
         let selected = mounted () in
         Desktop_command_view.launcher
           selected
-          ~open_testing
+          ~open_testing:(open_studio Desktop_studio.open_testing)
+          ~open_repl:(open_studio Desktop_studio.open_repl)
           ~find_editor:
             (Option.bind selected ~f:(fun mount ->
                Map.find find_editors (Mounted.id mount)))
@@ -751,6 +758,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   in
   Workbench.component
     ~launcher_actions
+    ~studio_expanded:(Cont.map studio ~f:(fun studio -> studio.repl_expanded))
     ~app
     ~window
     ~resources

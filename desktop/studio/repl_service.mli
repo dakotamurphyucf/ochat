@@ -22,6 +22,12 @@ module Selection : sig
 
   val capture : t -> Capture.Summary.t
   val uses_capture : t -> Capture.t -> bool
+
+  val uses_target
+    :  t
+    -> prompt:Protocol.Id.Prompt_definition.t
+    -> workspace:Protocol.Id.Workspace_definition.t
+    -> bool
 end
 
 module Instance : sig
@@ -58,6 +64,9 @@ end
 
 module Snapshot : sig
   type t
+
+  (** Safe presentation while no authorized physical binding is available. *)
+  val unavailable : string -> t
 
   val online : t -> bool
 

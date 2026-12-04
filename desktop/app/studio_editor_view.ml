@@ -13,6 +13,8 @@ module Theme = Desktop_theme
 module View = Gpuio.View
 module Assistance = Studio_editor_assistance
 module A = Agent_protocol.Authoring
+module Repl = Studio_repl_native.Repl_workspace
+module Placement = Studio_repl_native.Repl_placement
 
 let px = Length.px_exn
 let pc = Length.percent_exn
@@ -117,12 +119,17 @@ let tab_name tab =
   | Captured _ -> "Captured " ^ Tab.label tab
 ;;
 
-let source_tabs docs resources ~compact tabs active =
+let source_tabs docs resources ~compact ~repl ~repl_active tabs active =
+  let repl_id = choice_id "chatml-repl" in
+  let repl_option =
+    Choice.create ~id:repl_id ~label:"ChatML REPL" () |> Or_error.ok_exn
+  in
   let id tab = choice_id (Tab.id tab |> Int.to_string) in
-  let selected = Option.map active ~f:id in
+  let selected = if repl_active then Some repl_id else Option.map active ~f:id in
   let options =
     List.map tabs ~f:(fun tab ->
       Choice.create ~id:(id tab) ~label:(tab_name tab) () |> Or_error.ok_exn)
+    @ List.filter [ repl_option ] ~f:(fun _ -> Repl.has_tab repl)
     |> Choice.Collection.create
     |> Or_error.ok_exn
   in
@@ -152,6 +159,13 @@ let source_tabs docs resources ~compact tabs active =
       ~gap:0.
       ~padding:7.
       ~tab_style
+      ~item_styles:
+        [ ( repl_id
+          , Style.with_state_exn
+              tab_style
+              Selected
+              [ Border_color (Theme.color Success); fill base ] )
+        ]
       ()
     |> Or_error.ok_exn
   in
@@ -177,6 +191,31 @@ let source_tabs docs resources ~compact tabs active =
       , View.Tab_content.create ~label:(Custom caption) ~suffix:close ()
         |> Or_error.ok_exn ))
   in
+  let content =
+    if not (Repl.has_tab repl)
+    then content
+    else (
+      let label =
+        View.row
+          ~style:(css [ Align_items Center; Gap (px 7.) ])
+          [ icon resources Terminal ~size:14. Success
+          ; Theme.text ~size:12. "ChatML REPL"
+          ]
+      in
+      let close =
+        glyph_button
+          resources
+          Close
+          ~size:(if compact then 30. else 26.)
+          ~label:"Close REPL tab"
+          (fun () -> Repl.close_tab repl)
+      in
+      content
+      @ [ ( repl_id
+          , View.Tab_content.create ~label:(Custom label) ~suffix:close ()
+            |> Or_error.ok_exn )
+        ])
+  in
   let reveal =
     Option.map selected ~f:(fun id ->
       Tab_bar.Reveal_request.create
@@ -193,8 +232,18 @@ let source_tabs docs resources ~compact tabs active =
     ~config
     ~content
     ~on_select:(fun selected ->
-      List.find tabs ~f:(fun tab -> Choice.Id.equal (id tab) selected)
-      |> Option.value_map ~default:Effect.Ignore ~f:(Docs.select docs))
+      if Choice.Id.equal selected repl_id
+      then Repl.place repl Editor_tab
+      else
+        List.find tabs ~f:(fun tab -> Choice.Id.equal (id tab) selected)
+        |> Option.value_map ~default:Effect.Ignore ~f:(fun tab ->
+          match Repl.current_placement repl with
+          | Docked | Hidden -> Docs.select docs tab
+          | Editor_tab | Expanded _ ->
+            Effect.bind (Repl.place repl Hidden) ~f:(fun () ->
+              if Placement.equal (Repl.current_placement repl) Hidden
+              then Docs.select docs tab
+              else Effect.Ignore)))
     ()
   |> Or_error.ok_exn
 ;;
@@ -462,6 +511,8 @@ let render
       ~leading_tool
       ~trailing_tools
       ~developer_dock
+      ~repl
+      ~console
       ~diagnostic
       ~assistance
       ~assistance_message
@@ -476,9 +527,16 @@ let render
   let is_active tab =
     Option.exists active ~f:(fun active -> Tab.id active = Tab.id tab)
   in
-  let strip = source_tabs docs resources ~compact tabs active in
+  let placement = Repl.placement repl in
+  let repl_active =
+    match placement with
+    | Editor_tab | Expanded _ -> true
+    | Hidden | Docked -> false
+  in
+  let visible_document = if repl_active then None else active in
+  let strip = source_tabs docs resources ~compact ~repl ~repl_active tabs active in
   let commands, assistance_menu =
-    assistance_controls editors assistance active ~compact
+    assistance_controls editors assistance visible_document ~compact
   in
   let assistance_menu =
     Option.map
@@ -487,7 +545,7 @@ let render
         (assistance_popover
            editors
            assistance
-           active
+           visible_document
            popover
            ~compact
            ~editor_left
@@ -518,7 +576,10 @@ let render
        breadcrumb or a side pane disappears. *)
     View.column
       ~key:(key "studio-editor-stack")
-      ~style:(css [ Grow 1.; Min_height (px 105.); Width (pc 100.); fill base ])
+      ~style:
+        (css
+           ((if repl_active then [ Display Hidden ] else [])
+            @ [ Grow 1.; Min_height (px 105.); Width (pc 100.); fill base ]))
       (Option.to_list empty
        @ List.filter_map (Docs.mountable_tabs docs) ~f:(fun tab ->
          match Map.find editors (Tab.id tab) with
@@ -561,6 +622,33 @@ let render
                 ])
          | Some (Error _) | None -> None))
   in
+  let console_style =
+    match placement with
+    | Hidden -> [ Display Hidden ]
+    | Docked ->
+      let height =
+        Studio_testing_native.Developer_dock.height
+          ~selected:Repl
+          ~width:editor_width
+          ~window_height
+      in
+      [ Height (px (height -. 42.)); Shrink 0. ]
+    | Editor_tab | Expanded _ -> [ Grow 1. ]
+  in
+  (* A placement changes the same console slot's layout. Its input and
+     transcript never become children of a different dock or source tab. *)
+  let console =
+    View.column
+      ~key:(key "studio-repl-console-slot")
+      ~style:(css (Width (pc 100.) :: Min_height (px 0.) :: console_style))
+      [ console ]
+  in
+  let dock = Option.to_list developer_dock in
+  let tools =
+    match placement with
+    | Docked -> dock @ [ console ]
+    | Hidden | Editor_tab | Expanded _ -> console :: dock
+  in
   View.command_scope
     ~commands
     ~key:(key "studio-editor-area")
@@ -582,7 +670,7 @@ let render
           @ trailing_tools)
      ]
      @ Option.to_list
-         (Option.map active ~f:(fun tab ->
+         (Option.map visible_document ~f:(fun tab ->
             View.row
               ~key:(key "studio-source-breadcrumb")
               ~style:
@@ -597,13 +685,15 @@ let render
               [ file_icon resources (Tab.label tab)
               ; Theme.text ~size:11. (Tab.label tab)
               ]))
-     @ [ editor
-       ; editor_status
-           docs
-           active
-           ~diagnostic:(Option.first_some diagnostic assistance_message)
-       ]
-     @ Option.to_list developer_dock)
+     @ [ editor ]
+     @ List.filter
+         [ editor_status
+             docs
+             visible_document
+             ~diagnostic:(Option.first_some diagnostic assistance_message)
+         ]
+         ~f:(fun _ -> not repl_active)
+     @ tools)
 ;;
 
 let component studio ~window graph =

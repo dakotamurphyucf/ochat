@@ -7,6 +7,7 @@ module Services = Studio_host_services
 
 type binding =
   { scope : Scope.t
+  ; host_name : string
   ; services : Services.t
   ; current : unit -> bool
   ; verify : unit -> (unit, Error.t) result
@@ -18,12 +19,18 @@ type origin =
   ; reconnect : unit -> unit Bonsai.Effect.t
   }
 
+type trace_capture =
+  { trace_run : Capture.t
+  ; working_copy : (int * Studio_workspace_files.Workspace_saved_capture.t) option
+  }
+
 type selection =
   { binding : binding
   ; origin : origin
   ; capture : Capture.t option
   ; capture_reason : string
   ; verify_capture : unit -> (unit, Error.t) result
+  ; trace_source : Agent_client.Connection.t -> trace_capture option
   }
 
 module Access = struct
@@ -33,20 +40,25 @@ module Access = struct
     { scope : Scope.t
     ; connection : Agent_client.Connection.t
     ; service : Service.t
+    ; host_name : string
     ; capture : Capture.t option
     ; capture_reason : string
     ; current : unit -> bool
     ; verify : unit -> (unit, Error.t) result
     ; verify_capture : unit -> (unit, Error.t) result
-    ; dispatch : Service.Action.t -> (Service.acknowledgement, Error.t) result
+    ; dispatch :
+        admit:(unit -> bool)
+        -> Service.Action.t
+        -> (Service.acknowledgement, Error.t) result
     }
 
-  let perform t = t.dispatch
+  let perform ?(admit = fun () -> true) t = t.dispatch ~admit
 end
 
 type owner =
   { origin : origin
   ; service : Repl.t
+  ; trace_source : Agent_client.Connection.t -> trace_capture option
   }
 
 type t = { mutable owner : owner option }
@@ -56,6 +68,13 @@ let owner t = Option.filter t.owner ~f:(fun owner -> Repl.owns_console owner.ser
 let can_reconnect t = Option.map (owner t) ~f:(fun owner -> owner.origin.can_reconnect ())
 let reconnect t = Option.map (owner t) ~f:(fun owner -> owner.origin.reconnect ())
 
+let original_trace t (access : Access.t) =
+  Option.bind (owner t) ~f:(fun owner ->
+    if phys_equal owner.service access.service && access.current ()
+    then owner.trace_source access.connection
+    else None)
+;;
+
 let service services =
   Option.filter (Services.repl services) ~f:(fun service ->
     Repl.Snapshot.online (Repl.snapshot service))
@@ -64,7 +83,7 @@ let service services =
 let unavailable message = Error.create Interrupted ~message ~retryable:true ()
 
 let make (binding : binding) ~service ~capture ~capture_reason ~verify_capture ~admit =
-  let dispatch (action : Repl.Action.t) =
+  let dispatch ~admit:still_selected (action : Repl.Action.t) =
     let verify () =
       let open Result.Let_syntax in
       let%bind () = binding.verify () in
@@ -80,12 +99,13 @@ let make (binding : binding) ~service ~capture ~capture_reason ~verify_capture ~
       ~service
       ~current:binding.current
       ~verify
-      ~admit:(fun () -> admit action)
+      ~admit:(fun () -> still_selected () && admit action)
       action
   in
   { Access.scope = binding.scope
   ; connection = Services.connection binding.services
   ; service
+  ; host_name = binding.host_name
   ; capture
   ; capture_reason
   ; current = binding.current
@@ -142,7 +162,9 @@ let access t ~selected =
     in
     let admit = function
       | Repl.Action.Create _ when Option.is_none (owner t) ->
-        t.owner <- Some { origin = selection.origin; service };
+        t.owner
+        <- Some
+             { origin = selection.origin; service; trace_source = selection.trace_source };
         true
       | Create _ | Submit _ | Run_task _ | Reset _ | Close _ -> false
     in

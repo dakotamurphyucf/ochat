@@ -47,6 +47,14 @@ val capture
 val members : t -> Chatml_source.t list
 val fingerprint : t -> Chatml_source.Digest.t
 
+(** Resolve the exact captured identity and digest to its verified path under
+    this copy, including the portable layout of relative dependencies. *)
+val member
+  :  t
+  -> Chatml_source.Id.t
+  -> digest:Chatml_source.Digest.t
+  -> (Path.t * Chatml_source.t) option
+
 (** Capture an entry including every relative Project dependency through this
     same retained authorized directory. The immutable generated lock is used
     for route/selection evidence without entering the uploaded body inventory. *)

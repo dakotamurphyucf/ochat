@@ -20,6 +20,10 @@ val create
   -> t Bonsai.Cont.t
 
 val show : t -> Service.Wire.Locator.t -> action
+val show_receipt : t -> Receipt.t -> action
+val set_receipts : t -> ?select:Receipt.t -> Receipt.t list -> action
+val activate : t -> Receipt.t list -> action
+val deactivate : t -> action
 
 val render
   :  t

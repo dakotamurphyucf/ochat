@@ -563,6 +563,14 @@ let execution_capture t ~approval_epoch =
   Option.some_if (Services.is_current binding.services) (binding.services, binding.run)
 ;;
 
+let execution_saved t ~approval_epoch run =
+  let open Option.Let_syntax in
+  let%bind binding = binding t ~approval_epoch in
+  Option.some_if
+    (Services.is_current binding.services && Run.equal run binding.run)
+    (Publication.saved binding.publication)
+;;
+
 let check_verified t ~approval_epoch ~current =
   match
     Option.bind (binding t ~approval_epoch) ~f:(fun binding ->

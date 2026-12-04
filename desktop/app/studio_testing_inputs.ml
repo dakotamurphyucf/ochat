@@ -41,7 +41,7 @@ module Live_target = struct
     && P.Workspace.equal_access t.workspace.access other.workspace.access
   ;;
 
-  let verify t connection =
+  let verify ?(description = "Live target") t connection =
     let open Result.Let_syntax in
     let%bind prompt = Agent_client.Catalog.get_prompt connection t.prompt.id in
     let%bind workspace = Agent_client.Catalog.get_workspace connection t.workspace.id in
@@ -51,7 +51,8 @@ module Live_target = struct
       Error
         (P.Error.create
            Conflict
-           ~message:"The prompt or workspace changed. Review the current Live target."
+           ~message:
+             ("The prompt or workspace changed. Review the current " ^ description ^ ".")
            ~retryable:false
            ())
   ;;

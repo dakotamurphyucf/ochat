@@ -155,3 +155,97 @@ let reveal
      | Ok _ | Error _ -> if allowed () then changed ())
   | Some _ | None -> if allowed () then changed ()
 ;;
+
+let matches_contents source snapshot =
+  let snapshot = Native.Snapshot.value snapshot in
+  Option.is_none (Value.Snapshot.composition snapshot)
+  && String.equal
+       (Chatml_source.contents source)
+       (Value.Snapshot.contents snapshot |> Value.Contents.text)
+;;
+
+let reveal_trace studio ~window ~pause receipt location ~still_selected =
+  let module Trace = Studio_trace.Trace_service.Source in
+  let module Source = Studio_trace.Trace_source in
+  let module Scope = Gpuio_eio.Scope in
+  let docs = Desktop_studio.documents studio in
+  Effect.Expert.of_fun ~f:(fun ~callback ->
+    let before = Docs.selection_revision docs in
+    let at_selection revision () =
+      still_selected () && Int.equal revision (Docs.selection_revision docs)
+    in
+    let navigate (destination : Desktop_studio.Trace_destination.t) tab ~revision =
+      let allowed = at_selection revision in
+      let rec attach remaining =
+        if not (allowed ())
+        then Trace.Historical
+        else (
+          match await (Native.read (Tab.document tab)) with
+          | Ok snapshot when allowed () && matches_contents destination.source snapshot ->
+            let id = A.Source.id (Tab.source tab) in
+            (match
+               Source.working_location destination.source location ~destination:id
+             with
+             | None -> Trace.Historical
+             | Some location ->
+               (match
+                  await (Docs.reveal docs ~current:allowed tab ~snapshot location)
+                with
+                | Ok _ ->
+                  await (Docs.focus_trace docs tab ~current:allowed);
+                  Trace.Revealed
+                | Error (View_hidden | Stale_view) when remaining > 0 ->
+                  pause ();
+                  attach (remaining - 1)
+                | Error _ -> Trace.Historical))
+          | Ok _ | Error _ -> Trace.Historical)
+      in
+      attach 20
+    in
+    let run () =
+      let allowed = at_selection before in
+      match Desktop_studio.trace_destination studio receipt location with
+      | Some destination when allowed () ->
+        (match Docs.local_tab docs ~copy:destination.copy destination.member with
+         | Some tab ->
+           (match await (Native.read (Tab.document tab)) with
+            | Ok snapshot when allowed () && matches_contents destination.source snapshot
+              ->
+              await (Docs.select_for_trace docs tab ~current:allowed)
+              |> Option.value_map ~default:Trace.Historical ~f:(fun revision ->
+                navigate destination tab ~revision)
+            | Ok _ | Error _ -> Trace.Historical)
+         | None ->
+           let module Observed = Docs.Files.Observation in
+           (match Desktop_studio.observe_trace_member studio destination with
+            | Some observed
+              when allowed ()
+                   && String.equal
+                        (Observed.contents observed)
+                        (Chatml_source.contents destination.source) ->
+              let selected = ref false in
+              let on_selected () = Effect.of_thunk (fun () -> selected := true) in
+              await
+                (Docs.open_local
+                   docs
+                   ~focus_editor:false
+                   ~copy:destination.copy
+                   observed
+                   ~still_current:allowed
+                   ~authorized:(fun () ->
+                     Desktop_studio.owns_local_copy studio destination.copy)
+                   ~on_selected);
+              let revision = before + 1 in
+              (match Docs.local_tab docs ~copy:destination.copy destination.member with
+               | Some tab when !selected -> navigate destination tab ~revision
+               | Some _ | None -> Trace.Historical)
+            | Some _ | None -> Trace.Historical))
+      | Some _ | None -> Trace.Historical
+    in
+    let scheduled =
+      Scope.start (Gpuio_eio.App.Window.scope window) ~f:run ~on_result:(fun result ->
+        Effect.of_thunk (fun () ->
+          callback (Result.ok result |> Option.value ~default:Trace.Historical)))
+    in
+    if Result.is_error scheduled then callback Trace.Historical)
+;;

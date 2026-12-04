@@ -412,6 +412,106 @@ let verify_resume ~clock t =
     printf "TRACE_RESUMED_REAL_LIVE_CANCELLED\n%!")
 ;;
 
+let verify_routed host t links =
+  let find kind =
+    List.find_exn links ~f:(fun receipt -> Receipt.equal_kind kind (Receipt.kind receipt))
+  in
+  F.with_connection ~repl:true host (fun original_repl_connection ->
+    let repl_connection = ref original_repl_connection in
+    let trace =
+      Trace.create_routed ~route:(fun receipt ->
+        let owner =
+          match Receipt.kind receipt with
+          | Check | Fixture | Live -> fun () -> t.connection
+          | Statement | Task -> fun () -> !repl_connection
+        in
+        let connection = owner () in
+        Some
+          (Trace.Route.create
+             connection
+             ~current:(fun () -> phys_equal (owner ()) connection)
+             ~verify:(fun () -> Ok ())
+             ~resolve_capture:(fun () -> Ok t.capture)))
+    in
+    let require_page kind =
+      let snapshot = Trace.snapshot trace in
+      require
+        (Option.exists (Trace.Snapshot.selected snapshot) ~f:(Receipt.equal (find kind)))
+        "Routed selection changed the exact producer receipt";
+      match Trace.Snapshot.status snapshot with
+      | Page page ->
+        require (Int.equal (Trace.Page.number page) 1) "Routed receipt kept another page"
+      | _ -> failwith "Routed receipt did not return its real first trace page"
+    in
+    Trace.set_receipts trace ~select:(find Fixture) links;
+    require_page Fixture;
+    Trace.select_receipt trace (find Statement);
+    require_page Statement;
+    Trace.select_receipt trace (find Task);
+    require_page Task;
+    with_trace_transport
+      host
+      ~before_capabilities:Fn.id
+      ~map_principal:(fun principal ->
+        let scopes =
+          List.filter principal.scopes ~f:(fun scope ->
+            not (Protocol.Scope.equal scope Developer_repl))
+        in
+        { principal with scopes })
+      (fun reduced ->
+         repl_connection := reduced;
+         require
+           (match Trace.Snapshot.status (Trace.snapshot trace) with
+            | Unauthorized -> true
+            | _ -> false)
+           "The old REPL trace survived its physical route retirement";
+         Trace.set_receipts trace links;
+         require
+           (not
+              (List.exists
+                 (Trace.Snapshot.receipts (Trace.snapshot trace))
+                 ~f:(Receipt.equal (find Task))))
+           "The reduced grant still exposed the REPL receipt";
+         Trace.select_receipt trace (find Fixture);
+         require_page Fixture))
+;;
+
+let verify_working_range source_id location =
+  let module Source = Studio_trace.Trace_source in
+  let captured =
+    Chatml_source.create
+      source_id
+      ~contents:source
+      ~expected_digest:None
+      ~max_bytes:None
+      ~checkpoint:Eio.Fiber.check
+    |> Or_error.ok_exn
+  in
+  let destination =
+    Chatml_source.Id.create
+      ~package_namespace:"authorized-working-copy"
+      ~relative_path:(Chatml_source.Id.relative_path source_id)
+    |> Or_error.ok_exn
+  in
+  let local =
+    Source.working_location captured location ~destination |> Option.value_exn
+  in
+  let span = Chatml_source.Location.span local in
+  require
+    (Chatml_source.Id.equal (Chatml_source.Location.source local) destination
+     && Int.equal span.left.offset (Wire.Location.start_byte location)
+     && Int.equal span.right.offset (Wire.Location.end_byte location)
+     && Int.equal span.left.line (Wire.Location.start_line location))
+    "The working editor lost exact UTF-8 byte offsets or CRLF coordinates";
+  require
+    (Option.is_none
+       (Source.working_location
+          (Chatml_source.reidentify captured ~id:destination)
+          location
+          ~destination))
+    "Equal bytes and relative path from another source authorized navigation"
+;;
+
 let verify ~root =
   Eio_main.run (fun env ->
     with_services ~env ~root (fun ~clock host t ->
@@ -429,6 +529,7 @@ let verify ~root =
         (Int.equal (Trace.Page.number (page t)) 1)
         "Previous did not reauthorize the first page";
       let sequence, location = source_site t in
+      verify_working_range t.source_id location;
       let selected, proof = Trace.open_source t.trace ~sequence |> Option.value_exn in
       require
         (Wire.Locator.equal original (Receipt.locator selected))
@@ -456,6 +557,7 @@ let verify ~root =
        | _ -> failwith "Authorized historical source was not retained");
       verify_resume ~clock t;
       let links = receipts t in
+      verify_routed host t links;
       Trace.set_receipts t.trace links;
       let select_kind locate =
         let receipt =

@@ -33,6 +33,10 @@ type details =
   | Inspected of string
   | Completions of string list
 
+type trace_target =
+  | Statement of Transcript.Entry.t
+  | Task of Transcript.Task.t
+
 let rgb = Color.rgb_exn
 let transparent = opacity body 0.
 let ok = Or_error.ok_exn
@@ -162,7 +166,7 @@ let header
       ~compact
       ~resources
       ~active
-      ~selected
+      ~capture
       ~host_name
       ~enabled
       ~close_enabled
@@ -198,11 +202,8 @@ let header
     in
     Option.value_map active ~default:[] ~f:(fun instance ->
       let new_capture =
-        Option.exists selected ~f:(fun selection ->
-          not
-            (Capture.Summary.equal
-               (Service.Selection.capture selection)
-               (Service.Instance.captured instance)))
+        Option.exists capture ~f:(fun capture ->
+          not (Capture.Summary.equal capture (Service.Instance.captured instance)))
       in
       (if new_capture
        then
@@ -220,7 +221,7 @@ let header
     @ placement_controls
   in
   let evidence =
-    match active, selected with
+    match active, capture with
     | Some instance, _ ->
       let capture = Service.Instance.captured instance in
       let wire = Service.Instance.wire instance in
@@ -238,8 +239,7 @@ let header
           ~tone:Secondary
           (Wire.Wire_id.Epoch.to_string (Wire.View.epoch wire))
       ]
-    | None, Some selection ->
-      let capture = Service.Selection.capture selection in
+    | None, Some capture ->
       let source =
         match capture.source with
         | Saved -> "Saved"
@@ -306,7 +306,7 @@ let task_view tasks reference =
     Transcript.Task.equal reference (Service.Task.reference item))
 ;;
 
-let task_line ~can_run ~can_cancel ~on_action tasks reference =
+let task_line ~can_run ~can_cancel ~on_action ~trace tasks reference =
   let activate action label enabled =
     button ~primary:true ~height:27. ~enabled label (fun () -> on_action action)
   in
@@ -333,10 +333,12 @@ let task_line ~can_run ~can_cancel ~on_action tasks reference =
   in
   wrapped_row
     ~properties:[ Min_height (px 26.); Shrink 0. ]
-    (Theme.text ~size:15. ~tone:Success icon
-     :: Theme.text ~size:12. ~weight:650 label
-     :: Theme.text ~size:12. ~tone:Secondary ("· " ^ status)
-     :: control)
+    ((Theme.text ~size:15. ~tone:Success icon
+      :: Theme.text ~size:12. ~weight:650 label
+      :: Theme.text ~size:12. ~tone:Secondary ("· " ^ status)
+      :: control)
+     @ Option.to_list
+         (Option.map (trace (Task reference)) ~f:(button ~quiet:true "View Task trace")))
 ;;
 
 let task_result ~size tasks reference =
@@ -381,6 +383,7 @@ let transcript
       ~enabled
       ~authorized
       ~on_action
+      ~trace
   =
   let transcript = Service.Snapshot.transcript snapshot in
   let tasks = Service.Snapshot.tasks snapshot in
@@ -394,7 +397,7 @@ let transcript
       List.find_map (List.rev entries) ~f:(fun entry ->
         List.last (Transcript.Entry.tasks entry))
   in
-  let render_task = task_line ~can_run ~can_cancel ~on_action tasks in
+  let render_task = task_line ~can_run ~can_cancel ~on_action ~trace tasks in
   let row entry =
     let source = Transcript.Entry.source entry in
     let entry_tasks = Transcript.Entry.tasks entry in
@@ -411,7 +414,14 @@ let transcript
     let traces =
       List.filter_map entry_tasks ~f:(fun reference ->
         match task_result ~size tasks reference with
-        | Some _ as result -> result
+        | Some result ->
+          Some
+            (View.column
+               (result
+                :: Option.to_list
+                     (Option.map
+                        (trace (Task reference))
+                        ~f:(button ~quiet:true "View Task trace"))))
         | None ->
           if Option.exists main_task ~f:(Transcript.Task.equal reference)
           then None
@@ -438,7 +448,11 @@ let transcript
              ([ Theme.text ~size:18. ~tone:Success "›"
               ; code ~ink:(Repl_ink.expression source) ~size ~tone:Primary source
               ]
-              @ inspect)
+              @ inspect
+              @ Option.to_list
+                  (Option.map
+                     (trace (Statement entry))
+                     ~f:(button ~quiet:true "View statement trace")))
          ; View.column
              ~style:(style [ Padding_left (px 22.); Min_width (px 0.); Gap (px 2.) ])
              output
@@ -563,7 +577,8 @@ let render
       ~width
       ~resources
       ~snapshot
-      ~selected
+      ~capture
+      ~setup
       ~host_name
       ~create_available
       ~authorized
@@ -578,10 +593,11 @@ let render
       ~scroll
       ~input
       ~on_action
+      ~trace
   =
   let active = Service.Snapshot.instance snapshot in
   let withheld = Option.is_some (Service.Snapshot.withheld snapshot) in
-  let selected = if withheld then None else selected in
+  let capture = if withheld then None else capture in
   let details = if withheld then No_details else details in
   let expanded = Repl_placement.expanded placement in
   let compact = Float.(width <= 420.) in
@@ -671,6 +687,7 @@ let render
         ~enabled
         ~authorized
         ~on_action
+        ~trace
     else if withheld
     then View.column ~style:(style grow) []
     else
@@ -784,7 +801,7 @@ let render
                 ~compact
                 ~resources
                 ~active
-                ~selected
+                ~capture
                 ~host_name
                 ~enabled
                 ~close_enabled:(enabled && close_supported)
@@ -797,8 +814,9 @@ let render
                 ~retry_available
                 ~notice
                 ~on_action
-            ; body
             ]
+            @ Option.to_list setup
+            @ [ body ]
             @ continuation
             @ [ wrapped_row ~key:(key "studio-repl-assistance") ~properties:inert detail
               ; composer
