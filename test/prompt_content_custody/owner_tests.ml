@@ -673,24 +673,7 @@ let%test_module "actual prompt content custody owners" =
         let contexts =
           Builder.Capture.root capture :: List.map (Builder.Capture.agents capture) ~f:snd
         in
-        let input = CM.Parsed.root_input (Builder.Capture.root capture) in
-        let authored =
-          Agent_session.Prompt_program_custody.authored
-            ~root_file:(Chatmd_parser_input.path input)
-            ~sources:
-              ((Chatmd_parser_input.path input, Chatmd_parser_input.authored input)
-               :: Builder.Capture.sources capture)
-          |> Or_error.ok_exn
-        in
-        let programs =
-          Agent_session.Prompt_program_custody.prepare
-            authored
-            ~parsed_contexts:contexts
-            ~root:input
-            ~supplied:None
-            ~checkpoint:ignore
-          |> ok
-        in
+        let programs = Option.value_exn (Revision.programs parent) in
         let prepare bounds =
           Agent_session.Prompt_content_custody.prepare
             ~parsed_contexts:contexts
