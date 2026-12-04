@@ -2,6 +2,8 @@
 """Exercise the exact extracted workbench using native macOS events and AX."""
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 import ctypes as C
 import json
 import os
@@ -22,12 +24,34 @@ KEY_Q = 12
 KEY_ESCAPE = 53
 
 
+class AxEnabledUnavailable(RuntimeError):
+    """An AX node could not provide its current enabled state."""
+
+
+_retry_enabled_read = ContextVar("_retry_enabled_read", default=False)
+
+
+@contextmanager
+def retry_missing_ax_enabled():
+    """Retry the whole polling predicate if an AX node disappears mid-read."""
+    token = _retry_enabled_read.set(True)
+    try:
+        yield
+    finally:
+        _retry_enabled_read.reset(token)
+
+
 def wait(condition, description, child, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if child.poll() is not None:
             raise RuntimeError(f"Desktop closed prematurely ({child.returncode}): {description}")
-        result = condition()
+        try:
+            result = condition()
+        except AxEnabledUnavailable:
+            if not _retry_enabled_read.get():
+                raise
+            result = None
         if result:
             return result
         time.sleep(0.05)
@@ -53,12 +77,10 @@ def verify_focus(mac, node):
         mac.release(focused)
 
 
-def enabled(mac, node, *, allow_missing=False):
+def enabled(mac, node):
     value = mac.attr(node, "AXEnabled")
     if not value:
-        if allow_missing:
-            return False
-        raise RuntimeError("Native button has no AXEnabled state")
+        raise AxEnabledUnavailable("Native button has no AXEnabled state")
     try:
         get_bool = mac.cf.CFBooleanGetValue
         get_bool.restype, get_bool.argtypes = C.c_bool, [C.c_void_p]

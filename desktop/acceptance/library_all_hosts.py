@@ -6,14 +6,13 @@ from threading import Event
 from borrowed_conversation import write_credential
 from command_center import APPROVAL, PRINCIPAL, TOOL
 from conversation_input import provider_requests, request_users
-from library import activate, choose, choose_session, in_sidebar, press
+from library import activate, choose, choose_session, press
 from loopback_link import interruptible_link
 import runtime_hosts
 import session
 import session_commands as launcher
 from qualification import write_json
-from smoke import enabled as ax_enabled
-from smoke import TITLE, window_dimensions
+from smoke import TITLE, retry_missing_ax_enabled, window_dimensions
 
 
 ALPHA = "Alpha catalog fixture"
@@ -137,6 +136,7 @@ def terminal_evidence(alpha, beta, offer, beta_offer, frontier):
         raise AssertionError("The stock daemon's terminal evidence is missing or invalid") from None
 
 
+@retry_missing_ax_enabled()
 def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -167,10 +167,18 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
         def enabled(label):
             return session.enabled_button(mac, label)
 
-        def rendered_enabled(label):
-            # A pending render can retire the AX node between lookup and attribute read.
-            with session.retained(mac, mac.find(TITLE, label, "AXButton")) as button:
-                return bool(button and ax_enabled(mac, button, allow_missing=True))
+        def button_available(label):
+            state, = wait(lambda: (enabled(label),), f"read availability of {label}")
+            return state
+
+        def in_sidebar(label):
+            if not button_available(label):
+                press(mac, child, "Toggle sidebar")
+            press(mac, child, label)
+
+        def open_runtime_hosts():
+            in_sidebar("Runtime hosts")
+            wait(lambda: enabled("Pair runtime"), "Runtime hosts pair action")
 
         def has_button(label):
             return session.find(mac, label, "AXButton")
@@ -190,7 +198,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             screenshot(mac, run / f"{name}.png", title=TITLE)
 
         def enter_library(selected, field):
-            in_sidebar(mac, child, "Sessions")
+            in_sidebar("Sessions")
             wait(lambda: session.find(mac, "Runtime host", "AXPopUpButton"), "Library host picker")
             if not session.field_equals(mac, "Runtime host", "AXPopUpButton", selected):
                 choose(mac, child, "Runtime host", selected)
@@ -198,7 +206,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  and session.find(mac, field, "AXTextField"), f"Library for {selected}")
 
         def pair(name, credential, address):
-            runtime_hosts.activate(mac, child)
+            open_runtime_hosts()
             runtime_hosts.pair_form(mac, child, credential, address, name=name)
             press(mac, child, "Review pairing")
             wait(lambda: session.focused(mac, "Cancel", "AXButton"), "safe pairing confirmation")
@@ -218,7 +226,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             return offer
 
         def workspace_choices(trigger, expected_host, restarts, *, current=None):
-            if not enabled(trigger):
+            if not button_available(trigger):
                 press(mac, child, "Toggle sidebar")
             runtime_hosts.invoke_from_focus(mac, child, trigger)
             restart_label = f"restart.workspace, {restarts} {'session' if restarts == 1 else 'sessions'}"
@@ -396,21 +404,20 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             wait(lambda: not session.find(mac, LAUNCHER, "AXComboBox")
                  and session.field_equals(mac, field, "AXTextField", query),
                  "the launcher query displayed in the Library search field")
-            wait(lambda: rendered_enabled("Next") and rendered_enabled(first_result)
+            wait(lambda: enabled("Next") and enabled(first_result)
                  and not has_button(second_result),
                  "the first authorized results page with a next page")
             capture("launcher-more-library")
             press(mac, child, "Next")
             wait(lambda: session.field_equals(mac, field, "AXTextField", query)
                  and contains("13–13")
-                 and rendered_enabled("Previous") and rendered_enabled("Next")
-                 and rendered_enabled(second_result)
+                 and enabled("Previous") and enabled("Next") and enabled(second_result)
                  and not has_button(first_result) and not has_button(later_result),
                  "new authorized matches on the next Library page with the same query")
             capture("launcher-more-next")
             press(mac, child, "Next")
             wait(lambda: session.field_equals(mac, field, "AXTextField", query)
-                 and rendered_enabled("Previous") and rendered_enabled(later_result)
+                 and enabled("Previous") and enabled(later_result)
                  and not has_button(first_result) and not has_button(second_result),
                  "the later authorized match after advancing the runtime cursor")
             capture("launcher-more-later")
@@ -459,21 +466,21 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  "cancelling creation returns to the same Attention page")
             assert arrivals.empty()
 
-            in_sidebar(mac, child, "Runtime hosts")
+            in_sidebar("Runtime hosts")
             wait(lambda: enabled("Pair runtime"), "the actual Runtime hosts route")
-            in_sidebar(mac, child, "Go back")
+            in_sidebar("Go back")
             wait(second_attention_page, "Back restores Alpha's exact second Attention page")
             capture("needs-input-history-back")
-            in_sidebar(mac, child, "Go forward")
+            in_sidebar("Go forward")
             wait(lambda: enabled("Pair runtime"), "Forward restores Runtime hosts")
-            in_sidebar(mac, child, "Go back")
+            in_sidebar("Go back")
             wait(second_attention_page, "Back restores the same page after Forward")
 
-            in_sidebar(mac, child, "Sessions")
+            in_sidebar("Sessions")
             wait(lambda: session.find(mac, "Search all hosts", "AXTextField")
                  and session.find(mac, "Runtime host", "AXPopUpButton"),
                  "Sessions leaves Attention for the All hosts overview")
-            in_sidebar(mac, child, "Go back")
+            in_sidebar("Go back")
             wait(second_attention_page, "Back restores Attention after explicitly opening Sessions")
 
             press(mac, child, f"{COLLISION} · {ALPHA}")
@@ -534,7 +541,8 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
 
             # Re-admit the same saved profile explicitly before testing a separate open sheet.
             set_alpha_online(True)
-            assert enabled(recovery) and not enabled(alpha_catalog)
+            wait(lambda: enabled(recovery) and not enabled(alpha_catalog),
+                 "restoring transport does not reconnect the retired catalog")
             press(mac, child, recovery)
             wait(lambda: enabled("Reconnect"), "the saved Alpha profile remains disconnected")
             press(mac, child, "Reconnect")
@@ -565,7 +573,8 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  "transport loss withdraws Alpha while Beta remains usable")
             capture("partial-after-disconnect")
             set_alpha_online(True)
-            assert enabled(recovery) and not enabled(alpha_catalog) and not contains(FRONTIER_FIRST)
+            wait(lambda: enabled(recovery) and not enabled(alpha_catalog) and not contains(FRONTIER_FIRST),
+                 "restored transport leaves the retired Alpha catalog withdrawn")
             press(mac, child, recovery)
             wait(lambda: enabled("Reconnect") and enabled("Forget profile"), "exact disconnected Alpha profile")
             runtime_hosts.invoke_from_focus(mac, child, "Forget profile")
@@ -615,7 +624,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             capture("new-session-beta-created")
 
             # Keep the Alpha relay online: only the user retires this catalog connection.
-            runtime_hosts.activate(mac, child)
+            open_runtime_hosts()
             press(mac, child, ALPHA)
             wait(lambda: enabled("Disconnect catalog") and enabled("Browse sessions"),
                  "the connected Alpha catalog offers explicit disconnect")
@@ -632,7 +641,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             alpha_library_result = f"Open session {COLLISION} · {ALPHA}"
             beta_library_result = f"Open session {COLLISION} · {BETA}"
             wait(lambda: session.field_equals(mac, "Search all hosts", "AXTextField", COLLISION)
-                 and rendered_enabled(recovery) and rendered_enabled(beta_library_result)
+                 and enabled(recovery) and enabled(beta_library_result)
                  and not has_button(alpha_library_result),
                  "a fresh authorized search still uses Beta without reconnecting Alpha")
             assert approvals() == replacement
