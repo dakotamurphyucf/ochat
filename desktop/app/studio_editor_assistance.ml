@@ -305,7 +305,7 @@ let popover t = Var.value t.popover
 let current_references t =
   match Var.get t.popover with
   | Some { content = Reference_list references; _ } -> Some references
-  | Some { content = Symbol _; _ } | None -> None
+  | Some { content = Symbol _ | Script_choices _; _ } | None -> None
 ;;
 
 let await request =

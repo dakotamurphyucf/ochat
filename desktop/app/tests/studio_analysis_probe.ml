@@ -308,6 +308,46 @@ let hover_probe scope ~path ~baseline =
   printf "Studio pointer hover retained the exact checked function occurrence.\n%!"
 ;;
 
+let document_inventory_probe () =
+  let module Scripts = Studio_document_scripts in
+  let too_long = String.make 257 'a' in
+  let contents =
+    String.concat
+      ~sep:"\r\n"
+      [ {|<script language="chatml" kind="moderator">moderator_body</script>|}
+      ; sprintf
+          {|<script language="chatml" kind="shell_matcher" id="%s">long_body</script>|}
+          too_long
+      ; {|<script language="chatml" kind="shell_reviewer" id="review">reviewer_body</script>|}
+      ; {|<script language="chatml" kind="tool" id="tool">tool_body</script>|}
+      ]
+  in
+  let inventory =
+    Scripts.parse ~path:"legacy.chatmd" ~contents
+    |> Result.map_error ~f:Scripts.message
+    |> Result.ok_or_failwith
+  in
+  let check body expected =
+    let selection = Scripts.At_caret (String.substr_index_exn contents ~pattern:body) in
+    let declaration =
+      Scripts.select inventory selection
+      |> Result.map_error ~f:Scripts.message
+      |> Result.ok_or_failwith
+    in
+    optional (String.equal expected (Scripts.script_id declaration))
+  in
+  check "moderator_body" "main";
+  check "reviewer_body" "review";
+  check "tool_body" "tool";
+  match
+    Scripts.select
+      inventory
+      (At_caret (String.substr_index_exn contents ~pattern:"long_body"))
+  with
+  | Error No_declaration -> ()
+  | Error _ | Ok _ -> failwith "an unsupported selector ID acquired a declaration"
+;;
+
 let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
   let module Assistance = Service.Assistance in
   let module Scripts = Studio_document_scripts in
@@ -452,6 +492,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
 
 let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
   location_probe ();
+  document_inventory_probe ();
   let path = "src/main.chatml" in
   let baseline =
     let captured =

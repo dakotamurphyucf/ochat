@@ -1020,7 +1020,6 @@ module Assistance = struct
   ;;
 
   let external_index checked source ~member ~digest =
-    let prepared = checked.prepared in
     let identity = A.Source.id source in
     let is_selected_script =
       match A.Analysis.Capture.target checked.capture with

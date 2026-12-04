@@ -135,8 +135,10 @@ let parse ~path ~contents =
         match Chatmd_located_ast.node node with
         | Element (Script, _, _) when count = 128 -> Error Unavailable_inventory
         | Element (Script, attributes, _) ->
-          let%map declaration = declaration ~fingerprint node attributes in
-          count + 1, declaration :: reversed
+          let candidate = Result.ok (declaration ~fingerprint node attributes) in
+          Ok
+            ( count + 1
+            , Option.fold candidate ~init:reversed ~f:(fun rows row -> row :: rows) )
         | Element _ | Text _ -> Ok (count, reversed))
     in
     List.rev reversed
