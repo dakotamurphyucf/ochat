@@ -976,6 +976,7 @@ let verify_publication_custody ~env ~root ~clock host =
                    (Repl.Instance.captured (repl_instance repl)))
                 "Explicit Close did not allow Create on selected B";
               let before_revoke = console_access () in
+              let retiring_instance = repl_instance repl in
               drop_repl_submit := true;
               F.require
                 (Result.is_error
@@ -1001,9 +1002,7 @@ let verify_publication_custody ~env ~root ~clock host =
                     ((not (before_revoke.current ()))
                      && Console.can_release console retired
                      && Result.is_error
-                          (Console.Access.perform
-                             before_revoke
-                             (Close (repl_instance repl)))
+                          (Console.Access.perform before_revoke (Close retiring_instance))
                      && List.equal
                           P.Idempotency_key.equal
                           (Repl.unresolved_keys repl)
@@ -1035,7 +1034,11 @@ let verify_publication_custody ~env ~root ~clock host =
                          in
                          let selection =
                            { Console.binding
-                           ; origin = { origin with runtime = other_runtime }
+                           ; origin =
+                               { origin with
+                                 runtime = other_runtime
+                               ; resolve = (fun () -> Some binding)
+                               }
                            ; capture = Some capture
                            ; capture_reason = ""
                            ; verify_capture = (fun () -> Ok ())
@@ -1056,7 +1059,46 @@ let verify_publication_custody ~env ~root ~clock host =
                             && Option.is_none (Console.retirement console))
                            "A new approved capture could not acquire independent console \
                             ownership";
-                         repl_action replacement (Close (repl_instance replacement));
+                         let original = repl_instance replacement in
+                         F.require
+                           (not (Console.release console retired))
+                           "The old confirmation released the replacement console";
+                         (match
+                            Console.Access.perform before_revoke (Close retiring_instance)
+                          with
+                          | Error { P.Error.code = Interrupted; _ } -> ()
+                          | _ ->
+                            failwith "A stale Close was not interrupted after replacement");
+                         let current =
+                           Console.access console ~selected:(Ok selection)
+                           |> Result.ok_or_failwith
+                         in
+                         let instance = repl_instance current.service in
+                         let before = Repl.Instance.wire original in
+                         let after = Repl.Instance.wire instance in
+                         F.require
+                           (phys_equal current.service replacement
+                            && W.Wire_id.Instance.equal
+                                 (W.View.instance before)
+                                 (W.View.instance after)
+                            && W.Wire_id.Epoch.equal
+                                 (W.View.epoch before)
+                                 (W.View.epoch after)
+                            && W.Wire_id.Revision.equal
+                                 (Repl.Instance.revision original)
+                                 (Repl.Instance.revision instance)
+                            && Run_capture.Summary.equal
+                                 (Repl.Instance.captured original)
+                                 (Repl.Instance.captured instance)
+                            && List.is_empty (Repl.unresolved_keys replacement)
+                            && List.equal
+                                 P.Idempotency_key.equal
+                                 (Console.retained_keys console retired)
+                                 [ key ]
+                            && Int.equal closes !original_closes)
+                           "Stale retirement changed the replacement or its original \
+                            custody";
+                         Console.Access.perform current (Close instance) |> F.ok |> ignore;
                          Run_capture.close capture |> F.ok)
                        : Services.t * unit)));
               printf
