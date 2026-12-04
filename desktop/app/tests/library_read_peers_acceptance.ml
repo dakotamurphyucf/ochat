@@ -506,6 +506,30 @@ let test_peers
       assert (Result.is_error (Library_service.workspaces b_scope workspaces));
       ignore (Library_service.sessions b_scope query |> ok : P.Session_catalog.t P.Page.t);
       assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
+      assert (Desktop_creation_hosts.eligible_principal a_initialized.principal);
+      assert (not (Desktop_creation_hosts.eligible_principal b_initialized.principal));
+      let restricted_initial =
+        { Desktop_creation_hosts.scope = b_scope
+        ; profile = Some b
+        ; current = live
+        ; initial_workspace = No_preference
+        }
+      in
+      let rejected_initial =
+        Desktop_creation_hosts.create
+          ~revision:0
+          ~current:live
+          ~workspace:None
+          ~embedded:None
+          ~peers
+          ~initial:(Some restricted_initial)
+      in
+      assert (Option.is_none (Desktop_creation_hosts.selected rejected_initial));
+      let available = Desktop_creation_hosts.config rejected_initial ~busy:false in
+      assert (
+        match Gpuio.Choice.Collection.to_list (Gpuio.Choice.Config.options available) with
+        | [ alpha ] -> String.equal (Gpuio.Choice.label alpha) (Profile.name a)
+        | _ -> false);
       let runtime_choices =
         Desktop_creation_hosts.create
           ~revision:1

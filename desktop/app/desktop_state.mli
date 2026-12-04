@@ -147,6 +147,7 @@ val open_fresh_run
 val catalog : t -> Session_library.catalog
 val form : t -> Desktop_setup.t option
 val form_fields : t -> Desktop_setup.t -> New_session.fields
+val can_create_library : t -> authority:Library_service.Scope.t option -> bool
 
 val new_session
   :  t

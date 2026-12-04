@@ -759,31 +759,51 @@ let use_form_catalog t form (catalog : Creation_hosts.catalog) ~initial_workspac
        ~initial_workspace)
 ;;
 
-let show_form t ~intent ~(catalog : Creation_hosts.catalog option) ~runtimes ~navigate =
+let show_form
+      ?receipt
+      t
+      ~intent
+      ~(catalog : Creation_hosts.catalog option)
+      ~runtimes
+      ~navigate
+  =
   Effect.of_thunk (fun () ->
     if
       Option.is_none t.form
       && Option.for_all catalog ~f:(fun catalog -> catalog.current ())
+      && Option.for_all receipt ~f:(fun named -> named.Setup.still_selected ())
     then (
       t.notice <- None;
       let form = Setup.create ~intent ~navigate ~runtimes in
       t.form <- Some form;
+      Option.iter receipt ~f:(Setup.use_named_receipt form);
       Option.iter catalog ~f:(fun catalog ->
         use_form_catalog t form catalog ~initial_workspace:catalog.initial_workspace);
       publish t))
 ;;
 
-let creation_runtimes t ~current ~workspace ~initial =
+let creation_runtime host =
   let module Runtime = Ochat_desktop_session.Session_runtime in
+  let runtime = Local_host.runtime host in
+  let principal = Runtime.Authority.principal (Runtime.authority runtime) in
+  Option.some_if (Creation_hosts.eligible_principal principal) runtime
+;;
+
+let can_create_library t ~authority =
+  match Library_hosts.selection t.library_hosts with
+  | This_mac ->
+    Option.exists t.host ~f:(fun host -> Option.is_some (creation_runtime host))
+  | Named profile ->
+    Option.exists authority ~f:(fun scope ->
+      Creation_hosts.eligible scope
+      || (Library_service.Scope.is_verified scope && named_creation_pending t ~profile))
+;;
+
+let creation_runtimes t ~current ~workspace ~initial =
   let embedded =
     Option.bind t.host ~f:(fun host ->
-      let runtime = Local_host.runtime host in
-      let principal = Runtime.Authority.principal (Runtime.authority runtime) in
-      Option.some_if
-        (P.Principal.has_scope principal Create_sessions
-         && P.Principal.has_scope principal List_workspaces
-         && P.Principal.has_scope principal List_prompts)
-        (Library_service.Scope.embedded runtime ~current:(fun () -> same host t.host)))
+      Option.map (creation_runtime host) ~f:(fun runtime ->
+        Library_service.Scope.embedded runtime ~current:(fun () -> same host t.host)))
   in
   Creation_hosts.create
     ~revision:t.revision
@@ -814,11 +834,15 @@ let new_session t ~window (context : Workbench.context) ~authority =
            Option.bind (Library_browser.view t.library) ~f:(fun view ->
              Option.map view.workspace ~f:fst)
          in
+         let scope_current scope () =
+           visit_current ()
+           && Option.exists (Library_browser.authority t.library) ~f:(phys_equal scope)
+           && Library_service.Scope.is_current scope
+         in
          let open_catalog scope profile default =
            let current () =
-             visit_current ()
-             && Option.exists (Library_browser.authority t.library) ~f:(phys_equal scope)
-             && Library_service.Scope.is_current scope
+             scope_current scope ()
+             && (Option.is_none profile || Creation_hosts.eligible scope)
            in
            let initial_workspace =
              Option.value_map workspace ~default ~f:(fun id ->
@@ -831,10 +855,22 @@ let new_session t ~window (context : Workbench.context) ~authority =
            open_form ~catalog:(Some catalog) ~runtimes:(Some runtimes)
          in
          match Library_hosts.selection t.library_hosts, authority with
-         | This_mac, None -> open_form ~catalog:None ~runtimes:None
-         | This_mac, Some scope -> open_catalog scope None Embedded_default
-         | Named profile, Some scope -> open_catalog scope (Some profile) No_preference
-         | Named _, None -> Effect.Ignore)
+         | This_mac, None when Option.is_none t.host ->
+           open_form ~catalog:None ~runtimes:None
+         | This_mac, Some scope when can_create_library t ~authority ->
+           open_catalog scope None Embedded_default
+         | Named profile, Some scope when Creation_hosts.eligible scope ->
+           open_catalog scope (Some profile) No_preference
+         | Named profile, Some scope when can_create_library t ~authority ->
+           let receipt = { Setup.profile; still_selected = scope_current scope } in
+           show_form
+             ~receipt
+             t
+             ~intent:Create
+             ~catalog:None
+             ~runtimes:None
+             ~navigate:context.navigate
+         | (This_mac | Named _), _ -> Effect.Ignore)
        else Effect.Ignore))
     ~f:Fn.id
 ;;
@@ -1584,13 +1620,7 @@ let recovery_new_session t ~window mounted ~navigate =
       if
         current ()
         && P.Session_ref.equal target.reference reference
-        && List.for_all
-             [ P.Scope.View_session_transcript
-             ; List_workspaces
-             ; List_prompts
-             ; Create_sessions
-             ]
-             ~f:(P.Principal.has_scope principal)
+        && Creation_hosts.eligible_principal principal
       then (
         let scope = Library_hosts.authority t.library_hosts profile ~current in
         Some { Creation_hosts.scope; profile = Some profile; current; initial_workspace })
@@ -1960,6 +1990,24 @@ let select_named
     Borrowed_target.create ~profile ~server_id ~principal_id ~authentication_kind ~subject
   in
   Borrowed.with_selection t.borrowed target ~still_selected ~f:(fun host ->
+    let%bind.Result () =
+      match subject with
+      | Borrowed_target.New_session _ ->
+        let module Runtime = Ochat_desktop_session.Session_runtime in
+        let principal =
+          Runtime.Authority.principal (Runtime.authority (Borrowed_host.runtime host))
+        in
+        if Creation_hosts.eligible_principal principal
+        then Ok ()
+        else
+          Error
+            (P.Error.create
+               Permission_denied
+               ~message:"This account cannot create sessions on the selected runtime."
+               ~retryable:false
+               ())
+      | Retained _ -> Ok ()
+    in
     let%bind.Result () =
       Borrowed.preflight t.borrowed host ~reference:(Borrowed_target.reference target)
     in
@@ -2733,7 +2781,11 @@ let create_with_host t form ~name host =
   let submission = Setup.submission form in
   let catalog = Setup.catalog form in
   let can_dispatch () =
-    if current_form t form && Setup.current_submission form submission && same host t.host
+    if
+      current_form t form
+      && Setup.current_submission form submission
+      && same host t.host
+      && Option.is_some (creation_runtime host)
     then Option.value_map catalog ~default:(Ok ()) ~f:Library_chooser.check
     else Error (P.Error.invalid_request "The session form is no longer current.")
   in

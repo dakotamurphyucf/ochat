@@ -691,15 +691,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         | None, Some (host_name, local, _) ->
           let can_open = local || allow View_session_transcript in
           let can_create =
-            local
-            || (can_open
-                && allow List_prompts
-                && allow List_workspaces
-                && allow Create_sessions)
-            ||
-            match Library_hosts.selection profiles with
-            | This_mac -> false
-            | Named profile -> State.named_creation_pending t ~profile
+            State.can_create_library t ~authority:(Library_browser.authority browser)
           in
           Library_view.render
             browser

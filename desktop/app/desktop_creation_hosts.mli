@@ -10,6 +10,10 @@ type catalog =
 
 type t
 
+(** Both admission checks use the same required creation grants. The principal
+    check is for the already-open embedded runtime or actual mutation owner. *)
+val eligible_principal : Agent_protocol.Principal.t -> bool
+
 val eligible : Library_service.Scope.t -> bool
 
 val create

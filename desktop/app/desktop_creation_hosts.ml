@@ -28,9 +28,15 @@ let required =
 
 let eligible scope = List.for_all required ~f:(Scope.has_scope scope)
 
+let eligible_principal principal =
+  List.for_all required ~f:(P.Principal.has_scope principal)
+;;
+
 let create ~revision ~current ~workspace ~embedded ~peers ~initial =
   let catalog scope profile =
-    let current () = current () && Scope.is_current scope in
+    let current () =
+      current () && Scope.is_current scope && (Option.is_none profile || eligible scope)
+    in
     let initial_workspace =
       match workspace, profile with
       | Some id, _ -> Library_chooser.Original (Some id)
@@ -58,7 +64,7 @@ let create ~revision ~current ~workspace ~embedded ~peers ~initial =
   in
   let options =
     List.filter_mapi catalogs ~f:(fun index catalog ->
-      if catalog.current ()
+      if catalog.current () && (Option.is_none catalog.profile || eligible catalog.scope)
       then
         Some
           { id =

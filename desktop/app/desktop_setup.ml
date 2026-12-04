@@ -48,11 +48,14 @@ let catalog t = t.chooser
 let runtimes t = t.runtimes
 let submission t = t.submission
 let current_submission t submission = phys_equal submission t.submission
+let use_named_receipt t named = t.named_catalog <- Some named
 
 let selection_available t =
   match t.chooser with
   | Some chooser -> Library_chooser.is_current chooser
-  | None -> Option.is_none t.runtimes
+  | None ->
+    Option.for_all t.named_catalog ~f:(fun named -> named.still_selected ())
+    && Option.is_none t.runtimes
 ;;
 
 let named_catalog t = t.named_catalog
@@ -78,7 +81,8 @@ let source t ~env =
 
 let fields form ~selected ~selecting ~checking_creation =
   let named = form.named_catalog in
-  let available = selection_available form in
+  let receipt_only = Option.is_some named && Option.is_none form.chooser in
+  let available = selection_available form && ((not receipt_only) || checking_creation) in
   let runtime_notice = Option.bind form.runtimes ~f:Desktop_creation_hosts.notice in
   let selected = if Option.is_none named then selected else None in
   let runtime =
@@ -131,9 +135,13 @@ let fields form ~selected ~selecting ~checking_creation =
   ; busy = form.busy || selecting
   ; checking_creation = checking_creation && available
   ; selection_available = available
+  ; receipt_only
   ; error =
       List.find_map
         [ runtime_notice
+        ; Option.some_if
+            (receipt_only && not available)
+            "The original creation receipt is no longer available on this approval."
         ; Option.bind form.chooser ~f:Library_chooser.workspace_notice
         ; form.error
         ; Option.some_if

@@ -29,6 +29,10 @@ val source
 val navigate : t -> Workbench.Route.t -> Workbench.action
 val catalog : t -> Library_chooser.t option
 val named_catalog : t -> named_catalog option
+
+(** Recover a retained original receipt without opening a new catalog chooser. *)
+val use_named_receipt : t -> named_catalog -> unit
+
 val runtimes : t -> Desktop_creation_hosts.t option
 val selection_available : t -> bool
 val submission : t -> submission

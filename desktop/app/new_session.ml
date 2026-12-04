@@ -23,6 +23,7 @@ type fields =
   ; busy : bool
   ; checking_creation : bool
   ; selection_available : bool
+  ; receipt_only : bool
   ; error : string option
   }
 
@@ -422,7 +423,10 @@ let render ~layout ~resources ~fields ?catalog ?runtime_picker ~name ~actions ()
     | None ->
       let detail =
         if fields.checking_creation
-        then "Check the original receipt before creating another session."
+        then (
+          match fields.runtime with
+          | This_mac -> "Check the original receipt before creating another session."
+          | Named name -> "Check the original creation receipt on " ^ name ^ ".")
         else if fields.busy
         then (
           match fields.runtime with
@@ -454,8 +458,11 @@ let render ~layout ~resources ~fields ?catalog ?runtime_picker ~name ~actions ()
            ; Padding_bottom (px 16.)
            ; Gap (px (if compact then 14. else 17.))
            ])
-      (List.map (Option.to_list name) ~f:(label "Session name")
-       @ [ workspace; agent; readiness ])
+      (if fields.receipt_only
+       then [ readiness ]
+       else
+         List.map (Option.to_list name) ~f:(label "Session name")
+         @ [ workspace; agent; readiness ])
   in
   let footer =
     View.row

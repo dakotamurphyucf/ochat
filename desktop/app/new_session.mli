@@ -20,6 +20,7 @@ type fields =
   ; busy : bool
   ; checking_creation : bool
   ; selection_available : bool
+  ; receipt_only : bool
   ; error : string option
   }
 
