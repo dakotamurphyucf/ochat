@@ -32,6 +32,9 @@ the dot (for example, `Helpers.`) and press **Control-Space** or choose
 Project and environment. Use the arrow keys and **Tab** to insert a suggestion,
 or click its row. **Escape** returns to the editor without changing the draft.
 An accepted completion is one edit you can undo with **⌘Z**.
+If you scroll the caret offscreen while the editor stays focused, use the same
+shortcut or Assistance menu. The list opens along the top edge of the editor
+when the visible editor has room for a complete suggestion.
 
 ## Inspect a ChatMD script
 
