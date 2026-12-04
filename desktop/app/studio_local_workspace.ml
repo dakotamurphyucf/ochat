@@ -72,6 +72,11 @@ let file_target t =
     ~files:(Studio_local_copy.files copy.folder)
     tab
     ~still_current:(fun () -> local_current t copy)
+    ~on_admit:(fun () ->
+      if Option.is_some copy.message
+      then (
+        copy.message <- None;
+        publish t))
 ;;
 
 let active t = Option.is_some (selected_local t)

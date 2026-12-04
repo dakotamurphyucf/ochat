@@ -9,12 +9,15 @@ type target
 
 val create : Documents.t -> changed:(unit -> unit) -> t
 
+(** [on_admit] runs only after the captured target and its editor operation
+    have both been admitted. *)
 val target
   :  copy:int
   -> scope:Gpuio_eio.Scope.t
   -> files:Files.t
   -> Documents.Tab.t
   -> still_current:(unit -> bool)
+  -> on_admit:(unit -> unit)
   -> target option
 
 val notice : t -> target -> string option

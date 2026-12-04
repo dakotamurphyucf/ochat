@@ -16,11 +16,12 @@ type target =
   ; tab : Tab.t
   ; expected : Observed.t
   ; still_current : unit -> bool
+  ; on_admit : unit -> unit
   }
 
-let target ~copy ~scope ~files tab ~still_current =
+let target ~copy ~scope ~files tab ~still_current ~on_admit =
   Option.map (Tab.local tab) ~f:(fun expected ->
-    { copy; scope; files; tab; expected; still_current })
+    { copy; scope; files; tab; expected; still_current; on_admit })
 ;;
 
 let member t = Observed.member t.expected
@@ -92,7 +93,6 @@ let store_notice t target notice =
 ;;
 
 let set_notice t target message = store_notice t target (Message message)
-
 let review t = Option.filter t.review ~f:(fun review -> current t review.target)
 
 let dismiss t request =
@@ -197,6 +197,7 @@ let use ?(on_rejected = fun () -> Effect.Ignore) t target f =
       if current t target && Documents.admit_local t.documents target.tab
       then (
         t.notice <- None;
+        target.on_admit ();
         true)
       else false)
   in
@@ -461,7 +462,8 @@ let restore t target =
 
 let rename t target name ~check ~on_result =
   let on_rejected () =
-    on_result (Error (Name_error.Failed "Select the original file again before renaming."))
+    on_result
+      (Error (Name_error.Failed "Select the original file again before renaming."))
   in
   use ~on_rejected t target (fun () ->
     let open Effect.Let_syntax in

@@ -134,15 +134,28 @@ let verify env app folder =
     let newer = "A newer edit in the same retained document.\n" in
     replace_draft document draft;
     let saved, notify = Eio.Promise.create () in
+    let next_notice = ref notify in
     let edits =
       Edits.create docs ~changed:(fun () ->
-        ignore (Eio.Promise.try_resolve notify () : bool))
+        ignore (Eio.Promise.try_resolve !next_notice () : bool))
     in
-    let target =
-      Edits.target ~copy:0 ~scope:(App.scope app) ~files tab ~still_current:(fun () ->
-        true)
+    let selected = ref false in
+    let admissions = ref 0 in
+    let target () =
+      Edits.target
+        ~copy:0
+        ~scope:(App.scope app)
+        ~files
+        tab
+        ~still_current:(fun () -> !selected)
+        ~on_admit:(fun () -> Int.incr admissions)
       |> Option.value_exn
     in
+    let initial_target = target () in
+    let must_not_write _ ~expected:_ ~contents:_ = failwith "An unadmitted save wrote" in
+    await (Edits.For_testing.save_using edits initial_target ~replace:must_not_write);
+    assert (Int.equal !admissions 0);
+    selected := true;
     let frozen, release_frozen = Eio.Promise.create () in
     let ready, release_write = Eio.Promise.create () in
     let replace files ~expected ~contents =
@@ -150,8 +163,11 @@ let verify env app folder =
       Eio.Promise.await ready;
       Files.replace files ~expected ~contents
     in
-    await (Edits.For_testing.save_using edits target ~replace);
+    await (Edits.For_testing.save_using edits initial_target ~replace);
     assert (String.equal draft (Eio.Promise.await frozen));
+    assert (Int.equal !admissions 1);
+    await (Edits.For_testing.save_using edits initial_target ~replace:must_not_write);
+    assert (Int.equal !admissions 1);
     replace_draft document newer;
     Eio.Promise.resolve release_write ();
     Eio.Promise.await saved;
@@ -163,8 +179,21 @@ let verify env app folder =
     assert (
       Option.equal
         String.equal
-        (Edits.notice edits target)
+        (Edits.notice edits (target ()))
         (Some "Saved the earlier revision. Newer edits remain unsaved."));
+    let failed, notify_failure = Eio.Promise.create () in
+    next_notice := notify_failure;
+    let missing = Source.Portable_path.create "missing.chatmd" |> Or_error.ok_exn in
+    let replace files ~expected:_ ~contents:_ = Files.observe files missing in
+    await (Edits.For_testing.save_using edits (target ()) ~replace);
+    Eio.Promise.await failed;
+    assert (Int.equal !admissions 2);
+    assert (
+      Option.equal
+        String.equal
+        (Edits.notice edits (target ()))
+        (Some "This file or folder is no longer available."));
+    assert (String.equal draft (Eio.Path.load file));
     assert (List.equal String.equal (Eio.Path.read_dir root) [ "draft.chatmd" ]))
 ;;
 
