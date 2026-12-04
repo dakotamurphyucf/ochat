@@ -37,6 +37,8 @@ def prepare_fixture(output):
 
 
 def local_source(mac, child, output, width, workspace):
+    from test_macos_text_selection import Selection, utf16
+
     assistance.open_project(mac, child, width, workspace)
     wait(lambda: find(mac, analysis.CHECKED_EMPTY), "the exact clean Project diagnostics", child)
     pixels = wait(
@@ -45,6 +47,16 @@ def local_source(mac, child, output, width, workspace):
         "the checked module paint at its actual native source geometry", child)
     evidence = assistance.exercise_assistance(mac, child, output, width, workspace, lease_checks=True)
     evidence["matchingModulePixels"] = pixels
+    draft, text = assistance.APPROXIMATE, "é 😀"
+    studio.expect_editor(mac, child, draft)
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    start, length = utf16(draft[:draft.index(text)]), utf16(text)
+    selection = Selection(mac)
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        selection.set(editor, start, length)
+        wait(lambda: selection.read(editor) == [start, length], "the Unicode Studio selection", child)
+    evidence["launcherEscape"] = analysis.verify_launcher_escape(
+        mac, child, output, workspace, draft, text)
     document = workspace / analysis.DOCUMENT
     expected = assistance.DEPENDENCY.encode("utf-8")
     if document.read_bytes() != expected:

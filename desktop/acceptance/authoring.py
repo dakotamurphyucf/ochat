@@ -165,6 +165,9 @@ def validate_journeys(results):
         seen = row["native_interactions"]
         assert seen["local"]["reobserved"] and seen["local"]["conflict"]["member"] == analysis.DOCUMENT
         assert seen["local"]["definition"] and seen["local"]["hover"] and seen["local"]["completion"]
+        launcher_escape = seen["local"]["launcherEscape"]
+        assert launcher_escape["draftRetained"] and launcher_escape["focusRestored"]
+        assert launcher_escape["selection"]["text"] == "é 😀"
         leases = seen["local"]["completionLeases"]
         assert leases["typingUndo"]["undoRangeUtf16"] == leases["hideRemount"]["retainedRangeUtf16"]
         assert leases["environment"]["alternate"] == analysis.ALTERNATE_ENVIRONMENT

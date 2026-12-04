@@ -115,6 +115,42 @@ def colored_pixels(mac, file, text, word, rgb, *, extra_height=0, capture=True):
                for py in range(top, bottom) for px in range(left, right))
 
 
+def verify_launcher_escape(mac, child, output, workspace, draft, selected_text):
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection, utf16
+
+    selection = Selection(mac)
+    start = utf16(draft[:draft.index(selected_text)])
+    length = utf16(selected_text)
+
+    def selected():
+        with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+            return selection.expect(editor, selected_text, start, length)
+
+    before = selected()
+    assert session.focused(mac, studio.EDITOR, studio.ROLE)
+    launcher.open_launcher(mac, child)
+    session.set_field(mac, launcher.LAUNCHER, "AXComboBox", studio.NAME)
+    caption = f"{workspace.name} · This Mac"
+    wait(lambda: find(mac, f"Open session {studio.NAME}")
+         and session.transcript_contains(mac, caption),
+         "the authorized Studio-origin session and workspace subtitle", child)
+    screenshot(mac, output / "launcher-from-studio.png", title=TITLE)
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not find(mac, launcher.LAUNCHER, "AXComboBox")
+         and session.focused(mac, studio.EDITOR, studio.ROLE)
+         and session.field_equals(mac, studio.EDITOR, studio.ROLE, draft),
+         "Escape to the original Studio draft and editor focus", child)
+    restored = selected()
+    assert restored == before
+    screenshot(mac, output / "launcher-studio-restored.png", title=TITLE)
+    evidence = {"session": studio.NAME, "workspaceHost": caption, "draftRetained": True,
+                "focusRestored": True, "selection": restored}
+    write_json(output / "launcher-studio-escape.json", evidence)
+    return evidence
+
+
 def exercise(mac, child, path, width, working):
     from test_canvas import screenshot
     from test_gallery import GalleryMouse, element_rect
@@ -209,23 +245,8 @@ def exercise(mac, child, path, width, working):
     wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE),
          "navigation returned focus to the editor", child)
 
-    launcher.open_launcher(mac, child)
-    session.set_field(mac, launcher.LAUNCHER, "AXComboBox", studio.NAME)
-    wait(lambda: find(mac, f"Open session {studio.NAME}")
-         and evidence(f"{working.name} · This Mac"),
-         "the authorized Studio-origin session and workspace subtitle", child)
-    screenshot(mac, path / "launcher-from-studio.png", title=TITLE)
-    panel_key(mac, KEY_ESCAPE)
-    wait(lambda: not find(mac, launcher.LAUNCHER, "AXComboBox")
-         and session.focused(mac, studio.EDITOR, studio.ROLE)
-         and session.field_equals(mac, studio.EDITOR, studio.ROLE, TYPO),
-         "Escape to the original Studio draft and editor focus", child)
-    launcher_selection = selection(TYPO, "normaliz")
-    assert launcher_selection == keyboard
-    screenshot(mac, path / "launcher-studio-restored.png", title=TITLE)
-    write_json(path / "launcher-studio-escape.json",
-               {"session": studio.NAME, "workspaceHost": f"{working.name} · This Mac",
-                "draftRetained": True, "focusRestored": True, "selection": launcher_selection})
+    launcher_escape = verify_launcher_escape(mac, child, path, working, TYPO, "normaliz")
+    assert launcher_escape["selection"] == keyboard
 
     started = monotonic()
     click(mac.wait_find(TITLE, "Quick fix ·", "AXButton", contains=True))
@@ -370,7 +391,7 @@ def exercise(mac, child, path, width, working):
          and not find(mac, "Hide developer panel", "AXButton"),
          "closed source withdraws its analysis", child)
     return {"pointer": pointer, "keyboard": keyboard, "repaired": repaired, "single_undo": undone,
-            "launcher_escape_selection": launcher_selection,
+            "launcher_escape_selection": launcher_escape["selection"],
             "repaired_with_keyboard": repaired_with_keyboard,
             "project_environment": ALTERNATE_ENVIRONMENT, "imported": imported,
             "projected": projected, "provisional_prefix": True,
