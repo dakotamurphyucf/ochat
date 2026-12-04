@@ -7,7 +7,6 @@ from functools import partial
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
-from time import monotonic
 
 import library
 import session
@@ -212,43 +211,6 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
                 observed_range = None
             return {"exactDraft": True, "rangeUtf16": observed_range,
                     "focused": session.verify_focus(mac, node)}
-
-    def observe_raw_refusal(action, invoke, delimiter_caret):
-        message = "This position has no exact authored script mapping."
-        receipt = {"action": action, "expectedRangeUtf16": [delimiter_caret, 0],
-                   "alreadyVisible": belongs(message), "before": raw_editor_state(),
-                   "inputPosted": False, "passed": False, "transitions": []}
-        started = monotonic()
-
-        def refusal():
-            visible = belongs(message)
-            state = {**raw_editor_state(), "refusalVisible": visible}
-            samples = receipt["transitions"]
-            if not samples or samples[-1]["state"] != state:
-                samples.append({"elapsedMs": round((monotonic() - started) * 1000),
-                                "state": state})
-            return visible and state.get("focused") and state.get("rangeUtf16") == [delimiter_caret, 0]
-
-        try:
-            assert receipt["before"] == {"exactDraft": True, "rangeUtf16": [delimiter_caret, 0],
-                                         "focused": True}, receipt["before"]
-            assert not receipt["alreadyVisible"], "An earlier RAW result was still visible"
-            invoke()
-            receipt["inputPosted"] = True
-            wait(refusal, f"the RAW delimiter refusal after {action}", child)
-            receipt["passed"] = True
-        finally:
-            receipt["checkedDraft"] = belongs(analysis.CHECKED_EMPTY)
-            if not receipt["passed"]:
-                receipt["otherVisibleStatuses"] = [status for status in (
-                    "The source editor is unavailable.",
-                    "This source has no current checked evidence.",
-                    "Place the caret on a checked binding.",
-                    "The destination changed. Look up the binding again.",
-                    "Assistance is unavailable for this source.",
-                    "Unsaved draft",
-                ) if belongs(status)]
-            write_json(output / f"raw-delimiter-{action}.json", receipt)
 
     wait(lambda: belongs(analysis.CHECKED_EMPTY), "clean selected Project", child)
 
@@ -655,19 +617,13 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
         "declaration": raw_editor_state(), "expectedDeclarationRangeUtf16": expected,
     })
     caret(delimiter_caret)
-    try:
-        observe_raw_refusal("f12", lambda: panel_key(mac, F12), delimiter_caret)
-    except RuntimeError:
-        # Preserve the failed shortcut. The ordinary menu is a separate
-        # observation from the same verified caret, never a retry for this gate.
-        if child.poll() is None:
-            try:
-                screenshot(mac, output / "raw-delimiter-f12-failed.png", title=TITLE)
-                observe_raw_refusal("menu", lambda: menu("Go to definition"), delimiter_caret)
-                screenshot(mac, output / "raw-delimiter-menu-refused.png", title=TITLE)
-            except (AssertionError, RuntimeError) as diagnostic:
-                print(f"Separate RAW menu diagnostic ended: {diagnostic}", flush=True)
-        raise
+    expected_caret = {"exactDraft": True, "rangeUtf16": [delimiter_caret, 0], "focused": True}
+    refusal = "This position has no exact authored script mapping."
+    assert raw_editor_state() == expected_caret
+    assert not belongs(refusal), "An earlier navigation result was still visible"
+    panel_key(mac, F12)
+    wait(lambda: belongs(refusal) and raw_editor_state() == expected_caret,
+         "F12 refusal at the focused interior RAW delimiter", child)
     screenshot(mac, output / "raw-delimiter-refused.png", title=TITLE)
     selected("", delimiter_caret, 0)
     assert (workspace / analysis.DOCUMENT).read_bytes() == DEPENDENCY.encode("utf-8")
