@@ -870,7 +870,7 @@ let read_retained_history ~env ~home ~reference ~principal:expected_principal ~g
           (not
              (P.Id.Server.equal initialized.server_id (P.Session_ref.server_id reference)))
           || (not (P.Id.Principal.equal initialized.principal.id expected_principal))
-          || not (P.Scope.Set.mem initialized.principal.scopes View_session_transcript)
+          || not (P.Principal.has_scope initialized.principal View_session_transcript)
         then Error (unavailable ())
         else (
           let history =

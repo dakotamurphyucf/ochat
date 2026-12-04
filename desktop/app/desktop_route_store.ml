@@ -54,7 +54,7 @@ let history_budget =
   |> Result.ok_or_failwith
 ;;
 
-let restore t ~env ~home =
+let restore (t : Checkpoint.t) ~env ~home =
   match t with
   | Sessions -> Sessions_route
   | Runtime_hosts -> Runtime_hosts_route
