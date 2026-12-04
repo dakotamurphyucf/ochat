@@ -1,6 +1,7 @@
 (executable
  (name session_controller_test)
  (modules session_controller_test)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
   core
   eio
@@ -46,8 +47,9 @@
 
 (rule
  (alias desktop-session-controller)
- (deps session_controller.expected)
+ (deps session_controller_test.exe session_controller.expected)
  (action
-  (progn
-   (with-stdout-to session_controller.output (run %{exe:session_controller_test.exe}))
-   (diff session_controller.expected session_controller.output))))
+  (no-infer
+   (progn
+    (with-stdout-to session_controller.output (run %{exe:session_controller_test.exe}))
+    (diff session_controller.expected session_controller.output)))))

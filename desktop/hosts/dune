@@ -1,5 +1,6 @@
 (library
  (name ochat_desktop_hosts)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
   core
   eio

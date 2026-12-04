@@ -158,6 +158,8 @@ CI routes desktop smoke and integrated profiles through the same producer. `pack
 
 Integrated desktop CI passes `--check-local-catalog` to the package producer. The same build checks local catalog authority, durable source pins and validation offline. Ordinary PR smoke qualifies the packaged app's loader, resources and shell workflow. When changing the catalog or controller, run `OCHAT_DESKTOP=true dune build @desktop/controller/test/desktop-local-catalog` in the repository toolchain. The package option is also available for a local smoke build.
 
+For the focused session-controller check, use `OCHAT_DESKTOP=true dune build @desktop/controller/test/desktop-session-controller`.
+
 Integrated qualification verifies the pinned SDK and helper receipt before launch. It requires `desktop/acceptance/session.py` and `authoring.py`. Each receives the same package archive and must return a passing receipt with the matching source revision and archive SHA-256. The session and authoring drivers receive `--embedded-cli` with the verified helper path and run with system Python and a system-only `PATH`. The integrated session driver also receives `--command-center --runtime-fixture` with the named-runtime helper path. Its receipt identifies the command-center workflow and records both helper digests. For a direct session drive, pass `--embedded-cli "$work/package/fixture/ochat"` to use that helper, or omit the option to use the checkout's local build.
 
 Draft pull requests skip native desktop qualification. On ordinary pull requests, verified prose-only edits to this README use the documentation checks. Changes to the app, its resources or its package pins select desktop smoke.
@@ -166,7 +168,7 @@ For focused Runtime hosts qualification, build the loopback fixture and run its 
 
 ```sh
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
-  dune build --build-dir _build --no-config --cache=disabled \
+  /usr/bin/env OCHAT_DESKTOP=true dune build --build-dir _build --no-config --cache=disabled \
   @desktop/hosts/test/desktop-hosts bin/main.exe
 node scripts/bootstrap-darwin.mjs exec "$work/bootstrap" -- \
   /usr/bin/python3 -B desktop/acceptance/runtime_hosts.py \

@@ -1,5 +1,6 @@
 (executable
  (name runtime_hosts_test)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
   core
   eio
