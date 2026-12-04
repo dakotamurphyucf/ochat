@@ -1,12 +1,14 @@
 """Private, bounded signed-in desktop input for installed Studio acceptance."""
 
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 import ctypes
+from enum import Enum
 import io
 import json
 from pathlib import Path
 import secrets
 import signal
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
@@ -114,37 +116,95 @@ def clipboard_custody(factory, marker, guard):
             board.close()
 
 
+class ImeStage(Enum):
+    FIXTURE_SETUP = "fixture-setup"
+    PROJECT_OPEN = "project-open"
+    PROJECT_CHECK = "project-check"
+    EDITOR_READY = "editor-ready"
+    SOURCE_READ = "source-read"
+    RECOVERY_PREPARE = "recovery-prepare"
+    SOURCE_SELECT = "source-select"
+    COMPLETION_OFFER = "completion-offer"
+    MARKED_TEXT = "marked-text"
+    MARKED_OWNERSHIP = "marked-ownership"
+    COMPOSITION_FINISH = "composition-finish"
+    COMPOSITION_DISMISS = "composition-dismiss"
+    EDITOR_RESTORE = "editor-restore"
+    SOURCE_RESTORE = "source-restore"
+    RECOVERY_CLEANUP = "recovery-cleanup"
+    SOURCE_CLOSE = "source-close"
+    SAVED_BYTES = "saved-bytes"
+    FIXTURE_QUIT = "fixture-quit"
+    FIXTURE_TEARDOWN = "fixture-teardown"
+
+
+class SourceRestoration(Enum):
+    NOT_NEEDED = "not-needed"
+    UNVERIFIED = "unverified"
+    VERIFIED = "verified"
+    FAILED = "failed"
+
+
+class ImeProgress:
+    def __init__(self):
+        self.failure = None
+        self.restoration = SourceRestoration.NOT_NEEDED
+
+    @contextmanager
+    def at(self, stage):
+        try:
+            yield
+        except BaseException:
+            if self.failure is None:
+                self.failure = stage
+            raise
+
+    def failure_message(self):
+        stage = self.failure or ImeStage.FIXTURE_SETUP
+        return f"IME_FAILED stage={stage.value} source-restoration={self.restoration.value}"
+
+
 @contextmanager
-def japanese_session(sources, output, guard, parent, mode):
-    original = {"selected": sources.selected(), "enabled": sources.enabled()}
-    if parent not in original["enabled"] or mode not in original["enabled"]:
-        raise RuntimeError("Installed Japanese Romaji/Hiragana input source is required.")
+def japanese_session(sources, output, guard, parent, mode, *, progress=None):
+    if progress is None:
+        progress = ImeProgress()
+    with progress.at(ImeStage.SOURCE_READ):
+        original = {"selected": sources.selected(), "enabled": sources.enabled()}
+        if parent not in original["enabled"] or mode not in original["enabled"]:
+            raise RuntimeError("Installed Japanese Romaji/Hiragana input source is required.")
     # A recovery file is private and exists before any settings change. Delete
     # it after exact readback; a failed recovery retains only its private files.
-    output.mkdir(mode=0o700)
-    recovery = output / "original.json"
-    with recovery.open("x") as handle:
-        json.dump(original, handle)
+    with progress.at(ImeStage.RECOVERY_PREPARE):
+        output.mkdir(mode=0o700)
+        recovery = output / "original.json"
+        with recovery.open("x") as handle:
+            json.dump(original, handle)
     try:
-        for source in (parent, mode):
-            if not original["enabled"][source]:
-                sources.checked(sources.enable, source)
-        sources.checked(sources.select, mode)
-        if sources.selected() != mode:
-            raise RuntimeError("Japanese input-source selection did not take effect.")
+        with progress.at(ImeStage.SOURCE_SELECT):
+            progress.restoration = SourceRestoration.UNVERIFIED
+            for source in (parent, mode):
+                if not original["enabled"][source]:
+                    sources.checked(sources.enable, source)
+            sources.checked(sources.select, mode)
+            if sources.selected() != mode:
+                raise RuntimeError("Japanese input-source selection did not take effect.")
         yield
     finally:
         with guard.defer():
-            try:
-                # The pinned helper verifies an independently re-enumerated readback.
-                # Its stdout and exception can contain personal source identifiers.
-                with redirect_stdout(io.StringIO()):
-                    sources.restore(original, output)
-            except Exception:
-                raise RuntimeError("Input-source restoration failed; inspect the private recovery record.") from None
-            (output / "restored.json").unlink()
-            recovery.unlink()
-            output.rmdir()
+            with progress.at(ImeStage.SOURCE_RESTORE):
+                try:
+                    # The pinned helper independently re-enumerates both selected and enabled sources.
+                    # Its stdout and exception can contain personal source identifiers.
+                    with redirect_stdout(io.StringIO()):
+                        sources.restore(original, output)
+                except Exception:
+                    progress.restoration = SourceRestoration.FAILED
+                    raise RuntimeError("Input-source restoration failed; inspect the private recovery record.") from None
+                progress.restoration = SourceRestoration.VERIFIED
+            with progress.at(ImeStage.RECOVERY_CLEANUP):
+                (output / "restored.json").unlink()
+                recovery.unlink()
+                output.rmdir()
 
 
 def clipboard_round_trip(mac, child, member, seed, marker, guard):
@@ -242,7 +302,7 @@ def ime_phase(binary, dimensions, cli, parent):
     """Check that native marked text retires a visible offer in an unrecorded app."""
     from mac_input_source import MODE, PARENT, Sources, foreground_keys
     import session
-    from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
+    from smoke import COMMAND, KEY_ESCAPE, find, wait
     import studio_analysis as analysis
     import studio_assistance as assistance
     import studio_completion_lease as lease
@@ -251,16 +311,22 @@ def ime_phase(binary, dimensions, cli, parent):
     from test_gallery_desktop_macos import panel_key
     from test_macos_text_selection import utf16
 
+    progress = ImeProgress()
+
     def edit(mac, child, _output, width, workspace, guard):
-        assistance.open_project(mac, child, width, workspace)
-        wait(lambda: find(mac, analysis.CHECKED_EMPTY), "the disposable checked project", child)
-        prefix = assistance.PREFIX
-        start = assistance.ENTRY.index("normalize")
-        offset = utf16(prefix[:start])
-        files.editor_text(mac, prefix)
-        probe = lease.Probe(mac, child)
-        probe.settle(prefix, offset, focus=True)
-        samples = Sources(mac)
+        with progress.at(ImeStage.PROJECT_OPEN):
+            assistance.open_project(mac, child, width, workspace)
+        with progress.at(ImeStage.PROJECT_CHECK):
+            wait(lambda: find(mac, analysis.CHECKED_EMPTY), "the disposable checked project", child)
+        with progress.at(ImeStage.EDITOR_READY):
+            prefix = assistance.PREFIX
+            start = assistance.ENTRY.index("normalize")
+            offset = utf16(prefix[:start])
+            files.editor_text(mac, prefix)
+            probe = lease.Probe(mac, child)
+            probe.settle(prefix, offset, focus=True)
+        with progress.at(ImeStage.SOURCE_READ):
+            samples = Sources(mac)
         post_key = mac.post_key
 
         def marked():
@@ -272,70 +338,91 @@ def ime_phase(binary, dimensions, cli, parent):
 
         try:
             name = "x".join(map(str, dimensions))
-            with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE):
-                foreground_keys(mac)
-                probe.present("normalize", menu=True)
+            with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE,
+                                  progress=progress):
+                with progress.at(ImeStage.COMPLETION_OFFER):
+                    foreground_keys(mac)
+                    probe.present("normalize", menu=True)
                 try:
-                    for key in (45, 34):
-                        guard.check()
-                        mac.key(key)
-                    wait(marked, "genuine native Japanese marked text", child, timeout=6)
-                    probe.dismissed()
-                    panel_key(mac, studio.SPACE, lease.CONTROL)
-                    assert marked() and samples.selected() == MODE
-                    probe.dismissed()
-                    panel_key(mac, studio.RETURN)
+                    with progress.at(ImeStage.MARKED_TEXT):
+                        for key in (45, 34):
+                            guard.check()
+                            mac.key(key)
+                        wait(marked, "genuine native Japanese marked text", child, timeout=6)
+                    with progress.at(ImeStage.MARKED_OWNERSHIP):
+                        probe.dismissed()
+                        panel_key(mac, studio.SPACE, lease.CONTROL)
+                        assert marked() and samples.selected() == MODE
+                        probe.dismissed()
+                    with progress.at(ImeStage.COMPOSITION_FINISH):
+                        panel_key(mac, studio.RETURN)
                 finally:
-                    with guard.defer():
+                    with guard.defer(), progress.at(ImeStage.COMPOSITION_DISMISS):
                         for _ in range(3):
                             panel_key(mac, KEY_ESCAPE)
-                committed = prefix[:start] + "に" + prefix[start:]
-                wait(lambda: source_equals(prefix) or source_equals(committed),
-                     "only an expected disposition of the synthetic marked text", child, timeout=5)
-                if source_equals(committed):
-                    panel_key(mac, studio.UNDO, COMMAND)
-                wait(lambda: source_equals(prefix), "the restored synthetic editor bytes", child)
-                probe.dismissed()
+                with progress.at(ImeStage.EDITOR_RESTORE):
+                    committed = prefix[:start] + "に" + prefix[start:]
+                    wait(lambda: source_equals(prefix) or source_equals(committed),
+                         "only an expected disposition of the synthetic marked text", child, timeout=5)
+                    if source_equals(committed):
+                        panel_key(mac, studio.UNDO, COMMAND)
+                    wait(lambda: source_equals(prefix), "the restored synthetic editor bytes", child)
+                    probe.dismissed()
         finally:
-            with guard.defer():
+            with guard.defer(), progress.at(ImeStage.SOURCE_CLOSE):
                 mac.post_key = post_key
                 samples.close()
-        assert (workspace / analysis.ENTRY).read_bytes() == assistance.ENTRY.encode()
+        with progress.at(ImeStage.SAVED_BYTES):
+            assert (workspace / analysis.ENTRY).read_bytes() == assistance.ENTRY.encode()
         return {"status": "marked text retained native ownership", "sourceRestored": True,
                 "visibleOfferRetired": True, "acceptedCompletionWhileMarked": False}
 
-    return _quiet_phase(binary, dimensions, cli, parent, "IME", assistance.fixture, edit)
+    return _quiet_phase(binary, dimensions, cli, parent, "IME", assistance.fixture, edit, progress=progress)
 
 
-def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit):
+def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, progress=None):
     import library
     import session
     from smoke import COMMAND, KEY_Q
     import studio_analysis as analysis
     from test_gallery_desktop_macos import panel_key
 
-    def finish(mac, child, _output):
-        panel_key(mac, KEY_Q, COMMAND)
-        deadline = monotonic() + 8
-        while child.poll() is None:
-            if session.enabled_button(mac, "Quit OChat"):
-                library.press(mac, child, "Quit OChat")
-                break
-            if monotonic() >= deadline:
-                raise RuntimeError("Disposable input app did not acknowledge Quit.")
-            sleep(.05)
+    def at(stage):
+        return progress.at(stage) if progress is not None else nullcontext()
 
-    with controlled_interrupts() as guard, ExitStack() as resources:
-        try:
-            temporary = resources.enter_context(TemporaryDirectory(dir=parent, prefix=".input-"))
-            endpoint, arrivals = resources.enter_context(session.serving())
-            result = analysis.drive(binary, Path(temporary) / "native", dimensions,
-                                    endpoint, arrivals, cli=cli, prepare_fixture=prepare,
-                                    exercise_studio=lambda *args: edit(*args, guard),
-                                    finish=finish, capture_evidence=False, cleanup=guard.defer)
-        except Exception:
+    def finish(mac, child, _output):
+        with at(ImeStage.FIXTURE_QUIT):
+            panel_key(mac, KEY_Q, COMMAND)
+            deadline = monotonic() + 8
+            while child.poll() is None:
+                if session.enabled_button(mac, "Quit OChat"):
+                    library.press(mac, child, "Quit OChat")
+                    break
+                if monotonic() >= deadline:
+                    raise RuntimeError("Disposable input app did not acknowledge Quit.")
+                sleep(.05)
+
+    try:
+        with controlled_interrupts() as guard, ExitStack() as resources:
+            try:
+                with at(ImeStage.FIXTURE_SETUP):
+                    temporary = resources.enter_context(TemporaryDirectory(dir=parent, prefix=".input-"))
+                    endpoint, arrivals = resources.enter_context(session.serving())
+                    result = analysis.drive(binary, Path(temporary) / "native", dimensions,
+                                            endpoint, arrivals, cli=cli, prepare_fixture=prepare,
+                                            exercise_studio=lambda *args: edit(*args, guard),
+                                            finish=finish, capture_evidence=False, cleanup=guard.defer)
+            finally:
+                with guard.defer(), at(ImeStage.FIXTURE_TEARDOWN):
+                    resources.close()
+            return result["native_interactions"]
+    except BaseException as error:
+        if progress is not None:
+            message = progress.failure_message()
+            if isinstance(error, SystemExit) and error.code in (129, 130, 143):
+                print(message, file=sys.stderr, flush=True)
+                raise SystemExit(error.code) from None
+            raise SystemExit(message) from None
+        if isinstance(error, Exception):
             raise RuntimeError(f"Disposable {name} exercise failed.") from None
-        finally:
-            with guard.defer():
-                resources.close()
-        return result["native_interactions"]
+        raise
