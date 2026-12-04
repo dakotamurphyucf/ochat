@@ -565,6 +565,13 @@ let verify_independent_repl ~env ~root ~clock host =
              && Option.is_none (Repl.Snapshot.instance (Repl.snapshot repl)))
             "A stale selection admitted REPL Create";
           repl_action repl (Create selection);
+          if not testing
+          then (
+            let next = prepare_saved ~env ~root binding in
+            F.require
+              (not (Run_capture.equal capture next))
+              "Live REPL prevented verification of a new saved capture";
+            Run_capture.close next |> F.ok);
           repl_action repl (Submit { instance = repl_instance repl; source = "21 + 21" });
           let transcript = Repl.Snapshot.transcript (Repl.snapshot repl) in
           F.require
@@ -582,6 +589,7 @@ let verify_publication_custody ~env ~root ~clock host =
   let module A = Agent_client.Authoring in
   let module C = Agent_client.Connection in
   let module Inbox = Gpuio_eio.Inbox in
+  let module Console = Studio_repl_access in
   let module W = P.Developer_repl_wire in
   let drop = ref false in
   let drop_testing_capabilities = ref false in
@@ -711,7 +719,48 @@ let verify_publication_custody ~env ~root ~clock host =
               in
               let connection = Services.connection binding in
               let repl = Services.repl binding |> Option.value_exn in
-              repl_action repl (Create (repl_selection capture));
+              let console = Console.create () in
+              let selected () = Owner.execution_capture owner ~approval_epoch in
+              let projection services =
+                { Console.scope
+                ; services
+                ; current =
+                    (fun () ->
+                      Option.exists (selected ()) ~f:(fun (current, _) ->
+                        phys_equal services current))
+                ; verify = (fun () -> Runtime.verify runtime)
+                }
+              in
+              let origin =
+                { Console.resolve =
+                    (fun () ->
+                      Option.map (selected ()) ~f:(fun (services, _) ->
+                        projection services))
+                ; can_reconnect =
+                    (fun () -> Owner.can_open_published owner ~approval_epoch)
+                ; reconnect =
+                    (fun () -> Owner.open_published owner ~approval_epoch ~current)
+                }
+              in
+              let console_action action =
+                let selected =
+                  Option.map (selected ()) ~f:(fun (services, capture) ->
+                    { Console.binding = projection services
+                    ; origin
+                    ; capture = Some capture
+                    ; capture_reason = ""
+                    ; verify_capture = (fun () -> Ok ())
+                    })
+                  |> Result.of_option ~error:"No authorized published capture"
+                in
+                Console.access console ~selected
+                |> Result.ok_or_failwith
+                |> fun access -> Console.Access.perform access action
+              in
+              let apply action =
+                ignore (console_action action |> F.ok : Repl.acknowledgement)
+              in
+              apply (Create (repl_selection capture));
               F.require
                 (Run_capture.Summary.equal
                    summary
@@ -832,9 +881,9 @@ let verify_publication_custody ~env ~root ~clock host =
                 "The newer bundle could not open after the older Testing operation \
                  settled";
               F.require
-                (Result.is_error (Repl.perform repl (Create (repl_selection newer))))
+                (Result.is_error (console_action (Create (repl_selection newer))))
                 "Selecting B allowed its Create while the original console was live";
-              repl_action repl (Reset (repl_instance repl));
+              apply (Reset (repl_instance repl));
               let reset = Repl.Instance.wire (repl_instance repl) in
               F.require
                 (W.Wire_id.Instance.equal
@@ -848,14 +897,14 @@ let verify_publication_custody ~env ~root ~clock host =
                       (W.View.capture_fingerprint original_repl)
                       (W.View.capture_fingerprint reset))
                 "Reset on selection B did not retain the original A console and capture";
-              repl_action repl (Close (repl_instance repl));
-              repl_action repl (Create (repl_selection newer));
+              apply (Close (repl_instance repl));
+              apply (Create (repl_selection newer));
               F.require
                 (Run_capture.Summary.equal
                    (Run_capture.summary newer)
                    (Repl.Instance.captured (repl_instance repl)))
                 "Explicit Close did not allow Create on selected B";
-              repl_action repl (Close (repl_instance repl));
+              apply (Close (repl_instance repl));
               printf
                 "OCH-872 verified same-receipt service repair and A-console continuity \
                  across B\n\

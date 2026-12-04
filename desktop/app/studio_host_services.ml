@@ -63,7 +63,7 @@ let owns_repl t = Option.exists t.retained_repl ~f:Repl.owns_console
 
 let can_prepare t =
   Option.exists (testing t) ~f:Studio_saved_project.can_prepare
-  || Option.exists (repl t) ~f:Repl.can_create
+  || Option.exists (repl t) ~f:Repl.authorized
 ;;
 
 let testing_blocks_replacement t =
