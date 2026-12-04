@@ -274,6 +274,7 @@ let hover_probe scope ~path ~baseline =
     "(* é *)\r\n\
      let render_signature : {mode: [`Pass | `Review(string)]; request: {context: json; \
      title: string}} -> string = fun input -> input.request.title\r\n\
+     let preview_signature = render_signature\r\n\
      let main input = Task.pure(`String(Helpers.normalize(`String(\"😀\"))))\r\n"
   in
   let draft ~contents ~editor_revision =
@@ -309,7 +310,11 @@ let hover_probe scope ~path ~baseline =
         Assistance.hover_at checked ~scan ~lexical ~byte_offset |> get |> Option.value_exn
       in
       let environment = Assistance.environment checked in
-      let long_byte = String.substr_index_exn contents ~pattern:"render_signature" + 4 in
+      let long_byte =
+        String.substr_index_exn contents ~pattern:"= render_signature"
+        + String.length "= "
+        + 4
+      in
       let long_display, long_occurrence =
         Assistance.hover_at checked ~scan ~lexical ~byte_offset:long_byte
         |> get

@@ -27,7 +27,8 @@ SIGNATURE_INPUT = "{mode: [`Pass | `Review(string)]; request: {context: json; ti
 LONG_SIGNATURE = f"fun({SIGNATURE_INPUT}) -> string"
 HELPERS = ("let fallback : json -> string = fun input -> Json.stringify(input)\n"
            "let normalize : json -> string = fun input -> Json.stringify(input)\n"
-           f"let render_signature : {SIGNATURE_INPUT} -> string = fun input -> input.request.title\n")
+           f"let render_signature : {SIGNATURE_INPUT} -> string = fun input -> input.request.title\n"
+           "let preview_signature = render_signature\n")
 DEPENDENCY = analysis.EXACT_DOCUMENT.replace(
     "let main input = Task.pure(missing)",
     'let decode thing = thing\r\nlet main input = Task.pure(`String(decode("ready")))')
@@ -297,7 +298,7 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     selected("normalize", utf16(HELPERS[:HELPERS.index("normalize")]), len("normalize"))
     screenshot(mac, output / "definition.png", title=TITLE)
     long_label = LONG_SIGNATURE + "\nChecked · review"
-    long_caret = utf16(HELPERS[:HELPERS.index("render_signature")]) + 4
+    long_caret = utf16(HELPERS[:HELPERS.rindex("render_signature") + 4])
     caret(long_caret)
     long_point = point_at(long_caret)
     require_pointer_owner(mac, child.pid, long_point)
