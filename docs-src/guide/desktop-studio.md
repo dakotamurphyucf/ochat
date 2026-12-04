@@ -42,6 +42,10 @@ draft, suggestions may be marked **Provisional** or **Syntax only**.
 After editing the draft or switching Project, environment or runtime, open
 completions again for the new context.
 
+If you scroll the caret offscreen while the editor stays focused, use the same
+shortcut or Assistance menu. The list opens along the top edge of the editor
+when the visible editor has room for a complete suggestion.
+
 Pause the pointer over a checked ChatML symbol to see its type. The hover
 card wraps long signatures, colors the parts of the type, and names the
 environment used to check it. For the keyboard equivalent, place the caret
