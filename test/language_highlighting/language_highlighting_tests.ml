@@ -1041,3 +1041,52 @@ let%expect_test "cursor official tag scope agrees with strict lexer tokens" =
     "<unknown>" "doc" => true
     |}]
 ;;
+
+let%test_unit "Markdown guidance and template markup keep exact authored byte slices" =
+  let open Language_highlighting.Markdown_tokens in
+  let text =
+    "---\r\nname: release-review\r\ndescription: Review é🌿 evidence.\r\n---\r\n"
+    ^ "# Review handoff checklist\r\n\r\n"
+    ^ "1. Use `dune runtest` and [`Prompt_factory`](../factory_(old).doc.md).\r\n"
+    ^ "---\r\n\r\n```ocaml\r\nlet name = \"é🌿\"\r\n```\r\n"
+  in
+  let collected = ref [] in
+  iter text ~max_bytes:1024 ~max_tokens:16 ~f:(fun role ~start ~stop ->
+    collected := (role, String.sub text ~pos:start ~len:(stop - start)) :: !collected);
+  assert (
+    [%equal: (role * string) list]
+      (List.rev !collected)
+      [ Front_matter, "---"
+      ; Metadata_key, "name"
+      ; Metadata_value, "release-review"
+      ; Metadata_key, "description"
+      ; Metadata_value, "Review é🌿 evidence."
+      ; Front_matter, "---"
+      ; Heading, "# Review handoff checklist"
+      ; List_marker, "1."
+      ; Inline_code, "`dune runtest`"
+      ; Link, "[`Prompt_factory`](../factory_(old).doc.md)"
+      ; Fence, "```ocaml"
+      ; Code_block, "let name = \"é🌿\"\r\n"
+      ; Fence, "```"
+      ])
+;;
+
+let%test_unit
+    "malformed Markdown drafts stay editable and the byte and token limits are strict"
+  =
+  let open Language_highlighting.Markdown_tokens in
+  let text = "- Use `name`\r\n~~~chatml\r\nlet incomplete = \"é🌿\r\n" in
+  let check max_bytes max_tokens expected =
+    let spans = ref [] in
+    iter text ~max_bytes ~max_tokens ~f:(fun _ ~start ~stop ->
+      spans := (start, stop) :: !spans);
+    assert ([%equal: (int * int) list] (List.rev !spans) expected)
+  in
+  check 0 3 [];
+  check 13 3 [];
+  check 14 3 [ 0, 1; 6, 12 ];
+  check 27 2 [ 0, 1; 6, 12 ];
+  check 43 4 [ 0, 1; 6, 12; 14, 23 ];
+  check 100 4 [ 0, 1; 6, 12; 14, 23; 25, String.length text ]
+;;
