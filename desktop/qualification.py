@@ -25,6 +25,7 @@ BUNDLE = "OChat.app"
 BINARY = f"{BUNDLE}/Contents/MacOS/ochat-desktop"
 TARGET = "desktop/app/ochat_desktop.exe"
 LOCAL_CATALOG_CHECK = "@desktop/controller/test/desktop-local-catalog"
+STUDIO_SOURCE_KIND_CHECK = "@desktop/studio/runtest-studio_source_kind"
 FIXTURE_TARGET = "bin/main.exe"
 FIXTURE_CLI = "fixture/ochat"
 SESSION_FIXTURE_TARGET = "desktop/hosts/test/runtime_hosts_test.exe"
@@ -167,7 +168,9 @@ def package(output, prefix, expected_bridge, build_dir, jobs=2, *, profile="smok
         resolved = Path(run("ocamlfind", "query", library, env=env, capture=True).strip())
         if not resolved.resolve().is_relative_to(prefix):
             raise ValueError(f"{library} must resolve inside the exact GPUIO prefix")
-    targets = (TARGET, FIXTURE_TARGET, SESSION_FIXTURE_TARGET) if integrated else (TARGET,)
+    targets = (TARGET,)
+    if integrated:
+        targets += (FIXTURE_TARGET, SESSION_FIXTURE_TARGET, STUDIO_SOURCE_KIND_CHECK)
     if check_local_catalog:
         targets += (LOCAL_CATALOG_CHECK,)
     run("dune", "build", "--build-dir", build_dir, "--no-config", "--cache=disabled", "-j", str(jobs),

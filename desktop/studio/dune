@@ -145,6 +145,7 @@
 
 (library
  (name studio_source_kind)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (modules studio_source_kind)
  (libraries core ochat.bundled_textmate)
  (inline_tests)
