@@ -61,13 +61,13 @@ let wire_role : Display.Role.t -> Lexical.Role.t = function
   | Punctuation -> Punctuation
 ;;
 
-let scan_chat_source id ~expected_digest ~contents =
+let scan_chat_source syntax id ~expected_digest ~contents =
   let path = Chatml_source.Id.relative_path id in
   let max_bytes = Native.Limits.max_source_bytes in
   let open Option.Let_syntax in
   let%bind snapshot =
-    if String.is_suffix path ~suffix:".chatmd"
-    then (
+    match syntax with
+    | `Chatmd ->
       let%bind input =
         Chatmd_parser_input.create
           ~role:Root
@@ -87,10 +87,8 @@ let scan_chat_source id ~expected_digest ~contents =
           ()
       in
       Display.scan_chatmd input ~view:Authored ~limits:preview_limits ~checkpoint:ignore
-      |> Result.ok)
-    else if
-      String.is_suffix path ~suffix:".chatml" || String.is_suffix path ~suffix:".chatmli"
-    then (
+      |> Result.ok
+    | `Chatml ->
       let%bind source =
         Chatml_source.create
           id
@@ -100,8 +98,7 @@ let scan_chat_source id ~expected_digest ~contents =
           ~checkpoint:ignore
         |> Result.ok
       in
-      Display.scan_chatml source ~limits:preview_limits ~checkpoint:ignore |> Result.ok)
-    else None
+      Display.scan_chatml source ~limits:preview_limits ~checkpoint:ignore |> Result.ok
   in
   (* The lexical layer uses byte offsets. The editor additionally requires a
      Unicode scalar boundary and treats CRLF as one cursor step. *)
@@ -132,18 +129,14 @@ let scan_chat_source id ~expected_digest ~contents =
 ;;
 
 let scan id ~expected_digest ~contents =
-  let path = Chatml_source.Id.relative_path id in
-  if
-    String.is_suffix path ~suffix:".json"
-    || String.is_suffix path ~suffix:".jsonl"
-    || String.is_suffix path ~suffix:".ndjson"
-    || String.equal (Filename.basename path) "authoring.lock"
-  then Config_preview.json ~expected_digest ~contents
-  else if String.is_suffix path ~suffix:".sexp"
-  then Config_preview.sexp ~expected_digest ~contents
-  else if String.is_suffix path ~suffix:".md"
-  then Config_preview.markdown ~expected_digest ~contents
-  else scan_chat_source id ~expected_digest ~contents
+  let member = Chatml_source.Id.relative_path id in
+  match Studio_source_kind.of_source ~member ~text:contents with
+  | Chatmd -> scan_chat_source `Chatmd id ~expected_digest ~contents
+  | Chatml | Chatmli -> scan_chat_source `Chatml id ~expected_digest ~contents
+  | Json | Project_json | Json_lines -> Config_preview.json ~expected_digest ~contents
+  | Sexp -> Config_preview.sexp ~expected_digest ~contents
+  | Markdown -> Config_preview.markdown ~expected_digest ~contents
+  | Plain_text -> None
 ;;
 
 let markdown_text = Config_preview.markdown_text
