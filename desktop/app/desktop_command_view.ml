@@ -33,6 +33,7 @@ let icon : Commands.Id.t -> Resources.Icon.t = function
   | Skills -> Inspector_layers
   | Recovery -> Inspector_history
   | Source -> File_text
+  | Testing -> Flask_conical
   | Continue -> Arrow_right
   | Cancel -> Circle_minus
   | _ -> Terminal
@@ -146,6 +147,36 @@ let is_selected : Commands.Id.t -> bool = function
   | Work -> false
 ;;
 
+let launcher_row ~resources ~namespace (row : Commands.Row.t) ~invoke =
+  let name = Commands.Id.name row.metadata.id in
+  let id = Command.Id.of_string (namespace ^ name) |> Or_error.ok_exn in
+  let description = Option.value (reason row) ~default:row.metadata.help in
+  { Workbench.id
+  ; label = row.metadata.title ^ ". " ^ description
+  ; keywords = row.metadata.help :: name :: row.metadata.aliases
+  ; content = row_content ~resources ~alias:false row
+  ; enabled = Option.is_none (reason row)
+  ; invoke
+  }
+;;
+
+let testing_row =
+  let context =
+    Commands.Context.create
+      ~epoch:(Commands.Epoch.create ())
+      ~initialized_as:None
+      ~selection:None
+  in
+  Commands.help context ~surface:Launcher
+  |> List.find ~f:(fun (row : Commands.Row.t) ->
+    Commands.Id.equal row.metadata.id Testing)
+;;
+
+let testing_launcher ~resources ~invoke =
+  Option.map testing_row ~f:(fun row ->
+    launcher_row ~resources ~namespace:"ochat.studio." row ~invoke)
+;;
+
 let launcher mounted ~find_editor ~resources ~close_inspector =
   let context = Mounted.command_context mounted in
   Commands.help context ~surface:Launcher
@@ -153,31 +184,21 @@ let launcher mounted ~find_editor ~resources ~close_inspector =
     let command = row.metadata.id in
     if is_selected command
     then (
-      let name = Commands.Id.name command in
-      let id = Command.Id.of_string ("ochat.conversation." ^ name) |> Or_error.ok_exn in
       let invocation = Commands.select context ~surface:Launcher command () in
       let reject = Mounted.command_notice mounted in
-      let description = Option.value (reason row) ~default:row.metadata.help in
       Some
-        { Workbench.id
-        ; label = row.metadata.title ^ ". " ^ description
-        ; keywords = row.metadata.help :: name :: row.metadata.aliases
-        ; content = row_content ~resources ~alias:false row
-        ; enabled = Option.is_none (reason row)
-        ; invoke =
-            (fun () ->
-              match invocation with
-              | Error error -> reject (Commands.Error.message error)
-              | Ok invocation ->
-                activate
-                  mounted
-                  invocation
-                  ~find_editor
-                  ~close_inspector
-                  ~from_draft:false
-                  ~accept:(fun () -> Effect.Ignore)
-                  ~reject)
-        })
+        (launcher_row ~resources ~namespace:"ochat.conversation." row ~invoke:(fun () ->
+           match invocation with
+           | Error error -> reject (Commands.Error.message error)
+           | Ok invocation ->
+             activate
+               mounted
+               invocation
+               ~find_editor
+               ~close_inspector
+               ~from_draft:false
+               ~accept:(fun () -> Effect.Ignore)
+               ~reject)))
     else None)
 ;;
 

@@ -24,3 +24,10 @@ val launcher
   -> resources:Resources.registered
   -> close_inspector:bool
   -> Workbench.launcher_action list
+
+(** The shared, host-independent Studio Testing command. Its invocation opens
+    the panel; the shell owns the guarded destination. *)
+val testing_launcher
+  :  resources:Resources.registered
+  -> invoke:(unit -> Workbench.action)
+  -> Workbench.launcher_action option
