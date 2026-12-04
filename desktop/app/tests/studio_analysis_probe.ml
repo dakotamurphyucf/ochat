@@ -269,7 +269,16 @@ let hover_probe scope ~path ~baseline =
       let literal_offset = String.substr_index_exn contents ~pattern:"😀" in
       let expected =
         match Assistance.type_at checked ~byte_offset:literal_offset |> get with
-        | Some (Selected display) -> display
+        | Some (Selected display) ->
+          let text = Assistance.Query.Display.text display in
+          if not (String.equal text "string")
+          then
+            failwithf
+              "Expected a checked string at literal byte %d, got %S"
+              literal_offset
+              text
+              ();
+          display
         | _ -> failwith "Expected checked information at the Unicode literal"
       in
       let verify_literal ~lexical =
