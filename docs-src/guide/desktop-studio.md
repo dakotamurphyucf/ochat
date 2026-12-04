@@ -7,6 +7,15 @@ inspector** → **Details** → **Open Agent Studio** to work on its source.
 authorized on that runtime. A local Developer policy or a named runtime's
 account grants determine which source and execution actions are available.
 
+Open files in **Explorer**. The source editor accepts UTF-8 text without NUL
+bytes, up to 256 KiB per file. Use it to read and edit admitted Project
+manifests, configuration, and instructions such as `AGENTS.md` and `SKILL.md`.
+Studio also highlights common source languages, including OCaml, Python,
+JavaScript, TypeScript and Rust. Large or dense files within the editor limit
+can have colors only at the beginning. Checked diagnostics and navigation
+depend on the selected ChatMD script or ChatML Project and the runtime's
+current authoring access.
+
 ## Inspect a ChatMD script
 
 Open the editable ChatMD working copy. Use **Assistance** → **Select ChatMD

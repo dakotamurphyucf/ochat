@@ -1,11 +1,10 @@
 # OChat Desktop
 
-Use the provisioned OChat application on an Apple Silicon Mac. A fresh
-launch of `OChat.app` opens **Sessions**. Reopening a window while the app is
-still running returns to the last view. Choose **Sessions** in the sidebar
-at any time. You can run a conversation on **This Mac** or use an account on a
-named runtime. The runtime you choose owns the session, its provider settings
-and its tool permissions.
+Use the provisioned OChat application on an Apple Silicon Mac. On first launch,
+`OChat.app` opens **Sessions**. Choose **Sessions** in the sidebar at any time.
+You can run a conversation on **This Mac** or use an account on a named runtime.
+The runtime you choose owns the session, its provider settings and its tool
+permissions.
 
 ## Start a conversation on This Mac
 
@@ -35,7 +34,8 @@ issued. Review the server identity and authenticated account before confirming.
 Plain HTTP is for literal loopback addresses such as `127.0.0.1` or `[::1]`.
 A local Unix socket is also supported.
 
-Choose **Browse sessions** or select the paired runtime in **Sessions**.
+Choose **Browse sessions** on the selected runtime to open its catalog, or
+select the paired runtime in **Sessions**.
 Create a session using a workspace and definition from that runtime's catalog.
 A read-only attachment lets you inspect authorized history. Sending uses a
 writable attachment with the host's current grant. If disconnected, use
@@ -46,14 +46,28 @@ Work that runtime owns can continue.
 See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 [HTTP transport](../agent-server/transports/http.md).
 
-## Return to a session or adopt source edits
+## Find and return to a session
 
 To continue a conversation, open its row in **Sessions** under the same
 runtime and account. Use **Start** for a stopped session when the app offers it.
-Press **⌘K** for session commands or use **Find** to locate saved messages.
+Press **⌘K** for commands or type words from an earlier message. Use the arrow
+keys and Return to open the matching passage. Escape returns to your draft and
+its selection. In a conversation, **Find** searches that conversation alone.
+Use **Back** to return to your previous Library scope, search and page.
 **Organize** groups sessions into projects and collections
 without changing their execution workspace. The row's **Manage session** panel
 offers **Export text** and archive or restore actions where permitted.
+
+Reopening a window while OChat is still running returns to the last view. After
+Quit, OChat can reopen **Sessions**, **Runtime hosts** or the **Agent Studio**
+shell. An eligible last conversation on **This Mac** opens recent saved
+history in read-only mode. Choose **Connect This Mac** to return to the live
+conversation. For a named runtime, use **Reconnect** in **Previous conversation**
+to verify the original pairing and reopen that session. If OChat cannot
+verify access, choose a destination from **Sessions**. Opening saved history
+starts no turn.
+
+## Adopt source edits in an existing session
 
 An existing conversation keeps its pinned agent revision while you edit or
 publish source in Studio. To adopt an updated revision that the runtime has
@@ -108,12 +122,18 @@ and expiry stop future reads.
   runtime offers an authored worker, **New run** → **Fresh session** lets you
   review the worker and its captured revision before starting. Use **Open child
   Run** after admission to inspect the child separately.
+  If a managed Run's admission reply is interrupted, reconnect the original
+  runtime. Use **Check receipt** in **Runs**, or on the selected host in
+  **Runtime hosts** when offered. It checks the original request without
+  starting another Run. A committed receipt confirms admission. Open the Run
+  itself to inspect its current state.
 - **Goals** → **Create goal** records an objective, success criteria and a turn
   budget. **Save goal** leaves it held. Use **Start goal work** to begin, then
   **View goal run** to see its exact receipt. [Goal lifecycle](chatml-authoring-goals.md)
 - **Schedules** → **Create schedule** can send input to an existing session or
   start an authored worker. Choose an interval or a calendar rule. For a calendar,
   review the time zone, daylight-saving behavior and missed-occurrence policy.
+  Fixed intervals use minutes by default. Enter `45000 ms` for 45 seconds.
   Choose **Save paused**, review the definition and use **Resume** when ready.
   **Occurrence details** shows retained attempts, including missed and failed
   occurrences. Stopping the controller pauses future occurrences. If an owned
