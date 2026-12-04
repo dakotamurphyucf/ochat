@@ -117,7 +117,7 @@ def clipboard_custody(factory, marker, guard):
 
 
 class ImeStage(Enum):
-    FIXTURE_SETUP = "fixture-setup"
+    FIXTURE_RUN = "fixture-run"
     PROJECT_OPEN = "project-open"
     PROJECT_CHECK = "project-check"
     EDITOR_READY = "editor-ready"
@@ -160,7 +160,7 @@ class ImeProgress:
             raise
 
     def failure_message(self):
-        stage = self.failure or ImeStage.FIXTURE_SETUP
+        stage = self.failure or ImeStage.FIXTURE_RUN
         return f"IME_FAILED stage={stage.value} source-restoration={self.restoration.value}"
 
 
@@ -405,7 +405,7 @@ def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, progre
     try:
         with controlled_interrupts() as guard, ExitStack() as resources:
             try:
-                with at(ImeStage.FIXTURE_SETUP):
+                with at(ImeStage.FIXTURE_RUN):
                     temporary = resources.enter_context(TemporaryDirectory(dir=parent, prefix=".input-"))
                     endpoint, arrivals = resources.enter_context(session.serving())
                     result = analysis.drive(binary, Path(temporary) / "native", dimensions,
