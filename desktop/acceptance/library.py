@@ -698,10 +698,38 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
         press(mac, child, f"Manage {RENAMED_SECOND}")
         session.wait(lambda: session.field_equals(mac, "Tags", "AXTextField", TAG),
                      "read back the revised tag", child)
+
+        def wait_managed_lifecycle(state, action, unavailable):
+            def observed():
+                with session.retained(mac, mac.find(session.TITLE, "Manage session", "AXWindow")) as sheet:
+                    if not sheet:
+                        return False
+                    nodes = mac.children(sheet)
+                    try:
+                        facts, actions = set(), set()
+                        for node in nodes:
+                            role = mac.text(node, "AXRole")
+                            label = mac.text(node, "AXTitle")
+                            if role == "AXStaticText":
+                                facts.add(label)
+                            elif role == "AXButton" and label in (action, unavailable) and session.enabled(mac, node):
+                                actions.add(label)
+                        return {RENAMED_SECOND, "Attached", state, "Idle"} <= facts and actions == {action}
+                    finally:
+                        for node in nodes:
+                            mac.release(node)
+
+            session.wait(observed, f"the renamed attached session is {state.lower()} with {action}", child)
+
+        # This session was created for draft isolation and has never run a turn.
+        wait_managed_lifecycle("Stopped", "Start session", "Stop session")
+        reveal_control(mac, child, "Start session")
+        pointer_press(mac, child, "Start session")
+        wait_managed_lifecycle("Running", "Stop session", "Start session")
         reveal_control(mac, child, "Stop session")
-        press(mac, child, "Stop session")
-        session.wait(lambda: session.enabled_button(mac, "Start session"),
-                     "real retained stopped owner", child)
+        pointer_press(mac, child, "Stop session")
+        wait_managed_lifecycle("Stopped", "Start session", "Stop session")
+        screenshot(mac, run_dir / "renamed-session-stopped.png", title=session.TITLE)
         close_settings(mac, child, RENAMED_SECOND)
         qualify_archive(mac, child, run_dir, RENAMED_SECOND)
         assert arrivals.empty()
@@ -710,7 +738,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
         return {"size": list(dimensions), "measuredWindow": measured, "crossWorkspaceCollection": True,
                 "recentSessionDisclosure": True, "restoredQueryAndDraft": True, "exactCanonicalHit": True,
                 "distinctLibraryHistoryEntries": True, "providerCalls": 1,
-                "revisionedNameAndTag": True, "backgroundQuitGuard": True,
+                "revisionedNameAndTag": True, "backgroundQuitGuard": True, "managedStartAndStop": True,
                 "loadedArchiveRestoreResume": True, "retainedArchiveRestore": True,
                 "sheetPointerActionsAndFocus": True}
     except Exception:
