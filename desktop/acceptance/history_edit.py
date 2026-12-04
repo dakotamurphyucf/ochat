@@ -71,8 +71,7 @@ def qualify(mac, child, arrivals, run_dir):
     press(mac, child, edit)
     session.set_field(mac, "Saved message text", "AXTextArea", updated)
     press(mac, child, "Save edit")
-    session.wait(lambda: session.enabled_button(mac, "Continue saved history")
-                 and session.transcript_contains(mac, "Revised instruction")
+    session.wait(lambda: session.transcript_contains(mac, "Revised instruction")
                  and session.transcript_contains(mac, "Earlier answer stays.")
                  and not session.transcript_contains(mac, suffix)
                  and not session.transcript_contains(mac, target)
@@ -81,6 +80,7 @@ def qualify(mac, child, arrivals, run_dir):
                  "save-only canonical readback with the earlier prefix and original draft", child)
     assert arrivals.empty()
     screenshot(mac, run_dir / "saved-history.png", title=session.TITLE)
+    session.scroll_to_history_controls(mac, child, "Continue saved history")
     press(mac, child, "Continue saved history")
     stream = session.await_request(arrivals, child)
     try:
