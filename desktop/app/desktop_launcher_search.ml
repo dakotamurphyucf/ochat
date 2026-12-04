@@ -1,0 +1,184 @@
+open! Core
+open Ochat_desktop_ui
+open Gpuio
+module Snapshot = Command_palette.Snapshot
+module Scope = Gpuio_eio.Scope
+module Authority = Library_service.Scope
+module Results = Launcher_search_results
+module P = Agent_protocol
+module Cont = Bonsai.Cont
+module Effect = Bonsai.Effect
+
+type request =
+  { serial : int
+  ; activation : int
+  ; route : Workbench.Route.t
+  ; snapshot : Snapshot.t
+  ; catalog : Desktop_launcher_origin.t
+  ; term : P.Search_term.t
+  }
+
+let line ~size ~weight ~tone value =
+  let properties = Desktop_theme.text_style ~size ~weight ~tone in
+  View.text
+    ~style:
+      (Style.create_exn
+         (properties
+          @ [ Min_width (Length.px_exn 0.); White_space No_wrap; Text_overflow Ellipsis ]
+         ))
+    value
+;;
+
+let row ~resources request index ~label ~title ~detail ~icon ~invoke =
+  let px = Length.px_exn in
+  let style = Style.create_exn in
+  let content =
+    View.row
+      ~style:
+        (style
+           [ Align_items Center
+           ; Gap (px 13.)
+           ; Width (Length.percent_exn 100.)
+           ; Min_width (px 0.)
+           ])
+      [ Resources.icon resources icon ~size:15. ~color:(Desktop_theme.color Accent) ()
+      ; View.column
+          ~style:(style [ Grow 1.; Gap (px 2.); Min_width (px 0.); Overflow_x Hidden ])
+          [ line ~size:14. ~weight:630 ~tone:Primary title
+          ; line ~size:11.5 ~weight:450 ~tone:Muted detail
+          ]
+      ; Desktop_theme.text ~size:11. ~tone:Secondary "↵"
+      ]
+  in
+  { Workbench.id =
+      Command.Id.of_string (sprintf "ochat.search.%d.%d" request.serial index)
+      |> Or_error.ok_exn
+  ; label
+  ; keywords = []
+  ; content
+  ; enabled = true
+  ; invoke
+  }
+;;
+
+let component ~window ~clock ~changes ~capture ~open_admitted graph =
+  let tasks = Gpuio_eio.App.Window.scope window in
+  let serial = ref 0 in
+  let activation = ref 0 in
+  let running = ref None in
+  let results = Cont.Expert.Var.create None in
+  let retire () =
+    incr serial;
+    Option.iter !running ~f:Scope.Task.cancel;
+    running := None;
+    Cont.Expert.Var.set results None
+  in
+  let current request =
+    Int.equal request.serial !serial && Authority.is_current request.catalog.authority
+  in
+  let search route snapshot =
+    let open Option.Let_syntax in
+    let%bind snapshot = Option.filter snapshot ~f:(fun s -> not (Snapshot.composing s)) in
+    let%bind term =
+      P.Search_term.create (String.strip (Snapshot.query snapshot)) |> Result.ok
+    in
+    let%map catalog = capture route in
+    let request =
+      { serial = !serial; activation = !activation; route; snapshot; catalog; term }
+    in
+    let f () =
+      Eio.Time.sleep clock 0.10;
+      let page = Results.read catalog.authority catalog.query ~term in
+      Authority.publish catalog.authority (fun () ->
+        if current request then Cont.Expert.Var.set results (Some (request, page)))
+    in
+    running := Scope.start tasks ~f ~on_result:(fun _ -> Effect.Ignore) |> Result.ok
+  in
+  let observe route snapshot =
+    Effect.of_thunk (fun () ->
+      if Option.is_some snapshot then incr activation;
+      retire ();
+      ignore (search route snapshot : unit option))
+  in
+  Cont.Edge.lifecycle ~on_deactivate:(Cont.return (Effect.of_thunk retire)) graph;
+  let open Cont.Let_syntax in
+  let%arr page = Cont.Expert.Var.value results
+  and _state = changes in
+  let rows ~resources (context : Workbench.context) snapshot =
+    match page with
+    | Some (request, page)
+      when current request
+           && Workbench.Route.equal request.route context.route
+           && Snapshot.same_query request.snapshot snapshot ->
+      (* A selected native command dismisses the picker. Once invoked its
+         original route and catalog own admission, independently of popup state. *)
+      let still_selected () =
+        Int.equal request.activation !activation
+        && Authority.is_current request.catalog.authority
+      in
+      let more () =
+        if still_selected ()
+        then request.catalog.more request.term context
+        else Effect.Ignore
+      in
+      let open_item item () =
+        if not (still_selected ())
+        then Effect.Ignore
+        else
+          Effect.of_thunk (fun () ->
+            let failed _ = more () in
+            let on_result = function
+              | Ok (Ok (admission, anchor)) when still_selected () ->
+                open_admitted
+                  admission
+                  anchor
+                  ~still_selected
+                  ~failed
+                  ~navigate:context.navigate
+              | _ -> more ()
+            in
+            match
+              Scope.start
+                tasks
+                ~f:(fun () -> Results.admit item ~still_current:still_selected)
+                ~on_result
+            with
+            | Ok _ -> ()
+            | Error _ -> ())
+      in
+      let items, broader =
+        match page with
+        | Ok page ->
+          page.Results.items, Option.some_if page.more "See all results in Library"
+        | Error _ -> [], Some "Retry search in Library"
+      in
+      List.mapi items ~f:(fun index item ->
+        let excerpt = Results.excerpt item in
+        let name =
+          P.Id.Server.to_string (P.Session_ref.server_id (Results.reference item))
+        in
+        row
+          ~resources
+          request
+          index
+          ~label:
+            ((if Option.is_some excerpt then "Open message in " else "Open session ")
+             ^ Results.title item)
+          ~title:(Results.title item)
+          ~detail:(Option.value excerpt ~default:name)
+          ~icon:(if Option.is_some excerpt then Messages else Sessions)
+          ~invoke:(open_item item))
+      @ List.map (Option.to_list broader) ~f:(fun title ->
+        row
+          ~resources
+          request
+          (List.length items)
+          ~label:title
+          ~title
+          ~detail:(P.Search_term.text request.term)
+          ~icon:Search
+          ~invoke:more)
+    | _ -> []
+  in
+  { Workbench.observe; rows }
+;;

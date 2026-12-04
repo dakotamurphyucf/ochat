@@ -46,8 +46,7 @@ val visit : t -> Ochat_desktop_ui.Workbench.Route.t -> Ochat_desktop_ui.Workbenc
 val review_saved
   :  t
   -> Profile.t
-  -> navigate:
-       (Ochat_desktop_ui.Workbench.Route.t -> Ochat_desktop_ui.Workbench.action)
+  -> navigate:(Ochat_desktop_ui.Workbench.Route.t -> Ochat_desktop_ui.Workbench.action)
   -> Ochat_desktop_ui.Workbench.action
 
 val selection : t -> selection
@@ -111,6 +110,13 @@ val verified_current : verified -> bool
 (** Recheck exact durable approval and route authority before each operation
     on a previously opened connection. No network operation holds the lease. *)
 val validate_verified : verified -> (unit, P.Error.t) result
+
+(** Recheck approval in the window's task scope, then deliver a navigation effect
+    only while the original selection remains current. *)
+val visit_verified
+  :  verified
+  -> f:(Profile.t -> Ochat_desktop_ui.Workbench.action)
+  -> Ochat_desktop_ui.Workbench.action
 
 (** Open one owned physical connection for the supplied role. Check the actual
     negotiated feature and scope on the returned Initialize. *)

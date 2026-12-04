@@ -1,0 +1,27 @@
+open! Core
+open Ochat_desktop_ui
+
+type t =
+  { authority : Library_service.Scope.t
+  ; query : Agent_protocol.Session.List_request.t
+  ; more : Agent_protocol.Search_term.t -> Workbench.context -> Workbench.action
+  }
+
+(** Capture the selected Studio endpoint, working copy, originating session and
+    workspace. The returned scope retires when any of its owners changes. *)
+val studio
+  :  Desktop_studio.t
+  -> origin:Workbench.Route.selection option
+  -> local:(unit -> (Library_hosts.selection * Library_service.Scope.t) option)
+  -> named:
+       (Library_hosts.Profile.t
+        -> selected:(unit -> bool)
+        -> Library_hosts.selection * Library_service.Scope.t)
+  -> host:(unit -> Local_host.t option)
+  -> borrowed:Borrowed_conversations.t
+  -> approval_readable:(unit -> bool)
+  -> session:(Workbench.Route.selection -> Agent_protocol.Session.t option)
+  -> (Library_hosts.selection
+     * Library_service.Scope.t
+     * Agent_protocol.Id.Workspace_definition.t option)
+       option

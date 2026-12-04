@@ -7,6 +7,7 @@ val render
   -> resources:Resources.registered
   -> layout:Workbench.Layout.t
   -> host_name:string
+  -> explicit_host:bool
   -> host_picker:Workbench.action Gpuio.View.t option
   -> search:Workbench.action Gpuio.View.t
   -> new_session:(unit -> Workbench.action) option

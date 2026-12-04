@@ -449,8 +449,17 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     let%arr _revision = changes in
     State.local_host t
   in
+  let run_recovery =
+    Desktop_host_run_recovery.component
+      ~hosts
+      ~window
+      ~model_changes:changes
+      ~access:(State.host_run_access t)
+      graph
+  in
   let runtimes =
     Desktop_runtime_hosts.create
+      ~run_recovery
       ~env
       ~hosts
       ~window
@@ -556,6 +565,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
             ~resources
             ~layout
             ~host_name
+            ~explicit_host:(Library_hosts.has_explicit_selection profiles)
             ~host_picker
             ~search:(library_search_view t search ~layout ~resources)
             ~new_session:(if can_create then new_session else None)
@@ -619,7 +629,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               runtime_content
                 ~layout:context.Workbench.layout
                 ~resources
-                ~browse_local:(fun () -> context.Workbench.navigate Library)
+                ~browse:
+                  (State.browse_catalog_from_hosts t ~window ~navigate:context.navigate)
                 ~setup_local:(fun () -> State.configure t ~navigate:context.navigate))
       ; sidebar = Some (Desktop_sidebar_view.render t ~hosts ~window ~resources)
       ; status = State.status t
@@ -783,7 +794,23 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
           ~resources
           ~close_inspector)
   in
+  let launcher_changes =
+    let%arr model = changes
+    and host = Desktop_hosts.changes hosts
+    and studio = Desktop_studio.changes (State.studio t) in
+    model, host, studio
+  in
+  let launcher_search =
+    Desktop_launcher_search.component
+      ~window
+      ~clock:(Eio.Stdenv.clock env)
+      ~changes:launcher_changes
+      ~capture:(State.launcher_catalog t ~window ~hosts)
+      ~open_admitted:(State.open_admitted_selection t ~window)
+      graph
+  in
   Workbench.component
+    ~launcher_search
     ~launcher_actions
     ~studio_expanded:(Cont.map studio ~f:(fun studio -> studio.repl_expanded))
     ~app

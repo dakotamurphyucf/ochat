@@ -57,6 +57,13 @@ let take t ~origin ~principal reference =
   Option.map (List.hd found) ~f:snd
 ;;
 
+let filter_map t ~origin ~principal ~f =
+  List.filter_map t.recent ~f:(fun (key, owner) ->
+    if Origin.equal key.origin origin && P.Id.Principal.equal key.principal principal
+    then f key.reference owner
+    else None)
+;;
+
 let exists t ~origin ~f =
   List.exists t.recent ~f:(fun (key, owner) -> Origin.equal key.origin origin && f owner)
 ;;
@@ -164,6 +171,15 @@ let%expect_test "return to a busy owner, reclaim idle, never drop unresolved wor
   assert (Option.is_none (find pool ~origin:separate_approval ~principal a));
   assert (not (exists pool ~origin:separate_approval ~f:is_busy));
   assert (Option.is_none (find pool ~origin ~principal:other a));
+  let outstanding ~origin ~principal =
+    filter_map pool ~origin ~principal ~f:(fun reference state ->
+      match state with
+      | State.Unresolved -> Some reference
+      | Running | Idle -> None)
+  in
+  assert (List.equal P.Session_ref.equal (outstanding ~origin ~principal) [ b ]);
+  assert (List.is_empty (outstanding ~origin:separate_approval ~principal));
+  assert (List.is_empty (outstanding ~origin ~principal:other));
   (match find pool ~origin ~principal a, reserve () with
    | Some Running, Full ->
      print_endline "running and uncertain entries remain accessible at capacity"

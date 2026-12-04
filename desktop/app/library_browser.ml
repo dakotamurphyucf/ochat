@@ -41,6 +41,12 @@ type group_list =
   | Collections
   | Workspaces
 
+type search_handoff =
+  { from : Library_service.Scope.t
+  ; workspace : P.Id.Workspace_definition.t option
+  ; term : P.Search_term.t
+  }
+
 type legacy_labels =
   { workspace_name : string
   ; agent_name : string
@@ -237,21 +243,14 @@ let matching filter (row : P.Session_catalog.t) =
 let load_sessions s direction =
   let base = base_query s in
   let filter = s.filter in
-  let term = String.lowercase s.term in
-  let name_matches (row : P.Session_catalog.t) =
-    if String.is_empty term
-    then true
-    else (
-      let contains value = String.is_substring (String.lowercase value) ~substring:term in
-      Option.exists row.session.spec.display_name ~f:contains
-      || List.exists row.session.spec.labels ~f:(fun (key, _) -> contains key))
-  in
+  let term = s.term in
   load s s.sessions direction ~read:(fun cursor ->
     let query = { base with page = { base.page with cursor } } in
     Result.map (Service.sessions s.authority query) ~f:(fun page ->
       { page with
         items =
-          List.filter page.items ~f:(fun row -> matching filter row && name_matches row)
+          List.filter page.items ~f:(fun row ->
+            matching filter row && Service.matches_name_or_tag row ~term)
       }))
 ;;
 
@@ -291,7 +290,7 @@ let load_prompt_names s direction =
     Service.prompts s.authority { P.Page.Request.limit = 24; cursor })
 ;;
 
-let select_host t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
+let select_host ?search t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
   clear t;
   let live = ref true in
   let authority = authority ~current:(fun () -> !live) in
@@ -325,14 +324,32 @@ let select_host t ~app_scope ~label ~local ~legacy_labels ~authority ~changed =
     }
   in
   t.scope <- Some scope;
-  load_results scope First;
-  load_collections scope First;
-  match t.purpose with
-  | Sidebar -> ()
-  | Library ->
-    load_projects scope First;
-    load_workspaces scope First;
-    load_prompt_names scope First
+  let initial_search =
+    match search with
+    | None -> Ok None
+    | Some handoff when not (Service.Scope.same_approval handoff.from authority) ->
+      Error (P.Error.invalid_request "The original search runtime changed.")
+    | Some handoff ->
+      scope.workspace
+      <- Option.map handoff.workspace ~f:(fun id ->
+           id, P.Id.Workspace_definition.to_string id);
+      scope.term <- P.Search_term.text handoff.term;
+      Service.Search.create authority (base_query scope) ~term:handoff.term
+      |> Result.map ~f:Option.some
+  in
+  match initial_search with
+  | Error error -> deny t error
+  | Ok initial ->
+    scope.search <- initial;
+    load_results scope First;
+    if Option.is_some scope.search then load_sessions scope First;
+    load_collections scope First;
+    (match t.purpose with
+     | Sidebar -> ()
+     | Library ->
+       load_projects scope First;
+       load_workspaces scope First;
+       load_prompt_names scope First)
 ;;
 
 let refresh t =
@@ -398,6 +415,25 @@ let verified_host t =
 
 let authority t = Option.map t.scope ~f:(fun s -> s.authority)
 let id t = Option.map t.scope ~f:(fun s -> s.id)
+
+let launcher_catalog t =
+  Option.bind t.scope ~f:(fun s ->
+    let filter, group, workspace = s.filter, s.group, Option.map s.workspace ~f:fst in
+    let current () =
+      !(s.live)
+      && s.visible
+      && s.presented
+      && equal_filter filter s.filter
+      && equal_group group s.group
+      && Option.equal
+           P.Id.Workspace_definition.equal
+           workspace
+           (Option.map s.workspace ~f:fst)
+    in
+    Option.some_if
+      (current () && Service.Scope.is_verified s.authority)
+      (Service.Scope.restrict s.authority ~current, base_query s))
+;;
 
 let view t =
   Option.map t.scope ~f:(fun s ->
@@ -681,32 +717,14 @@ let admit s ~read ~activate =
           then fail (P.Error.invalid_request "Could not open the selected session.")))
 ;;
 
-let select_retained authority reference =
-  let open Result.Let_syntax in
-  let%bind selection = Service.Selection.for_retained authority reference in
-  Service.Selection.admission selection
-;;
-
 let open_hit t hit ~activate =
   change t (fun s ->
     Option.iter s.search ~f:(fun query ->
       let read authority =
-        let open Result.Let_syntax in
-        let%bind result = Service.Search.open_hit query hit in
-        let changed () =
-          Error (P.Error.invalid_request "The result changed. Search again to find it.")
+        let%map.Result admission, anchor =
+          Service.Search.admit_hit query ~authority hit
         in
-        match result with
-        | Changed _ | Unavailable -> changed ()
-        | Current { hit; context = _ } ->
-          let%bind admission = select_retained authority (P.Search_hit.session hit) in
-          (match admission.subject with
-           | Retained { expected; session = _ }
-             when Int.equal
-                    (P.Session_lifecycle.Expected.generation expected)
-                    (P.Search_hit.generation hit) ->
-             Ok (admission, Some (Service.Search.anchor hit))
-           | Retained _ | New_session _ -> changed ())
+        admission, Some anchor
       in
       admit s ~read ~activate))
 ;;

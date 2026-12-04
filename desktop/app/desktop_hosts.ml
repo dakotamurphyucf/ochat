@@ -343,6 +343,19 @@ let validate_verified verified =
       Error error)
 ;;
 
+let visit_verified verified ~f =
+  Effect.of_thunk (fun () ->
+    if verified_current verified
+    then
+      ignore
+        (Scope.start
+           verified.owner.scope
+           ~f:(fun () -> validate_verified verified)
+           ~on_result:(function
+             | Ok (Ok ()) when verified_current verified -> f verified.profile
+             | _ -> Effect.Ignore)))
+;;
+
 let connect_verified
       verified
       ~sw

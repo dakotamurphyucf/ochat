@@ -14,6 +14,7 @@ module Endpoint : sig
   val create : ?borrowed:bool -> name:string -> Runtime.t -> current:(unit -> bool) -> t
   val name : t -> string
   val is_borrowed : t -> bool
+  val admits : t -> Runtime.t -> bool
   val equal : t -> t -> bool
 end
 

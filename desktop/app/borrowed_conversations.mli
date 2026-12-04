@@ -75,6 +75,12 @@ val find_profile_owner
   -> P.Session_ref.t
   -> Desktop_conversation.owned option
 
+(** Original managed run requests of the exact, still-watched named approval.
+    Fresh session visibility must be checked before exposing their keys. *)
+val pending_host_runs : t -> Borrowed_host.Profile.t -> Desktop_host_run_request.t list
+
+val owns_host_run : t -> Borrowed_host.Profile.t -> Desktop_host_run_request.t -> bool
+
 (** Retire the exact remembered route and return the approved pool origin. *)
 val forget_removed
   :  t

@@ -458,6 +458,14 @@ let catalog_query ~organization ~workspace_id ~archive =
     }
 ;;
 
+let matches_name_or_tag (row : P.Session_catalog.t) ~term =
+  let substring = String.lowercase term in
+  let contains value = String.is_substring (String.lowercase value) ~substring in
+  String.is_empty substring
+  || Option.exists row.session.spec.display_name ~f:contains
+  || List.exists row.session.spec.labels ~f:(fun (key, _) -> contains key)
+;;
+
 let sessions scope query =
   Scope.read scope (fun connection -> C.Admin.list_sessions_page connection query)
 ;;
@@ -536,9 +544,16 @@ module Search = struct
         ~scan_limit:(P.Search_query.scan_limit t.initial)
     in
     Scope.read t.scope (fun connection ->
-      C.Conversation_search.page
-        (C.Conversation_search.create connection ~server_id)
-        query)
+      let%bind result =
+        C.Conversation_search.page
+          (C.Conversation_search.create connection ~server_id)
+          query
+      in
+      if
+        List.for_all (P.Search_page.hits result) ~f:(fun hit ->
+          P.Id.Server.equal server_id (P.Session_ref.server_id (P.Search_hit.session hit)))
+      then Ok result
+      else Error (P.Error.invalid_request "Search results belong to a different runtime."))
   ;;
 
   let anchor hit =
@@ -570,5 +585,30 @@ module Search = struct
       | Current { hit = checked; _ } when not (same_hit hit checked) ->
         Error (denied "The saved search result no longer identifies this passage.")
       | Current _ | Changed _ | Unavailable -> Ok response)
+  ;;
+
+  let admit_hit t ~authority hit =
+    let open Result.Let_syntax in
+    let changed () =
+      P.Error.invalid_request "The result changed. Search again to find it."
+    in
+    let%bind () = Scope.check authority in
+    if not (Scope.same_approval authority t.scope)
+    then Error (changed ())
+    else (
+      let%bind result = open_hit t hit in
+      match result with
+      | Changed _ | Unavailable -> Error (changed ())
+      | Current { hit; context = _ } ->
+        let%bind selection =
+          Selection.for_retained authority (P.Search_hit.session hit)
+        in
+        let%bind admission = Selection.admission selection in
+        (match admission.subject with
+         | Retained { expected; _ }
+           when Int.equal
+                  (P.Session_lifecycle.Expected.generation expected)
+                  (P.Search_hit.generation hit) -> Ok (admission, anchor hit)
+         | Retained _ | New_session _ -> Error (changed ())))
   ;;
 end

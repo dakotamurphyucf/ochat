@@ -56,7 +56,18 @@ val sidebar : t -> Desktop_sidebar.t
 val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action
 val organizer : t -> Library_organizer.t
 val library_hosts : t -> Library_hosts.t
+val host_run_access : t -> Desktop_host_run_recovery.access
 val select_library_host : t -> Library_hosts.selection -> Workbench.action
+
+(** Open the selected, verified Hosts catalog in this window. Retire the
+    previous Library projection before revealing the new destination. *)
+val browse_catalog_from_hosts
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Library_hosts.selection
+  -> Workbench.action
+
 val named_profile : t -> Desktop_conversation.t -> Borrowed_host.Profile.t option
 
 val open_library_selection
@@ -64,6 +75,23 @@ val open_library_selection
   -> window:Gpuio_eio.App.Window.t
   -> Library_browser.activation
   -> Agent_protocol.History.Window_request.anchor option
+  -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> Workbench.action
+
+val launcher_catalog
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> hosts:Desktop_hosts.t
+  -> Workbench.Route.t
+  -> Desktop_launcher_origin.t option
+
+val open_admitted_selection
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Library_service.Selection.admission
+  -> Agent_protocol.History.Window_request.anchor option
+  -> still_selected:(unit -> bool)
+  -> failed:(Agent_protocol.Error.t -> Workbench.action)
   -> navigate:(Workbench.Route.t -> Workbench.action)
   -> Workbench.action
 

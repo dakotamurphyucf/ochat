@@ -1,6 +1,7 @@
 open! Core
 open Gpuio
 open Ochat_desktop_ui
+module Effect = Bonsai.Effect
 module Theme = Desktop_theme
 module Hosts = Desktop_hosts
 module Profile = Hosts.Profile
@@ -295,7 +296,7 @@ let notice resources ~title ~detail ~icon =
   |> role (Some Status)
 ;;
 
-let supporting resources ~stack ~compact ~local ~provider ~permission =
+let supporting resources ~stack ~compact ~local ~provider ~permission ~run_recovery =
   let card icon title body =
     View.column
       ~style:
@@ -336,7 +337,9 @@ let supporting resources ~stack ~compact ~local ~provider ~permission =
          card
            Power
            "Runtime lifetime"
-           [ Theme.text ~size:13. ~tone:Secondary
+           [ Theme.text
+               ~size:13.
+               ~tone:Secondary
                "OChat owns this runtime. Quitting ends local work. Saved sessions reopen \
                 with the app."
            ]
@@ -344,10 +347,12 @@ let supporting resources ~stack ~compact ~local ~provider ~permission =
          card
            History
            "Session recovery"
-           [ Theme.text ~size:13. ~tone:Secondary
-               "Reconnect to verify this runtime and its account. Named runtime work can \
-                continue independently."
-           ])
+           (Theme.text
+              ~size:13.
+              ~tone:Secondary
+              "Reconnect to verify this runtime and its account. Named runtime work can \
+               continue independently."
+            :: List.map run_recovery ~f:(Runtime_run_receipt_view.render ~compact)))
     ]
 ;;
 
@@ -451,14 +456,14 @@ let local_detail local ~resources ~compact ~browse ~setup =
   }
 ;;
 
-let remote_detail hosts profile state ~resources ~compact =
+let remote_detail hosts profile state ~resources ~compact ~browse =
   let authority, saved, access, provider, warning, primary =
-    let check ~loading =
+    let check kind ~loading =
       control
         resources
         ~compact
         ~loading
-        ~kind:Primary_button
+        ~kind
         ~icon:Refresh_cw
         ~label:"Reconnect"
         (fun () -> Hosts.reconnect hosts profile)
@@ -481,7 +486,21 @@ let remote_detail hosts profile state ~resources ~compact =
       , session_access_label access.session
       , Some access.provider_view
       , warning
-      , [ check ~loading:false ] )
+      , (match Hosts.verified hosts with
+         | Some verified
+           when P.Principal.has_scope initialized.principal View_session_transcript ->
+           [ control
+               resources
+               ~compact
+               ~kind:Primary_button
+               ~label:"Browse sessions"
+               ~icon:Arrow_right
+               (fun () ->
+                  Hosts.visit_verified verified ~f:(fun profile ->
+                    browse (Library_hosts.Named profile)))
+           ; check Theme.Default ~loading:false
+           ]
+         | _ -> [ check Theme.Primary_button ~loading:false ]) )
     | Identity_changed mismatch ->
       let title =
         match mismatch with
@@ -511,7 +530,7 @@ let remote_detail hosts profile state ~resources ~compact =
           ( "Verifying host and account"
           , "Checking the saved identity and current account."
           , Refresh_cw )
-      , [ check ~loading:true ] )
+      , [ check Theme.Primary_button ~loading:true ] )
     | Saved | Offline _ ->
       let explanation =
         match state with
@@ -528,7 +547,7 @@ let remote_detail hosts profile state ~resources ~compact =
              | _ -> "Disconnected")
           , explanation
           , Unplug )
-      , [ check ~loading:false ] )
+      , [ check Theme.Primary_button ~loading:false ] )
   in
   let descriptor = Profile.descriptor profile in
   let active =
@@ -609,7 +628,7 @@ let overview resources ~compact ~stack ~local details =
        ])
 ;;
 
-let render hosts ~provider ~local ~layout ~resources ~browse_local ~setup_local =
+let render hosts ~provider ~run_recovery ~local ~layout ~resources ~browse ~setup_local =
   let width = Workbench.Layout.width layout in
   let inset = Float.clamp_exn (0.039 *. width) ~min:24. ~max:54. in
   let available =
@@ -621,9 +640,16 @@ let render hosts ~provider ~local ~layout ~resources ~browse_local ~setup_local 
   let detail_local, details =
     match Hosts.selection hosts with
     | This_mac ->
-      true, local_detail local ~resources ~compact ~browse:browse_local ~setup:setup_local
+      let browse () =
+        Effect.bind
+          (Effect.of_thunk (fun () -> Hosts.selection hosts))
+          ~f:(function
+            | This_mac -> browse Library_hosts.This_mac
+            | Named _ -> Effect.Ignore)
+      in
+      true, local_detail local ~resources ~compact ~browse ~setup:setup_local
     | Named (profile, state) ->
-      false, remote_detail hosts profile state ~resources ~compact
+      false, remote_detail hosts profile state ~resources ~compact ~browse
   in
   let selector_width = Float.max 186. (available *. 0.26) in
   let selectors =
@@ -778,6 +804,7 @@ let render hosts ~provider ~local ~layout ~resources ~browse_local ~setup_local 
                          ~compact
                          ~provider
                          ~permission:details.provider
+                         ~run_recovery
                      ]
                  ]
              ]

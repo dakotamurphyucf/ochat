@@ -196,6 +196,37 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
              and field_equals(mac, MESSAGE, "AXTextArea", ""),
              "the shared command cancels the exact live operation", child)
         turn.perform(None)
+        # Use the canonical message created above. Both widths reuse the same
+        # installed app, session, provider call and native launcher journey.
+        draft(DRAFT)
+        with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
+            selection.set(field, *SELECTION)
+
+        def search_literal():
+            open_launcher()
+            for key in (37, 34, 17, 14, 15, 0, 37):  # l i t e r a l
+                panel_key(mac, key)
+            wait(lambda: field_equals(mac, LAUNCHER, "AXComboBox", "literal")
+                 and find(mac, f"Open message in {SESSION}"),
+                 "the scoped message result in the native launcher", child)
+
+        search_literal()
+        capture("launcher-message-result")
+        panel_key(mac, KEY_ESCAPE)
+        wait(lambda: focused(mac, MESSAGE, "AXTextArea")
+             and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
+             "Escape from a message search returns to the draft", child)
+        with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
+            selection.expect(field, SELECTED_TEXT, *SELECTION)
+        search_literal()
+        panel_key(mac, RETURN)
+        wait(lambda: not find(mac, LAUNCHER, "AXComboBox")
+             and enabled_button(mac, "Jump to latest")
+             and transcript_contains(mac, "Keep the literal path in this message.")
+             and field_equals(mac, MESSAGE, "AXTextArea", DRAFT),
+             "Enter opens the exact saved passage with its own draft", child)
+        capture("launcher-original-passage")
+        draft("")
         assert arrivals.empty(), "A command created an extra provider request"
         dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
@@ -205,7 +236,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
                 "disabledLauncherQueryPreservedDraft": True,
                 "draftAndSelectionRetained": True, "commandArgumentExact": True,
                 "unavailableVisible": True, "literalMultiline": True,
-                "selectedCancellation": True, "providerCalls": 1}
+                "selectedCancellation": True, "originalLauncherPassage": True, "providerCalls": 1}
     except Exception:
         if child.poll() is None:
             mac.dump(TITLE)

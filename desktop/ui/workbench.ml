@@ -4,6 +4,8 @@ module App = Gpuio_eio.App
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
 module Theme = Desktop_theme
+module Palette = Command_palette
+module Picker = Gpuio_eio.Palette_controller
 
 type action = unit Effect.t
 
@@ -124,6 +126,19 @@ type launcher_action =
   ; content : action Gpuio.View.t
   ; enabled : bool
   ; invoke : unit -> action
+  }
+
+(** Search belongs to the application and is scoped to one window and route.
+    [observe] retires the previous query on edits, dismissal, and composition.
+    [rows] returns only commands bound to the supplied native query identity.
+    Command callbacks must reauthorize their original target. *)
+type launcher_search =
+  { observe : Route.t -> Gpuio.Command_palette.Snapshot.t option -> action
+  ; rows :
+      resources:Resources.registered
+      -> context
+      -> Gpuio.Command_palette.Snapshot.t
+      -> launcher_action list
   }
 
 type sidebar_content =
@@ -577,15 +592,18 @@ let launcher_close resources ~compact ~dismiss =
   |> Or_error.ok_exn
 ;;
 
-let launcher resources layout commands ~actions ~dismiss =
+let launcher resources layout commands ~actions ~dismiss ~controller =
   let compact = Layout.compact layout in
   let config =
     Command_palette.Config.create
       ~label:"Search or run a command"
-      ~placeholder:"Search commands…"
+      ~placeholder:
+        (if Option.is_some controller
+         then "Search commands and sessions…"
+         else "Search commands…")
       ~dismiss_on_outside_pointer:true
       ~commands
-      ~search:Substring
+      ~search:(if Option.is_some controller then External else Substring)
       ~keywords:(List.map actions ~f:(fun action -> action.id, action.keywords))
       ()
     |> Or_error.ok_exn
@@ -605,7 +623,10 @@ let launcher resources layout commands ~actions ~dismiss =
       ~max_visible_rows:8
       ~popup_style:(style [ solid Theme.panel; Border_color (rgb 0x515064); Radius 16. ])
       ~option_style:options
-      ~empty_label:"No matching commands."
+      ~empty_label:
+        (if Option.is_some controller
+         then "No matching commands or sessions."
+         else "No matching commands.")
       ()
     |> Or_error.ok_exn
   in
@@ -640,7 +661,8 @@ let launcher resources layout commands ~actions ~dismiss =
   in
   let view =
     View.command_palette
-      ~key:(key "command-palette")
+      ~key:(Option.value_map controller ~default:(key "command-palette") ~f:Picker.key)
+      ?on_change:(Option.map controller ~f:Picker.observe)
       ~style:(style [ Border_width 1.; Border_color (rgb 0x515064) ])
       ~config
       ~appearance
@@ -661,6 +683,8 @@ let render
       ~extra_overlay
       ~studio_expanded
       ~launcher_actions
+      ~launcher_search
+      ~controller
       resources
       layout
       model
@@ -721,6 +745,40 @@ let render
       in
       current (Route.id route), Route.section route, shortcuts, fun () -> navigate route)
   in
+  let controller = Option.map launcher_search ~f:(fun _ -> controller) in
+  let observed =
+    if Model.equal_overlay model.overlay Launcher
+    then Option.bind controller ~f:Picker.snapshot
+    else None
+  in
+  let search_rows =
+    match launcher_search, observed with
+    | Some search, Some snapshot when not (Palette.Snapshot.composing snapshot) ->
+      search.rows ~resources context snapshot
+    | _ -> []
+  in
+  let publication =
+    Option.bind observed ~f:(fun snapshot ->
+      if Palette.Snapshot.composing snapshot
+      then None
+      else (
+        let actions =
+          List.map route_commands ~f:(fun (id, label, _, _) -> id, [ label ])
+          @ List.map launcher_actions ~f:(fun row -> row.id, row.label :: row.keywords)
+        in
+        let ids =
+          Launcher_matches.commands actions ~query:(Palette.Snapshot.query snapshot)
+          @ List.map search_rows ~f:(fun row -> row.id)
+        in
+        let configured =
+          List.map actions ~f:fst @ List.map search_rows ~f:(fun row -> row.id)
+        in
+        Some
+          ( snapshot
+          , configured
+          , Palette.Results.create ~commands:ids () |> Or_error.ok_exn )))
+  in
+  let launcher_actions = launcher_actions @ search_rows in
   let commands =
     Command.Registry.create
       (List.map route_commands ~f:(fun (id, label, shortcuts, run) ->
@@ -851,7 +909,14 @@ let render
         List.map destinations ~f:(fun route -> current (Route.id route))
         @ List.map launcher_actions ~f:(fun action -> action.id)
       in
-      [ launcher resources layout ids ~actions:launcher_actions ~dismiss:close_overlay ]
+      [ launcher
+          resources
+          layout
+          ids
+          ~actions:launcher_actions
+          ~dismiss:close_overlay
+          ~controller
+      ]
     | Drawer when compact && sidebar_available ->
       let extent = Float.min 260. (Layout.width layout *. 0.84) in
       let insets = Sheet.Insets.create ~top:54. ~bottom:26. () |> Or_error.ok_exn in
@@ -879,29 +944,30 @@ let render
       ]
     | Drawer -> []
   in
-  View.command_scope
-    ~key:(key "workbench")
-    ~commands
-    ~style:
-      (style
-         [ Direction Column; Width (pct 100.); Height (pct 100.); solid Theme.canvas ])
-    ([ menus
-     ; title_controls
-         resources
-         layout
-         content.title
-         ~sidebar_available
-         ~toggle
-         ~launch:open_launcher
-         ~history
-     ; View.row
-         ~key:(key "workspace")
-         ~style:(style [ Grow 1.; Min_height (px 0.) ])
-         (bars @ [ main ])
-     ; ax status ~label:slots.status Status
-     ]
-     @ overlay
-     @ Option.to_list extra_overlay)
+  ( View.command_scope
+      ~key:(key "workbench")
+      ~commands
+      ~style:
+        (style
+           [ Direction Column; Width (pct 100.); Height (pct 100.); solid Theme.canvas ])
+      ([ menus
+       ; title_controls
+           resources
+           layout
+           content.title
+           ~sidebar_available
+           ~toggle
+           ~launch:open_launcher
+           ~history
+       ; View.row
+           ~key:(key "workspace")
+           ~style:(style [ Grow 1.; Min_height (px 0.) ])
+           (bars @ [ main ])
+       ; ax status ~label:slots.status Status
+       ]
+       @ overlay
+       @ Option.to_list extra_overlay)
+  , publication )
 ;;
 
 let component
@@ -909,6 +975,7 @@ let component
       ?(on_route = fun _ -> Effect.Ignore)
       ?(overlay = Cont.return (fun ~layout:_ ~resources:_ -> None))
       ?(studio_expanded = Cont.return false)
+      ?launcher_search
       ?(launcher_actions = Cont.return (fun ~resources:_ _ -> []))
       ~app
       ~resources
@@ -963,23 +1030,78 @@ let component
   in
   Cont.Edge.lifecycle ~on_activate graph;
   let viewport = Cont.Expert.Var.value layout in
-  let%arr viewport = viewport
-  and model = model
-  and registered = registered
-  and dispatch = dispatch
-  and slots = slots
-  and overlay = overlay
-  and studio_expanded = studio_expanded
-  and launcher_actions = launcher_actions in
-  render
-    ~app
-    ~window
-    ~studio_expanded
-    ~launcher_actions
-    ~extra_overlay:(overlay ~layout:viewport ~resources:registered)
-    registered
-    viewport
-    model
-    (slots ~layout:viewport ~resources:registered)
-    dispatch
+  let launcher_search =
+    Option.value_map launcher_search ~default:(Cont.return None) ~f:(fun search ->
+      Cont.map search ~f:Option.some)
+  in
+  let controller = Picker.create window graph in
+  let watch =
+    let%arr model = model
+    and controller = controller in
+    ( model.Model.destination
+    , if Model.equal_overlay model.overlay Launcher
+      then Picker.snapshot controller
+      else None )
+  in
+  let same_query = Option.equal Palette.Snapshot.same_query in
+  Cont.Edge.on_change
+    watch
+    ~equal:(fun (a, x) (b, y) -> Route.equal a b && same_query x y)
+    ~callback:
+      (let%arr search = launcher_search in
+       fun (route, query) ->
+         Option.value_map search ~default:Effect.Ignore ~f:(fun s ->
+           s.observe route query))
+    graph;
+  let opened =
+    Cont.map model ~f:(fun m -> Model.equal_overlay m.Model.overlay Launcher)
+  in
+  Cont.Edge.on_change
+    opened
+    ~equal:Bool.equal
+    ~callback:
+      (let%arr controller = controller in
+       fun opened -> if opened then Effect.Ignore else Picker.reset controller)
+    graph;
+  let rendered =
+    let%arr viewport = viewport
+    and model = model
+    and registered = registered
+    and dispatch = dispatch
+    and slots = slots
+    and overlay = overlay
+    and studio_expanded = studio_expanded
+    and launcher_actions = launcher_actions
+    and launcher_search = launcher_search
+    and controller = controller in
+    render
+      ~app
+      ~window
+      ~studio_expanded
+      ~launcher_actions
+      ~launcher_search
+      ~controller
+      ~extra_overlay:(overlay ~layout:viewport ~resources:registered)
+      registered
+      viewport
+      model
+      (slots ~layout:viewport ~resources:registered)
+      dispatch
+  in
+  let publication = Cont.map rendered ~f:snd in
+  Cont.Edge.on_change
+    publication
+    ~equal:
+      (Option.equal (fun (a, configured, x) (b, configured_next, y) ->
+         Palette.Snapshot.same_query a b
+         && List.equal Command.Id.equal configured configured_next
+         && Palette.Results.equal x y))
+    ~callback:
+      (let%arr controller = controller in
+       function
+       | None -> Effect.Ignore
+       | Some (expected, _, results) ->
+         Effect.map (Picker.publish_results controller ~expected results) ~f:(fun _ -> ()))
+    graph;
+  Cont.map rendered ~f:fst
 ;;
