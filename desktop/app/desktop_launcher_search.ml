@@ -21,21 +21,21 @@ type request =
   }
 
 type item =
-  | Single of Results.item
+  | Single of Results.item * Library_hosts.selection
   | All_hosts of Search.item
 
 type page =
-  | Single_page of (Results.t, P.Error.t) result
+  | Single_page of Library_hosts.selection * (Results.t, P.Error.t) result
   | All_hosts_page of Search.page
 
 let readable = function
-  | Single item -> Results.can_open item
+  | Single (item, _) -> Results.can_open item
   | All_hosts item -> Search.is_readable item
 ;;
 
 let admit item ~still_selected =
   match item with
-  | Single item -> Results.admit item ~still_current:still_selected
+  | Single (item, _) -> Results.admit item ~still_current:still_selected
   | All_hosts item -> Search.admit item ~still_selected
 ;;
 
@@ -113,9 +113,10 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
         if current request then Cont.Expert.Var.set results (Some (request, page))
       in
       match catalog.catalog with
-      | Single (authority, query) ->
+      | Single { authority; query; selection } ->
         let page = Results.read authority query ~term in
-        ignore (Authority.publish authority (fun () -> apply (Single_page page)))
+        ignore
+          (Authority.publish authority (fun () -> apply (Single_page (selection, page))))
       | All_hosts scope -> apply (All_hosts_page (Search.read (Search.first scope ~term)))
     in
     running := Scope.start tasks ~f ~on_result:(fun _ -> Effect.Ignore) |> Result.ok
@@ -172,13 +173,13 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
       in
       let items, broader =
         match page with
-        | Single_page (Ok page) ->
+        | Single_page (selection, Ok page) ->
           ( List.filter_map page.Results.items ~f:(fun item ->
-              Option.some_if (Results.can_open item) (Single item))
+              Option.some_if (Results.can_open item) (Single (item, selection)))
           , Option.some_if page.more "See all results in Library" )
-        | Single_page (Error { code = Permission_denied | Unauthenticated; _ }) ->
+        | Single_page (_, Error { code = Permission_denied | Unauthenticated; _ }) ->
           [], None
-        | Single_page (Error _) -> [], Some "Retry search in Library"
+        | Single_page (_, Error _) -> [], Some "Retry search in Library"
         | All_hosts_page page ->
           let page = Search.current page in
           ( List.map page.items ~f:(fun item -> All_hosts item)
@@ -189,8 +190,7 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
       List.mapi items ~f:(fun index item ->
         let result, host =
           match item with
-          | Single item ->
-            item, P.Id.Server.to_string (P.Session_ref.server_id (Results.reference item))
+          | Single (item, selection) -> item, Library_hosts.display_name selection
           | All_hosts item -> Search.result item, Search.origin item
         in
         let accessible_title =
@@ -200,9 +200,13 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
         in
         let excerpt = Results.excerpt result in
         let detail =
+          let embedded = request.catalog.embedded_workspace in
           match item, excerpt with
-          | Single _, _ -> Option.value excerpt ~default:host
-          | All_hosts _, None -> host
+          | _, None ->
+            Results.workspace_name result ~embedded
+            |> Option.value_map ~default:host ~f:(fun workspace ->
+              workspace ^ " · " ^ host)
+          | Single _, Some excerpt -> excerpt
           | All_hosts _, Some excerpt -> host ^ " · " ^ excerpt
         in
         row

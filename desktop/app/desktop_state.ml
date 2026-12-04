@@ -2399,6 +2399,7 @@ let launcher_catalog t ~window ~hosts route =
         ~archive:Active )
   in
   let%bind () = Option.some_if (current ()) () in
+  let embedded_workspace = workspace t in
   match route, rollup_view t with
   | Library, Some view ->
     let origin = Rollup.capture (rollup t) view ~current in
@@ -2410,7 +2411,7 @@ let launcher_catalog t ~window ~hosts route =
           && Aggregate.Search.is_current origin
         then Rollup.submit ~origin (rollup t) view (P.Search_term.text term))
     in
-    Some { Desktop_launcher_origin.catalog = All_hosts origin; more }
+    Some { Desktop_launcher_origin.catalog = All_hosts origin; embedded_workspace; more }
   | _ ->
     let%map selection, authority, query =
       match route with
@@ -2495,7 +2496,10 @@ let launcher_catalog t ~window ~hosts route =
                    context.navigate Library)
               | _ -> Effect.Ignore))
     in
-    { Desktop_launcher_origin.catalog = Single (authority, query); more }
+    { Desktop_launcher_origin.catalog = Single { authority; query; selection }
+    ; embedded_workspace
+    ; more
+    }
 ;;
 
 let open_fresh_run t ~window parent (receipt : P.Fresh_run.Receipt.t) ~navigate =

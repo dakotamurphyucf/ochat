@@ -2,11 +2,16 @@ open! Core
 open Ochat_desktop_ui
 
 type catalog =
-  | Single of Library_service.Scope.t * Agent_protocol.Session.List_request.t
+  | Single of
+      { authority : Library_service.Scope.t
+      ; query : Agent_protocol.Session.List_request.t
+      ; selection : Library_hosts.selection
+      }
   | All_hosts of Library_aggregate.Search.scope
 
 type t =
   { catalog : catalog
+  ; embedded_workspace : string option
   ; more :
       Agent_protocol.Search_term.t
       -> still_selected:(unit -> bool)

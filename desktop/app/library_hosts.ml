@@ -11,6 +11,11 @@ type selection =
   | This_mac
   | Named of Profile.t
 
+let display_name = function
+  | This_mac -> "This Mac"
+  | Named profile -> Profile.name profile
+;;
+
 type t =
   { env : Eio_unix.Stdenv.base
   ; store : (Profiles.t, P.Error.t) Result.t

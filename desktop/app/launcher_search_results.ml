@@ -14,6 +14,7 @@ type item =
   { scope : Service.Scope.t
   ; reference : P.Session_ref.t
   ; title : string
+  ; workspace : string option
   ; target : target
   }
 
@@ -45,6 +46,15 @@ let reference t = t.reference
 let title t = t.title
 let can_open (t : item) = Service.Selection.can_read_transcript t.scope
 
+let workspace_name (t : item) ~embedded =
+  if Service.Scope.has_scope t.scope List_workspaces
+  then (
+    match t.workspace, (Service.Scope.identity t.scope).approval with
+    | Some "embedded.workspace", Embedded -> Option.first_some embedded t.workspace
+    | _ -> t.workspace)
+  else None
+;;
+
 let generation t =
   match t.target with
   | Catalog { generation; _ } -> generation
@@ -70,6 +80,16 @@ let excerpt t =
   match t.target with
   | Catalog _ -> None
   | Passage (_, hit) -> Some (P.Search_snippet.text (P.Search_hit.snippet hit))
+;;
+
+let workspace_rows scope (catalog : P.Session.List_request.t) =
+  match catalog.workspace_id with
+  | Some id -> Service.workspace scope id |> Result.ok |> Option.to_list
+  | None ->
+    P.Page.Request.create ~limit:64 ()
+    |> Result.bind ~f:(Service.workspaces scope)
+    |> Result.ok
+    |> Option.value_map ~default:[] ~f:(fun page -> page.P.Page.items)
 ;;
 
 let advance before = function
@@ -115,12 +135,38 @@ let page (cursor : cursor) =
       ~items:P.Search_page.hits
       ~next:P.Search_page.next_cursor
   in
-  let%bind () = Service.Scope.check scope in
   let matching_hit (row : P.Session_catalog.t) hit =
     P.Id.Session.equal
       row.session.id
       (P.Session_ref.session_id (P.Search_hit.session hit))
     && Int.equal row.session.generation (P.Search_hit.generation hit)
+  in
+  let matches_name row =
+    Service.matches_name_or_tag row ~term:(P.Search_term.text term)
+  in
+  (* Workspace names are optional catalog metadata. Use one bounded read from
+     the same authority and match typed workspace IDs, independent of paging. *)
+  let workspaces =
+    if
+      Service.Scope.has_scope scope List_workspaces
+      && List.exists names ~f:(fun row ->
+        Option.is_some (Service.original_workspace_id row.session)
+        && matches_name row
+        && not (List.exists hits ~f:(matching_hit row)))
+    then workspace_rows scope catalog |> List.filter_map ~f:Service.Offered.row
+    else []
+  in
+  let%bind () = Service.Scope.check scope in
+  let workspace_name session =
+    Option.bind (Service.original_workspace_id session) ~f:(fun id ->
+      List.find_map workspaces ~f:(fun (row : P.Workspace.t) ->
+        let name = String.strip row.name in
+        Option.some_if
+          (P.Id.Workspace_definition.equal row.id id
+           && (not (String.is_empty name))
+           && (not (String.contains name '\000'))
+           && String.Utf8.is_valid name)
+          name))
   in
   let for_row (row : P.Session_catalog.t) =
     let reference =
@@ -137,12 +183,14 @@ let page (cursor : cursor) =
       |> Option.value ~default:(P.Id.Session.to_string row.session.id)
     in
     match List.find hits ~f:(matching_hit row) with
-    | Some hit -> Some { scope; reference; title; target = Passage (search, hit) }
-    | None when Service.matches_name_or_tag row ~term:(P.Search_term.text term) ->
+    | Some hit ->
+      Some { scope; reference; title; workspace = None; target = Passage (search, hit) }
+    | None when matches_name row ->
       Some
         { scope
         ; reference
         ; title
+        ; workspace = workspace_name row.session
         ; target =
             Catalog
               { generation = row.session.generation; query = query name_cursor; term }
@@ -160,6 +208,7 @@ let page (cursor : cursor) =
         { scope
         ; reference
         ; title = P.Id.Session.to_string (P.Session_ref.session_id reference)
+        ; workspace = None
         ; target = Passage (search, hit)
         }
         :: acc)

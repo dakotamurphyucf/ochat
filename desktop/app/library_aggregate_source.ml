@@ -23,12 +23,7 @@ let source ?(still_current = fun () -> true) ?legacy_labels selection authority 
 ;;
 
 let selection t = t.selection
-
-let label t =
-  match t.selection with
-  | This_mac -> "This Mac"
-  | Named profile -> Profile.name profile
-;;
+let label t = Library_hosts.display_name t.selection
 
 let is_local t =
   match t.selection with

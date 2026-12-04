@@ -10,10 +10,11 @@ from time import monotonic
 
 import library
 import session
+import session_commands as launcher
 import studio_files
 import studio_workspace as studio
 from qualification import BINARY, REPO, digest, extract, run, write_json
-from smoke import COMMAND, TITLE, find, verify_focus, wait
+from smoke import COMMAND, KEY_ESCAPE, TITLE, find, verify_focus, wait
 
 ENTRY = "src/review.chatml"
 ORIGINAL = ("(* é 😀 *)\r\nlet result = Review_policy.normalize\r\n"
@@ -208,6 +209,24 @@ def exercise(mac, child, path, width, working):
     wait(lambda: session.focused(mac, studio.EDITOR, studio.ROLE),
          "navigation returned focus to the editor", child)
 
+    launcher.open_launcher(mac, child)
+    session.set_field(mac, launcher.LAUNCHER, "AXComboBox", studio.NAME)
+    wait(lambda: find(mac, f"Open session {studio.NAME}")
+         and evidence(f"{working.name} · This Mac"),
+         "the authorized Studio-origin session and workspace subtitle", child)
+    screenshot(mac, path / "launcher-from-studio.png", title=TITLE)
+    panel_key(mac, KEY_ESCAPE)
+    wait(lambda: not find(mac, launcher.LAUNCHER, "AXComboBox")
+         and session.focused(mac, studio.EDITOR, studio.ROLE)
+         and session.field_equals(mac, studio.EDITOR, studio.ROLE, TYPO),
+         "Escape to the original Studio draft and editor focus", child)
+    launcher_selection = selection(TYPO, "normaliz")
+    assert launcher_selection == keyboard
+    screenshot(mac, path / "launcher-studio-restored.png", title=TITLE)
+    write_json(path / "launcher-studio-escape.json",
+               {"session": studio.NAME, "workspaceHost": f"{working.name} · This Mac",
+                "draftRetained": True, "focusRestored": True, "selection": launcher_selection})
+
     started = monotonic()
     click(mac.wait_find(TITLE, "Quick fix ·", "AXButton", contains=True))
     studio.expect_editor(mac, child, ORIGINAL)
@@ -351,6 +370,7 @@ def exercise(mac, child, path, width, working):
          and not find(mac, "Hide developer panel", "AXButton"),
          "closed source withdraws its analysis", child)
     return {"pointer": pointer, "keyboard": keyboard, "repaired": repaired, "single_undo": undone,
+            "launcher_escape_selection": launcher_selection,
             "repaired_with_keyboard": repaired_with_keyboard,
             "project_environment": ALTERNATE_ENVIRONMENT, "imported": imported,
             "projected": projected, "provisional_prefix": True,

@@ -12,6 +12,10 @@ val generation : item -> int
 val title : item -> string
 val excerpt : item -> string option
 
+(** The current catalog's authorized workspace display name. The embedded
+    alias applies only to the reserved definition on the embedded runtime. *)
+val workspace_name : item -> embedded:string option -> string option
+
 (** Current transcript authority gates activation. A catalog match can remain
     visible as metadata when this account cannot open its conversation. *)
 val can_open : item -> bool

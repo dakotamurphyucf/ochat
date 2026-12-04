@@ -9,13 +9,15 @@ from library import activate, choose, choose_session, in_sidebar, press
 from loopback_link import interruptible_link
 import runtime_hosts
 import session
+import session_commands as launcher
+from qualification import write_json
 from smoke import TITLE, window_dimensions
 
 
 ALPHA = "Alpha catalog fixture"
 BETA = "Beta catalog fixture"
 COLLISION = "Review the shared catalog"
-LAUNCHER = "Search or run a command"
+LAUNCHER = launcher.LAUNCHER
 GLOBAL_ATTENTION = "Needs input across hosts"
 LOCAL_NEEDS_INPUT = "Needs input"
 ALPHA_APPROVAL = APPROVAL + " Verify Alpha’s exact occurrence."
@@ -206,6 +208,9 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             beta_result = f"Open session {COLLISION} · {BETA}"
             wait(lambda: session.find(mac, alpha_result) and session.find(mac, beta_result),
                  "launcher distinguishes colliding names by verified source")
+            wait(lambda: contains(f"restart.workspace · {ALPHA}")
+                 and contains(f"restart.workspace · {BETA}"),
+                 "the authorized workspace and host subtitles for both matches")
             capture("all-hosts-launcher")
             with session.retained(mac, mac.wait_find(TITLE, alpha_result)) as result:
                 mac.perform(result, "AXPress")
@@ -217,6 +222,41 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             frontier_path = alpha / "attention-frontier.json"
             wait(frontier_path.is_file, "21 newer nonpending catalog rows created by Alpha")
             frontier = json.loads(frontier_path.read_text())
+
+            query, field = "library-attention-frontier-", "Search all hosts"
+            def frontier_name(id):
+                return f"{query}{frontier['created'].index(id) + 1:02d}"
+
+            first = frontier_name(frontier["first"][0])
+            second = frontier_name(frontier["second"][-1])
+            first_result = f"Open session {first} · {ALPHA}"
+            second_result = f"Open session {second} · {ALPHA}"
+            enter_library("All hosts", field)
+            launcher.open_launcher(mac, child)
+            session.set_field(mac, LAUNCHER, "AXComboBox", query)
+            more = "See results and runtime status in Library"
+            wait(lambda: session.field_equals(mac, LAUNCHER, "AXComboBox", query)
+                 and contains(first_result),
+                 "the first actual matching launcher page")
+            panel_key(mac, 126)  # Up wraps to the More result below the bounded suggestions.
+            wait(lambda: session.find(mac, f"{more}. Highlighted command", "AXButton"),
+                 "the keyboard-selected overflow result")
+            capture("launcher-more")
+            panel_key(mac, session.RETURN)
+
+            wait(lambda: not session.find(mac, LAUNCHER, "AXComboBox")
+                 and session.field_equals(mac, field, "AXTextField", query)
+                 and enabled("Next") and enabled(first_result) and not enabled(second_result),
+                 "the same query in Library with a next page")
+            capture("launcher-more-library")
+            press(mac, child, "Next")
+            wait(lambda: session.field_equals(mac, field, "AXTextField", query)
+                 and enabled("Previous") and enabled(second_result) and not enabled(first_result),
+                 "new authorized matches on the next Library page with the same query")
+            capture("launcher-more-next")
+            write_json(run / "launcher-overflow.json",
+                       {"query": query, "workspaceHost": f"restart.workspace · {ALPHA}",
+                        "firstPageWitness": first, "nextPageWitness": second})
 
             enter_library(BETA, "Search this runtime")
             wait(lambda: enabled(GLOBAL_ATTENTION),

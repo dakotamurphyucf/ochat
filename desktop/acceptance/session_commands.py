@@ -20,6 +20,15 @@ IDLE_CANCEL = "There is no cancellable foreground operation."
 IDLE_CANCEL_LABEL = f"Cancel current operation. {IDLE_CANCEL}"
 
 
+def open_launcher(mac, child):
+    from test_gallery_desktop_macos import panel_key
+
+    panel_key(mac, KEY_K, COMMAND)
+    wait(lambda: focused(mac, LAUNCHER, "AXComboBox")
+         and enabled_button(mac, CLOSE_LAUNCHER),
+         "focused native command search and its Close button", child)
+
+
 def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -113,14 +122,8 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         panel_key(mac, KEY_ESCAPE)
         assert arrivals.empty(), "A slash command reached the provider"
 
-        def open_launcher():
-            panel_key(mac, KEY_K, COMMAND)
-            wait(lambda: focused(mac, LAUNCHER, "AXComboBox")
-                 and enabled_button(mac, CLOSE_LAUNCHER),
-                 "focused native command search and its Close button", child)
-
         def search_launcher():
-            open_launcher()
+            open_launcher(mac, child)
             for key in (3, 34, 45, 2):  # f i n d
                 panel_key(mac, key)
             wait(lambda: field_equals(mac, LAUNCHER, "AXComboBox", "find")
@@ -150,7 +153,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         with retained(mac, mac.wait_find(TITLE, MESSAGE, "AXTextArea")) as field:
             selection.expect(field, SELECTED_TEXT, *SELECTION)
 
-        open_launcher()
+        open_launcher(mac, child)
         for key in (8, 0, 45, 8, 14, 37):  # c a n c e l
             panel_key(mac, key)
 
@@ -203,7 +206,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
             selection.set(field, *SELECTION)
 
         def search_literal():
-            open_launcher()
+            open_launcher(mac, child)
             for key in (37, 34, 17, 14, 15, 0, 37):  # l i t e r a l
                 panel_key(mac, key)
             wait(lambda: field_equals(mac, LAUNCHER, "AXComboBox", "literal")
