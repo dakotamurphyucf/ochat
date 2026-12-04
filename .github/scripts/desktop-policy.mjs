@@ -42,10 +42,13 @@ const contractTrees = [
   "lib/agent_transport_socket/",
   "lib/agent_transport_stdio/",
   "lib/authoring_sources/",
+  "lib/bundled_textmate/",
   "lib/chatml_local_roots/",
   "lib/chatml_local_source/",
   "lib/document_schema/",
   "lib/history_chatmd/",
+  "lib/language_highlighting/",
+  "lib/terminal_highlighting/grammars/",
 ];
 const contractModules = new Set([
   "bin/ochat_agent_server",
