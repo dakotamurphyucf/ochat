@@ -35,5 +35,7 @@ val authority : t -> Profile.t -> current:(unit -> bool) -> Library_service.Scop
 
 val selector
   :  t
+  -> all_hosts:(unit -> Workbench.action) option
+  -> showing_all:bool
   -> select:(selection -> Workbench.action)
   -> Workbench.action Gpuio.View.t

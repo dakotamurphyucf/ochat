@@ -12,6 +12,7 @@ type 'a transition =
 
 val create : unit -> 'a t
 val clear : 'a t -> unit
+val current : 'a t -> Workbench.Visit.Id.t option
 val is_current : 'a t -> Workbench.Visit.Id.t -> bool
 
 (** Capture the departing Library before its authority or pages are retired. *)

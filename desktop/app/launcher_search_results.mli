@@ -8,12 +8,16 @@ module Service = Library_service
 type item
 
 val reference : item -> P.Session_ref.t
+val generation : item -> int
 val title : item -> string
 val excerpt : item -> string option
+
+type cursor
 
 type t = private
   { items : item list
   ; more : bool
+  ; next : cursor option
   }
 
 (** Read one page of session metadata and one bounded page of canonical message
@@ -24,6 +28,16 @@ val read
   -> P.Session.List_request.t
   -> term:P.Search_term.t
   -> (t, P.Error.t) result
+
+val start
+  :  Service.Scope.t
+  -> P.Session.List_request.t
+  -> term:P.Search_term.t
+  -> (cursor, P.Error.t) result
+
+(** Resume independently positioned name and passage pages on their original
+    catalog. The page exposes each matching session at most once. *)
+val page : cursor -> (t, P.Error.t) result
 
 (** Reauthorize the original row before navigation. A changed passage never
     falls back to the current version of the message or a different session. *)

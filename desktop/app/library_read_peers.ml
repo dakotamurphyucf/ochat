@@ -106,6 +106,12 @@ let initialization t profile =
   Option.map (connected t profile) ~f:(fun c -> c.initialized)
 ;;
 
+let profiles t =
+  Map.data t.peers
+  |> List.filter_map ~f:(fun entry ->
+    Option.some_if (current t entry && Option.is_some entry.connected) entry.profile)
+;;
+
 let disconnect t profile initialized ~still_selecting =
   match selected_entry t profile with
   | Some ({ connected = Some connected; _ } as entry)

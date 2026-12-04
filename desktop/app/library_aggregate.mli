@@ -5,12 +5,17 @@ type workspace =
   | Authorized_catalog
   | Configured of P.Id.Workspace_definition.t
   | Embedded_workspace
+[@@deriving equal]
 
 type source
 
 (** A source without authority remains visible as unavailable. This function
     only captures a retained peer or an already-open Embedded runtime. *)
-val source : Library_hosts.selection -> Library_service.Scope.t option -> source
+val source
+  :  ?still_current:(unit -> bool)
+  -> Library_hosts.selection
+  -> Library_service.Scope.t option
+  -> source
 
 val selection : source -> Library_hosts.selection
 val label : source -> string
@@ -67,3 +72,39 @@ val read : cursor -> page
 (** Immediately suppress rows and counts belonging to retired peers, even if
     the async replacement page has not yet completed. *)
 val current : page -> presentation
+
+module Search : sig
+  type item
+  type scope
+  type cursor
+  type page
+
+  type presentation =
+    { items : item list
+    ; unavailable : (source * P.Error.t) list
+    ; next : cursor option
+    }
+
+  val capture
+    :  source list
+    -> workspace:workspace
+    -> filter:Library_browser.filter
+    -> current:(unit -> bool)
+    -> scope
+
+  val is_current : scope -> bool
+  val first : scope -> term:P.Search_term.t -> cursor
+  val read : cursor -> page
+  val current : page -> presentation
+  val is_readable : item -> bool
+  val key : item -> string
+  val origin : item -> string
+  val result : item -> Launcher_search_results.item
+
+  val admit
+    :  item
+    -> still_selected:(unit -> bool)
+    -> ( Library_service.Selection.admission * P.History.Window_request.anchor option
+         , P.Error.t )
+         Result.t
+end

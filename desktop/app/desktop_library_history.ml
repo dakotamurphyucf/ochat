@@ -14,6 +14,7 @@ type 'a transition =
   | Change_scope of (unit -> unit)
 
 let create () = { current = None; snapshots = []; pending = None }
+let current t = Option.map t.current ~f:(fun entry -> entry.id)
 let is_current t id = Option.exists t.current ~f:(fun entry -> Visit.Id.equal entry.id id)
 
 let clear t =

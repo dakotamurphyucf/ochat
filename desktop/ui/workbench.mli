@@ -131,6 +131,9 @@ val component
          Bonsai.Cont.t
   -> ?studio_expanded:bool Bonsai.Cont.t
   -> ?launcher_search:launcher_search Bonsai.Cont.t
+  -> ?attention:
+       (resources:Resources.registered -> context -> action Gpuio.View.t option)
+         Bonsai.Cont.t
   -> ?launcher_actions:
        (resources:Resources.registered -> context -> launcher_action list) Bonsai.Cont.t
   -> app:Gpuio_eio.App.t

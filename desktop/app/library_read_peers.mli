@@ -47,3 +47,4 @@ val disconnect
 val authority : t -> Profile.t -> Library_service.Scope.t option
 
 val initialization : t -> Profile.t -> P.Initialize.Response.t option
+val profiles : t -> Profile.t list

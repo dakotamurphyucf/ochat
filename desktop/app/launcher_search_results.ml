@@ -17,13 +17,34 @@ type item =
   ; target : target
   }
 
+type progress =
+  | First
+  | Next of P.Page.Cursor.t
+  | Done
+
+type cursor =
+  { scope : Service.Scope.t
+  ; catalog : P.Session.List_request.t
+  ; term : P.Search_term.t
+  ; search : Service.Search.t
+  ; names : progress
+  ; passages : progress
+  }
+
 type t =
   { items : item list
   ; more : bool
+  ; next : cursor option
   }
 
 let reference t = t.reference
 let title t = t.title
+
+let generation t =
+  match t.target with
+  | Catalog { generation; _ } -> generation
+  | Passage (_, hit) -> P.Search_hit.generation hit
+;;
 
 let excerpt t =
   match t.target with
@@ -31,16 +52,50 @@ let excerpt t =
   | Passage (_, hit) -> Some (P.Search_snippet.text (P.Search_hit.snippet hit))
 ;;
 
-let read scope (catalog : P.Session.List_request.t) ~term =
+let advance before = function
+  | Some token when not (Option.equal P.Page.Cursor.equal before (Some token)) ->
+    Ok (Next token)
+  | None -> Ok Done
+  | Some _ ->
+    Error (P.Error.invalid_request "The runtime did not advance its search page.")
+;;
+
+let fetch progress ~read ~items ~next =
   let open Result.Let_syntax in
-  let limit = 12 in
-  let%bind page = P.Page.Request.create ~limit:(limit + 1) () in
-  let%bind search = Service.Search.create scope catalog ~term in
-  let name_query = { catalog with page } in
-  let%bind names = Service.sessions scope name_query in
-  let%bind passages = Service.Search.page search None in
+  match progress with
+  | Done -> Ok ([], Done, None)
+  | First | Next _ ->
+    let position =
+      match progress with
+      | Next cursor -> Some cursor
+      | _ -> None
+    in
+    let%bind page = read position in
+    let%map progress = advance position (next page) in
+    items page, progress, position
+;;
+
+let page (cursor : cursor) =
+  let open Result.Let_syntax in
+  let { scope; catalog; term; search; names; passages } = cursor in
+  let limit = 13 in
+  let%bind page = P.Page.Request.create ~limit () in
+  let query cursor = { catalog with page = { page with cursor } } in
+  let%bind names, next_names, name_cursor =
+    fetch
+      names
+      ~read:(fun cursor -> Service.sessions scope (query cursor))
+      ~items:(fun page -> page.P.Page.items)
+      ~next:(fun page -> page.P.Page.next_cursor)
+  in
+  let%bind hits, next_passages, _ =
+    fetch
+      passages
+      ~read:(Service.Search.page search)
+      ~items:P.Search_page.hits
+      ~next:P.Search_page.next_cursor
+  in
   let%bind () = Service.Scope.check scope in
-  let hits = P.Search_page.hits passages in
   let matching_hit (row : P.Session_catalog.t) hit =
     P.Id.Session.equal
       row.session.id
@@ -69,11 +124,12 @@ let read scope (catalog : P.Session.List_request.t) ~term =
         ; reference
         ; title
         ; target =
-            Catalog { generation = row.session.generation; query = name_query; term }
+            Catalog
+              { generation = row.session.generation; query = query name_cursor; term }
         }
     | None -> None
   in
-  let catalog_items = List.filter_map names.items ~f:for_row in
+  let catalog_items = List.filter_map names ~f:for_row in
   let extra =
     List.fold hits ~init:[] ~f:(fun acc hit ->
       let reference = P.Search_hit.session hit in
@@ -89,16 +145,30 @@ let read scope (catalog : P.Session.List_request.t) ~term =
         :: acc)
   in
   let items = catalog_items @ List.rev extra in
-  Ok
-    { items = List.take items limit
-    ; more =
-        List.length items > limit
-        || Option.is_some names.next_cursor
-        || not (P.Search_page.reached_end passages)
-    }
+  let next =
+    match next_names, next_passages with
+    | Done, Done -> None
+    | _ -> Some { cursor with names = next_names; passages = next_passages }
+  in
+  Ok { items; more = Option.is_some next; next }
 ;;
 
-let admit item ~still_current =
+let start scope catalog ~term =
+  let%map.Result search = Service.Search.create scope catalog ~term in
+  { scope; catalog; term; search; names = First; passages = First }
+;;
+
+let read scope catalog ~term =
+  let open Result.Let_syntax in
+  let%bind cursor = start scope catalog ~term in
+  let%map first = page cursor in
+  { first with
+    items = List.take first.items 12
+  ; more = first.more || List.length first.items > 12
+  }
+;;
+
+let admit (item : item) ~still_current =
   let open Result.Let_syntax in
   let authority = Service.Scope.restrict item.scope ~current:still_current in
   match item.target with

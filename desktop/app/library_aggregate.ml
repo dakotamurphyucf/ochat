@@ -8,13 +8,18 @@ type workspace =
   | Authorized_catalog
   | Configured of P.Id.Workspace_definition.t
   | Embedded_workspace
+[@@deriving equal]
 
 type source =
   { selection : Library_hosts.selection
   ; authority : Authority.t option
+  ; still_current : unit -> bool
   }
 
-let source selection authority = { selection; authority }
+let source ?(still_current = fun () -> true) selection authority =
+  { selection; authority; still_current }
+;;
+
 let selection t = t.selection
 
 let label t =
@@ -48,21 +53,18 @@ let unavailable () =
     ()
 ;;
 
-let denied () =
-  P.Error.create
-    Permission_denied
-    ~message:"This account cannot read the requested catalog."
-    ~retryable:false
-    ()
+let denied ?(message = "This account cannot read the requested catalog.") () =
+  P.Error.create Permission_denied ~message ~retryable:false ()
 ;;
 
-let active t = Option.exists t.authority ~f:Authority.is_current
+let active t = t.still_current () && Option.exists t.authority ~f:Authority.is_current
 
 let catalog t ~workspace ~archive =
   let open Result.Let_syntax in
   let%bind authority =
     match t.authority with
-    | Some authority when Authority.is_current authority -> Ok authority
+    | Some authority when active t ->
+      Ok (Authority.restrict authority ~current:t.still_current)
     | Some _ | None -> Error (unavailable ())
   in
   let%map workspace_id =
@@ -77,8 +79,11 @@ let catalog t ~workspace ~archive =
            ~retryable:false
            ())
     | Configured id ->
-      let%map _ = Service.workspace authority id in
-      Some id
+      let%bind workspace = Service.workspace authority id in
+      (match Service.Offered.row workspace with
+       | Some workspace when P.Id.Workspace_definition.equal id workspace.id ->
+         Ok (Some id)
+       | _ -> Error (denied ()))
   in
   ( authority
   , Service.catalog_query
@@ -117,6 +122,20 @@ let approval_visible t =
     Authority.has_scope authority View_security_state)
 ;;
 
+let require_filter_grant (filter : Library_browser.filter) authority =
+  match filter with
+  | All | Running | Archived -> Ok ()
+  | Needs_input ->
+    let check () =
+      if Authority.has_scope authority View_security_state
+      then Ok ()
+      else Error (denied ~message:"This account cannot view pending requests." ())
+    in
+    if Authority.is_verified authority
+    then check ()
+    else Authority.read authority (fun _ -> check ())
+;;
+
 let permission row =
   if
     row.summary.archived
@@ -133,8 +152,10 @@ let admit row ~still_selected =
   let open Result.Let_syntax in
   let%bind authority =
     match row.source.authority with
-    | Some authority when still_selected () ->
-      Ok (Authority.restrict authority ~current:still_selected)
+    | Some authority when active row.source && still_selected () ->
+      Ok
+        (Authority.restrict authority ~current:(fun () ->
+           row.source.still_current () && still_selected ()))
     | _ -> Error (unavailable ())
   in
   let%bind selection = Service.Selection.for_catalog_row authority row.summary in
@@ -205,11 +226,7 @@ let refill lane ~workspace ~(filter : Library_browser.filter) progress =
       | All | Running | Needs_input -> Active
     in
     let%bind authority, query = catalog lane.source ~workspace ~archive in
-    let%bind () =
-      match filter with
-      | Needs_input when not (approval_visible lane.source) -> Error (denied ())
-      | _ -> Ok ()
-    in
+    let%bind () = require_filter_grant filter authority in
     let%bind page =
       Service.sessions
         authority
@@ -361,3 +378,212 @@ let current (page : page) =
         { page.cursor with lanes }
   }
 ;;
+
+module Search = struct
+  module Results = Launcher_search_results
+  module Lifecycle = P.Session_lifecycle
+
+  type item =
+    { source : source
+    ; authority : Authority.t
+    ; result : Results.item
+    ; filter : Library_browser.filter
+    }
+
+  type progress =
+    | First
+    | Next of Results.cursor
+    | Done
+    | Error of P.Error.t
+
+  type lane =
+    { source : source
+    ; progress : progress
+    ; pending : item list
+    }
+
+  type scope =
+    { workspace : workspace
+    ; filter : Library_browser.filter
+    ; current : unit -> bool
+    ; sources : source list
+    }
+
+  type cursor =
+    { scope : scope
+    ; term : P.Search_term.t
+    ; lanes : lane list
+    }
+
+  type page =
+    { items : item list
+    ; lanes : lane list
+    ; origin : cursor
+    }
+
+  type presentation =
+    { items : item list
+    ; unavailable : (source * P.Error.t) list
+    ; next : cursor option
+    }
+
+  let capture sources ~workspace ~filter ~current =
+    { sources; workspace; filter; current }
+  ;;
+
+  let is_current t = t.current ()
+
+  let is_readable (item : item) =
+    active item.source && Authority.is_current item.authority
+  ;;
+
+  let origin (item : item) = label item.source
+  let result item = item.result
+
+  let key item =
+    let reference = Results.reference item.result in
+    sprintf
+      "%s:%s:%s:%d"
+      (P.Id.Server.to_string (P.Session_ref.server_id reference))
+      (P.Id.Session.to_string (P.Session_ref.session_id reference))
+      (origin item)
+      (Results.generation item.result)
+  ;;
+
+  let eligible (item : item) =
+    match item.filter with
+    | All | Archived -> Ok true
+    | Needs_input | Running ->
+      let open Result.Let_syntax in
+      let%map session, lifecycle =
+        Service.session_status item.authority (Results.reference item.result)
+      in
+      Int.equal session.generation (Results.generation item.result)
+      && Lifecycle.Result.Status.equal (Lifecycle.Observation.status lifecycle) Active
+      &&
+        (match item.filter, session.observed_state with
+        | Running, Running_turn _ -> true
+        | Needs_input, Waiting_for_permission _ ->
+          approval_visible item.source
+          && Lifecycle.Result.Admission.equal
+               (Lifecycle.Observation.admission lifecycle)
+               Automatic
+        | _ -> false)
+  ;;
+
+  let first scope ~term =
+    { scope
+    ; term
+    ; lanes =
+        List.map scope.sources ~f:(fun source ->
+          { source; progress = First; pending = [] })
+    }
+  ;;
+
+  let refill t (lane : lane) =
+    let read () =
+      let open Result.Let_syntax in
+      let filter = t.scope.filter in
+      let archive =
+        if Library_browser.equal_filter filter Archived
+        then P.Session_catalog_query.Archive_filter.Archived
+        else Active
+      in
+      let%bind authority, query =
+        catalog lane.source ~workspace:t.scope.workspace ~archive
+      in
+      let authority = Authority.restrict authority ~current:t.scope.current in
+      let%bind () = require_filter_grant filter authority in
+      let%bind cursor =
+        match lane.progress with
+        | First -> Results.start authority query ~term:t.term
+        | Next cursor -> Ok cursor
+        | Done | Error _ -> assert false
+      in
+      let%bind page = Results.page cursor in
+      let items =
+        List.map page.items ~f:(fun result ->
+          { source = lane.source; authority; result; filter })
+      in
+      let%map pending =
+        Result.all
+          (List.map items ~f:(fun item ->
+             Result.map (eligible item) ~f:(fun allowed -> Option.some_if allowed item)))
+        |> Result.map ~f:List.filter_opt
+      in
+      { lane with
+        pending
+      ; progress = Option.value_map page.next ~default:Done ~f:(fun token -> Next token)
+      }
+    in
+    match read () with
+    | Ok lane -> lane
+    | Error error -> { lane with progress = Error error; pending = [] }
+  ;;
+
+  let fence (lane : lane) =
+    if active lane.source
+    then lane
+    else { lane with progress = Error (unavailable ()); pending = [] }
+  ;;
+
+  let read (t : cursor) =
+    let lanes =
+      Eio.Fiber.List.map
+        (fun lane ->
+           let lane = fence lane in
+           match lane.progress, lane.pending with
+           | (First | Next _), [] -> refill t lane
+           | _ -> lane)
+        t.lanes
+    in
+    let rec collect lanes remaining acc =
+      let progressed = ref false in
+      let lanes, remaining, acc =
+        List.fold_map lanes ~init:(remaining, acc) ~f:(fun (remaining, acc) lane ->
+          match lane.pending with
+          | item :: pending when remaining > 0 ->
+            progressed := true;
+            (remaining - 1, item :: acc), { lane with pending }
+          | _ -> (remaining, acc), lane)
+        |> fun ((remaining, acc), lanes) -> lanes, remaining, acc
+      in
+      if remaining = 0 || not !progressed
+      then lanes, List.rev acc
+      else collect lanes remaining acc
+    in
+    let lanes, items = collect lanes 12 [] in
+    { items; lanes; origin = t }
+  ;;
+
+  let current (page : page) =
+    let lanes = List.map page.lanes ~f:fence in
+    { items = List.filter page.items ~f:is_readable
+    ; unavailable =
+        List.filter_map lanes ~f:(fun lane ->
+          match lane.progress with
+          | Error error -> Some (lane.source, error)
+          | _ -> None)
+    ; next =
+        Option.some_if
+          (List.exists lanes ~f:(fun lane ->
+             (not (List.is_empty lane.pending))
+             ||
+             match lane.progress with
+             | First | Next _ -> true
+             | _ -> false))
+          { page.origin with lanes }
+    }
+  ;;
+
+  let admit item ~still_selected =
+    let open Result.Let_syntax in
+    let authority = Authority.restrict item.authority ~current:still_selected in
+    let%bind () = Authority.check authority in
+    let%bind accepted = eligible { item with authority } in
+    if accepted
+    then Results.admit item.result ~still_current:still_selected
+    else
+      Error (P.Error.invalid_request "This session no longer matches the current filter.")
+  ;;
+end

@@ -200,6 +200,19 @@ let deny t error =
     fence s error)
 ;;
 
+let fence_retired_authority t =
+  Option.iter t.scope ~f:(fun s ->
+    if !(s.live) && not (Service.Scope.is_current s.authority)
+    then
+      deny
+        t
+        (P.Error.create
+           Interrupted
+           ~message:"Reconnect to refresh this catalog."
+           ~retryable:true
+           ()))
+;;
+
 let run s ~f ~deliver =
   let admission = s.view_request in
   let current () = s.visible && phys_equal admission s.view_request in
@@ -397,6 +410,7 @@ let restore t (s : view_scope) (snapshot : snapshot) =
 let select_host
       ?search
       ?restore:previous
+      ?workspace
       t
       ~app_scope
       ~label
@@ -441,6 +455,21 @@ let select_host
   t.scope <- Some scope;
   match previous with
   | Some previous -> restore t scope previous
+  | None when Option.is_none search && Option.is_some workspace ->
+    scope.presented <- false;
+    let id = Option.value_exn workspace in
+    run
+      scope
+      ~f:(fun () -> Service.workspace authority id)
+      ~deliver:(function
+        | Error error -> fence scope error
+        | Ok workspace ->
+          (match Service.Offered.row workspace with
+           | Some workspace when P.Id.Workspace_definition.equal id workspace.id ->
+             scope.workspace <- Some (id, workspace_label ~legacy:legacy_labels workspace);
+             scope.presented <- true;
+             load_initial t scope First
+           | _ -> fence scope (P.Error.invalid_request "The workspace selection changed.")))
   | None ->
     let initial_search =
       match search with

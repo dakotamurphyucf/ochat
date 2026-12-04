@@ -64,6 +64,7 @@ let table_header () =
 ;;
 
 let session_row
+      ?qualified_key
       ~metadata
       ~compact
       ~resources
@@ -75,7 +76,12 @@ let session_row
   =
   let session = row.P.Session_catalog.session in
   let name = session_name session in
-  let id = P.Id.Session.to_string session.id in
+  let accessible_name =
+    match qualified_key with
+    | None -> name
+    | Some _ -> name ^ " · " ^ host_name
+  in
+  let id = Option.value qualified_key ~default:(P.Id.Session.to_string session.id) in
   let tone, label = status row in
   let title =
     View.text
@@ -124,7 +130,7 @@ let session_row
   in
   let primary =
     match row.archived, row.admission with
-    | false, Automatic -> Option.map open_session ~f:(fun open_ -> name, open_)
+    | false, Automatic -> Option.map open_session ~f:(fun open_ -> accessible_name, open_)
     | false, Explicit_resume_required ->
       Option.map manage ~f:(fun review -> "Review resume eligibility for " ^ name, review)
     | true, _ -> None

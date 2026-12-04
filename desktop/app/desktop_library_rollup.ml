@@ -1,5 +1,6 @@
 open! Core
 module Aggregate = Library_aggregate
+module Search = Aggregate.Search
 module Scope = Gpuio_eio.Scope
 module Effect = Bonsai.Effect
 
@@ -8,15 +9,32 @@ type view =
   | Attention
 [@@deriving equal]
 
+type page =
+  | Sessions of Aggregate.page
+  | Matches of Search.page
+
+type cursor =
+  | Sessions of Aggregate.cursor
+  | Matches of Search.cursor
+
 type history =
-  { page : Aggregate.page
+  { page : page
   ; before : int
+  }
+
+type snapshot =
+  { workspace : Aggregate.workspace
+  ; filter : Library_browser.filter
+  ; term : Agent_protocol.Search_term.t option
+  ; position : int
   }
 
 type browsing =
   { mutable pages : history list
   ; mutable task : Scope.Task.t option
   ; mutable request : unit ref
+  ; mutable term : Agent_protocol.Search_term.t option
+  ; mutable notice : Agent_protocol.Error.t option
   }
 
 type t =
@@ -29,18 +47,25 @@ type t =
   ; mutable workspace : Aggregate.workspace
   ; mutable visible : view option
   ; mutable filter : Library_browser.filter
-  ; mutable selected : unit ref
+  ; mutable selection : unit ref
+  ; mutable view_scope : unit ref
   }
 
 type presentation =
   { filter : Library_browser.filter
   ; page : Aggregate.presentation option
+  ; matches : Search.presentation option
+  ; term : string
+  ; notice : Agent_protocol.Error.t option
   ; loading : bool
   ; previous : bool
+  ; has_next : bool
   ; first_row : int
   }
 
-let browsing () = { pages = []; task = None; request = ref () }
+let browsing () =
+  { pages = []; task = None; request = ref (); term = None; notice = None }
+;;
 
 let create ~scope ~changed =
   { scope
@@ -52,7 +77,8 @@ let create ~scope ~changed =
   ; workspace = Authorized_catalog
   ; visible = None
   ; filter = All
-  ; selected = ref ()
+  ; selection = ref ()
+  ; view_scope = ref ()
   }
 ;;
 
@@ -62,6 +88,13 @@ let store t = function
 ;;
 
 let selected t view = Option.exists t.visible ~f:(equal_view view)
+let workspace t = t.workspace
+
+let scope t view =
+  match view with
+  | Catalog -> t.workspace, t.filter
+  | Attention -> Aggregate.Authorized_catalog, Library_browser.Needs_input
+;;
 
 let stop state =
   state.request <- ref ();
@@ -69,7 +102,7 @@ let stop state =
   state.task <- None
 ;;
 
-let load t state cursor ~apply =
+let load t state ~f ~apply =
   stop state;
   let request = state.request in
   let on_result result =
@@ -78,37 +111,92 @@ let load t state cursor ~apply =
       then (
         state.task <- None;
         Result.iter result ~f:apply;
+        Result.iter_error result ~f:(fun _ ->
+          state.notice
+          <- Some
+               (Agent_protocol.Error.invalid_request
+                  "Could not finish reading the catalogs."));
         t.changed ()))
   in
-  state.task
-  <- Scope.start t.scope ~f:(fun () -> Aggregate.read cursor) ~on_result |> Result.ok;
+  state.notice <- None;
+  state.task <- Scope.start t.scope ~f ~on_result |> Result.ok;
   t.changed ()
 ;;
 
-let initial t = function
-  | Catalog -> Aggregate.first t.sources ~workspace:t.workspace ~filter:t.filter
-  | Attention ->
-    Aggregate.first t.sources ~workspace:Authorized_catalog ~filter:Needs_input
+let capture t view ~current =
+  let workspace, filter = scope t view in
+  let owner = t.view_scope in
+  Search.capture t.sources ~workspace ~filter ~current:(fun () ->
+    phys_equal owner t.view_scope && selected t view && current ())
 ;;
 
-let first t view =
+let read (cursor : cursor) : page =
+  match cursor with
+  | Sessions cursor -> Sessions (Aggregate.read cursor)
+  | Matches cursor -> Matches (Search.read cursor)
+;;
+
+let next (page : page) : cursor option =
+  match page with
+  | Sessions page ->
+    Option.map (Aggregate.current page).next ~f:(fun cursor -> Sessions cursor)
+  | Matches page ->
+    Option.map (Search.current page).next ~f:(fun cursor -> Matches cursor)
+;;
+
+let size (page : page) =
+  match page with
+  | Sessions page -> List.length (Aggregate.current page).rows
+  | Matches page -> List.length (Search.current page).items
+;;
+
+let first ?(position = 1) ?origin t view =
   let state = store t view in
-  load t state (initial t view) ~apply:(fun page ->
-    state.pages <- [ { page; before = 0 } ])
+  let cursor : cursor =
+    match state.term with
+    | None ->
+      let workspace, filter = scope t view in
+      Sessions (Aggregate.first t.sources ~workspace ~filter)
+    | Some term ->
+      let origin =
+        Option.value_or_thunk origin ~default:(fun () ->
+          capture t view ~current:(fun () -> true))
+      in
+      Matches (Search.first origin ~term)
+  in
+  let rec replay cursor remaining before pages =
+    let page = read cursor in
+    let pages = { page; before } :: pages in
+    match next page with
+    | Some cursor when remaining > 1 ->
+      replay cursor (remaining - 1) (before + size page) pages
+    | _ -> pages
+  in
+  load
+    t
+    state
+    ~f:(fun () -> replay cursor position 0 [])
+    ~apply:(fun pages -> state.pages <- pages)
 ;;
 
 let refresh_attention t =
   if Option.is_none t.badge.task && not (List.is_empty t.sources)
-  then
-    load t t.badge (initial t Attention) ~apply:(fun page ->
-      t.badge.pages <- [ { page; before = 0 } ])
+  then (
+    let cursor =
+      Aggregate.first t.sources ~workspace:Authorized_catalog ~filter:Needs_input
+    in
+    load
+      t
+      t.badge
+      ~f:(fun () -> Aggregate.read cursor)
+      ~apply:(fun page -> t.badge.pages <- [ { page = Sessions page; before = 0 } ]))
 ;;
 
 let sources t sources =
   if not (List.equal Aggregate.same_source t.sources sources)
   then (
     t.sources <- sources;
-    t.selected <- ref ();
+    t.selection <- ref ();
     stop t.catalog;
     stop t.attention;
     stop t.badge;
@@ -118,14 +206,20 @@ let sources t sources =
 ;;
 
 let select_workspace t workspace =
-  t.workspace <- workspace;
-  t.selected <- ref ();
-  t.catalog.pages <- [];
-  if selected t Catalog then first t Catalog
+  if not (Aggregate.equal_workspace t.workspace workspace)
+  then (
+    t.workspace <- workspace;
+    t.selection <- ref ();
+    t.view_scope <- ref ();
+    t.catalog.pages <- [];
+    t.catalog.term <- None;
+    t.filter <- All;
+    if selected t Catalog then first t Catalog)
 ;;
 
 let leave t =
-  t.selected <- ref ();
+  t.selection <- ref ();
+  t.view_scope <- ref ();
   Option.iter t.visible ~f:(fun view -> stop (store t view));
   t.visible <- None
 ;;
@@ -136,67 +230,142 @@ let enter t view =
     leave t;
     t.visible <- Some view;
     let state = store t view in
-    if List.is_empty state.pages then first t view else t.changed ())
+    state.pages <- [];
+    state.term <- None;
+    first t view)
+;;
+
+let snapshot t view =
+  let state = store t view in
+  { workspace = t.workspace
+  ; filter = t.filter
+  ; term = state.term
+  ; position = Int.max 1 (List.length state.pages)
+  }
+;;
+
+let restore t view (snapshot : snapshot) =
+  leave t;
+  t.workspace <- snapshot.workspace;
+  t.filter <- snapshot.filter;
+  let state = store t view in
+  state.pages <- [];
+  state.term <- snapshot.term;
+  t.visible <- Some view;
+  first ~position:snapshot.position t view
 ;;
 
 let filter t filter =
   if selected t Catalog && not (Library_browser.equal_filter t.filter filter)
   then (
     t.filter <- filter;
-    t.selected <- ref ();
+    t.selection <- ref ();
+    t.view_scope <- ref ();
     t.catalog.pages <- [];
     first t Catalog)
 ;;
+
+let submit ?origin t view raw =
+  if selected t view
+  then (
+    let state = store t view in
+    let raw = String.strip raw in
+    let term =
+      if String.is_empty raw
+      then Ok None
+      else Result.map (Agent_protocol.Search_term.create raw) ~f:Option.some
+    in
+    match term with
+    | Error error ->
+      state.notice <- Some error;
+      t.changed ()
+    | Ok term ->
+      t.selection <- ref ();
+      if Option.is_none origin then t.view_scope <- ref ();
+      state.pages <- [];
+      state.term <- term;
+      first ?origin t view)
+;;
+
+let max_pages = 32
 
 let move t view direction =
   let state = store t view in
   if selected t view && Option.is_none state.task
   then (
-    t.selected <- ref ();
+    t.selection <- ref ();
     match (direction : Library_pages.direction), state.pages with
     | (Refresh | First), _ -> first t view
     | Previous, _ :: (_ :: _ as previous) ->
       state.pages <- previous;
       t.changed ()
-    | Next, current :: _ when List.length state.pages < 32 ->
-      let current_page = Aggregate.current current.page in
-      Option.iter current_page.next ~f:(fun cursor ->
-        let before = current.before + List.length current_page.rows in
-        load t state cursor ~apply:(fun page ->
-          state.pages <- { page; before } :: state.pages))
+    | Next, current :: _ when List.length state.pages < max_pages ->
+      Option.iter (next current.page) ~f:(fun cursor ->
+        let before = current.before + size current.page in
+        load
+          t
+          state
+          ~f:(fun () -> read cursor)
+          ~apply:(fun page -> state.pages <- { page; before } :: state.pages))
     | Next, _ | Previous, _ -> ())
 ;;
 
 let presentation t view =
   let state = store t view in
   let current = List.hd state.pages in
-  { filter =
-      (match view with
-       | Catalog -> t.filter
-       | Attention -> Needs_input)
-  ; page = Option.map current ~f:(fun history -> Aggregate.current history.page)
+  let _, filter = scope t view in
+  { filter
+  ; page =
+      Option.bind current ~f:(fun history ->
+        match history.page with
+        | Sessions page -> Some (Aggregate.current page)
+        | Matches _ -> None)
+  ; matches =
+      Option.bind current ~f:(fun history ->
+        match history.page with
+        | Matches page -> Some (Search.current page)
+        | Sessions _ -> None)
+  ; term = Option.value_map state.term ~default:"" ~f:Agent_protocol.Search_term.text
+  ; notice = state.notice
   ; loading = Option.is_some state.task
   ; previous = List.length state.pages > 1
+  ; has_next =
+      List.length state.pages < max_pages
+      && Option.exists current ~f:(fun history -> Option.is_some (next history.page))
   ; first_row = Option.value_map current ~default:1 ~f:(fun history -> history.before + 1)
   }
 ;;
 
-let attention t =
+let badge t =
   match t.badge.pages with
-  | [] -> Aggregate.At_least 0
-  | { page; _ } :: _ -> (Aggregate.current page).needs_input
+  | { page = Sessions page; _ } :: _ -> Some (Aggregate.current page)
+  | _ -> None
 ;;
 
-let select t view row =
-  let on_page () =
-    selected t view
-    && Option.exists (presentation t view).page ~f:(fun page ->
-      List.exists page.rows ~f:(phys_equal row))
-  in
+let attention t =
+  Option.value_map (badge t) ~default:(Aggregate.At_least 0) ~f:(fun page ->
+    page.needs_input)
+;;
+
+let attention_rows t = Option.value_map (badge t) ~default:[] ~f:(fun page -> page.rows)
+
+let bind_selection t view present =
+  let on_page () = selected t view && present (presentation t view) in
   if not (on_page ())
   then None
   else (
     let selection = ref () in
-    t.selected <- selection;
-    Some (fun () -> phys_equal t.selected selection && on_page ()))
+    t.selection <- selection;
+    Some (fun () -> phys_equal t.selection selection && on_page ()))
+;;
+
+let select t view row =
+  bind_selection t view (fun model ->
+    Option.exists model.page ~f:(fun page -> List.exists page.rows ~f:(phys_equal row)))
+;;
+
+let select_match t view item =
+  bind_selection t view (fun model ->
+    Option.exists model.matches ~f:(fun page ->
+      List.exists page.items ~f:(phys_equal item)))
 ;;

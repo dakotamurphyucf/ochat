@@ -350,7 +350,15 @@ let history_buttons history ~style ~label =
       (label ~glyph ~name))
 ;;
 
-let title_controls resources layout breadcrumb ~sidebar_available ~toggle ~launch ~history
+let title_controls
+      resources
+      layout
+      breadcrumb
+      ~sidebar_available
+      ~toggle
+      ~launch
+      ~history
+      ~attention
   =
   let compact = Layout.compact layout in
   let icon_size = if compact then 44. else 32. in
@@ -478,7 +486,9 @@ let title_controls resources layout breadcrumb ~sidebar_available ~toggle ~launc
           ]
         else [])
      @ nav_buttons
-     @ [ location; search ])
+     @ [ location ]
+     @ Option.to_list attention
+     @ [ search ])
 ;;
 
 let sidebar
@@ -750,6 +760,7 @@ let render
       ~studio_expanded
       ~launcher_actions
       ~launcher_search
+      ~attention
       ~controller
       resources
       layout
@@ -1027,6 +1038,7 @@ let render
            ~toggle
            ~launch:open_launcher
            ~history
+           ~attention:(attention ~resources context)
        ; View.row
            ~key:(key "workspace")
            ~style:(style [ Grow 1.; Min_height (px 0.) ])
@@ -1044,6 +1056,7 @@ let component
       ?(overlay = Cont.return (fun ~layout:_ ~resources:_ -> None))
       ?(studio_expanded = Cont.return false)
       ?launcher_search
+      ?(attention = Cont.return (fun ~resources:_ _ -> None))
       ?(launcher_actions = Cont.return (fun ~resources:_ _ -> []))
       ~app
       ~resources
@@ -1146,6 +1159,7 @@ let component
     and studio_expanded = studio_expanded
     and launcher_actions = launcher_actions
     and launcher_search = launcher_search
+    and attention = attention
     and controller = controller in
     render
       ~app
@@ -1153,6 +1167,7 @@ let component
       ~studio_expanded
       ~launcher_actions
       ~launcher_search
+      ~attention
       ~controller
       ~extra_overlay:(overlay ~layout:viewport ~resources:registered)
       registered
