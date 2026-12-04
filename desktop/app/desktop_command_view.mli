@@ -18,16 +18,12 @@ val composer
   -> close_inspector:bool
   -> composer
 
+(** Shared workbench commands plus actions for the current conversation, when
+    available. Opening Studio Testing selects a panel without running it. *)
 val launcher
-  :  Desktop_conversation.t
+  :  Desktop_conversation.t option
+  -> open_testing:(unit -> Workbench.action)
   -> find_editor:Gpuio_eio.Text_input.t option
   -> resources:Resources.registered
   -> close_inspector:bool
   -> Workbench.launcher_action list
-
-(** The shared, host-independent Studio Testing command. Its invocation opens
-    the panel; the shell owns the guarded destination. *)
-val testing_launcher
-  :  resources:Resources.registered
-  -> invoke:(unit -> Workbench.action)
-  -> Workbench.launcher_action option

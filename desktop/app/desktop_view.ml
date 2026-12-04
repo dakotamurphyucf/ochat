@@ -720,14 +720,6 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         let close_inspector =
           recovery_overlays (Workbench.Layout.content_width context.layout)
         in
-        let conversation =
-          Option.value_map (mounted ()) ~default:[] ~f:(fun mounted ->
-            Desktop_command_view.launcher
-              mounted
-              ~find_editor:(Map.find find_editors (Mounted.id mounted))
-              ~resources
-              ~close_inspector)
-        in
         let testing_destination () =
           match context.route with
           | Studio _ as route -> route
@@ -747,9 +739,15 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               ~f:(fun () -> context.navigate destination)
           else Effect.Ignore
         in
-        conversation
-        @ Option.to_list
-            (Desktop_command_view.testing_launcher ~resources ~invoke:open_testing))
+        let selected = mounted () in
+        Desktop_command_view.launcher
+          selected
+          ~open_testing
+          ~find_editor:
+            (Option.bind selected ~f:(fun mount ->
+               Map.find find_editors (Mounted.id mount)))
+          ~resources
+          ~close_inspector)
   in
   Workbench.component
     ~launcher_actions

@@ -160,30 +160,23 @@ let launcher_row ~resources ~namespace (row : Commands.Row.t) ~invoke =
   }
 ;;
 
-let testing_row =
+let unselected_context =
+  Commands.Context.create
+    ~epoch:(Commands.Epoch.create ())
+    ~initialized_as:None
+    ~selection:None
+;;
+
+let launcher mounted ~open_testing ~find_editor ~resources ~close_inspector =
   let context =
-    Commands.Context.create
-      ~epoch:(Commands.Epoch.create ())
-      ~initialized_as:None
-      ~selection:None
+    Option.value_map mounted ~default:unselected_context ~f:Mounted.command_context
   in
   Commands.help context ~surface:Launcher
-  |> List.find ~f:(fun (row : Commands.Row.t) ->
-    Commands.Id.equal row.metadata.id Testing)
-;;
-
-let testing_launcher ~resources ~invoke =
-  Option.map testing_row ~f:(fun row ->
-    launcher_row ~resources ~namespace:"ochat.studio." row ~invoke)
-;;
-
-let launcher mounted ~find_editor ~resources ~close_inspector =
-  let context = Mounted.command_context mounted in
-  Commands.help context ~surface:Launcher
   |> List.filter_map ~f:(fun row ->
-    let command = row.metadata.id in
-    if is_selected command
-    then (
+    match row.metadata.id, mounted with
+    | Testing, _ ->
+      Some (launcher_row ~resources ~namespace:"ochat.studio." row ~invoke:open_testing)
+    | command, Some mounted when is_selected command ->
       let invocation = Commands.select context ~surface:Launcher command () in
       let reject = Mounted.command_notice mounted in
       Some
@@ -198,8 +191,8 @@ let launcher mounted ~find_editor ~resources ~close_inspector =
                ~close_inspector
                ~from_draft:false
                ~accept:(fun () -> Effect.Ignore)
-               ~reject)))
-    else None)
+               ~reject))
+    | _ -> None)
 ;;
 
 let row_key id = key ("slash-command-" ^ Commands.Id.name id)
