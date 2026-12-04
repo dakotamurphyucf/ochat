@@ -263,8 +263,11 @@ let render
           let result = Search.result item in
           let name = Launcher_search_results.title result in
           let host = Search.origin item in
+          let can_open = Launcher_search_results.can_open result in
           let label =
-            (if Option.is_some (Launcher_search_results.excerpt result)
+            (if not can_open
+             then "Session "
+             else if Option.is_some (Launcher_search_results.excerpt result)
              then "Open message in "
              else "Open session ")
             ^ name
@@ -274,6 +277,7 @@ let render
           View.button_with_content
             ~key:(key ("library-match-" ^ Search.key item))
             ~accessible_name:label
+            ~disabled:(not can_open)
             ~style:(Theme.button_style ~kind:Quiet ~compact)
             ~on_click:(fun () -> open_match item)
             (View.column
@@ -286,6 +290,10 @@ let render
       in
       failures page.unavailable
       @ retry page.unavailable
+      @ List.map page.transcript_restricted ~f:(fun source ->
+        paragraph
+          (Aggregate.label source
+           ^ " · This account can search session names and tags only."))
       @ rows
       @ (if not (List.is_empty rows && List.is_empty page.unavailable)
          then []

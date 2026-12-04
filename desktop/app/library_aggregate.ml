@@ -400,6 +400,7 @@ module Search = struct
     { source : source
     ; progress : progress
     ; pending : item list
+    ; transcript_restricted : bool
     }
 
   type scope =
@@ -423,6 +424,7 @@ module Search = struct
 
   type presentation =
     { items : item list
+    ; transcript_restricted : source list
     ; unavailable : (source * P.Error.t) list
     ; next : cursor option
     }
@@ -476,7 +478,7 @@ module Search = struct
     ; term
     ; lanes =
         List.map scope.sources ~f:(fun source ->
-          { source; progress = First; pending = [] })
+          { source; progress = First; pending = []; transcript_restricted = false })
     }
   ;;
 
@@ -513,6 +515,7 @@ module Search = struct
       in
       { lane with
         pending
+      ; transcript_restricted = page.transcript_restricted
       ; progress = Option.value_map page.next ~default:Done ~f:(fun token -> Next token)
       }
     in
@@ -559,6 +562,9 @@ module Search = struct
   let current (page : page) =
     let lanes = List.map page.lanes ~f:fence in
     { items = List.filter page.items ~f:is_readable
+    ; transcript_restricted =
+        List.filter_map lanes ~f:(fun lane ->
+          Option.some_if (lane.transcript_restricted && active lane.source) lane.source)
     ; unavailable =
         List.filter_map lanes ~f:(fun lane ->
           match lane.progress with
@@ -580,7 +586,9 @@ module Search = struct
     let open Result.Let_syntax in
     let authority = Authority.restrict item.authority ~current:still_selected in
     let%bind () = Authority.check authority in
-    let%bind accepted = eligible { item with authority } in
+    let%bind accepted =
+      if Results.can_open item.result then eligible { item with authority } else Ok true
+    in
     if accepted
     then Results.admit item.result ~still_current:still_selected
     else

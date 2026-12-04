@@ -136,7 +136,96 @@ let pair store ~env ?previous (host : host) =
   Option.value_exn published.paired
 ;;
 
-let test_peers env sw ~root alpha beta (a_session : P.Session.t) (b_session : P.Session.t)
+let verify_catalog_only_search env daemon ~hosts ~full ~limited (session : P.Session.t) =
+  let module Service = Library_service in
+  let module Results = Launcher_search_results in
+  let principal = Support.principal_with_scopes "pri_catalog_fixture" P.Scope.Set.empty in
+  let requests = ref [] in
+  let connection =
+    Support.connection_with_request_observer
+      daemon
+      principal
+      ~observe_request:(fun command ->
+        requests := P.Command.method_name command :: !requests)
+  in
+  Exn.protect
+    ~finally:(fun () -> Agent_client.Connection.close connection)
+    ~f:(fun () ->
+      Support.initialize connection;
+      requests := [];
+      let authority =
+        Authority.with_read_peer
+          (Library_hosts.authority hosts limited ~current:live)
+          ~clock:(Eio.Stdenv.clock env)
+          connection
+        |> ok
+      in
+      assert (not (Authority.has_scope authority View_session_transcript));
+      let query =
+        Service.catalog_query
+          ~organization:P.Session_organization.Query.default
+          ~workspace_id:None
+          ~archive:Active
+      in
+      let term = P.Search_term.create "catalog review" |> ok in
+      let verify result =
+        assert (String.equal (Results.title result) session_name);
+        assert (Option.is_none (Results.excerpt result));
+        assert (not (Results.can_open result));
+        assert (
+          P.Session_ref.equal
+            (Results.reference result)
+            (P.Session_ref.create
+               ~server_id:(Authority.server_id authority)
+               ~session_id:session.id))
+      in
+      let limited_results = Results.read authority query ~term |> ok in
+      assert limited_results.transcript_restricted;
+      let single = List.hd_exn limited_results.items in
+      verify single;
+      let sources = [ full; Aggregate.source (Named limited) (Some authority) ] in
+      let search =
+        Search.capture sources ~workspace:Authorized_catalog ~filter:All ~current:live
+        |> Search.first ~term
+        |> Search.read
+        |> Search.current
+      in
+      assert (List.length search.items = 2);
+      assert (List.is_empty search.unavailable);
+      assert (
+        List.equal
+          String.equal
+          (List.map search.transcript_restricted ~f:Aggregate.label)
+          [ Profile.name limited ]);
+      let limited_item =
+        List.find_exn search.items ~f:(fun item ->
+          String.equal (Search.origin item) (Profile.name limited))
+      in
+      verify (Search.result limited_item);
+      let full_item =
+        List.find_exn search.items ~f:(fun item ->
+          not (String.equal (Search.origin item) (Profile.name limited)))
+      in
+      assert (Results.can_open (Search.result full_item));
+      let denied = function
+        | Error (error : P.Error.t) -> P.Error.equal_code error.code Permission_denied
+        | Ok _ -> false
+      in
+      assert (denied (Results.admit single ~still_current:live));
+      assert (denied (Search.admit limited_item ~still_selected:live));
+      assert (
+        List.equal String.equal (List.rev !requests) [ "session.list"; "session.list" ]))
+;;
+
+let test_peers
+      env
+      sw
+      ~root
+      ~limited_daemon
+      alpha
+      beta
+      (a_session : P.Session.t)
+      (b_session : P.Session.t)
   =
   let home = Some root in
   let store = Profiles.create ~home |> ok in
@@ -271,6 +360,13 @@ let test_peers env sw ~root alpha beta (a_session : P.Session.t) (b_session : P.
         P.Session_ref.equal
           b_row.reference
           (Launcher_search_results.reference (Search.result b_result)));
+      verify_catalog_only_search
+        env
+        limited_daemon
+        ~hosts
+        ~full:(List.hd_exn sources)
+        ~limited:b
+        b_session;
       let replied, reply = Eio.Promise.create () in
       let released, release = Eio.Promise.create () in
       Eio.Fiber.both
@@ -378,7 +474,15 @@ let () =
                 Exn.protect
                   ~finally:(fun () -> Daemon.shutdown second |> ok)
                   ~f:(fun () ->
-                    test_peers env sw ~root alpha beta (seed first) (seed second))))));
+                    test_peers
+                      env
+                      sw
+                      ~root
+                      ~limited_daemon:second
+                      alpha
+                      beta
+                      (seed first)
+                      (seed second))))));
     print_endline
       "Two stock peers kept exact grants; disconnect, late reply and re-pair never \
        redialed or retired the other peer.")

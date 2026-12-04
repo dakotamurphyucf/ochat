@@ -12,17 +12,22 @@ val generation : item -> int
 val title : item -> string
 val excerpt : item -> string option
 
+(** Current transcript authority gates activation. A catalog match can remain
+    visible as metadata when this account cannot open its conversation. *)
+val can_open : item -> bool
+
 type cursor
 
 type t = private
   { items : item list
   ; more : bool
   ; next : cursor option
+  ; transcript_restricted : bool
   }
 
-(** Read one page of session metadata and one bounded page of canonical message
-    hits using the same catalog filters. [more] includes unscanned pages; it
-    never implies a total count. *)
+(** Read one page of session metadata and, when transcript access is admitted,
+    one bounded page of canonical message hits under the same catalog filters.
+    [more] includes unscanned eligible pages and does not describe a total. *)
 val read
   :  Service.Scope.t
   -> P.Session.List_request.t

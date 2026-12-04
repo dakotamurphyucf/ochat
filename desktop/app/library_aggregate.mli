@@ -81,6 +81,7 @@ module Search : sig
 
   type presentation =
     { items : item list
+    ; transcript_restricted : source list
     ; unavailable : (source * P.Error.t) list
     ; next : cursor option
     }

@@ -35,10 +35,13 @@ type t =
   { items : item list
   ; more : bool
   ; next : cursor option
+  ; transcript_restricted : bool
   }
 
 let reference t = t.reference
 let title t = t.title
+let has_transcript scope = Service.Scope.has_scope scope View_session_transcript
+let can_open (t : item) = has_transcript t.scope
 
 let generation t =
   match t.target with
@@ -88,12 +91,16 @@ let page (cursor : cursor) =
       ~items:(fun page -> page.P.Page.items)
       ~next:(fun page -> page.P.Page.next_cursor)
   in
+  let transcript_restricted = not (has_transcript scope) in
   let%bind hits, next_passages, _ =
-    fetch
-      passages
-      ~read:(Service.Search.page search)
-      ~items:P.Search_page.hits
-      ~next:P.Search_page.next_cursor
+    if transcript_restricted
+    then Ok ([], Done, None)
+    else
+      fetch
+        passages
+        ~read:(Service.Search.page search)
+        ~items:P.Search_page.hits
+        ~next:P.Search_page.next_cursor
   in
   let%bind () = Service.Scope.check scope in
   let matching_hit (row : P.Session_catalog.t) hit =
@@ -150,7 +157,7 @@ let page (cursor : cursor) =
     | Done, Done -> None
     | _ -> Some { cursor with names = next_names; passages = next_passages }
   in
-  Ok { items; more = Option.is_some next; next }
+  Ok { items; more = Option.is_some next; next; transcript_restricted }
 ;;
 
 let start scope catalog ~term =
@@ -171,6 +178,18 @@ let read scope catalog ~term =
 let admit (item : item) ~still_current =
   let open Result.Let_syntax in
   let authority = Service.Scope.restrict item.scope ~current:still_current in
+  let%bind () = Service.Scope.check authority in
+  let%bind () =
+    if has_transcript authority
+    then Ok ()
+    else
+      Error
+        (P.Error.create
+           Permission_denied
+           ~message:"This account cannot open session transcripts."
+           ~retryable:false
+           ())
+  in
   match item.target with
   | Catalog { generation; query; term } ->
     let%bind page = Service.sessions authority query in

@@ -50,7 +50,7 @@ let line ~size ~weight ~tone value =
     value
 ;;
 
-let row ~resources request index ~label ~title ~detail ~icon ~invoke =
+let row ~resources request index ~enabled ~label ~title ~detail ~icon ~invoke =
   let px = Length.px_exn in
   let style = Style.create_exn in
   let content =
@@ -62,14 +62,14 @@ let row ~resources request index ~label ~title ~detail ~icon ~invoke =
            ; Width (Length.percent_exn 100.)
            ; Min_width (px 0.)
            ])
-      [ Resources.icon resources icon ~size:15. ~color:(Desktop_theme.color Accent) ()
-      ; View.column
-          ~style:(style [ Grow 1.; Gap (px 2.); Min_width (px 0.); Overflow_x Hidden ])
-          [ line ~size:14. ~weight:630 ~tone:Primary title
-          ; line ~size:11.5 ~weight:450 ~tone:Muted detail
-          ]
-      ; Desktop_theme.text ~size:11. ~tone:Secondary "↵"
-      ]
+      ([ Resources.icon resources icon ~size:15. ~color:(Desktop_theme.color Accent) ()
+       ; View.column
+           ~style:(style [ Grow 1.; Gap (px 2.); Min_width (px 0.); Overflow_x Hidden ])
+           [ line ~size:14. ~weight:630 ~tone:Primary title
+           ; line ~size:11.5 ~weight:450 ~tone:Muted detail
+           ]
+       ]
+       @ if enabled then [ Desktop_theme.text ~size:11. ~tone:Secondary "↵" ] else [])
   in
   { Workbench.id =
       Command.Id.of_string (sprintf "ochat.search.%d.%d" request.serial index)
@@ -77,7 +77,7 @@ let row ~resources request index ~label ~title ~detail ~icon ~invoke =
   ; label
   ; keywords = []
   ; content
-  ; enabled = true
+  ; enabled
   ; invoke
   }
 ;;
@@ -174,13 +174,18 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
         match page with
         | Single_page (Ok page) ->
           ( List.map page.Results.items ~f:(fun item -> Single item)
-          , Option.some_if page.more "See all results in Library" )
+          , if page.transcript_restricted
+            then Some "See catalog results in Library"
+            else Option.some_if page.more "See all results in Library" )
         | Single_page (Error _) -> [], Some "Retry search in Library"
         | All_hosts_page page ->
           let page = Search.current page in
           ( List.map page.items ~f:(fun item -> All_hosts item)
           , Option.some_if
-              (Option.is_some page.next || not (List.is_empty page.unavailable))
+              (Option.is_some page.next
+               || not
+                    (List.is_empty page.unavailable
+                     && List.is_empty page.transcript_restricted))
               "See results and runtime status in Library" )
       in
       List.mapi items ~f:(fun index item ->
@@ -196,18 +201,27 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
           | All_hosts _ -> Results.title result ^ " · " ^ host
         in
         let excerpt = Results.excerpt result in
+        let enabled = Results.can_open result in
         let detail =
-          match item, excerpt with
-          | Single _, _ -> Option.value excerpt ~default:host
-          | All_hosts _, None -> host
-          | All_hosts _, Some excerpt -> host ^ " · " ^ excerpt
+          if not enabled
+          then host ^ " · Session transcript unavailable"
+          else (
+            match item, excerpt with
+            | Single _, _ -> Option.value excerpt ~default:host
+            | All_hosts _, None -> host
+            | All_hosts _, Some excerpt -> host ^ " · " ^ excerpt)
         in
         row
           ~resources
           request
           index
+          ~enabled
           ~label:
-            ((if Option.is_some excerpt then "Open message in " else "Open session ")
+            ((if not enabled
+              then "Session "
+              else if Option.is_some excerpt
+              then "Open message in "
+              else "Open session ")
              ^ accessible_title)
           ~title:(Results.title result)
           ~detail
@@ -218,6 +232,7 @@ let component ~window ~clock ~changes ~capture ~open_admitted graph =
           ~resources
           request
           (List.length items)
+          ~enabled:true
           ~label:title
           ~title
           ~detail:(P.Search_term.text request.term)
