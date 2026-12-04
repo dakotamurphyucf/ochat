@@ -675,8 +675,15 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         catalog_check = launch(binary, run_dir, environment, "after-capacity", dimensions, sandbox)
         try:
             mac = Mac(catalog_check.pid, catalog_check)
+            wait(lambda: transcript_contains(mac, "Saved history")
+                 and transcript_contains(mac, QUIT_MESSAGE)
+                 and enabled_button(mac, "Connect This Mac")
+                 and not find(mac, "Message", "AXTextArea"),
+                 "the saved conversation after quitting with an active turn", catalog_check)
+            configure_local(mac, catalog_check, workspace, definition)
+            wait(lambda: find(mac, "Message", "AXTextArea") and transcript_contains(mac, QUIT_MESSAGE),
+                 "the reconnected original conversation before checking capacity", catalog_check)
             open_library(mac, catalog_check)
-            connect_local(mac, catalog_check, workspace, definition)
             wait(lambda: enabled_button(mac, "Saved draft 7"), "the retained host catalog", catalog_check)
             if find(mac, BLOCKED_NAME, "AXButton"):
                 raise RuntimeError("Draft pressure admitted an extra session on the host")
