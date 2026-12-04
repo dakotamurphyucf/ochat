@@ -13,7 +13,7 @@ from inspector import press_tab, selected
 from library import choose, choose_session, in_sidebar, press
 from qualification import BINARY, REPO, check_host, extract, write_json
 import runtime_hosts
-from send_receipt_relay import fault_link
+from send_receipt_relay import fault_link as receipt_link
 import session
 from smoke import KEY_ESCAPE, TITLE, deny_profile, window_dimensions
 
@@ -27,6 +27,7 @@ WARMUP = "Begin this existing session before starting managed work."
 EDITOR = "Message for the existing session"
 START = "session.run.start"
 RECEIPT = "command.receipt"
+RUN_OPERATOR = "fixture-daemon-inputs"
 
 
 class RunFaults:
@@ -35,6 +36,7 @@ class RunFaults:
         self._admissions = []
         self._receipts = []
         self._masked_receipts = []
+        self._receipt_attempts = 0
         self._lookups = []
         self._owned_cancellations = []
         self._permission_answers = []
@@ -45,6 +47,12 @@ class RunFaults:
         with self._lock:
             assert not self._receipts and not self._masked_receipts
             self._masked_receipts = ["pending", "unavailable", "missing"]
+
+    def observe(self, request):
+        if request["method"] == RECEIPT and request["params"]["method"] == START:
+            with self._lock:
+                self._receipt_attempts += 1
+        return None  # Observe before forwarding, including attempts the host might deny.
 
     def response(self, request, encoded):
         method = request["method"]
@@ -98,8 +106,13 @@ class RunFaults:
             if self._violation is not None:
                 raise AssertionError(self._violation)
             return {"admissions": list(self._admissions), "lookups": list(self._lookups), "receipts": list(self._receipts),
+                    "receiptReadAttempts": self._receipt_attempts,
                     "runs": dict(self._latest), "cancellations": list(self._owned_cancellations),
                     "permissionAnswers": list(self._permission_answers)}
+
+
+def fault_link(endpoint, *, faults):
+    return receipt_link(endpoint, faults=faults, reject=faults.observe)
 
 
 def provider_inputs(root, operation):
@@ -122,7 +135,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
     home.mkdir(mode=0o700)
     tmp.mkdir(mode=0o700)
     credential = directory / "runtime.token"
-    write_credential(credential, "fixture-daemon-inputs")
+    write_credential(credential, RUN_OPERATOR)
     env = {"HOME": str(home), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     child = session.launch(binary, directory, env, "managed-runs", size, sandbox)
     dimensions = {}
@@ -231,17 +244,35 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         wait(lambda: enabled("Check receipt"), "original Run pending after verified reconnect")
         capture("run-receipt-unknown")
         first = faults.facts()["admissions"][0]["receipt"]["run_id"]
+        original_key = faults.facts()["admissions"][0]["params"]["key"]
+        if enabled("Close inspector"):
+            click("Close inspector")
+        runtime_hosts.activate(mac, child)
+        click(HOST)
+        click("Reconnect")
+
+        def unknown_on_host():
+            return seen(original_key) and enabled("Check receipt") and seen("Result unknown")
+
+        wait(unknown_on_host, "original managed run on the selected host")
+        capture("host-run-unknown")
+        write_credential(credential, runtime_hosts.CREDENTIALS["read"])
+        click("Reconnect")
+        wait(lambda: seen("Read-only access") and enabled("Browse sessions"),
+             "the original account reverified without the send grant")
+        wait(lambda: not seen(original_key) and not seen("Start managed run")
+             and not session.find(mac, "Check receipt", "AXButton"),
+             "the withdrawn grant hides both the original key and the receipt action")
+        capture("host-run-grant-withdrawn")
+        assert faults.facts()["receiptReadAttempts"] == 0
+        write_credential(credential, RUN_OPERATOR)
+        click("Reconnect")
+        wait(unknown_on_host, "restored authorized account can check the same original request")
+        assert faults.facts()["receiptReadAttempts"] == 0
+        assert len(faults.facts()["admissions"]) == 1
+
         from_hosts = size[0] >= 1000
         if from_hosts:
-            if enabled("Close inspector"):
-                click("Close inspector")
-            runtime_hosts.activate(mac, child)
-            click(HOST)
-            click("Reconnect")
-            original_key = faults.facts()["admissions"][0]["params"]["key"]
-            wait(lambda: seen(original_key) and enabled("Check receipt")
-                 and seen("Result unknown"), "original managed run on the selected host")
-            capture("host-run-unknown")
             faults.stage_unknown_receipts()
             for label in ("Pending on host", "Unavailable", "Receipt missing"):
                 click("Check receipt")
@@ -265,10 +296,14 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
             open_runs()
             click("Run receipt")
         else:
+            click("Browse sessions")
+            click(NAME)
+            open_runs()
             click("Check receipt")
         wait(lambda: bool(faults.facts()["receipts"]) and seen(first)
              and seen("native_runs"), "the recovered Run ID and exact compiled-source receipt")
         capture("run-receipt-admitted")
+        assert faults.facts()["receiptReadAttempts"] == (4 if from_hosts else 1)
         (daemon / "release-2").touch()
         def current_offer():
             return faults.facts()["runs"].get(first, {}).get("current_permission")
@@ -332,6 +367,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
 
     return {"requestedContentSize": list(size), "windowDimensions": dimensions,
             "exactOriginalReceipt": True, "checkedFromHosts": from_hosts, "ownedWorkCancellation": True,
+            "hostGrantLossWithheldReceipt": True, "hostGrantRestoreRetainedOriginal": True,
             "composerDraftPreserved": True, "syntheticProviderOnly": True}
 
 
