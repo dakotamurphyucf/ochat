@@ -389,12 +389,12 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
     expected = [authored_declaration, len("decode")]
     last_range = None
 
-    def at_definition():
+    def at_definition(text=DEPENDENCY):
         nonlocal last_range
         # A native reveal can replace the accessibility element for the editor.
         # Read the current editor each time, without changing focus or selection.
         with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as node:
-            if not node or mac.text(node, "AXValue") != DEPENDENCY:
+            if not node or mac.text(node, "AXValue") != text:
                 return False
             last_range = selection.read(node)
             return last_range == expected and mac.text(node, "AXSelectedText") == "decode"
@@ -467,12 +467,19 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
 
     files.editor_text(mac, APPROXIMATE)
     expect_editor(APPROXIMATE)
-    approximate_caret = utf16(APPROXIMATE[:APPROXIMATE.index("code|RAW")]) + 2
-    caret(approximate_caret)
+    # RAW markup splits the range of the use "decode", but the "code"
+    # payload still has exact authored bytes. The delimiter itself does not.
+    payload_caret = utf16(APPROXIMATE[:APPROXIMATE.index("code|RAW")]) + 2
+    caret(payload_caret)
+    panel_key(mac, F12)
+    wait(lambda: at_definition(APPROXIMATE),
+         "the exact declaration from the mapped RAW payload", child)
+    delimiter_caret = utf16(APPROXIMATE[:APPROXIMATE.index("RAW|code")]) + 1
+    caret(delimiter_caret)
     panel_key(mac, F12)
     wait(lambda: belongs("This position has no exact authored script mapping."),
-         "honest approximate projection without navigation", child)
-    selected("", approximate_caret, 0)
+         "the RAW delimiter to report that it has no script position", child)
+    selected("", delimiter_caret, 0)
     assert (workspace / analysis.DOCUMENT).read_bytes() == DEPENDENCY.encode("utf-8")
     assert (workspace / analysis.HELPERS).read_bytes() == HELPERS.encode("utf-8")
     return {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
