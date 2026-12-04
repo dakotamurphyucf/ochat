@@ -1,5 +1,19 @@
 [
   {
+    "query": "OChat Desktop",
+    "expected": [
+      "/docs/start/desktop/"
+    ],
+    "maxRank": 3
+  },
+  {
+    "query": "Agent Studio REPL",
+    "expected": [
+      "/docs/guides/desktop-studio/"
+    ],
+    "maxRank": 3
+  },
+  {
     "query": "subagents",
     "expected": [
       "/docs/guides/subagents/"

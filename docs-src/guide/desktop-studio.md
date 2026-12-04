@@ -1,0 +1,84 @@
+# Agent Studio on Desktop
+
+Open **Agent Studio** from the sidebar, or open a conversation's **Session
+inspector** → **Details** → **Open Agent Studio** to work on its source.
+**Back to** the conversation returns you to the same session. In Studio, check
+**Studio runtime**, then choose a source root and a Project entry or ChatMD file
+authorized on that runtime. A local Developer policy or a named runtime's
+account grants determine which source and execution actions are available.
+
+## Inspect a ChatMD script
+
+Open the editable ChatMD working copy. Use **Assistance** → **Select ChatMD
+script** to find a script by ID. In embedded code, place the caret on a symbol
+and choose **Assistance** → **Show symbol info**. For example, the checked
+string decoder in `decode(Embedded.value)` shows `fun(string) -> string` with
+the selected script and environment. **F12** goes to the checked definition
+when the runtime can map the location exactly. Markup and ambiguous source
+positions have no checked type at the caret.
+
+For an external script, put the caret in its `src` attribute and choose
+**Assistance** → **Open external script**. The read-only tab identifies the
+verified script and environment. Use **F12** on a call in that tab to select
+the checked declaration, or **Shift+F12** for references. Reopen the script
+from the ChatMD declaration if the source selection changes.
+
+## Choose the revision to test
+
+Studio's editor analyzes your current draft. Execution uses a saved or published
+capture on the selected runtime. Saving updates your working copy. It leaves a
+conversation's pinned definition and any existing execution receipt on their
+original revisions.
+
+- **Saved Project**. Choose the entry and environment, then **Capture saved
+  sources**. In Testing, select the authorized **Testing source root** and
+  choose **Verify saved capture**. The runtime's Project must match the saved
+  working copy. Verify the capture again after changing the saved files.
+- **Published bundle**. In a working copy eligible for publication, choose
+  **Capture saved sources** and **Publish…**. Review the exact saved files and
+  destination before confirming **Publish revision**. Once the runtime verifies
+  it, choose **Open published bundle**. When both sources
+  are available, **Use saved capture** and **Use published capture** switch
+  the capture used for the next admission. The selected revision is shown
+  alongside the runtime and environment.
+
+Open **Testing**, choose **Run & test** in the header, or choose **Open Testing**
+from **⌘K**. **Run check** compiles the capture without executing initializers.
+For **Fixture**, use **Configure fixture…** to supply the input expected by the
+entry. **Run fixture** uses the admitted deterministic environment. **Review
+Live run** shows the exact capture and target before **Run Live**. Run Live only
+when you intend to use that runtime's real provider and tool policy.
+
+See [Authoring and Developer services](chatml-development-services.md) for
+the capture, Check, Fixture and Live contracts.
+
+## Try a statement and a Task in the REPL
+
+1. Open the **REPL** dock tab or choose **Open ChatML REPL** from **⌘K**. Verify
+   the saved capture or open the verified published bundle, then select the
+   capture. If saving locally and **REPL source root** is offered, select the
+   authorized root and choose **Verify saved capture**.
+2. Open **Choose REPL target…** and select the **REPL prompt** and **REPL
+   workspace**. Choose **Use target**, then **Create REPL**. This console keeps
+   its original capture as you edit the source or select another revision.
+3. Enter `21 + 21` and choose **Submit** to see `int = 42`. Submit
+   `Task.pure(8)` to obtain a Task value. Choose **Run Task 1** for the first
+   Task in a new console and wait for `Task succeeded 8`.
+4. Use **Open REPL as tab**, **Expand REPL**, and **Return to tab** or
+   **Return to dock** to move the same console. **Dock REPL** returns the tab to
+   the dock. The transcript, unsent expression and text selection carry across
+   the move. Studio also keeps the original source tab and its selection.
+
+## Inspect the execution that produced a result
+
+Choose **View statement trace**, **View Task trace**, or a Fixture's **View trace**
+when offered. **Traces** opens that execution's exact receipt. A compiler-only
+Check has **View receipt** instead. A trace source link such as
+`main.chatml:1:1` identifies the position in the captured source. When the
+working draft differs, current read permission can allow **Captured source**
+to show the original bytes in a read-only excerpt. The trace's selected revision
+and the editor's draft remain distinct.
+
+See [bounded execution tracing](../design/chatml-execution-tracing.md),
+[the terminal REPL walkthrough](chatml-development-workflow.md), or
+[return to the Desktop guide](desktop.md).

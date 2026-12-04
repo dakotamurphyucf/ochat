@@ -6,10 +6,10 @@ upload it, then Check or execute that exact revision. This reference explains
 how to compose those services. For a terminal you can use immediately, start
 with the [ChatML REPL walkthrough](chatml-development-workflow.md).
 
-These APIs are shipped; a desktop IDE, completion popup and embedded chat-TUI
-REPL panel are future consumers. The standalone `chatml-repl` frontend provides
-multiline input, highlighting, type inspection and explicit Task execution.
-It does not expose all the editor services described here.
+[Agent Studio on Desktop](desktop-studio.md) uses these services for checked
+source assistance, Testing and the ChatML REPL on a provisioned Apple Silicon
+build. The standalone `chatml-repl` frontend provides multiline input,
+highlighting, type inspection and explicit Task execution.
 
 ## Choose the operation you need
 

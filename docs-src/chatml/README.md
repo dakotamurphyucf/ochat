@@ -162,8 +162,10 @@ Editor integrations use the same portable
 inspect exact revisions, offer source-bound diagnostics/completion/navigation,
 Check a program, and select deterministic Fixture or permitted Live execution. A successful Check does not grant execution.
 [Bounded execution traces](../design/chatml-execution-tracing.md) connect those
-runs to their captured source under separate read authority. A full stepping
-debugger and desktop or embedded chat-TUI REPL panels remain future work.
+runs to their captured source under separate read authority. [Agent Studio on
+Desktop](../guide/desktop-studio.md) provides source assistance, Testing and a
+captured REPL on a provisioned Apple Silicon Mac. An embedded REPL in the chat
+TUI and a full stepping debugger remain future work.
 
 ## Read and try
 

@@ -1,6 +1,6 @@
 # Agent Studio
 
-This specification covers the initial macOS release. The visual reference is the approved interactive workbench, SHA-256 `145228ab6477a3564a817e7a5ca83e5781b7cbae708b7c33c1a57c18215ab5e8`. Read it with [Visual foundation](foundation.md), [Workbench shell](shell.md) and [Desktop authoring integration](../desktop-authoring-integration.md). Studio edits a local working copy. Its developer tools identify their own execution captures, while an originating conversation keeps its pinned source.
+This specification covers the initial macOS release. The visual reference is the approved interactive workbench, SHA-256 `2ef42e2a3643d18777c0aafa0473e4dc021872bcd5b236d9cd0e79d0605b78a5`. Read it with [Visual foundation](foundation.md), [Workbench shell](shell.md) and [Desktop authoring integration](../desktop-authoring-integration.md). Studio edits a local working copy. Its developer tools identify their own execution captures, while an originating conversation keeps its pinned source.
 
 ## Measurement and visual reference
 

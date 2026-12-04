@@ -78,6 +78,13 @@ export function buildSidebar(entries) {
 
 const paths = [
   {
+    id: 'guide/desktop',
+    title: 'Start with OChat Desktop',
+    description:
+      'Open a conversation on This Mac or a named runtime, find saved work, and continue in Agent Studio.',
+    label: 'Start here',
+  },
+  {
     id: 'shell/README',
     title: 'Build tools with guardrails',
     description:
