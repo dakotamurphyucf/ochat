@@ -407,7 +407,7 @@ let document_inventory_probe () =
   | Error _ | Ok _ -> failwith "an unsupported selector ID acquired a declaration"
 ;;
 
-let chatmd_completion_probe scope ~path ~baseline ~contents ~root ~member =
+let chatmd_completion_probe scope client ~path ~baseline ~contents ~root ~member =
   let module Assistance = Service.Assistance in
   let module S = Assistance.Suggestions in
   let module Values = Studio_assistance_values in
@@ -483,32 +483,47 @@ let chatmd_completion_probe scope ~path ~baseline ~contents ~root ~member =
       let%map suggestions = Assistance.complete input ~byte_offset ~max_items:16 in
       f input suggestions)
   in
-  authorized_paths
-    ~revision:2
-    ~contents:draft
-    ~byte_offset:(path_start + String.length prefix)
-    ~f:(fun input suggestions ->
-      let source = Assistance.source input in
-      let item =
-        List.find_exn (S.Result.items suggestions) ~f:(fun item ->
-          String.equal (S.Suggestion.insert_text item) member)
-      in
-      (match S.Suggestion.kind item, S.Suggestion.evidence item with
-       | Path, Host_root admitted -> optional (P.Id.Authoring_root.equal admitted root)
-       | _ -> failwith "the completed path did not come from the admitted host root");
-      check_edit
-        ~source
-        item
-        ~start_byte:path_start
-        ~end_byte:(path_start + String.length prefix)
-        ~text:member;
-      verify_native
-        ~label:member
-        ~detail:"Authorized path"
-        ~start_byte:path_start
-        ~end_byte:(path_start + String.length prefix)
-        ~text:member
-        (Values.completions ~source suggestions));
+  let scoped_root =
+    authorized_paths
+      ~revision:2
+      ~contents:draft
+      ~byte_offset:(path_start + String.length prefix)
+      ~f:(fun input suggestions ->
+        let source = Assistance.source input in
+        let current_root = Assistance.document_root input |> Option.value_exn in
+        let item =
+          List.find_exn (S.Result.items suggestions) ~f:(fun item ->
+            String.equal (S.Suggestion.insert_text item) member)
+        in
+        (match S.Suggestion.kind item, S.Suggestion.evidence item with
+         | Path, Host_root admitted when P.Id.Authoring_root.equal admitted current_root
+           -> ()
+         | _ -> failwith "the completed path did not come from the current document root");
+        check_edit
+          ~source
+          item
+          ~start_byte:path_start
+          ~end_byte:(path_start + String.length prefix)
+          ~text:member;
+        verify_native
+          ~label:member
+          ~detail:"Authorized path"
+          ~start_byte:path_start
+          ~end_byte:(path_start + String.length prefix)
+          ~text:member
+          (Values.completions ~source suggestions);
+        current_root)
+  in
+  let read root =
+    A.Source_read.Host_read_request.create ~root ~member
+    |> get
+    |> C.Authoring.read_host_member client
+  in
+  ignore (read root |> get : A.Source_read.Host_read_result.t);
+  (match read scoped_root with
+   | Error error ->
+     optional (A.Failure.equal_reason (A.Failure.classify error) Source_unavailable)
+   | Ok _ -> failwith "the completion's root leaked into a different connection");
   let outside = "../design/no" in
   let draft = String.substr_replace_first contents ~pattern:member ~with_:outside in
   authorized_paths
@@ -542,7 +557,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
     |> A.Source_read.Host_read_result.source
   in
   let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
-  chatmd_completion_probe scope ~path ~baseline ~contents ~root:root.id ~member;
+  chatmd_completion_probe scope client ~path ~baseline ~contents ~root:root.id ~member;
   let inspect ~script ~f =
     Scope.with_source scope ~script ~current:(fun () -> true) ~active ~related:[] ~f
     |> get

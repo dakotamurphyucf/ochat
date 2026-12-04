@@ -110,6 +110,10 @@ module Assistance : sig
 
   val source : prepared -> A.Source.t
 
+  (** The admitted Host_document origin on this prepared connection. Its
+      registration cannot be used by a different authoring connection. *)
+  val document_root : prepared -> P.Id.Authoring_root.t option
+
   (** The returned edits carry the exact authored source and replacement range.
       Their scope is the current prepared source and its native observation. *)
   val complete

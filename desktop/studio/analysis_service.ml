@@ -521,6 +521,7 @@ module Assistance = struct
   module Query = A.Analysis.Query
 
   let source (prepared : prepared) = prepared.source
+  let document_root (prepared : prepared) = prepared.document_root
 
   let complete (prepared : prepared) ~byte_offset ~max_items =
     let open Result.Let_syntax in
@@ -1008,7 +1009,7 @@ module Assistance = struct
     let open Result.Let_syntax in
     let%bind () = check_current prepared.current in
     let%bind root =
-      match prepared.document_root with
+      match document_root prepared with
       | Some root -> Ok root
       | None ->
         failure
