@@ -4,6 +4,7 @@
 import argparse
 import ctypes as C
 from functools import partial
+from math import isfinite
 from pathlib import Path
 
 import library
@@ -64,6 +65,14 @@ def contains_rect(outer, inner):
     x, y, row_width, row_height = inner
     return (row_width > 0 and row_height > 0 and left <= x and top <= y
             and x + row_width <= left + width and y + row_height <= top + height)
+
+
+def clipped_above(rect, top):
+    _, y, width, height = rect
+    # macOS can report AppKit's empty NSRect at a translated screen origin.
+    # A laid-out caret also has zero width, but has positive line height.
+    return all(map(isfinite, rect)) and (
+        width == height == 0 or (width >= 0 and height > 0 and y + height <= top))
 
 
 def fixture(output, *, testing_dock=False, lease_checks=False):
@@ -220,7 +229,8 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     expect_editor(clipped_draft)
     caret(head)
     expect_editor_focus()
-    sentinel_point = utf16(clipped_draft[:clipped_draft.index(sentinel)])
+    sentinel_index = clipped_draft.index(sentinel) + sentinel.index("witness")
+    sentinel_point = utf16(clipped_draft[:sentinel_index])
     editor_bounds = geometry(studio.EDITOR, studio.ROLE)
     with session.retained(mac, mac.window(TITLE)) as window:
         window_bounds = element_rect(mac, window)
@@ -243,16 +253,33 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
     require_pointer_owner(mac, child.pid, mouse_point)
     session.scroll_owned(mac, mouse_point, -5000)
 
+    geometry_sample = {}
+
     def clipped_geometry():
-        caret_rect = range_rect(head, 0)
-        glyph_rect = range_rect(head - 1, 1)
-        sentinel_bounds = range_rect(sentinel_point, 1)
-        if contains_rect(editor_bounds, sentinel_bounds) and all(
-                rect == [0, 0, 0, 0] or (rect[3] > 0 and rect[1] + rect[3] <= editor_bounds[1])
-                for rect in (caret_rect, glyph_rect)):
-            return {"clippedCaret": caret_rect, "clippedGlyph": glyph_rect,
-                    "visibleSentinel": sentinel_bounds}
+        geometry_sample.clear()
+        with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as node:
+            if not node:
+                return None
+            current_bounds = element_rect(mac, node)
+            geometry_sample["editorBounds"] = current_bounds
+            geometry_sample["selectedRangeUtf16"] = selection.read(node)
+            ranges = Geometry(mac, node)
+            for label, offset, length in (("clippedCaret", head, 0), ("clippedGlyph", head - 1, 1),
+                                          ("visibleSentinel", sentinel_point, 1)):
+                bounds = ranges.bounds(offset, length)
+                geometry_sample[label] = [bounds[key] for key in ("x", "y", "width", "height")]
+        if (geometry_sample["selectedRangeUtf16"] == [head, 0]
+                and contains_rect(current_bounds, geometry_sample["visibleSentinel"])
+                and all(clipped_above(geometry_sample[label], current_bounds[1])
+                        for label in ("clippedCaret", "clippedGlyph"))):
+            return geometry_sample.copy()
         return None
+
+    def record_geometry_failure():
+        write_json(output / "completion-editor-strip-geometry.json", {
+            "initialCaret": initial_head, "initialEditorBounds": editor_bounds,
+            "expectedSelectedRangeUtf16": [head, 0], "sentinelRangeUtf16": [sentinel_point, 1],
+            "windowBounds": window_bounds, "observed": geometry_sample})
 
     def strip_option():
         with session.retained(mac, mac.find(TITLE, "Completions", "AXList")) as popup, \
@@ -277,12 +304,20 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
         assert 0 <= popup[1] - editor_bounds[1] <= 32, (editor_bounds, popup)
         right_gap = editor_bounds[0] + editor_bounds[2] - popup[0] - popup[2]
         assert 0 <= right_gap <= 32, (editor_bounds, popup)
-        assert clipped_geometry(), "Opening completions scrolled the source to the caret"
+        try:
+            assert clipped_geometry(), "Opening completions changed the clipped editor geometry or selection"
+        except AssertionError:
+            record_geometry_failure()
+            raise
         expect_editor(clipped_draft)
         selected("", head, 0)
         return popup, row
 
-    clipped = wait(clipped_geometry, "the offscreen caret and visible lower source", child)
+    try:
+        clipped = wait(clipped_geometry, "the offscreen caret and visible lower source", child)
+    except (AssertionError, RuntimeError):
+        record_geometry_failure()
+        raise
     selected("", head, 0)
     expect_editor_focus()
     panel_key(mac, studio.SPACE, CONTROL)
