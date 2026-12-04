@@ -724,7 +724,18 @@ def main():
     mode.add_argument("--lifecycle-only", action="store_true")
     mode.add_argument("--export-only", action="store_true",
                       help="Exercise the native Save dialog and the saved transcript")
+    mode.add_argument("--all-hosts", action="store_true",
+                      help="Exercise two verified named hosts and global attention")
+    parser.add_argument("--runtime-fixture", type=session.embedded_cli_path)
     args = parser.parse_args()
+    if args.all_hosts and (args.runtime_fixture is None or args.embedded_cli is None):
+        parser.error("--all-hosts requires --runtime-fixture and --embedded-cli")
+    if not args.all_hosts and args.runtime_fixture is not None:
+        parser.error("--runtime-fixture requires --all-hosts")
+    if args.all_hosts:
+        from qualification import digest
+        from library_all_hosts import drive as drive_all_hosts
+        fixture_digests = {path: digest(path) for path in (args.runtime_fixture, args.embedded_cli)}
     session.check_host()
     scripts = args.gpuio_scripts.resolve(strict=True)
     prefix = args.gpuio_prefix.resolve(strict=True)
@@ -746,13 +757,23 @@ def main():
     for size in args.size:
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
-            outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox,
-                                  lifecycle_only=args.lifecycle_only, export_only=args.export_only,
-                                  history_edit_only=args.history_edit_only, cli=args.embedded_cli))
-    session.write_json(output / "library.json", {
+            if args.all_hosts:
+                outcomes.append(drive_all_hosts(app, output, dimensions, endpoint, arrivals, sandbox,
+                                                fixture=args.runtime_fixture, cli=args.embedded_cli))
+            else:
+                outcomes.append(drive(app, output, dimensions, endpoint, arrivals, sandbox,
+                                      lifecycle_only=args.lifecycle_only, export_only=args.export_only,
+                                      history_edit_only=args.history_edit_only, cli=args.embedded_cli))
+    receipt = {
         "revision": package["revision"], "artifactSha256": package["artifactSha256"],
         "journeys": outcomes,
-    })
+    }
+    if args.all_hosts:
+        if any(digest(path) != value for path, value in fixture_digests.items()):
+            raise RuntimeError("A supplied fixture changed during All hosts qualification")
+        receipt.update(workflow="all-hosts", runtimeFixtureSha256=fixture_digests[args.runtime_fixture],
+                       embeddedCliSha256=fixture_digests[args.embedded_cli])
+    session.write_json(output / "library.json", receipt)
 
 
 if __name__ == "__main__":
