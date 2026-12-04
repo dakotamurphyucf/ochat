@@ -92,11 +92,6 @@ let retire_origin t ~origin ~retain =
        (not (Origin.equal key.origin origin)) || retain owner)
 ;;
 
-let clear t =
-  t.held <- [];
-  t.recent <- []
-;;
-
 let touch t ~origin ~principal reference owner =
   let key = Key.create ~origin ~principal ~reference in
   match List.Assoc.find t.recent key ~equal:Key.equal with

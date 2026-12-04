@@ -102,9 +102,6 @@ val exists_any : 'a t -> f:('a -> bool) -> bool
     owners for which [retain] returns true. Other origins are unaffected. *)
 val retire_origin : 'a t -> origin:Origin.t -> retain:('a -> bool) -> unit
 
-(** The runtime has already joined its controllers when it releases this index. *)
-val clear : 'a t -> unit
-
 (** An async selection must resume the latest route after the originating
     view leaves, whether the original attachment succeeds or fails. *)
 module Selection : sig
