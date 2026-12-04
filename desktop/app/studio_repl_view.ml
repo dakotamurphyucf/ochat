@@ -19,6 +19,9 @@ module P = Agent_protocol
 module Theme = Ochat_desktop_ui.Desktop_theme
 open Studio_widgets
 
+let css = Style.create_exn
+let px = Length.px_exn
+
 type candidate =
   { access : Access.t
   ; capture : Capture.t

@@ -1864,11 +1864,11 @@ let trace_destination t receipt location =
   { Trace_destination.copy; member; source }
 ;;
 
-let observe_trace_member t (destination : Trace_destination.t) =
+let observe_trace_member (t : t) (destination : Trace_destination.t) =
   Local.observe_trace_member t.local ~copy:destination.copy destination.member
 ;;
 
-let owns_local_copy t = Local.owns_copy t.local
+let owns_local_copy (t : t) = Local.owns_copy t.local
 
 let open_captured t source_id ~on_selected =
   with_copy t (fun host client copy ->

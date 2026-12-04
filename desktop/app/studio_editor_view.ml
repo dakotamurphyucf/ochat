@@ -14,7 +14,7 @@ module View = Gpuio.View
 module Assistance = Studio_editor_assistance
 module A = Agent_protocol.Authoring
 module Repl = Studio_repl_native.Repl_workspace
-module Placement = Studio_repl_native.Repl_placement
+module Repl_placement = Studio_repl_native.Repl_placement
 
 let px = Length.px_exn
 let pc = Length.percent_exn
@@ -241,7 +241,7 @@ let source_tabs docs resources ~compact ~repl ~repl_active tabs active =
           | Docked | Hidden -> Docs.select docs tab
           | Editor_tab | Expanded _ ->
             Effect.bind (Repl.place repl Hidden) ~f:(fun () ->
-              if Placement.equal (Repl.current_placement repl) Hidden
+              if Repl_placement.equal (Repl.current_placement repl) Hidden
               then Docs.select docs tab
               else Effect.Ignore)))
     ()

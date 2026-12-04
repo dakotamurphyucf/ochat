@@ -36,7 +36,7 @@ type t =
       -> Resources.registered
       -> Workbench.content
   ; repl_expanded : bool
-  ; overlay :
+  ; tool_overlay :
       width:float -> resources:Resources.registered -> Workbench.action View.t option
   }
 
@@ -566,7 +566,7 @@ let component studio ~window ~clock ~files graph =
       context
       resources
   in
-  let overlay ~width ~resources =
+  let tool_overlay ~width ~resources =
     if
       shown_dock.expanded
       && Dock.Panel.equal shown_dock.panel Traces
@@ -576,5 +576,5 @@ let component studio ~window ~clock ~files graph =
     then Studio_repl_view.overlay repl ~width ~resources
     else None
   in
-  { render; repl_expanded = Repl.expanded workspace; overlay }
+  { render; repl_expanded = Repl.expanded workspace; tool_overlay }
 ;;

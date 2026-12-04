@@ -668,7 +668,9 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               ; (fun () ->
                   Studio_editor_view.close_sheet (State.studio t) ~resources ~compact)
               ; (fun () ->
-                  studio.overlay ~width:(Workbench.Layout.content_width layout) ~resources)
+                  studio.tool_overlay
+                    ~width:(Workbench.Layout.content_width layout)
+                    ~resources)
               ]
               ~f:(fun sheet -> sheet ())
           | Conversation _ | Selected_conversation _ ->
