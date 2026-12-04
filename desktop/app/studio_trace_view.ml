@@ -18,7 +18,7 @@ type t =
 let ordered_receipts t ?prioritize available =
   (* Each producer orders its own receipts. Keep their relative arrival order
      in this window without deriving time from an opaque receipt identifier. *)
-  let retained = Ref.get t.observed in
+  let retained = !(t.observed) in
   let new_receipts =
     List.filter available ~f:(fun receipt ->
       not (List.exists retained ~f:(Receipt.equal receipt)))
