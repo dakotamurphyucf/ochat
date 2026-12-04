@@ -17,6 +17,7 @@ RENAMED_SECOND = "Review the writing checklist"
 TAG = "library-review"
 FIRST_DRAFT = "This unsent draft belongs to the original workspace."
 SECOND_DRAFT = "This unsent draft belongs to another workspace."
+SECOND_HISTORY = "This is a different local definition."
 SEARCH = "library canonical phrase"
 COLLECTION = "Editor work"
 RENAMED_COLLECTION = "Editor review"
@@ -607,8 +608,10 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
             screenshot(mac, run_dir / "recent-sessions.png", title=session.TITLE)
 
         open_shortcut(mac, child, f"Recent session: {SECOND}", dimensions[0], capture=check_recents)
-        session.wait(lambda: session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
+        session.wait(lambda: session.transcript_contains(mac, SECOND_HISTORY)
+                     and session.field_equals(mac, "Message", "AXTextArea", SECOND_DRAFT),
                      "switching from Conversation restores the second draft", child)
+        screenshot(mac, run_dir / "recent-second-conversation.png", title=session.TITLE)
         open_shortcut(mac, child, f"Collection: {COLLECTION}", dimensions[0])
         session.wait(lambda: session.find(mac, "Collection sessions")
                      and session.enabled_button(mac, FIRST)

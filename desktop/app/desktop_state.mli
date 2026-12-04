@@ -104,6 +104,17 @@ val search_rollup
 
 val sidebar : t -> Desktop_sidebar.t
 val toggle_sidebar_section : t -> Desktop_sidebar.section -> Workbench.action
+
+(** Open a recent row from its rendered route and authorized sidebar catalog.
+    Leaving that visit retires the action, even if the same route is reopened. *)
+val open_recent_session
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> context:Workbench.context
+  -> authority:Library_service.Scope.t
+  -> Agent_protocol.Session_catalog.t
+  -> Workbench.action
+
 val organizer : t -> Library_organizer.t
 val library_hosts : t -> Library_hosts.t
 val library_read_peers : t -> Library_read_peers.t

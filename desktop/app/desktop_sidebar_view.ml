@@ -169,13 +169,8 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
           matches subject.reference && Int.equal subject.generation s.generation
         | _ -> false
       in
-      let activate selection anchor =
-        Desktop_state.open_library_selection
-          state
-          ~window
-          selection
-          anchor
-          ~navigate:context.navigate
+      let open_session =
+        Desktop_state.open_recent_session state ~window ~context ~authority entry
       in
       row
         ~resources
@@ -191,7 +186,7 @@ let render state ~hosts ~window ~resources (context : Workbench.context) ~dismis
         ~tone:0xc5b0f5
         ~selected
         ~enabled:(Library_service.Selection.can_open_catalog_row authority entry)
-        (fun () -> leave (Browser.open_session browser ~authority entry ~activate))
+        (fun () -> leave open_session)
     in
     let collections =
       match context.route with

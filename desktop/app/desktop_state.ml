@@ -2398,6 +2398,30 @@ let catalog_route_current t ~window route =
     && Pool.Selection.is_current t.route_epoch epoch
 ;;
 
+let open_recent_session t ~window ~(context : Workbench.context) ~authority row =
+  let current = catalog_route_current t ~window context.route in
+  let activate (activation : Library_browser.activation) anchor =
+    open_admitted_selection
+      t
+      ~window
+      activation.admission
+      anchor
+      ~still_selected:(fun () -> current () && activation.still_selected ())
+      ~failed:activation.failed
+      ~navigate:context.navigate
+  in
+  let open Effect.Let_syntax in
+  let%bind allowed = Effect.of_thunk current in
+  if allowed
+  then
+    Library_browser.open_session
+      (Desktop_sidebar.browser t.sidebar)
+      ~authority
+      row
+      ~activate
+  else Effect.Ignore
+;;
+
 let single_catalog t ~hosts ~current (route : Route.t) =
   let module Authority = Library_service.Scope in
   let open Option.Let_syntax in
