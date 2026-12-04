@@ -535,29 +535,52 @@ let with_local_root context root ~actor ~checkpoint f =
     |> Result.bind ~f:Fn.id)
 ;;
 
-let list_directory_with_owner ?max_entries host owner ~policy ~directory ~poll =
+let list_directory_with_owner
+      ?max_entries
+      ?(for_completion = false)
+      host
+      owner
+      ~policy
+      ~directory
+      ~poll
+  =
   let maximum =
     Int.min
       host.limits.max_browse_entries
       (Chatml_local_capture.Limits.directory_entries (Project.Policy.local_limits policy))
   in
   let maximum = Option.value_map max_entries ~default:maximum ~f:(Int.min maximum) in
+  let collect reversed ~name =
+    let member =
+      match directory with
+      | None -> name
+      | Some directory -> Path.to_string directory ^ "/" ^ name
+    in
+    match Path.create member with
+    | Error _ -> Ok reversed
+    | Ok member -> Ok ({ Entry.member } :: reversed)
+  in
   let entries =
-    Local.fold_directory
-      owner
-      ~directory
-      ~max_entries:maximum
-      ~init:[]
-      ~checkpoint:poll
-      ~f:(fun reversed ~name ->
-        let member =
-          match directory with
-          | None -> name
-          | Some directory -> Path.to_string directory ^ "/" ^ name
-        in
-        match Path.create member with
-        | Error _ -> Ok reversed
-        | Ok member -> Ok ({ Entry.member } :: reversed))
+    if for_completion
+    then
+      Local.fold_entries
+        owner
+        ~directory
+        ~max_entries:maximum
+        ~init:[]
+        ~checkpoint:poll
+        ~f:(fun reversed ~name ~kind ->
+          match kind with
+          | File | Directory -> collect reversed ~name
+          | Unknown | Unsupported -> Ok reversed)
+    else
+      Local.fold_directory
+        owner
+        ~directory
+        ~max_entries:maximum
+        ~init:[]
+        ~checkpoint:poll
+        ~f:collect
   in
   let open Result.Let_syntax in
   let%map entries, _ =
@@ -568,9 +591,9 @@ let list_directory_with_owner ?max_entries host owner ~policy ~directory ~poll =
   List.sort (List.rev entries) ~compare:(fun a b -> Path.compare a.member b.member)
 ;;
 
-let list_directory_on_root context root ~actor ~directory ~checkpoint =
+let list_directory_on_root ?for_completion context root ~actor ~directory ~checkpoint =
   with_local_root context root ~actor ~checkpoint (fun owner ~policy ~poll ->
-    list_directory_with_owner context.host owner ~policy ~directory ~poll)
+    list_directory_with_owner ?for_completion context.host owner ~policy ~directory ~poll)
 ;;
 
 let read_local ?max_bytes context owner ~policy ~member ~poll =
@@ -1665,7 +1688,14 @@ module Document_context = struct
     let%bind () = check_current t ~actor in
     match t.root with
     | None -> Error Error.Unsupported_source_selection
-    | Some root -> list_directory_on_root t.common root ~actor ~directory ~checkpoint
+    | Some root ->
+      list_directory_on_root
+        ~for_completion:true
+        t.common
+        root
+        ~actor
+        ~directory
+        ~checkpoint
   ;;
 
   let close_and_wait t = close_context_and_wait t.common

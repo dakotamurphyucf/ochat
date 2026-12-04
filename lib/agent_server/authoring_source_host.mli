@@ -739,9 +739,12 @@ module Document_context : sig
     -> checkpoint:(unit -> unit)
     -> (Document_capture.t, Error.t) Result.t
 
-  (** Bounded nonrecursive path candidates on a host-member root only. This
-      grants no member read and uses the existing root owner/policy; a supplied
-      document cannot browse a host root. *)
+  (** Bounded nonrecursive path candidates on a host-member root only. Only
+      observed regular files and directories qualify. Links, unsupported kinds,
+      and entries whose kind could not be determined still count toward the
+      traversal limit. A candidate grants no member read. A later read or browse
+      uses its own current root and no-follow checks. A supplied document cannot
+      browse a host root. *)
   val list_directory
     :  t
     -> actor:Operator_authorization.t

@@ -1457,7 +1457,7 @@ let implementation_sources =
   ; ( "lib/agent_store/developer_command_row.ml"
     , "c7fe85fb222c80450fdc512732c9ad9fc2fd8ab8e12e65eeb64302e4904a5809" )
   ; ( "lib/agent_server/authoring_source_host.ml"
-    , "feb59ee91ea49f2ab9ef90db9a801fb6b0d5afba4f30502ef290b878fe1b9d3e" )
+    , "be77493aab4933e7006ff68e21eee97a4724c8390a8fd25f05eb2e6a276b0271" )
   ; ( "lib/agent_server/authoring_context_owner.ml"
     , "84b73d26e621292e087645cbfa587ddd9f1cae887c22cae3f058a17a50ed3584" )
   ; ( "lib/agent_server/developer_capture_host.ml"
