@@ -52,6 +52,13 @@ class Probe:
 
     def present(self, label, *, detail=None, menu=False):
         from test_gallery_desktop_macos import panel_key
+        from studio_sensitive_input import _completion_option
+
+        def offered():
+            with (session.retained(self.mac, self.mac.find(TITLE, "Completions", "AXList")) as popup,
+                  session.retained(self.mac, self.mac.find(TITLE, label, "AXStaticText")) as option):
+                return (_completion_option(self.mac, option, popup)
+                        and (detail is None or self.mac.text(option, "AXHelp") == detail))
 
         if menu:
             for control in ("Assistance", "Show completions"):
@@ -59,14 +66,14 @@ class Probe:
                     self.mac.perform(node, "AXPress")
         else:
             panel_key(self.mac, studio.SPACE, CONTROL)
-        wait(lambda: find(self.mac, "Completions") and find(self.mac, label),
-             f"the real {label} completion offer", self.child)
-        if detail:
-            with session.retained(self.mac, self.mac.wait_find(TITLE, label)) as node:
-                assert self.mac.text(node, "AXHelp") == detail
+        wait(offered, f"the actual {label} option in the native completion list", self.child)
 
     def dismissed(self):
-        wait(lambda: not find(self.mac, "Completions"), "the previous offer to retire", self.child)
+        wait(lambda: not find(self.mac, "Completions", "AXList"), "the previous offer to retire", self.child)
+
+    def refocus_without_offer(self):
+        studio.focus(self.mac, self.child, studio.EDITOR, studio.ROLE)
+        assert not find(self.mac, "Completions", "AXList"), "The retired offer returned on editor focus"
 
 
 def current_edit(mac, probe, draft, offset, label):
@@ -100,7 +107,7 @@ def retained_remount(mac, child, probe, draft, offset, label, member, *, compact
     files.open_file(mac, child, member, narrow=compact)
     restored = probe.settle(draft, offset)
     probe.dismissed()
-    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    probe.refocus_without_offer()
     probe.present(label, detail="Authorized path")
     panel_key(mac, KEY_ESCAPE)
     probe.dismissed()
@@ -148,7 +155,7 @@ def environment(mac, child, probe, draft, offset, name, *, compact, original, al
     choose(alternate)
     retained = probe.settle(draft, offset)
     probe.dismissed()
-    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    probe.refocus_without_offer()
     probe.present(name)
     panel_key(mac, KEY_ESCAPE)
     probe.dismissed()
@@ -173,7 +180,7 @@ def runtime(mac, child, probe, original, partial, member, *, host, document):
          "the original verified named Studio scope", child)
     retained = probe.settle(draft, offset)
     probe.dismissed()
-    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    probe.refocus_without_offer()
     probe.present(member, detail="Authorized path")
     panel_key(mac, KEY_ESCAPE)
     probe.dismissed()
