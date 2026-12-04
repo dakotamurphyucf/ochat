@@ -202,6 +202,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
     def enabled(label):
         return session.enabled_button(mac, label)
 
+    def has_button(label):
+        return session.find(mac, label, "AXButton")
+
     def click(label):
         with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as node:
             with suppress(RuntimeError):
@@ -454,7 +457,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             capture("calendar-last-date")
         pointer_press(mac, child, APPLY_LAST_DATE if apply else CANCEL_DATE)
         result = f"2030-01-{day:02d}" if apply else committed
-        wait(lambda: enabled(date_trigger(result)) and not enabled(CANCEL_DATE),
+        wait(lambda: not has_button(CANCEL_DATE) and enabled(date_trigger(result)),
              f"closed date picker with {date_trigger(result)}")
         verify_date_trigger(result)
         if apply:
@@ -625,12 +628,12 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         fill(GRACE_FIELD, "60000")
         wait(lambda: session.focused(mac, GRACE_FIELD, "AXTextField"), "grace text field focused")
         panel_key(mac, KEY_ESCAPE)
-        wait(lambda: session.focused(mac, "Create schedule", "AXButton") and not enabled("Save paused"),
+        wait(lambda: not has_button("Save paused") and session.focused(mac, "Create schedule", "AXButton"),
              "Escape restores focus and leaves the schedule unset")
         assert not facts.snapshot()["commands"]
         interval()
         pointer_press(mac, child, "Cancel")
-        wait(lambda: session.focused(mac, "Create schedule", "AXButton") and not enabled("Save paused"),
+        wait(lambda: not has_button("Save paused") and session.focused(mac, "Create schedule", "AXButton"),
              "pointer Cancel restores focus and leaves the schedule unset")
         assert not facts.snapshot()["commands"]
         interval()
@@ -645,9 +648,9 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
              and seen("Keep OChat open to check the original session request"),
              "Quit protects named original-request custody")
         click("Keep OChat open")
-        wait(lambda: not session.find(mac, "Keep OChat open", "AXButton") and enabled("Reconnect"),
+        wait(lambda: not has_button("Keep OChat open") and enabled("Reconnect"),
              "dismissed Quit leaves the exact reconnect available")
-        assert not enabled("Check original request") and not provider_inputs(daemon, 2)
+        assert not has_button("Check original request") and not provider_inputs(daemon, 2)
         click("Reconnect")
         schedules()
         wait(lambda: enabled("Check original request"), "retained original after reconnect")
@@ -737,7 +740,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
             picker_day(9, committed=last_date, apply=False)
         else:
             click("Clear last date")
-            wait(lambda: enabled(CHOOSE_LAST_DATE) and not enabled("Clear last date"),
+            wait(lambda: not has_button("Clear last date") and enabled(CHOOSE_LAST_DATE),
                  "the optional last date is cleared")
         choose_field("DST gap", "End of gap")
         choose_field("DST repeat", "Both")
@@ -902,10 +905,10 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
 
         refresh_when(stopped_history, lambda: schedule_text("The controller is stopped."),
                      "matching host and visible automatic pause reason after controller Stop", direction=1)
+        assert not has_button("Pause")
         capture("controller-stopped-reason")
         reveal_schedule(lambda: schedule_text("Paused", contains=False),
                         "visible paused definition after controller Stop", direction=1)
-        assert not enabled("Pause")
         history = facts.snapshot()["observations"][HISTORY]["value"]
         assert any((attempt["target"].get("run") or {}).get("id") == completed["run"]["id"]
                    for occurrence in history["occurrences"] for attempt in occurrence["attempts"])
@@ -925,7 +928,8 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         pointer_press(mac, child, "Delete…")
         wait(lambda: session.focused(mac, "Cancel", "AXButton"), "safe exact controller Delete review")
         pointer_press(mac, child, "Delete session")
-        wait(lambda: bool(facts.snapshot()["removals"]) and not enabled(f"Manage {NAME}"),
+        wait(lambda: bool(facts.snapshot()["removals"]) and not has_button("Delete session")
+             and not has_button(f"Manage {NAME}"),
              "host-confirmed removal of the stopped controller that owned the schedule")
         advance(f"advance {deleted_due}")
         with independent_client(endpoint, token=TOKEN, features=("sessions.recurrences",)) as observe:
