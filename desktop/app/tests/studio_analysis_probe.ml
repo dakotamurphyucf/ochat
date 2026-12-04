@@ -210,6 +210,59 @@ let completion_probe scope ~path ~baseline =
      %!"
 ;;
 
+let hover_probe scope ~path ~baseline =
+  let contents =
+    "(* é 😀 *)\r\nlet main input = Task.pure(`String(Helpers.normalize(input)))\r\n"
+  in
+  let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
+  Scope.with_source
+    scope
+    ~current:(fun () -> true)
+    ~active
+    ~related:[]
+    ~f:(fun input ->
+      let module Assistance = Service.Assistance in
+      let module Range = Gpuio.Editor_assistance.Range in
+      let source = Assistance.source input in
+      let checked = Assistance.check input |> get |> Option.value_exn in
+      let byte_start = String.substr_index_exn contents ~pattern:"normalize" in
+      let byte_end = byte_start + String.length "normalize" in
+      let byte_offset = byte_start + 3 in
+      let display, occurrence =
+        Assistance.hover_at checked ~byte_offset |> get |> Option.value_exn
+      in
+      let environment = Assistance.environment checked in
+      let make_hover ~source ~byte_offset =
+        Studio_assistance_values.hover
+          ~source
+          ~byte_offset
+          ~occurrence
+          ~environment
+          display
+      in
+      let hover = make_hover ~source ~byte_offset |> Option.value_exn in
+      (match hover.anchor, Gpuio.Editor_information.Expert.to_wire hover.content with
+       | Range range, Hover text ->
+         optional (Int.equal (Range.byte_start range) byte_start);
+         optional (Int.equal (Range.byte_end range) byte_end);
+         optional (String.equal text ("fun(json) -> string\nChecked · " ^ environment))
+       | _ -> failwith "checked pointer display lost its native hover lease");
+      optional (Option.is_none (Assistance.hover_at checked ~byte_offset:byte_end |> get));
+      optional (Option.is_none (make_hover ~source ~byte_offset:byte_end));
+      let stale_source =
+        A.Source.create
+          ~id:(A.Source.id source)
+          ~digest:(A.Source.digest source)
+          ~byte_length:(A.Source.byte_length source)
+          ~editor_revision:(Some 2)
+        |> get
+      in
+      optional (Option.is_none (make_hover ~source:stale_source ~byte_offset));
+      Ok ())
+  |> get;
+  printf "Studio pointer hover retained the exact checked function occurrence.\n%!"
+;;
+
 let external_probe connection ~(root : A.Source_read.Root.t) ~workspace =
   let path = "attached.chatmd" in
   let member = "attachment.chatml" in
@@ -346,6 +399,7 @@ let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project
   navigation_probe scope ~path ~baseline;
   external_probe connection ~root ~workspace;
   completion_probe scope ~path ~baseline;
+  hover_probe scope ~path ~baseline;
   let entered, enter = Eio.Promise.create () in
   let concluded, conclude = Eio.Promise.create () in
   let held_first, release_first = Eio.Promise.create () in

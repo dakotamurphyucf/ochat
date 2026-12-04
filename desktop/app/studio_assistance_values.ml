@@ -98,33 +98,35 @@ let members ~source values =
     |> create_batch
 ;;
 
-let information ~environment display =
+type hover =
+  { anchor : Gpuio.Editor_anchor.Target.t
+  ; content : Information.t
+  }
+
+let hover ~source ~byte_offset ~occurrence ~environment display =
   let module D = A.Analysis.Query.Display in
+  let module Range = A.Analysis.Byte_range in
+  let byte_start = Range.start_byte occurrence in
+  let byte_end = Range.end_byte occurrence in
+  let open Option.Let_syntax in
+  let%bind () =
+    Option.some_if
+      (A.Source.equal source (Range.source occurrence)
+       && byte_start <= byte_offset
+       && byte_offset < byte_end)
+      ()
+  in
+  let%bind range =
+    Gpuio.Editor_assistance.Range.create ~byte_start ~byte_end |> Result.ok
+  in
   let detail =
     match D.completeness display with
     | Complete -> "Checked"
     | Truncated _ -> "Checked · Display shortened"
   in
-  let footer = detail ^ " · " ^ environment in
-  let open Option.Let_syntax in
-  match D.kind display with
-  | Type ->
-    let%map hover =
-      Information.Hover.create ~text:(D.text display ^ "\n" ^ footer) |> Result.ok
-    in
-    Information.Hover hover
-  | Signature ->
-    let%bind signature =
-      Information.Signature.create
-        ~label:(D.text display)
-        ~parameters:[]
-        ~documentation:footer
-        ()
-      |> Result.ok
-    in
-    let%map signatures =
-      Information.Signatures.create ~signatures:[ signature ] ~active_signature:0 ()
-      |> Result.ok
-    in
-    Information.Signature_help signatures
+  let%map hover =
+    Information.Hover.create ~text:(D.text display ^ "\n" ^ detail ^ " · " ^ environment)
+    |> Result.ok
+  in
+  { anchor = Range range; content = Hover hover }
 ;;

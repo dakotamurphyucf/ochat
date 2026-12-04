@@ -222,7 +222,10 @@ let verify ?app env root =
   save "design/private.chatml" "let confidential = 42\n";
   Eio.Path.symlink ~link_to:"../design/private.chatml" (file "operations/outside.chatml");
   save "operations/chatml.project.json" project;
-  save "operations/src/helpers.chatml" "let label = \"approved office project\"\n";
+  save
+    "operations/src/helpers.chatml"
+    "let label = \"approved office project\"\n\
+     let normalize : json -> string = fun input -> Json.stringify(input)\n";
   save "operations/src/main.chatml" "let main input = Task.pure(`String(Helpers.label))\n";
   save
     "catalog.sexp"

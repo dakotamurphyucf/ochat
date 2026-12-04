@@ -582,15 +582,21 @@ module Assistance = struct
     ; provisional : bool
     }
 
-  let qualifier (prepared : prepared) ~byte_offset =
+  let chatml_lexical (prepared : prepared) =
     let open Result.Let_syntax in
+    let%bind () = check_current prepared.current in
     let%bind request =
       Lexical.Request.create
         ~context:prepared.context
         ~source:prepared.source
         ~view:Chatml
     in
-    let%map scan = Client.lexical prepared.client request in
+    Client.lexical prepared.client request
+  ;;
+
+  let qualifier (prepared : prepared) ~byte_offset =
+    let open Result.Let_syntax in
+    let%map scan = chatml_lexical prepared in
     let identifiers =
       List.filter_map (Lexical.Result.spans scan) ~f:(fun span ->
         match Lexical.Span.role span with
@@ -806,6 +812,30 @@ module Assistance = struct
        | Type_result value -> Ok (Some value)
        | _ -> failure Conflict "The host returned different symbol information.")
     | Semantic (_, (Chatmd_authored | Chatmd_effective)) | Lexical _ -> Ok None
+  ;;
+
+  let hover_at checked ~byte_offset =
+    let open Result.Let_syntax in
+    let prepared = checked.prepared in
+    let%bind selected = type_at checked ~byte_offset in
+    match selected with
+    | Some (Selected display)
+      when Client.feature_selected prepared.client A.Features.lexical ->
+      let%map scan = chatml_lexical prepared in
+      List.find_map (Lexical.Result.spans scan) ~f:(fun span ->
+        match Lexical.Span.role span with
+        | Identifier | Type_variable | Variant_tag ->
+          let range = Lexical.Span.range span in
+          let start_byte = Lexical.Range.start_byte range in
+          let end_byte = Lexical.Range.end_byte range in
+          if start_byte <= byte_offset && byte_offset < end_byte
+          then
+            A.Analysis.Byte_range.create ~source:prepared.source ~start_byte ~end_byte
+            |> Result.ok
+            |> Option.map ~f:(fun occurrence -> display, occurrence)
+          else None
+        | _ -> None)
+    | Some _ | None -> Ok None
   ;;
 
   type navigation_position =
