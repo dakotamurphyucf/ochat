@@ -68,10 +68,13 @@ type configured_qualifier =
 (** Witness a contiguous direct [Module.member] token prefix at the caret
     in the exact suffix after a caller-verified top-level boundary. The lexer
     rejects uncertain scope and ambiguous type syntax in that suffix.
-    Expression-local binders in the grammar are lowercase. [charge] accounts
+    With [top_level_only] the exact leading tokens must be the qualifier or
+    a simple [let name =] followed immediately by that qualifier. The lexer
+    ignores whitespace and comments. [charge] accounts
     for tokens and skipped bytes, including comments and strings. *)
 val configured_qualifier
-  :  Chatml_source.t
+  :  ?top_level_only:bool
+  -> Chatml_source.t
   -> after_byte:int
   -> cursor_byte:int
   -> charge:(int -> unit)

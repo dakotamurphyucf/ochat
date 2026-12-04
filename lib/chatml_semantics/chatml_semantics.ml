@@ -139,6 +139,7 @@ module Configured_exports = struct
       else (
         match
           Parse.configured_qualifier
+            ~top_level_only:(Int.equal prefix.end_byte 0)
             full_source
             ~after_byte:prefix.end_byte
             ~cursor_byte
@@ -286,6 +287,19 @@ let analyze input ~contract ~max_dependency_depth ~limits ~checkpoint =
          Failed partial))
 ;;
 
+let configured_fragment input source ~after_byte ~cursor_byte ~checkpoint =
+  Parse.configured_qualifier
+    ~top_level_only:(Int.equal after_byte 0)
+    source
+    ~after_byte
+    ~cursor_byte
+    ~charge:(fun _ -> checkpoint ())
+  |> Option.filter ~f:(fun { Parse.name; _ } ->
+    Option.exists
+      (Prepared.find_scope input (Captured.id source))
+      ~f:(fun scope -> Option.is_some (Prepared.Scope.find scope ~name)))
+;;
+
 let failed_configured_fragment
       input
       original
@@ -295,15 +309,9 @@ let failed_configured_fragment
       ~cursor_byte
       ~checkpoint
   =
-  match
-    Parse.configured_qualifier original ~after_byte ~cursor_byte ~charge:(fun _ ->
-      checkpoint ())
-  with
-  | Some { name; member_prefix; qualifier_start; member_start }
-    when (not (String.is_empty member_prefix))
-         && Option.exists
-              (Prepared.find_scope input (Captured.id original))
-              ~f:(fun scope -> Option.is_some (Prepared.Scope.find scope ~name)) ->
+  match configured_fragment input original ~after_byte ~cursor_byte ~checkpoint with
+  | Some { name = _; member_prefix; qualifier_start; member_start }
+    when not (String.is_empty member_prefix) ->
     let diagnostic = Driver.Failure.diagnostic failure in
     let same_source location =
       Captured.Id.equal (Captured.Location.source location) (Captured.id revised)
@@ -387,97 +395,113 @@ let analyze_prefix
           | Error Parse.Top_level_prefix.Invalid_cursor ->
             Budget.reject Error.Invalid_cursor
         in
-        match witness with
-        | None -> Prefix.Unavailable No_complete_statement
-        | Some witness ->
-          let rec check end_byte ~previous_end_byte =
-            match
-              Provisional_input.create
-                input
-                ~original
-                ~end_byte
-                ~max_input_bytes:(Limits.max_input_bytes limits)
-                ~checkpoint
-            with
-            | Error () -> Prefix.Unavailable Invalid_rebased_metadata
-            | Ok revised ->
-              let identity = Identity.create revised ~selected_contract in
-              (match
-                 Driver.Provisional.check
-                   revised
-                   ~recording:(Limits.recording limits)
-                   ~contract
-                   ~max_dependency_depth
-                   ~checkpoint
-               with
-               | Error failure ->
-                 let diagnostic = Driver.Failure.diagnostic failure in
-                 (match Driver.Failure.kind failure with
-                  | Sites error -> Budget.reject (Sites error)
-                  | Recording error -> Budget.reject (Recording error)
-                  | Admission -> Budget.reject (Invalid_input diagnostic)
-                  | Compiler _ ->
-                    let invalidity =
-                      Driver.Failure.invalidity failure
-                      |> Option.value ~default:Dependency
-                    in
-                    let rejected = Prefix.Unavailable (Prefix_rejected invalidity) in
-                    (match previous_end_byte, invalidity with
-                     | Some earlier, Implementation failed_source
-                       when Captured.Id.equal failed_source source ->
-                       let selected =
-                         Prepared.find_source revised source |> Option.value_exn
-                       in
-                       if
-                         failed_configured_fragment
-                           input
-                           original
-                           selected
-                           failure
-                           ~after_byte:earlier
-                           ~cursor_byte
-                           ~checkpoint
-                       then check earlier ~previous_end_byte:None
-                       else rejected
-                     | _ -> rejected))
-               | Ok checked ->
-                 let selected_was_checked =
-                   List.exists (Driver.Provisional.parsed checked) ~f:(fun parsed ->
-                     checkpoint ();
-                     Captured.Id.equal (Captured.id (Driver.Parsed.source parsed)) source
-                     && Chatml_configured_lookup.Phase.equal
-                          (Driver.Parsed.phase parsed)
-                          Implementation)
-                 in
-                 if not selected_was_checked
-                 then Prefix.Unavailable Unchecked_source
-                 else (
-                   let snapshot =
-                     Publication.publish_provisional
-                       revised
-                       checked
-                       ~identity
-                       ~limits
-                       ~budget
-                       ~checkpoint
-                   in
+        let can_check_empty_scope =
+          configured_member_prefix && Captured.Id.equal (Prepared.entry input) source
+        in
+        let rec check end_byte ~previous_end_byte =
+          match
+            Provisional_input.create
+              input
+              ~original
+              ~end_byte
+              ~max_input_bytes:(Limits.max_input_bytes limits)
+              ~checkpoint
+          with
+          | Error () -> Prefix.Unavailable Invalid_rebased_metadata
+          | Ok revised ->
+            let identity = Identity.create revised ~selected_contract in
+            (match
+               Driver.Provisional.check
+                 revised
+                 ~recording:(Limits.recording limits)
+                 ~contract
+                 ~max_dependency_depth
+                 ~checkpoint
+             with
+             | Error failure ->
+               let diagnostic = Driver.Failure.diagnostic failure in
+               (match Driver.Failure.kind failure with
+                | Sites error -> Budget.reject (Sites error)
+                | Recording error -> Budget.reject (Recording error)
+                | Admission -> Budget.reject (Invalid_input diagnostic)
+                | Compiler _ ->
+                  let invalidity =
+                    Driver.Failure.invalidity failure |> Option.value ~default:Dependency
+                  in
+                  let rejected = Prefix.Unavailable (Prefix_rejected invalidity) in
+                  (match previous_end_byte, invalidity with
+                   | Some earlier, Implementation failed_source
+                     when Captured.Id.equal failed_source source ->
+                     let selected =
+                       Prepared.find_source revised source |> Option.value_exn
+                     in
+                     if
+                       failed_configured_fragment
+                         input
+                         original
+                         selected
+                         failure
+                         ~after_byte:earlier
+                         ~cursor_byte
+                         ~checkpoint
+                     then check earlier ~previous_end_byte:None
+                     else rejected
+                   | _ -> rejected))
+             | Ok checked ->
+               let selected_was_checked =
+                 List.exists (Driver.Provisional.parsed checked) ~f:(fun parsed ->
                    checkpoint ();
-                   Prefix.Provisional
-                     { full_input_fingerprint = Prepared.fingerprint input
-                     ; full_source_digest = Captured.digest original
-                     ; prefix_source_digest =
-                         Prepared.find_source revised source
-                         |> Option.value_exn
-                         |> Captured.digest
-                     ; selected_source = source
-                     ; end_byte
-                     ; snapshot
-                     }))
-          in
+                   Captured.Id.equal (Captured.id (Driver.Parsed.source parsed)) source
+                   && Chatml_configured_lookup.Phase.equal
+                        (Driver.Parsed.phase parsed)
+                        Implementation)
+               in
+               if not selected_was_checked
+               then Prefix.Unavailable Unchecked_source
+               else (
+                 let snapshot =
+                   Publication.publish_provisional
+                     revised
+                     checked
+                     ~identity
+                     ~limits
+                     ~budget
+                     ~checkpoint
+                 in
+                 checkpoint ();
+                 Prefix.Provisional
+                   { full_input_fingerprint = Prepared.fingerprint input
+                   ; full_source_digest = Captured.digest original
+                   ; prefix_source_digest =
+                       Prepared.find_source revised source
+                       |> Option.value_exn
+                       |> Captured.digest
+                   ; selected_source = source
+                   ; end_byte
+                   ; snapshot
+                   }))
+        in
+        match witness with
+        | None ->
+          if
+            can_check_empty_scope
+            && Option.is_some
+                 (configured_fragment
+                    input
+                    original
+                    ~after_byte:0
+                    ~cursor_byte
+                    ~checkpoint)
+          then check 0 ~previous_end_byte:None
+          else Prefix.Unavailable No_complete_statement
+        | Some witness ->
           let end_byte = Parse.Top_level_prefix.end_byte witness in
           let previous_end_byte =
             if configured_member_prefix && Int.equal end_byte cursor_byte
-            then Parse.Top_level_prefix.previous_end_byte witness
+            then (
+              match Parse.Top_level_prefix.previous_end_byte witness with
+              | None when can_check_empty_scope -> Some 0
+              | previous -> previous)
             else None
           in
           check end_byte ~previous_end_byte))

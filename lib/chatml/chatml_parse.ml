@@ -163,7 +163,8 @@ type configured_qualifier =
   ; member_start : int
   }
 
-let configured_qualifier source ~after_byte ~cursor_byte ~charge =
+let configured_qualifier ?(top_level_only = false) source ~after_byte ~cursor_byte ~charge
+  =
   let open Chatml_tokens in
   if
     after_byte < 0
@@ -196,10 +197,10 @@ let configured_qualifier source ~after_byte ~cursor_byte ~charge =
       | Failure _ | Chatml_lexer.Incomplete _ -> raise_notrace Uncertain
     in
     let direct_qualifier = function
-      | DOT, _, _ -> false
+      | DOT, _, _, _ -> false
       | _ -> true
     in
-    let rec scan before qualifier dot member =
+    let rec scan seen before qualifier dot member =
       let token = step lexbuf in
       let start = Lexing.lexeme_start lexbuf in
       let stop = Lexing.lexeme_end lexbuf in
@@ -209,9 +210,10 @@ let configured_qualifier source ~after_byte ~cursor_byte ~charge =
       | ( EOF
         , _
         , Some previous
-        , Some (UIDENT name, qualifier_start, name_end)
-        , Some (DOT, dot_start, dot_end) )
-        when direct_qualifier previous
+        , Some (UIDENT name, qualifier_start, name_end, top_level)
+        , Some (DOT, dot_start, dot_end, _) )
+        when ((not top_level_only) || top_level)
+             && direct_qualifier previous
              && name_end = dot_start
              && dot_end = cursor_byte - after_byte ->
         Some
@@ -222,10 +224,11 @@ let configured_qualifier source ~after_byte ~cursor_byte ~charge =
           }
       | ( EOF
         , Some previous
-        , Some (UIDENT name, qualifier_start, name_end)
-        , Some (DOT, dot_start, dot_end)
-        , Some ((LIDENT prefix | UIDENT prefix), prefix_start, prefix_end) )
-        when direct_qualifier previous
+        , Some (UIDENT name, qualifier_start, name_end, top_level)
+        , Some (DOT, dot_start, dot_end, _)
+        , Some ((LIDENT prefix | UIDENT prefix), prefix_start, prefix_end, _) )
+        when ((not top_level_only) || top_level)
+             && direct_qualifier previous
              && name_end = dot_start
              && dot_end = prefix_start
              && prefix_end = cursor_byte - after_byte ->
@@ -236,9 +239,17 @@ let configured_qualifier source ~after_byte ~cursor_byte ~charge =
           ; member_start = after_byte + prefix_start
           }
       | EOF, _, _, _, _ -> None
-      | _ -> scan qualifier dot member (Some (token, start, stop))
+      | _ ->
+        let top_level =
+          match seen, qualifier, dot, member with
+          | 0, _, _, _ -> true
+          | 3, Some (LET, _, _, _), Some (LIDENT binder, _, _, _), Some (EQ, _, _, _) ->
+            not (String.equal binder "_")
+          | _ -> false
+        in
+        scan (seen + 1) qualifier dot member (Some (token, start, stop, top_level))
     in
-    try scan None None None (Some (SEMISEMI, 0, 0)) with
+    try scan 0 None None None (Some (SEMISEMI, 0, 0, false)) with
     | Uncertain -> None
 ;;
 
