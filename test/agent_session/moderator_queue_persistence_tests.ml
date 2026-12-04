@@ -532,9 +532,7 @@ let%expect_test "ingress queue provenance binds the retained Run, receipt and ex
   =
   let module I = A.External_ingress in
   let module DD = A.Session_delta_document in
-  Run_admission_tests.with_startup_actor (fun actor _ _ request start _ _ _ _ ->
-    start (request "ingress-provenance") |> protocol_ok |> ignore;
-    let state = A.Session_actor.state actor |> protocol_ok in
+  let verify env workspace_instance (state : A.Session_state.t) =
     let run = A.Run_state.runs (Option.value_exn state.run_state) |> List.hd_exn in
     let source = run.P.Run.source in
     let origin = Some (P.Inference_origin.Run run.id) in
@@ -599,33 +597,51 @@ let%expect_test "ingress queue provenance binds the retained Run, receipt and ex
       |> protocol_ok
       |> External_ingress_tests.accepted
     in
-    let registration, receipt = accepted "first" (External_ingress_tests.at 100) in
-    let alternative, _ =
-      accepted ~value:"changed" "other" (External_ingress_tests.at 100)
-    in
-    let frame = I.delivery_frame registration receipt |> protocol_ok in
-    let payload =
-      Chat_response.Ingress_delivery.capture frame
-      |> Session.Snapshot.of_value
-      |> Result.ok_or_failwith
-    in
     let before =
       A.Moderator_checkpoint.decode registered.moderator
       |> protocol_ok
       |> Option.value_exn
     in
-    let snapshot =
-      { before with queued_internal_events = before.queued_internal_events @ [ payload ] }
+    let now = External_ingress_tests.at 100 in
+    let alternative, _ = accepted ~value:"changed" "other" now in
+    let registered, receipt, transition =
+      let write = ref None in
+      Job_fixtures.with_actor
+        ~environment:(env, workspace_instance)
+        ~start:false
+        ~prepare_state:(fun _ -> registered)
+        ~now:(fun () -> now)
+        ~reject_save:(fun candidate ->
+          write := Some candidate;
+          false)
+        (fun _ _ actor _ backend ->
+           let registered = A.Session_actor.state actor |> protocol_ok in
+           let proposal =
+             Ingress_delivery_tests.prepare
+               actor
+               initial
+               "first"
+               (External_ingress_tests.report "same")
+             |> protocol_ok
+             |> Ingress_delivery_tests.proposal
+           in
+           let snapshot = Ingress_delivery_tests.append before proposal in
+           write := None;
+           let receipt =
+             A.Session_actor.commit_ingress_submission actor proposal ~before ~snapshot
+             |> protocol_ok
+           in
+           let transition = Option.value_exn !write in
+           assert_same_session_snapshot transition.state (A.Memory_backend.state backend);
+           registered, receipt, transition)
     in
-    let plan =
-      A.External_delivery_checkpoint.prepare
-        registered
-        ~producer:(Ingress { registration; receipt })
-        ~before
-        ~snapshot:(Known snapshot)
+    let registration = List.hd_exn transition.state.ingress_registrations in
+    let queue =
+      A.Moderator_checkpoint.queue transition.state.moderator
       |> protocol_ok
+      |> Option.value_exn
     in
-    let entry = A.External_delivery_checkpoint.entry plan in
+    let entry = List.last_exn (Q.entries queue) in
     assert (
       Option.equal
         A.Queue_producer.equal
@@ -634,20 +650,6 @@ let%expect_test "ingress queue provenance binds the retained Run, receipt and ex
            (Ingress_delivery
               { registration_id = registration.context.id; event_id = receipt.id })));
     assert (Option.equal P.Inference_origin.equal origin (Q.Entry.origin entry));
-    let delta =
-      A.Session_delta.Batch
-        [ Ingress_changed registration
-        ; Moderator_changed (Some (A.External_delivery_checkpoint.checkpoint plan))
-        ]
-    in
-    let transition =
-      A.Session_transition.apply
-        ~now:(External_ingress_tests.at 100)
-        registered
-        ~delta
-        ~payloads:[]
-      |> protocol_ok
-    in
     let encoded = delta_document transition.delta in
     let transaction =
       Store.Transaction.create
@@ -660,9 +662,7 @@ let%expect_test "ingress queue provenance binds the retained Run, receipt and ex
         ~first_event_sequence:None
         ~last_event_sequence:None
         ~accepted_at_ns:
-          (P.Timestamp.to_time_ns (External_ingress_tests.at 100)
-           |> Time_ns.to_int63_ns_since_epoch
-           |> Int63.to_int64)
+          (P.Timestamp.to_time_ns now |> Time_ns.to_int63_ns_since_epoch |> Int63.to_int64)
         ~command_audit:None
         ~delta:encoded
         ~durable_events:[]
@@ -866,7 +866,13 @@ let%expect_test "ingress queue provenance binds the retained Run, receipt and ex
     assert (Result.is_error (DD.decode ~limits:document_limits oversized_delta));
     print_endline
       "actual Run DATA, exact receipt/frame, immutable whole state, raw extensions and \
-       reader fences");
+       reader fences"
+  in
+  Run_admission_tests.with_startup_actor
+    ~after_close:verify
+    (fun actor _ _ request start _ _ _ _ ->
+       start (request "ingress-provenance") |> protocol_ok |> ignore;
+       A.Session_actor.state actor |> protocol_ok);
   [%expect
     {| actual Run DATA, exact receipt/frame, immutable whole state, raw extensions and reader fences |}]
 ;;
