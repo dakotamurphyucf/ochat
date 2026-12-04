@@ -94,15 +94,23 @@ let configure
   let project_sources =
     { S.Project_source_configuration.local_only with external_roots = [ project_root ] }
   in
+  let project_selection request : Project_access.Selection.t =
+    { root = project_root
+    ; project = "publication.project.json"
+    ; request
+    ; target = One_off_v1
+    }
+  in
   let authoring_project_access : Project_access.t =
+    let scripts =
+      if joined_authoring
+      then
+        List.map [ "embedded-review"; "external-review" ] ~f:(fun environment ->
+          project_selection (Library { environment = Some environment }))
+      else []
+    in
     { read_grants = [ { root = project_root; principal_id; authentication_kind } ]
-    ; selections =
-        [ { root = project_root
-          ; project = "publication.project.json"
-          ; request
-          ; target = One_off_v1
-          }
-        ]
+    ; selections = project_selection request :: scripts
     }
   in
   let operations =
