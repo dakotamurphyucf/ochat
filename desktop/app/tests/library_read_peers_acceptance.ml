@@ -17,6 +17,8 @@ let live () = true
 type host =
   { proposal : Profile.proposal
   ; opened : int ref
+  ; closed : int ref
+  ; connections_changed : Eio.Condition.t
   ; disconnect : (unit -> unit) option ref
   }
 
@@ -58,23 +60,33 @@ let start_host env sw ~root ~name scopes =
   let socket = Filename.concat directory "agent.sock" in
   let listener = Eio.Net.listen ~sw ~backlog:4 (Eio.Stdenv.net env) (`Unix socket) in
   let opened = ref 0 in
+  let closed = ref 0 in
+  let connections_changed = Eio.Condition.create () in
   let disconnect = ref None in
   let authenticate flow _ =
     Int.incr opened;
     disconnect := Some (fun () -> Eio.Flow.close flow);
     Ok (Operator_authorization.trusted_local principal)
   in
+  let serve =
+    Agent_transport_socket.Server.serve
+      ~dispatcher:(Daemon.dispatcher daemon)
+      ~close_connection:(Daemon.close_connection daemon)
+      ~authenticate
+      ~max_line_length:1048576
+      ~outgoing_capacity:16
+      ~max_attachments:4
+      ~on_protocol_error:ignore
+  in
   Eio.Fiber.fork_daemon ~sw (fun () ->
     Eio.Net.run_server
       listener
-      (Agent_transport_socket.Server.serve
-         ~dispatcher:(Daemon.dispatcher daemon)
-         ~close_connection:(Daemon.close_connection daemon)
-         ~authenticate
-         ~max_line_length:1048576
-         ~outgoing_capacity:16
-         ~max_attachments:4
-         ~on_protocol_error:ignore)
+      (fun flow address ->
+         Exn.protect
+           ~f:(fun () -> serve flow address)
+           ~finally:(fun () ->
+             Int.incr closed;
+             Eio.Condition.broadcast connections_changed))
       ~on_error:(function
         | Eio.Io _ | End_of_file -> ()
         | exn -> raise exn));
@@ -87,7 +99,13 @@ let start_host env sw ~root ~name scopes =
     |> ok
   in
   let authority = Profile.Authority.of_identity ~server ~principal in
-  { proposal = Profile.confirm descriptor ~authority |> ok; opened; disconnect }, daemon
+  ( { proposal = Profile.confirm descriptor ~authority |> ok
+    ; opened
+    ; closed
+    ; connections_changed
+    ; disconnect
+    }
+  , daemon )
 ;;
 
 let pair store ~env ?previous (host : host) =
@@ -143,7 +161,7 @@ let test_peers env sw ~root alpha beta =
         ~confirmed:ignore
         ~unavailable:ignore
         ~failed:(fun _ _ -> ());
-      assert (Option.is_none (Peers.authority peers a) && !alpha.opened = 0);
+      assert (Option.is_none (Peers.authority peers a) && !(alpha.opened) = 0);
       let a_initialized = connect a in
       let b_initialized = connect b in
       assert (not (P.Id.Server.equal a_initialized.server_id b_initialized.server_id));
@@ -154,7 +172,7 @@ let test_peers env sw ~root alpha beta =
       assert (Result.is_ok (Library_service.workspaces a_scope workspaces));
       assert (Result.is_error (Library_service.workspaces b_scope workspaces));
       ignore (Library_service.sessions b_scope query |> ok : P.Session_catalog.t P.Page.t);
-      assert (!alpha.opened = 1 && !beta.opened = 1);
+      assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
       let replied, reply = Eio.Promise.create () in
       let released, release = Eio.Promise.create () in
       Eio.Fiber.both
@@ -172,26 +190,53 @@ let test_peers env sw ~root alpha beta =
              ~finally:(fun () -> Eio.Promise.resolve release ())
              ~f:(fun () ->
                Eio.Promise.await replied;
-               (Option.value_exn !(alpha.disconnect)) ();
-               await (fun () -> Option.is_none (Peers.authority peers a));
+               Peers.disconnect peers a a_initialized ~still_selecting:live |> ok;
+               assert (Option.is_none (Peers.authority peers a));
                assert (not (Authority.is_current a_scope));
+               Profiles.check_current store ~env a |> ok;
+               while !(alpha.closed) = 0 do
+                 Eio.Condition.await_no_mutex alpha.connections_changed
+               done;
+               assert (!(alpha.closed) = 1 && !(beta.closed) = 0);
                ignore
                  (Library_service.sessions b_scope query |> ok
                   : P.Session_catalog.t P.Page.t);
-               assert (!alpha.opened = 1 && !beta.opened = 1);
+               assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
                let reconnected = connect a in
                assert (not (phys_equal a_initialized reconnected));
-               assert (!alpha.opened = 2 && !beta.opened = 1)));
+               assert (!(alpha.opened) = 2 && !(beta.opened) = 1);
+               assert (
+                 Result.is_error
+                   (Peers.disconnect peers a a_initialized ~still_selecting:live));
+               assert (
+                 Result.is_error
+                   (Peers.disconnect
+                      peers
+                      a
+                      reconnected
+                      ~still_selecting:(Fn.const false)));
+               assert (
+                 Option.exists (Peers.initialization peers a) ~f:(phys_equal reconnected))));
+      let before_disconnect = read a in
+      (Option.value_exn !(alpha.disconnect)) ();
+      await (fun () -> Option.is_none (Peers.authority peers a));
+      assert (not (Authority.is_current before_disconnect));
+      assert (!(alpha.opened) = 2 && !(beta.opened) = 1);
+      let before_repair = connect a in
       let before_replacement = read a in
       let replacement = pair store ~env ~previous:a alpha in
       Borrowed_runtimes.request_refresh approvals;
       await (fun () -> Option.is_none (Peers.authority peers a));
       assert (not (Authority.is_current before_replacement));
       assert (Option.is_none (Peers.authority peers replacement));
-      assert (!alpha.opened = 2 && !beta.opened = 1);
+      assert (!(alpha.opened) = 3 && !(beta.opened) = 1);
       ignore (Library_service.sessions b_scope query |> ok : P.Session_catalog.t P.Page.t);
-      ignore (connect replacement : P.Initialize.Response.t);
-      assert (!alpha.opened = 3 && !beta.opened = 1))
+      let repaired = connect replacement in
+      assert (
+        Result.is_error (Peers.disconnect peers a before_repair ~still_selecting:live));
+      assert (
+        Option.exists (Peers.initialization peers replacement) ~f:(phys_equal repaired));
+      assert (!(alpha.opened) = 4 && !(beta.opened) = 1))
 ;;
 
 let () =

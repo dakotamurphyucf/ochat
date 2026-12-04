@@ -58,6 +58,13 @@ val can_pair : t -> bool
 val select_local : t -> Ochat_desktop_ui.Workbench.action
 val select : t -> Profile.t -> Ochat_desktop_ui.Workbench.action
 val reconnect : t -> Profile.t -> Ochat_desktop_ui.Workbench.action
+
+val disconnect
+  :  t
+  -> Profile.t
+  -> P.Initialize.Response.t
+  -> Ochat_desktop_ui.Workbench.action
+
 val review : t -> Profile.t -> Ochat_desktop_ui.Workbench.action
 val pair : t -> Ochat_desktop_ui.Workbench.action
 val forget : t -> Profile.t -> Ochat_desktop_ui.Workbench.action
@@ -99,7 +106,8 @@ val confirm : t -> modal -> step_revision:int -> Ochat_desktop_ui.Workbench.acti
 type verified
 
 (** Obtain an access anchor for the exact verified selection. The anchor retires
-    when selecting, reconnecting or leaving the route. *)
+    when selecting, reconnecting or leaving the route. The catalog socket and
+    any separately verified physical role have independent lifetimes. *)
 val verified : t -> verified option
 
 val verified_profile : verified -> Profile.t

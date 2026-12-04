@@ -195,7 +195,10 @@ def fault_link(endpoint, *, faults=None, disconnect_subscription=None, reject=No
                             return
                         self.reply(response, length=len(returned))
                         self.wfile.write(returned)
-                    elif address.path == "/v1/events" and response.status == 200:
+                    elif (address.path == "/v1/events" and response.status == 200
+                          and "text/event-stream" in response.getheader("Content-Type", "")):
+                        # Keep exact subscriptions open while the fixture is idle.
+                        connection.settimeout(None)
                         with lock:
                             events.setdefault(lease_id, set()).add(self.connection)
                         try:
