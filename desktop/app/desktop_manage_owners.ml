@@ -110,7 +110,7 @@ let pressure () =
 
 let describe_error (error : P.Error.t) = error.message
 
-let install_local t host reference ~generation ~agent ~workspace session =
+let install_local t host reference ~slot ~generation ~agent ~workspace session =
   let principal = Local_host.principal host in
   let origin = Pool.Origin.embedded in
   let rejected error =
@@ -129,16 +129,9 @@ let install_local t host reference ~generation ~agent ~workspace session =
     Desktop_session.close previous;
     Ok session
   | None ->
-    (match
-       Pool.reserve
-         t.pool
-         ~origin
-         ~principal
-         ~reference:(Some reference)
-         ~is_busy:unavailable_for_reclaim
-     with
-     | Full -> rejected (pressure ())
-     | Place { slot; reclaim } ->
+    (match slot with
+     | None -> rejected (failure "The host could not verify the selected attachment.")
+     | Some slot ->
        let owned =
          Conversation.own
            ~scope:t.scope
@@ -151,12 +144,7 @@ let install_local t host reference ~generation ~agent ~workspace session =
            ~changed:t.changed
            ~describe_error
        in
-       let committed = Pool.commit t.pool slot reference owned in
-       Pool.release t.pool slot;
-       Option.iter reclaim ~f:(fun owned ->
-         t.before_renew owned;
-         Conversation.close owned);
-       (match committed with
+       (match Pool.commit t.pool slot reference owned with
         | Ok () -> Ok session
         | Error _ -> rejected (pressure ())))
 ;;
@@ -188,38 +176,59 @@ let attach_local t scope identity host expected ~still_selected =
   if not (same_lifecycle expected retained.expected)
   then Error (failure "This session changed. Open its current row in Library.")
   else (
-    let%bind outcome =
-      Creation.select
-        (Local_host.runtime host)
-        ~clock:(Eio.Stdenv.clock t.clock)
-        ~selection:(Select_retained_writer expected)
-        ~mode:Read_write
-        ~can_dispatch:(fun () ->
-          if still_selected () && Option.exists (local t identity) ~f:(phys_equal host)
-          then Authority.check scope
-          else Error (failure "The management selection changed before attachment."))
-        ()
+    let attach slot =
+      let%bind outcome =
+        Creation.select
+          (Local_host.runtime host)
+          ~clock:(Eio.Stdenv.clock t.clock)
+          ~selection:(Select_retained_writer expected)
+          ~mode:Read_write
+          ~can_dispatch:(fun () ->
+            if still_selected () && Option.exists (local t identity) ~f:(phys_equal host)
+            then Authority.check scope
+            else Error (failure "The management selection changed before attachment."))
+          ()
+      in
+      match outcome with
+      | Selected (session, opened)
+        when P.Session_ref.equal reference opened
+             && Option.exists (local t identity) ~f:(phys_equal host)
+             && (is_current_writer
+                   session
+                   ~generation:(Lifecycle.Expected.generation expected)
+                 || Desktop_session.Controller.has_receipt_custody
+                      (Desktop_session.controller session)) ->
+        install_local
+          t
+          host
+          reference
+          ~slot
+          ~generation:(Lifecycle.Expected.generation expected)
+          ~agent:retained.agent
+          ~workspace:retained.workspace
+          session
+      | Selected (session, _) | Pending (session, _) ->
+        Desktop_session.close session;
+        Error (failure "The host could not verify the selected attachment.")
     in
-    match outcome with
-    | Selected (session, opened)
-      when P.Session_ref.equal reference opened
-           && Option.exists (local t identity) ~f:(phys_equal host)
-           && (is_current_writer
-                 session
-                 ~generation:(Lifecycle.Expected.generation expected)
-               || Desktop_session.Controller.has_receipt_custody
-                    (Desktop_session.controller session)) ->
-      install_local
-        t
-        host
-        reference
-        ~generation:(Lifecycle.Expected.generation expected)
-        ~agent:retained.agent
-        ~workspace:retained.workspace
-        session
-    | Selected (session, _) | Pending (session, _) ->
-      Desktop_session.close session;
-      Error (failure "The host could not verify the selected attachment."))
+    match local_owner t host reference with
+    | Some _ -> attach None
+    | None ->
+      (match
+         Pool.reserve
+           t.pool
+           ~origin:Pool.Origin.embedded
+           ~principal:(Local_host.principal host)
+           ~reference:(Some reference)
+           ~is_busy:unavailable_for_reclaim
+       with
+       | Full -> Error (pressure ())
+       | Place { slot; reclaim } ->
+         Exn.protect
+           ~finally:(fun () -> Pool.release t.pool slot)
+           ~f:(fun () ->
+             Option.iter reclaim ~f:Conversation.close;
+             attach (Some slot))))
 ;;
 
 let attach_named t profile (identity : Authority.identity) row expected ~still_selected =

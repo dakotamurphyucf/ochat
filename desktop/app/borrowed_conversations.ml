@@ -21,7 +21,7 @@ type approval_update = Ochat_desktop_hosts.Profile_observation.update =
   | Monitoring_failed of P.Error.t
 
 type custody =
-  | Fresh
+  | Fresh of Pool.slot option
   | Created of Pool.slot
   | Retained of Conversation.owned
 
@@ -263,10 +263,32 @@ let close t session =
   |> ignore
 ;;
 
-let close_uninstalled opened =
+let close_uninstalled t opened =
   match opened.custody with
   | Created _ | Retained _ -> ()
-  | Fresh -> Desktop_session.close opened.session
+  | Fresh slot ->
+    Option.iter slot ~f:(Pool.release t.pool);
+    Desktop_session.close opened.session
+;;
+
+let reserve_for_open t host ~reference ~open_ =
+  match
+    Pool.reserve
+      t.pool
+      ~origin:(Borrowed_host.origin host)
+      ~principal:(principal host)
+      ~reference
+      ~is_busy:unavailable_for_reclaim
+  with
+  | Full -> Error owner_pressure
+  | Place { slot; reclaim } ->
+    let transferred = ref false in
+    let transfer () = transferred := true in
+    Exn.protect
+      ~finally:(fun () -> if not !transferred then Pool.release t.pool slot)
+      ~f:(fun () ->
+        Option.iter reclaim ~f:(fun owned -> close t (Conversation.session owned));
+        open_ slot ~transfer)
 ;;
 
 let same_lifecycle left right =
@@ -307,6 +329,7 @@ let install_fresh
       host
       (opened : opened)
       ~creation
+      ~slot
       ~changed
       ~describe_error
       ~before_renew
@@ -340,23 +363,9 @@ let install_fresh
   else (
     match find_owner t host opened.reference with
     | None ->
-      (match creation with
-       | Some pending -> install pending.slot
-       | None ->
-         (match
-            Pool.reserve
-              t.pool
-              ~origin
-              ~principal
-              ~reference:(Some opened.reference)
-              ~is_busy:unavailable_for_reclaim
-          with
-          | Full -> reject owner_pressure
-          | Place { slot; reclaim } ->
-            Option.iter reclaim ~f:(fun owned -> close t (Conversation.session owned));
-            Exn.protect
-              ~f:(fun () -> install slot)
-              ~finally:(fun () -> Pool.release t.pool slot)))
+      (match slot with
+       | Some slot -> install slot
+       | None -> reject (interrupted ()))
     | Some owned ->
       let old = Conversation.session owned in
       let same = same_incarnation old fresh in
@@ -392,15 +401,18 @@ let install_fresh
 ;;
 
 let install t host opened ~changed ~describe_error ~before_renew =
-  let install creation =
-    install_fresh t host opened ~creation ~changed ~describe_error ~before_renew
+  let install ~creation ~slot =
+    install_fresh t host opened ~creation ~slot ~changed ~describe_error ~before_renew
   in
   match opened.custody with
-  | Fresh -> install None
+  | Fresh slot ->
+    Exn.protect
+      ~f:(fun () -> install ~creation:None ~slot)
+      ~finally:(fun () -> Option.iter slot ~f:(Pool.release t.pool))
   | Created slot ->
     (match pending_create t host with
      | Some pending when phys_equal pending.slot slot ->
-       let%map.Result owned = install (Some pending) in
+       let%map.Result owned = install ~creation:(Some pending) ~slot:(Some slot) in
        clear_creation t host pending;
        owned
      | Some _ | None -> Error (interrupted ()))
@@ -497,7 +509,7 @@ let check_current_creation t profile ~still_selected =
       Error (P.Error.invalid_request "There is no original creation on this pairing."))
 ;;
 
-let open_choice t host ~still_selected ~selection ~agent ~workspace =
+let open_choice t host ~still_selected ~selection ~reference ~agent ~workspace =
   let origin = Borrowed_host.origin host in
   let open Result.Let_syntax in
   let%bind () = admission still_selected () in
@@ -531,16 +543,25 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
     in
     (match create_selection with
      | None ->
-       (match open_session () with
-        | Error _ as failure -> failure
-        | Ok (Selected (session, reference)) ->
-          let agent, workspace = labels session in
-          Ok { session; reference; agent; workspace; custody = Fresh }
-        | Ok (Pending (session, _)) ->
-          close t session;
-          Error
-            (P.Error.invalid_request
-               "The host could not confirm the original attachment."))
+       let attach slot =
+         match open_session () with
+         | Error _ as failure -> failure
+         | Ok (Selected (session, reference)) ->
+           let agent, workspace = labels session in
+           Ok { session; reference; agent; workspace; custody = Fresh slot }
+         | Ok (Pending (session, _)) ->
+           close t session;
+           Error
+             (P.Error.invalid_request
+                "The host could not confirm the original attachment.")
+       in
+       (match reference with
+        | Some reference when Option.is_some (find_owner t host reference) -> attach None
+        | _ ->
+          reserve_for_open t host ~reference ~open_:(fun slot ~transfer ->
+            let%map opened = attach (Some slot) in
+            transfer ();
+            opened))
      | Some _ when not (Borrowed_host.current host) -> Error (interrupted ())
      | Some selection ->
        (match
@@ -556,59 +577,40 @@ let open_choice t host ~still_selected ~selection ~agent ~workspace =
           Exn.protect
             ~finally:(fun () -> Receipts.release t.pending_creates receipt)
             ~f:(fun () ->
-              match
-                Pool.reserve
-                  t.pool
-                  ~origin
-                  ~principal:(principal host)
-                  ~reference:None
-                  ~is_busy:unavailable_for_reclaim
-              with
-              | Full -> Error owner_pressure
-              | Place { slot; reclaim } ->
+              reserve_for_open t host ~reference:None ~open_:(fun slot ~transfer ->
                 let keep session outcome =
                   if
                     Receipts.retain t.pending_creates receipt { selection; slot; outcome }
-                  then Ok ()
+                  then (
+                    transfer ();
+                    Ok ())
                   else (
                     close t session;
                     Error (interrupted ()))
                 in
-                Exn.protect
-                  ~finally:(fun () ->
-                    if
-                      not
-                        (Option.exists (pending_create t host) ~f:(fun pending ->
-                           phys_equal pending.slot slot))
-                    then Pool.release t.pool slot)
-                  ~f:(fun () ->
-                    Option.iter reclaim ~f:(fun owned ->
-                      close t (Conversation.session owned));
-                    match open_session () with
-                    | Error _ as failure -> failure
-                    | Ok (Selected (session, reference)) ->
-                      let agent, workspace = labels session in
-                      let recovered : Creation.recovered =
-                        { session; reference; agent; workspace }
-                      in
-                      let%map () = keep session (Committed recovered) in
-                      created slot recovered
-                    | Ok (Pending (session, pending)) ->
-                      let original =
-                        Creation.original session pending ~agent ~workspace
-                      in
-                      let%bind () = keep session (Checking original) in
-                      Error
-                        (P.Error.create
-                           Interrupted
-                           ~message:
-                             "Creation outcome unknown. Check the original receipt \
-                              before trying again."
-                           ~retryable:true
-                           ())))))
+                match open_session () with
+                | Error _ as failure -> failure
+                | Ok (Selected (session, reference)) ->
+                  let agent, workspace = labels session in
+                  let recovered : Creation.recovered =
+                    { session; reference; agent; workspace }
+                  in
+                  let%map () = keep session (Committed recovered) in
+                  created slot recovered
+                | Ok (Pending (session, pending)) ->
+                  let original = Creation.original session pending ~agent ~workspace in
+                  let%bind () = keep session (Checking original) in
+                  Error
+                    (P.Error.create
+                       Interrupted
+                       ~message:
+                         "Creation outcome unknown. Check the original receipt before \
+                          trying again."
+                       ~retryable:true
+                       ())))))
 ;;
 
-let ready_or_pending opened =
+let ready_or_pending t opened =
   if Option.is_some (Desktop_session.current opened.session)
   then Ok opened
   else (
@@ -626,7 +628,7 @@ let ready_or_pending opened =
         (Desktop_session.controller opened.session)
     then Ok opened
     else (
-      Desktop_session.close opened.session;
+      close_uninstalled t opened;
       Error failure))
 ;;
 
@@ -711,6 +713,7 @@ let select ?(require_writer = false) t host target ~still_selected =
     if not require_writer
     then Ok selection
     else (
+      let reference = Borrowed_target.reference target in
       match selection with
       | Attach_verified expected ->
         Ok (Controller.Selection.Attach_verified_writer expected)
@@ -726,10 +729,10 @@ let select ?(require_writer = false) t host target ~still_selected =
      | Some opened -> Ok opened
      | None ->
        let%bind.Result opened =
-         open_choice t host ~still_selected ~selection ~agent ~workspace
+         open_choice t host ~still_selected ~selection ~reference ~agent ~workspace
        in
-       ready_or_pending opened)
-  | _ -> open_choice t host ~still_selected ~selection ~agent ~workspace
+       ready_or_pending t opened)
+  | _ -> open_choice t host ~still_selected ~selection ~reference ~agent ~workspace
 ;;
 
 let reopen
@@ -748,10 +751,11 @@ let reopen
         destination.host
         ~still_selected
         ~selection:(Attach_verified expected)
+        ~reference:(Some (P.Session_lifecycle.Expected.reference expected))
         ~agent
         ~workspace
     in
-    ready_or_pending opened
+    ready_or_pending t opened
   in
   if still_selected ()
   then

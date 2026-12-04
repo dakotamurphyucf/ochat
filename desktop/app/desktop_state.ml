@@ -2025,7 +2025,7 @@ let open_named t ~window ~still_selected ~navigate ~failed opening =
              let%bind.Result host, (opened : Borrowed.opened) = opening ~still_selected in
              match Borrowed.destination host opened with
              | Error _ as error ->
-               Borrowed.close_uninstalled opened;
+               Borrowed.close_uninstalled t.borrowed opened;
                error
              | Ok destination ->
                let%map.Result _ = install_named t host opened in
@@ -2868,7 +2868,7 @@ let reconnect_named t mounted (destination : Borrowed.destination) =
         in
         if not (still_selected ())
         then (
-          close_session t opened.session;
+          Borrowed.close_uninstalled t.borrowed opened;
           Ok ())
         else (
           let%map.Result replacement = install_named t host opened in

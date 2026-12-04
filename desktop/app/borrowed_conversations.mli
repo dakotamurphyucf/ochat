@@ -57,7 +57,7 @@ val find
   -> destination option
 
 val destination : Borrowed_host.t -> opened -> (destination, P.Error.t) result
-val close_uninstalled : opened -> unit
+val close_uninstalled : t -> opened -> unit
 val route : destination -> Ochat_desktop_ui.Workbench.Route.t
 val remember : t -> destination -> unit
 val is_current : t -> destination -> bool
@@ -98,8 +98,8 @@ val preflight
   -> reference:P.Session_ref.t option
   -> (unit, P.Error.t) result
 
-(** Install a completed admission. Attach can reclaim an idle, unmounted owner
-    at installation. Create holds its place before dispatch. *)
+(** Install a verified admission by consuming its held place or renewing its
+    existing owner. An unresolved Create retains its own place. *)
 val install
   :  t
   -> Borrowed_host.t

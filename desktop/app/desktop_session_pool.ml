@@ -306,6 +306,17 @@ let%expect_test "a held shell place remains owned through Create uncertainty" =
   assert (not (touch pool ~origin ~principal (reference 7) (ref 7)));
   ignore (take pool ~origin ~principal (reference 7) : int ref option);
   print_endline "only the original shell attachment can use the last place";
+  let management = claim named (Some (reference 8)) in
+  blocked origin (reference 7);
+  let original_receipt = ref 8 in
+  assert (Result.is_ok (commit pool management (reference 8) original_receipt));
+  assert (
+    Option.exists
+      (find pool ~origin:named ~principal (reference 8))
+      ~f:(phys_equal original_receipt));
+  ignore (take pool ~origin:named ~principal (reference 8) : int ref option);
+  print_endline
+    "a management attachment can retain its original receipt before shell admission";
   let pending = claim named None in
   blocked origin (reference 8);
   let previous_origin = Origin.named_approval () in
@@ -337,6 +348,7 @@ let%expect_test "a held shell place remains owned through Create uncertainty" =
   [%expect
     {|
     only the original shell attachment can use the last place
+    a management attachment can retain its original receipt before shell admission
     Create keeps its place while unconfirmed and converts it once
     retired and rejected admissions cannot consume a successor's place
     |}]
