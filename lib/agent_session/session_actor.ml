@@ -55458,9 +55458,16 @@ let finish_held_authored_execution_internal t (scope : Held_authored_start.t) =
       t.state.run_state
       ~error:(error Conflict "held authored Run index is absent")
   in
+  let startup_run =
+    match settled_lifecycle with
+    | Legacy -> None
+    | Extension execution_id ->
+      Run_transition.pending_authored_startup_run index ~run ~execution_id
+  in
   let now, sample = completion_clock_pair t in
   let%bind index =
     Run_work_settlement.prepare
+      ?startup_run
       index
       ~state:t.state
       ~previous:run
