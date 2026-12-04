@@ -151,7 +151,6 @@ class ImeStage(Enum):
     COMPLETION_EDITOR = "completion-editor-before-mark"
     COMPLETION_FOREGROUND = "completion-foreground-before-mark"
     COMPLETION_FOCUS = "completion-focus-before-mark"
-    COMPLETION_TOOLBAR_FOCUS = "completion-toolbar-retained-focus"
     COMPLETION_RANGE = "completion-range-before-mark"
     SOURCE_BEFORE_MARK = "source-before-mark"
     MARKED_TEXT = "marked-text"
@@ -175,12 +174,23 @@ class SourceRestoration(Enum):
     FAILED = "failed"
 
 
+class CompletionFocus(Enum):
+    OPTION = "completion-option"
+    EDITOR = "editor"
+    LIST = "completion-list"
+    MENU = "assistance-menu"
+    OTHER = "unrelated"
+    MISSING = "missing"
+
+
 class ImeProgress:
     def __init__(self):
         self.failure = None
         self.restoration = SourceRestoration.NOT_NEEDED
         self.foreground = None
         self.foreground_checks = {}
+        self.completion_focus = None
+        self.mark_target = None
 
     @contextmanager
     def at(self, stage):
@@ -196,6 +206,8 @@ class ImeProgress:
         message = f"IME_FAILED stage={stage.value} source-restoration={self.restoration.value}"
         if self.foreground is not None:
             message += f" foreground={self.foreground}"
+        if self.completion_focus is not None:
+            message += f" focus={self.completion_focus.value}"
         return message
 
     def observe_foreground(self, foreground):
@@ -444,11 +456,59 @@ def _ime_completion(mac, child, progress):
              "the visible normalize completion", child)
 
 
+def _completion_option(mac, node, popup):
+    """Recognize a real list option, including a focused but unselected row."""
+    import session
+
+    if not node or not popup or mac.text(node, "AXRole") != "AXStaticText":
+        return False
+    boolean_type = mac.cf.CFBooleanGetTypeID
+    boolean_type.restype, boolean_type.argtypes = ctypes.c_ulong, []
+    with session.retained(mac, mac.attr(node, "AXSelected")) as selected:
+        if not selected or mac.type_id(selected) != boolean_type():
+            return False
+    equal = mac.cf.CFEqual
+    equal.restype, equal.argtypes = ctypes.c_bool, [ctypes.c_void_p, ctypes.c_void_p]
+    with ExitStack() as parents:
+        for _ in range(8):
+            node = parents.enter_context(session.retained(mac, mac.attr(node, "AXParent")))
+            if not node or mac.text(node, "AXRole") in ("AXWindow", "AXApplication"):
+                return False
+            if equal(node, popup):
+                return True
+    return False
+
+
+def _completion_focus(mac, editor, popup):
+    import session
+    from smoke import TITLE
+
+    equal = mac.cf.CFEqual
+    equal.restype, equal.argtypes = ctypes.c_bool, [ctypes.c_void_p, ctypes.c_void_p]
+    with session.retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as focused:
+        if not focused:
+            return CompletionFocus.MISSING
+        if editor and equal(focused, editor):
+            return CompletionFocus.EDITOR
+        if popup and equal(focused, popup):
+            return CompletionFocus.LIST
+        # The pinned GPUI editor's popup only publishes its active option as
+        # AX focus when the exact source editor still owns native keyboard focus.
+        if _completion_option(mac, focused, popup):
+            return CompletionFocus.OPTION
+        if mac.text(focused, "AXRole") in ("AXMenu", "AXMenuItem"):
+            return CompletionFocus.MENU
+        with session.retained(mac, mac.find(TITLE, "Assistance")) as toolbar:
+            if toolbar and equal(focused, toolbar):
+                return CompletionFocus.MENU
+        return CompletionFocus.OTHER
+
+
 def ime_phase(binary, dimensions, cli, parent, *, progress=None):
     """Check that native marked text retires a visible offer in an unrecorded app."""
     from mac_input_source import MODE, PARENT, Sources
     import session
-    from smoke import COMMAND, KEY_ESCAPE, TITLE, find, verify_focus, wait
+    from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
     import studio_analysis as analysis
     import studio_assistance as assistance
     import studio_completion_lease as lease
@@ -490,6 +550,11 @@ def ime_phase(binary, dimensions, cli, parent, *, progress=None):
         def owns_foreground():
             return progress.observe_foreground(foreground)
 
+        def completion_focus(editor):
+            with session.retained(mac, mac.find(TITLE, "Completions", "AXList")) as popup:
+                progress.completion_focus = _completion_focus(mac, editor, popup)
+            return progress.completion_focus
+
         try:
             name = "x".join(map(str, dimensions))
             with japanese_session(samples, parent / f".ime-recovery-{name}", guard, PARENT, MODE,
@@ -507,31 +572,36 @@ def ime_phase(binary, dimensions, cli, parent, *, progress=None):
                     with progress.at(ImeStage.COMPLETION_FOREGROUND):
                         assert owns_foreground()
                     with progress.at(ImeStage.COMPLETION_FOCUS):
-                        try:
-                            wait(lambda: verify_focus(mac, editor),
-                                 "the editor kept focus with its completion", child, timeout=5)
-                        except RuntimeError:
-                            if child.poll() is None:
-                                with session.retained(mac, mac.find(TITLE, "Assistance")) as toolbar:
-                                    if toolbar and verify_focus(mac, toolbar):
-                                        with progress.at(ImeStage.COMPLETION_TOOLBAR_FOCUS):
-                                            raise
-                            raise
+                        wait(lambda: completion_focus(editor) is CompletionFocus.OPTION,
+                             "the checked native completion option owns accessibility focus", child, timeout=5)
                     with progress.at(ImeStage.COMPLETION_RANGE):
                         probe.selection.expect(editor, "", offset, 0)
                         assert mac.text(editor, "AXValue") == prefix
                     with progress.at(ImeStage.COMPLETION_MEMBER):
-                        assert find(mac, "Completions") and find(mac, "normalize")
-                with progress.at(ImeStage.SOURCE_BEFORE_MARK):
-                    assert samples.selected() == MODE
+                        with (session.retained(mac, mac.find(TITLE, "Completions", "AXList")) as popup,
+                              session.retained(mac, mac.find(TITLE, "normalize", "AXStaticText")) as member):
+                            assert _completion_option(mac, member, popup)
+                    with progress.at(ImeStage.SOURCE_BEFORE_MARK):
+                        assert samples.selected() == MODE
+                    with progress.at(ImeStage.COMPLETION_FOCUS):
+                        assert completion_focus(editor) is CompletionFocus.OPTION
+                        progress.mark_target = progress.completion_focus
                 try:
                     with progress.at(ImeStage.MARKED_TEXT):
-                        for key in (45, 34):
-                            guard.check()
-                            mac.key(key)
+                        guard.check()
+                        mac.key(45)
+                        # The first key may already retire the popup; either
+                        # the checked option or the same editor must own input.
+                        with session.retained(mac, mac.find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+                            assert editor and completion_focus(editor) in (
+                                CompletionFocus.OPTION, CompletionFocus.EDITOR,
+                            )
+                        guard.check()
+                        mac.key(34)
                         wait(marked, "genuine native Japanese marked text", child, timeout=6)
                     with progress.at(ImeStage.MARKED_OWNERSHIP):
                         probe.dismissed()
+                        assert session.focused(mac, studio.EDITOR, studio.ROLE)
                         mac.key(studio.SPACE, lease.CONTROL)
                     with progress.at(ImeStage.SOURCE_WHILE_MARKED):
                         assert samples.selected() == MODE
@@ -539,17 +609,20 @@ def ime_phase(binary, dimensions, cli, parent, *, progress=None):
                         assert marked() and session.focused(mac, studio.EDITOR, studio.ROLE)
                         probe.dismissed()
                     with progress.at(ImeStage.COMPOSITION_FINISH):
+                        assert session.focused(mac, studio.EDITOR, studio.ROLE)
                         mac.key(studio.RETURN)
                 finally:
                     with guard.defer(), progress.at(ImeStage.COMPOSITION_DISMISS):
-                        if (child.poll() is None and owns_foreground()
-                                and session.focused(mac, studio.EDITOR, studio.ROLE)):
-                            for _ in range(3):
-                                mac.key(KEY_ESCAPE)
+                        for _ in range(3):
+                            if (child.poll() is not None or not owns_foreground()
+                                    or not session.focused(mac, studio.EDITOR, studio.ROLE)):
+                                break
+                            mac.key(KEY_ESCAPE)
                 with progress.at(ImeStage.EDITOR_RESTORE):
                     wait(lambda: source_equals(prefix) or source_equals(marked_value),
                          "only an expected disposition of the synthetic marked text", child, timeout=5)
                     if source_equals(marked_value):
+                        assert session.focused(mac, studio.EDITOR, studio.ROLE)
                         mac.key(studio.UNDO, COMMAND)
                     wait(lambda: source_equals(prefix), "the restored synthetic editor bytes", child)
                     probe.dismissed()
