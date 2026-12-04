@@ -765,13 +765,13 @@ let select ?(require_writer = false) t host target ~still_selected =
     if not require_writer
     then Ok selection
     else (
-      let reference = Borrowed_target.reference target in
       match selection with
       | Attach_verified expected ->
         Ok (Controller.Selection.Attach_verified_writer expected)
       | _ ->
         Error (P.Error.invalid_request "Choose a retained session to attach for editing."))
   in
+  let reference = Borrowed_target.reference target in
   match selection with
   | Attach_verified expected | Attach_verified_writer expected ->
     let%bind.Result retained =
