@@ -96,8 +96,9 @@ let%test_unit "prefix parser preserves every checkpoint exception" =
   done
 ;;
 
-let provisional contract input path cursor =
+let provisional ?(configured_member_prefix = false) contract input path cursor =
   A.analyze_prefix
+    ~configured_member_prefix
     input
     ~source:(id path)
     ~cursor_byte:cursor
@@ -364,7 +365,14 @@ let%test_unit "first-use configured exports check only the selected public inter
     let full_source = H.source input "entry.chatml" in
     let cursor_byte = S.byte_length full_source in
     let prefix =
-      match provisional contract input "entry.chatml" cursor_byte with
+      match
+        provisional
+          ~configured_member_prefix:true
+          contract
+          input
+          "entry.chatml"
+          cursor_byte
+      with
       | Ok (Provisional prefix) -> prefix
       | _ -> failwith "first-use fixture did not produce a checked prefix"
     in
@@ -418,6 +426,24 @@ let%test_unit "first-use configured exports check only the selected public inter
    with
    | Ok Unavailable -> ()
    | _ -> failwith "unfinished module scope returned unrelated configured exports");
+  (match check (source "type missing = Catalog.") with
+   | Ok Unavailable -> ()
+   | _ -> failwith "an unfinished type path returned value members");
+  let prefix_of ?(configured_member_prefix = false) body =
+    let input = source body in
+    let cursor = S.byte_length (H.source input "entry.chatml") in
+    provisional ~configured_member_prefix contract input "entry.chatml" cursor, cursor
+  in
+  (match prefix_of "let main x = Other_name.se" with
+   | Ok (Unavailable (Prefix_rejected _)), _ -> ()
+   | _ -> failwith "ordinary prefix changed for an unnegotiated member fragment");
+  (match prefix_of ~configured_member_prefix:true "let main x = Other_name.second" with
+   | Ok (Provisional prefix), cursor ->
+     [%test_eq: int] (A.Provisional.end_byte prefix) cursor
+   | _ -> failwith "a valid complete prefix was not retained");
+  (match prefix_of ~configured_member_prefix:true "let main x = unknown + Catalog.se" with
+   | Ok (Unavailable (Prefix_rejected _)), _ -> ()
+   | _ -> failwith "a type error away from the member fragment triggered a retry");
   match check (source "let main x = Other_name.Sub.") with
   | Ok Unavailable -> ()
   | _ -> failwith "nested qualifier was treated as a direct configured alias"

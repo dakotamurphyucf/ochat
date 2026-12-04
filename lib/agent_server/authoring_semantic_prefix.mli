@@ -47,6 +47,7 @@ val prepare
   -> project_metadata:Authoring_project_metadata.Policy.t option
   -> project_build_limits:Chatml_project_build.Limits.t
   -> limits:Limits.t
+  -> configured_member_prefix:bool
   -> P.Authoring.Analysis.Prefix.Request.t
   -> checkpoint:(unit -> unit)
   -> (prepared, Owner.Error.t) result

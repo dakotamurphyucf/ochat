@@ -117,6 +117,10 @@ needs to change.
 
 For a first use such as `Review_policy.` after a checked prefix, request
 `check_configured_exports` with the [current provisional source and caret](../agent-server/protocol.md#first-use-configured-module-members).
+With the feature selected, a fragment such as `Review_policy.ap` can still
+have provisional evidence when the compiler rejects that exact member. Prefix
+then uses the preceding checked top-level boundary and retains the draft's
+unchanged source and caret for the query.
 This checks the configured module and only its required dependencies under
 the captured environment. A companion interface controls its public members.
 The result supplies checked signatures without running initializers or tools.

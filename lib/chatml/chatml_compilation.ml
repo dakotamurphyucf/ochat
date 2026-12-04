@@ -645,6 +645,7 @@ let analyze_prepared_with_contract_and_policy
 ;;
 
 let analyze_prepared_prefix_with_contract_and_policy
+      ?(configured_member_prefix = false)
       input
       ~source
       ~cursor_byte
@@ -668,6 +669,7 @@ let analyze_prepared_prefix_with_contract_and_policy
       |> Result.map_error ~f:(fun error -> Analysis_error.Policy error))
     ~compile:(fun (input, contract) ~checkpoint ->
       Chatml_semantics.analyze_prefix
+        ~configured_member_prefix
         input
         ~source
         ~cursor_byte

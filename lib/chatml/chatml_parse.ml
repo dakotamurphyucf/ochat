@@ -100,12 +100,14 @@ module Top_level_prefix = struct
   type t =
     { full_source : Chatml_source.t
     ; end_byte : int
+    ; previous_end_byte : int option
     }
 
   type error = Invalid_cursor
 
   let full_source t = t.full_source
   let end_byte t = t.end_byte
+  let previous_end_byte t = t.previous_end_byte
 
   let find source ~cursor_byte ~checkpoint =
     Chatml_checkpoint.protect checkpoint ~f:(fun checkpoint ->
@@ -114,13 +116,17 @@ module Top_level_prefix = struct
       then Error Invalid_cursor
       else (
         let latest = ref None in
+        let previous = ref None in
         let module Sink = struct
           let enabled = false
           let add _ ~name:_ ~span:_ = assert false
 
           let completed_program_statement ~end_byte =
             checkpoint ();
-            if end_byte <= cursor_byte then latest := Some end_byte
+            if end_byte <= cursor_byte
+            then (
+              previous := !latest;
+              latest := Some end_byte)
           ;;
 
           let completed_program_separator ~end_byte =
@@ -144,9 +150,18 @@ module Top_level_prefix = struct
              ~checkpoint
            : (Chatml_lang.stmt_node list, diagnostic) result);
         checkpoint ();
-        Ok (Option.map !latest ~f:(fun end_byte -> { full_source = source; end_byte }))))
+        Ok
+          (Option.map !latest ~f:(fun end_byte ->
+             { full_source = source; end_byte; previous_end_byte = !previous }))))
   ;;
 end
+
+type configured_qualifier =
+  { name : string
+  ; member_prefix : string
+  ; qualifier_start : int
+  ; member_start : int
+  }
 
 let configured_qualifier source ~after_byte ~cursor_byte ~charge =
   let open Chatml_tokens in
@@ -189,24 +204,37 @@ let configured_qualifier source ~after_byte ~cursor_byte ~charge =
       let start = Lexing.lexeme_start lexbuf in
       let stop = Lexing.lexeme_end lexbuf in
       match token, before, qualifier, dot, member with
-      | (MODULE | OPEN | STRUCT | SIG | END), _, _, _, _ -> None
+      | (MODULE | OPEN | STRUCT | SIG | END | COLON | TYPE | VAL | WHERE), _, _, _, _ ->
+        None
       | ( EOF
         , _
         , Some previous
-        , Some (UIDENT name, _, name_end)
+        , Some (UIDENT name, qualifier_start, name_end)
         , Some (DOT, dot_start, dot_end) )
         when direct_qualifier previous
              && name_end = dot_start
-             && dot_end = cursor_byte - after_byte -> Some (name, "")
+             && dot_end = cursor_byte - after_byte ->
+        Some
+          { name
+          ; member_prefix = ""
+          ; qualifier_start = after_byte + qualifier_start
+          ; member_start = cursor_byte
+          }
       | ( EOF
         , Some previous
-        , Some (UIDENT name, _, name_end)
+        , Some (UIDENT name, qualifier_start, name_end)
         , Some (DOT, dot_start, dot_end)
         , Some ((LIDENT prefix | UIDENT prefix), prefix_start, prefix_end) )
         when direct_qualifier previous
              && name_end = dot_start
              && dot_end = prefix_start
-             && prefix_end = cursor_byte - after_byte -> Some (name, prefix)
+             && prefix_end = cursor_byte - after_byte ->
+        Some
+          { name
+          ; member_prefix = prefix
+          ; qualifier_start = after_byte + qualifier_start
+          ; member_start = after_byte + prefix_start
+          }
       | EOF, _, _, _, _ -> None
       | _ -> scan qualifier dot member (Some (token, start, stop))
     in

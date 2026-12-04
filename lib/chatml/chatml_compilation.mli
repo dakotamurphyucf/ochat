@@ -268,7 +268,8 @@ val analyze_prepared_with_contract_and_policy
   -> (Chatml_semantics.t, Analysis_error.t) Result.t
 
 val analyze_prepared_prefix_with_contract_and_policy
-  :  Chatml_prepared_program.t
+  :  ?configured_member_prefix:bool
+  -> Chatml_prepared_program.t
   -> source:Chatml_source.Id.t
   -> cursor_byte:int
   -> contract:Chatml.Chatml_compiler_contract.t
