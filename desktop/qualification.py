@@ -298,9 +298,9 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
         if (receipt.get("outcome"), receipt.get("revision"), receipt.get("artifactSha256")) != (
                 "pass", revision, artifact):
             raise ValueError(f"{scenario} did not qualify the exact candidate archive")
-        if (cli is not None and scenario == "session"
+        if (cli is not None and scenario != "smoke"
                 and receipt.get("fixtureCliSha256") != package_receipt["fixtureCli"]["sha256"]):
-            raise ValueError("The session fixture did not use the packaged helper")
+            raise ValueError(f"The {scenario} receipt did not identify the packaged OChat CLI")
         if (session_fixture is not None and scenario == "session"
                 and (receipt.get("workflow"), receipt.get("runtimeFixtureSha256"))
                 != ("command-center", package_receipt["sessionFixture"]["sha256"])):
