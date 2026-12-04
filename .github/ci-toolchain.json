@@ -2,7 +2,7 @@
   "compiler": "5.3.0",
   "opam": "2.5.2",
   "repository": "git+https://github.com/ocaml/opam-repository.git#68b60fff1b58efb22b2d55d83812c8565718aaf6",
-  "opamFileSha256": "6d743c8141f884fb27de814404f4ce74ae71593ed1dd6d5937f489ebfe314b98",
+  "opamFileSha256": "2cd50d79f975b39b02efcf61e14c92acbcb7b88f93d6c1f30ac38c3762628700",
   "sourcePins": {
     "piaf": "git+https://github.com/anmonteiro/piaf.git#c7428ec14dc681e0ef13375cdf657b2727143678",
     "textmate-language": "git+https://github.com/dakotamurphyucf/ocaml-textmate-language.git#964d53b7e404c329852d02a31d066b0807991c83"
