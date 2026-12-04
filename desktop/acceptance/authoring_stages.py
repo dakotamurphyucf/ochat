@@ -169,6 +169,7 @@ def selected_scripts(mac, child, output, contents, external, wire, *, admitted_d
     panel_key(mac, assistance.F12)
     picked = wait(picked_definition, "external declaration text, exact selection and focus", child)
     query = wire.external_definition(compiled, server=server, document=admitted_document,
+                                     opened_after=external_start,
                                      after=definition_start, call=call, start=declaration, end=end)
     screenshot(mac, output / "named-external-definition.png", title=TITLE)
     library.press(mac, child, f"Close {tab_label}")

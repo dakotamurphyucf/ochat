@@ -446,14 +446,15 @@ class AuthoringWire:
                    for other, observation in matched)
         return checked, query
 
-    def external_definition(self, script, *, server, document, after, call, start, end):
+    def external_definition(self, script, *, server, document, opened_after, after, call, start, end):
         assert script["script"] == "external" and script["source"]["member"] == EXTERNAL_SCRIPT
         query, = [row for row in self.reports(QUERY, after=after)
                   if (row["script"], row["environment"], row["fingerprint"], row["offset"],
                       row.get("purpose")) == ("external", script["environment"], script["fingerprint"],
                                           call, "declaration")]
+        # F12 can reuse the selected-script context admitted when its read-only tab opened.
         checked = self.selected_script("external", server=server, document=document,
-                                       after=after, context=query["context"])
+                                       after=opened_after, context=query["context"])
         assert (checked["document"], checked["fingerprint"]) == (query["document"], query["fingerprint"])
         assert checked["source"] == query["source"]["id"] == script["source"]
         assert checked["sourceDigest"] == query["source"]["digest"] == script["sourceDigest"]
