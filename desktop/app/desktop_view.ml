@@ -14,7 +14,7 @@ let key = Gpuio.Key.of_string_exn
 let style = Gpuio.Style.create_exn
 let ignore_result operation = Effect.map operation ~f:ignore
 
-let name_field state window graph =
+let name_field state window changes graph =
   let config =
     Text.Config.create
       ~mode:Single_line
@@ -26,8 +26,11 @@ let name_field state window graph =
     |> Or_error.ok_exn
   in
   let on_submit =
-    Cont.return (fun submission ->
-      State.submit_form state ~window (Text.Submission.text submission))
+    Cont.map changes ~f:(fun _ ->
+      let selection = Option.map (State.form state) ~f:Desktop_setup.submission in
+      fun submission ->
+        Option.value_map selection ~default:Effect.Ignore ~f:(fun selection ->
+          State.submit_form state ~window selection (Text.Submission.text submission)))
   in
   Input.create window ~config:(Cont.return config) ~on_submit graph
 ;;
@@ -540,7 +543,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let run_sheet = Desktop_run_sheet.component t ~window ~changes graph in
   let goal_sheet = Desktop_goal_sheet.component t ~window ~changes graph in
   let schedule_sheet = Desktop_schedule_sheet.component t ~window ~changes graph in
-  let name = name_field t window graph in
+  let name = name_field t window changes graph in
   let search = library_searches t window changes graph in
   let rollup_search = rollup_searches t window changes graph in
   let studio = State.studio t in
@@ -592,7 +595,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
         in
         let new_session =
           let authority = Library_browser.authority browser in
-          Some (fun () -> State.new_session t ~authority ~navigate:context.navigate)
+          Some (fun () -> State.new_session t ~window context ~authority)
         in
         let activate selection anchor =
           State.open_library_selection
@@ -817,10 +820,8 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and organize = organize in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
-      match
-        State.quit_confirmation t, State.form t, State.rollup_creation_sheet t ~compact
-      with
-      | Some (title, description), _, _ ->
+      match State.quit_confirmation t, State.form t with
+      | Some (title, description), _ ->
         Some
           (Confirmation_sheet.create_with_content
              ~key:(key "quit-owned-runtime")
@@ -836,8 +837,14 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~destructive:true
              ~compact
              ())
-      | None, Some form, _ ->
+      | None, Some form ->
         let fields = State.form_fields t form in
+        let submission = Desktop_setup.submission form in
+        let runtime_picker =
+          Option.map (Desktop_setup.runtimes form) ~f:(fun runtimes ->
+            ( Desktop_creation_hosts.config runtimes ~busy:fields.busy
+            , State.choose_runtime t form ~window ~submission ))
+        in
         let actions =
           { New_session.choose_workspace = (fun () -> State.pick_workspace t form window)
           ; choose_agent = (fun () -> State.pick_definition t form window)
@@ -846,7 +853,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
               (fun () ->
                 match fields.intent, fields.checking_creation with
                 | New_session.Create, false -> ignore_result (Input.submit name)
-                | (Connect | Create), _ -> State.submit_form t ~window "")
+                | (Connect | Create), _ -> State.submit_form t ~window submission "")
           }
         in
         Some
@@ -854,7 +861,9 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
              ~layout
              ~resources
              ~fields
-             ?catalog:(Desktop_setup.catalog form)
+             ?catalog:
+               (Option.filter (Desktop_setup.catalog form) ~f:Library_chooser.is_current)
+             ?runtime_picker
              ~name:
                (match fields.intent with
                 | New_session.Create ->
@@ -862,8 +871,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
                 | Connect -> None)
              ~actions
              ())
-      | None, None, Some sheet -> Some sheet
-      | None, None, None ->
+      | None, None ->
         let route_sheet =
           match State.last_route t with
           | Studio _ ->

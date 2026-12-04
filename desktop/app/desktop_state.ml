@@ -20,7 +20,7 @@ module Recovery = Desktop_route_recovery
 module Library_history = Desktop_library_history
 module Rollup = Desktop_library_rollup
 module Aggregate = Library_aggregate
-module Rollup_creation = Desktop_rollup_creation
+module Creation_hosts = Desktop_creation_hosts
 
 let local_origin = Pool.Origin.embedded
 
@@ -65,7 +65,6 @@ type t =
   ; mutable run_target : (Route.t * P.Id.Run.t) option
   ; mutable notice : (notice * session_recovery) option
   ; mutable form : Setup.t option
-  ; mutable rollup_creation : Rollup_creation.t option
   ; mutable selecting : bool
   ; mutable pending_creation : Creation.t option
   ; borrowed : Borrowed.t
@@ -161,7 +160,6 @@ let create ~env ~app ~local_startup =
     ; run_target = None
     ; notice = None
     ; form = None
-    ; rollup_creation = None
     ; selecting = false
     ; pending_creation = None
     ; borrowed
@@ -406,7 +404,6 @@ let show_local_library ?search ?restore ?workspace t host =
 ;;
 
 let retire_chooser t =
-  t.rollup_creation <- None;
   t.form
   <- Option.filter t.form ~f:(fun form ->
        match Setup.intent form with
@@ -421,7 +418,6 @@ let stop_library_observation t =
 
 let fence_library t error =
   Desktop_sidebar.clear t.sidebar;
-  retire_chooser t;
   Library_organizer.fence (organizer t);
   Library_browser.deny t.library error;
   publish t
@@ -739,106 +735,108 @@ let form_fields t form =
   Setup.fields form ~selected:(endpoint t) ~selecting:t.selecting ~checking_creation
 ;;
 
-let show_form t ~intent ~(catalog : Rollup_creation.catalog option) ~navigate =
+let use_form_catalog t form (catalog : Creation_hosts.catalog) ~initial_workspace =
+  let submission = Setup.change_catalog form in
+  let current () =
+    current_form t form
+    && Setup.current_submission form submission
+    && catalog.current ()
+    && Library_service.Scope.is_current catalog.scope
+  in
+  let scope = Library_service.Scope.restrict catalog.scope ~current in
+  let named =
+    Option.map catalog.profile ~f:(fun profile ->
+      { Setup.profile; still_selected = current })
+  in
+  Setup.use_catalog
+    form
+    ?named
+    (Library_chooser.create
+       ~scope
+       ~app_scope:(App.scope t.app)
+       ~current
+       ~changed:(fun () -> publish t)
+       ~initial_workspace)
+;;
+
+let show_form t ~intent ~(catalog : Creation_hosts.catalog option) ~runtimes ~navigate =
   Effect.of_thunk (fun () ->
     if
       Option.is_none t.form
       && Option.for_all catalog ~f:(fun catalog -> catalog.current ())
     then (
       t.notice <- None;
-      let form = Setup.create ~intent ~navigate in
+      let form = Setup.create ~intent ~navigate ~runtimes in
       t.form <- Some form;
-      Option.iter
-        catalog
-        ~f:(fun { scope; profile; current = origin_current; initial_workspace } ->
-          let current () =
-            current_form t form
-            && origin_current ()
-            && Library_service.Scope.is_current scope
-          in
-          let scope = Library_service.Scope.restrict scope ~current in
-          let named =
-            Option.map profile ~f:(fun profile ->
-              { Setup.profile; still_selected = current })
-          in
-          Setup.use_catalog
-            form
-            ?named
-            (Library_chooser.create
-               ~scope
-               ~app_scope:(App.scope t.app)
-               ~current
-               ~changed:(fun () -> publish t)
-               ~initial_workspace));
+      Option.iter catalog ~f:(fun catalog ->
+        use_form_catalog t form catalog ~initial_workspace:catalog.initial_workspace);
       publish t))
 ;;
 
-let new_session t ~authority ~navigate =
+let creation_runtimes t ~current ~workspace ~initial =
+  let module Runtime = Ochat_desktop_session.Session_runtime in
+  let embedded =
+    Option.bind t.host ~f:(fun host ->
+      let runtime = Local_host.runtime host in
+      let principal = Runtime.Authority.principal (Runtime.authority runtime) in
+      Option.some_if
+        (P.Principal.has_scope principal Create_sessions
+         && P.Principal.has_scope principal List_workspaces
+         && P.Principal.has_scope principal List_prompts)
+        (Library_service.Scope.embedded runtime ~current:(fun () -> same host t.host)))
+  in
+  Creation_hosts.create
+    ~revision:t.revision
+    ~current
+    ~workspace
+    ~embedded
+    ~peers:(library_read_peers t)
+    ~initial
+;;
+
+let new_session t ~window (context : Workbench.context) ~authority =
   Effect.bind
     (Effect.of_thunk (fun () ->
-       let current () =
-         Workbench.Route.equal t.route Library
+       let visit_current () =
+         Windows.is_current t.windows window
+         && Route.equal t.route Library
+         && library_visit_current t context.visit_id
+       in
+       let open_form ~catalog ~runtimes =
+         show_form t ~intent:Create ~catalog ~runtimes ~navigate:context.navigate
+       in
+       if
+         visit_current ()
          && Option.equal phys_equal authority (Library_browser.authority t.library)
          && Option.for_all authority ~f:Library_service.Scope.is_current
-       in
-       let open_catalog scope profile initial_workspace =
-         show_form
-           t
-           ~intent:Create
-           ~catalog:(Some { scope; profile; current; initial_workspace })
-           ~navigate
-       in
-       if current ()
        then (
+         let workspace =
+           Option.bind (Library_browser.view t.library) ~f:(fun view ->
+             Option.map view.workspace ~f:fst)
+         in
+         let open_catalog scope profile default =
+           let current () =
+             visit_current ()
+             && Option.exists (Library_browser.authority t.library) ~f:(phys_equal scope)
+             && Library_service.Scope.is_current scope
+           in
+           let initial_workspace =
+             Option.value_map workspace ~default ~f:(fun id ->
+               Library_chooser.Original (Some id))
+           in
+           let catalog = { Creation_hosts.scope; profile; current; initial_workspace } in
+           let runtimes =
+             creation_runtimes t ~current:visit_current ~workspace ~initial:(Some catalog)
+           in
+           open_form ~catalog:(Some catalog) ~runtimes:(Some runtimes)
+         in
          match Library_hosts.selection t.library_hosts, authority with
-         | This_mac, None -> show_form t ~intent:Create ~catalog:None ~navigate
-         | This_mac, Some authority -> open_catalog authority None Embedded_default
-         | Named profile, Some authority ->
-           open_catalog authority (Some profile) No_preference
+         | This_mac, None -> open_form ~catalog:None ~runtimes:None
+         | This_mac, Some scope -> open_catalog scope None Embedded_default
+         | Named profile, Some scope -> open_catalog scope (Some profile) No_preference
          | Named _, None -> Effect.Ignore)
        else Effect.Ignore))
     ~f:Fn.id
-;;
-
-let rollup_creation_sheet t ~compact =
-  Option.bind t.rollup_creation ~f:(fun creation ->
-    let active () =
-      same creation t.rollup_creation && Rollup_creation.is_current creation
-    in
-    let dismiss () =
-      t.rollup_creation <- None;
-      publish t
-    in
-    let cancel () = Effect.of_thunk (fun () -> if active () then dismiss ()) in
-    let confirm () =
-      Effect.bind
-        (Effect.of_thunk (fun () ->
-           if active ()
-           then
-             Option.map (Rollup_creation.selected creation) ~f:(fun catalog ->
-               dismiss ();
-               catalog)
-           else None))
-        ~f:(function
-          | None -> Effect.Ignore
-          | Some catalog ->
-            show_form
-              t
-              ~intent:Create
-              ~catalog:(Some catalog)
-              ~navigate:(Rollup_creation.navigate creation))
-    in
-    if active ()
-    then
-      Some
-        (Rollup_creation.render
-           creation
-           ~compact
-           ~active
-           ~changed:(fun () -> publish t)
-           ~cancel
-           ~confirm)
-    else None)
 ;;
 
 let new_rollup_session t ~window (context : Workbench.context) view =
@@ -848,35 +846,56 @@ let new_rollup_session t ~window (context : Workbench.context) view =
     && library_visit_current t context.visit_id
     && Rollup.selected (rollup t) view
   in
-  let workspace =
-    match view, Rollup.workspace (rollup t) with
-    | Catalog, Configured id -> Some id
-    | _ -> None
-  in
-  let create () =
-    let embedded =
-      Option.map t.host ~f:(fun host ->
-        Library_service.Scope.embedded (Local_host.runtime host) ~current:(fun () ->
-          same host t.host))
-    in
-    Rollup_creation.create
-      ~revision:t.revision
-      ~current
-      ~navigate:context.navigate
-      ~workspace
-      ~embedded
-      ~peers:(library_read_peers t)
-  in
-  Option.map (create ()) ~f:(fun _ () ->
-    Effect.of_thunk (fun () ->
-      if current () && Option.is_none t.form && Option.is_none t.rollup_creation
-      then
-        Option.iter (create ()) ~f:(fun creation ->
-          t.rollup_creation <- Some creation;
+  Some
+    (fun () ->
+      Effect.bind
+        (Effect.of_thunk (fun () ->
+           if current () && Option.is_none t.form
+           then (
+             let workspace =
+               match view, Rollup.workspace (rollup t) with
+               | Catalog, Configured id -> Some id
+               | _ -> None
+             in
+             let runtimes = creation_runtimes t ~current ~workspace ~initial:None in
+             show_form
+               t
+               ~intent:Create
+               ~catalog:(Creation_hosts.selected runtimes)
+               ~runtimes:(Some runtimes)
+               ~navigate:context.navigate)
+           else Effect.Ignore))
+        ~f:Fn.id)
+;;
+
+let choose_runtime t form ~window ~submission id =
+  Effect.of_thunk (fun () ->
+    if
+      Windows.is_current t.windows window
+      && current_form t form
+      && Setup.current_submission form submission
+      && not (Setup.busy form || t.selecting)
+    then
+      Option.iter (Setup.runtimes form) ~f:(fun runtimes ->
+        let previous =
+          Option.bind (Setup.catalog form) ~f:Library_chooser.configured_workspace
+        in
+        Option.iter (Creation_hosts.select runtimes id) ~f:(fun catalog ->
+          let initial_workspace =
+            match previous with
+            | Some id -> Library_chooser.Original (Some id)
+            | None ->
+              (match catalog.initial_workspace with
+               | Original _ as original -> original
+               | Embedded_default | No_preference -> No_preference)
+          in
+          use_form_catalog t form catalog ~initial_workspace;
           publish t)))
 ;;
 
-let configure t ~navigate = show_form t ~intent:Connect ~catalog:None ~navigate
+let configure t ~navigate =
+  show_form t ~intent:Connect ~catalog:None ~runtimes:None ~navigate
+;;
 
 let dismiss_form t form =
   Effect.of_thunk (fun () ->
@@ -889,6 +908,7 @@ let dismiss_form t form =
 let can_apply_picker t form window () =
   current_form t form
   && Windows.is_current t.windows window
+  && Option.is_none (Setup.runtimes form)
   && Option.is_none (Setup.catalog form)
   && Option.is_none t.host
 ;;
@@ -1573,15 +1593,17 @@ let recovery_new_session t ~window mounted ~navigate =
              ~f:(P.Principal.has_scope principal)
       then (
         let scope = Library_hosts.authority t.library_hosts profile ~current in
-        Some { Rollup_creation.scope; profile = Some profile; current; initial_workspace })
+        Some { Creation_hosts.scope; profile = Some profile; current; initial_workspace })
       else None
     | None, Some (expected, _), Some host when P.Session_ref.equal expected reference ->
       let current () = current () && same host t.host in
       let scope = Library_service.Scope.embedded (Local_host.runtime host) ~current in
-      Some { Rollup_creation.scope; profile = None; current; initial_workspace }
+      Some { Creation_hosts.scope; profile = None; current; initial_workspace }
     | _ -> None
   in
-  Some (fun () -> show_form t ~intent:Create ~catalog:(Some catalog) ~navigate)
+  Some
+    (fun () ->
+      show_form t ~intent:Create ~catalog:(Some catalog) ~runtimes:None ~navigate)
 ;;
 
 let check_retained_generation expected observed =
@@ -1592,7 +1614,16 @@ let check_retained_generation expected observed =
   else Ok ()
 ;;
 
-let rec choose t host ~reference ~expected_generation ~choose_session ~finish ~superseded =
+let rec choose
+          ?can_dispatch
+          t
+          host
+          ~reference
+          ~expected_generation
+          ~choose_session
+          ~finish
+          ~superseded
+  =
   let principal = Local_host.principal host in
   let existing =
     Option.bind reference ~f:(fun reference ->
@@ -1664,6 +1695,7 @@ let rec choose t host ~reference ~expected_generation ~choose_session ~finish ~s
                    ~clock:(Eio.Stdenv.clock t.env)
                    ~selection:choice.selection
                    ~mode:Owner_read_write
+                   ?can_dispatch
                    ()
                in
                match outcome with
@@ -2651,7 +2683,6 @@ let bind_window t window =
     Library_hosts.use_overview t.library_hosts;
     Desktop_sidebar.clear t.sidebar;
     t.form <- None;
-    t.rollup_creation <- None;
     t.search_target <- None;
     t.run_target <- None;
     Recovery.close_window t.recovery;
@@ -2699,7 +2730,15 @@ let complete_creation t form = function
 
 let create_with_host t form ~name host =
   let source = Local_host.source host in
+  let submission = Setup.submission form in
+  let catalog = Setup.catalog form in
+  let can_dispatch () =
+    if current_form t form && Setup.current_submission form submission && same host t.host
+    then Option.value_map catalog ~default:(Ok ()) ~f:Library_chooser.check
+    else Error (P.Error.invalid_request "The session form is no longer current.")
+  in
   choose
+    ~can_dispatch
     t
     host
     ~reference:None
@@ -2871,7 +2910,12 @@ let create_named t form ~window (named : Setup.named_catalog) ~name =
         Library_service.Selection.admission selection)
       ~deliver:(fun result ->
         if not (named.still_selected ())
-        then Effect.Ignore
+        then (
+          if current_form t form
+          then (
+            Setup.set_busy form false;
+            publish t);
+          Effect.Ignore)
         else (
           Setup.set_busy form false;
           match result with
@@ -2903,13 +2947,15 @@ let create_named t form ~window (named : Setup.named_catalog) ~name =
   Effect.Ignore
 ;;
 
-let submit_form t ~window raw_name =
+let submit_form t ~window submission raw_name =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match t.form with
        | Some form
-         when Windows.is_current t.windows window && not (Setup.busy form || t.selecting)
-         ->
+         when Windows.is_current t.windows window
+              && Setup.current_submission form submission
+              && Setup.selection_available form
+              && not (Setup.busy form || t.selecting) ->
          let proceed_local name =
            match t.host with
            | Some host ->

@@ -22,6 +22,7 @@ type fields =
   ; locked : bool
   ; busy : bool
   ; checking_creation : bool
+  ; selection_available : bool
   ; error : string option
   }
 
@@ -223,6 +224,7 @@ let catalog_choice ~compact ~busy ~title ~choices ~describe ~select ~move =
       [ Theme.text ~size:12. ~tone:Attention error.message
       ; Theme.button
           ~kind:Quiet
+          ~enabled:(not busy)
           ~label:"Retry catalog lookup"
           ~on_press:(fun () -> move Library_pages.Refresh)
           ()
@@ -232,7 +234,7 @@ let catalog_choice ~compact ~busy ~title ~choices ~describe ~select ~move =
   menu, pager @ notice
 ;;
 
-let render ~layout ~resources ~fields ?catalog ~name ~actions () =
+let render ~layout ~resources ~fields ?catalog ?runtime_picker ~name ~actions () =
   let compact = Workbench.Layout.compact layout in
   let title, confirmation =
     match fields.intent with
@@ -288,7 +290,13 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
       ]
   in
   let select ~title ~value ~choose =
-    chooser ~compact ~locked:fields.locked ~busy:fields.busy ~title ~value ~choose
+    chooser
+      ~compact
+      ~locked:fields.locked
+      ~busy:(fields.busy || not fields.selection_available)
+      ~title
+      ~value
+      ~choose
   in
   let workspace_control, workspace_extras =
     match catalog with
@@ -341,25 +349,34 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
     let narrow = Float.(Workbench.Layout.width layout <= 360.) in
     let container = if narrow then View.column else View.row in
     let properties = if narrow then [] else [ Style.Property.Basis (px 0.); Grow 1. ] in
-    let runtime_name =
-      match fields.runtime with
-      | This_mac -> "This Mac"
-      | Named name -> name
+    let control =
+      match runtime_picker with
+      | Some (config, on_select) ->
+        View.select
+          ~key:(key "creation-runtime-host")
+          ~style:(style (box ~compact @ [ Width (pct 100.); Min_width (px 0.) ]))
+          ~config
+          ~on_select
+          ()
+      | None ->
+        let runtime_name =
+          match fields.runtime with
+          | This_mac -> "This Mac"
+          | Named name -> name
+        in
+        View.row
+          ~style:(style (Align_items Center :: box ~compact))
+          [ View.text
+              ~style:
+                (style
+                   (Theme.text_style ~size:13. ~weight:500 ~tone:Primary
+                    @ [ Min_width (px 0.); Text_overflow Ellipsis; Line_clamp 1 ]))
+              runtime_name
+          ]
     in
     container
       ~style:(style [ Gap (px 13.); Align_items Stretch ])
-      [ label
-          ~properties
-          "Runtime host"
-          (View.row
-             ~style:(style (Align_items Center :: box ~compact))
-             [ View.text
-                 ~style:
-                   (style
-                      (Theme.text_style ~size:13. ~weight:500 ~tone:Primary
-                       @ [ Min_width (px 0.); Text_overflow Ellipsis; Line_clamp 1 ]))
-                 runtime_name
-             ])
+      [ label ~properties "Runtime host" control
       ; label ~properties "Workspace" workspace_control
       ]
   in
@@ -462,7 +479,8 @@ let render ~layout ~resources ~fields ?catalog ~name ~actions () =
           ~kind:Primary_button
           ~compact
           ~enabled:
-            ((not fields.busy)
+            (fields.selection_available
+             && (not fields.busy)
              && (fields.checking_creation
                  || (Option.is_some fields.workspace_name
                      && Option.is_some fields.agent_name)))

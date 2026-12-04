@@ -70,7 +70,9 @@ Open **Runtime hosts** to inspect **This Mac** or pair a named daemon. **Pair ru
 
 A named profile saves the credential file reference and the verified server, principal and authentication kind. **Reconnect** checks that authority again and shows the scope granted by the daemon. If the identity or account changes, review the expected and received facts before pairing the new authority. **Forget profile** removes the local profile and leaves work on the daemon running. Selecting a host for inspection leaves local sessions running. **Browse sessions** on **This Mac** opens the local Sessions library.
 
-In Sessions, choose a verified named runtime in **Runtime host**. With the required catalog and session grants, use **New session** to select a workspace and agent definition from that runtime. A retained conversation opens under the current approval and attachment mode. A read-only attachment includes the authorized transcript. The composer requires the daemon's send grant.
+In Sessions, open **New session** and enter a name. The form starts on the catalog you opened it from. In **All hosts**, it starts on **This Mac** when that runtime can create a session. Otherwise, choose a connected, approved runtime in **Runtime host**. Switching hosts keeps the typed name and checks the workspace against that runtime's catalog. Choose a workspace if the previous one is unavailable, then select a ready **Agent definition**. **Create session** opens the new conversation. The first message starts a turn.
+
+A retained conversation opens under the current approval and attachment mode. A read-only attachment includes the authorized transcript. The composer requires the daemon's send grant.
 
 Drafts and unresolved requests belong to the original approval and session. A new pairing cannot open those drafts or adopt those requests. If an approval changes in another process, an open conversation checks for the change once per second while idle and validates the approval separately when publishing new results. **Quit** closes OChat's borrowed connections. The daemon continues to own its running sessions and operations.
 

@@ -150,8 +150,9 @@ val form_fields : t -> Desktop_setup.t -> New_session.fields
 
 val new_session
   :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Workbench.context
   -> authority:Library_service.Scope.t option
-  -> navigate:(Workbench.Route.t -> Workbench.action)
   -> Workbench.action
 
 val new_rollup_session
@@ -161,7 +162,13 @@ val new_rollup_session
   -> Desktop_library_rollup.view
   -> (unit -> Workbench.action) option
 
-val rollup_creation_sheet : t -> compact:bool -> Workbench.action Gpuio.View.t option
+val choose_runtime
+  :  t
+  -> Desktop_setup.t
+  -> window:Gpuio_eio.App.Window.t
+  -> submission:Desktop_setup.submission
+  -> Gpuio.Choice.Id.t
+  -> Workbench.action
 
 (** Offer the standard chooser from the current receipt's exact conversation
     origin. The callback rechecks this mounted window, session and authority. *)
@@ -176,7 +183,14 @@ val configure : t -> navigate:(Workbench.Route.t -> Workbench.action) -> Workben
 val dismiss_form : t -> Desktop_setup.t -> Workbench.action
 val pick_workspace : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
 val pick_definition : t -> Desktop_setup.t -> Gpuio_eio.App.Window.t -> Workbench.action
-val submit_form : t -> window:Gpuio_eio.App.Window.t -> string -> Workbench.action
+
+val submit_form
+  :  t
+  -> window:Gpuio_eio.App.Window.t
+  -> Desktop_setup.submission
+  -> string
+  -> Workbench.action
+
 val active : t -> Agent_protocol.Session_ref.t -> Desktop_conversation.t option
 val mounted : t -> Desktop_conversation.t option
 val reconnect : t -> Desktop_conversation.t -> Workbench.action

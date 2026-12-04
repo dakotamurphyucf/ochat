@@ -21,12 +21,24 @@ LOCAL_NEEDS_INPUT = "Needs input"
 ALPHA_APPROVAL = APPROVAL + " Verify Alpha’s exact occurrence."
 BETA_APPROVAL = APPROVAL + " This is Beta’s private request."
 FRONTIER_FIRST = "library-attention-frontier-01"
+SWITCHED_SESSION = "Create on the explicitly selected runtime 🧪"
+CANCELLED_SESSION = "Cancel after the selected runtime disconnects"
+CREATION_RUNTIME = "Runtime host for new session"
 
 
 def terminal(alpha, beta, offer, beta_offer, frontier):
     alpha_row, = (row for row in alpha["sessions"]
                   if row["session"]["spec"]["display_name"] == COLLISION)
-    beta_row, = beta["sessions"]
+    beta_row, = (row for row in beta["sessions"]
+                 if row["session"]["spec"]["display_name"] == COLLISION)
+    created, = (row for row in beta["sessions"] if row is not beta_row)
+    assert created["creator"] == PRINCIPAL and not created["events"]
+    selected = created["session"]
+    assert selected["observed_state"]["type"] == "idle"
+    assert selected["id"] != beta_row["session"]["id"]
+    assert selected["spec"]["display_name"] == SWITCHED_SESSION
+    assert all(selected["spec"][field] == other["spec"][field]
+               for field in ("prompt", "workspace"))
     primary, other = alpha_row["session"], beta_row["session"]
     seeded_rows = [row for row in alpha["sessions"] if row is not alpha_row]
     assert len(frontier["created"]) == len(set(frontier["created"])) == len(seeded_rows) == 21
@@ -76,6 +88,7 @@ def terminal(alpha, beta, offer, beta_offer, frontier):
     assert sequence[0] < sequence[1] < sequence[2]
     assert primary["observed_state"]["type"] == "idle" and not alpha["deniedToolExecuted"]
     return {"alphaSession": primary["id"], "betaSession": other["id"],
+            "newSessionOnBeta": selected["id"],
             "permission": permission["id"], "operation": operation["id"],
             "decisionSequences": sequence, "frontierSessions": len(frontier["created"]),
             "betaWithheldPermission": beta_permission["payload"]["id"],
@@ -230,16 +243,16 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                         and not enabled(f"{COLLISION} · {BETA}")
                         and contains(f"{BETA} · This account cannot view pending requests."))
 
-            creation_picker = "Runtime host for new session"
             press(mac, child, "New session")
-            wait(lambda: session.find(mac, creation_picker, "AXPopUpButton")
-                 and not enabled("Continue"),
-                 "cross-host creation requires an explicit runtime choice")
-            choose(mac, child, creation_picker, BETA)
-            press(mac, child, "Continue")
             wait(lambda: session.focused(mac, "Session name", "AXTextField")
-                 and session.find(mac, BETA, "AXStaticText") and enabled("Close new session"),
-                 "the standard new-session sheet for the chosen Beta grant")
+                 and session.find(mac, CREATION_RUNTIME, "AXPopUpButton")
+                 and not enabled("Create session"),
+                 "one creation sheet asks for a host without a connected This Mac")
+            session.set_field(mac, "Session name", "AXTextField", CANCELLED_SESSION)
+            choose(mac, child, CREATION_RUNTIME, BETA)
+            wait(lambda: session.field_equals(mac, CREATION_RUNTIME, "AXPopUpButton", BETA)
+                 and session.field_equals(mac, "Session name", "AXTextField", CANCELLED_SESSION),
+                 "host selection keeps the typed name in the same creation sheet")
             capture("attention-new-session-beta")
             panel_key(mac, session.KEY_ESCAPE)
             wait(lambda: not enabled("Close new session") and second_attention_page(),
@@ -305,7 +318,22 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  and enabled(alpha_catalog) and enabled(beta_catalog)
                  and contains(FRONTIER_FIRST),
                  "the cleared search exposes both retained catalog sources before transport loss")
+            press(mac, child, "New session")
+            wait(lambda: session.focused(mac, "Session name", "AXTextField"),
+                 "a new creation form starts with its own editor")
+            assert session.field_equals(mac, "Session name", "AXTextField", "")
+            session.set_field(mac, "Session name", "AXTextField", CANCELLED_SESSION)
+            choose(mac, child, CREATION_RUNTIME, ALPHA)
+            choose(mac, child, "Workspace", "restart.workspace")
+            choose(mac, child, "Agent definition", "restart.prompt")
+            wait(lambda: enabled("Create session"), "the current Alpha selection is eligible")
             set_alpha_online(False)
+            wait(lambda: contains("This runtime is no longer available for creation.")
+                 and session.field_equals(mac, "Session name", "AXTextField", CANCELLED_SESSION)
+                 and not enabled("Create session"),
+                 "a retired Alpha selection loses Create without discarding the typed name")
+            capture("new-session-host-retired")
+            panel_key(mac, session.KEY_ESCAPE)
             recovery = f"View {ALPHA} in Runtime hosts"
             wait(lambda: enabled(recovery) and not enabled(alpha_catalog)
                  and not contains(FRONTIER_FIRST) and enabled(beta_catalog),
@@ -339,6 +367,27 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  and contains(BETA_APPROVAL) and not contains(ALPHA_APPROVAL),
                  "Beta's colliding conversation retains its exact transcript")
             capture("beta-conversation")
+
+            enter_library(ALPHA, "Search this runtime")
+            press(mac, child, "New session")
+            wait(lambda: session.focused(mac, "Session name", "AXTextField")
+                 and session.field_equals(mac, CREATION_RUNTIME, "AXPopUpButton", ALPHA),
+                 "the scoped New Session form starts on Alpha")
+            session.set_field(mac, "Session name", "AXTextField", SWITCHED_SESSION)
+            choose(mac, child, CREATION_RUNTIME, BETA)
+            wait(lambda: session.field_equals(mac, CREATION_RUNTIME, "AXPopUpButton", BETA)
+                 and session.field_equals(mac, "Session name", "AXTextField", SWITCHED_SESSION)
+                 and not enabled("Create session"),
+                 "switching to Beta requires selecting from Beta's configured catalog")
+            choose(mac, child, "Workspace", "restart.workspace")
+            choose(mac, child, "Agent definition", "restart.prompt")
+            wait(lambda: enabled("Create session"), "the exact Beta choices are ready")
+            capture("new-session-beta-ready")
+            press(mac, child, "Create session")
+            wait(lambda: contains(SWITCHED_SESSION) and contains(BETA)
+                 and session.find(mac, "Message", "AXTextArea"),
+                 "explicit Create opened the new conversation on Beta")
+            capture("new-session-beta-created")
             assert arrivals.empty()
             session.dock_quit(Mac, binary, child)
             assert child.wait(timeout=20) == 0

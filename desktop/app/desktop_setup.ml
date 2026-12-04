@@ -10,9 +10,13 @@ type named_catalog =
   ; still_selected : unit -> bool
   }
 
+type submission = unit ref
+
 type t =
   { intent : New_session.intent
   ; navigate : Workbench.Route.t -> Workbench.action
+  ; runtimes : Desktop_creation_hosts.t option
+  ; mutable submission : submission
   ; mutable workspace : string option
   ; mutable agent : string option
   ; mutable error : string option
@@ -21,9 +25,11 @@ type t =
   ; mutable named_catalog : named_catalog option
   }
 
-let create ~intent ~navigate =
+let create ~intent ~navigate ~runtimes =
   { intent
   ; navigate
+  ; runtimes
+  ; submission = ref ()
   ; workspace = None
   ; agent = None
   ; error = None
@@ -39,7 +45,26 @@ let set_busy t busy = t.busy <- busy
 let set_error t message = t.error <- Some message
 let navigate t = t.navigate
 let catalog t = t.chooser
+let runtimes t = t.runtimes
+let submission t = t.submission
+let current_submission t submission = phys_equal submission t.submission
+
+let selection_available t =
+  match t.chooser with
+  | Some chooser -> Library_chooser.is_current chooser
+  | None -> Option.is_none t.runtimes
+;;
+
 let named_catalog t = t.named_catalog
+
+let change_catalog t =
+  let submission = ref () in
+  t.submission <- submission;
+  t.error <- None;
+  t.chooser <- None;
+  t.named_catalog <- None;
+  submission
+;;
 
 let use_catalog t ?named chooser =
   t.chooser <- Some chooser;
@@ -53,6 +78,8 @@ let source t ~env =
 
 let fields form ~selected ~selecting ~checking_creation =
   let named = form.named_catalog in
+  let available = selection_available form in
+  let runtime_notice = Option.bind form.runtimes ~f:Desktop_creation_hosts.notice in
   let selected = if Option.is_none named then selected else None in
   let runtime =
     match named with
@@ -67,8 +94,9 @@ let fields form ~selected ~selecting ~checking_creation =
       })
   in
   let workspace_name, agent_name, agent_detail =
-    match form.chooser with
-    | None ->
+    match available, form.chooser with
+    | false, _ -> None, None, None
+    | true, None ->
       let agent =
         chosen Local_host.Source.agent_name (Option.map form.agent ~f:Filename.basename)
       in
@@ -77,7 +105,7 @@ let fields form ~selected ~selecting ~checking_creation =
           (Option.map form.workspace ~f:Filename.basename)
       , agent
       , agent )
-    | Some chooser ->
+    | true, Some chooser ->
       let workspace =
         Option.bind
           (Library_chooser.workspaces chooser).selected
@@ -101,11 +129,18 @@ let fields form ~selected ~selecting ~checking_creation =
   ; legacy
   ; locked = Option.is_some selected && Option.is_none form.chooser
   ; busy = form.busy || selecting
-  ; checking_creation
+  ; checking_creation = checking_creation && available
+  ; selection_available = available
   ; error =
-      Option.first_some
-        (Option.bind form.chooser ~f:Library_chooser.workspace_notice)
-        form.error
+      List.find_map
+        [ runtime_notice
+        ; Option.bind form.chooser ~f:Library_chooser.workspace_notice
+        ; form.error
+        ; Option.some_if
+            (Option.exists form.chooser ~f:Library_chooser.no_ready_agent)
+            "No ready agent definition is available for this workspace."
+        ]
+        ~f:Fn.id
   }
 ;;
 

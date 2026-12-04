@@ -19,6 +19,7 @@ type fields =
   ; locked : bool
   ; busy : bool
   ; checking_creation : bool
+  ; selection_available : bool
   ; error : string option
   }
 
@@ -34,6 +35,7 @@ val render
   -> resources:Resources.registered
   -> fields:fields
   -> ?catalog:Library_chooser.t
+  -> ?runtime_picker:Gpuio.Choice.Config.t * (Gpuio.Choice.Id.t -> Workbench.action)
   -> name:Workbench.action Gpuio.View.t option
   -> actions:actions
   -> unit

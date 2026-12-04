@@ -26,10 +26,18 @@ val create
   -> initial_workspace:initial_workspace
   -> t
 
+val is_current : t -> bool
+val check : t -> (unit, P.Error.t) Result.t
+
+(** The last selected configured workspace, excluding an embedded-only
+    default. Its ID must be looked up again under any replacement scope. *)
+val configured_workspace : t -> P.Id.Workspace_definition.t option
+
 val workspaces : t -> P.Workspace.t choices
 val agents : t -> P.Prompt.t choices
 val workspace_usable : P.Workspace.t -> bool
 val workspace_notice : t -> string option
+val no_ready_agent : t -> bool
 val agent_problem : t -> P.Prompt.t -> string option
 val select_workspace : t -> P.Workspace.t S.Offered.t -> Workbench.action
 val select_agent : t -> P.Prompt.t S.Offered.t -> Workbench.action

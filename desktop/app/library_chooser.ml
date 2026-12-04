@@ -70,6 +70,22 @@ let creation_denied t =
   && not (S.Scope.has_scope t.scope P.Scope.Create_sessions)
 ;;
 
+let is_current t = t.current () && not (creation_denied t)
+
+let check t =
+  if is_current t
+  then S.Scope.check t.scope
+  else
+    Error (P.Error.invalid_request "The selected creation catalog is no longer current.")
+;;
+
+let configured_workspace t =
+  Option.bind (Option.bind t.workspace ~f:S.Offered.row) ~f:(fun workspace ->
+    Option.some_if
+      (not (String.equal workspace.P.Workspace.name "embedded.workspace"))
+      workspace.id)
+;;
+
 let workspaces t = snapshot t.workspaces (if creation_denied t then None else t.workspace)
 let agents t = snapshot t.agents (if creation_denied t then None else t.agent)
 
@@ -82,6 +98,18 @@ let workspace_notice t =
   else if creation_denied t
   then Some "This account can no longer create sessions on the original runtime."
   else t.workspace_notice
+;;
+
+let no_ready_agent t =
+  Option.is_some t.workspace
+  &&
+  match Pages.state t.agents with
+  | Ready page when not (Pages.can_previous t.agents || Pages.can_next t.agents) ->
+    not
+      (List.exists page.items ~f:(fun offered ->
+         Option.exists (S.Offered.row offered) ~f:(fun row ->
+           Option.is_none (agent_problem t row))))
+  | Ready _ | Unloaded | Loading _ | Failed _ -> false
 ;;
 
 let clear t error =

@@ -506,6 +506,35 @@ let test_peers
       assert (Result.is_error (Library_service.workspaces b_scope workspaces));
       ignore (Library_service.sessions b_scope query |> ok : P.Session_catalog.t P.Page.t);
       assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
+      let runtime_choices =
+        Desktop_creation_hosts.create
+          ~revision:1
+          ~current:live
+          ~workspace:None
+          ~embedded:None
+          ~peers
+          ~initial:None
+      in
+      let choices =
+        Desktop_creation_hosts.config runtime_choices ~busy:false
+        |> Gpuio.Choice.Config.options
+        |> Gpuio.Choice.Collection.to_list
+      in
+      let alpha_choice =
+        match choices with
+        | [ alpha_choice ] ->
+          assert (String.equal (Gpuio.Choice.label alpha_choice) (Profile.name a));
+          Gpuio.Choice.id alpha_choice
+        | _ -> failwith "Only the admitted Alpha principal can create a session"
+      in
+      assert (Option.is_none (Desktop_creation_hosts.selected runtime_choices));
+      let chosen =
+        Desktop_creation_hosts.select runtime_choices alpha_choice |> Option.value_exn
+      in
+      assert (phys_equal chosen.scope a_scope && chosen.current ());
+      let workspaces = Library_service.workspaces chosen.scope workspaces |> ok in
+      assert (not (List.is_empty workspaces.items));
+      assert (!(alpha.opened) = 1 && !(beta.opened) = 1);
       let sources =
         [ Aggregate.source (Named a) (Some a_scope)
         ; Aggregate.source (Named b) (Some b_scope)
@@ -604,6 +633,14 @@ let test_peers
                Peers.disconnect peers a a_initialized ~still_selecting:live |> ok;
                assert (Option.is_none (Peers.authority peers a));
                assert (not (Authority.is_current a_scope));
+               assert (not (chosen.current ()));
+               assert (Option.is_some (Desktop_creation_hosts.notice runtime_choices));
+               assert (
+                 Option.is_none
+                   (Desktop_creation_hosts.select runtime_choices alpha_choice));
+               assert (
+                 Desktop_creation_hosts.config runtime_choices ~busy:false
+                 |> Gpuio.Choice.Config.is_disabled);
                assert (Result.is_error (Aggregate.admit a_row ~still_selected:live));
                assert (Result.is_error (Search.admit a_result ~still_selected:live));
                assert (
@@ -700,7 +737,11 @@ let () =
                 sw
                 ~root
                 ~name:"alpha"
-                [ List_workspaces; View_session_transcript ]
+                [ List_workspaces
+                ; List_prompts
+                ; Create_sessions
+                ; View_session_transcript
+                ]
             in
             Exn.protect
               ~finally:(fun () -> Daemon.shutdown first |> ok)

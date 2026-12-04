@@ -3,6 +3,7 @@ open Ochat_desktop_ui
 module Controller = Desktop_session.Controller
 
 type t
+type submission
 
 type named_catalog =
   { profile : Ochat_desktop_hosts.Runtime_profile.t
@@ -12,6 +13,7 @@ type named_catalog =
 val create
   :  intent:New_session.intent
   -> navigate:(Workbench.Route.t -> Workbench.action)
+  -> runtimes:Desktop_creation_hosts.t option
   -> t
 
 val intent : t -> New_session.intent
@@ -27,6 +29,14 @@ val source
 val navigate : t -> Workbench.Route.t -> Workbench.action
 val catalog : t -> Library_chooser.t option
 val named_catalog : t -> named_catalog option
+val runtimes : t -> Desktop_creation_hosts.t option
+val selection_available : t -> bool
+val submission : t -> submission
+val current_submission : t -> submission -> bool
+
+(** Retire the old selection before a new chooser starts any catalog reads. *)
+val change_catalog : t -> submission
+
 val use_catalog : t -> ?named:named_catalog -> Library_chooser.t -> unit
 
 val fields
