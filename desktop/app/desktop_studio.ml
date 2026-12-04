@@ -190,6 +190,8 @@ let route_active = function
   | Library | Runtime_hosts | Conversation _ | Selected_conversation _ -> false
 ;;
 
+let visible (t : t) = route_active t.route
+
 let testing_host t =
   if route_active t.route
   then

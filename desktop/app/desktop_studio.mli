@@ -21,6 +21,7 @@ type t
 
 val create : Gpuio_eio.App.t -> env:Eio_unix.Stdenv.base -> t
 val changes : t -> int Bonsai.Cont.t
+val visible : t -> bool
 
 (** Present Testing on the next Studio render. This does not start execution
     and can be paired with ordinary navigation into Studio. *)

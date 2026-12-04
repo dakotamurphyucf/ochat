@@ -98,7 +98,13 @@ val local_tab : t -> copy:int -> Source.Portable_path.t -> Tab.t option
     from the originating source link before guarded navigation succeeds. *)
 val select_for_trace : t -> Tab.t -> current:(unit -> bool) -> int option Bonsai.Effect.t
 
-val focus_trace : t -> Tab.t -> current:(unit -> bool) -> unit Bonsai.Effect.t
+val focus_trace
+  :  t
+  -> Tab.t
+  -> current:(unit -> bool)
+  -> still_selected:(unit -> bool)
+  -> unit Bonsai.Effect.t
+
 val selection_revision : t -> int
 val focus_request : t -> (int * int) option
 

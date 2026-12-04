@@ -192,7 +192,7 @@ let reveal_trace studio ~window ~pause receipt location ~still_selected =
                   await (Docs.reveal docs ~current:allowed tab ~snapshot location)
                 with
                 | Ok _ ->
-                  await (Docs.focus_trace docs tab ~current:allowed);
+                  await (Docs.focus_trace docs tab ~current:allowed ~still_selected);
                   Trace.Revealed
                 | Error (View_hidden | Stale_view) when remaining > 0 ->
                   pause ();

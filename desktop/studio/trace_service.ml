@@ -481,11 +481,30 @@ let latest receipts =
     (List.hd receipts)
 ;;
 
+let active t =
+  match t.owner with
+  | Fixed _ -> true
+  | Routed _ -> t.activated
+;;
+
+let restore_routed t lookup =
+  match t.desired with
+  | Some desired ->
+    (match List.find t.snapshot.receipts ~f:(Trace_receipt.equal desired) with
+     | Some receipt -> select_routed t lookup receipt
+     | None -> clear_routed t Unauthorized)
+  | None -> Option.iter (latest t.snapshot.receipts) ~f:(select_receipt t)
+;;
+
 let activate t =
-  t.activated <- true;
-  let snapshot = snapshot t in
-  if Option.is_none snapshot.selected
-  then Option.iter (latest snapshot.receipts) ~f:(select_receipt t)
+  match t.owner with
+  | Fixed _ ->
+    let snapshot = snapshot t in
+    if Option.is_none snapshot.selected
+    then Option.iter (latest snapshot.receipts) ~f:(select_receipt t)
+  | Routed lookup ->
+    t.activated <- true;
+    restore_routed t lookup
 ;;
 
 let bounded_receipts receipts ~permitted =
@@ -539,13 +558,7 @@ let set_receipts t ?select receipts =
       then (
         t.activated <- true;
         t.desired <- Some exact));
-    (match t.desired with
-     | Some desired ->
-       (match List.find receipts ~f:(Trace_receipt.equal desired) with
-        | Some receipt -> select_routed t lookup receipt
-        | None -> clear_routed t Unauthorized)
-     | None when t.activated -> activate t
-     | None -> ())
+    if t.activated then restore_routed t lookup
 ;;
 
 let with_page t f =
@@ -612,7 +625,11 @@ let open_source t ~sequence =
           let result =
             let open Result.Let_syntax in
             let%bind () = route.verify () in
-            let%bind capture = route.resolve_capture ~connection receipt in
+            let%bind capture =
+              if still_selected ()
+              then route.resolve_capture ~connection receipt
+              else Error (error Lease_stale "Trace source authorization changed")
+            in
             if not (still_selected ())
             then Error (error Lease_stale "Trace source authorization changed")
             else if
@@ -645,6 +662,14 @@ let can_reveal t excerpt =
     false
 ;;
 
+let navigation_guard t excerpt =
+  if can_reveal t excerpt
+  then (
+    let stamp = t.stamp in
+    Option.map t.snapshot.selected ~f:(fun receipt () -> request_current t stamp receipt))
+  else None
+;;
+
 let finish_source t excerpt (reveal : Source.reveal) =
   if can_reveal t excerpt
   then (
@@ -668,6 +693,14 @@ let dismiss_source t =
   | Failed _ ->
     invalidate t;
     publish t { t.snapshot with source = Closed }
+;;
+
+let deactivate t =
+  match t.owner with
+  | Fixed _ -> dismiss_source t
+  | Routed _ ->
+    t.activated <- false;
+    clear_routed t No_receipt
 ;;
 
 let disconnected t ~connection =

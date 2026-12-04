@@ -19,6 +19,7 @@ type owner =
       -> Service.Source.reveal Effect.t
   ; mutable watch : Scope.Task.t option
   ; mutable command : Scope.Task.t option
+  ; mutable receipt_update : Scope.Task.t option
   ; mutable command_token : unit ref
   }
 
@@ -30,6 +31,15 @@ type t =
 let refresh owner = Bonsai.Expert.Var.set owner.state (Service.snapshot owner.service)
 let start owner ~f ~on_result = Scope.start owner.scope ~f ~on_result |> Result.ok
 
+let deactivate_owner owner =
+  owner.command_token <- ref ();
+  Option.iter owner.command ~f:Scope.Task.cancel;
+  Option.iter owner.receipt_update ~f:Scope.Task.cancel;
+  owner.command <- None;
+  owner.receipt_update <- None;
+  Service.deactivate owner.service
+;;
+
 let create window ~service ~reveal graph =
   let owner =
     { service
@@ -38,6 +48,7 @@ let create window ~service ~reveal graph =
     ; reveal
     ; watch = None
     ; command = None
+    ; receipt_update = None
     ; command_token = ref ()
     }
   in
@@ -63,12 +74,9 @@ let create window ~service ~reveal graph =
   let on_deactivate =
     Bonsai.return
       (Effect.of_thunk (fun () ->
-         Option.iter owner.command ~f:Scope.Task.cancel;
+         deactivate_owner owner;
          Option.iter owner.watch ~f:Scope.Task.cancel;
-         owner.command_token <- ref ();
-         owner.command <- None;
-         owner.watch <- None;
-         Service.dismiss_source service))
+         owner.watch <- None))
   in
   Bonsai.Edge.lifecycle ~on_activate ~on_deactivate graph;
   let open Bonsai.Let_syntax in
@@ -115,12 +123,19 @@ let set_receipts t ?select receipts =
   | Some _ -> run t (fun service -> Service.set_receipts service ?select receipts)
   | None ->
     Effect.of_thunk (fun () ->
-      ignore
-        (start
-           t.owner
-           ~f:(fun () -> Service.set_receipts t.owner.service receipts)
-           ~on_result:(fun _ -> Effect.of_thunk (fun () -> refresh t.owner))
-         : Scope.Task.t option))
+      let owner = t.owner in
+      Option.iter owner.receipt_update ~f:Scope.Task.cancel;
+      if Service.active owner.service
+      then
+        owner.receipt_update
+        <- start
+             owner
+             ~f:(fun () -> Service.set_receipts owner.service receipts)
+             ~on_result:(fun _ -> Effect.of_thunk (fun () -> refresh owner))
+      else (
+        owner.receipt_update <- None;
+        Service.set_receipts owner.service receipts;
+        refresh owner))
 ;;
 
 let activate t receipts =
@@ -131,12 +146,8 @@ let activate t receipts =
 
 let deactivate t =
   Effect.of_thunk (fun () ->
-    let owner = t.owner in
-    owner.command_token <- ref ();
-    Option.iter owner.command ~f:Scope.Task.cancel;
-    owner.command <- None;
-    Service.dismiss_source owner.service;
-    refresh owner)
+    deactivate_owner t.owner;
+    refresh t.owner)
 ;;
 
 let same_page t service =
@@ -157,17 +168,21 @@ let open_source t sequence =
     ~finish:(function
       | None -> Effect.Ignore
       | Some (receipt, excerpt) ->
-        let still_selected () = Service.can_reveal owner.service excerpt in
-        if not (still_selected ())
-        then Effect.Ignore
-        else
-          let open Effect.Let_syntax in
-          let%bind revealed =
-            owner.reveal receipt (Source.location excerpt) ~still_selected
-          in
-          Effect.of_thunk (fun () ->
-            Service.finish_source owner.service excerpt revealed;
-            refresh owner))
+        (match Service.navigation_guard owner.service excerpt with
+         | None -> Effect.Ignore
+         | Some current ->
+           let generation = owner.command_token in
+           let still_selected () =
+             phys_equal generation owner.command_token && current ()
+           in
+           let open Effect.Let_syntax in
+           let%bind revealed =
+             owner.reveal receipt (Source.location excerpt) ~still_selected
+           in
+           Effect.of_thunk (fun () ->
+             if still_selected ()
+             then Service.finish_source owner.service excerpt revealed;
+             refresh owner)))
 ;;
 
 let render t ~width ~resources ~on_testing =
