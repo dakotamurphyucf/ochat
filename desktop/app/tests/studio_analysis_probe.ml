@@ -642,6 +642,7 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
 ;;
 
 let authoring_admission_probe ~clock scope ~path ~baseline =
+  let module Assistance = Service.Assistance in
   let lane = Admission.create () in
   let host = Scope.host_id scope in
   let opened, open_context = Eio.Promise.create () in
