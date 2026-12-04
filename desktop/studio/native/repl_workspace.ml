@@ -61,6 +61,7 @@ type local =
   ; placement : Repl_placement.t
   ; has_tab : bool
   ; has_draft : bool
+  ; draft_generation : int
   ; working : bool
   ; notice : string option
   ; assistance : assistance
@@ -78,6 +79,7 @@ type owner =
   ; scope : Scope.t
   ; state : local Bonsai.Expert.Var.t
   ; mutable command : Scope.Task.t option
+  ; mutable command_generation : unit ref
   ; mutable draft : Native_input.Submission.t option
   ; mutable auxiliary : Scope.Task.t option
   ; mutable watcher : Scope.Task.t option
@@ -214,6 +216,13 @@ let start owner f ~finish =
 
 let update_working owner working = update owner ~f:(fun local -> { local with working })
 
+let cancel_command owner =
+  owner.command_generation <- ref ();
+  Option.iter owner.command ~f:Scope.Task.cancel;
+  owner.command <- None;
+  update_working owner false
+;;
+
 let finish_command owner input (access : Access.t) result =
   owner.command <- None;
   update_working owner false;
@@ -246,14 +255,20 @@ let launch owner input access ?draft ?(replace_draft = true) command =
   if Option.is_some owner.command
   then Effect.Ignore
   else (
+    let generation = ref () in
+    owner.command_generation <- generation;
     if replace_draft then owner.draft <- draft;
     update_working owner true;
     report owner None;
     owner.command
     <- start owner command ~finish:(fun received ->
          let open Effect.Let_syntax in
-         let%bind result = Effect.of_thunk (fun () -> received |> ok) in
-         finish_command owner input access result);
+         let%bind current =
+           Effect.of_thunk (fun () -> phys_equal generation owner.command_generation)
+         in
+         if current
+         then finish_command owner input access (ok received)
+         else Effect.Ignore);
     if Option.is_none owner.command then update_working owner false;
     Effect.Ignore)
 ;;
@@ -274,21 +289,25 @@ let submit owner input submission =
 
 let auxiliary owner access producer consume =
   if Option.is_none owner.auxiliary
-  then
+  then (
+    let generation = (current owner).draft_generation in
     owner.auxiliary
     <- start owner producer ~finish:(fun result ->
          let open Effect.Let_syntax in
          let%bind result =
            Effect.of_thunk (fun () ->
-             owner.auxiliary <- None;
-             match access.Access.current (), result with
-             | false, _ -> None
-             | true, Error error ->
-               report owner (Some (Transcript.preview (Error.to_string_hum error)));
-               None
-             | true, Ok result -> Some result)
+             if Int.equal generation (current owner).draft_generation
+             then (
+               owner.auxiliary <- None;
+               match access.Access.current (), result with
+               | false, _ -> None
+               | true, Error error ->
+                 report owner (Some (Transcript.preview (Error.to_string_hum error)));
+                 None
+               | true, Ok result -> Some result)
+             else None)
          in
-         Option.value_map result ~default:Effect.Ignore ~f:consume);
+         Option.value_map result ~default:Effect.Ignore ~f:consume));
   Effect.Ignore
 ;;
 
@@ -498,11 +517,7 @@ let dispatch t (action : Repl_view.action) =
         Access.use access Service.retry))
   | Cancel_statement -> cancellation Service.cancel_statement
   | Cancel_task -> cancellation Service.cancel_task
-  | Stop_waiting ->
-    Effect.of_thunk (fun () ->
-      Option.iter owner.command ~f:Scope.Task.cancel;
-      owner.command <- None;
-      update_working owner false)
+  | Stop_waiting -> Effect.of_thunk (fun () -> cancel_command owner)
   | Inspect entry -> inspect owner entry
   | Complete -> complete owner t.input
   | Accept_completion name -> accept_completion owner t.input name
@@ -521,20 +536,23 @@ let dispatch t (action : Repl_view.action) =
           }))
 ;;
 
-let on_editor owner = function
+let on_editor owner ~generation = function
   | Native_input.Event.Changed snapshot ->
     Effect.of_thunk (fun () ->
       let has_draft =
         not (String.is_empty (String.strip (Native_input.Snapshot.text snapshot)))
       in
       update owner ~f:(fun local ->
-        let assistance =
-          match local.assistance with
-          | Suggestions (site, _) when not (Repl_composer.unchanged site snapshot) ->
-            None_open
-          | assistance -> assistance
-        in
-        { local with has_draft; assistance }))
+        if Int.equal generation local.draft_generation
+        then (
+          let assistance =
+            match local.assistance with
+            | Suggestions (site, _) when not (Repl_composer.unchanged site snapshot) ->
+              None_open
+            | assistance -> assistance
+          in
+          { local with has_draft; assistance })
+        else local))
   | Submitted _ | Search_changed _ -> Effect.Ignore
 ;;
 
@@ -552,6 +570,7 @@ let create_workspace ~window ~access ~offline ~changes ~observe ~selected graph 
           ; placement = Hidden
           ; has_tab = false
           ; has_draft = false
+          ; draft_generation = 0
           ; working = false
           ; notice = None
           ; assistance = None_open
@@ -563,6 +582,7 @@ let create_workspace ~window ~access ~offline ~changes ~observe ~selected graph 
           ; focus_header = false
           }
     ; command = None
+    ; command_generation = ref ()
     ; draft = None
     ; auxiliary = None
     ; watcher = None
@@ -578,16 +598,18 @@ let create_workspace ~window ~access ~offline ~changes ~observe ~selected graph 
       ()
     |> ok
   in
-  let input =
-    Input.create
-      window
-      ~config:(Bonsai.return config)
-      ~on_submit:
-        (Bonsai.return (fun submission ->
-           Option.value_map !input_handle ~default:Effect.Ignore ~f:(fun input ->
-             submit owner input submission)))
-      graph
+  let on_submit =
+    let open Bonsai.Let_syntax in
+    let%arr local = Bonsai.Expert.Var.value owner.state in
+    let generation = local.draft_generation in
+    fun submission ->
+      if Int.equal generation (current owner).draft_generation
+      then
+        Option.value_map !input_handle ~default:Effect.Ignore ~f:(fun input ->
+          submit owner input submission)
+      else Effect.Ignore
   in
+  let input = Input.create window ~config:(Bonsai.return config) ~on_submit graph in
   let rec watch service previous =
     owner.watcher
     <- start
@@ -677,6 +699,22 @@ let has_tab t = t.local.has_tab
 let place t placement = dispatch t (Move placement)
 let request_focus t = Effect.of_thunk (fun () -> focus t.owner)
 let close_tab t = dispatch t Close_tab
+
+let discard_retired_draft t =
+  Effect.of_thunk (fun () ->
+    let owner = t.owner in
+    cancel_command owner;
+    Option.iter owner.auxiliary ~f:Scope.Task.cancel;
+    owner.auxiliary <- None;
+    owner.draft <- None;
+    update owner ~f:(fun local ->
+      { local with
+        has_draft = false
+      ; assistance = None_open
+      ; notice = None
+      ; draft_generation = Int.succ local.draft_generation
+      }))
+;;
 
 let composer_snapshot t =
   if Option.is_none (Service.Snapshot.withheld t.local.snapshot)
@@ -818,7 +856,11 @@ let render_console ?capture ?setup ?(trace = fun _ -> None) t ~width ~resources 
     ~viewport:(if retained then t.local.viewport else None)
     ~has_reading_anchor:(retained && Option.is_some t.local.reading_anchor)
     ~scroll:(if retained then t.local.scroll else None)
-    ~input:(fun style -> Input.view ~style ~on_event:(on_editor t.owner) t.input)
+    ~input:(fun style ->
+      let generation = t.local.draft_generation in
+      Input.view ~style ~on_event:(on_editor t.owner ~generation) t.input
+      |> fun input ->
+      View.with_key input (Key.of_string_exn (sprintf "repl-draft-%d" generation)))
     ~on_action:(dispatch t)
     ~trace
 ;;

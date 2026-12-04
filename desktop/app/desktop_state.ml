@@ -932,7 +932,7 @@ let borrowed_watch_failed t host error =
 ;;
 
 let borrowed_revoked t host =
-  Desktop_studio.refresh_authority t.studio;
+  Desktop_studio.revoke_borrowed t.studio (Borrowed_host.runtime host);
   match named_destination t with
   | Some selected when phys_equal host selected.host ->
     retire_view t;

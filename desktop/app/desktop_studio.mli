@@ -59,6 +59,7 @@ val rename_chatmd
   -> unit Bonsai.Effect.t
 
 val refresh_authority : t -> unit
+val revoke_borrowed : t -> Ochat_desktop_session.Session_runtime.t -> unit
 val suspend_borrowed : t -> unit
 val confirm_borrowed : t -> Runtime.t -> unit
 
@@ -242,6 +243,12 @@ end
 
 val repl_access : t -> (Repl_access.t, string) result
 val repl_offline : t -> (Repl_access.Service.t * string) option
+
+type repl_retirement
+
+val repl_retirement : t -> repl_retirement option
+val can_release_repl : t -> repl_retirement -> bool
+val release_repl : t -> repl_retirement -> bool
 val trace_receipts : t -> Studio_trace.Trace_receipt.t list
 
 val trace_route

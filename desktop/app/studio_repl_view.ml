@@ -38,6 +38,7 @@ type state =
   { studio : Studio.t
   ; changes : int Var.t
   ; mutable picker : picker option
+  ; mutable release : Studio.repl_retirement option
   ; mutable selected : (candidate * Target.t) option
   }
 
@@ -117,7 +118,9 @@ let native_access t =
 ;;
 
 let component studio ~window graph =
-  let state = { studio; changes = Var.create 0; picker = None; selected = None } in
+  let state =
+    { studio; changes = Var.create 0; picker = None; release = None; selected = None }
+  in
   let sources = Studio.changes studio in
   let changes = Var.value state.changes in
   let selection =
@@ -148,6 +151,7 @@ let picker_current t picker =
 let dismiss (t : t) =
   Effect.of_thunk (fun () ->
     t.state.picker <- None;
+    t.state.release <- None;
     changed t.state)
 ;;
 
@@ -254,9 +258,59 @@ let target_form t picker ~compact ~resources =
     ()
 ;;
 
+let release_current state retirement =
+  Option.exists state.release ~f:(phys_equal retirement)
+  && Option.exists (Studio.repl_retirement state.studio) ~f:(phys_equal retirement)
+;;
+
+let release_form t retirement ~compact =
+  let state = t.state in
+  let available () =
+    release_current state retirement && Studio.can_release_repl state.studio retirement
+  in
+  let confirm () =
+    let open Effect.Let_syntax in
+    let%bind released =
+      Effect.of_thunk (fun () ->
+        if available () && Studio.release_repl state.studio retirement
+        then (
+          state.selected <- None;
+          state.release <- None;
+          changed state;
+          true)
+        else false)
+    in
+    if released then Native.discard_retired_draft t.workspace else Effect.Ignore
+  in
+  let content =
+    Theme.text
+      ~size:13.
+      ~tone:Secondary
+      "Release local access and discard the unsent draft. The old runtime may still have \
+       this console or unfinished work. OChat cannot verify its closure."
+  in
+  Confirmation_sheet.create_with_content
+    ~key:(Key.of_string_exn "studio-repl-release-retired")
+    ~title:"Release retired console?"
+    ~appearance:Compact_decision
+    ~width:416.
+    ~content
+    ~cancel:(fun () -> dismiss t)
+    ~confirm_label:"Release local access"
+    ~confirm
+    ~confirm_enabled:(available ())
+    ~destructive:true
+    ~compact
+    ()
+;;
+
 let overlay t ~width ~resources =
-  Option.filter t.state.picker ~f:(picker_current t.state)
-  |> Option.map ~f:(target_form t ~compact:Float.(width <= 570.) ~resources)
+  let compact = Float.(width <= 570.) in
+  match Option.filter t.state.release ~f:(release_current t.state) with
+  | Some release -> Some (release_form t release ~compact)
+  | None ->
+    Option.filter t.state.picker ~f:(picker_current t.state)
+    |> Option.map ~f:(target_form t ~compact ~resources)
 ;;
 
 let setup t access ~width =
@@ -319,6 +373,33 @@ let setup t access ~width =
   match prepare @ sources @ target @ reconnect with
   | [] -> None
   | views -> Some (View.row ~style:(css [ Wrap Wrap; Gap (px 6.) ]) views)
+;;
+
+let retired_setup t retirement ~width =
+  let state = t.state in
+  let enabled = Studio.can_release_repl state.studio retirement in
+  let open_release () =
+    Effect.of_thunk (fun () ->
+      if Studio.can_release_repl state.studio retirement
+      then (
+        state.picker <- None;
+        state.release <- Some retirement;
+        changed state))
+  in
+  View.column
+    ~style:(css [ Gap (px 6.) ])
+    [ Theme.text
+        ~size:12.
+        ~tone:Secondary
+        (if enabled
+         then "The original runtime approval was retired."
+         else "Local custody is full. The original console is still retained.")
+    ; button
+        ~compact:Float.(width <= 570.)
+        ~enabled
+        "Release retired console…"
+        open_release
+    ]
 ;;
 
 let receipt t target =
@@ -386,7 +467,10 @@ let render ?(on_trace = fun _ -> Effect.Ignore) t ~width ~resources =
   in
   Native.render_console
     ?capture
-    ?setup:(setup t access ~width)
+    ?setup:
+      (match Studio.repl_retirement t.state.studio with
+       | Some retirement -> Some (retired_setup t retirement ~width)
+       | None -> setup t access ~width)
     ~trace
     t.workspace
     ~width

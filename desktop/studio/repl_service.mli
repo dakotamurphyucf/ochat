@@ -149,6 +149,11 @@ val blocks_replacement : t -> bool
 (** Includes an idle or withheld evaluator, and a Create with uncertain outcome. *)
 val owns_console : t -> bool
 
+(** Local custody metadata for a definitively retired owner. Includes the
+    original unresolved request and accepted active Tasks without source data
+    or any read of the retired endpoint. *)
+val unresolved_keys : t -> Protocol.Idempotency_key.t list
+
 val retains_capture : t -> Capture.t -> bool
 
 (** Check admission at the action boundary. Successful Create and Reset bind
