@@ -65,7 +65,8 @@ def enabled(mac, node):
         mac.release(value)
 
 
-def toolbar_glyphs_visible(mac, screenshot_path, title, *, decoded=False):
+def toolbar_glyphs_visible(mac, screenshot_path, title, *, decoded=False,
+                           labels=("Toggle sidebar", "Search or run a command")):
     from test_gallery import element_rect
     from window_pixels import read_png
 
@@ -81,7 +82,7 @@ def toolbar_glyphs_visible(mac, screenshot_path, title, *, decoded=False):
     # The artwork's light stroke is brighter than the deliberate fallback tint.
     minimum = 145 if decoded else 105
     area = 1 if decoded else 7
-    for label in ("Toggle sidebar", "Search or run a command"):
+    for label in labels:
         button = mac.wait_find(title, label, "AXButton")
         try:
             x, y, w, h = element_rect(mac, button)
@@ -96,6 +97,34 @@ def toolbar_glyphs_visible(mac, screenshot_path, title, *, decoded=False):
         if ink < area * scale ** 2:
             return False
     return True
+
+
+def brand_visible(mac, screenshot_path, title, *, compact):
+    from test_gallery import element_rect
+    from window_pixels import read_png
+
+    window, name = mac.window(title), mac.find(title, "OChat", "AXStaticText")
+    try:
+        if not window or not name:
+            return False
+        wx, wy, width, _ = element_rect(mac, window)
+        x, y, _, height = element_rect(mac, name)
+    finally:
+        for node in (window, name):
+            if node:
+                mac.release(node)
+    pixels = read_png(mac, screenshot_path)
+    scale = pixels.width / width
+    size, gap = (21, 5) if compact else (26, 8)
+    right = (x - wx - gap) * scale
+    top = (y - wy + (height - size) / 2) * scale
+    # Match the decoded cube's blue stroke inside the decorative logo slot.
+    ink = 0
+    for px in range(int(right - size * scale), int(right)):
+        for py in range(int(top), int(top + size * scale)):
+            r, g, b = pixels.rgb(px, py)
+            ink += b >= 120 and b - r >= 42 and g - r >= 17
+    return ink >= 8 * scale ** 2
 
 
 def window_dimensions(mac):

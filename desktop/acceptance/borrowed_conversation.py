@@ -7,6 +7,7 @@ import fcntl
 import json
 from pathlib import Path
 import sys
+from time import monotonic
 
 import runtime_hosts
 from inspector import press_tab, selected
@@ -14,7 +15,8 @@ from loopback_link import interruptible_link
 from qualification import BINARY, REPO, check_host, extract, run, write_json
 import session
 from session_provider import serving
-from smoke import COMMAND, KEY_K, TITLE, deny_profile, window_dimensions
+from smoke import (COMMAND, KEY_K, TITLE, brand_visible, deny_profile,
+                   toolbar_glyphs_visible, window_dimensions)
 
 
 HOST = "Build host"
@@ -65,6 +67,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
     write_credential(credential, TOKEN_WRITER)
     child = session.launch(binary, run_dir, env, "borrowed", size, sandbox)
     dimensions = {}
+    cold_artwork = {}
     pairing = False
     busy_send_retried = False
 
@@ -73,6 +76,25 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         if bounds:
             dimensions[name] = list(bounds)
         screenshot(mac, run_dir / f"{name}.png", title=TITLE)
+
+    def capture_cold_artwork(name, launch):
+        started = monotonic()
+        capture(f"{name}-initial")
+        log = run_dir / f"process-{launch}.log"
+        compact = size[0] <= 660
+        labels = ("Toggle sidebar", "Search or run a command") if compact else ("Toggle sidebar",)
+        png = run_dir / f"{name}.png"
+
+        def painted():
+            if "OChat Desktop brand: decoded" not in log.read_text(errors="replace"):
+                return False
+            capture(name)
+            return (brand_visible(mac, png, TITLE, compact=compact)
+                    and toolbar_glyphs_visible(mac, png, TITLE, decoded=True, labels=labels))
+
+        wait(painted, "the actual settled cold shell cube and toolbar artwork", child, timeout=5)
+        cold_artwork[name] = {"process": child.pid, "observedAfterRouteMs":
+                              round((monotonic() - started) * 1000)}
 
     def host(name):
         in_sidebar(mac, child, "Sessions")
@@ -448,7 +470,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              and not contains(mac, "Borrowed host completed operation 1.")
              and not session.find(mac, "Message", "AXTextArea"),
              "cold Named restoration waits for the original approval's explicit connection", child)
-        capture("cold-named-recovery")
+        capture_cold_artwork("cold-named-recovery", "reopen")
         # Keep this process's Library-only revocation test independent of any
         # borrowed Conversation. The final relaunch takes the reconnect action.
         press(mac, child, "Dismiss")
@@ -541,7 +563,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         assert {path.name for path in daemon_dir.glob("provider-request-*")} == {
             "provider-request-1", "provider-request-2",
         }, "Cold Named replay started an unexpected operation"
-        capture("cold-named-read-only")
+        capture_cold_artwork("cold-named-read-only", "cold-named")
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
     except Exception:
@@ -564,6 +586,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         "manageOriginalProfileAndReturn": True, "revokedSidebarFenced": True,
         "sameReferenceApprovalHistoryAndDrafts": True, "quietLibraryOnlyRevocation": True,
         "retiredLibraryHistoryRejected": True, "coldNamedReconnect": True,
+        "coldShellArtwork": cold_artwork,
         "borrowedOperationSurvivedQuit": True, "readOnlyTranscriptExport": True,
         "readOnlyManageAndQuietApprovalFence": True,
         "authorizedReadOnlyModelConfiguration": True,
