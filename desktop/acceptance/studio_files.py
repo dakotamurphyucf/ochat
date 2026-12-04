@@ -127,7 +127,9 @@ def exercise_source_kinds(mac, child, output, width, workspace):
         return counts
 
     studio.reopen_explorer(mac, child, compact=narrow)
-    assert session.enabled_button(mac, "Select Project chatml.project.json")
+    wait(lambda: session.enabled_button(mac, "Select Project chatml.project.json")
+         and session.enabled_button(mac, "Edit chatml.project.json"),
+         "the admitted local Project and its editor action", child)
     library.press(mac, child, "Edit chatml.project.json")
     project = (workspace / "chatml.project.json").read_text()
     studio.expect_editor(mac, child, project)
