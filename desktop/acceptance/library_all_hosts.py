@@ -20,7 +20,7 @@ GLOBAL_ATTENTION = "Needs input across hosts"
 LOCAL_NEEDS_INPUT = "Needs input"
 ALPHA_APPROVAL = APPROVAL + " Verify Alpha’s exact occurrence."
 BETA_APPROVAL = APPROVAL + " This is Beta’s private request."
-FRONTIER_LAST = "library-attention-frontier-21"
+FRONTIER_FIRST = "library-attention-frontier-01"
 
 
 def terminal(alpha, beta, offer, beta_offer, frontier):
@@ -299,17 +299,20 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
                  "Back restores the aggregate query to its original Library entry")
             session.set_field(mac, "Search all hosts", "AXTextField", "")
             panel_key(mac, session.RETURN)
-            alpha_frontier = f"{FRONTIER_LAST} · {ALPHA}"
-            wait(lambda: enabled(alpha_frontier) and enabled(f"{COLLISION} · {BETA}"),
-                 "both retained catalogs before real transport loss")
+            alpha_catalog = f"{COLLISION} · {ALPHA}"
+            beta_catalog = f"{COLLISION} · {BETA}"
+            wait(lambda: session.field_equals(mac, "Search all hosts", "AXTextField", "")
+                 and enabled(alpha_catalog) and enabled(beta_catalog)
+                 and contains(FRONTIER_FIRST),
+                 "the cleared search exposes both retained catalog sources before transport loss")
             set_alpha_online(False)
             recovery = f"View {ALPHA} in Runtime hosts"
-            wait(lambda: enabled(recovery) and not enabled(alpha_frontier)
-                 and enabled(f"{COLLISION} · {BETA}"),
+            wait(lambda: enabled(recovery) and not enabled(alpha_catalog)
+                 and not contains(FRONTIER_FIRST) and enabled(beta_catalog),
                  "transport loss withdraws Alpha while Beta remains usable")
             capture("partial-after-disconnect")
             set_alpha_online(True)
-            assert enabled(recovery) and not enabled(alpha_frontier)
+            assert enabled(recovery) and not enabled(alpha_catalog) and not contains(FRONTIER_FIRST)
             press(mac, child, recovery)
             wait(lambda: enabled("Reconnect") and enabled("Forget profile"), "exact disconnected Alpha profile")
             runtime_hosts.invoke_from_focus(mac, child, "Forget profile")
@@ -329,7 +332,7 @@ def drive(binary, output, size, endpoint, arrivals, sandbox, *, fixture, cli):
             replacement = approvals()
             assert replacement[BETA] == original[BETA] and replacement[ALPHA] != original[ALPHA]
             enter_library("All hosts", "Search all hosts")
-            wait(lambda: enabled(alpha_frontier) and enabled(f"{COLLISION} · {BETA}"),
+            wait(lambda: enabled(alpha_catalog) and enabled(beta_catalog),
                  "both exact catalogs after Alpha's explicit replacement pairing")
             press(mac, child, f"{COLLISION} · {BETA}")
             wait(lambda: contains(COLLISION) and session.find(mac, "Message", "AXTextArea")
