@@ -66,6 +66,19 @@ type launcher_action =
   ; invoke : unit -> action
   }
 
+(** Search belongs to the application and is scoped to one window and route.
+    [observe] retires the previous query on edits, dismissal, and composition.
+    [rows] returns only commands bound to the supplied native query identity.
+    Command callbacks must reauthorize their original target. *)
+type launcher_search =
+  { observe : Route.t -> Gpuio.Command_palette.Snapshot.t option -> action
+  ; rows :
+      resources:Resources.registered
+      -> context
+      -> Gpuio.Command_palette.Snapshot.t
+      -> launcher_action list
+  }
+
 type sidebar_content =
   { sections : action Gpuio.View.t list
   ; runtime : action Gpuio.View.t option
@@ -99,6 +112,7 @@ val component
        (layout:Layout.t -> resources:Resources.registered -> action Gpuio.View.t option)
          Bonsai.Cont.t
   -> ?studio_expanded:bool Bonsai.Cont.t
+  -> ?launcher_search:launcher_search Bonsai.Cont.t
   -> ?launcher_actions:
        (resources:Resources.registered -> context -> launcher_action list) Bonsai.Cont.t
   -> app:Gpuio_eio.App.t
