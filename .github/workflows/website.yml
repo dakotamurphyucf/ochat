@@ -649,6 +649,7 @@ jobs:
             ${{ steps.candidate.outputs.root }}/package/OChat.app.zip
             ${{ steps.candidate.outputs.root }}/package/package.json
             ${{ steps.candidate.outputs.root }}/qualification/qualification.json
+            ${{ needs.changes.outputs.desktop == 'integrated' && format('{0}/qualification/provider-stdio.json', steps.candidate.outputs.root) || '' }}
             ${{ steps.candidate.outputs.root }}/qualification/smoke/smoke.json
             ${{ steps.candidate.outputs.root }}/qualification/session/session.json
             ${{ steps.candidate.outputs.root }}/qualification/authoring/authoring.json
