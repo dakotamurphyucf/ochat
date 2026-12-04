@@ -714,18 +714,40 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
       if not (Workbench.Route.equal context.route (State.last_route t))
       then []
       else (
-        let mounted =
+        let mounted () =
           Option.bind (Workbench.Route.reference context.route) ~f:(State.active t)
         in
         let close_inspector =
           recovery_overlays (Workbench.Layout.content_width context.layout)
         in
-        Option.value_map mounted ~default:[] ~f:(fun mounted ->
-          Desktop_command_view.launcher
-            mounted
-            ~find_editor:(Map.find find_editors (Mounted.id mounted))
-            ~resources
-            ~close_inspector))
+        let testing_destination () =
+          match context.route with
+          | Studio _ as route -> route
+          | Conversation _ | Selected_conversation _ ->
+            let origin = Option.bind (mounted ()) ~f:(State.studio_origin t) in
+            Workbench.Route.Studio { origin }
+          | Library | Runtime_hosts -> Studio { origin = None }
+        in
+        let destination = testing_destination () in
+        let open_testing () =
+          if
+            Workbench.Route.equal context.route (State.last_route t)
+            && Workbench.Route.equal destination (testing_destination ())
+          then
+            Effect.bind
+              (Desktop_studio.open_testing (State.studio t))
+              ~f:(fun () -> context.navigate destination)
+          else Effect.Ignore
+        in
+        let selected = mounted () in
+        Desktop_command_view.launcher
+          selected
+          ~open_testing
+          ~find_editor:
+            (Option.bind selected ~f:(fun mount ->
+               Map.find find_editors (Mounted.id mount)))
+          ~resources
+          ~close_inspector)
   in
   Workbench.component
     ~launcher_actions

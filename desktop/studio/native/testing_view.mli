@@ -9,7 +9,12 @@ module Receipt_action : sig
 end
 
 val render
-  :  Studio_testing.Testing_model.t
+  :  ?configure:'action Gpuio.View.t
+  -> ?live_names:
+       (Agent_protocol.Id.Prompt_definition.t
+        -> Agent_protocol.Id.Workspace_definition.t
+        -> (string * string) option)
+  -> Studio_testing.Testing_model.t
   -> resources:Ochat_desktop_ui.Resources.registered
   -> compact:bool
   -> host_name:(Agent_protocol.Id.Server.t -> string option)

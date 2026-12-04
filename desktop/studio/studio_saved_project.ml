@@ -5,6 +5,7 @@ module Context = A.Context
 module Read = A.Source_read
 module Developer = P.Developer_common
 module Testing = Studio_testing.Testing_service
+module Run = Studio_testing.Run_capture
 module Saved = Studio_workspace_files.Workspace_saved_capture
 module Captured = Chatml_source
 module Lock = Chatml_project.Lock
@@ -223,4 +224,23 @@ let prepare service ~root saved =
       ~target
       ~entrypoint
       ~verify:(fun authoring context -> Result.map (verify authoring context) ~f:ignore))
+;;
+
+let rec retire_capture testing capture =
+  let snapshot = Testing.snapshot testing in
+  let activity = Testing.Snapshot.activity snapshot in
+  let attempt =
+    match activity with
+    | Submitting attempt | Submission_unknown { attempt; _ } | Tracked { attempt; _ } ->
+      Some attempt
+    | Idle | Rejected _ -> None
+  in
+  if
+    Testing.Activity.blocks_submission activity
+    && Option.exists attempt ~f:(fun attempt ->
+      Run.Summary.equal (Run.summary capture) (Testing.Attempt.capture attempt))
+  then (
+    Testing.await_after testing snapshot;
+    retire_capture testing capture)
+  else ignore (Run.close capture : (unit, P.Error.t) result)
 ;;

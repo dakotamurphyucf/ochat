@@ -97,7 +97,8 @@
   studio_analysis_backend
   studio_source_highlighting
   studio_testing_native
-  studio_testing)
+  studio_testing
+  studio_trace)
  (preprocess
   (pps ppx_jane bonsai.ppx_bonsai)))
 

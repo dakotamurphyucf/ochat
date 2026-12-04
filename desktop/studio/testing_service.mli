@@ -19,6 +19,7 @@ module Plan : sig
         }
 
   val kind : t -> Developer.Kind.t
+  val equal : t -> t -> bool
 end
 
 module Attempt : sig
@@ -75,6 +76,7 @@ end
 module Snapshot : sig
   type t
 
+  val unavailable : t
   val activity : t -> Activity.t
   val online : t -> bool
   val can_submit : t -> Developer.Kind.t -> bool

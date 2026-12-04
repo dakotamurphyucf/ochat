@@ -85,6 +85,11 @@ val can_capture : t -> bool
 val capture_saved : t -> unit Bonsai.Effect.t
 val verify_saved : t -> id:int -> expected:Saved.t -> (unit, string) result
 
+(** Reobserve the exact retained working-copy Project before a fresh Testing
+    submit. This may read a parked local copy, with the caller guarding the
+    corresponding runtime and its still-selected root. *)
+val verify_testing_capture : t -> id:int -> expected:Saved.t -> (unit, string) result
+
 (** Reobserve the selected local Project from its directory capability before
     an independent local authoring context can receive overlays. *)
 val analysis_capture : t -> project -> (Saved.t, string) result

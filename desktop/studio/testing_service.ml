@@ -10,6 +10,13 @@ module Plan = Testing_state.Plan
 module Attempt = Testing_state.Attempt
 module Receipt_link = Testing_state.Receipt_link
 module Activity = Testing_state.Activity
+
+module Snapshot = struct
+  include Testing_state.Snapshot
+
+  let unavailable = { (create ~allowed:[]) with online = false }
+end
+
 module Snapshot = Testing_state.Snapshot
 
 type endpoint =

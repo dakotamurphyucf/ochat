@@ -33,6 +33,7 @@ end
 
 type binding =
   { receipt : B.Receipt.t
+  ; approval_epoch : int
   ; connection : C.t
   ; testing : Testing.t option
   ; run : Run.t
@@ -99,9 +100,10 @@ let error_label (error : P.Error.t) =
   | _ -> "The runtime could not complete this publication step."
 ;;
 
-let ready t receipt =
+let ready ?approval_epoch t receipt =
   Option.exists t.ready ~f:(fun current ->
     Option.is_some (C.initialization current.connection)
+    && Option.for_all approval_epoch ~f:(Int.equal current.approval_epoch)
     && B.Receipt.equal receipt current.receipt)
 ;;
 
@@ -129,7 +131,7 @@ let can_review t ~independent =
       | Outcome_unknown _ | Observed (Staging _ | Validating) -> false)
 ;;
 
-let stage t (attempt : Publication.t) : View.stage =
+let stage t ~approval_epoch (attempt : Publication.t) : View.stage =
   match Publication.state attempt with
   | Not_started -> if t.busy then View.Dispatching else View.Rejected
   | Outcome_unknown _ -> Outcome_unknown
@@ -139,10 +141,10 @@ let stage t (attempt : Publication.t) : View.stage =
   | Observed Expired -> Expired
   | Observed (Published receipt) ->
     let id = B.Receipt.bundle_id receipt in
-    if ready t receipt then Ready id else Published id
+    if ready ~approval_epoch t receipt then Ready id else Published id
 ;;
 
-let view t =
+let view t ~approval_epoch =
   if not t.show_stage
   then None
   else (
@@ -152,7 +154,9 @@ let view t =
         Some ((if t.busy then View.Dispatching else View.Rejected), revision, None)
       | None ->
         Option.map t.attempt ~f:(fun attempt ->
-          stage t attempt, Publication.revision attempt, Some (Publication.key attempt))
+          ( stage t ~approval_epoch attempt
+          , Publication.revision attempt
+          , Some (Publication.key attempt) ))
     in
     Option.map observed ~f:(fun (stage, revision, original_key) ->
       { View.stage
@@ -286,49 +290,31 @@ let resume t ~current =
         result))
 ;;
 
-let observe_binding t binding testing lease retirement =
-  let module S = Testing in
-  let receive () =
-    let rec loop () =
-      match C.next_owned_notification lease with
-      | Ok (Some envelope) ->
-        (match S.notify testing ~connection:binding.connection envelope with
-         | Ok () -> loop ()
-         | Error _ -> ())
-      | Ok None | Error _ -> ()
-    in
-    Exn.protect
-      ~finally:(fun () ->
-        C.release_notifications lease;
-        S.disconnected testing ~connection:binding.connection)
-      ~f:loop
-  in
-  Eio.Switch.run (fun sw ->
-    Eio.Fiber.fork_daemon ~sw (fun () ->
-      receive ();
-      `Stop_daemon);
-    Eio.Fiber.fork_daemon ~sw (fun () ->
-      S.run_observer testing ~clock:t.clock;
-      `Stop_daemon);
-    Eio.Fiber.fork_daemon ~sw (fun () ->
-      let rec consume snapshot =
-        S.await_after testing snapshot;
-        Scope.Expert.enqueue t.scope t.changed;
-        consume (S.snapshot testing)
-      in
-      consume (S.snapshot testing));
-    Eio.Promise.await retirement);
-  Ok ()
+let can_open_published t ~approval_epoch =
+  (not t.busy)
+  && Option.exists t.attempt ~f:(fun attempt ->
+    match Publication.state attempt with
+    | Observed (Published receipt) when not (ready ~approval_epoch t receipt) ->
+      Option.for_all t.ready ~f:(fun binding ->
+        Option.for_all binding.testing ~f:(fun testing ->
+          let snapshot = Testing.snapshot testing in
+          (not (Testing.Snapshot.online snapshot))
+          || (Int.equal binding.approval_epoch approval_epoch
+              && (not (B.Receipt.equal binding.receipt receipt))
+              && not
+                   (Testing.Activity.blocks_submission
+                      (Testing.Snapshot.activity snapshot)))))
+    | _ -> false)
 ;;
 
-let open_published t ~current =
+let open_published t ~approval_epoch ~current =
   match t.attempt with
   | Some attempt ->
     (match Publication.state attempt with
-     | Observed (Published receipt) when not (ready t receipt) ->
+     | Observed (Published receipt) when not (ready ~approval_epoch t receipt) ->
        Effect.of_thunk (fun () ->
          let current () = current () && Option.exists t.attempt ~f:(phys_equal attempt) in
-         if (not t.busy) && current ()
+         if can_open_published t ~approval_epoch && current ()
          then (
            t.busy <- true;
            t.changed ();
@@ -341,49 +327,81 @@ let open_published t ~current =
                  let authorize = authorize t current in
                  let%bind () = authorize () in
                  fresh t ~f:(fun connection ->
-                   let testing = Result.ok (Testing.create connection) in
-                   let%bind run =
-                     Publication.open_published
-                       attempt
-                       ~connection
-                       ~testing
-                       ~expected:receipt
-                       ~authorize
+                   let previous =
+                     Option.bind t.ready ~f:(fun binding ->
+                       Option.filter binding.testing ~f:(fun testing ->
+                         B.Receipt.equal binding.receipt receipt
+                         && not (Testing.Snapshot.online (Testing.snapshot testing))))
+                   in
+                   (* Reconnect only after the old physical observer has joined
+                      and only for the same reviewed immutable receipt. *)
+                   let testing =
+                     match previous with
+                     | None -> Result.ok (Testing.create connection)
+                     | Some testing ->
+                       Testing.reconnect testing ~connection
+                       |> Result.map ~f:(fun () -> testing)
+                       |> Result.ok
                    in
                    Exn.protect
                      ~finally:(fun () ->
-                       Eio.Cancel.protect (fun () ->
-                         ignore (Run.close run : (unit, P.Error.t) result)))
+                       Option.iter testing ~f:(fun testing ->
+                         Testing.disconnected testing ~connection))
                      ~f:(fun () ->
-                       let%bind () = authorize () in
-                       let%bind lease =
-                         Option.value_map testing ~default:(Ok None) ~f:(fun _ ->
-                           Result.map (C.claim_notifications connection) ~f:Option.some)
+                       let%bind run =
+                         Publication.open_published
+                           attempt
+                           ~connection
+                           ~testing
+                           ~expected:receipt
+                           ~authorize
                        in
-                       let retirement, retire = Eio.Promise.create () in
-                       let binding = { receipt; connection; testing; run; retire } in
-                       let queued =
-                         Scope.Expert.try_enqueue t.scope (fun () ->
-                           if current ()
+                       Exn.protect
+                         ~finally:(fun () ->
+                           Eio.Cancel.protect (fun () ->
+                             ignore (Run.close run : (unit, P.Error.t) result)))
+                         ~f:(fun () ->
+                           let%bind () = authorize () in
+                           let%bind lease =
+                             Option.value_map testing ~default:(Ok None) ~f:(fun _ ->
+                               Result.map
+                                 (C.claim_notifications connection)
+                                 ~f:Option.some)
+                           in
+                           let retirement, retire = Eio.Promise.create () in
+                           let binding =
+                             { receipt; approval_epoch; connection; testing; run; retire }
+                           in
+                           let queued =
+                             Scope.Expert.try_enqueue t.scope (fun () ->
+                               if current ()
+                               then (
+                                 Option.iter t.ready ~f:(fun previous ->
+                                   ignore
+                                     (Eio.Promise.try_resolve previous.retire () : bool));
+                                 t.ready <- Some binding;
+                                 committed := true;
+                                 finish t (Ok ()))
+                               else Eio.Promise.resolve retire ())
+                           in
+                           if queued
                            then (
-                             Option.iter t.ready ~f:(fun previous ->
-                               Eio.Promise.resolve previous.retire ());
-                             t.ready <- Some binding;
-                             committed := true;
-                             finish t (Ok ()))
-                           else Eio.Promise.resolve retire ())
-                       in
-                       if queued
-                       then (
-                         match testing, lease with
-                         | Some testing, Some lease ->
-                           observe_binding t binding testing lease retirement
-                         | _ ->
-                           Eio.Promise.await retirement;
-                           Ok ())
-                       else (
-                         Option.iter lease ~f:C.release_notifications;
-                         Error interrupted))))
+                             match testing, lease with
+                             | Some testing, Some lease ->
+                               Studio_testing_observer.run
+                                 testing
+                                 ~connection
+                                 ~lease
+                                 ~clock:t.clock
+                                 ~changed:(fun () ->
+                                   Scope.Expert.enqueue t.scope t.changed)
+                                 ~until:retirement
+                             | _ ->
+                               Eio.Promise.await retirement;
+                               Ok ())
+                           else (
+                             Option.iter lease ~f:C.release_notifications;
+                             Error interrupted)))))
                ~on_result:(fun result ->
                  Effect.of_thunk (fun () ->
                    if not !committed
@@ -427,8 +445,13 @@ let connection_available t =
   || ((not t.original_interrupted) && Option.is_some (C.initialization t.original))
 ;;
 
-let verified t =
-  Option.map t.ready ~f:(fun binding ->
+let binding t ~approval_epoch =
+  Option.filter t.ready ~f:(fun binding ->
+    Int.equal approval_epoch binding.approval_epoch)
+;;
+
+let verified t ~approval_epoch =
+  Option.map (binding t ~approval_epoch) ~f:(fun binding ->
     let label, can_check =
       Option.value_map
         binding.testing
@@ -439,8 +462,16 @@ let verified t =
     { summary = Run.summary binding.run; can_check = (not t.busy) && can_check; label })
 ;;
 
-let check_verified t ~current =
-  match t.ready with
+let testing t ~approval_epoch =
+  let open Option.Let_syntax in
+  let%bind binding = binding t ~approval_epoch in
+  let%bind testing = binding.testing in
+  let%map () = Option.some_if (Testing.Snapshot.online (Testing.snapshot testing)) () in
+  binding.connection, testing, binding.run
+;;
+
+let check_verified t ~approval_epoch ~current =
+  match binding t ~approval_epoch with
   | None | Some { testing = None; _ } -> Effect.Ignore
   | Some ({ testing = Some testing; _ } as binding) ->
     let current () = current () && Option.exists t.ready ~f:(phys_equal binding) in
@@ -451,6 +482,12 @@ let check_verified t ~current =
       ~f:(fun authorize ->
         Result.bind (authorize ()) ~f:(fun () ->
           Testing.submit testing ~capture:binding.run Check))
+;;
+
+let retire_testing t =
+  Option.iter t.ready ~f:(fun binding ->
+    if Option.is_some binding.testing
+    then ignore (Eio.Promise.try_resolve binding.retire () : bool))
 ;;
 
 let dismiss t =

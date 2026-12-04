@@ -8,7 +8,6 @@ module Service = Analysis.Service
 module A = Agent_protocol.Authoring
 module Position = Chatml_editor_position
 module Locations = Studio_analysis_backend.Analysis_locations
-module Dock = Studio_testing_native.Developer_dock
 
 let px = Length.px_exn
 let pc = Length.percent_exn
@@ -332,7 +331,7 @@ let describe state ~actions ~compact resources =
          (prefix ^ fidelity ^ detail ^ highlight_note))
 ;;
 
-let render state ~actions ~expanded ~toggle ~width ~window_height resources =
+let body state ~actions ~width resources =
   let compact = Float.(width <= 510.) in
   let presentation = describe state ~actions ~compact resources in
   let inset = if compact then 10. else 14. in
@@ -402,15 +401,5 @@ let render state ~actions ~expanded ~toggle ~width ~window_height resources =
           rows
       ]
   in
-  Dock.render_with_count
-    ~problems_count:presentation.count
-    ~selected:Problems
-    ~expanded
-    ~width
-    ~window_height
-    ~available:(Dock.Panel.equal Problems)
-    ~content
-    ~resources
-    ~on_select:(fun _ -> if expanded then Bonsai.Effect.Ignore else toggle ())
-    ~on_toggle:toggle
+  presentation.count, content
 ;;

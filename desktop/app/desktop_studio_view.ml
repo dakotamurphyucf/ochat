@@ -11,6 +11,7 @@ module View = Gpuio.View
 module Cont = Bonsai.Cont
 module Effect = Bonsai.Effect
 module Var = Cont.Expert.Var
+module Dock = Studio_testing_native.Developer_dock
 
 let px = Length.px_exn
 let pc = Length.percent_exn
@@ -24,6 +25,11 @@ type panes =
   ; overlay : Pane.t option
   ; restored : (Pane.t * int) option
   ; generation : int
+  }
+
+type dock =
+  { panel : Dock.Panel.t
+  ; expanded : bool
   }
 
 let runtime_selector studio (view : Studio.view) =
@@ -71,7 +77,8 @@ let render
       ~files
       ~choose_folder
       ~origin
-      ~problems
+      ~force_dock
+      ~developer_panel
       ~assistance
       ~assistance_message
       ~assistance_popover
@@ -163,8 +170,11 @@ let render
   let editor_width = width -. explorer_width -. inspector_width in
   let window_height = Workbench.Layout.height context.layout in
   let developer_dock =
-    Option.some_if (source_visible && Option.is_some (Docs.current docs)) ()
-    |> Option.map ~f:(fun () -> problems ~width:editor_width ~window_height resources)
+    Option.some_if
+      (force_dock || (source_visible && Option.is_some (Docs.current docs)))
+      ()
+    |> Option.map ~f:(fun () ->
+      developer_panel ~width:editor_width ~window_height resources)
   in
   let inline =
     (if explorer_inline then [ pane Pane.Explorer ~overlaid:false ] else [])
@@ -204,13 +214,21 @@ let render
     | None, None, None, None -> "No working copy selected"
   in
   let file_actions, file_commands = files.Studio_file_view.controls ~compact in
+  let testing =
+    Desktop_theme.button
+      ~compact
+      ~kind:Primary_button
+      ~label:"Run & test"
+      ~on_press:(fun () -> Studio.open_testing studio)
+      ()
+  in
   let header =
     Studio_header.render
       resources
       ~width
       ~title_detail
       ~runtime_selector:(runtime_selector studio view)
-      ~file_actions
+      ~file_actions:(file_actions @ [ testing ])
       ~open_working_copy:(Option.some_if (not compact_local) open_copy)
       ~origin
       ~origin_note:(if compact_local then None else origin_note)
@@ -257,7 +275,29 @@ let component studio ~window ~clock ~files graph =
     ~equal:phys_equal
     ~callback:(Cont.return (fun _ -> Studio_editor_assistance.dismiss_popover assistance))
     graph;
-  let expanded = Var.create false in
+  let dock = Var.create { panel = Dock.Panel.Problems; expanded = false } in
+  let testing = Studio_testing_view.component studio ~window graph in
+  let select_panel testing panel =
+    Effect.Many
+      [ Studio_editor_assistance.dismiss_popover assistance
+      ; Studio_testing_view.close_review testing
+      ; Effect.of_thunk (fun () -> Var.set dock { panel; expanded = true })
+      ]
+  in
+  let on_open_testing =
+    let%arr testing = testing in
+    fun request ->
+      Effect.bind
+        (Effect.of_thunk (fun () -> Studio.take_testing_request studio request))
+        ~f:(function
+          | true -> select_panel testing Testing
+          | false -> Effect.Ignore)
+  in
+  Cont.Edge.on_change
+    (Studio.testing_requests studio)
+    ~equal:Int.equal
+    ~callback:on_open_testing
+    graph;
   let input =
     let%arr _sources = Studio.changes studio
     and _documents = Docs.changes docs in
@@ -299,7 +339,8 @@ let component studio ~window ~clock ~files graph =
   and state = state
   and assistance_message = Studio_editor_assistance.message assistance
   and assistance_popover = Studio_editor_assistance.popover assistance
-  and shown_problems = Var.value expanded
+  and testing = testing
+  and shown_dock = Var.value dock
   and _sources = Studio.changes studio
   and _documents = Docs.changes docs in
   fun ~origin context resources ->
@@ -314,19 +355,49 @@ let component studio ~window ~clock ~files graph =
       ~assistance
       ~assistance_message
       ~assistance_popover
-      ~problems:(fun ~width ~window_height resources ->
+      ~force_dock:(Dock.Panel.equal shown_dock.panel Testing)
+      ~developer_panel:(fun ~width ~window_height resources ->
         let actions =
           Studio_problem_actions.create analysis ~documents:docs ~window ~clock ~editors
         in
-        Studio_problems_status.render
-          state
-          ~actions
-          ~expanded:shown_problems
-          ~toggle:(fun () ->
-            Effect.of_thunk (fun () -> Var.set expanded (not (Var.get expanded))))
+        let problems_count, problems =
+          Studio_problems_status.body state ~actions ~width resources
+        in
+        let content =
+          match shown_dock.panel with
+          | Testing ->
+            let visible () =
+              let current = Var.get dock in
+              current.expanded && Dock.Panel.equal current.panel Testing
+            in
+            View.focus_scope
+              ~key:(key "studio-testing-dock-focus")
+              ~config:(Focus_scope.create ~auto_focus:true ~restore_focus:true ())
+              [ Studio_testing_view.render testing ~width ~visible resources ]
+          | Problems | Traces | Repl -> problems
+        in
+        Dock.render_with_count
+          ~problems_count
+          ~selected:shown_dock.panel
+          ~expanded:shown_dock.expanded
           ~width
           ~window_height
-          resources)
+          ~available:(function
+            | Problems | Testing -> true
+            | Traces | Repl -> false)
+          ~content
+          ~resources
+          ~on_select:(function
+            | Testing -> Studio.open_testing studio
+            | panel -> select_panel testing panel)
+          ~on_toggle:(fun () ->
+            Effect.Many
+              [ Studio_editor_assistance.dismiss_popover assistance
+              ; Studio_testing_view.close_review testing
+              ; Effect.of_thunk (fun () ->
+                  let current = Var.get dock in
+                  Var.set dock { current with expanded = not current.expanded })
+              ]))
       context
       resources
 ;;

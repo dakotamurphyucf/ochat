@@ -21,6 +21,16 @@ type t
 
 val create : Gpuio_eio.App.t -> env:Eio_unix.Stdenv.base -> t
 val changes : t -> int Bonsai.Cont.t
+
+(** Present Testing on the next Studio render. This does not start execution
+    and can be paired with ordinary navigation into Studio. *)
+val open_testing : t -> unit Bonsai.Effect.t
+
+val testing_requests : t -> int Bonsai.Cont.t
+
+(** Consume the current explicit Testing request once, even if the view is remounted. *)
+val take_testing_request : t -> int -> bool
+
 val runtime_status : t -> string
 val documents : t -> Documents.t
 val visit_generation : t -> int
@@ -172,6 +182,21 @@ val open_published : t -> unit Bonsai.Effect.t
 val dismiss_publication : t -> unit Bonsai.Effect.t
 val verified_bundle : t -> Studio_publication_owner.verified option
 val check_verified_bundle : t -> unit Bonsai.Effect.t
+
+type testing_setup = private
+  { roots : Read.Root.t list
+  ; selected_root : Read.Root.t option
+  ; saved_copy : int option
+  ; can_prepare : bool
+  ; can_reconnect : bool
+  ; can_open_published : bool
+  ; notice : string option
+  }
+
+val testing_setup : t -> testing_setup
+val testing_access : t -> (Studio_testing_dock.Access.t, string) result
+val choose_testing_root : t -> Read.Root.t -> unit Bonsai.Effect.t
+val reconnect_testing : t -> unit Bonsai.Effect.t
 
 val open_captured
   :  t

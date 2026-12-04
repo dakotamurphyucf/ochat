@@ -25,6 +25,8 @@ module Admission : sig
   (** The owning app supplies actual deterministic fixture inputs and, where
       applicable, actual Host-authorized Live admission coordinates. *)
   val plan : t -> Mode.t -> (Run_capture.t * Service.Plan.t) option
+
+  val equal : t -> t -> bool
 end
 
 type t
@@ -34,6 +36,10 @@ module Review : sig
 
   val capture : t -> Run_capture.Summary.t
   val draft_edits_excluded : t -> bool
+
+  val live_target
+    :  t
+    -> Agent_protocol.Id.Prompt_definition.t * Agent_protocol.Id.Workspace_definition.t
 end
 
 module Submission : sig
@@ -60,6 +66,7 @@ type command =
   | Show_receipt of Service.Receipt_link.t
 
 val create : Service.Snapshot.t -> t
+val create_unavailable : string -> t
 val select_capture : t -> Admission.t -> t
 val refresh : t -> Service.Snapshot.t -> t
 val mode : t -> Mode.t

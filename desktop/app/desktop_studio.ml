@@ -11,6 +11,8 @@ module Var = Cont.Expert.Var
 module Effect = Bonsai.Effect
 module P = Agent_protocol
 module Testing = Studio_testing.Testing_service
+module Testing_access = Studio_testing_dock.Access
+module Testing_open = Studio_testing_dock.Open_request
 module Run = Studio_testing.Run_capture
 module Copy = Studio_remote_working_copy.Remote_working_copy
 module Publication = Studio_publication_owner
@@ -78,6 +80,10 @@ type host =
   { endpoint : Endpoint.t
   ; scope : Scope.t
   ; mutable connection : connection
+  ; mutable testing : Testing.t option
+  ; mutable testing_epoch : int option
+  ; mutable retire_connection : unit Eio.Promise.u option
+  ; mutable reconnect_requested : bool
   ; mutable copies : copy list
   ; mutable copy : copy option
   ; mutable busy : bool
@@ -107,6 +113,7 @@ type t =
   ; analysis : Studio_analysis.t
   ; local : Local.t
   ; changes : int Var.t
+  ; testing_requests : Testing_open.t
   ; mutable route : Route.t
   ; mutable visit_generation : int
   ; imports : (int, imported) Hashtbl.t
@@ -132,6 +139,7 @@ let create app ~env =
   ; analysis = Studio_analysis.create app ~clock:env#mono_clock
   ; local
   ; changes
+  ; testing_requests = Testing_open.create ()
   ; route = Library
   ; visit_generation = 0
   ; imports = Int.Table.create ()
@@ -155,20 +163,24 @@ let can_capture t = Local.can_capture t.local
 let capture_saved t = Local.capture_saved t.local
 let changes t = Var.value t.changes
 let publish t = Var.set t.changes (Var.get t.changes + 1)
+let testing_requests t = Testing_open.changes t.testing_requests
+let open_testing t = Effect.of_thunk (fun () -> Testing_open.issue t.testing_requests)
+let take_testing_request t = Testing_open.take t.testing_requests
 
 let route_active = function
   | Route.Studio _ -> true
   | Library | Runtime_hosts | Conversation _ | Selected_conversation _ -> false
 ;;
 
-let selected t =
-  if route_active t.route && not (Local.active t.local)
+let testing_host t =
+  if route_active t.route
   then
     Option.filter t.active ~f:(fun host ->
       (not host.suspended) && host.endpoint.current ())
   else None
 ;;
 
+let selected t = if Local.active t.local then None else testing_host t
 let current t host = Option.exists (selected t) ~f:(phys_equal host)
 let analysis t = t.analysis
 
@@ -252,6 +264,101 @@ let member_read_failed error =
   | _ -> read_failed error
 ;;
 
+let rec connect_host t host =
+  let module Connection = Agent_client.Connection in
+  let { endpoint; scope; _ } = host in
+  let approval_epoch = host.approval_epoch in
+  host.connection <- Connecting;
+  let outcome =
+    Scope.start
+      scope
+      ~f:(fun () ->
+        let open Result.Let_syntax in
+        let%bind () = Runtime.verify endpoint.runtime in
+        let%bind connection, _ =
+          Runtime.connect_studio endpoint.runtime
+          |> Result.map_error ~f:(function
+              | Unavailable error | Authority_changed error -> error)
+        in
+        Exn.protect
+          ~finally:(fun () -> Eio.Cancel.protect (fun () -> Connection.close connection))
+          ~f:(fun () ->
+            let%bind client = Sources.create connection in
+            let%bind roots = Sources.roots client in
+            let%bind () = Runtime.verify endpoint.runtime in
+            let testing =
+              match
+                Option.filter host.testing ~f:(fun testing ->
+                  not (Testing.Snapshot.online (Testing.snapshot testing)))
+              with
+              | None -> Testing.create connection |> Result.ok
+              | Some testing ->
+                Testing.reconnect testing ~connection
+                |> Result.map ~f:(fun () -> testing)
+                |> Result.ok
+            in
+            Exn.protect
+              ~finally:(fun () ->
+                Option.iter testing ~f:(fun testing ->
+                  Testing.disconnected testing ~connection))
+              ~f:(fun () ->
+                let%bind lease =
+                  Option.value_map testing ~default:(Ok None) ~f:(fun _ ->
+                    Result.map (Connection.claim_notifications connection) ~f:Option.some)
+                in
+                let stop, retire = Eio.Promise.create () in
+                let published =
+                  Scope.Expert.try_enqueue scope (fun () ->
+                    if
+                      endpoint.current ()
+                      && (not host.suspended)
+                      && Int.equal host.approval_epoch approval_epoch
+                    then (
+                      host.testing <- Option.first_some testing host.testing;
+                      host.testing_epoch
+                      <- Option.map testing ~f:(fun _ -> approval_epoch);
+                      host.retire_connection <- Some retire;
+                      host.connection <- Ready (connection, client, roots, testing);
+                      publish t)
+                    else Eio.Promise.resolve retire ())
+                in
+                if published
+                then (
+                  match testing, lease with
+                  | Some testing, Some lease ->
+                    Studio_testing_observer.run
+                      testing
+                      ~connection
+                      ~lease
+                      ~clock:t.clock
+                      ~changed:(fun () ->
+                        Scope.Expert.enqueue scope (fun () -> publish t))
+                      ~until:stop
+                  | _ ->
+                    Eio.Promise.await stop;
+                    Ok ())
+                else (
+                  Option.iter lease ~f:Connection.release_notifications;
+                  Ok ()))))
+      ~on_result:(fun outcome ->
+        Effect.of_thunk (fun () ->
+          let issue =
+            match outcome with
+            | Ok (Error error) -> read_failed error
+            | _ -> "The runtime's Studio connection is unavailable."
+          in
+          host.retire_connection <- None;
+          if host.reconnect_requested && endpoint.current () && not host.suspended
+          then (
+            host.reconnect_requested <- false;
+            connect_host t host)
+          else host.connection <- Unavailable issue;
+          publish t))
+  in
+  if Result.is_error outcome
+  then host.connection <- Unavailable "The Studio connection could not be started."
+;;
+
 let start_host t endpoint =
   let scope = Scope.child (App.scope t.app) ~name:"Studio authoring host" in
   Option.map (Result.ok scope) ~f:(fun scope ->
@@ -259,6 +366,10 @@ let start_host t endpoint =
       { endpoint
       ; scope
       ; connection = Connecting
+      ; testing = None
+      ; testing_epoch = None
+      ; retire_connection = None
+      ; reconnect_requested = false
       ; copies = []
       ; copy = None
       ; busy = false
@@ -268,44 +379,7 @@ let start_host t endpoint =
       }
     in
     t.hosts <- host :: t.hosts;
-    let outcome =
-      Scope.start
-        scope
-        ~f:(fun () ->
-          let open Result.Let_syntax in
-          let%bind () = Runtime.verify endpoint.runtime in
-          let%bind connection, _ =
-            Runtime.connect_studio endpoint.runtime
-            |> Result.map_error ~f:(function
-                | Unavailable error | Authority_changed error -> error)
-          in
-          Exn.protect
-            ~finally:(fun () ->
-              Eio.Cancel.protect (fun () -> Agent_client.Connection.close connection))
-            ~f:(fun () ->
-              let%bind client = Sources.create connection in
-              let%bind roots = Sources.roots client in
-              let testing = Testing.create connection |> Result.ok in
-              let%bind () = Runtime.verify endpoint.runtime in
-              Scope.Expert.enqueue scope (fun () ->
-                if endpoint.current ()
-                then (
-                  host.connection <- Ready (connection, client, roots, testing);
-                  publish t));
-              let stop, _ = Eio.Promise.create () in
-              Eio.Promise.await stop))
-        ~on_result:(fun outcome ->
-          Effect.of_thunk (fun () ->
-            let issue =
-              match outcome with
-              | Ok (Error error) -> read_failed error
-              | _ -> "The runtime's Studio connection is unavailable."
-            in
-            host.connection <- Unavailable issue;
-            publish t))
-    in
-    if Result.is_error outcome
-    then host.connection <- Unavailable "The Studio connection could not be started.";
+    connect_host t host;
     host)
 ;;
 
@@ -328,7 +402,14 @@ let suspend_borrowed t =
     if host.endpoint.borrowed && not host.suspended
     then (
       host.suspended <- true;
-      host.approval_epoch <- host.approval_epoch + 1));
+      host.approval_epoch <- host.approval_epoch + 1;
+      (match host.connection with
+       | Ready (_, _, _, Some _) ->
+         Option.iter host.retire_connection ~f:(fun retire ->
+           ignore (Eio.Promise.try_resolve retire () : bool))
+       | Ready (_, _, _, None) | Connecting | Unavailable _ -> ());
+      Hashtbl.iter t.imports ~f:(fun source ->
+        if phys_equal source.host host then Publication.retire_testing source.publication)));
   if
     (not (Local.active t.local)) && Option.exists t.active ~f:(fun host -> host.suspended)
   then Documents.select_copy t.documents None;
@@ -505,14 +586,24 @@ let select_endpoint t endpoint =
       publish t))
 ;;
 
+let reconnect_host t host =
+  (* Root IDs and authoring captures belong to the retired physical lease. *)
+  host.copies <- [];
+  host.copy <- None;
+  if not (Local.active t.local) then Documents.select_copy t.documents None;
+  (match host.retire_connection with
+   | Some retire ->
+     host.reconnect_requested <- true;
+     host.connection <- Connecting;
+     ignore (Eio.Promise.try_resolve retire () : bool)
+   | None -> connect_host t host);
+  publish t
+;;
+
 let retry t =
   Effect.of_thunk (fun () ->
     match selected t with
-    | Some ({ connection = Unavailable _; _ } as host) ->
-      Scope.cancel host.scope;
-      t.hosts <- List.filter t.hosts ~f:(fun other -> not (phys_equal host other));
-      extend_current_host t (Some host.endpoint);
-      publish t
+    | Some ({ connection = Unavailable _; _ } as host) -> reconnect_host t host
     | Some _ | None -> ())
 ;;
 
@@ -536,6 +627,19 @@ let with_copy t f =
 ;;
 
 let is_copy t host copy = current t host && Option.exists host.copy ~f:(phys_equal copy)
+let testing_selected t host = Option.exists (testing_host t) ~f:(phys_equal host)
+
+let with_testing_host t f =
+  Effect.bind
+    (Effect.of_thunk (fun () ->
+       Option.bind (testing_host t) ~f:(fun host ->
+         match host.connection with
+         | Ready (_, client, roots, _) when not host.busy -> Some (host, client, roots)
+         | Ready _ | Connecting | Unavailable _ -> None)))
+    ~f:(function
+      | Some (host, client, roots) -> f host client roots
+      | None -> Effect.Ignore)
+;;
 
 let may_mount host copy () =
   (not host.suspended)
@@ -547,7 +651,15 @@ let retire_later host retire =
   Scope.start host.scope ~f:retire ~on_result:(fun _ -> Effect.Ignore) |> ignore
 ;;
 
-let run ?(describe_error = read_failed) ?discard t (host : host) ~f ~on_ok =
+let run
+      ?(describe_error = read_failed)
+      ?discard
+      ?(selected = current)
+      t
+      (host : host)
+      ~f
+      ~on_ok
+  =
   Effect.of_thunk (fun () ->
     let approval_epoch = host.approval_epoch in
     let authorized () =
@@ -565,7 +677,7 @@ let run ?(describe_error = read_failed) ?discard t (host : host) ~f ~on_ok =
         ~f:(fun () ->
           let open Result.Let_syntax in
           let%bind () = Runtime.verify host.endpoint.runtime in
-          if not (current t host)
+          if not (selected t host)
           then Error (studio_unavailable "The selected runtime changed.")
           else (
             let%bind result = f () in
@@ -605,18 +717,18 @@ let run ?(describe_error = read_failed) ?discard t (host : host) ~f ~on_ok =
 
 let root_equal (a : Read.Root.t) (b : Read.Root.t) = P.Id.Authoring_root.equal a.id b.id
 
-let open_root t root =
-  with_selected t (fun host client roots ->
+let choose_root t root ~with_host ~selected =
+  with_host t (fun host client roots ->
     if not (List.exists roots ~f:(root_equal root))
     then Effect.Ignore
     else (
       match List.find host.copies ~f:(fun copy -> root_equal copy.root root) with
       | Some copy ->
         Effect.of_thunk (fun () ->
-          if current t host
+          if selected t host
           then (
             host.copy <- Some copy;
-            Documents.select_copy t.documents (Some copy.id);
+            if current t host then Documents.select_copy t.documents (Some copy.id);
             publish t))
       | None when List.length host.copies >= 8 ->
         Effect.of_thunk (fun () ->
@@ -624,6 +736,7 @@ let open_root t root =
           publish t)
       | None ->
         run
+          ~selected
           t
           host
           ~f:(fun () -> Sources.list_members client ~root ~directory:None)
@@ -642,6 +755,12 @@ let open_root t root =
               host.copy <- Some copy;
               if current t host then Documents.select_copy t.documents (Some copy.id);
               publish t))))
+;;
+
+let open_root t root = choose_root t root ~with_host:with_selected ~selected:current
+
+let choose_testing_root t root =
+  choose_root t root ~with_host:with_testing_host ~selected:testing_selected
 ;;
 
 let browse_host t directory =
@@ -1045,8 +1164,9 @@ let publication_view t =
   Option.bind (current_import t) ~f:(fun (_, source) ->
     if source_available t source
     then
-      Option.map (Publication.view source.publication) ~f:(fun view ->
-        Endpoint.name source.host.endpoint, view)
+      Option.map
+        (Publication.view source.publication ~approval_epoch:source.host.approval_epoch)
+        ~f:(fun view -> Endpoint.name source.host.endpoint, view)
     else None)
 ;;
 
@@ -1059,38 +1179,70 @@ let publication_action t run =
   | None -> Effect.Ignore
   | Some (id, source) ->
     let visit = t.visit_generation in
-    let current () = same_import t ~id ~source ~visit in
-    if current () then run source.publication ~current else Effect.Ignore
+    let approval_epoch = source.host.approval_epoch in
+    let current () =
+      same_import t ~id ~source ~visit
+      && Int.equal approval_epoch source.host.approval_epoch
+    in
+    if current () then run source.publication ~approval_epoch ~current else Effect.Ignore
 ;;
 
-let check_publication t = publication_action t Publication.check
-let resume_publication t = publication_action t Publication.resume
+let check_publication t =
+  publication_action t (fun owner ~approval_epoch:_ -> Publication.check owner)
+;;
+
+let resume_publication t =
+  publication_action t (fun owner ~approval_epoch:_ -> Publication.resume owner)
+;;
+
 let open_published t = publication_action t Publication.open_published
 
 let dismiss_publication t =
-  publication_action t (fun owner ~current:_ -> Publication.dismiss owner)
+  publication_action t (fun owner ~approval_epoch:_ ~current:_ ->
+    Publication.dismiss owner)
 ;;
 
 let verified_bundle t =
   Option.bind (current_import t) ~f:(fun (_, source) ->
-    if source_available t source then Publication.verified source.publication else None)
+    if source_available t source
+    then
+      Publication.verified source.publication ~approval_epoch:source.host.approval_epoch
+    else None)
 ;;
 
 let check_verified_bundle t = publication_action t Publication.check_verified
 
+let saved_prepared t (host : host) (copy : copy) =
+  Option.filter copy.prepared ~f:(fun prepared ->
+    Int.equal host.approval_epoch prepared.approval_epoch
+    && Option.exists
+         (Local.saved_project t.local prepared.saved_id)
+         ~f:(phys_equal prepared.saved)
+    && Option.for_all (Local.view t.local).active ~f:(fun (_, id) ->
+      Int.equal id prepared.saved_id))
+;;
+
 let prepare_saved t id =
-  with_copy t (fun host _ copy ->
-    match host.connection, Local.saved_project t.local id with
-    | Ready (_, _, _, Some testing), Some saved when Studio_saved_project.has_entry saved
-      ->
+  with_testing_host t (fun host _ _ ->
+    match host.connection, host.copy, Local.saved_project t.local id with
+    | Ready (connection, _, _, Some testing), Some copy, Some saved
+      when Studio_saved_project.has_entry saved
+           && Option.equal Int.equal host.testing_epoch (Some host.approval_epoch) ->
       let retire capture = ignore (Run.close capture : (unit, P.Error.t) result) in
       let approval_epoch = host.approval_epoch in
       let still_selected () =
-        is_copy t host copy
+        testing_selected t host
+        && (match host.connection with
+            | Ready (current, _, _, _) -> phys_equal connection current
+            | Connecting | Unavailable _ -> false)
+        && Option.exists host.copy ~f:(phys_equal copy)
+        && Option.for_all (Local.view t.local).active ~f:(fun (_, selected) ->
+          Int.equal id selected)
         && Int.equal host.approval_epoch approval_epoch
         && Option.exists (Local.saved_project t.local id) ~f:(phys_equal saved)
       in
       run
+        ~selected:testing_selected
         ~describe_error:(fun error ->
           match error.P.Error.code with
           | Conflict ->
@@ -1108,12 +1260,168 @@ let prepare_saved t id =
             if still_selected ()
             then (
               Option.iter copy.prepared ~f:(fun previous ->
-                retire_later host (fun () -> retire previous.run));
+                retire_later host (fun () ->
+                  Studio_saved_project.retire_capture testing previous.run));
               copy.prepared
               <- Some { saved_id = id; saved; run = capture; approval_epoch };
               publish t)
             else retire_later host (fun () -> retire capture)))
     | _ -> Effect.Ignore)
+;;
+
+type testing_setup =
+  { roots : Read.Root.t list
+  ; selected_root : Read.Root.t option
+  ; saved_copy : int option
+  ; can_prepare : bool
+  ; can_reconnect : bool
+  ; can_open_published : bool
+  ; notice : string option
+  }
+
+let testing_setup t =
+  let saved_copy =
+    Option.bind (Local.view t.local).active ~f:(fun (_, id) ->
+      Option.bind (Local.saved_project t.local id) ~f:(fun saved ->
+        Option.some_if (Studio_saved_project.has_entry saved) id))
+  in
+  match testing_host t with
+  | Some host when Option.is_none (current_import t) ->
+    let roots, can_prepare, can_reconnect =
+      match host.connection with
+      | Ready (_, _, roots, Some testing)
+        when Option.equal Int.equal host.testing_epoch (Some host.approval_epoch) ->
+        roots, Studio_saved_project.can_prepare testing && not host.busy, false
+      | Unavailable _ | Ready (_, _, _, Some _) -> [], false, true
+      | Connecting | Ready (_, _, _, None) -> [], false, false
+    in
+    { roots
+    ; selected_root = Option.map host.copy ~f:(fun copy -> copy.root)
+    ; saved_copy
+    ; can_prepare
+    ; can_reconnect
+    ; can_open_published = false
+    ; notice = host.message
+    }
+  | Some _ | None ->
+    { roots = []
+    ; selected_root = None
+    ; saved_copy = None
+    ; can_prepare = false
+    ; can_reconnect = false
+    ; can_open_published =
+        Option.exists (current_import t) ~f:(fun (_, source) ->
+          source_available t source
+          && Publication.can_open_published
+               source.publication
+               ~approval_epoch:source.host.approval_epoch)
+    ; notice = None
+    }
+;;
+
+let reconnect_testing t =
+  Effect.of_thunk (fun () ->
+    if (testing_setup t).can_reconnect
+    then Option.iter (testing_host t) ~f:(reconnect_host t))
+;;
+
+let testing_access t =
+  let private_error = "The selected runtime has no current Studio authorization." in
+  let dirty =
+    List.exists (Documents.tabs t.documents) ~f:(fun tab ->
+      not (Gpuio.Editor_document.Status.equal (Documents.Tab.status tab) Clean))
+  in
+  let visit = t.visit_generation in
+  let build host connection service capture ~capture_reason ~current ~verify_capture =
+    let epoch = host.approval_epoch in
+    let current () =
+      Int.equal visit t.visit_generation
+      && Int.equal epoch host.approval_epoch
+      && (not host.suspended)
+      && host.endpoint.current ()
+      && current ()
+    in
+    Ok
+      { Testing_access.scope = host.scope
+      ; connection
+      ; service
+      ; host_name = Endpoint.name host.endpoint
+      ; capture
+      ; capture_reason
+      ; draft_edits_excluded = dirty
+      ; current
+      ; verify = (fun () -> Runtime.verify host.endpoint.runtime)
+      ; verify_capture
+      }
+  in
+  match current_import t with
+  | Some (id, source) ->
+    if not (source_available t source)
+    then Error private_error
+    else (
+      let approval_epoch = source.host.approval_epoch in
+      match Publication.testing source.publication ~approval_epoch with
+      | None -> Error "Open a verified published capture to test on its host."
+      | Some (connection, service, run) ->
+        let current () =
+          same_import t ~id ~source ~visit
+          && Option.exists
+               (Publication.testing source.publication ~approval_epoch)
+               ~f:(fun (next, _, selected) ->
+                 phys_equal connection next && Run.equal run selected)
+        in
+        build
+          source.host
+          connection
+          service
+          (Some run)
+          ~capture_reason:"Open a verified published capture."
+          ~current
+          ~verify_capture:(fun () -> Ok ()))
+  | None ->
+    (match testing_host t with
+     | None -> Error private_error
+     | Some ({ connection = Ready (connection, _, _, Some service); _ } as host)
+       when Option.equal Int.equal host.testing_epoch (Some host.approval_epoch)
+            && Testing.Snapshot.online (Testing.snapshot service) ->
+       let copy = host.copy in
+       let prepared = Option.bind copy ~f:(saved_prepared t host) in
+       let current () =
+         testing_selected t host
+         && (match host.connection with
+             | Ready (next, _, _, _) -> phys_equal connection next
+             | Connecting | Unavailable _ -> false)
+         && Option.equal phys_equal copy host.copy
+         && Option.equal
+              phys_equal
+              prepared
+              (Option.bind host.copy ~f:(saved_prepared t host))
+       in
+       let verify_capture () =
+         match prepared with
+         | Some prepared ->
+           Local.verify_testing_capture
+             t.local
+             ~id:prepared.saved_id
+             ~expected:prepared.saved
+           |> Result.map_error ~f:(fun message ->
+             P.Error.create Conflict ~message ~retryable:false ())
+         | None -> Error (studio_unavailable "Select a verified saved capture.")
+       in
+       build
+         host
+         connection
+         service
+         (Option.map prepared ~f:(fun prepared -> prepared.run))
+         ~capture_reason:
+           "Capture a saved Project, then verify it against the selected host root."
+         ~current
+         ~verify_capture
+     | Some { connection = Connecting; _ } -> Error "Connecting to the selected runtime…"
+     | Some { connection = Unavailable _ | Ready (_, _, _, Some _); _ } ->
+       Error "Reconnect the selected runtime to renew Testing."
+     | Some { connection = Ready (_, _, _, None); _ } ->
+       Error "The selected runtime has no authorized Testing service.")
 ;;
 
 let open_captured t source_id ~on_selected =
