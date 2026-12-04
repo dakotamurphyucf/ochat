@@ -41,7 +41,8 @@ type t =
 val equal : t -> t -> bool
 
 val with_source
-  :  t
+  :  ?script:Studio_document_scripts.selection
+  -> t
   -> current:(unit -> bool)
   -> active:member
   -> related:member list

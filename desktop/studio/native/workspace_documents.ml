@@ -33,9 +33,19 @@ let local_source ~copy observation =
   |> Or_error.ok_exn
 ;;
 
+type script_capture =
+  { owner : int
+  ; owner_guard : Value.Guard.t
+  ; script_id : string
+  ; environment : string
+  ; fingerprint : Chatml_source.Digest.t
+  }
+[@@deriving equal]
+
 type origin =
   | Working_copy
   | Captured of Expected.t
+  | Script_capture of script_capture
 [@@deriving equal]
 
 module Tab = struct
@@ -322,6 +332,9 @@ let fail t message =
 let matches_source (tab : Tab.t) ~copy ~origin source =
   Int.equal tab.copy copy
   && equal_origin tab.origin origin
+  && (match origin with
+      | Script_capture _ -> Sources.A.Source.equal tab.source source
+      | Working_copy | Captured _ -> true)
   && Chatml_source.Id.equal
        (Agent_protocol.Authoring.Source.id tab.source)
        (Agent_protocol.Authoring.Source.id source)
@@ -450,6 +463,54 @@ let open_source t ~copy ~origin ~label read ~still_current ~authorized ~on_selec
     ~still_current
     ~authorized
     ~on_selected
+;;
+
+let open_script
+      t
+      ~owner
+      ~guard
+      ~script_id
+      ~environment
+      ~fingerprint
+      ~source
+      ~contents
+      ~still_current
+      ~authorized
+  =
+  let still_current () =
+    authorized ()
+    && belongs t owner
+    && Option.exists (Tab.source_guard owner) ~f:(Value.Guard.equal guard)
+    && Option.exists (current t) ~f:(phys_equal owner)
+    && still_current ()
+  in
+  let member = Chatml_source.Id.relative_path (Sources.A.Source.id source) in
+  let backing =
+    Sources.A.Source.digest source
+    |> Chatml_source.Digest.to_hex
+    |> Value.Backing.Version.of_string
+    |> Or_error.ok_exn
+  in
+  open_document
+    t
+    ~focus_editor:true
+    ~copy:owner.copy
+    ~origin:
+      (Script_capture
+         { owner = Tab.id owner
+         ; owner_guard = guard
+         ; script_id
+         ; environment
+         ; fingerprint
+         })
+    ~label:member
+    ~source
+    ~bytes:contents
+    ~backing
+    ~local:None
+    ~still_current
+    ~authorized
+    ~on_selected:(fun () -> Effect.Ignore)
 ;;
 
 let open_local

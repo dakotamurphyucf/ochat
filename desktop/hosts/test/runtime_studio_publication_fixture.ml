@@ -14,13 +14,20 @@ let authoring_prompt =
 
 let document =
   {|<developer>é 😀 use the captured authoring sources.</developer>
-<script id="embedded" language="chatml" kind="tool" project="publication.project.json">
+<script id="embedded" language="chatml" kind="tool" project="publication.project.json"
+        environment="embedded-review">
 let decode value = value
-let main input = Task.pure(decode(input))
+let main input = Task.pure(`String(decode(Embedded.value)))
 </script>
-<script id="external" language="chatml" kind="tool" src="src/main.chatml"
-        project="publication.project.json"/>
+<script id="external" language="chatml" kind="tool" src="external-authoring.chatml"
+        project="publication.project.json" environment="external-review"/>
 |}
+;;
+
+let external_document =
+  "(* é 😀 *)\r\n\
+   let decode value = value\r\n\
+   let main input = Task.pure(`String(decode(External.value)))\r\n"
 ;;
 
 let declaration =
@@ -31,7 +38,15 @@ let dependency =
   {|{"schema_version":1,"namespace":"studio-utility","source_dirs":["src"],"default_environment":"default","environments":{"default":{"modules":{}}}}|}
 ;;
 
-let prepare env root =
+let authoring_declaration =
+  String.substr_replace_first
+    declaration
+    ~pattern:{|"default":{"modules":{"Imported":"dep.Util"}}|}
+    ~with_:
+      {|"default":{"modules":{"Imported":"dep.Util"}},"embedded-review":{"modules":{"Embedded":"dep.Util"}},"external-review":{"modules":{"External":"dep.Util"}}|}
+;;
+
+let prepare ?(authoring = false) env root =
   let project_root = Filename.concat root "project" in
   let project = Eio.Path.(Eio.Stdenv.fs env / project_root) in
   let save relative text =
@@ -40,7 +55,10 @@ let prepare env root =
     Eio.Path.mkdirs ~exists_ok:true ~perm:0o700 directory;
     if not (Eio.Path.is_file file) then Eio.Path.save ~create:(`Exclusive 0o600) file text
   in
-  save "publication.project.json" declaration;
+  save
+    "publication.project.json"
+    (if authoring then authoring_declaration else declaration);
+  if authoring then save "external-authoring.chatml" external_document;
   save "src/main.chatml" "let main input = Task.pure(`String(Imported.value))\n";
   save "packages/utility/utility.project.json" dependency;
   save "packages/utility/src/util.chatml" "let value = \"Original utility\"\n";
@@ -48,7 +66,7 @@ let prepare env root =
 ;;
 
 let prepare_authoring env root =
-  let project_root = prepare env root in
+  let project_root = prepare ~authoring:true env root in
   let path = Eio.Path.(Eio.Stdenv.fs env / project_root / authoring_document) in
   if not (Eio.Path.is_file path)
   then

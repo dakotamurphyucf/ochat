@@ -57,6 +57,11 @@ val is_current : t -> receipt -> bool
 val active_editor : request -> editor option
 
 val request_is_current : request -> bool
+val request_scope_current : request -> bool
+
+val captured_script
+  :  request
+  -> (Agent_protocol.Authoring.Source.t * Chatml_source.Digest.t) option
 
 (** Keep the Project, host, principal and original source revisions across an
     intended tab activation. Callers separately guard the permitted selection
@@ -67,11 +72,18 @@ val request_authority_current : request -> bool
     issuing assistance RPCs. The result is discarded if any participating
     native source revision or attachment changes during the callback. *)
 val with_source
-  :  clock:_ Eio.Time.Mono.t
+  :  ?script:Studio_document_scripts.selection
+  -> clock:_ Eio.Time.Mono.t
   -> request
   -> current:(unit -> bool)
   -> f:(Service.prepared -> ('a, Agent_protocol.Error.t) result)
   -> ('a, Agent_protocol.Error.t) result
+
+val script_choices
+  :  clock:_ Eio.Time.Mono.t
+  -> request
+  -> current:(unit -> bool)
+  -> (Studio_document_scripts.declaration list, Agent_protocol.Error.t) result
 
 module For_testing : sig
   (** Delay a real typed reply before the native readback and delivery fence. *)

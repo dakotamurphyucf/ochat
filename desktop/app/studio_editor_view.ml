@@ -40,6 +40,8 @@ let editor_status docs active ~diagnostic =
            let status =
              match Tab.origin tab, Tab.status tab with
              | Captured _, _ -> "Read-only capture"
+             | Script_capture script, _ ->
+               "Read-only script · " ^ script.script_id ^ " · " ^ script.environment
              | Working_copy, Clean -> "Opened source"
              | Working_copy, Dirty -> "Unsaved draft"
              | Working_copy, Composing -> "Composing text"
@@ -107,7 +109,7 @@ let editors studio window graph =
         Cont.map tab ~f:(fun tab ->
           match Tab.origin tab with
           | Working_copy -> working_editor_config
-          | Captured _ -> capture_editor_config)
+          | Captured _ | Script_capture _ -> capture_editor_config)
       in
       Native.View.create window ~document ~config graph)
     graph
@@ -117,6 +119,7 @@ let tab_name tab =
   match Tab.origin tab with
   | Working_copy -> Tab.label tab
   | Captured _ -> "Captured " ^ Tab.label tab
+  | Script_capture _ -> "External script " ^ Tab.label tab
 ;;
 
 let source_tabs docs resources ~compact ~repl ~repl_active tabs active =
@@ -271,21 +274,22 @@ let assistance_menu_style ~compact =
 ;;
 
 let assistance_controls editors assistance active ~compact =
-  let editable =
+  let source =
     Option.bind active ~f:(fun tab ->
       match Tab.origin tab with
-      | Working_copy -> Option.map (editor editors tab) ~f:(fun view -> tab, view)
+      | Working_copy | Script_capture _ ->
+        Option.map (editor editors tab) ~f:(fun view -> tab, view)
       | Captured _ -> None)
   in
-  let command name label shortcuts on_invoke =
+  let command ?(admitted = source) name label shortcuts on_invoke =
     let id =
       Command.Id.of_string ("ochat.studio.assistance." ^ name) |> Or_error.ok_exn
     in
     let on_invoke () =
-      Option.value_map editable ~default:Effect.Ignore ~f:(fun (tab, view) ->
+      Option.value_map admitted ~default:Effect.Ignore ~f:(fun (tab, view) ->
         on_invoke tab view)
     in
-    Command.create ~id ~label ~enabled:(Option.is_some editable) ~shortcuts ~on_invoke ()
+    Command.create ~id ~label ~enabled:(Option.is_some admitted) ~shortcuts ~on_invoke ()
     |> Or_error.ok_exn
   in
   let complete =
@@ -296,9 +300,29 @@ let assistance_controls editors assistance active ~compact =
     Shortcut.create ~key:"f12" ~modifiers ~text_input:Always () |> Or_error.ok_exn
   in
   let run request tab view = Assistance.command assistance ~view tab request in
+  let working =
+    Option.filter source ~f:(fun (tab, _) ->
+      match Tab.origin tab with
+      | Working_copy -> true
+      | Captured _ | Script_capture _ -> false)
+  in
+  let chatmd =
+    Option.filter working ~f:(fun (tab, _) ->
+      String.is_suffix (Tab.label tab) ~suffix:".chatmd")
+  in
   let commands =
-    [ command "complete" "Show completions" [ complete ] (run Completions)
-    ; command "information" "Show symbol info" [] (run Symbol_information)
+    [ command
+        ~admitted:working
+        "complete"
+        "Show completions"
+        [ complete ]
+        (run Completions)
+    ; command
+        ~admitted:working
+        "information"
+        "Show symbol info"
+        []
+        (run Symbol_information)
     ; command "definition" "Go to definition" [ function_key [] ] (run Go_to_definition)
     ; command
         "references"
@@ -306,9 +330,13 @@ let assistance_controls editors assistance active ~compact =
         [ function_key [ Shift ] ]
         (run Find_references)
     ]
+    @ Option.value_map chatmd ~default:[] ~f:(fun _ ->
+      [ command "script" "Select ChatMD script" [] (run (Select_script None))
+      ; command "external" "Open external script" [] (run (Open_external_script None))
+      ])
   in
   let menu =
-    Option.map editable ~f:(fun _ ->
+    Option.map source ~f:(fun _ ->
       let items =
         List.map commands ~f:(fun command -> Menu.Item.Command (Command.id command))
       in
@@ -418,7 +446,12 @@ let symbol_panel assistance tab view (symbol : Assistance.symbol) ~compact =
   ; View.column
       ~style:(css [ Min_height (px 0.); Overflow_y Scroll; Padding (px 5.); fill base ])
       [ Theme.mono ~size:11. (Display.text symbol.display) ]
-  ; Theme.text ~tone:Muted ~size:10. (provenance ^ " · " ^ symbol.environment)
+  ; Theme.text
+      ~tone:Muted
+      ~size:10.
+      (String.concat
+         ~sep:" · "
+         (provenance :: (Option.to_list symbol.script_id @ [ symbol.environment ])))
   ; View.row
       ~style:(css [ Gap (px 5.) ])
       [ button ~compact "Definition" (run Go_to_definition)
@@ -477,6 +510,19 @@ let assistance_popover
         | Symbol symbol -> symbol_panel assistance tab view symbol ~compact
         | Reference_list references ->
           references_panel assistance tab view references ~compact
+        | Script_choices { ids; external_only } ->
+          let label =
+            if external_only then "Open external script" else "Select ChatMD script"
+          in
+          Theme.text ~size:11. ~weight:650 ~tone:Accent label
+          :: List.map ids ~f:(fun id ->
+            button ~compact id (fun () ->
+              let command : Assistance.command =
+                if external_only
+                then Open_external_script (Some id)
+                else Select_script (Some id)
+              in
+              Assistance.command assistance ~view tab command))
       in
       View.column
         ~style:(css [ Max_height (px max_height); Min_height (px 0.); Gap (px 5.) ])

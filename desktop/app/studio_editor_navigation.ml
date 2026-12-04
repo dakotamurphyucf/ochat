@@ -76,6 +76,8 @@ let reveal
   let is_member tab =
     match Tab.origin tab with
     | Working_copy -> String.equal (Tab.label tab) target.member
+    | Script_capture _ ->
+      phys_equal editor.tab tab && A.Source.equal (Tab.source tab) source
     | Captured _ -> false
   in
   let before = Docs.selection_revision docs in
@@ -129,7 +131,11 @@ let reveal
        start (fun () ->
          if allowed ()
          then (
-           match List.find (Docs.tabs docs) ~f:is_member with
+           match
+             if is_member editor.tab
+             then Some editor.tab
+             else List.find (Docs.tabs docs) ~f:is_member
+           with
            | Some target when phys_equal editor.tab target ->
              navigate target ~selected:before
            | Some target ->

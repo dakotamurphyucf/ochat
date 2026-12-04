@@ -4,7 +4,9 @@ module Var = Bonsai.Cont.Expert.Var
 module Scope = Gpuio_eio.Scope
 module A = Agent_protocol.Authoring
 module Analysis = Studio_analysis
-module Tab = Analysis.Documents.Tab
+module Documents = Analysis.Documents
+module Tab = Documents.Tab
+module Scripts = Studio_document_scripts
 module Native = Analysis.Documents.Native
 module Value = Gpuio.Editor_document
 module Assistance = Gpuio.Editor_assistance
@@ -17,6 +19,8 @@ type command =
   | Symbol_information
   | Go_to_definition
   | Find_references
+  | Open_external_script of string option
+  | Select_script of string option
 
 type reference =
   { kind : Gpuio.Editor_navigation.Kind.t
@@ -32,11 +36,16 @@ type references =
 type symbol =
   { display : Query.Display.t
   ; environment : string
+  ; script_id : string option
   }
 
 type content =
   | Symbol of symbol
   | Reference_list of references
+  | Script_choices of
+      { ids : string list
+      ; external_only : bool
+      }
 
 type popover =
   { content : content
@@ -69,6 +78,20 @@ type t =
   ; analysis : Analysis.t
   ; pause_hover : unit -> unit
   ; pause_mount : unit -> unit
+  ; script_choices :
+      Analysis.request
+      -> current:(unit -> bool)
+      -> (Scripts.declaration list, Agent_protocol.Error.t) result
+  ; script_declaration :
+      Analysis.request
+      -> current:(unit -> bool)
+      -> string
+      -> (Service.destination option, Agent_protocol.Error.t) result
+  ; external_script :
+      Analysis.request
+      -> current:(unit -> bool)
+      -> Scripts.selection
+      -> (Service.external_script, Agent_protocol.Error.t) result
   ; complete :
       Analysis.request
       -> current:(unit -> bool)
@@ -109,19 +132,25 @@ let navigation_message = function
   | Navigation_page _ -> "No declaration was recorded at this position."
 ;;
 
-let checked_navigation source ~byte_offset ~references =
+let checked_navigation source ~external_capture ~byte_offset ~references =
   let open Result.Let_syntax in
   let%bind checked = Service.check source in
   match checked with
   | None -> Ok (Unavailable "This source has no current checked evidence.")
   | Some checked ->
-    let position = Service.Editor_byte byte_offset in
+    let%bind position =
+      match external_capture with
+      | None -> Ok (Service.Editor_byte byte_offset)
+      | Some (source, fingerprint) ->
+        Service.external_position checked ~source ~fingerprint ~byte_offset
+    in
+    let native_script = Option.is_some external_capture in
     let%bind definition =
       Service.navigate checked ~position ~purpose:Declaration ~after:None ~max_items:1
     in
     let project kind sites =
       List.fold_result sites ~init:[] ~f:(fun reversed site ->
-        let%map destination = Service.destination checked site in
+        let%map destination = Service.destination ~native_script checked site in
         { kind; destination } :: reversed)
       |> Result.map ~f:List.rev
     in
@@ -156,7 +185,7 @@ let checked_navigation source ~byte_offset ~references =
     else (
       match definition with
       | Navigation_page { items = [ site ]; _ } ->
-        let%map destination = Service.destination checked site in
+        let%map destination = Service.destination ~native_script checked site in
         Definition destination
       | _ -> Ok (Unavailable (navigation_message definition)))
 ;;
@@ -174,25 +203,34 @@ let create studio ~window ~clock analysis =
         let%map answer = Service.complete source ~byte_offset ~max_items:16 in
         Values.completions ~source:metadata answer)
   in
-  let with_checked input ~current ~f =
-    Analysis.with_source ~clock input ~current ~f:(fun source ->
-      let open Result.Let_syntax in
-      let%bind checked = Service.check source in
-      match checked with
-      | None -> Ok None
-      | Some checked -> f source checked)
+  let with_checked input ~current ~byte_offset ~f =
+    Analysis.with_source
+      ~script:(At_caret byte_offset)
+      ~clock
+      input
+      ~current
+      ~f:(fun source ->
+        let open Result.Let_syntax in
+        let%bind checked = Service.check source in
+        match checked with
+        | None -> Ok None
+        | Some checked -> f source checked)
   in
   let information input ~current ~byte_offset =
-    with_checked input ~current ~f:(fun _ checked ->
+    with_checked input ~current ~byte_offset ~f:(fun _ checked ->
       let open Result.Let_syntax in
       let%map selected = Service.type_at checked ~byte_offset in
       match selected with
       | Some (Selected display) ->
-        Some { display; environment = Service.environment checked }
+        Some
+          { display
+          ; environment = Service.environment checked
+          ; script_id = Service.script_id checked
+          }
       | Some (Missing _ | Ambiguous _) | None -> None)
   in
   let hover input ~current ~byte_offset ~lexical =
-    with_checked input ~current ~f:(fun source checked ->
+    with_checked input ~current ~byte_offset ~f:(fun source checked ->
       let open Result.Let_syntax in
       let%map hovered = Service.hover_at checked ~lexical ~byte_offset in
       Option.bind hovered ~f:(fun (display, occurrence) ->
@@ -204,8 +242,40 @@ let create studio ~window ~clock analysis =
           display))
   in
   let navigation input ~current ~byte_offset ~references =
-    Analysis.with_source ~clock input ~current ~f:(fun source ->
-      checked_navigation source ~byte_offset ~references)
+    Analysis.with_source
+      ~script:(At_caret byte_offset)
+      ~clock
+      input
+      ~current
+      ~f:(fun source ->
+        checked_navigation
+          source
+          ~external_capture:(Analysis.captured_script input)
+          ~byte_offset
+          ~references)
+  in
+  let script_declaration input ~current id =
+    Analysis.with_source ~script:(Named id) ~clock input ~current ~f:(fun prepared ->
+      let open Result.Let_syntax in
+      let%bind checked = Service.check prepared in
+      match checked with
+      | None -> Ok None
+      | Some checked ->
+        Result.map (Service.declaration_destination checked) ~f:Option.some)
+  in
+  let external_script input ~current script =
+    Analysis.with_source ~script ~clock input ~current ~f:(fun prepared ->
+      let open Result.Let_syntax in
+      let%bind checked = Service.check prepared in
+      match checked with
+      | Some checked -> Service.external_script checked
+      | None ->
+        Error
+          (Agent_protocol.Error.create
+             Workspace_unavailable
+             ~message:"The current ChatMD script has no checked external source."
+             ~retryable:false
+             ()))
   in
   { studio
   ; window
@@ -213,6 +283,9 @@ let create studio ~window ~clock analysis =
   ; pause_hover = (fun () -> Eio.Time.Mono.sleep clock 0.425)
   ; pause_mount = (fun () -> Eio.Time.Mono.sleep clock 0.025)
   ; complete
+  ; script_choices = Analysis.script_choices ~clock
+  ; script_declaration
+  ; external_script
   ; information
   ; hover
   ; navigation
@@ -315,7 +388,11 @@ let error_message (error : Agent_protocol.Error.t) =
   | Interrupted, _ | _, (Stale_context | Stale_source) -> None
   | Permission_denied, _ -> Some "The selected runtime denied assistance."
   | Resource_limit, _ -> Some "The source exceeds an assistance limit."
-  | _ -> Some "Assistance is unavailable for this source."
+  | (Workspace_unavailable | Conflict), _ -> Some error.message
+  | _ ->
+    (match Scripts.unavailable_message error with
+     | Some _ as reason -> reason
+     | None -> Some "Assistance is unavailable for this source.")
 ;;
 
 let same_reference (first : reference) (second : reference) =
@@ -367,6 +444,28 @@ let query t placement request intent ~pointer =
     in
     let anchor = anchor ~retry:true in
     if consume () && current () then Var.set t.popover (Some { content; anchor })
+  in
+  let choose_scripts ~external_only =
+    match t.script_choices placement.request ~current with
+    | Ok declarations ->
+      let ids =
+        List.filter_map declarations ~f:(fun declaration ->
+          Option.some_if
+            ((not external_only) || Scripts.is_external declaration)
+            (Scripts.script_id declaration))
+      in
+      (match ids with
+       | [] ->
+         release ();
+         tell
+           (Some
+              (if external_only
+               then "This ChatMD has no uniquely identified external script."
+               else "This ChatMD has no uniquely identified script."))
+       | _ -> show (Script_choices { ids; external_only }))
+    | Error error ->
+      release ();
+      tell (error_message error)
   in
   let reveal kind (destination : Service.destination) =
     Var.set t.popover None;
@@ -467,6 +566,49 @@ let query t placement request intent ~pointer =
          release ();
          tell (error_message error)
        | Ok (Definition _ | References _) -> ())
+    | Command (Select_script None) -> choose_scripts ~external_only:false
+    | Command (Select_script (Some id)) ->
+      (match t.script_declaration placement.request ~current id with
+       | Ok (Some destination) when current () -> reveal Definition destination
+       | Ok (Some _) -> ()
+       | Ok None ->
+         release ();
+         tell (Some "The selected ChatMD script has no current checked declaration.")
+       | Error error ->
+         release ();
+         tell (error_message error))
+    | Command (Open_external_script selected) ->
+      let target =
+        match selected with
+        | None -> Scripts.External_at byte_offset
+        | Some id -> Scripts.External_named id
+      in
+      (match t.external_script placement.request ~current target with
+       | Ok script when consume () ->
+         let editor = placement.editor in
+         let docs = Desktop_studio.documents t.studio in
+         let mount =
+           Documents.open_script
+             docs
+             ~owner:editor.tab
+             ~guard:editor.guard
+             ~script_id:script.script_id
+             ~environment:script.environment
+             ~fingerprint:script.fingerprint
+             ~source:script.source
+             ~contents:script.contents
+             ~still_current:current
+             ~authorized:(fun () -> Analysis.request_scope_current placement.request)
+         in
+         Effect.Expert.handle mount
+       | Ok _ -> ()
+       | Error error
+         when Option.is_none selected
+              && String.equal error.message (Scripts.message No_declaration) ->
+         choose_scripts ~external_only:true
+       | Error error ->
+         release ();
+         tell (error_message error))
     | Reveal_reference (old, reference) ->
       if
         Int.equal old.byte_offset byte_offset

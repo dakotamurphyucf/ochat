@@ -8,6 +8,7 @@ module Saved = Studio_workspace_files.Workspace_saved_capture
 module Client = Agent_client.Authoring
 module Service = Studio_analysis_backend.Analysis_service
 module Bytes = Chatml_source
+module Scripts = Studio_document_scripts
 
 type member =
   { path : string
@@ -85,57 +86,26 @@ let source_id ~namespace path =
 
 let is_chatmd member = String.is_suffix member.path ~suffix:".chatmd"
 
-let document_input member =
+let document_input member selection =
+  let open Result.Let_syntax in
+  let inventory () = Scripts.parse ~path:member.path ~contents:member.contents in
   if not (is_chatmd member)
-  then Service.Lexical Chatml
-  else
-    let exception No_script_selection in
-    let limits =
-      Chatmd_owned_parser.Limits.create
-        ~max_input_bytes:(256 * 1024)
-        ~max_parse_calls:1
-        ~max_tokens:32_768
-        ~max_depth:64
-      |> Or_error.ok_exn
+  then Ok (Service.Lexical Chatml, None)
+  else (
+    let%map selected =
+      match selection with
+      | None -> Ok (Result.ok (inventory ()) |> Option.bind ~f:Scripts.sole_declaration)
+      | Some selection ->
+        Result.bind (inventory ()) ~f:(fun inventory ->
+          Scripts.select inventory selection)
+        |> Result.map ~f:Option.some
+        |> Result.map_error ~f:Scripts.unavailable_error
     in
-    let parser =
-      Chatmd_owned_parser.create
-        limits
-        ~on_limit:(fun () -> raise_notrace No_script_selection)
-        ~lexer_error_exn:(fun _ -> No_script_selection)
-        ~checkpoint:Eio.Fiber.check
-    in
-    let target =
-      try
-        let input =
-          Chatmd_owned_parser.input
-            parser
-            ~role:Root
-            ~path:member.path
-            ~authored:member.contents
-            ~effective:member.contents
-        in
-        let selectors =
-          match Chatmd_owned_parser.parse_result parser input with
-          | Error _ -> []
-          | Ok nodes ->
-            List.filter_map nodes ~f:(fun node ->
-              match Chatmd_located_ast.node node with
-              | Element (Script, attributes, _) -> Some attributes
-              | Element _ | Text _ -> None)
-        in
-        match selectors with
-        | [ attributes ] ->
-          (match List.filter attributes ~f:(fun (name, _) -> String.equal name "id") with
-           | [ (_, Some id) ] -> A.Analysis.Target.selected_script id |> Result.ok
-           | _ -> None)
-        | _ -> None
-      with
-      | No_script_selection -> None
-    in
-    match target with
-    | Some target -> Semantic (target, Chatmd_authored)
-    | None -> Lexical Chatmd_authored
+    match selected with
+    | Some declaration ->
+      ( Service.Semantic (Scripts.target declaration, Chatmd_authored)
+      , Some (Scripts.admits declaration) )
+    | None -> Service.Lexical Chatmd_authored, None)
 ;;
 
 let document_base context =
@@ -144,10 +114,12 @@ let document_base context =
   | Project _ -> failure Conflict "The host returned a different document context."
 ;;
 
-let with_document client ~current ~request ~active ~validate ~f =
+let with_document client ~current ~request ~active ~script ~validate ~f =
   let open Result.Let_syntax in
   let%bind request = request in
+  let%bind input, admit_script = document_input active script in
   Service.with_source
+    ?admit_script
     client
     ~current
     ~open_context:(fun () ->
@@ -157,7 +129,7 @@ let with_document client ~current ~request ~active ~validate ~f =
       let%map () = validate base in
       let workspace = Service.Workspace.document base ~member:active.path in
       { Service.active = to_draft active ~base; related = []; workspace })
-    ~input:(document_input active)
+    ~input
     ~f
 ;;
 
@@ -177,15 +149,21 @@ let local runtime ~current f =
       f client)
 ;;
 
-let local_document runtime ~current ~active ~f =
-  local runtime ~current (fun client ->
-    let request =
-      Context.Open_request.create_supplied_document
-        ~member:active.path
-        ~default_environment:None
-        ~contents:active.contents
-    in
-    with_document client ~current ~request ~active ~validate:(fun _ -> Ok ()) ~f)
+let local_document runtime ~current ~active ~script ~f =
+  match script with
+  | Some (Scripts.External_at _ | External_named _) ->
+    failure
+      Workspace_unavailable
+      "Open this ChatMD from an authorized Project to open its external script."
+  | Some (At_caret _ | Named _) | None ->
+    local runtime ~current (fun client ->
+      let request =
+        Context.Open_request.create_supplied_document
+          ~member:active.path
+          ~default_environment:None
+          ~contents:active.contents
+      in
+      with_document client ~current ~request ~active ~script ~validate:(fun _ -> Ok ()) ~f)
 ;;
 
 let observe_saved saved =
@@ -233,7 +211,7 @@ let local_project runtime ~root ~saved ~current ~active ~related ~f =
       ~f)
 ;;
 
-let host_document client ~root ~environment ~current ~active ~f =
+let host_document client ~root ~environment ~current ~active ~script ~f =
   let request =
     Context.Open_request.create_host_document
       ~root
@@ -245,6 +223,7 @@ let host_document client ~root ~environment ~current ~active ~f =
     ~current
     ~request
     ~active
+    ~script
     ~validate:(fun base ->
       if same_bytes base active.baseline
       then Ok ()
@@ -252,7 +231,7 @@ let host_document client ~root ~environment ~current ~active ~f =
     ~f
 ;;
 
-let local_project_document runtime ~root ~saved ~environment ~current ~active ~f =
+let local_project_document runtime ~root ~saved ~environment ~current ~active ~script ~f =
   let open Result.Let_syntax in
   let%bind saved = observe_saved saved in
   local runtime ~current (fun client ->
@@ -264,10 +243,10 @@ let local_project_document runtime ~root ~saved ~environment ~current ~active ~f
         Client.close_context client (Context.Close_request.create ~expected))
     in
     let%bind () = check current in
-    host_document client ~root:root.id ~environment ~current ~active ~f)
+    host_document client ~root:root.id ~environment ~current ~active ~script ~f)
 ;;
 
-let host selection ~current ~active ~related ~f =
+let host selection ~current ~active ~related ~script ~f =
   let open Result.Let_syntax in
   let%bind () = check current in
   let%bind () = Runtime.verify selection.runtime in
@@ -275,9 +254,16 @@ let host selection ~current ~active ~related ~f =
   let client = Sources.authoring selection.sources in
   match selection.project with
   | None ->
-    host_document client ~root:selection.root.id ~environment:None ~current ~active ~f
+    host_document
+      client
+      ~root:selection.root.id
+      ~environment:None
+      ~current
+      ~active
+      ~script
+      ~f
   | Some (_, _, environment) when is_chatmd active ->
-    host_document client ~root:selection.root.id ~environment ~current ~active ~f
+    host_document client ~root:selection.root.id ~environment ~current ~active ~script ~f
   | Some (project, target, environment) ->
     let open_context () =
       let%map capture =
@@ -325,9 +311,9 @@ let equal a b =
   | _ -> false
 ;;
 
-let with_source scope ~current ~active ~related ~f =
+let with_source ?script scope ~current ~active ~related ~f =
   match scope with
-  | Local_document runtime -> local_document runtime ~current ~active ~f
+  | Local_document runtime -> local_document runtime ~current ~active ~script ~f
   | Local_project { runtime; root; project; saved } ->
     if is_chatmd active
     then
@@ -338,11 +324,12 @@ let with_source scope ~current ~active ~related ~f =
         ~environment:project.environment
         ~current
         ~active
+        ~script
         ~f
     else local_project runtime ~root ~saved ~current ~active ~related ~f
   | Host selected ->
     let open Result.Let_syntax in
-    let%bind result = host selected ~current ~active ~related ~f in
+    let%bind result = host selected ~current ~active ~related ~script ~f in
     let%bind () = Runtime.verify selected.runtime in
     let%map () = check current in
     result
