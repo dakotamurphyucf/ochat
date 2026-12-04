@@ -3,7 +3,6 @@
 
 import argparse
 from functools import partial
-import json
 from pathlib import Path
 from time import sleep
 
@@ -217,37 +216,40 @@ def exercise_assistance(mac, child, output, width, workspace, *, ime):
 
     ime_result = {"status": "untested"}
     if ime:
-        from mac_input_source import Sources, foreground_keys, japanese_source
+        from mac_input_source import MODE, PARENT, Sources, foreground_keys
+        from studio_sensitive_input import controlled_interrupts, japanese_session
 
-        samples = Sources(mac)
-        post_key = mac.post_key
-        ime_output = output / "ime"
-        try:
-            ime_output.mkdir(mode=0o700)
-            with japanese_source(samples, ime_output):
-                sleep(.5)
-                foreground_keys(mac)
-                caret(start + 3)
-                for key in (45, 34):
-                    mac.key(key)
-                    sleep(.14)
-                wait(lambda: belongs("Composing text") and session.transcript_contains(mac, "に"),
-                     "genuine native Japanese marked text", child)
-                panel_key(mac, studio.SPACE, CONTROL)
-                assert not belongs("Completions")
-                screenshot(mac, output / "marked.png", title=TITLE)
-                for _ in range(3):
-                    panel_key(mac, KEY_ESCAPE)
-                    sleep(.13)
-                expect_editor(ENTRY)
-        finally:
-            mac.post_key = post_key
-            samples.close()
-        before = json.loads((ime_output / "original.json").read_text())
-        after = json.loads((ime_output / "restored.json").read_text())
-        assert before == after, "Selected or enabled input sources changed"
+        with controlled_interrupts() as guard:
+            samples = Sources(mac)
+            post_key = mac.post_key
+            try:
+                with guard.defer(), japanese_session(samples, output / "ime", guard, PARENT, MODE):
+                    sleep(.5)
+                    foreground_keys(mac)
+                    caret(start + 3)
+                    try:
+                        for key in (45, 34):
+                            guard.check()
+                            mac.key(key)
+                            sleep(.14)
+                        wait(lambda: guard.check() or
+                             (belongs("Composing text") and session.transcript_contains(mac, "に")),
+                             "genuine native Japanese marked text", child, timeout=6)
+                        panel_key(mac, studio.SPACE, CONTROL)
+                        assert not belongs("Completions")
+                    finally:
+                        with guard.defer():
+                            for _ in range(3):
+                                panel_key(mac, KEY_ESCAPE)
+                                sleep(.13)
+                    wait(lambda: session.field_equals(mac, studio.EDITOR, studio.ROLE, ENTRY),
+                         "the source after cancelling IME composition", child, timeout=4)
+            finally:
+                with guard.defer():
+                    mac.post_key = post_key
+                    samples.close()
         ime_result = {"status": "marked text retained native ownership",
-                      "original": "ime/original.json", "restored": "ime/restored.json"}
+                      "sourceRestored": True}
 
     helper = workspace / analysis.HELPERS
     original_helper = helper.read_bytes()

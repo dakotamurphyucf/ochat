@@ -2,6 +2,7 @@
 """Exercise real latest Studio analysis from a verified native app package."""
 
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import subprocess
@@ -363,7 +364,8 @@ def exercise(mac, child, path, width, working):
 
 
 def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
-          prepare_fixture=fixture, exercise_studio=exercise, finish=None):
+          prepare_fixture=fixture, exercise_studio=exercise, finish=None,
+          capture_evidence=True, cleanup=nullcontext):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery import element_rect
@@ -374,10 +376,13 @@ def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
     environment = {"HOME": str(output / "home"), "TMPDIR": str(output / "tmp"),
                    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
                    "API_URL": endpoint, "OPENAI_API_KEY": "studio-analysis-loopback-only"}
+    cli_output = {} if capture_evidence else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     for operation in ("setup", "configure-environment"):
         run(cli, "provider", operation,
-            "-key", f"studio-analysis-{operation}", cwd=output, env=environment, timeout=30)
-    with (output / "process.log").open("xb") as log:
+            "-key", f"studio-analysis-{operation}", cwd=output, env=environment, timeout=30, **cli_output)
+    process_output = ((output / "process.log").open("xb") if capture_evidence
+                      else nullcontext(subprocess.DEVNULL))
+    with process_output as log:
         child = subprocess.Popen([
             binary, "--content-width", str(dimensions[0]), "--content-height", str(dimensions[1]),
             "--developer-policy", policy,
@@ -401,11 +406,12 @@ def drive(binary, output, dimensions, endpoint, arrivals, *, cli,
         return {"requested": dimensions, "actual": measured, "provider_calls": 0,
                 "native_interactions": interactions}
     except Exception:
-        if mac and child.poll() is None:
+        if capture_evidence and mac and child.poll() is None:
             screenshot(mac, output / "failure.png", title=TITLE)
         raise
     finally:
-        session.stop_owned(child)
+        with cleanup():
+            session.stop_owned(child)
 
 
 def main():

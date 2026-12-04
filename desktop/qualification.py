@@ -9,9 +9,11 @@ from pathlib import Path, PurePosixPath
 import plistlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+from time import monotonic
 import zipfile
 
 
@@ -255,6 +257,57 @@ def verified_fixture(package_dir, receipt, key, path):
     return file
 
 
+def run_installed_authoring(command, *, environment, timeout=900, cleanup_grace=25):
+    """Leave time for signed-in input restoration within the native deadline."""
+    if not 0 < cleanup_grace < timeout:
+        raise ValueError("The installed authoring timeout must allow a cleanup window")
+
+    child = None
+    stopped = None
+    waiting = False
+    handlers = {}
+
+    def interrupted(signum, _frame):
+        nonlocal stopped
+        if stopped is None:
+            stopped = signum
+            if waiting:
+                raise SystemExit(128 + signum)
+
+    hard_deadline = monotonic() + timeout
+    try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            handlers[signum] = signal.signal(signum, interrupted)
+        child = subprocess.Popen(command, env=environment)
+        try:
+            waiting = True
+            if stopped is not None:
+                raise SystemExit(128 + stopped)
+            status = child.wait(timeout=max(0, hard_deadline - cleanup_grace - monotonic()))
+        finally:
+            waiting = False
+        if stopped is not None:
+            raise SystemExit(128 + stopped)
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
+        if child is None:
+            raise
+        for signum in handlers:
+            signal.signal(signum, signal.SIG_IGN)
+        child.terminate()
+        remaining = max(0, min(cleanup_grace, hard_deadline - monotonic()))
+        try:
+            child.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        raise
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+
+
 def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
     scenarios = ["smoke"] if profile == "smoke" else ["smoke", "session", "authoring"]
     scripts = {scenario: DESKTOP / "acceptance" / f"{scenario}.py" for scenario in scenarios}
@@ -294,9 +347,13 @@ def run_scenarios(profile, package_dir, gpuio_source, prefix, output):
             fixture.extend(["--runtime-fixture", session_fixture])
             if scenario == "session":
                 fixture.append("--command-center")
-        run(sys.executable, "-B", script, "--package", package_dir,
-            "--gpuio-scripts", gpuio_source / "scripts", "--gpuio-prefix", prefix,
-            "--output", evidence, *fixture, env=environment, timeout=900)
+        command = (sys.executable, "-B", script, "--package", package_dir,
+                   "--gpuio-scripts", gpuio_source / "scripts", "--gpuio-prefix", prefix,
+                   "--output", evidence, *fixture)
+        if scenario == "authoring":
+            run_installed_authoring(command, environment=environment)
+        else:
+            run(*command, env=environment, timeout=900)
         receipt = json.loads((evidence / f"{scenario}.json").read_text())
         if (receipt.get("outcome"), receipt.get("revision"), receipt.get("artifactSha256")) != (
                 "pass", revision, artifact):

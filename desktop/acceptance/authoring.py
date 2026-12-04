@@ -29,6 +29,7 @@ import studio_assistance as assistance
 import studio_files as files
 import studio_publication as publication
 import studio_repl
+from studio_sensitive_input import clipboard_phase, controlled_interrupts
 import studio_workspace as studio
 
 SIZES = ((1280, 800), (390, 760))
@@ -119,7 +120,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
         credential.unlink(missing_ok=True)
 
 
-def drive(binary, output, dimensions, candidate):
+def drive(binary, output, dimensions, candidate, guard):
     name = "x".join(map(str, dimensions))
     compact = dimensions[0] <= 510
     daemon_root = output / f"daemon-{name}"
@@ -147,7 +148,7 @@ def drive(binary, output, dimensions, candidate):
             result = analysis.drive(
                 binary, output / name, dimensions, local_endpoint, arrivals, cli=candidate.cli,
                 prepare_fixture=assistance.fixture, exercise_studio=perform,
-                finish=stages.quit_confirmed)
+                finish=stages.quit_confirmed, cleanup=guard.defer)
         finally:
             if (output / name).is_dir():
                 write_json(output / name / "named-wire.json", wire.checkpoints())
@@ -164,9 +165,11 @@ def validate_journeys(results):
         seen = row["native_interactions"]
         assert seen["local"]["reobserved"] and seen["local"]["conflict"]["member"] == analysis.DOCUMENT
         assert seen["local"]["definition"] and seen["local"]["hover"] and seen["local"]["completion"]
-        assert seen["local"]["clipboard"]["pasteUndoRedo"] and seen["local"]["matchingModulePixels"] > 0
+        assert row["clipboard"] == {"clipboardRestored": True, "pasteUndoRedo": True}
+        assert seen["local"]["matchingModulePixels"] > 0
         if wide:
             assert seen["local"]["ime"]["status"] == "marked text retained native ownership"
+            assert seen["local"]["ime"]["sourceRestored"]
             assert seen["local"]["documentBound"]["bytes"] == 256 * 1024 + 1
         assert seen["namedSource"]["hostDocumentSha256"] and len(seen["workingCopy"]["savedMembers"]) == 4
         assert seen["namedSource"]["host"] == HOST
@@ -239,10 +242,15 @@ def main():
     binary = output / "extracted" / BINARY
     binary_sha = digest(binary)
     results = []
-    for dimensions in SIZES:
-        results.append(drive(binary, output, dimensions, candidate))
-        name = "x".join(map(str, dimensions))
-        write_json(output / f"authoring-{name}.json", results[-1])
+    with controlled_interrupts() as guard:
+        for dimensions in SIZES:
+            name = "x".join(map(str, dimensions))
+            clipboard = clipboard_phase(binary, dimensions, candidate, output)
+            write_json(output / f"clipboard-{name}.json", clipboard)
+            result = drive(binary, output, dimensions, candidate, guard)
+            result["clipboard"] = clipboard
+            results.append(result)
+            write_json(output / f"authoring-{name}.json", result)
     validate_journeys(results)
     candidate.recheck()
     assert digest(binary) == binary_sha

@@ -306,36 +306,6 @@ def named_turns(mac, child, output, path, pin, control):
                       "streamSeconds": round(stream_seconds, 3)}
 
 
-def clipboard_round_trip(mac, child, contents):
-    import ctypes
-    from mac_clipboard import preserved_clipboard
-    from test_gallery_desktop_macos import panel_key
-    from test_macos_text_selection import Selection, utf16
-
-    copied = "é 😀"
-    offset = utf16(contents[:contents.index(copied)])
-    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
-    with preserved_clipboard() as board, session.retained(
-            mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
-        selection = Selection(mac)
-        selection.set(editor, offset, utf16(copied))
-        selection.expect(editor, copied, offset, utf16(copied))
-        before_copy = board.call(board.board, "changeCount", result=ctypes.c_long)
-        panel_key(mac, 8, COMMAND)
-        wait(lambda: board.call(board.board, "changeCount", result=ctypes.c_long) != before_copy
-             and board.text() == copied, "the exact native copy of combining and supplementary text", child)
-        end = utf16(contents)
-        selection.set(editor, end, 0)
-        selection.expect(editor, "", end, 0)
-        panel_key(mac, 9, COMMAND)
-        studio.expect_editor(mac, child, contents + copied)
-        panel_key(mac, studio.UNDO, COMMAND)
-        studio.expect_editor(mac, child, contents)
-        panel_key(mac, studio.UNDO, COMMAND | studio.SHIFT)
-        studio.expect_editor(mac, child, contents + copied)
-    return {"selectedUtf16": [offset, utf16(copied)], "pasteUndoRedo": True}
-
-
 def local_edits(mac, child, output, width, workspace):
     from test_canvas import screenshot
 
@@ -354,7 +324,6 @@ def local_edits(mac, child, output, width, workspace):
         assert digest(bounded) == before
         screenshot(mac, output / "local-document-bound.png", title=TITLE)
         local["documentBound"] = {"bytes": count, "unchanged": before}
-    local["clipboard"] = clipboard_round_trip(mac, child, assistance.APPROXIMATE)
     member = workspace / analysis.DOCUMENT
     saved = assistance.DEPENDENCY + "<!-- authoring save -->\r\n"
     publication.save(mac, child, member, saved)
