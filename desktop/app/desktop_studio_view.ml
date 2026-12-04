@@ -302,15 +302,17 @@ let component studio ~window ~clock ~files graph =
   in
   let testing = Studio_testing_view.component studio ~window graph in
   let repl = Studio_repl_view.component studio ~window graph in
-  let select_panel ?focus_request testing repl panel =
+  let trace = Studio_trace_view.component studio ~window ~clock graph in
+  let select_panel ?focus_request ?show_trace testing repl trace panel =
     let workspace = Studio_repl_view.workspace repl in
     let old = Repl.current_placement workspace in
     let destination =
       match panel, old with
       | Repl, (Editor_tab | Expanded _) -> old
       | Repl, (Hidden | Docked) -> Placement.Docked
-      | (Problems | Testing | Traces), Docked -> Hidden
-      | (Problems | Testing | Traces), (Hidden | Editor_tab | Expanded _) -> old
+      | (Problems | Testing | Traces), (Docked | Expanded _) | Traces, Editor_tab ->
+        Hidden
+      | (Problems | Testing | Traces), Hidden | (Problems | Testing), Editor_tab -> old
     in
     let open Effect.Let_syntax in
     let%bind () = Repl.place workspace destination in
@@ -330,6 +332,13 @@ let component studio ~window ~clock ~files graph =
         [ Studio_editor_assistance.dismiss_popover assistance
         ; (if switched then Studio_testing_view.close_review testing else Effect.Ignore)
         ; (if switched then Studio_repl_view.dismiss repl else Effect.Ignore)
+        ; (if Dock.Panel.equal panel Traces
+           then
+             Option.value_map
+               show_trace
+               ~default:(Studio_trace_view.activate trace)
+               ~f:(fun show -> show trace)
+           else Studio_trace_view.deactivate trace)
         ; (if
              Dock.Panel.equal panel Repl
              && Option.is_some focus_request
@@ -340,12 +349,13 @@ let component studio ~window ~clock ~files graph =
   in
   let on_open_testing =
     let%arr testing = testing
-    and repl = repl in
+    and repl = repl
+    and trace = trace in
     fun request ->
       Effect.bind
         (Effect.of_thunk (fun () -> Studio.take_testing_request studio request))
         ~f:(function
-          | true -> select_panel ~focus_request:request testing repl Testing
+          | true -> select_panel ~focus_request:request testing repl trace Testing
           | false -> Effect.Ignore)
   in
   Cont.Edge.on_change
@@ -355,7 +365,8 @@ let component studio ~window ~clock ~files graph =
     graph;
   let on_open_repl =
     let%arr testing = testing
-    and repl = repl in
+    and repl = repl
+    and trace = trace in
     fun request ->
       Effect.bind
         (Effect.of_thunk (fun () -> Studio.take_repl_request studio request))
@@ -367,7 +378,7 @@ let component studio ~window ~clock ~files graph =
                  let current = Var.get panes in
                  if Option.is_some current.overlay
                  then Var.set panes { current with overlay = None }))
-              ~f:(fun () -> select_panel ~focus_request:request testing repl Repl))
+              ~f:(fun () -> select_panel ~focus_request:request testing repl trace Repl))
   in
   Cont.Edge.on_change
     (Studio.repl_requests studio)
@@ -379,15 +390,31 @@ let component studio ~window ~clock ~files graph =
   in
   let sync_dock =
     let%arr testing = testing
-    and repl = repl in
+    and repl = repl
+    and trace = trace in
     fun placement ->
-      match placement with
-      | Placement.Docked -> select_panel testing repl Repl
-      | Hidden | Editor_tab | Expanded _ ->
-        Effect.of_thunk (fun () ->
-          let current = Var.get dock in
-          if Dock.Panel.equal current.panel Repl && current.expanded
-          then Var.set dock { current with expanded = false; focus_request = None })
+      if
+        not
+          (Placement.equal
+             placement
+             (Repl.current_placement (Studio_repl_view.workspace repl)))
+      then Effect.Ignore
+      else (
+        match placement with
+        | Placement.Docked when not (Dock.Panel.equal (Var.get dock).panel Repl) ->
+          select_panel testing repl trace Repl
+        | Docked -> Effect.Ignore
+        | Hidden | Editor_tab | Expanded _ ->
+          Effect.Many
+            [ (if Placement.expanded placement
+               then Studio_trace_view.deactivate trace
+               else Effect.Ignore)
+            ; Studio_repl_view.dismiss repl
+            ; Effect.of_thunk (fun () ->
+                let current = Var.get dock in
+                if Dock.Panel.equal current.panel Repl && current.expanded
+                then Var.set dock { current with expanded = false; focus_request = None })
+            ])
   in
   Cont.Edge.on_change placement ~equal:Placement.equal ~callback:sync_dock graph;
   let input =
@@ -433,10 +460,12 @@ let component studio ~window ~clock ~files graph =
   and assistance_popover = Studio_editor_assistance.popover assistance
   and testing = testing
   and repl = repl
+  and trace = trace
   and shown_dock = Var.value dock
   and _sources = Studio.changes studio
   and _documents = Docs.changes docs in
   let workspace = Studio_repl_view.workspace repl in
+  let show_trace show = select_panel ~show_trace:show testing repl trace Traces in
   let render ~origin context resources =
     render
       studio
@@ -451,7 +480,9 @@ let component studio ~window ~clock ~files graph =
       ~assistance_popover
       ~force_dock:(not (Dock.Panel.equal shown_dock.panel Problems))
       ~repl:workspace
-      ~console:(Studio_repl_view.render repl)
+      ~console:
+        (Studio_repl_view.render repl ~on_trace:(fun receipt ->
+           show_trace (fun trace -> Studio_trace_view.show trace receipt)))
       ~developer_panel:(fun ~width ~window_height resources ->
         let actions =
           Studio_problem_actions.create analysis ~documents:docs ~window ~clock ~editors
@@ -474,15 +505,17 @@ let component studio ~window ~clock ~files graph =
                   ?focus_request:shown_dock.focus_request
                   ~width
                   ~visible
+                  ~on_trace:(fun link ->
+                    show_trace (fun trace -> Studio_trace_view.show_testing trace link))
                   resources
               ]
-          | Problems | Traces | Repl -> problems
+          | Traces ->
+            Studio_trace_view.render trace ~width ~resources ~on_testing:(fun () ->
+              select_panel testing repl trace Testing)
+          | Problems | Repl -> problems
         in
-        let available = function
-          | Dock.Panel.Problems | Testing | Repl -> true
-          | Traces -> false
-        in
-        let on_select = select_panel testing repl in
+        let available _ = true in
+        let on_select = select_panel testing repl trace in
         let on_toggle () =
           let current = Var.get dock in
           if not current.expanded
@@ -501,6 +534,7 @@ let component studio ~window ~clock ~files graph =
                 [ Studio_editor_assistance.dismiss_popover assistance
                 ; Studio_testing_view.close_review testing
                 ; Studio_repl_view.dismiss repl
+                ; Studio_trace_view.deactivate trace
                 ; Effect.of_thunk (fun () ->
                     if phys_equal current (Var.get dock)
                     then
@@ -534,7 +568,12 @@ let component studio ~window ~clock ~files graph =
       resources
   in
   let overlay ~width ~resources =
-    if Placement.visible (Repl.placement workspace)
+    if
+      shown_dock.expanded
+      && Dock.Panel.equal shown_dock.panel Traces
+      && not (Repl.expanded workspace)
+    then Studio_trace_view.overlay trace ~width ~resources
+    else if Placement.visible (Repl.placement workspace)
     then Studio_repl_view.overlay repl ~width ~resources
     else None
   in

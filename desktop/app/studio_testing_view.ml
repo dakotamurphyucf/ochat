@@ -330,7 +330,7 @@ let form_sheet t form ~compact ~visible resources =
     ()
 ;;
 
-let render t ?focus_request ~width ~visible resources =
+let render t ?focus_request ~width ~visible ~on_trace resources =
   let state = t.state in
   let shown_source = Studio.view state.studio in
   let source_action f = Studio.act state.studio shown_source f in
@@ -424,6 +424,18 @@ let render t ?focus_request ~width ~visible resources =
        && P.Id.Workspace_definition.equal workspace workspace_row.id)
       (prompt_row.name, workspace_row.name)
   in
+  let receipt_action link =
+    if
+      P.Developer_common.Kind.equal
+        (Service.Attempt.kind (Service.Receipt_link.attempt link))
+        Check
+    then Testing.Receipt_action.Receipt
+    else if
+      List.exists (Studio.trace_receipts state.studio) ~f:(fun receipt ->
+        Receipt.matches_testing_link receipt link)
+    then Trace
+    else Unavailable
+  in
   let on_action action =
     match access with
     | Error _ -> Effect.Ignore
@@ -458,18 +470,14 @@ let render t ?focus_request ~width ~visible resources =
         ~selection_current
         ~verify_live
         ~on_receipt:(fun link ->
-          Effect.of_thunk (fun () ->
-            state.receipt <- Some (access, link);
-            changed state))
+          match receipt_action link with
+          | Testing.Receipt_action.Receipt ->
+            Effect.of_thunk (fun () ->
+              state.receipt <- Some (access, link);
+              changed state)
+          | Trace -> on_trace link
+          | Unavailable -> Effect.Ignore)
         action
-  in
-  let receipt_action link =
-    if
-      P.Developer_common.Kind.equal
-        (Service.Attempt.kind (Service.Receipt_link.attempt link))
-        Check
-    then Testing.Receipt_action.Receipt
-    else Unavailable
   in
   let receipt =
     let open Option.Let_syntax in
