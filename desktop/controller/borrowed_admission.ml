@@ -182,3 +182,78 @@ let check_created ~(expected : P.Session.Spec.t) ~prompt_revision (session : P.S
   | _ ->
     Error (P.Error.invalid_request "The host returned another session configuration.")
 ;;
+
+module Created = struct
+  type creation_admission =
+    | Awaiting_birth_observation
+    | Captured of P.Session_lifecycle.Expected.t
+    | Changed of P.Error.t
+
+  type t =
+    { spec : P.Session.Spec.t
+    ; prompt_revision : P.Id.Prompt_revision.t
+    ; mutable admission : creation_admission
+    }
+
+  let create ~spec ~prompt_revision =
+    { spec; prompt_revision; admission = Awaiting_birth_observation }
+  ;;
+
+  let inspect creation connection ~initialized_as reference =
+    let open Result.Let_syntax in
+    let%bind lifecycle, session = observe connection ~initialized_as reference in
+    let observed = L.Observation.expected lifecycle in
+    let check () =
+      let%bind () =
+        if automatic lifecycle
+        then Ok ()
+        else
+          Error
+            (P.Error.invalid_request
+               "the created session is no longer automatically attachable")
+      in
+      let%bind () =
+        match creation.admission with
+        | Changed failure -> Error failure
+        | Captured expected -> compare_observed ~current:observed ~expected
+        | Awaiting_birth_observation ->
+          (* The exact committed Session_create receipt identifies a newly
+             allocated ID. The daemon starts that ID at generation and lifecycle
+             revision zero, even when this client never saw the Create result. *)
+          if
+            Int.equal (L.Expected.generation observed) 0
+            && L.Revision.equal (L.Expected.lifecycle_revision observed) L.Revision.zero
+          then Ok ()
+          else Error (P.Error.invalid_request "the original session incarnation changed")
+      in
+      check_created
+        ~expected:creation.spec
+        ~prompt_revision:creation.prompt_revision
+        session
+    in
+    match check () with
+    | Ok () -> Ok observed
+    | Error _ ->
+      let failure =
+        conflict
+          "The session was created, but it changed before opening. Select the current \
+           session in Sessions."
+      in
+      creation.admission <- Changed failure;
+      Error failure
+  ;;
+
+  (* A physical failure can leave a committed Attach and no reply. Keep the
+     admission used for that request, even when the manager never opens. *)
+  let record_attach_dispatch creation observed =
+    match creation.admission with
+    | Awaiting_birth_observation -> creation.admission <- Captured observed
+    | Captured _ | Changed _ -> ()
+  ;;
+
+  let selection_failure creation =
+    match creation.admission with
+    | Changed failure -> Some failure
+    | Awaiting_birth_observation | Captured _ -> None
+  ;;
+end

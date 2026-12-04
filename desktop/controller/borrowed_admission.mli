@@ -15,16 +15,6 @@ val same_grant
   -> Agent_protocol.Initialize.Response.t
   -> bool
 
-(** Read a coherent lifecycle bound to this physical connection and exact
-    session, including positively confirmed non-automatic states. *)
-val observe
-  :  Agent_client.Connection.t
-  -> initialized_as:P.Initialize.Response.t
-  -> P.Session_ref.t
-  -> (P.Session_lifecycle.Observation.t * P.Session.t, P.Error.t) result
-
-val automatic : P.Session_lifecycle.Observation.t -> bool
-
 val inspect
   :  Agent_client.Connection.t
   -> initialized_as:P.Initialize.Response.t
@@ -53,8 +43,24 @@ val check_catalog
   -> prompt_revision:P.Id.Prompt_revision.t
   -> (unit, P.Error.t) result
 
-val check_created
-  :  expected:P.Session.Spec.t
-  -> prompt_revision:P.Id.Prompt_revision.t
-  -> P.Session.t
-  -> (unit, P.Error.t) result
+(** Admission for one verified Create, including the incarnation used on its
+    first guarded Attach dispatch. The controller owns command receipt custody. *)
+module Created : sig
+  type t
+
+  val create : spec:P.Session.Spec.t -> prompt_revision:P.Id.Prompt_revision.t -> t
+
+  (** Observe the exact session on this already initialized connection and
+      validate it. An observation does not itself admit an Attach dispatch. *)
+  val inspect
+    :  t
+    -> Agent_client.Connection.t
+    -> initialized_as:P.Initialize.Response.t
+    -> P.Session_ref.t
+    -> (P.Session_lifecycle.Expected.t, P.Error.t) result
+
+  (** Record the first admitted observation immediately before guarded Attach. *)
+  val record_attach_dispatch : t -> P.Session_lifecycle.Expected.t -> unit
+
+  val selection_failure : t -> P.Error.t option
+end
