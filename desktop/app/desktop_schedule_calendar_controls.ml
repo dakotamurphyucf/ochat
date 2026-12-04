@@ -86,14 +86,23 @@ let last_date_view picker value ~disabled ~update ~compact =
       "Last date " ^ Date.to_string date)
   in
   let trigger =
-    Date_picker.view
-      ~style:(style [ Background (Background.solid Theme.raised) ])
-      ~trigger_style:(Theme.button_style ~kind:Default ~compact)
-      ~overlay:(Or_error.ok_exn overlay)
-      ~label:trigger_label
-      ~apply_label:"Apply last date"
-      ~cancel_label:"Cancel date selection"
-      picker
+    (* The popover's relative anchor does not supply an intrinsic flex width. *)
+    let full_width = Length.percent_exn 100. in
+    View.column
+      ~style:(style [ Width (px 184.); Max_width full_width; Shrink 0. ])
+      [ Date_picker.view
+          ~style:(style [ Background (Background.solid Theme.raised) ])
+          ~trigger_style:
+            (Style.merge
+               [ Theme.button_style ~kind:Default ~compact
+               ; style [ Width full_width; White_space No_wrap ]
+               ])
+          ~overlay:(Or_error.ok_exn overlay)
+          ~label:trigger_label
+          ~apply_label:"Apply last date"
+          ~cancel_label:"Cancel date"
+          picker
+      ]
   in
   let clear =
     Option.map value ~f:(fun _ ->
@@ -105,12 +114,16 @@ let last_date_view picker value ~disabled ~update ~compact =
         ~on_press:(fun () -> update (fun draft -> Form.choose_end_date draft None))
         ())
   in
+  let actions = trigger :: Option.to_list clear in
+  let controls =
+    if compact
+    then View.column ~style:(style [ Gap (px 4.); Align_items Start ]) actions
+    else View.row ~style:(style [ Gap (px 8.); Align_items Center ]) actions
+  in
   View.column
     ~key:(key "schedule-last-date")
     ~style:(gap 5.)
-    [ label "Last date (optional)"
-    ; View.row ~style:(style [ Gap (px 8.); Wrap Wrap ]) (trigger :: Option.to_list clear)
-    ]
+    [ label "Last date (optional)"; controls ]
 ;;
 
 let last_date window ~draft ~disabled ~update graph =

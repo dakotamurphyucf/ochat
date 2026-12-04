@@ -37,6 +37,7 @@ HISTORY = "session.recurrence.history"
 STATUS = "session.recurrence.status"
 LAUNCHER = "Search or run a command"
 PANEL = "Schedules panel"
+INTERVAL_FIELD = "Interval (minutes)"
 INTERVAL_GUIDANCE = "Enter a positive interval in minutes or whole milliseconds"
 DATE_GUIDANCE = "Enter the date as YYYY-MM-DD."
 FIRST_DUE_GUIDANCE = "Enter the first due time as UTC, ending in Z."
@@ -47,6 +48,8 @@ GRACE_FIELD = "Grace period (ms)"
 CATCH_UP_FIELD = "Maximum catch-up slots"
 CHOOSE_LAST_DATE = "Choose last date"
 LAST_DATE_CALENDAR = "Last date calendar"
+APPLY_LAST_DATE = "Apply last date"
+CANCEL_DATE = "Cancel date"
 FIND_QUERY = "Open this controller"
 DRAFT_SELECTION = (10, 11)
 REMOVAL = ("session.delete", "session.retained_delete")
@@ -179,6 +182,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
     mac = None
     dimensions = {}
     wide = size[0] > 660
+    interval_draft, interval_ms = ("60", 3600000) if wide else ("3600001 ms", 3600001)
     rule_name = "Weekday calendar" if wide else "Day of month calendar"
     pattern = {"kind": "weekdays", "days": [0, 1, 3]} if wide else {
         "kind": "month_days", "days": [2, 9, 31],
@@ -262,19 +266,21 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         with session.retained(mac, schedule_node(label, "AXStaticText", contains=True)) as node:
             return bool(node)
 
+    def verify_button_bounds(owner, label, *, min_width, min_height, max_height=None):
+        left, top, width, height = element_rect(mac, owner)
+        with session.retained(mac, find_under(owner, label, "AXButton")) as button:
+            assert button and session.enabled(mac, button), label
+            x, y, w, h = rect = element_rect(mac, button)
+        assert (w >= min_width and h >= min_height and (max_height is None or h <= max_height)
+                and left <= x and x + w <= left + width and top <= y and y + h <= top + height), (
+                    label, rect, (left, top, width, height))
+        return rect
+
     def verify_sheet_footer(title):
         with session.retained(mac, mac.wait_find(TITLE, title, "AXWindow")) as dialog:
-            left, top, width, height = element_rect(mac, dialog)
             for label in ("Cancel", "Save paused"):
-                with session.retained(mac, find_under(dialog, label, "AXButton")) as button:
-                    assert button and session.enabled(mac, button), label
-                    x, y, w, h = element_rect(mac, button)
-                    assert (w >= 36 and h >= (44 if size[0] <= 660 else 36)
-                            and left <= x and x + w <= left + width
-                            and top <= y and y + h <= top + height), (
-                                title, label, (x, y, w, h), (left, top, width, height))
-                    print(f"AX_FOOTER {title} {label} {(x, y, w, h)} in {(left, top, width, height)}",
-                          flush=True)
+                rect = verify_button_bounds(dialog, label, min_width=36, min_height=36 if wide else 44)
+                print(f"AX_FOOTER {title} {label} {rect} in {element_rect(mac, dialog)}", flush=True)
 
     def occurrence_node(nominal, target_session, *, label=None, role="AXButton"):
         with session.retained(mac, mac.find(TITLE, PANEL, "AXGroup")) as panel:
@@ -410,9 +416,19 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
     def date_trigger(date):
         return f"Last date {date}" if date else CHOOSE_LAST_DATE
 
+    def verify_date_trigger(date):
+        label = date_trigger(date)
+        with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as node:
+            with suppress(RuntimeError):
+                mac.perform(node, "AXScrollToVisible")
+        with session.retained(mac, mac.wait_find(TITLE, "Edit paused schedule", "AXWindow")) as dialog:
+            rect = verify_button_bounds(dialog, label, min_width=168, min_height=36 if wide else 44, max_height=56)
+        print(f"AX_DATE_TRIGGER {label} {rect}", flush=True)
+
     def picker_day(day, *, committed, apply):
         calendar_cell = f"January {day}, 2030"
-        click(date_trigger(committed))
+        verify_date_trigger(committed)
+        pointer_press(mac, child, date_trigger(committed))
 
         def cell():
             with session.retained(mac, mac.find(TITLE, LAST_DATE_CALENDAR, "AXGroup")) as calendar:
@@ -427,12 +443,20 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
                 return node and checkbox_value(node) == 1
 
         wait(day_selected, f"selected {calendar_cell} in the open date picker")
+        with session.retained(mac, mac.window(TITLE)) as window:
+            cancel = verify_button_bounds(window, CANCEL_DATE, min_width=64, min_height=36)
+            apply_button = verify_button_bounds(window, APPLY_LAST_DATE, min_width=64, min_height=36)
+        assert cancel[0] + cancel[2] <= apply_button[0], (cancel, apply_button)
+        print(f"AX_DATE_ACTIONS cancel={cancel} apply={apply_button}", flush=True)
         if apply:
             capture("calendar-last-date")
-        click("Apply last date" if apply else "Cancel date selection")
+        pointer_press(mac, child, APPLY_LAST_DATE if apply else CANCEL_DATE)
         result = f"2030-01-{day:02d}" if apply else committed
-        wait(lambda: enabled(date_trigger(result)) and not enabled("Cancel date selection"),
+        wait(lambda: enabled(date_trigger(result)) and not enabled(CANCEL_DATE),
              f"closed date picker with {date_trigger(result)}")
+        verify_date_trigger(result)
+        if apply:
+            capture("calendar-last-date-trigger")
 
     def find_result_retained():
         return (session.field_equals(mac, FIND, "AXTextField", FIND_QUERY)
@@ -472,12 +496,13 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         wait(lambda: seen("Create schedule") and not enabled("Save paused"), "empty interval form")
         if validate:
             assert not seen(FIRST_DUE_GUIDANCE) and not seen(MESSAGE_GUIDANCE)
-            fill("Interval", "0")
+            fill(INTERVAL_FIELD, "0")
             wait(lambda: seen(INTERVAL_GUIDANCE) and not enabled("Save paused"),
                  "malformed interval has inline guidance and cannot be saved")
             assert not seen(FIRST_DUE_GUIDANCE) and not seen(MESSAGE_GUIDANCE)
             capture("interval-invalid")
-            fill("Interval", "60")
+        fill(INTERVAL_FIELD, interval_draft)
+        if validate:
             wait(lambda: not seen(INTERVAL_GUIDANCE) and not enabled("Save paused"),
                  "corrected interval clears its guidance while pristine requirements remain")
         fill("First due (UTC)", "2030-01-01T01:00:00Z")
@@ -634,6 +659,7 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         }
         assert initial["params"]["intent"] == replay["params"]["intent"]
         assert initial["params"]["attachment_id"] != replay["params"]["attachment_id"]
+        assert initial["params"]["intent"]["action"]["capture"]["schedule"]["rule"]["period_ms"] == interval_ms
         assert not provider_inputs(daemon, 2)
 
         click("Resume")
@@ -736,9 +762,11 @@ def drive(binary, directory, size, sandbox, relay, endpoint, daemon, server_id, 
         wait(lambda: len(facts.snapshot()["commands"]) > previous_commands, "host calendar edit response")
         edit = facts.snapshot()["commands"][-1]
         assert edit["receipt"] and edit["receipt"]["verb"] == "edit", edit["error"]
-        reveal_schedule(lambda: not seen("Edit paused schedule") and schedule_button("Resume")
-                        and schedule_text("America/Chicago")
-                        and schedule_text("Fresh run · authored worker"), "paused authored calendar readback")
+        wait(lambda: not seen("Edit paused schedule"), "the committed calendar edit closes")
+        reveal_schedule(lambda: schedule_text("Fresh run · authored worker"),
+                        "the authored target in the saved schedule", direction=1)
+        reveal_schedule(lambda: schedule_text("America/Chicago"), "the saved schedule time zone")
+        reveal_schedule(lambda: schedule_button("Resume"), "the paused schedule can be resumed")
         replacement = edit["params"]["intent"]["action"]["capture"]
         policy = replacement["policy"]
         assert policy["misfire"] == {"kind": "catch_up", "limit": catch_up} and policy["grace_ms"] == grace

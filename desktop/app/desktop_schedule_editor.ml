@@ -14,7 +14,8 @@ type read_error =
 let prompt = function
   | Field.Message -> "Message for the existing session", "Enter the message to send"
   | Worker -> "Declared worker name", "Exact case-sensitive name"
-  | Period -> "Interval", "Minutes, or milliseconds followed by ms"
+  | Period ->
+    "Interval (minutes)", "For whole milliseconds, enter a value such as 45000 ms"
   | First_due -> "First due (UTC)", "YYYY-MM-DDTHH:MM:SSZ"
   | Start_date -> "First date", "YYYY-MM-DD"
   | Time -> "Local time", "HH:MM"
