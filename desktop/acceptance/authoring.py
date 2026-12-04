@@ -26,6 +26,7 @@ from send_receipt_relay import fault_link
 import session
 from smoke import TITLE, wait, window_dimensions
 import studio_analysis as analysis
+import studio_completion_lease as lease
 import studio_files as files
 import studio_publication as publication
 import studio_repl
@@ -295,8 +296,11 @@ def validate_journeys(results):
         assert launcher_escape["selection"]["text"] == "é 😀"
         leases = seen["local"]["completionLeases"]
         assert leases["typingUndo"]["undoRangeUtf16"] == leases["hideRemount"]["retainedRangeUtf16"]
+        assert leases["hideRemount"]["freshOffer"] == analysis.HELPERS
         assert leases["environment"]["alternate"] == analysis.ALTERNATE_ENVIRONMENT
-        assert leases["pathAuthority"]["permitted"] != leases["pathAuthority"]["withheld"]
+        assert leases["environment"]["restored"] == "Project default"
+        assert leases["pathAuthority"]["permitted"] == lease.SHARED
+        assert leases["pathAuthority"]["withheld"] == lease.WITHHELD
         assert row["clipboard"] == {"clipboardRestored": True, "pasteUndoRedo": True}
         assert seen["local"]["matchingModulePixels"] > 0
         formats = seen["local"]["sourceKinds"]
@@ -312,6 +316,7 @@ def validate_journeys(results):
         assert seen["namedSource"]["hostDocumentSha256"] and len(seen["workingCopy"]["savedMembers"]) == 4
         assert seen["namedSource"]["host"] == HOST
         assert seen["namedSource"]["runtimeCompletionLease"]["named"] == HOST
+        assert seen["namedSource"]["runtimeCompletionLease"]["visited"] == "This Mac"
         assert seen["namedSource"]["runtimeCompletionLease"]["freshOffer"] == EXTERNAL_SCRIPT
         assert seen["namedSource"]["projectEnvironment"] == "default"
         assert seen["namedSource"]["capturedReadOnly"]
