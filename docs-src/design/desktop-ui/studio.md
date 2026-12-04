@@ -68,6 +68,8 @@ shown, or offers authorized working copies. Direct Studio entry omits the strip.
 | Offline or disk banner | 7 × 18 inset, 9 gap, 15 glyph, amber text, amber .27 lower rule, opaque 8% amber over chrome. | **Manage connection** opens Runtime hosts when selected remote work is unavailable. **Review changes** opens the comparison for the changed file, even if a different tab is active. Retain drafts while handling either condition. |
 | Main split | From x232, Explorer 178, flexible center 812 and Inspector 218 in the reference. Each side panel participates in layout with an inner 1-point divider. With no origin or banner, the work area starts at y122. Center from top to bottom is a 40 tab strip, 35 breadcrumb, flexible editor with a 105 minimum, 26 status, then dock. At 1440 × 900 editor y197–578 and dock y604–872. | Explorer and Inspector have independent saved visibility. Restore their state and active file when returning, preserving scroll and directed selection. Compact overlays are view-only. Swapping, hiding or expanding a presentation never submits or stops a host operation. |
 
+The working-copy label describes where the source files are edited. Opening a local folder leaves the selected Studio runtime connected when its authority still holds. The shell status follows that runtime's connection, while Testing identifies the exact host of the selected saved or published capture.
+
 Width tests use assigned Studio width `W`, after the app sidebar, rather than whole-window width. Height tests below use total window content height `H`, including the shell.
 
 | Condition | Layout |
