@@ -277,7 +277,8 @@ let hover_probe scope ~path ~baseline =
         let display, occurrence =
           Assistance.hover_at checked ~lexical ~byte_offset |> get |> Option.value_exn
         in
-        optional (Assistance.Query.Display.equal display expected);
+        let text = Assistance.Query.Display.text in
+        optional (String.equal (text display) (text expected));
         optional (Int.equal (Byte_range.start_byte occurrence) byte_offset);
         optional
           (Int.equal (Byte_range.end_byte occurrence) (byte_offset + String.length "😀"))
