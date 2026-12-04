@@ -100,7 +100,8 @@ let is_current_writer session ~generation =
   | Some (_, Read_only) | None -> false
 ;;
 
-let busy owned = Conversation.may_own_work owned || Conversation.has_receipt_custody owned
+let busy owned = Conversation.blocks_reclaim owned ~preserve_mount:false
+let unavailable_for_reclaim owned = Conversation.blocks_reclaim owned ~preserve_mount:true
 let failure message = P.Error.create Conflict ~message ~retryable:true ()
 
 let pressure () =
@@ -129,7 +130,12 @@ let install_local t host reference ~generation ~agent ~workspace session =
     Ok session
   | None ->
     (match
-       Pool.reserve t.pool ~origin ~principal ~reference:(Some reference) ~is_busy:busy
+       Pool.reserve
+         t.pool
+         ~origin
+         ~principal
+         ~reference:(Some reference)
+         ~is_busy:unavailable_for_reclaim
      with
      | Full -> rejected (pressure ())
      | Place { slot; reclaim } ->
@@ -159,7 +165,7 @@ let can_attach t identity reference =
   match owner t identity reference with
   | Some attached when busy attached -> Error (pressure ())
   | Some _ -> Ok ()
-  | None when Pool.can_reserve t.pool ~is_busy:busy -> Ok ()
+  | None when Pool.can_reserve t.pool ~is_busy:unavailable_for_reclaim -> Ok ()
   | None -> Error (pressure ())
 ;;
 

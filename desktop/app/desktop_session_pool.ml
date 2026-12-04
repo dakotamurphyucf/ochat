@@ -341,3 +341,32 @@ let%expect_test "a held shell place remains owned through Create uncertainty" =
     retired and rejected admissions cannot consume a successor's place
     |}]
 ;;
+
+let%test_unit "a mount-dependent admission preserves the sole idle owner" =
+  let value result = Result.ok result |> Option.value_exn in
+  let server_id = value (P.Id.Server.of_string "srv_pool_switch") in
+  let principal = value (P.Id.Principal.of_string "pri_pool_switch") in
+  let reference name =
+    let session_id = value (P.Id.Session.of_string name) in
+    P.Session_ref.create ~server_id ~session_id
+  in
+  let origin = Origin.embedded in
+  let current = reference "ses_mounted" in
+  let other = reference "ses_switch" in
+  let pool = create ~capacity:1 in
+  let reserve reference ~is_busy = reserve pool ~origin ~principal ~reference ~is_busy in
+  let mounted = ref () in
+  (match reserve (Some current) ~is_busy:(fun _ -> true) with
+   | Place { slot; reclaim = None } ->
+     assert (Result.is_ok (commit pool slot current mounted))
+   | Place _ | Full -> assert false);
+  (match reserve None ~is_busy:(phys_equal mounted) with
+   | Full -> ()
+   | Place _ -> assert false);
+  assert (Option.exists (find pool ~origin ~principal current) ~f:(phys_equal mounted));
+  match reserve (Some other) ~is_busy:(fun _ -> false) with
+  | Place { slot; reclaim = Some retired } ->
+    assert (phys_equal mounted retired);
+    release pool slot
+  | Place _ | Full -> assert false
+;;

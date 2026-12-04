@@ -1166,10 +1166,6 @@ let owner_pressure =
      to one of those conversations to check its progress or its original receipt."
 ;;
 
-let owner_busy owned =
-  Conversation.may_own_work owned || Conversation.has_receipt_custody owned
-;;
-
 let close_session t session =
   run t ~f:(fun () -> Desktop_session.close session) ~deliver:(fun _ -> Effect.Ignore)
 ;;
@@ -1731,9 +1727,9 @@ let rec choose
   | None when not (Drafts.can_open t.drafts ~origin:local_origin ~principal ~reference) ->
     finish (Error draft_pressure)
   | None ->
-    (match
-       Pool.reserve t.owned ~origin:local_origin ~principal ~reference ~is_busy:owner_busy
-     with
+    let preserve_mount = Option.is_none reference in
+    let is_busy owned = Conversation.blocks_reclaim owned ~preserve_mount in
+    (match Pool.reserve t.owned ~origin:local_origin ~principal ~reference ~is_busy with
      | Full -> finish (Error owner_pressure)
      | Place { slot; reclaim } ->
        let release () = Pool.release t.owned slot in

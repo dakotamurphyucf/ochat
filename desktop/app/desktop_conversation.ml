@@ -263,7 +263,6 @@ let run ?on_refused owned ~f ~deliver =
 
 let remember_run owned = Runs.remember owned.runs_owner
 let owner t = t.owned
-let has_mounted_view owned = Option.is_some owned.view
 let session owned = owned.local
 let local t = t.owned.local
 
@@ -412,6 +411,12 @@ let has_receipt_custody owned =
   || Notes.has_receipt owned.notes_owner
   || has_unresolved_operator_request owned
   || Controller.has_receipt_custody (Desktop_session.controller owned.local)
+;;
+
+let blocks_reclaim owned ~preserve_mount =
+  (preserve_mount && Option.is_some owned.view)
+  || may_own_work owned
+  || has_receipt_custody owned
 ;;
 
 let has_active_turn owned =

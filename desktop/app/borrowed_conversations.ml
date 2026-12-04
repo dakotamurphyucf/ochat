@@ -227,13 +227,7 @@ let editable owned =
   | Some (_, (Owner_read_write | Read_only)) -> false
 ;;
 
-let owner_busy owned =
-  Conversation.may_own_work owned || Conversation.has_receipt_custody owned
-;;
-
-let unavailable_for_reclaim owned =
-  owner_busy owned || Conversation.has_mounted_view owned
-;;
+let unavailable_for_reclaim owned = Conversation.blocks_reclaim owned ~preserve_mount:true
 
 let pending_create t host =
   Receipts.find t.pending_creates ~origin:(Borrowed_host.origin host)
@@ -638,7 +632,7 @@ let ready_or_pending opened =
 
 let retire_stale_writer owned ~still_selected =
   let open Result.Let_syntax in
-  if owner_busy owned
+  if Conversation.blocks_reclaim owned ~preserve_mount:false
   then
     Error
       (P.Error.create
