@@ -311,6 +311,11 @@ let equal a b =
   | _ -> false
 ;;
 
+let host_id = function
+  | Local_document runtime | Local_project { runtime; _ } | Host { runtime; _ } ->
+    Runtime.Authority.server_id (Runtime.authority runtime)
+;;
+
 let with_source ?script scope ~current ~active ~related ~f =
   match scope with
   | Local_document runtime -> local_document runtime ~current ~active ~script ~f

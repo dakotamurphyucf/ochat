@@ -84,7 +84,7 @@
 (library
  (name studio_analysis_backend)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
- (modules analysis_queue analysis_locations analysis_service)
+ (modules analysis_admission analysis_queue analysis_locations analysis_service)
  (libraries
   core
   eio

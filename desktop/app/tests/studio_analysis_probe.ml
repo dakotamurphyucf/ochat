@@ -5,6 +5,7 @@ module C = Agent_client
 module Runtime = Ochat_desktop_session.Session_runtime
 module Backend = Studio_analysis_backend
 module Service = Backend.Analysis_service
+module Admission = Backend.Analysis_admission
 module Queue = Backend.Analysis_queue
 module Scope = Studio_analysis_scope
 
@@ -640,6 +641,155 @@ let external_probe scope connection ~(root : A.Source_read.Root.t) ~workspace =
      %!"
 ;;
 
+let authoring_admission_probe ~clock scope ~path ~baseline =
+  let lane = Admission.create () in
+  let host = Scope.host_id scope in
+  let opened, open_context = Eio.Promise.create () in
+  let waiting, wait_for_turn = Eio.Promise.create () in
+  let yielded, yield_context = Eio.Promise.create () in
+  let finish_cleanup, allow_cleanup = Eio.Promise.create () in
+  let diagnostic_finished, finish_diagnostic = Eio.Promise.create () in
+  let interactive_finished, finish_interactive = Eio.Promise.create () in
+  let diagnostic_attempts = ref 0 in
+  let cleaned = ref false in
+  let interactive_used = ref false in
+  let contents = "let main input = Task.pure(`String(Helpers.label))\n" in
+  let unchanged () = true in
+  let interrupted =
+    P.Error.create
+      Interrupted
+      ~message:"fixture canceled obsolete diagnostics"
+      ~retryable:false
+      ()
+  in
+  let diagnostic () =
+    let active = Scope.member ~path ~baseline ~contents ~editor_revision:1 in
+    let analyze ~current =
+      Int.incr diagnostic_attempts;
+      let first = Int.equal !diagnostic_attempts 1 in
+      let result =
+        Scope.with_source scope ~current ~active ~related:[] ~f:(fun source ->
+          if first
+          then (
+            Eio.Promise.resolve open_context ();
+            Eio.Promise.await waiting;
+            optional (not (current ()));
+            Eio.Promise.resolve yield_context ();
+            Eio.Promise.await finish_cleanup;
+            Error interrupted)
+          else Service.analyze source)
+      in
+      if first then cleaned := true;
+      result
+    in
+    let result =
+      Admission.with_turn lane ~host ~kind:Diagnostics ~current:unchanged ~f:analyze
+      |> get
+    in
+    (match result.evidence with
+     | Checked (Complete _, []) -> ()
+     | _ -> failwith "deferred diagnostics did not check the original exact draft");
+    Eio.Promise.resolve finish_diagnostic ()
+  in
+  let interactive () =
+    let current () =
+      if not (Eio.Promise.is_resolved waiting) then Eio.Promise.resolve wait_for_turn ();
+      true
+    in
+    let active = Scope.member ~path ~baseline ~contents ~editor_revision:3 in
+    Admission.with_turn lane ~host ~kind:Interactive ~current ~f:(fun ~current ->
+      optional !cleaned;
+      interactive_used := true;
+      Scope.with_source scope ~current ~active ~related:[] ~f:(fun source ->
+        let open Result.Let_syntax in
+        let%bind checked = Assistance.check source in
+        match checked with
+        | Some checked ->
+          let byte_offset = String.substr_index_exn contents ~pattern:"label" in
+          let%map result =
+            Assistance.navigate
+              checked
+              ~position:(Editor_byte byte_offset)
+              ~purpose:Declaration
+              ~after:None
+              ~max_items:1
+          in
+          (match result with
+           | Navigation_page { items = [ _ ]; _ } -> ()
+           | _ -> failwith "the admitted explicit intent lost its checked destination")
+        | None -> failwith "the admitted explicit intent never checked"))
+    |> get;
+    Eio.Promise.resolve finish_interactive ()
+  in
+  Eio.Time.with_timeout_exn clock 20. (fun () ->
+    Eio.Switch.run (fun sw ->
+      Eio.Fiber.fork ~sw diagnostic;
+      Eio.Promise.await opened;
+      Eio.Fiber.fork ~sw interactive;
+      Eio.Promise.await yielded;
+      optional (not !interactive_used);
+      let other_host = P.Id.Server.create () in
+      Admission.with_turn
+        lane
+        ~host:other_host
+        ~kind:Interactive
+        ~current:unchanged
+        ~f:(fun ~current:_ -> Ok ())
+      |> get;
+      let canceled, cancel_waiter = Eio.Promise.create () in
+      let canceled_finished, finish_canceled = Eio.Promise.create () in
+      let stale_waiting, wait_stale = Eio.Promise.create () in
+      let stale_finished, finish_stale = Eio.Promise.create () in
+      let fresh = ref true in
+      Eio.Fiber.fork ~sw (fun () ->
+        (match
+           Eio.Cancel.sub (fun scope ->
+             let current () =
+               if not (Eio.Promise.is_resolved canceled)
+               then Eio.Promise.resolve cancel_waiter scope;
+               true
+             in
+             Admission.with_turn
+               lane
+               ~host
+               ~kind:Interactive
+               ~current
+               ~f:(fun ~current:_ -> failwith "a canceled authoring waiter ran"))
+         with
+         | exception Eio.Cancel.Cancelled _ -> ()
+         | _ -> failwith "authoring waiter was not canceled");
+        Eio.Promise.resolve finish_canceled ());
+      Eio.Fiber.fork ~sw (fun () ->
+        let current () =
+          if not (Eio.Promise.is_resolved stale_waiting)
+          then Eio.Promise.resolve wait_stale ();
+          !fresh
+        in
+        (match
+           Admission.with_turn lane ~host ~kind:Diagnostics ~current ~f:(fun ~current:_ ->
+             failwith "an obsolete diagnostic waiter ran")
+         with
+         | Error { code = Interrupted; _ } -> ()
+         | _ -> failwith "obsolete diagnostics did not retire");
+        Eio.Promise.resolve finish_stale ());
+      let pending = Eio.Promise.await canceled in
+      Eio.Promise.await stale_waiting;
+      Eio.Cancel.cancel pending Exit;
+      fresh := false;
+      Admission.wake_waiters lane;
+      Eio.Promise.await canceled_finished;
+      Eio.Promise.await stale_finished;
+      optional (not !interactive_used);
+      Eio.Promise.resolve allow_cleanup ();
+      Eio.Promise.await interactive_finished;
+      Eio.Promise.await diagnostic_finished;
+      optional (Int.equal !diagnostic_attempts 2)));
+  printf
+    "Studio authoring let the exact interactive declaration wait through cleanup, then \
+     resumed current diagnostics.\n\
+     %!"
+;;
+
 let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project saved =
   location_probe ();
   document_inventory_probe ();
@@ -680,6 +830,7 @@ let verify ~clock ~mono ~workspace runtime connection initialized ~root ~project
   completion_probe scope ~path ~baseline;
   completion_after_undo_probe scope ~path ~baseline;
   hover_probe scope ~path ~baseline;
+  authoring_admission_probe ~clock scope ~path ~baseline;
   let entered, enter = Eio.Promise.create () in
   let concluded, conclude = Eio.Promise.create () in
   let held_first, release_first = Eio.Promise.create () in

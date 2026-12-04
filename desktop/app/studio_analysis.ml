@@ -9,6 +9,7 @@ module Native = Documents.Native
 module Value = Gpuio.Editor_document
 module P = Agent_protocol
 module Service = Studio_analysis_backend.Analysis_service
+module Admission = Studio_analysis_backend.Analysis_admission
 module Queue = Studio_analysis_backend.Analysis_queue
 module Authority = Studio_analysis_scope
 module Highlights = Studio_source_highlighting.Source_highlights
@@ -65,6 +66,7 @@ type state =
 
 type t =
   { queue : request Queue.t
+  ; admission : Admission.t
   ; changes : int Var.t
   ; mutable latest : request option
   ; mutable result : (receipt, P.Error.t) result option
@@ -283,11 +285,16 @@ let with_observed_sources ~clock input ~current:latest ~f =
   else Error stale
 ;;
 
-let with_source ?script ~clock input ~current ~f =
+let with_turn t (input : request) ~kind ~current ~f =
+  Admission.with_turn t.admission ~host:(Authority.host_id input.scope) ~kind ~current ~f
+;;
+
+let with_source t ?script ~clock input ~current ~f =
   with_observed_sources ~clock input ~current ~f:(fun ~current ~active ~related ->
     match Tab.origin input.active.tab with
     | Working_copy | Captured _ ->
-      Authority.with_source ?script input.scope ~current ~active ~related ~f
+      with_turn t input ~kind:Interactive ~current ~f:(fun ~current ->
+        Authority.with_source ?script input.scope ~current ~active ~related ~f)
     | Script_capture capture ->
       let open Result.Let_syntax in
       let%bind owner =
@@ -328,13 +335,14 @@ let with_source ?script ~clock input ~current ~f =
                ())
       in
       let%bind active = member owner value in
-      Authority.with_source
-        ~script:(External_named capture.script_id)
-        input.scope
-        ~current:owner_current
-        ~active
-        ~related:[]
-        ~f)
+      with_turn t input ~kind:Interactive ~current:owner_current ~f:(fun ~current ->
+        Authority.with_source
+          ~script:(External_named capture.script_id)
+          input.scope
+          ~current
+          ~active
+          ~related:[]
+          ~f))
   |> Result.map ~f:fst
 ;;
 
@@ -365,16 +373,18 @@ let authored_request input =
   | Script_capture _ -> false
 ;;
 
-let perform ~clock ~after_response input ~current =
+let perform t ~clock ~after_response input ~current =
   let open Result.Let_syntax in
   let%map result, observed =
     with_observed_sources ~clock input ~current ~f:(fun ~current ~active ~related ->
-      let run () = Authority.run input.scope ~current ~active ~related in
       let answer =
-        match run () with
-        | Error { P.Error.code = Server_shutting_down | Interrupted; retryable = true; _ }
-          when current () -> run ()
-        | result -> result
+        with_turn t input ~kind:Diagnostics ~current ~f:(fun ~current ->
+          let run () = Authority.run input.scope ~current ~active ~related in
+          match run () with
+          | Error
+              { P.Error.code = Server_shutting_down | Interrupted; retryable = true; _ }
+            when current () -> run ()
+          | result -> result)
       in
       Result.iter answer ~f:after_response;
       answer)
@@ -404,6 +414,7 @@ let perform ~clock ~after_response input ~current =
 let create_using app ~clock ~after_response =
   let t =
     { queue = Queue.create ~clock
+    ; admission = Admission.create ()
     ; changes = Var.create 0
     ; latest = None
     ; result = None
@@ -428,7 +439,7 @@ let create_using app ~clock ~after_response =
           Queue.run
             t.queue
             ~sw
-            ~perform:(perform ~clock ~after_response)
+            ~perform:(perform t ~clock ~after_response)
             ~deliver:(fun input result ->
               Scope.Expert.enqueue scope (fun () ->
                 if current input && Option.exists t.latest ~f:(phys_equal input)
@@ -464,6 +475,7 @@ let submit t input =
       t.latest <- input;
       t.result <- None;
       Queue.offer t.queue input ~equal:equal_request;
+      Admission.wake_waiters t.admission;
       Var.set t.changes (Var.get t.changes + 1)))
 ;;
 

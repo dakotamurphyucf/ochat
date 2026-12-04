@@ -188,7 +188,7 @@ let checked_navigation source ~external_capture ~byte_offset ~references =
 
 let create studio ~window ~clock analysis =
   let complete input ~current ~byte_offset =
-    Analysis.with_source ~clock input ~current ~f:(fun source ->
+    Analysis.with_source analysis ~clock input ~current ~f:(fun source ->
       let open Result.Let_syntax in
       let metadata = Service.source source in
       match Service.qualified_members source ~byte_offset ~max_items:16 with
@@ -201,6 +201,7 @@ let create studio ~window ~clock analysis =
   in
   let with_checked input ~current ~byte_offset ~f =
     Analysis.with_source
+      analysis
       ~script:(At_caret byte_offset)
       ~clock
       input
@@ -248,16 +249,28 @@ let create studio ~window ~clock analysis =
     match External.use external_scripts input ~current ~f:lookup with
     | Some result -> result
     | None ->
-      Analysis.with_source ~script:(At_caret byte_offset) ~clock input ~current ~f:lookup
+      Analysis.with_source
+        analysis
+        ~script:(At_caret byte_offset)
+        ~clock
+        input
+        ~current
+        ~f:lookup
   in
   let script_declaration input ~current id =
-    Analysis.with_source ~script:(Named id) ~clock input ~current ~f:(fun prepared ->
-      let open Result.Let_syntax in
-      let%bind checked = Service.check prepared in
-      match checked with
-      | None -> Ok None
-      | Some checked ->
-        Result.map (Service.declaration_destination checked) ~f:Option.some)
+    Analysis.with_source
+      analysis
+      ~script:(Named id)
+      ~clock
+      input
+      ~current
+      ~f:(fun prepared ->
+        let open Result.Let_syntax in
+        let%bind checked = Service.check prepared in
+        match checked with
+        | None -> Ok None
+        | Some checked ->
+          Result.map (Service.declaration_destination checked) ~f:Option.some)
   in
   { studio
   ; window

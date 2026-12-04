@@ -72,7 +72,8 @@ val request_authority_current : request -> bool
     issuing assistance RPCs. The result is discarded if any participating
     native source revision or attachment changes during the callback. *)
 val with_source
-  :  ?script:Studio_document_scripts.selection
+  :  t
+  -> ?script:Studio_document_scripts.selection
   -> clock:_ Eio.Time.Mono.t
   -> request
   -> current:(unit -> bool)

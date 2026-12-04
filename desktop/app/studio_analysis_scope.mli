@@ -39,6 +39,7 @@ type t =
   | Host of host_selection
 
 val equal : t -> t -> bool
+val host_id : t -> P.Id.Server.t
 
 val with_source
   :  ?script:Studio_document_scripts.selection
