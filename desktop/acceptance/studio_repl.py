@@ -93,8 +93,8 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
              "placements": {}, "traces": {}}
     assert facts["window"][0] == width, facts["window"]
 
-    def record():
-        write_json(output / "repl-evidence.json", facts)
+    def record(stage):
+        write_json(output / f"repl-checkpoint-{stage}.json", facts)
 
     def press(label):
         library.press(mac, child, label)
@@ -131,7 +131,7 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
             assert details["hostReceipt"], (kind, receipt)
         facts["traces"][kind] = details
         screenshot(mac, output / f"repl-{kind.lower()}-trace.png", title=TITLE)
-        record()
+        record(f"{kind.lower()}-trace")
 
     def dock():
         library.activate(mac, "REPL", RADIO)
@@ -149,7 +149,7 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
         assert composer_count(mac) == 1, placement
         facts["placements"][placement] = {"composerCount": 1, **evidence}
         screenshot(mac, output / f"repl-{placement}.png", title=TITLE)
-        record()
+        record(placement)
 
     def source_selection():
         studio.expect_editor(mac, child, source)
@@ -167,7 +167,7 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
     press("Use target")
     press("Create REPL")
     facts["identity"] = wait(lambda: instance(mac), "the exact admitted REPL instance and epoch", child)
-    record()
+    record("identity")
 
     submit("21 + 21", "int = 42")
     trace("Statement")
@@ -217,5 +217,5 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
     wait(lambda: session.field_equals(mac, COMPOSER, "AXTextField", DRAFT),
          "the original draft survives the Task trace and return", child)
     facts["sourceSelectionUtf16"] = original_file_range
-    record()
+    write_json(output / "repl-evidence.json", facts)
     return facts
