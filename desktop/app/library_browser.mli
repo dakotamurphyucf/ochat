@@ -136,7 +136,10 @@ val authority : t -> Library_service.Scope.t option
     filter change retires this authority even if the window stays in Library. *)
 val launcher_catalog : t -> (Library_service.Scope.t * P.Session.List_request.t) option
 
+(** Identity of the visible, admitted view. Hidden views retain their history but
+    do not mount a search editor. *)
 val id : t -> View_id.t option
+
 val filter : t -> filter -> Workbench.action
 
 val group

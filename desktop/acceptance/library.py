@@ -661,8 +661,19 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
                      "intentional clear of the original validation draft", child)
         press(mac, child, "Go back")
         session.wait(lambda: session.field_equals(mac, "Search this runtime", "AXTextField", SEARCH)
-                     and session.focused(mac, "Search this runtime", "AXTextField"),
-                     "Back restores the same scoped query and native search focus", child)
+                     and session.find(mac, "Collection sessions", "AXHeading")
+                     and session.find(mac, RENAMED_COLLECTION, "AXHeading")
+                     and session.enabled_button(mac, f"Preview match: Original partial response. {SEARCH}"),
+                     "Back restores the collection and its authorized query result", child)
+        try:
+            session.wait(lambda: session.focused(mac, "Search this runtime", "AXTextField"),
+                         "Back restores native search focus", child)
+        except RuntimeError:
+            with session.retained(mac, mac.attr(mac.app, "AXFocusedUIElement")) as focused:
+                if focused:
+                    print("Back focus owner:", mac.text(focused, "AXRole"), mac.text(focused, "AXTitle"))
+            screenshot(mac, run_dir / "restored-search-focus-failure.png", title=session.TITLE)
+            raise
         screenshot(mac, run_dir / "restored-search.png", title=session.TITLE)
         qualify_route_history(mac, child, run_dir, lambda: panel_key(mac, session.RETURN))
         session.set_field(mac, "Search this runtime", "AXTextField", "")

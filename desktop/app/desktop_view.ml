@@ -51,20 +51,11 @@ let library_searches t window changes graph =
     scope
     ~f:(fun id _ graph ->
       let config =
-        let open Cont.Let_syntax in
-        let%arr id = id
-        and _revision = changes in
-        let restore_focus =
-          Option.exists (Browser.id library) ~f:(Id.equal id)
-          && Option.exists (Browser.view library) ~f:(fun view ->
-            not (String.is_empty view.term))
-        in
         Text.Config.create
           ~mode:Single_line
           ~label:"Search this runtime"
           ~placeholder:"Find a session…"
           ~submit_on_enter:true
-          ~auto_focus:restore_focus
           ()
         |> Or_error.ok_exn
       in
@@ -72,7 +63,7 @@ let library_searches t window changes graph =
         Cont.map id ~f:(fun id submission ->
           Browser.search library ~id (Text.Submission.text submission))
       in
-      Input.create window ~config ~on_submit graph)
+      Input.create window ~config:(Cont.return config) ~on_submit graph)
     graph
 ;;
 
@@ -113,7 +104,7 @@ let rollup_searches t window changes graph =
     graph
 ;;
 
-let search_field editor ~text ~layout ~resources =
+let search_field ?focus_scope editor ~text ~layout ~resources =
   let compact = Float.(Workbench.Layout.content_width layout <= 595.) in
   let height = if compact then 44. else 34. in
   let properties =
@@ -121,7 +112,9 @@ let search_field editor ~text ~layout ~resources =
     then [ Gpuio.Style.Property.Grow 1.; Basis (px 112.); Min_width (px 112.) ]
     else [ Width (px 205.); Min_width (px 146.) ]
   in
-  let shell_style = style (properties @ [ Position Relative; Height (px height) ]) in
+  let shell_style =
+    style (properties @ [ Direction Row; Position Relative; Height (px height) ])
+  in
   let field_style =
     style
       [ Width (pct 100.)
@@ -139,8 +132,7 @@ let search_field editor ~text ~layout ~resources =
     Gpuio.Style.with_state_exn base Focused [ Border_color Desktop_theme.focus ]
   in
   Option.value_map editor ~default:(Gpuio.View.row []) ~f:(fun search ->
-    Gpuio.View.row
-      ~style:shell_style
+    let children =
       [ Input.view search ~initial_text:text ~style:field_style
       ; Gpuio.View.row
           ~style:
@@ -157,20 +149,25 @@ let search_field editor ~text ~layout ~resources =
               ~color:(Desktop_theme.color Muted)
               ()
           ]
-      ])
+      ]
+    in
+    match focus_scope with
+    | None -> Gpuio.View.row ~style:shell_style children
+    | Some key ->
+      (* Join the route's post-paint focus pass. Editor mount autofocus can be
+         superseded by the enclosing workbench route entering on the same frame.
+         Updating an already mounted scope leaves the operator's focus alone. *)
+      let config = Gpuio.Focus_scope.create ~auto_focus:(not (String.is_empty text)) () in
+      Gpuio.View.focus_scope ~key ~config ~style:shell_style children)
 ;;
 
 let library_search_view t searches ~layout ~resources =
-  let editor =
-    Option.bind (Library_browser.id (State.library t)) ~f:(Map.find searches)
-  in
-  let text =
-    Option.value_map
-      (Library_browser.view (State.library t))
-      ~default:""
-      ~f:(fun state -> state.term)
-  in
-  search_field editor ~text ~layout ~resources
+  let browser = State.library t in
+  match Library_browser.id browser, Library_browser.view browser with
+  | Some id, Some view ->
+    let focus_scope = key ("library-search-" ^ Library_browser.View_id.to_string id) in
+    search_field ~focus_scope (Map.find searches id) ~text:view.term ~layout ~resources
+  | _ -> Gpuio.View.row []
 ;;
 
 let context_button state ~window (context : Workbench.context) =

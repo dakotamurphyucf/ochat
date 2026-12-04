@@ -591,7 +591,8 @@ let verified_host t =
 let authority t = Option.map t.scope ~f:(fun s -> s.authority)
 
 let id t =
-  Option.bind t.scope ~f:(fun s -> Option.some_if (s.presented && !(s.live)) s.id)
+  Option.bind t.scope ~f:(fun s ->
+    Option.some_if (s.visible && s.presented && !(s.live)) s.id)
 ;;
 
 let launcher_catalog t =
