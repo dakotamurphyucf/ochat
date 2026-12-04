@@ -30,7 +30,7 @@ NAMED_DRAFT = "Keep this draft with the original named approval."
 NAMED_SOURCE = 'let source = "Borrowed Studio document"\n'
 
 
-def fixture(path):
+def fixture(path, *, include_unshared_link=True):
     workspace = path / "Working copy"
     outside = path / "Unshared"
     for folder in (workspace, outside, path / "home", path / "tmp"):
@@ -45,7 +45,8 @@ def fixture(path):
     for index in range(1, 5):
         (workspace / f"extra-{index}.chatml").write_text(f"let extra = {index}\n")
     (outside / "secret.chatml").write_text("This ungranted source stays private.\n")
-    (workspace / "outside.chatml").symlink_to(outside / "secret.chatml")
+    if include_unshared_link:
+        (workspace / "outside.chatml").symlink_to(outside / "secret.chatml")
     (workspace / "chatml.project.json").write_text(json.dumps({
         "schema_version": 1, "namespace": "review", "source_dirs": ["src"],
         "default_environment": "review", "environments": {"review": {"modules": {}}},

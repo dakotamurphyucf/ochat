@@ -1,0 +1,236 @@
+"""Testing continuation for the installed Studio assistance acceptance journey."""
+
+from contextlib import suppress
+import re
+
+import library
+import session
+import studio_files as files
+import studio_workspace as studio
+from inspector import selected
+from qualification import write_json
+from smoke import COMMAND, KEY_ESCAPE, KEY_K, TITLE, find, wait, window_dimensions
+
+RADIO = "AXRadioButton"
+TAB = 48
+INPUT = "Execution input JSON"
+LAUNCHER = "Search or run a command"
+FIXTURE_INPUT = '{"input":"Studio Testing fixture","fixtures":{"steps":[]}}'
+LIVE_INPUT = '"Studio Testing review only"'
+
+
+def prepare_policy(path):
+    """Keep the existing Embedded Project selection and disabled model/tools policy."""
+    policy = path.read_text()
+    check_only = "(developer_scopes (developer.check))"
+    assert policy.count(check_only) == 1 and "(model Disabled) (approvals Disabled)" in policy
+    path.write_text(policy.replace(
+        check_only, "(developer_scopes (developer.check developer.fixture.run developer.live.run))"
+    ))
+
+
+def exercise(mac, child, output, width, workspace, member, saved_text):
+    from test_canvas import screenshot
+    from test_gallery import element_rect
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection, utf16
+
+    evidence = {}
+    checkpoints = output / "testing-checkpoints"
+    checkpoints.mkdir(mode=0o700)
+    selector = Selection(mac)
+    origin = f"Back to {studio.NAME}"
+    saved_file = workspace / member
+    draft = saved_text + "let unfinished_testing_draft ="
+    position = utf16(draft[:draft.index("normalize")])
+
+    def reveal(label, role):
+        with session.retained(mac, mac.wait_find(TITLE, label, role)) as node:
+            with suppress(RuntimeError):
+                mac.perform(node, "AXScrollToVisible")
+
+    def press(label):
+        reveal(label, "AXButton")
+        library.press(mac, child, label)
+
+    def checkpoint(name, **facts):
+        write_json(checkpoints / f"{name}.json", facts)
+
+    def snapshot(name, **facts):
+        dimensions = window_dimensions(mac)
+        assert dimensions and abs(dimensions[0] - width) <= 2, dimensions
+        evidence[name] = list(dimensions)
+        image = f"testing-{name}.png"
+        screenshot(mac, output / image, title=TITLE)
+        checkpoint(name, screenshot=image, dimensions=list(dimensions), **facts)
+
+    def focused(label, role=RADIO):
+        return session.focused(mac, label, role)
+
+    def focus_mode(label):
+        wait(lambda: selected(mac, "Testing") and selected(mac, label) and focused(label),
+             f"the selected {label} mode owns native focus", child)
+
+    def expect_draft():
+        studio.expect_editor(mac, child, draft)
+        with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+            selector.expect(editor, "normalize", position, len("normalize"))
+        assert saved_file.read_bytes() == saved_text.encode("utf-8"), "Testing saved the draft"
+
+    def attributed_text(fragment, pattern):
+        with session.retained(mac, mac.find(TITLE, fragment, "AXStaticText", contains=True)) as node:
+            if node:
+                for attribute in ("AXDescription", "AXValue", "AXTitle"):
+                    match = re.fullmatch(pattern, mac.text(node, attribute) or "")
+                    if match:
+                        return match[1]
+        return None
+
+    def result_id():
+        return attributed_text("Receipt ", r"Receipt ([A-Za-z0-9_-]+)")
+
+    def sheet_bounds(*actions):
+        with session.retained(mac, mac.window(TITLE)) as window:
+            x, y, w, h = element_rect(mac, window)
+        for label in actions:
+            with session.retained(mac, mac.wait_find(TITLE, label, "AXButton")) as node:
+                left, top, action_w, action_h = element_rect(mac, node)
+            assert action_w >= 24 and action_h >= 24, (label, action_w, action_h)
+            assert x <= left and y <= top and left + action_w <= x + w and top + action_h <= y + h, label
+
+    # Keep the real Studio workspace and Conversation origin from the assistance run.
+    assert selected(mac, "Problems") and not find(mac, "Run check", "AXButton")
+    assert session.enabled_button(mac, origin)
+    library.activate(mac, member, studio.TAB_ROLE)
+    studio.expect_editor(mac, child, saved_text)
+    files.editor_text(mac, draft)
+    with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as editor:
+        selector.set(editor, position, len("normalize"))
+    expect_draft()
+
+    capture = "Capture saved sources"
+    if not find(mac, capture, "AXButton"):
+        press("Toggle agent definition")
+    press(capture)
+    wait(lambda: find(mac, "Saved capture"), "captured saved Project", child)
+    if width <= 510:
+        files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
+
+    # Roving inside the tab strip must not perform the explicit opener's autofocus.
+    studio.focus(mac, child, "Problems", RADIO)
+    panel_key(mac, studio.RIGHT)
+    wait(lambda: selected(mac, "Testing") and focused("Testing"), "roving to Testing", child)
+    panel_key(mac, studio.LEFT)
+    wait(lambda: selected(mac, "Problems") and focused("Problems"), "roving back to Problems", child)
+    panel_key(mac, studio.RIGHT)
+    wait(lambda: selected(mac, "Testing") and focused("Testing"), "roving retains tab focus", child)
+    panel_key(mac, TAB)
+    wait(lambda: focused("Hide developer panel", "AXButton"), "Tab advances out of the tab strip", child)
+    checkpoint("tab-roving", selected="Testing", tab_destination="Hide developer panel")
+
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    library.pointer_press(mac, child, "Run & test")
+    focus_mode("Check")
+    assert not result_id(), "Opening Testing unexpectedly ran a command"
+    if not session.field_equals(mac, "Testing source root", "AXPopUpButton", "Root 1"):
+        library.choose(mac, child, "Testing source root", "Root 1")
+    press("Verify saved capture")
+    wait(lambda: session.enabled_button(mac, "Run check") and find(mac, "Draft edits excluded"),
+         "ready Check for the saved capture with an excluded draft", child)
+    expect_draft()
+    snapshot("ready", mode="Check", draft_edits_excluded=True, origin=origin)
+
+    press("Run check")
+    wait(lambda: session.enabled_button(mac, "View receipt") and find(mac, "Passed"),
+         "the completed Check receipt", child)
+    check_id = wait(result_id, "full accessible Check command identity", child)
+    press("View receipt")
+    wait(lambda: find(mac, "Check receipt") and find(mac, f"Receipt {check_id}"),
+         "the opened exact Check receipt", child)
+    basis = wait(lambda: attributed_text("Captured revision ", r"Captured revision ([0-9a-f]{64})"),
+                 "full saved capture digest", child)
+    sheet_bounds("Cancel", "Done")
+    snapshot("check-receipt", capture=basis, receipt=check_id)
+    press("Done")
+    wait(lambda: focused("View receipt", "AXButton"), "receipt returns to its opener", child)
+    wait(lambda: find(mac, f"Saved {basis[:12]}") and find(mac, "This Mac")
+         and find(mac, "review"), "the receipt matches the named saved capture", child)
+
+    library.activate(mac, "Fixture", RADIO)
+    press("Configure fixture…")
+    session.set_field(mac, INPUT, "AXTextArea", FIXTURE_INPUT)
+    wait(lambda: session.field_equals(mac, INPUT, "AXTextArea", FIXTURE_INPUT),
+         "exact deterministic fixture input", child)
+    sheet_bounds("Cancel", "Apply input")
+    snapshot("fixture-input", captured_revision=basis)
+    press("Apply input")
+    wait(lambda: session.enabled_button(mac, "Run fixture"), "configured Fixture", child)
+
+    # Both explicit entry points are exercised from the retained editor while Testing is open.
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    library.pointer_press(mac, child, "Run & test")
+    focus_mode("Fixture")
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    panel_key(mac, KEY_K, COMMAND)
+    wait(lambda: focused(LAUNCHER, "AXComboBox"), "native command search", child)
+    for key in (17, 14, 1, 17, 34, 45, 5):  # testing
+        panel_key(mac, key)
+    wait(lambda: session.field_equals(mac, LAUNCHER, "AXComboBox", "testing")
+         and find(mac, "Open Testing"), "the shared Open Testing command", child)
+    panel_key(mac, studio.RETURN)
+    focus_mode("Fixture")
+    assert session.enabled_button(mac, origin) and result_id() == check_id
+    expect_draft()
+    checkpoint("explicit-openers", mode="Fixture", focus_restored=True, origin=origin)
+
+    press("Run fixture")
+
+    def fixture_receipt():
+        receipt = result_id()
+        if receipt and receipt != check_id and find(mac, "Passed"):
+            if find(mac, f"{basis[:12]} · {receipt[:12]}", "AXStaticText"):
+                return receipt
+        return None
+
+    fixture_id = wait(fixture_receipt, "a separate passing Fixture on the same saved capture", child)
+    reveal(f"{basis[:12]} · {fixture_id[:12]}", "AXStaticText")
+    snapshot("fixture-result", mode="Fixture", capture=basis, receipt=fixture_id)
+    press("Hide developer panel")
+    wait(lambda: selected(mac, "Testing") and not find(mac, "Run fixture", "AXButton"),
+         "collapse Testing without discarding its selection", child)
+    expect_draft()
+    press("Open developer panel")
+    wait(lambda: selected(mac, "Fixture") and fixture_receipt() == fixture_id,
+         "the exact Fixture receipt survived hiding and reopening", child)
+
+    # Check the live review on the catalog-authorized pure fixture. No Live is dispatched.
+    library.activate(mac, "Live", RADIO)
+    press("Configure Live…")
+    library.choose(mac, child, "Live prompt", "embedded.prompt")
+    library.choose(mac, child, "Live workspace", "embedded.workspace")
+    session.set_field(mac, INPUT, "AXTextArea", LIVE_INPUT)
+    wait(lambda: session.field_equals(mac, INPUT, "AXTextArea", LIVE_INPUT), "exact Live input", child)
+    press("Apply input")
+    press("Review Live run")
+    wait(lambda: focused("Cancel", "AXButton")
+         and find(mac, f"Saved {basis[:12]}")
+         and find(mac, "Prompt embedded.prompt · Workspace embedded.workspace")
+         and find(mac, "developer.live.run")
+         and find(mac, "Unsaved draft edits stay in the editor."),
+         "the exact Live capture, target, grant and draft exclusion", child)
+    sheet_bounds("Cancel", "Run Live")
+    snapshot("live-review", capture=basis, prompt="embedded.prompt", workspace="embedded.workspace")
+    if width <= 510:
+        panel_key(mac, KEY_ESCAPE)
+    else:
+        library.pointer_press(mac, child, "Cancel")
+    wait(lambda: not find(mac, "Run Live", "AXButton")
+         and focused("Review Live run", "AXButton"), "Live review dismisses to its opener", child)
+    assert result_id() == fixture_id, "Cancel replaced the existing Fixture receipt"
+    expect_draft()
+    checkpoint("live-dismissal", policy="canceled before dispatch", receipt=fixture_id,
+               dismiss="Escape" if width <= 510 else "pointer Cancel")
+    return {"captures": evidence, "saved_capture": basis, "check": check_id, "fixture": fixture_id,
+            "header_and_palette_repeat_focus": True, "tab_roving": True,
+            "editor_draft_and_selection_retained": True, "conversation_origin": origin,
+            "live_review": "canceled before dispatch"}

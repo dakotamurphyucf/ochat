@@ -49,8 +49,8 @@ DENSE_PROJECT = ("let dense = " + "+".join("1" for _ in range(DENSE_PROJECT_TERM
                  + "\nlet unfinished =")
 
 
-def fixture(path):
-    working, policy = studio.fixture(path)
+def fixture(path, *, include_unshared_link=True):
+    working, policy = studio.fixture(path, include_unshared_link=include_unshared_link)
     project_file = working / "chatml.project.json"
     project = json.loads(project_file.read_text())
     project["environments"] = {

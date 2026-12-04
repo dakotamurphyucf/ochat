@@ -2,6 +2,8 @@
 """Exercise checked Studio assistance from the packaged retained source editor."""
 
 import argparse
+from functools import partial
+import json
 from pathlib import Path
 from time import sleep
 
@@ -9,6 +11,7 @@ import library
 import session
 import studio_analysis as analysis
 import studio_files as files
+import studio_testing_dock as testing
 import studio_workspace as studio
 from qualification import BINARY, REPO, digest, extract, write_json
 from smoke import COMMAND, KEY_ESCAPE, TITLE, wait
@@ -28,17 +31,18 @@ DEPENDENCY = analysis.EXACT_DOCUMENT.replace(
 APPROXIMATE = DEPENDENCY.replace('decode("ready")', 'deRAW|code|RAW("ready")')
 
 
-def fixture(output):
-    workspace, policy = analysis.fixture(output)
+def fixture(output, *, testing_dock=False):
+    workspace, policy = analysis.fixture(output, include_unshared_link=False)
     for member, contents in (
             (analysis.ENTRY, ENTRY), (analysis.HELPERS, HELPERS),
             (analysis.DOCUMENT, DEPENDENCY)):
         (workspace / member).write_bytes(contents.encode("utf-8"))
+    if testing_dock:
+        testing.prepare_policy(policy)
     return workspace, policy
 
 
-def exercise(mac, child, output, width, workspace):
-    from mac_input_source import Sources, foreground_keys, japanese_source
+def exercise(mac, child, output, width, workspace, *, ime=False, testing_dock=False):
     from test_canvas import screenshot
     from test_gallery import GalleryMouse, element_rect
     from test_gallery_desktop_macos import panel_key
@@ -188,49 +192,58 @@ def exercise(mac, child, output, width, workspace):
     library.press(mac, child, f"Close {analysis.HELPERS}")
     expect_editor(ENTRY)
 
-    samples = Sources(mac)
-    (output / "ime").mkdir(mode=0o700)
-    try:
-        with japanese_source(samples, output / "ime"):
-            sleep(.5)
-            foreground_keys(mac)
-            caret(start + 3)
-            for key in (45, 34):
-                mac.key(key)
-                sleep(.14)
-            wait(lambda: belongs("Composing text") and session.transcript_contains(mac, "に"),
-                 "genuine native Japanese marked text", child)
-            panel_key(mac, studio.SPACE, CONTROL)
-            assert not belongs("Completions")
-            screenshot(mac, output / "marked.png", title=TITLE)
-            for _ in range(3):
-                panel_key(mac, KEY_ESCAPE)
-                sleep(.13)
-            expect_editor(ENTRY)
-    finally:
-        samples.close()
+    ime_result = {"status": "untested"}
+    if ime:
+        from mac_input_source import Sources, foreground_keys, japanese_source
+
+        samples = Sources(mac)
+        post_key = mac.post_key
+        ime_output = output / "ime"
+        try:
+            ime_output.mkdir(mode=0o700)
+            with japanese_source(samples, ime_output):
+                sleep(.5)
+                foreground_keys(mac)
+                caret(start + 3)
+                for key in (45, 34):
+                    mac.key(key)
+                    sleep(.14)
+                wait(lambda: belongs("Composing text") and session.transcript_contains(mac, "に"),
+                     "genuine native Japanese marked text", child)
+                panel_key(mac, studio.SPACE, CONTROL)
+                assert not belongs("Completions")
+                screenshot(mac, output / "marked.png", title=TITLE)
+                for _ in range(3):
+                    panel_key(mac, KEY_ESCAPE)
+                    sleep(.13)
+                expect_editor(ENTRY)
+        finally:
+            mac.post_key = post_key
+            samples.close()
+        before = json.loads((ime_output / "original.json").read_text())
+        after = json.loads((ime_output / "restored.json").read_text())
+        assert before == after, "Selected or enabled input sources changed"
+        ime_result = {"status": "marked text retained native ownership",
+                      "original": "ime/original.json", "restored": "ime/restored.json"}
 
     helper = workspace / analysis.HELPERS
-    saved_helper = helper.with_suffix(".fixture")
-    outside = output / "Unshared" / "secret.chatml"
-    helper.rename(saved_helper)
+    original_helper = helper.read_bytes()
+    assert original_helper == HELPERS.encode("utf-8")
     try:
-        helper.symlink_to(outside)
+        helper.write_bytes(original_helper.replace(b"let normalize", b"let moved_normalize"))
         caret(start + 3)
         panel_key(mac, F12)
-        wait(lambda: any(belongs(message) for message in (
+        refused = (
             "This source has no current checked evidence.",
-            "The selected runtime denied assistance.",
-            "Assistance is unavailable for this source.",
             "The destination changed. Look up the binding again.",
             "The checked destination is unavailable in this working copy.",
-        )), "the revoked source destination", child)
+        )
+        destination_result = wait(lambda: next((message for message in refused if belongs(message)), None),
+                                  "withdrawal of the checked destination after its saved source changed", child)
         expect_editor(ENTRY)
         selected("", start + 3, 0)
-        assert not belongs("This ungranted source stays private.", contains=True)
     finally:
-        helper.unlink(missing_ok=True)
-        saved_helper.rename(helper)
+        helper.write_bytes(original_helper)
 
     studio.reopen_explorer(mac, child, compact=compact)
     library.press(mac, child, "Up to parent folder")
@@ -255,11 +268,15 @@ def exercise(mac, child, output, width, workspace):
     selected("", approximate_caret, 0)
     assert (workspace / analysis.DOCUMENT).read_bytes() == DEPENDENCY.encode("utf-8")
     assert (workspace / analysis.HELPERS).read_bytes() == HELPERS.encode("utf-8")
-    return {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
-            "symbol": "checked details and both focused actions", "references": "focused admitted rows",
-            "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",
-            "destination_refused": "captured module replaced with an outside-root symlink",
-            "ime": "marked text retains native ownership", "source_unchanged": True}
+    evidence = {"completion": "first-use Tab and pointer, one Undo", "hover": "pointer travel and Escape",
+                "symbol": "checked details and both focused actions", "references": "focused admitted rows",
+                "definition": "imported and ChatMD exact projection", "projection_refused": "RAW source",
+                "destination_refused": destination_result,
+                "ime": ime_result, "source_unchanged": True}
+    if testing_dock:
+        write_json(output / "assistance.json", evidence)
+        evidence["testing"] = testing.exercise(mac, child, output, width, workspace, analysis.ENTRY, ENTRY)
+    return evidence
 
 
 def main():
@@ -268,22 +285,33 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--embedded-cli", type=session.embedded_cli_path)
     parser.add_argument("--size", action="append")
+    parser.add_argument("--testing-dock", action="store_true",
+                        help="also exercise the installed Testing dock in this Studio workspace")
+    parser.add_argument("--ime", action="store_true",
+                        help="explicitly allow temporary OS input-source changes for the IME check")
     args = parser.parse_args()
+    if args.testing_dock and args.embedded_cli is None:
+        parser.error("--testing-dock requires the packaged candidate's --embedded-cli")
     output = args.output.resolve()
     output.mkdir(mode=0o700)
     manifest = extract(args.package.resolve(), output / "extracted")
     app = output / "extracted" / BINARY
     cli = args.embedded_cli or REPO / "_build/default/bin/main.exe"
     results = []
-    for size in args.size or ["1440x900", "390x760"]:
+    sizes = args.size or (["1280x800", "390x760"] if args.testing_dock else ["1440x900", "390x760"])
+    for size in sizes:
         dimensions = tuple(map(int, size.split("x")))
         with session.serving() as (endpoint, arrivals):
             result = analysis.drive(app, output / size, dimensions, endpoint, arrivals, cli=cli,
-                                    prepare_fixture=fixture, exercise_studio=exercise)
+                                    prepare_fixture=partial(fixture, testing_dock=args.testing_dock),
+                                    exercise_studio=partial(exercise, ime=args.ime,
+                                                            testing_dock=args.testing_dock))
             results.append({name: result[name] for name in (
                 "requested", "actual", "provider_calls", "native_interactions")})
-    write_json(output / "receipt.json",
-               {"package": manifest, "binary_sha256": digest(app), "results": results})
+    receipt = {"package": manifest, "binary_sha256": digest(app), "results": results}
+    if args.embedded_cli is not None:
+        receipt["fixture_cli_sha256"] = digest(cli)
+    write_json(output / "receipt.json", receipt)
 
 
 if __name__ == "__main__":
