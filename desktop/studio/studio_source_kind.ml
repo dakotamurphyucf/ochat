@@ -30,11 +30,10 @@ let of_member member =
   then Json_lines
   else if suffix ".sexp"
   then Sexp
-  else if suffix ".md" || suffix ".markdown"
-  then Markdown
   else (
     let _, extension = Filename.split_extension name in
     match Option.value_map extension ~default:"" ~f:String.lowercase with
+    | "md" | "markdown" -> Markdown
     | "ml" | "mli" -> Common Ocaml
     | "py" | "pyi" | "pyw" -> Common Python
     | "js" | "cjs" | "mjs" -> Common Javascript
@@ -114,6 +113,8 @@ let%test_unit "member syntax follows authoring examples and exact generated name
     ; "guidance/AGENTS.md", Markdown
     ; "guidance/review/SKILL.md", Markdown
     ; "prompts/review.chat.md", Markdown
+    ; "guidance/README.MD", Markdown
+    ; "guidance/Notes.MarkDown", Markdown
     ; "app/review.MLI", Common Ocaml
     ; "checks/runner.pyi", Common Python
     ; "scripts/start.cjs", Common Javascript

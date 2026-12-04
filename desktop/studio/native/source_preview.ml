@@ -180,6 +180,13 @@ let%test_unit "Studio paints the admitted authored syntax and preserves byte ran
     ; "\"é🌿\"", 0xb6d49bL
     ]
     ~f:(fun (word, rgb) -> assert (has_color spans ~word ~rgb ~text:config));
+  let markdown = "# Review é🌿\r\n\r\nKeep `source`.\r\n" in
+  let spans =
+    scan (id "guidance/Notes.MarkDown") ~expected_digest:None ~contents:markdown
+    |> Option.value_exn
+  in
+  assert (has_color spans ~word:"# Review é🌿" ~rgb:0xcbb5faL ~text:markdown);
+  assert (has_color spans ~word:"`source`" ~rgb:0xb6d49bL ~text:markdown);
   List.iter [ "review.chatml"; "review.chatmli" ] ~f:(fun path ->
     let scan contents = scan (id path) ~expected_digest:(Some digest) ~contents in
     let spans = scan text |> Option.value_exn in
