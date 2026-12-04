@@ -31,7 +31,8 @@ type 'a t =
   }
 
 let first = { number = 1; cursor = None; previous = [] }
-let create () = { position = first; pending = None; state = Unloaded }
+let create ?(position = first) () = { position; pending = None; state = Unloaded }
+let position t = t.position
 let state t = t.state
 let number t = t.position.number
 let cursor (t : request) = t.position.cursor
@@ -168,6 +169,19 @@ let%expect_test "bound the cursor trail without conflating Previous and First" =
   assert (Option.is_none (open_page t Previous));
   assert (can_restart t);
   let obsolete = open_page t Next |> Option.value_exn in
+  let restored = create ~position:(position t) () in
+  assert (Int.equal 9 (number restored));
+  assert (Option.is_none (current_page (state restored)));
+  let reopening = open_page restored Refresh |> Option.value_exn in
+  assert (Option.equal P.Page.Cursor.equal (cursor reopening) (Some (next 8)));
+  assert (not (finish restored obsolete (Ok { items = [ 10 ]; next_cursor = None })));
+  let expired = P.Error.create Cursor_expired ~message:"expired" ~retryable:false () in
+  assert (finish restored reopening (Error expired));
+  assert (Option.is_none (current_page (state restored)));
+  let first = open_page restored First |> Option.value_exn in
+  assert (Option.is_none (cursor first));
+  assert (finish restored first (Ok { items = [ 1 ]; next_cursor = None }));
+  assert (Int.equal 1 (number restored));
   remove_committed t ~matches:(Int.equal 9);
   let refresh = open_page t Refresh |> Option.value_exn in
   let stale = { P.Page.items = [ 9; 10 ]; next_cursor = None } in

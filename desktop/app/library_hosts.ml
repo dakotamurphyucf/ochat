@@ -40,6 +40,12 @@ let use t selection =
   t.reselect <- false
 ;;
 
+let use_overview t =
+  t.request <- ref ();
+  t.selected <- None;
+  t.reselect <- false
+;;
+
 let selected_approval t profile =
   match selection t with
   | This_mac -> false

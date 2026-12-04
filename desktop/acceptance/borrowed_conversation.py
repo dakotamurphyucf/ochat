@@ -477,6 +477,15 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
              and not contains(mac, "Borrowed host completed operation 1."),
              "a quiet Library-only revocation retires search results and preview", child, timeout=5)
         capture("library-after-revocation")
+        in_sidebar(mac, child, "Runtime hosts")
+        wait(lambda: enabled(mac, "Forget profile") or contains(mac, "Runtime hosts"),
+             "leave the retired Library entry", child)
+        in_sidebar(mac, child, "Go back")
+        wait(lambda: contains(mac, "This saved approval changed")
+             and not enabled(mac, REMOTE) and not enabled(mac, "Open in conversation")
+             and not contains(mac, "Borrowed host completed operation 1."),
+             "Back rejects the original retired Library approval", child, timeout=5)
+        capture("library-history-retired-approval")
         open_named_session(readonly=True, in_library=True)
         wait(lambda: contains(mac, "Borrowed host completed operation 2."),
              "the independently owned remote turn completed after app Quit", child, timeout=25)

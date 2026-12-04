@@ -36,6 +36,23 @@ module Route : sig
   val reference : t -> Agent_protocol.Session_ref.t option
 end
 
+(** A process-local entry in one window's Back/Forward history. *)
+module Visit : sig
+  module Id : Unique_id.Id
+
+  type kind =
+    | Opened
+    | Library_scope
+    | Revisited
+
+  type t = private
+    { id : Id.t
+    ; route : Route.t
+    ; kind : kind
+    ; retained : Id.t list
+    }
+end
+
 type content =
   { title : string
   ; body : action Gpuio.View.t
@@ -46,6 +63,7 @@ type content =
 type context =
   { layout : Layout.t
   ; route : Route.t
+  ; visit_id : Visit.Id.t
   ; navigate : Route.t -> action
   ; return_to_origin : (unit -> action) option
   }
@@ -107,7 +125,7 @@ type slots =
     and its toggle on the Studio route without changing saved sidebar state. *)
 val component
   :  ?initial_route:Route.t
-  -> ?on_route:(Route.t -> action)
+  -> ?on_visit:(Visit.t -> open_library_scope:(unit -> action) -> action)
   -> ?overlay:
        (layout:Layout.t -> resources:Resources.registered -> action Gpuio.View.t option)
          Bonsai.Cont.t

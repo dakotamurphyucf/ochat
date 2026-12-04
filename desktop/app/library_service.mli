@@ -37,6 +37,7 @@ module Scope : sig
     }
 
   val identity : t -> identity
+  val matches_identity : t -> identity -> bool
   val server_id : t -> P.Id.Server.t
   val is_current : t -> bool
   val has_scope : t -> P.Scope.t -> bool
