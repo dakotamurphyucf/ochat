@@ -408,17 +408,20 @@ let%test_unit "shared capacity alternates conversation and developer owner turns
               |> protocol_ok
             in
             let developer_id = DSelected.job_id "job_scheduler_capacity_one" in
+            let capture_fingerprint =
+              Chatml_developer_capture.fingerprint (DN.command_capture root)
+            in
             let original =
               DSelected.job
                 (DR.owner root)
-                (DR.Source.fingerprint (DR.source root))
+                capture_fingerprint
                 ~id:developer_id
                 ~parent:Agent_protocol.Developer_job.Launch.Run_root
             in
             let queued =
               Agent_protocol.Developer_job.create
                 ~owner:(DR.owner root)
-                ~capture_fingerprint:(DR.Source.fingerprint (DR.source root))
+                ~capture_fingerprint
                 ~id:developer_id
                 ~launch:(Agent_protocol.Developer_job.launch original)
                 ~kind:Async_tool
@@ -597,6 +600,9 @@ let%test_unit "developer scan advances beyond an unsupported 64-job window" =
                 ~policy:Chat_response.One_off_request.default_policy
               |> protocol_ok
             in
+            let capture_fingerprint =
+              Chatml_developer_capture.fingerprint (DN.command_capture root)
+            in
             let make_job index kind payload =
               let id =
                 DSelected.job_id
@@ -607,13 +613,13 @@ let%test_unit "developer scan advances beyond an unsupported 64-job window" =
               let original =
                 DSelected.job
                   (DR.owner root)
-                  (DR.Source.fingerprint (DR.source root))
+                  capture_fingerprint
                   ~id
                   ~parent:Agent_protocol.Developer_job.Launch.Run_root
               in
               Agent_protocol.Developer_job.create
                 ~owner:(DR.owner root)
-                ~capture_fingerprint:(DR.Source.fingerprint (DR.source root))
+                ~capture_fingerprint
                 ~id
                 ~launch:(Agent_protocol.Developer_job.launch original)
                 ~kind
@@ -796,17 +802,20 @@ let%test_unit "a saturated developer root leaves another physical root runnable"
                 in
                 let add_queued run run_handle name =
                   let id = DSelected.job_id name in
+                  let capture_fingerprint =
+                    Chatml_developer_capture.fingerprint (DN.command_capture run)
+                  in
                   let original =
                     DSelected.job
                       (DR.owner run)
-                      (DR.Source.fingerprint (DR.source run))
+                      capture_fingerprint
                       ~id
                       ~parent:Agent_protocol.Developer_job.Launch.Run_root
                   in
                   let queued =
                     Agent_protocol.Developer_job.create
                       ~owner:(DR.owner run)
-                      ~capture_fingerprint:(DR.Source.fingerprint (DR.source run))
+                      ~capture_fingerprint
                       ~id
                       ~launch:(Agent_protocol.Developer_job.launch original)
                       ~kind:Async_tool

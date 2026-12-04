@@ -9,14 +9,45 @@
     Same server/no repeated session. Full inherited targets above callee stay
     separate. References are DATA; actual intermediate authenticity is runtime.
     Complete cause JSON is bounded256KiB/depth72/16384fields/32768nodes. *)
-module Caller_source = Policy_caller_source
+module Caller_source :
+  module type of Policy_caller_source
+  with type t = Policy_caller_source.t
+   and type Unmoderated.t = Policy_caller_source.Unmoderated.t
+   and type view = Policy_caller_source.view
 
-module Goal_target = Policy_cause_leaf.Goal_target
-module Key = Policy_cause_leaf.Key
-module Member = Policy_cause_leaf.Member
-module Allocation_work = Policy_cause_leaf.Allocation_work
-module Coverage = Policy_cause_leaf.Coverage
-module Bounds = Policy_forwarding.Bounds
+module Goal_target : module type of struct
+  include Policy_cause_leaf.Goal_target
+end
+
+module Key : module type of struct
+  include Policy_cause_leaf.Key
+end
+
+module Member : module type of struct
+  include Policy_cause_leaf.Member
+end
+
+module Allocation_work : module type of struct
+  include Policy_cause_leaf.Allocation_work
+end
+
+module Coverage : module type of struct
+  include Policy_cause_leaf.Coverage
+end
+
+module Bounds : sig
+  type t = Policy_forwarding.Bounds.t [@@deriving equal, sexp_of]
+
+  (** Checked direct and forwarded capacities. Targets are never truncated. *)
+  val create : max_inherited_scopes:int -> (t, Agent_protocol.Error.t) result
+
+  val max_inherited_scopes : t -> int
+  val max_direct_targets : t -> int
+  val max_forwarded_targets : t -> int
+  val to_json : t -> Jsonaf.t
+  val of_json : Jsonaf.t -> (t, Agent_protocol.Error.t) result
+  val shape : Document_schema.Shape.t
+end
 
 module Seed : sig
   type t = Policy_forwarding.Seed.t
@@ -39,7 +70,25 @@ module Forwarding : sig
     val work : t -> Allocation_work.t
   end
 
-  module Route = Policy_forwarding.Route
+  module Route : sig
+    type t = Policy_forwarding.Route.t [@@deriving equal]
+
+    val target : t -> Goal_target.t
+    val known_json : t -> Jsonaf.t
+    val to_json : t -> Jsonaf.t
+    val of_json : Jsonaf.t -> (t, Agent_protocol.Error.t) result
+    val shape : Document_schema.Shape.t
+
+    (** Check the exact endpoints and complete path to the new callee. *)
+    val check_next
+      :  t
+      -> caller:Agent_protocol.Session_ref.t
+      -> caller_source:Caller_source.t
+      -> callee:Agent_protocol.Session_ref.t
+      -> callee_source:Agent_protocol.Run_source.t
+      -> path:Agent_store.Delegation_store.Reference.t list
+      -> (unit, Agent_protocol.Error.t) result
+  end
 
   module Witness : sig
     type t = Policy_forwarding.Witness.t
