@@ -11,6 +11,7 @@ let saved (view : Desktop_route_recovery.saved_view) ~layout ~resources ~overvie
   let composer =
     { Conversation.editor = (fun ~style:_ -> View.column [])
     ; has_text = false
+    ; draft_restored = false
     ; command_line = false
     ; command_button = None
     ; command_menu = None

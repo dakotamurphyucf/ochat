@@ -1089,6 +1089,39 @@ let conversation_sidebar t window mounted borrowed =
     | None, None -> ())
 ;;
 
+let observe_conversation_draft t mounted ~borrowed =
+  let reference = Conversation.reference mounted in
+  let target, authority_current, check_authority =
+    match borrowed with
+    | Some host ->
+      let target generation =
+        Checkpoint.Session.named
+          reference
+          ~generation
+          ~profile:(Borrowed_host.profile host)
+      in
+      let current () = Borrowed_host.current host in
+      target, current, fun () -> Result.is_ok (Borrowed_host.check_approval host)
+    | None ->
+      let local = t.host in
+      let target generation =
+        Option.bind local ~f:(fun host ->
+          Checkpoint.Session.embedded
+            reference
+            ~generation
+            ~principal:(Local_host.principal host))
+      in
+      let current () = Option.is_some local && Option.equal phys_equal local t.host in
+      target, current, current
+  in
+  Conversation.observe_draft_checkpoint
+    mounted
+    t.draft_checkpoint
+    ~target
+    ~authority_current
+    ~check_authority
+;;
+
 let observe ?borrowed t window mounted =
   let still_selected () =
     current_session t mounted && Windows.is_current t.windows window
@@ -1097,6 +1130,7 @@ let observe ?borrowed t window mounted =
     if Conversation.current mounted
     then (
       Conversation.refresh_observation mounted;
+      observe_conversation_draft t mounted ~borrowed;
       Conversation.retire_stale_history mounted;
       Conversation.observe_input mounted;
       Conversation.observe_configuration mounted;
@@ -1273,6 +1307,7 @@ let mount_owner ?borrowed t ~origin ~principal ~editable reference owned =
     | Ok mounted ->
       t.active <- Some mounted;
       Recovery.mounted t.recovery;
+      observe_conversation_draft t mounted ~borrowed;
       Option.iter (Conversation.generation mounted) ~f:(fun generation ->
         let target =
           match borrowed with

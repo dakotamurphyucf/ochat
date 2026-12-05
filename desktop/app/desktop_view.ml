@@ -335,6 +335,7 @@ let conversation
             | Some command -> command.editor ~style
             | None -> Gpuio.View.column [])
       ; has_text = Mounted.has_draft mounted
+      ; draft_restored = Mounted.draft_restored mounted
       ; command_line = Desktop_inline_commands.is_command_line (Mounted.draft mounted)
       ; command_button = Option.map command_view ~f:(fun command -> command.button)
       ; command_menu = Option.bind command_view ~f:(fun command -> command.menu)

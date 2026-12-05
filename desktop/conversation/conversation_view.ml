@@ -18,6 +18,7 @@ type identity =
 type composer =
   { editor : style:Style.t -> Workbench.action View.t
   ; has_text : bool
+  ; draft_restored : bool
   ; command_line : bool
   ; command_button : Workbench.action Gpuio.View.t option
   ; command_menu : Workbench.action Gpuio.View.t option
@@ -989,8 +990,14 @@ let composer_shelf
           ]
       ])
   in
+  let draft_help =
+    if writable && composer.draft_restored
+    then [ Theme.text ~size:11.5 ~tone:Muted "Draft saved on this device" ]
+    else []
+  in
   let details =
-    Option.to_list status
+    draft_help
+    @ Option.to_list status
     @ List.map notices ~f:(notice_view ~resources)
     @ recovery
     @ (match delivery_actions with

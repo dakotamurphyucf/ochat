@@ -20,7 +20,13 @@ val begin_find : t -> unit
 
 val end_find : t -> unit
 val latest : t -> unit
+
+(** The ordinary visible reading place, including while Find owns the viewport. *)
+val bookmark : t -> earlier:bool -> (Key.t * float) option
+
+val position_unchanged : t -> unit -> bool
 val reveal : t -> Agent_protocol.History.Id.t -> unit
+val reveal_at_offset : t -> Agent_protocol.History.Id.t -> offset:float -> unit
 val reveal_latest : t -> Key.t -> unit
 val is_open : presentation -> string -> bool
 val toggle : presentation -> string -> unit Bonsai.Effect.t

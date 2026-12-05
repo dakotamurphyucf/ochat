@@ -102,3 +102,19 @@
  (alias desktop-library-read-peers)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (action (run %{exe:library_read_peers_acceptance.exe})))
+
+(executable
+ (name conversation_draft_checkpoint_acceptance)
+ (modules conversation_draft_checkpoint_acceptance)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (modes exe)
+ (libraries
+  core core_unix eio eio_main eio.unix gpuio gpuio.protocol mirage-crypto-rng.unix
+  agent_protocol ochat_desktop_app ochat_desktop_drafts ochat_desktop_draft_checkpoint
+  ochat_desktop_hosts ochat_desktop_session_pool)
+ (preprocess (pps ppx_jane)))
+
+(rule
+ (alias desktop-conversation-draft-checkpoint)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (action (run %{exe:conversation_draft_checkpoint_acceptance.exe})))

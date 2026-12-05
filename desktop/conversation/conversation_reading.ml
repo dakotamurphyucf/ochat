@@ -22,7 +22,7 @@ type request =
   { serial : int64
   ; latest : bookmark option
   ; earlier : (Key.t * bookmark) option
-  ; reveal : (placement * Key.t) option
+  ; reveal : (placement * Key.t * float option) option
   }
 
 type t =
@@ -83,14 +83,38 @@ let latest t =
   issue t ~latest:t.canonical ~earlier:None ~reveal:None
 ;;
 
-let reveal t id =
-  let row = Key.of_string_exn (Transcript_view.history_key id) in
-  (* Older page identity is determined when its matching row mounts. *)
-  issue t ~latest:None ~earlier:None ~reveal:(Some (Paged_history, row))
+let bookmark t ~earlier =
+  let active = if earlier then Option.map t.older ~f:snd else t.canonical in
+  Option.bind active ~f:(function
+    | Row (row, offset) -> Some (row, offset)
+    | Tail -> None)
 ;;
 
+let position_unchanged t =
+  let latest = t.canonical in
+  let earlier = t.older in
+  let same a b =
+    match a, b with
+    | Tail, Tail -> true
+    | Row (a, x), Row (b, y) -> Key.equal a b && Float.equal x y
+    | Tail, Row _ | Row _, Tail -> false
+  in
+  fun () ->
+    Option.equal same latest t.canonical
+    && Option.equal (fun (a, x) (b, y) -> Key.equal a b && same x y) earlier t.older
+;;
+
+let reveal_in_page t ?offset id =
+  let row = Key.of_string_exn (Transcript_view.history_key id) in
+  (* Older page identity is determined when its matching row mounts. *)
+  issue t ~latest:None ~earlier:None ~reveal:(Some (Paged_history, row, offset))
+;;
+
+let reveal t id = reveal_in_page t id
+let reveal_at_offset t id ~offset = reveal_in_page t ~offset id
+
 let reveal_latest t row =
-  issue t ~latest:None ~earlier:None ~reveal:(Some (Live_tail, row))
+  issue t ~latest:None ~earlier:None ~reveal:(Some (Live_tail, row, None))
 ;;
 
 let is_open t row = List.mem t.expanded row ~equal:String.equal
@@ -107,8 +131,13 @@ let toggle t row =
 let scroll t ~(timeline : Timeline.t) ~contains =
   let { serial; latest; earlier; reveal } = t.request in
   match timeline, reveal with
-  | ((Earlier _ | Find), Some (Paged_history, row) | Latest, Some (Live_tail, row))
-    when contains row -> Virtual_list.Scroll_request.reveal ~serial row |> Or_error.ok
+  | (Earlier _ | Find), Some (Paged_history, row, offset)
+  | Latest, Some (Live_tail, row, offset)
+    when contains row ->
+    (match offset with
+     | None -> Virtual_list.Scroll_request.reveal ~serial row
+     | Some offset -> Virtual_list.Scroll_request.to_row ~serial ~offset row)
+    |> Or_error.ok
   | _ ->
     let anchor =
       match timeline with

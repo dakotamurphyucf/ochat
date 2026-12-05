@@ -1,5 +1,6 @@
 open! Core
 module P = Agent_protocol
+module Checkpoint = Desktop_draft_checkpoint
 module Input = Gpuio.Text_input
 module Reading = Ochat_desktop_conversation.Conversation_view.Reading
 module Inspector = Ochat_desktop_conversation.Conversation_inspector_state
@@ -27,12 +28,30 @@ end
 
 module Entry = struct
   type edit = unit ref
+  type bookmark = P.History.Window_request.anchor * float
+
+  type authority =
+    { key : Checkpoint.Key.t
+    ; current : unit -> bool
+    ; check : unit -> bool
+    ; unsent : unit -> bool
+    }
+
+  type checkpoint =
+    | Pending
+    | Unavailable
+    | Known of Checkpoint.revision option
 
   type t =
     { mutable text : string
     ; mutable edit : edit
     ; mutable selection : Input.Selection.t option
     ; mutable stamp : Stamp.t option
+    ; mutable preedit : bool
+    ; mutable authority : authority option
+    ; mutable checkpoint : checkpoint
+    ; mutable restored : bool
+    ; mutable bookmark : bookmark option
     ; reading : Reading.t
     ; inspector : Inspector.t
     ; mutable timing : P.Pending_input.Timing.t
@@ -45,6 +64,11 @@ module Entry = struct
     ; edit = ref ()
     ; selection = None
     ; stamp = None
+    ; preedit = false
+    ; authority = None
+    ; checkpoint = Pending
+    ; restored = false
+    ; bookmark = None
     ; reading = Reading.create ~on_change ()
     ; inspector = Inspector.create ()
     ; timing = After_current_operation
@@ -61,7 +85,8 @@ module Entry = struct
     if not (String.equal t.text text)
     then (
       t.text <- text;
-      t.edit <- ref ())
+      t.edit <- ref ();
+      t.restored <- false)
   ;;
 
   let selection t = t.selection
@@ -76,11 +101,104 @@ module Entry = struct
   let set_pending_edit t value = t.pending_edit <- value
 
   let update t snapshot =
-    if Option.is_none (Input.Snapshot.composition snapshot)
+    t.preedit <- Option.is_some (Input.Snapshot.composition snapshot);
+    if not t.preedit
     then (
       set_text t (Input.Snapshot.text snapshot);
       t.selection <- Some (Input.Snapshot.selection snapshot);
       t.stamp <- Some (Stamp.of_snapshot snapshot))
+  ;;
+
+  let preedit t = t.preedit
+  let finish_editor t = t.preedit <- false
+  let authority t = t.authority
+  let checkpoint t = t.checkpoint
+
+  let set_checkpoint t checkpoint =
+    t.checkpoint <- checkpoint;
+    match checkpoint with
+    | Known None -> t.restored <- false
+    | Pending | Unavailable | Known (Some _) -> ()
+  ;;
+
+  let restored t = t.restored
+  let bookmark t = t.bookmark
+  let set_bookmark t bookmark = t.bookmark <- bookmark
+
+  let bind t authority =
+    let same_key =
+      Option.exists t.authority ~f:(fun prior ->
+        Checkpoint.Key.equal prior.key authority.key)
+    in
+    if Option.is_some t.authority && not same_key
+    then (
+      set_text t "";
+      t.selection <- None;
+      t.stamp <- None;
+      t.preedit <- false;
+      t.checkpoint <- Pending;
+      t.bookmark <- None;
+      t.history_edit <- None;
+      t.pending_edit <- None;
+      Reading.latest t.reading);
+    t.authority <- Some authority
+  ;;
+
+  let restore t ~text ~selection ~bookmark =
+    set_text t text;
+    t.selection <- Some selection;
+    t.bookmark <- bookmark;
+    t.restored <- true
+  ;;
+
+  let same_bookmark
+        ((left : P.History.Window_request.anchor), left_offset)
+        ((right : P.History.Window_request.anchor), right_offset)
+    =
+    P.History.Id.equal left.id right.id
+    && P.History.Content_revision.equal left.content_revision right.content_revision
+    && Int.equal left.generation right.generation
+    && Float.equal left_offset right_offset
+  ;;
+
+  let has_unkept_edit t =
+    Option.exists t.history_edit ~f:(fun form ->
+      not (String.equal form.text (Desktop_history_review.Offer.original form.offer)))
+    || Option.exists t.pending_edit ~f:Desktop_pending_review.has_edit
+  ;;
+
+  let editor_unchanged t =
+    let { edit; stamp; selection; preedit; authority; checkpoint; bookmark; _ } = t in
+    let history () = Option.map t.history_edit ~f:(fun form -> form, form.text) in
+    let pending () =
+      Option.map t.pending_edit ~f:(fun form -> form, Desktop_pending_review.text form)
+    in
+    let history_edit = history () in
+    let pending_edit = pending () in
+    fun () ->
+      matches_edit t edit
+      && Option.equal Stamp.equal stamp t.stamp
+      && Option.equal Input.Selection.equal selection t.selection
+      && Bool.equal preedit t.preedit
+      && Option.equal phys_equal authority t.authority
+      && phys_equal checkpoint t.checkpoint
+      && Option.equal same_bookmark bookmark t.bookmark
+      && Option.equal
+           (fun (original, text) (current, updated) ->
+              phys_equal original current && String.equal text updated)
+           history_edit
+           (history ())
+      && Option.equal
+           (fun (original, text) (current, updated) ->
+              phys_equal original current && Option.equal String.equal text updated)
+           pending_edit
+           (pending ())
+  ;;
+
+  let unchanged t =
+    let editor = editor_unchanged t in
+    let reading = Reading.position_unchanged t.reading in
+    fun () -> editor () && reading ()
   ;;
 
   let clear_if_unchanged t expected =
@@ -104,6 +222,7 @@ let is_empty entry =
   && Option.is_none (Entry.history_edit entry)
 ;;
 
+let entries t = List.map t.recent ~f:snd
 let has_unsent t = List.exists t.recent ~f:(fun (_, entry) -> not (is_empty entry))
 
 let forget t ~origin ~principal reference =

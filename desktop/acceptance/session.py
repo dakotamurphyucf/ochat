@@ -906,6 +906,8 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--background", action="store_true",
                         help="Run the two-session background ownership workflow")
+    scenario.add_argument("--draft-recovery", action="store_true",
+                          help="Keep and cold-recover the original Embedded composer, then discard")
     scenario.add_argument("--inspector", action="store_true",
                           help="Run the local three-placement Conversation inspector workflow")
     scenario.add_argument("--context-windows", action="store_true",
@@ -950,7 +952,9 @@ def main():
         (1440, 900), (390, 760)
     )
     cases = []
-    if args.inspector or args.context_windows:
+    if args.draft_recovery:
+        from conversation_drafts import drive_embedded as exercise
+    elif args.inspector or args.context_windows:
         from inspector import drive as exercise
         if args.inspector and not args.size:
             dimensions = ((1440, 900), (768, 760), (390, 760))

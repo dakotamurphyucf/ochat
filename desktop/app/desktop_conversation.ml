@@ -23,8 +23,7 @@ module Notes = Desktop_recovery_notes
 module Find = Desktop_conversation_find
 module Input_model = Ochat_desktop_conversation.Conversation_input
 module Inspector_state = Ochat_desktop_conversation.Conversation_inspector_state
-
-type clear = D.Stamp.t -> (Input.Snapshot.t, Input.Command_error.t) result Effect.t
+module Draft_checkpoint = Desktop_conversation_draft
 
 type verify_read =
   still_selected:(unit -> bool) -> apply:((unit, P.Error.t) result -> unit) -> unit
@@ -88,10 +87,14 @@ and t =
   ; mutable focus_draft : bool
   ; inline_commands : Desktop_inline_commands.t
   ; command_epoch : C.Session_commands.Epoch.t
-  ; mutable clear : clear option
+  ; mutable editor : Editor.t option
+  ; mutable draft_checkpoint : Desktop_draft_checkpoint.t option
+  ; mutable loading_draft : bool
+  ; mutable restored_reading : D.Entry.bookmark option
+  ; mutable capture_reading : unit -> unit
   ; mutable pending_clear : Attempt.t option
   ; mutable history_page : C.Session_handle.history_page option
-  ; mutable history_reveal : P.History.Window_request.anchor option
+  ; mutable history_reveal : (P.History.Window_request.anchor * float option) option
   ; mutable history_pending : bool
   ; find : Find.t
   ; delivery : Desktop_delivery.t
@@ -173,7 +176,11 @@ let mount owned ~window ~sleep ~note_clock ~verify_read ~draft ~expected_generat
     ; focus_draft = false
     ; inline_commands = Desktop_inline_commands.create ~changed:owned.changed
     ; command_epoch = C.Session_commands.Epoch.create ()
-    ; clear = None
+    ; editor = None
+    ; draft_checkpoint = None
+    ; loading_draft = false
+    ; restored_reading = None
+    ; capture_reading = ignore
     ; pending_clear = None
     ; history_page = None
     ; history_reveal = None
@@ -218,6 +225,8 @@ let clear_saved original =
 let retire t =
   if is_mounted t
   then (
+    t.capture_reading ();
+    D.Entry.finish_editor t.draft;
     t.owned.view <- None;
     Controller.Binding.close t.binding;
     Option.iter t.pending_clear ~f:clear_saved);
@@ -231,7 +240,8 @@ let retire t =
   Find.discard t.find;
   Reading.end_find (D.Entry.reading t.draft);
   t.focus_draft <- false;
-  t.clear <- None;
+  t.editor <- None;
+  t.capture_reading <- ignore;
   t.pending_clear <- None;
   t.history_page <- None;
   t.history_reveal <- None
@@ -283,6 +293,7 @@ let refresh_observation t =
 
 let suspend_observation t =
   t.focus_draft <- false;
+  D.Entry.finish_editor t.draft;
   Desktop_delivery.suspend t.delivery;
   Desktop_configuration.hide t.configuration;
   Context_windows.hide t.context_windows;
@@ -513,7 +524,8 @@ let notice t =
 ;;
 
 let can_show_draft t =
-  t.editable
+  (not t.loading_draft)
+  && t.editable
   && current t
   && Option.exists (state t) ~f:(fun state ->
     match Controller.State.view state with
@@ -526,6 +538,7 @@ let can_show_draft t =
 
 let draft t = if can_show_draft t then D.Entry.text t.draft else ""
 let reading_presentation t = Reading.current (D.Entry.reading t.draft)
+let draft_restored t = can_show_draft t && D.Entry.restored t.draft
 let has_draft t = not (String.is_empty (String.strip (draft t)))
 let is_submitting mounted = mounted.owned.submitting
 let is_cancelling mounted = Option.is_some mounted.owned.cancelling
@@ -547,9 +560,12 @@ let reconcile_history_page t =
       t.history_page <- None;
       t.history_reveal <- None
     | Some Current ->
-      Option.iter t.history_reveal ~f:(fun anchor ->
+      Option.iter t.history_reveal ~f:(fun (anchor, offset) ->
         t.history_reveal <- None;
-        Reading.reveal (D.Entry.reading t.draft) anchor.id)
+        let reading = D.Entry.reading t.draft in
+        match offset with
+        | None -> Reading.reveal reading anchor.id
+        | Some offset -> Reading.reveal_at_offset reading anchor.id ~offset)
     | Some Awaiting_projection | None -> ())
 ;;
 
@@ -672,10 +688,10 @@ let settle_pending_clear t =
       publish t;
       Effect.Ignore)
     else (
-      match t.clear, D.Entry.stamp t.draft with
-      | Some clear, Some stamp ->
+      match t.editor, D.Entry.stamp t.draft with
+      | Some editor, Some stamp ->
         let open Effect.Let_syntax in
-        let%map result = clear stamp in
+        let%map result = clear_editor editor stamp in
         (match result with
          | Ok snapshot when current t && matches () ->
            t.pending_clear <- None;
@@ -713,7 +729,8 @@ let observe_draft t ~window ~editor event =
               same_text
               && (not
                     (Input.Selection.equal selection (Input.Snapshot.selection snapshot)))
-              && Option.exists (D.Entry.stamp t.draft) ~f:(fun prior ->
+              && Option.is_none (Input.Snapshot.composition snapshot)
+              && Option.for_all (D.Entry.stamp t.draft) ~f:(fun prior ->
                 not (D.Stamp.same_editor prior (D.Stamp.of_snapshot snapshot))))
           in
           D.Entry.update t.draft snapshot;
@@ -743,7 +760,26 @@ let observe_draft t ~window ~editor event =
   settle_pending_clear t
 ;;
 
-let set_editor t editor = if current t then t.clear <- Some (clear_editor editor)
+let set_editor t editor = if current t then t.editor <- Some editor
+
+let prepare_draft_quit t =
+  let open Effect.Let_syntax in
+  match t.editor with
+  | Some editor when can_show_draft t && Option.is_some (Editor.snapshot editor) ->
+    let%map result = Editor.read_snapshot editor in
+    (match result with
+     | Ok snapshot
+       when current t && can_show_draft t && Option.exists t.editor ~f:(phys_equal editor)
+       ->
+       D.Entry.update t.draft snapshot;
+       if D.Entry.preedit t.draft
+       then Error Draft_checkpoint.composing
+       else (
+         t.capture_reading ();
+         Ok ())
+     | Ok _ | Error _ -> Error Draft_checkpoint.unavailable)
+  | _ -> Effect.return (Ok ())
+;;
 
 let copy_history_action t ~editor projection =
   let basis = C.Projection.history_basis projection in
@@ -901,24 +937,41 @@ let submit_with_observation t submission ~window ~deferred =
                 (* The native submit event is queued. A retired view has not
                admitted an action until this fiber starts. *)
                 if current_draft ()
-                then
-                  Some
-                    (Desktop_session.submit
-                       owned.local
-                       ~view:t.binding
-                       ~timing
-                       ?separate:
-                         (Option.map reviewed ~f:(fun tokens -> tokens, current_draft))
-                       ~on_prepare:(Attempt.prepared original)
-                       ~on_sent:(fun () -> Attempt.mark_sent original)
-                       text)
-                else None)
+                then (
+                  let retired =
+                    match t.draft_checkpoint with
+                    | None -> Ok ()
+                    | Some store ->
+                      Draft_checkpoint.retire_before_send
+                        store
+                        t.draft
+                        ~still_current:current_draft
+                  in
+                  Result.map retired ~f:(fun () ->
+                    if current_draft ()
+                    then
+                      Some
+                        (Desktop_session.submit
+                           owned.local
+                           ~view:t.binding
+                           ~timing
+                           ?separate:
+                             (Option.map reviewed ~f:(fun tokens -> tokens, current_draft))
+                           ~on_prepare:(Attempt.prepared original)
+                           ~on_sent:(fun () -> Attempt.mark_sent original)
+                           text)
+                    else None))
+                else Ok None)
               ~deliver:(fun result ->
                 owned.submitting <- false;
                 owned.changed ();
                 match result with
-                | Ok None -> Effect.Ignore
-                | Ok (Some (Submitted (Accepted receipt))) when Attempt.sent original ->
+                | Ok (Error detail) ->
+                  set_notice owned ~title:"Message was not sent" ~tone:Attention detail;
+                  Effect.Ignore
+                | Ok (Ok None) -> Effect.Ignore
+                | Ok (Ok (Some (Submitted (Accepted receipt)))) when Attempt.sent original
+                  ->
                   (match receipt.disposition with
                    | Started -> ()
                    | Deferred ->
@@ -926,9 +979,9 @@ let submit_with_observation t submission ~window ~deferred =
                      deferred ();
                      owned.changed ());
                   clear_submission owned original
-                | Ok (Some Send_unverified) when Attempt.sent original ->
+                | Ok (Ok (Some Send_unverified)) when Attempt.sent original ->
                   clear_submission owned original
-                | Ok (Some (Submitted (Uncertain _) | Send_unverified)) ->
+                | Ok (Ok (Some (Submitted (Uncertain _) | Send_unverified))) ->
                   Send_recovery.retain owned.recovery original;
                   set_notice
                     owned
@@ -936,17 +989,17 @@ let submit_with_observation t submission ~window ~deferred =
                     ~tone:Attention
                     "Check the original receipt before sending again.";
                   Effect.Ignore
-                | Ok (Some (Start_uncertain _)) ->
+                | Ok (Ok (Some (Start_uncertain _))) ->
                   set_notice
                     owned
                     ~title:"Start outcome unknown"
                     ~tone:Attention
                     "The draft remains. Check the original start receipt.";
                   Effect.Ignore
-                | Ok (Some (Submitted (Rejected error) | Start_failed error)) ->
+                | Ok (Ok (Some (Submitted (Rejected error) | Start_failed error))) ->
                   failed owned ~title:"Message was not sent" error;
                   Effect.Ignore
-                | Ok (Some (Retired | Submitted _)) | Error _ ->
+                | Ok (Ok (Some (Retired | Submitted _))) | Error _ ->
                   set_notice
                     owned
                     ~title:"Message outcome unavailable"
@@ -1204,7 +1257,8 @@ let reconcile_original t original =
 
 let reconcile t = reconcile_original t None
 
-let read_history ?(on_read = ignore) t ~position ~reveal ~failure =
+let read_history ?(on_read = ignore) ?offset ?(quiet = false) t ~position ~reveal ~failure
+  =
   Effect.bind
     (Effect.of_thunk (fun () ->
        match position () with
@@ -1234,10 +1288,11 @@ let read_history ?(on_read = ignore) t ~position ~reveal ~failure =
                                  entry.content_revision
                                  anchor.content_revision)) ->
                  t.history_page <- Some page;
-                 t.history_reveal <- reveal;
+                 t.history_reveal <- Option.map reveal ~f:(fun anchor -> anchor, offset);
                  on_read page;
                  reconcile_history_page t;
                  publish t
+               | (Ok _ | Error _) when quiet -> publish t
                | Ok _ ->
                  failed
                    t.owned
@@ -1293,6 +1348,159 @@ let recovery_session t =
       let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
       Some fields.session
     | _ -> None)
+;;
+
+let sample_reading t =
+  let open Option.Let_syntax in
+  let earlier = history_page t in
+  let%bind row, offset =
+    Reading.bookmark (D.Entry.reading t.draft) ~earlier:(Option.is_some earlier)
+  in
+  let%bind entries, generation =
+    match earlier with
+    | Some page -> Some (page.window.entries, page.generation)
+    | None ->
+      let%bind state = state t in
+      (match Controller.State.view state with
+       | Ready { projection; _ } ->
+         let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+         Some (fields.canonical_history.entries, fields.session.generation)
+       | _ -> None)
+  in
+  List.find_map entries ~f:(fun (entry : P.Public.History.t) ->
+    if
+      String.equal
+        (Gpuio.Key.to_string row)
+        (Ochat_desktop_conversation.Transcript_view.history_key entry.id)
+    then (
+      let anchor : P.History.Window_request.anchor =
+        { id = entry.id; content_revision = entry.content_revision; generation }
+      in
+      Option.map (Draft_checkpoint.Bookmark.create anchor ~offset) ~f:(fun bookmark ->
+        ( Draft_checkpoint.Bookmark.anchor bookmark
+        , Draft_checkpoint.Bookmark.offset bookmark )))
+    else None)
+;;
+
+let restore_draft_reading t =
+  match t.restored_reading with
+  | Some (anchor, offset) when not t.history_pending ->
+    t.restored_reading <- None;
+    read_history
+      t
+      ~position:(fun () -> Some (P.History.Window_request.At anchor))
+      ~reveal:(Some anchor)
+      ~offset
+      ~quiet:true
+      ~failure:"Reading place unavailable"
+  | Some _ | None -> Effect.Ignore
+;;
+
+let observe_draft_checkpoint t store ~target ~authority_current ~check_authority =
+  if t.editable && current t && not t.loading_draft
+  then (
+    let ready_generation () =
+      Option.bind
+        (Desktop_session.state (local t))
+        ~f:(fun state ->
+          match Controller.State.view state with
+          | Ready { projection; mode = Owner_read_write | Read_write } ->
+            let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+            Option.some_if
+              (P.Id.Session.equal
+                 (P.Session_ref.session_id t.owned.reference)
+                 fields.session.id)
+              fields.session.generation
+          | _ -> None)
+    in
+    (* Borrowed observations must have passed their current named-approval lease. *)
+    match receipt_writer_state t, ready_generation () with
+    | Some _, Some generation ->
+      Option.iter (target generation) ~f:(fun target ->
+        Result.iter (Draft_checkpoint.key target) ~f:(fun key ->
+          let admitted () =
+            authority_current ()
+            && Option.equal Int.equal (ready_generation ()) (Some generation)
+          in
+          let mounted () = current t && not (App.Window.is_closed t.window) in
+          let unsent () =
+            let same (attempt : Attempt.t) =
+              phys_equal t.draft (Attempt.draft attempt)
+              && (D.Entry.matches_edit t.draft (Attempt.edit attempt)
+                  || String.equal (D.Entry.text t.draft) (Attempt.text attempt))
+            in
+            (not t.owned.submitting)
+            && (not (Option.exists t.pending_clear ~f:same))
+            && not
+                 (List.exists
+                    (Send_recovery.originals t.owned.recovery)
+                    ~f:(fun original -> same (Send_recovery.attempt original)))
+          in
+          let owner : D.Entry.authority =
+            { key; current = admitted; check = check_authority; unsent }
+          in
+          let current_authority = D.Entry.authority t.draft in
+          if
+            mounted ()
+            && admitted ()
+            && (Option.is_none t.draft_checkpoint
+                || not
+                     (Option.exists current_authority ~f:(fun prior ->
+                        Desktop_draft_checkpoint.Key.equal prior.key key)))
+          then (
+            t.draft_checkpoint <- Some store;
+            D.Entry.bind t.draft owner;
+            t.capture_reading
+            <- (fun () ->
+                 if mounted () && admitted () && not t.history_pending
+                 then D.Entry.set_bookmark t.draft (sample_reading t));
+            match D.Entry.checkpoint t.draft with
+            | Known _ | Unavailable -> ()
+            | Pending ->
+              t.loading_draft <- true;
+              let unchanged = D.Entry.editor_unchanged t.draft in
+              let can_install =
+                String.is_empty (D.Entry.text t.draft)
+                && Option.is_none (D.Entry.stamp t.draft)
+              in
+              let done_loading () =
+                t.loading_draft <- false;
+                publish t
+              in
+              run
+                t.owned
+                ~f:(fun () ->
+                  Draft_checkpoint.load store owner t.draft ~still_mounted:mounted)
+                ~on_refused:(fun () ->
+                  D.Entry.set_checkpoint t.draft Unavailable;
+                  done_loading ())
+                ~deliver:(fun result ->
+                  if mounted ()
+                  then (
+                    (match result with
+                     | Ok (Some (checkpoint, payload)) when admitted () && unchanged () ->
+                       D.Entry.set_checkpoint t.draft checkpoint;
+                       Option.iter
+                         (Option.filter payload ~f:(fun _ -> can_install))
+                         ~f:(fun payload ->
+                           let module Payload = Draft_checkpoint.Payload in
+                           let bookmark =
+                             Option.map (Payload.bookmark payload) ~f:(fun bookmark ->
+                               ( Draft_checkpoint.Bookmark.anchor bookmark
+                               , Draft_checkpoint.Bookmark.offset bookmark ))
+                           in
+                           D.Entry.restore
+                             t.draft
+                             ~text:(Payload.text payload)
+                             ~selection:(Payload.selection payload)
+                             ~bookmark;
+                           t.restored_reading <- bookmark)
+                     | Ok None | Error _ | Ok (Some _) ->
+                       D.Entry.set_checkpoint t.draft Unavailable);
+                    done_loading ();
+                    restore_draft_reading t)
+                  else Effect.Ignore))))
+    | _ -> ())
 ;;
 
 let delivery_access t ~width ~new_session : Desktop_delivery.access =
