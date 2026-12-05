@@ -61,6 +61,7 @@
  (private_modules
   library_aggregate_source
   library_aggregate_search
+  desktop_session_setup_view
   desktop_workspace_switch
   desktop_workspace_switch_view)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))

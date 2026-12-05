@@ -12,7 +12,6 @@ let px = Gpuio.Length.px_exn
 let pct = Gpuio.Length.percent_exn
 let key = Gpuio.Key.of_string_exn
 let style = Gpuio.Style.create_exn
-let ignore_result operation = Effect.map operation ~f:ignore
 
 let quit_sheet (quit : State.quit_confirmation) ~compact =
   let enabled = not quit.working in
@@ -62,27 +61,6 @@ let quit_sheet (quit : State.quit_confirmation) ~compact =
     ~destructive:true
     ~compact
     ()
-;;
-
-let name_field state window changes graph =
-  let config =
-    Text.Config.create
-      ~mode:Single_line
-      ~label:"Session name"
-      ~placeholder:"e.g. Review the editor changes"
-      ~auto_focus:true
-      ~submit_on_enter:true
-      ()
-    |> Or_error.ok_exn
-  in
-  let on_submit =
-    Cont.map changes ~f:(fun _ ->
-      let selection = Option.map (State.form state) ~f:Desktop_setup.review in
-      fun submission ->
-        Option.value_map selection ~default:Effect.Ignore ~f:(fun selection ->
-          State.submit_form state ~window selection (Text.Submission.text submission)))
-  in
-  Input.create window ~config:(Cont.return config) ~on_submit graph
 ;;
 
 let library_searches t window changes graph =
@@ -614,7 +592,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
   let run_sheet = Desktop_run_sheet.component t ~window ~changes graph in
   let goal_sheet = Desktop_goal_sheet.component t ~window ~changes graph in
   let schedule_sheet = Desktop_schedule_sheet.component t ~window ~changes graph in
-  let name = name_field t window changes graph in
+  let session_setup = Desktop_session_setup_view.component t ~window ~changes graph in
   let search = library_searches t window changes graph in
   let rollup_search = rollup_searches t window changes graph in
   let studio = State.studio t in
@@ -880,7 +858,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and _catalog_revision = catalog_changes
     and _studio_documents =
       Desktop_studio.Documents.changes (Desktop_studio.documents (State.studio t))
-    and name = name
+    and session_setup = session_setup
     and runtime_overlay = runtimes.overlay
     and history_sheet = history_sheet
     and pending_sheet = pending_sheet
@@ -892,44 +870,10 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     and organize = organize in
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
-      match State.quit_confirmation t, State.form t with
-      | Some quit, _ -> Some (quit_sheet quit ~compact)
-      | None, Some form ->
-        let fields = State.form_fields t form in
-        let submission = Desktop_setup.submission form in
-        let reviewed = Desktop_setup.review form in
-        let runtime_picker =
-          Option.map (Desktop_setup.runtimes form) ~f:(fun runtimes ->
-            ( Desktop_creation_hosts.config runtimes ~busy:fields.busy
-            , State.choose_runtime t form ~window ~submission ))
-        in
-        let actions =
-          { New_session.choose_workspace = (fun () -> State.pick_workspace t form window)
-          ; choose_agent = (fun () -> State.pick_definition t form window)
-          ; cancel = (fun () -> State.dismiss_form t form)
-          ; create =
-              (fun () ->
-                match fields.intent, fields.checking_creation with
-                | New_session.Create, false -> ignore_result (Input.submit name)
-                | (Connect | Create), _ -> State.submit_form t ~window reviewed "")
-          }
-        in
-        Some
-          (New_session.render
-             ~layout
-             ~resources
-             ~fields
-             ?catalog:
-               (Option.filter (Desktop_setup.catalog form) ~f:Library_chooser.is_current)
-             ?runtime_picker
-             ~name:
-               (match fields.intent with
-                | New_session.Create ->
-                  Some (Input.view name ~style:(New_session.input_style ~compact))
-                | Connect -> None)
-             ~actions
-             ())
-      | None, None ->
+      let quit = Option.map (State.quit_confirmation t) ~f:(quit_sheet ~compact) in
+      match session_setup ~layout ~resources ~quit with
+      | Some _ as overlay -> overlay
+      | None ->
         let route_sheet =
           match State.last_route t with
           | Studio _ ->

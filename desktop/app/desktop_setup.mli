@@ -1,6 +1,7 @@
 open! Core
 open Ochat_desktop_ui
 module Controller = Desktop_session.Controller
+module Id : Unique_id.Id
 
 type t
 type submission
@@ -16,6 +17,9 @@ val create
   -> navigate:(Workbench.Route.t -> Workbench.action)
   -> runtimes:Desktop_creation_hosts.t option
   -> t
+
+(** Stable for this form, including while its catalog selection changes. *)
+val id : t -> Id.t
 
 val intent : t -> New_session.intent
 val busy : t -> bool

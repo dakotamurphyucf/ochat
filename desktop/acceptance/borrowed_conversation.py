@@ -280,7 +280,10 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         panel_key(mac, KEY_Q, COMMAND)
         wait(lambda: contains(mac, QUIT_NAMED_REQUEST)
              and enabled(mac, "Quit OChat")
-             and session.focused(mac, "Keep OChat open", "AXButton"),
+             and session.focused(mac, "Keep OChat open", "AXButton")
+             and not session.find(mac, "Session name", "AXTextField")
+             and not session.find(mac, "Create session", "AXButton")
+             and not session.find(mac, "Check creation receipt", "AXButton"),
              f"safe Quit focus for the named request {phase}", child, timeout=5)
         capture(f"named-quit-{phase}")
         press(mac, child, "Keep OChat open")
@@ -305,6 +308,14 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
             pair(ALTERNATE)
         host(HOST)
         press(mac, child, "New session")
+        if creation_faults is not None:
+            session.set_field(mac, "Session name", "AXTextField", "Discard this fixture name")
+            press(mac, child, "Cancel")
+            wait(lambda: not session.find(mac, "Session name", "AXTextField"),
+                 "the first named Create form dismissed", child)
+            press(mac, child, "New session")
+            wait(lambda: session.field_equals(mac, "Session name", "AXTextField", ""),
+                 "the replacement named Create form starts empty", child)
         session.set_field(mac, "Session name", "AXTextField", REMOTE)
         choose(mac, child, "Workspace", "restart.workspace")
         choose(mac, child, "Agent definition", "restart.prompt")
@@ -312,16 +323,22 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         capture("named-new-session")
         press(mac, child, "Create session")
         if creation_faults is not None:
+            def original_form():
+                return (session.field_equals(mac, "Session name", "AXTextField", REMOTE)
+                        and session.field_equals(mac, "Runtime host for new session", "AXPopUpButton", HOST)
+                        and session.field_equals(mac, "Workspace", "AXPopUpButton", "restart.workspace")
+                        and session.field_equals(mac, "Agent definition", "AXPopUpButton", "restart.prompt"))
+
             def checking_selection():
                 return (creation_faults.create_is_held()
-                        and session.field_equals(mac, "Session name", "AXTextField", REMOTE)
+                        and original_form()
                         and contains(mac, f"Checking the selection on {HOST}…")
                         and not enabled(mac, "Create session")
                         and not enabled(mac, "Check creation receipt"))
 
             def check_ready(steps, notice):
                 return (creation_faults.reached(steps)
-                        and contains(mac, HOST) and contains(mac, notice)
+                        and original_form() and contains(mac, notice)
                         and enabled(mac, "Check creation receipt")
                         and not enabled(mac, "Create session")
                         and not session.find(mac, "Message", "AXTextArea"))
@@ -634,8 +651,6 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         session.dock_quit(Mac, binary, child)
         assert child.wait(timeout=20) == 0
     except Exception:
-        if creation_faults is not None:
-            creation_faults.cancel_create_hold()
         if child.poll() is None and not pairing:
             try:
                 capture("failed-drive")

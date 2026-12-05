@@ -4,6 +4,7 @@ module P = Agent_protocol
 module Effect = Bonsai.Effect
 module Controller = Desktop_session.Controller
 module Profile = Ochat_desktop_hosts.Runtime_profile
+module Id = Unique_id.Int ()
 
 type named_catalog =
   { profile : Profile.t
@@ -18,7 +19,8 @@ type review =
   }
 
 type t =
-  { intent : New_session.intent
+  { id : Id.t
+  ; intent : New_session.intent
   ; navigate : Workbench.Route.t -> Workbench.action
   ; runtimes : Desktop_creation_hosts.t option
   ; mutable submission : submission
@@ -32,7 +34,8 @@ type t =
   }
 
 let create ~intent ~navigate ~runtimes =
-  { intent
+  { id = Id.create ()
+  ; intent
   ; navigate
   ; runtimes
   ; submission = ref ()
@@ -46,6 +49,7 @@ let create ~intent ~navigate ~runtimes =
   }
 ;;
 
+let id t = t.id
 let intent t = t.intent
 let busy t = t.busy || t.creation_finished
 let set_busy t busy = t.busy <- busy
