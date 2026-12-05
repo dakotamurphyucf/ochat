@@ -410,7 +410,7 @@ def drive(binary, path, dimensions, endpoint, arrivals):
 
 
 def drive_draft_quit(binary, path, dimensions, denied):
-    """Observe a local fixture file across the two explicit cold Quit choices."""
+    """Observe Keep and retirement of a local fixture draft across cold launches."""
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -471,7 +471,8 @@ def drive_draft_quit(binary, path, dimensions, denied):
              "the local working-copy review", child)
         session.choose(mac, child, folder, label="Choose folder", accept="Choose folder")
 
-    for phase in ("keep", "discard", "verify-discard"):
+    retire = "keep-after-undo" if compact else "discard"
+    for phase in ("keep", retire, "verify-retired"):
         child = session.launch(binary, path, environment, phase, dimensions, sandbox)
         mac = None
         try:
@@ -513,7 +514,7 @@ def drive_draft_quit(binary, path, dimensions, denied):
                      "the cold Studio shell before authorizing its folder", child)
                 assert not find(mac, studio.EDITOR, studio.ROLE), "Cold Studio showed a source before folder selection"
                 open_working_copy(mac, child)
-                if phase == "discard":
+                if phase == retire:
                     editor_status(mac, child, draft, "Unsaved draft")
                     selection(mac, "Qt", offset, 2)
                     studio.focus(mac, child, studio.EDITOR, studio.ROLE)
@@ -522,13 +523,26 @@ def drive_draft_quit(binary, path, dimensions, denied):
                     panel_key(mac, studio.LEFT, studio.SHIFT)
                     selection(mac, "Qt", offset, 2)
                     screenshot(mac, path / "draft-quit-restored.png", title=TITLE)
-                    review(mac, child, "draft-quit-discard.png")
-                    library.press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)
+                    if compact:
+                        panel_key(mac, studio.UNDO, COMMAND)
+                        editor_status(mac, child, SAVED, "Opened source")
+                        studio.reopen_explorer(mac, child, compact=True)
+                        wait(lambda: find(mac, "Hide Explorer", "AXButton"),
+                             "the compact Explorer before reselecting the retained source", child)
+                        library.press(mac, child, f"Open {member.name}")
+                        wait(lambda: not find(mac, "Hide Explorer", "AXButton"),
+                             "the retained source reselected from Explorer", child)
+                        editor_status(mac, child, SAVED, "Opened source")
+                        review(mac, child, "draft-quit-keep-after-undo.png")
+                        library.press(mac, child, "Keep drafts and quit")
+                    else:
+                        review(mac, child, "draft-quit-discard.png")
+                        library.press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)
                 else:
                     open_file(mac, child, member.name, narrow=compact)
                     editor_status(mac, child, SAVED, "Opened source")
                     assert not find(mac, "Unsaved draft", "AXStaticText")
-                    screenshot(mac, path / "draft-quit-discarded.png", title=TITLE)
+                    screenshot(mac, path / "draft-quit-saved-only.png", title=TITLE)
                     panel_key(mac, KEY_Q, COMMAND)
             assert child.wait(timeout=20) == 0, f"Studio did not exit normally during {phase}"
             assert backing() == original, f"Studio wrote the working copy during {phase}"
@@ -541,7 +555,8 @@ def drive_draft_quit(binary, path, dimensions, denied):
             session.stop_owned(child)
     return {"requested": dimensions, "actual": sizes, "pids": processes,
             "safe_focus_and_escape": True, "kept_dirty_source": True,
-            "reverse_selection_utf16": [offset, 2], "discarded_recovery": True,
+            "reverse_selection_utf16": [offset, 2], "discarded_recovery": not compact,
+            "undo_reselect_and_keep_retired_recovery": compact,
             "backing_unchanged": True, "local_working_copy_only": True}
 
 
