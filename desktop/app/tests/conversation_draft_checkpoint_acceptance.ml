@@ -60,7 +60,7 @@ let admit drafts ~key ~reference ~principal ~origin ~current ~check ~unsent =
   entry, authority
 ;;
 
-let snapshot revision selection =
+let snapshot ?(text = text) revision selection =
   let window =
     Gpuio_protocol.Window_id.create ~slot:1L ~generation:1L |> Or_error.ok_exn
   in
@@ -226,6 +226,58 @@ let run env home =
     Entry.set_checkpoint entry checkpoint;
     entry, load
   in
+  apply (Draft.plan_quit discarded (store ()) ~keep:true |> ok);
+  let cleared = Drafts.create () in
+  let restored, authority =
+    admit cleared ~key:b ~reference:second ~origin:embedded_origin ~unsent:yes
+  in
+  let checkpoint, payload =
+    Draft.load (store ()) authority restored ~still_mounted:mounted |> Option.value_exn
+  in
+  let payload = Option.value_exn payload in
+  Entry.set_checkpoint restored checkpoint;
+  assert (not (Drafts.requires_quit_review cleared));
+  Entry.restore
+    restored
+    ~text:(Draft.Payload.text payload)
+    ~selection:(Draft.Payload.selection payload)
+    ~bookmark:None;
+  Entry.update restored (snapshot ~text:"" 2L (selection ~anchor:0 ~head:0));
+  assert (not (Entry.restored restored));
+  assert (Drafts.requires_quit_review cleared);
+  let unread, _ =
+    admit cleared ~key:a ~reference:first ~origin:embedded_origin ~unsent:yes
+  in
+  let unread_revision = Store.observe (store ()) a |> ok in
+  assert (Option.is_some unread_revision);
+  Entry.set_checkpoint unread (Known unread_revision);
+  let cleared_revision = Store.observe (store ()) b |> ok |> Option.value_exn in
+  List.iter [ false; true ] ~f:(fun keep ->
+    let plan = Draft.plan_quit cleared (store ()) ~keep |> ok in
+    match Draft.changes plan with
+    | [ Discard { key; previous = Some previous } ] ->
+      assert (Store.Key.equal key b && Store.equal_revision previous cleared_revision);
+      if keep then apply plan
+    | _ -> failwith "clearing a restored body must retire only its exact predecessor");
+  assert (Option.is_none (Store.observe (store ()) b |> ok));
+  assert (
+    Option.equal Store.equal_revision unread_revision (Store.observe (store ()) a |> ok));
+  for index = 1 to Drafts.capacity - 1 do
+    let reference = session (sprintf "ses_pressure_%d" index) in
+    let entry =
+      Drafts.open_entry
+        cleared
+        ~origin:embedded_origin
+        ~principal
+        ~reference
+        ~on_change:ignore
+      |> Option.value_exn
+    in
+    Entry.update entry (snapshot 1L directed)
+  done;
+  assert (List.exists (Drafts.entries cleared) ~f:(phys_equal restored));
+  assert (not (List.exists (Drafts.entries cleared) ~f:(phys_equal unread)));
+  assert (not (Drafts.can_open cleared ~origin:embedded_origin ~principal ~reference:None));
   let local_entry, local_load = recovered a embedded_origin in
   Draft.retire_before_send (store ()) local_entry ~still_current:mounted |> ok;
   (match local_load () with

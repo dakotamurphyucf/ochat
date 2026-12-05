@@ -56,6 +56,10 @@ module Entry : sig
   val set_bookmark : t -> bookmark option -> unit
   val restored : t -> bool
 
+  (** A previously restored body became empty and its predecessor still needs a
+      reviewed Quit decision. Merely observing a revision does not adopt it. *)
+  val has_cleared_restored_draft : t -> bool
+
   val restore
     :  t
     -> text:string
@@ -84,12 +88,13 @@ type t
 
 (** Keep at most eight session placements. Native text snapshots guarantee a
     256 KiB per-entry byte ceiling. An empty draft can make room for another
-    placement; unsent text is never evicted. Keys are exact verified principals
-    and host-qualified session references, within one exact runtime approval. *)
+    placement unless it still owns the decision for a cleared restored draft.
+    Unsent text is never evicted. Keys are exact verified principals and
+    host-qualified session references, within one exact runtime approval. *)
 val create : unit -> t
 
 val capacity : int
-val has_unsent : t -> bool
+val requires_quit_review : t -> bool
 val entries : t -> Entry.t list
 
 val forget
