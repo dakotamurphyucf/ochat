@@ -440,7 +440,7 @@ let receipt t target =
     Receipt.Wire.Locator.equal locator (Receipt.locator receipt))
 ;;
 
-let render ?(on_trace = fun _ -> Effect.Ignore) t ~width ~resources =
+let render ?(on_trace = fun _ -> Effect.Ignore) t ~width ~window_height ~resources =
   let access = Studio.repl_access t.state.studio |> Result.ok in
   let capture =
     Option.bind access ~f:(fun access -> Option.map access.capture ~f:Capture.summary)
@@ -474,6 +474,7 @@ let render ?(on_trace = fun _ -> Effect.Ignore) t ~width ~resources =
     ~trace
     t.workspace
     ~width
+    ~window_height
     ~resources
     ~host_name
 ;;

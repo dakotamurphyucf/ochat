@@ -60,6 +60,7 @@ val render_console
   -> ?trace:(trace_target -> (unit -> action) option)
   -> t
   -> width:float
+  -> window_height:float
   -> resources:Ochat_desktop_ui.Resources.registered
   -> host_name:(Agent_protocol.Id.Server.t -> string)
   -> action Gpuio.View.t

@@ -194,6 +194,12 @@ let render
   let editor_left = Workbench.Layout.width context.layout -. width +. explorer_width in
   let editor_width = width -. explorer_width -. inspector_width in
   let window_height = Workbench.Layout.height context.layout in
+  let compact_header =
+    compact
+    || (Placement.equal (Repl.placement repl) Docked
+        && Dock.short_window ~window_height
+        && Float.(width <= 940.))
+  in
   let developer_dock =
     Option.some_if
       ((not expanded)
@@ -215,7 +221,7 @@ let render
           ~developer_dock
           ~developer_body_open:(developer_body_open && Option.is_some developer_dock)
           ~repl
-          ~console:(console ~width:editor_width ~resources)
+          ~console:(console ~width:editor_width ~window_height ~resources)
           ~diagnostic:(if explorer_overlay then None else diagnostic)
           ~assistance
           ~assistance_message
@@ -243,10 +249,12 @@ let render
     | None, None, None, Some (name, _) -> name
     | None, None, None, None -> "No working copy selected"
   in
-  let file_actions, file_commands = files.Studio_file_view.controls ~compact in
+  let file_actions, file_commands =
+    files.Studio_file_view.controls ~compact:compact_header
+  in
   let testing =
     header_action
-      ~compact
+      ~compact:compact_header
       ~width:88.
       ~kind:Primary_button
       ~label:"Run & test"
@@ -258,9 +266,9 @@ let render
       resources
       ~width
       ~title_detail
-      ~runtime_selector:(runtime_selector studio view ~compact)
+      ~runtime_selector:(runtime_selector studio view ~compact:compact_header)
       ~file_actions:(file_actions @ [ testing ])
-      ~open_working_copy:(Option.some_if (not compact) open_copy)
+      ~open_working_copy:(Option.some_if (not compact_header) open_copy)
       ~origin
       ~origin_note:(if compact_local then None else origin_note)
   in

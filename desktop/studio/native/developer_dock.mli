@@ -13,6 +13,9 @@ end
 (** The fixed height of the tab strip in logical points. *)
 val tab_strip_height : float
 
+(** Whether Studio needs the short-window arrangement around the dock. *)
+val short_window : window_height:float -> bool
+
 (** Preferred open height in logical points, before the workspace allocates space. *)
 val height : selected:Panel.t -> width:float -> window_height:float -> float
 

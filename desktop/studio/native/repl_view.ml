@@ -579,6 +579,7 @@ let render
       ~placement
       ~focus_header
       ~width
+      ~short_window
       ~resources
       ~snapshot
       ~capture
@@ -606,7 +607,9 @@ let render
   let expanded = Repl_placement.expanded placement in
   let compact = Float.(width <= 420.) in
   let narrow = Float.(width <= 570.) in
-  let compact_dock = Repl_placement.equal placement Docked && narrow in
+  let docked = Repl_placement.equal placement Docked in
+  let short_dock = docked && short_window in
+  let compact_dock = docked && (narrow || short_dock) in
   let inset =
     match placement with
     | _ when Float.(width <= 570.) ->
@@ -752,7 +755,23 @@ let render
     else [ wrapped_row ~key:(key "studio-repl-assistance") ~properties:inert detail ]
   in
   let chrome, draft_details =
-    if narrow
+    if short_dock && has_instance
+    then (
+      (* Share the first row with the placement actions when the source and
+         dock are competing for height. Capture details remain scrollable. *)
+      let capture =
+        View.column
+          ~key:(key "studio-repl-capture")
+          ~style:(style (grow @ [ Max_height (px 44.); Overflow_y Scroll ]))
+          [ metadata ]
+      in
+      ( View.row
+          ~key:(key "studio-repl-action-row")
+          ~style:(style (inert @ [ Gap (px 5.); Align_items Center ]))
+          [ capture; enter_header actions ]
+        :: (Option.to_list status @ Option.to_list setup)
+      , draft_details ))
+    else if narrow
     then (
       (* Wrap and scroll capture details without clipping the placement actions.
          The transcript, latest Task and composer are independent siblings. *)
@@ -888,6 +907,15 @@ let render
       ]
     | Hidden | Docked | Editor_tab -> []
   in
+  let gap = px (if compact_dock then 2. else 5.) in
+  let output =
+    (* The log and optional controls can scroll without moving the latest Task
+       or the retained composer. Keep the same native parent on resize. *)
+    View.column
+      ~key:(key "studio-repl-output")
+      ~style:(style (grow @ [ Gap gap; Overflow_y Scroll ]))
+      (chrome @ [ body ] @ draft_details)
+  in
   View.column
     ~key:(key "studio-repl")
     ~style:
@@ -924,13 +952,9 @@ let render
                            else if Repl_placement.equal placement Editor_tab
                            then 18.
                            else 10.))
-                   ; Gap (px (if compact_dock then 2. else 5.))
-                   ; Overflow_y Scroll
+                   ; Gap gap
+                   ; Overflow_y Hidden
                    ]))
-           (chrome
-            @ [ body ]
-            @ draft_details
-            @ Option.to_list task
-            @ Option.to_list composer)
+           ([ output ] @ Option.to_list task @ Option.to_list composer)
        ])
 ;;

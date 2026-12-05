@@ -35,6 +35,7 @@ val render
   :  placement:Repl_placement.t
   -> focus_header:int option
   -> width:float
+  -> short_window:bool
   -> resources:Ochat_desktop_ui.Resources.registered
   -> snapshot:Service.Snapshot.t
   -> capture:Service.Capture.Summary.t option

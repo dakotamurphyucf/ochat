@@ -833,7 +833,15 @@ let tabs t ~source_label ~resources =
   |> ok
 ;;
 
-let render_console ?capture ?setup ?(trace = fun _ -> None) t ~width ~resources ~host_name
+let render_console
+      ?capture
+      ?setup
+      ?(trace = fun _ -> None)
+      t
+      ~width
+      ~window_height
+      ~resources
+      ~host_name
   =
   let service, snapshot = snapshot t.owner.access t.owner.offline in
   let retained =
@@ -850,6 +858,7 @@ let render_console ?capture ?setup ?(trace = fun _ -> None) t ~width ~resources 
     ~placement:t.local.placement
     ~focus_header:(Option.some_if t.local.focus_header t.local.focus_serial)
     ~width
+    ~short_window:(Dock.short_window ~window_height)
     ~resources
     ~snapshot
     ~capture:
@@ -931,7 +940,7 @@ let render t ~layout ~resources ~host_name ~source_label ~source ?explorer ?insp
             | Docked -> [ Height (px (height -. 42.)); Shrink 0.; Min_width (px 0.) ]
             | Editor_tab | Expanded _ ->
               [ Grow 1.; Min_width (px 0.); Min_height (px 0.) ]))
-      [ render_console t ~width ~resources ~host_name ]
+      [ render_console t ~width ~window_height ~resources ~host_name ]
   in
   let center =
     View.column

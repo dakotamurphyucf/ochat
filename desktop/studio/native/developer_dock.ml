@@ -187,11 +187,13 @@ let header ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggl
     ~on_toggle
 ;;
 
+let short_window ~window_height = Float.(window_height <= 700.)
+
 let height ~selected ~width ~window_height =
   let minimum, fraction, maximum =
     if Panel.equal selected Repl
     then if Float.(width <= 570.) then 260., 0.36, 280. else 218., 0.36, 296.
-    else if Float.(window_height <= 700.)
+    else if short_window ~window_height
     then 182., 0.32, 230.
     else 198., 0.30, 268.
   in

@@ -584,7 +584,10 @@ let render
   in
   let placement = Repl.placement repl in
   let compact_width = Float.(editor_width <= 570.) in
-  let compact_repl = compact_width && Repl_placement.equal placement Docked in
+  let compact_repl =
+    Repl_placement.equal placement Docked
+    && (compact_width || Dock.short_window ~window_height)
+  in
   let compact_dock = compact_repl || (compact_width && developer_body_open) in
   (* A compact dock and the editor share the space below the actual Studio
      header and optional publication banner. Keep two source lines available

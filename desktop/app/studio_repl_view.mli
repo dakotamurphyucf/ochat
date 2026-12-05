@@ -15,6 +15,7 @@ val render
   :  ?on_trace:(Studio_trace.Trace_receipt.t -> unit Bonsai.Effect.t)
   -> t
   -> width:float
+  -> window_height:float
   -> resources:Ochat_desktop_ui.Resources.registered
   -> unit Bonsai.Effect.t Gpuio.View.t
 
