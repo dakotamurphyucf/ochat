@@ -3,6 +3,7 @@
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (libraries
   core
+  digestif
   eio
   eio.unix
   eio_main

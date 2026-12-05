@@ -64,7 +64,8 @@ class Wire:
         self.pins.response(request, encoded)
         method = request.get("method", "")
         draft_in_request = DRAFT_MARKER in json.dumps(request)
-        admitted_work = method in WORK_METHODS or method.startswith("developer.repl.")
+        admitted_work = method in WORK_METHODS or (
+            method.startswith("developer.repl.") and method != "developer.repl.capabilities")
         if not (draft_in_request or admitted_work) and method not in (
                 "protocol.initialize", ROOT_RECOVERY, "authoring.context.open", "authoring.source.read"):
             return encoded
@@ -125,9 +126,10 @@ class Wire:
                     and row["member"] == "src/util.chatml"
                     and row["digest"] == sha256(publication.UTILITY_BYTES).hexdigest()):
                 matching_roots.add(context["root"])
+        assert matching_roots, "No verified original Project member on the wire"
         bindings = [row for row in events if row["method"] == ROOT_RECOVERY
                     and row["root"] in matching_roots and "bindingSha256" in row]
-        assert bindings, "No verified original Project member and recovery binding on the wire"
+        assert bindings, "No recovery binding for the verified original Project member on the wire"
         observed = bindings[-1]
         if original is not None:
             assert observed["root"] != original["root"], "Recovery reused the pre-restart root handle"
