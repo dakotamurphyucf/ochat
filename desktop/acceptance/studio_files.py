@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import suppress
+from math import isfinite
 import os
 from pathlib import Path
 import stat
@@ -41,11 +42,21 @@ def close_pane(mac, child, heading, opener):
          f"dismissed {heading} and restored its opener", child)
 
 
-def open_local(mac, child, directory):
-    studio.reopen_explorer(mac, child, compact=not find(mac, "Choose local folder…", "AXButton"))
-    session.choose(
-        mac, child, directory, label="Choose local folder…", accept="Choose folder"
-    )
+def open_local(mac, child, directory, *, compact=None):
+    if compact is None:
+        width, height = wait(lambda: window_dimensions(mac), "the Studio window size", child)
+        if not all(isfinite(size) and size > 0 for size in (width, height)):
+            raise ValueError(f"Invalid Studio window size: {width} × {height}")
+        # At these widths, docking the 178-point workbench rail changes Studio's layout.
+        if 660 < width <= 688:
+            raise ValueError(f"Studio layout at {width} points requires an explicit compact mode")
+        compact = width <= 510
+    if compact:
+        wait(lambda: find(mac, "Studio", "AXHeading"), "the mounted Studio workspace", child)
+        studio.reopen_explorer(mac, child, compact=True)
+    label = "Choose local folder…"
+    wait(lambda: session.enabled_button(mac, label), "the local folder action in Explorer", child)
+    session.choose(mac, child, directory, label=label, accept="Choose folder")
 
 
 def expect_cold_draft_shell(mac, child):
@@ -216,7 +227,7 @@ def exercise_files(mac, child, folder, output, width):
 
     narrow = width <= 510
     check_editor = lambda text: studio.expect_editor(mac, child, text)
-    open_local(mac, child, folder)
+    open_local(mac, child, folder, compact=narrow)
     studio.reopen_explorer(mac, child, compact=narrow)
     wait(lambda: find(mac, "Open existing.chatmd", "AXButton"), "the actual local files", child)
     if narrow:
@@ -333,7 +344,7 @@ def exercise_files(mac, child, folder, output, width):
 
 def exercise_capture(mac, child, project, width):
     narrow = width <= 510
-    open_local(mac, child, project)
+    open_local(mac, child, project, compact=narrow)
     studio.reopen_explorer(mac, child, compact=narrow)
     library.press(mac, child, "Select Project chatml.project.json")
     if narrow:
@@ -518,7 +529,7 @@ def drive_draft_quit(binary, path, dimensions, denied):
             sizes.append(size)
             if phase == "keep":
                 library.in_sidebar(mac, child, "Agent Studio")
-                open_local(mac, child, folder)
+                open_local(mac, child, folder, compact=compact)
                 open_file(mac, child, member.name, narrow=compact)
                 editor_status(mac, child, SAVED, "Opened source")
                 editor_text(mac, draft)
