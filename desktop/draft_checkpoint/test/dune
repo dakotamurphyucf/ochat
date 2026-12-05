@@ -1,6 +1,14 @@
+(executable
+ (name abandon_staging)
+ (modules abandon_staging)
+ (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
+ (libraries core eio_main mirage-crypto-rng.unix ochat_desktop_draft_checkpoint))
+
 (library
  (name desktop_draft_checkpoint_tests)
+ (modules desktop_draft_checkpoint_tests)
  (enabled_if (= %{env:OCHAT_DESKTOP=false} true))
  (libraries core core_unix eio eio_main mirage-crypto-rng.unix ochat_desktop_draft_checkpoint)
- (inline_tests)
+ (inline_tests
+  (deps abandon_staging.exe))
  (preprocess (pps ppx_jane)))

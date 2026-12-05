@@ -64,6 +64,7 @@ let name s = Storage.Name.create s |> Result.ok |> Option.value_exn
 let head = name "current"
 let lease_name = name "drafts.lock"
 let fence = name "durability-fence-absent"
+let staging = name "staged-write"
 let manifest_name bank = name (if bank then "index-b" else "index-a")
 let slot_name slot = name (sprintf "body-%02d" slot)
 
@@ -186,11 +187,14 @@ let prepare index changes =
     Ok (List.map staged ~f:fst @ retained, staged))
 ;;
 
-let write_immutable dir file bytes =
+let write_immutable ~create dir file bytes =
   let open Result.Let_syntax in
   let%bind () = remove dir file in
-  Directory.create_immutable dir file bytes |> checked
+  create dir file bytes |> checked
 ;;
+
+let create_staged dir = Directory.create_immutable_staged dir ~staging
+let publish_staged dir = Directory.replace_metadata_staged dir ~staging
 
 let collect dir ~bank index =
   let open Result.Let_syntax in
@@ -204,7 +208,7 @@ let collect dir ~bank index =
   remove dir (manifest_name (not bank))
 ;;
 
-let apply_with ~publish ?review t changes ~still_current =
+let apply_with ?(create = create_staged) ~publish ?review t changes ~still_current =
   let open Result.Let_syntax in
   let admitted () = if still_current () then Ok () else Error Changed in
   let%bind () = admitted () in
@@ -233,13 +237,17 @@ let apply_with ~publish ?review t changes ~still_current =
         | _ -> Error Changed
       in
       let%bind next, staged = prepare index changes in
+      (* A terminated writer may have left its one reserved, unindexed file. *)
+      let%bind () = remove dir staging in
       let bank = Option.value_map current ~default:false ~f:(fun p -> not p.bank) in
       let stage () =
         let%bind () =
           List.fold_result staged ~init:() ~f:(fun () ((entry : Index.entry), body) ->
-            write_immutable dir (slot_name entry.slot) (Bytes.of_string body))
+            write_immutable ~create dir (slot_name entry.slot) (Bytes.of_string body))
         in
-        let%bind () = write_immutable dir (manifest_name bank) (Index.encode next) in
+        let%bind () =
+          write_immutable ~create dir (manifest_name bank) (Index.encode next)
+        in
         admitted ()
       in
       let%bind () =
@@ -279,19 +287,50 @@ let apply_with ~publish ?review t changes ~still_current =
       admitted ())
 ;;
 
-let apply = apply_with ~publish:Directory.replace_metadata
+let apply ?review t changes ~still_current =
+  apply_with ~publish:publish_staged ?review t changes ~still_current
+;;
 
 module For_testing = struct
+  exception Staging_interrupted
+
   let apply_with_publication_fault ~review t changes ~still_current ~fault =
     let publish dir name contents =
-      Directory.For_testing.replace_with_fault
+      Directory.For_testing.write_staged_with_fault
         dir
+        ~staging
         name
         contents
-        ~fault
-        ~after_native:Fn.id
-        ()
+        ~replace:true
+        ~fault:(`Publication fault)
     in
     apply_with ~publish ~review t changes ~still_current
+  ;;
+
+  let apply_with_abandoned_staging ~review t changes ~target =
+    let abandon ~replace dir name bytes =
+      match
+        Directory.For_testing.write_staged_with_fault
+          dir
+          ~staging
+          name
+          bytes
+          ~replace
+          ~fault:`Abandon_stage
+      with
+      | Error e
+        when Storage.Error.equal_code (Storage.Error.code e) Unavailable
+             && Option.equal
+                  Storage.Error.equal_publication
+                  (Storage.Error.publication e)
+                  (Some Not_published) -> raise Staging_interrupted
+      | result -> result
+    in
+    let create, publish =
+      match target with
+      | `Body -> abandon ~replace:false, publish_staged
+      | `Head -> create_staged, abandon ~replace:true
+    in
+    apply_with ~create ~publish ~review t changes ~still_current:(fun () -> true)
   ;;
 end

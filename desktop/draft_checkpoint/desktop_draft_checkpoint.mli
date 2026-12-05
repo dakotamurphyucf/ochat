@@ -68,6 +68,8 @@ val apply
   -> (unit, error) result
 
 module For_testing : sig
+  exception Staging_interrupted
+
   (** Exercise the real batch transaction with a single injected native
       publication fault at its commit point. *)
   val apply_with_publication_fault
@@ -76,5 +78,14 @@ module For_testing : sig
     -> change list
     -> still_current:(unit -> bool)
     -> fault:Private_storage.Directory.For_testing.fault
+    -> (unit, error) result
+
+  (** Leave the real reserved staging file and raise [Staging_interrupted]
+      immediately before publishing the first body or the batch reference. *)
+  val apply_with_abandoned_staging
+    :  review:review
+    -> t
+    -> change list
+    -> target:[ `Body | `Head ]
     -> (unit, error) result
 end
