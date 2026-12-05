@@ -120,7 +120,7 @@ let prepare store ~native ~backups ~current ~copies action =
           | `Keep, Some origin ->
             let initial =
               List.find_map drafts ~f:(fun entry ->
-                Option.some_if entry.selected entry.member.path)
+                Option.some_if entry.selected entry.member)
             in
             let%bind entries =
               List.map drafts ~f:(fun entry ->
