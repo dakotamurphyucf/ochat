@@ -145,7 +145,9 @@ To carry an unsaved edit across an app restart, choose **Keep drafts and
 quit** when quitting OChat. Reopen the original working copy. For a named
 runtime, reconnect under the same account so Studio can check current access
 to that working copy. Kept edits stay on this Mac. Choose **Save** in Studio
-when you want to write the file.
+when you want to write the file. If Studio cannot verify a named working
+copy, choose **Keep OChat open**. Reconnect to the original runtime, or use
+**Save** to keep the edit in your local file before quitting.
 
 If the file changed while OChat was closed, **Review retained Studio draft**
 shows the retained text alongside the file on disk. **Restore unsaved draft**
