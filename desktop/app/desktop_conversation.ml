@@ -1273,15 +1273,15 @@ let history_contains (page : C.Session_handle.history_page) anchor =
   List.exists page.window.entries ~f:(history_matches ~generation:page.generation anchor)
 ;;
 
-let read_history
-      ?(on_read = ignore)
-      ?offset
-      ?(quiet = false)
-      ?fallback
-      t
-      ~position
-      ~reveal
-      ~failure
+let rec read_history
+          ?(on_read = ignore)
+          ?offset
+          ?(quiet = false)
+          ?fallback
+          t
+          ~position
+          ~reveal
+          ~failure
   =
   Effect.bind
     (Effect.of_thunk (fun () ->
@@ -1293,37 +1293,45 @@ let read_history
            t
            ~retain:false
            ~request:(fun local ~view ->
-             let fetch position =
-               Controller.history_page
-                 (Desktop_session.controller local)
-                 ~binding:view
-                 ~position
-             in
-             let result = fetch position in
-             match fallback, result with
-             | Some position, Error { code = Cursor_expired; _ } -> fetch position
-             | Some position, Ok page
-               when not (Option.for_all reveal ~f:(history_contains page)) ->
-               fetch position
-             | _ -> result)
+             Controller.history_page
+               (Desktop_session.controller local)
+               ~binding:view
+               ~position)
            ~deliver:(fun result ->
              publish_read t ~apply:(fun allowed ->
                t.history_pending <- false;
-               match Result.bind allowed ~f:(fun () -> Result.join result) with
-               | Ok page when Option.for_all reveal ~f:(history_contains page) ->
+               let result = Result.bind allowed ~f:(fun () -> Result.join result) in
+               let matched page = Option.for_all reveal ~f:(history_contains page) in
+               let retry = function
+                 | Ok page -> not (matched page)
+                 | Error { P.Error.code = Cursor_expired; _ } -> Result.is_ok allowed
+                 | Error _ -> false
+               in
+               match fallback, result with
+               | Some fallback, result when retry result ->
+                 Effect.Expert.handle
+                   (read_history
+                      ~on_read
+                      ?offset
+                      ~quiet
+                      t
+                      ~position:(fun () -> Some fallback)
+                      ~reveal
+                      ~failure)
+               | _, Ok page when matched page ->
                  t.history_page <- Some page;
                  t.history_reveal <- Option.map reveal ~f:(fun anchor -> anchor, offset);
                  on_read page;
                  reconcile_history_page t;
                  publish t
-               | (Ok _ | Error _) when quiet -> publish t
-               | Ok _ ->
+               | _, (Ok _ | Error _) when quiet -> publish t
+               | _, Ok _ ->
                  failed
                    t.owned
                    ~title:failure
                    (P.Error.invalid_request
                       "The exact search result is no longer available.")
-               | Error error -> failed t.owned ~title:failure error);
+               | _, Error error -> failed t.owned ~title:failure error);
              Effect.Ignore)
        | _ -> Effect.Ignore))
     ~f:Fn.id
