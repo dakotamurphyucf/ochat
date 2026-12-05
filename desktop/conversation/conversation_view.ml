@@ -992,7 +992,7 @@ let composer_shelf
   in
   let draft_help =
     if writable && composer.draft_restored
-    then [ Theme.text ~size:11.5 ~tone:Muted "Draft saved on this device" ]
+    then [ Theme.text ~size:11.5 ~tone:Muted "Draft restored from this Mac" ]
     else []
   in
   let details =
