@@ -11,7 +11,7 @@ from library import choose, choose_session, in_sidebar, press
 from loopback_link import interruptible_link
 import runtime_hosts
 import session
-from smoke import TITLE, window_dimensions
+from smoke import TITLE, retry_missing_ax_enabled, window_dimensions
 
 
 HOST = "Command center fixture"
@@ -132,11 +132,36 @@ def drive(binary, output, provider_endpoint, arrivals, size, sandbox, *, fixture
                          and session.focused(mac, "Search this runtime", "AXTextField"), "native search query ownership")
                 panel_key(mac, session.RETURN)
 
-            def reopen(name, draft):
+            def reopen(name, draft, *, clear_search=False):
                 library()
-                search("")
-                press(mac, child, name)
-                wait_for(lambda: contains(name) and check_draft(draft), f"{name} with its own draft")
+                if clear_search:
+                    wait_for(lambda: session.find(mac, "Conversation matches", "AXHeading")
+                             and session.field_equals(mac, "Search this runtime", "AXTextField", LATEST_RECEIPT),
+                             "the committed transcript search on return to Library")
+                    search("")
+
+                def ready_catalog_row():
+                    # The count witnesses a ready, unsearched page with both fixture sessions.
+                    # The native text field can already be empty before Return is handled.
+                    if not (session.field_equals(mac, "Runtime host", "AXPopUpButton", HOST)
+                            and session.find(mac, "Session library", "AXHeading")
+                            and session.find(mac, "2", "AXStaticText")
+                            and session.field_equals(mac, "Search this runtime", "AXTextField", "")
+                            and not session.find(mac, "Conversation matches", "AXHeading")):
+                        return None
+                    with session.retained(mac, mac.find(TITLE, name, "AXButton")) as row:
+                        if row and session.enabled(mac, row):
+                            return mac.retain(row)
+                    return None
+
+                with retry_missing_ax_enabled():
+                    row = wait_for(ready_catalog_row, f"the ready named catalog row for {name}")
+                with session.retained(mac, row):
+                    print("AX_PRESS", name, flush=True)
+                    mac.perform(row, "AXPress")
+                wait_for(lambda: session.find(mac, name, "AXStaticText")
+                         and session.find(mac, "Message", "AXTextArea"), f"the mounted Conversation for {name}")
+                wait_for(lambda: check_draft(draft), f"{name} with its own draft")
 
             def submit(index, text):
                 file = f"provider-request-{index}"
@@ -179,7 +204,7 @@ def drive(binary, output, provider_endpoint, arrivals, size, sandbox, *, fixture
                 capture("library-search-preview")
                 press(mac, child, "Open in conversation")
                 wait_for(lambda: contains(FIRST) and check_draft(DRAFT), "exact matched Conversation and draft")
-                reopen(SECOND, OTHER_DRAFT)
+                reopen(SECOND, OTHER_DRAFT, clear_search=True)
                 reopen(FIRST, DRAFT)
 
                 session.scroll_to_history_controls(mac, child, "Load older history")
