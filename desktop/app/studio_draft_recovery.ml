@@ -345,21 +345,13 @@ let prepare_changes (t : t) ~origin ~initial ~lineages request =
     then Error changed
     else Ok (Checkpoint.Discard { key; previous })
   in
-  let known member =
-    List.find lineages ~f:(fun lineage -> equal_member member lineage.member)
-  in
   let is_retained member = List.mem old member ~equal:equal_member in
-  let validate lineage =
-    if
-      not
-        (is_retained lineage.member
-         && Checkpoint.Key.equal lineage.key (key lineage.member))
-    then Error changed
-    else (
-      let%bind previous = observe t.store lineage.key in
-      if Option.exists previous ~f:(Checkpoint.equal_revision lineage.revision)
-      then Ok ()
-      else Error changed)
+  let matches_lineage lineage =
+    if is_retained lineage.member && Checkpoint.Key.equal lineage.key (key lineage.member)
+    then (
+      let%map previous = observe t.store lineage.key in
+      Option.exists previous ~f:(Checkpoint.equal_revision lineage.revision))
+    else Ok false
   in
   let remove lineage =
     Checkpoint.Discard { key = lineage.key; previous = Some lineage.revision }
@@ -372,12 +364,11 @@ let prepare_changes (t : t) ~origin ~initial ~lineages request =
     Option.exists t.manifest ~f:(fun manifest ->
       not (equal_origin manifest.source_origin origin))
   then (
-    match request, lineages with
-    | `Discard targets, [] ->
-      (* Ordinary local edits need not readmit a different retained origin.
-         Admit absent keys in the live origin only and leave its index alone. *)
+    match request with
+    | `Discard targets ->
+      (* Fence the discarded live edits without touching the other origin. *)
       List.map targets ~f:(fun member -> discard_absent (key member)) |> Result.all
-    | _ -> Error unavailable)
+    | `Keep _ -> Error unavailable)
   else (
     let lineages =
       List.remove_consecutive_duplicates
@@ -389,12 +380,24 @@ let prepare_changes (t : t) ~origin ~initial ~lineages request =
       then Error changed
       else Ok ()
     in
-    let%bind () =
-      List.fold_result lineages ~init:() ~f:(fun () lineage -> validate lineage)
+    let%bind lineages =
+      List.map lineages ~f:(fun lineage ->
+        let%bind matches = matches_lineage lineage in
+        if matches
+        then Ok (Some lineage)
+        else (
+          match request with
+          | `Discard _ -> Ok None
+          | `Keep _ -> Error changed))
+      |> Result.all
+      |> Result.map ~f:List.filter_opt
     in
     let superseded = List.map lineages ~f:(fun lineage -> lineage.member) in
     match request with
     | `Keep entries ->
+      let known member =
+        List.find lineages ~f:(fun lineage -> equal_member member lineage.member)
+      in
       let targets = List.map entries ~f:fst in
       let%bind writes =
         List.map entries ~f:(fun (member, record) ->

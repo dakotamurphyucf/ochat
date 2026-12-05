@@ -82,7 +82,8 @@ let describe t =
           drafts
           "Keep saves unsent messages and unsaved file edits on this Mac. To restore \
            them, reopen their original session or working copy with current access. \
-           Discard removes these drafts and their recovery copies."
+           Discard drops the drafts in this review and any matching recovery copies you \
+           restored. Other saved drafts stay on this Mac."
       ]
     |> String.concat ~sep:"\n\n"
   in

@@ -63,8 +63,9 @@ val recheck : candidate -> current:(unit -> bool) -> (unit, string) result
     Discard. Reading, opening and hiding never retire an earlier checkpoint. *)
 val retire : candidate -> current:(unit -> bool) -> (unit, string) result
 
-(** Discard fences the review even if no retained record was associated with
-    the live draft. Exact lineages are the only retained records it can retire. *)
+(** Discard fences the review and retires only exact matching lineages. An
+    absent, superseded or differently scoped lineage leaves any other retained
+    record untouched. Keep requires every attached lineage to match. *)
 val prepare_changes
   :  t
   -> origin:origin

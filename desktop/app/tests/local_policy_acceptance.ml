@@ -318,6 +318,40 @@ let check_retained_studio_lineage env fixture =
       ((not (remains renamed)) && remains backup && unchanged_sibling ())
       "keeping another draft retained the cleared editor's predecessor";
     apply Local [ lineage backup; sibling_lineage ] (`Discard [ backup; sibling ]);
+    apply Local [] (`Keep [ original, record; sibling, record ]);
+    let predecessor = lineage original in
+    let reviewed_sibling = lineage sibling in
+    let reviewed = [ predecessor; reviewed_sibling ] in
+    let stale_review = ok (Store.review store) in
+    let discard = prepare Local reviewed (`Discard [ original; sibling ]) in
+    apply Local [ predecessor ] (`Keep [ original, record ]);
+    let successor = lineage original in
+    require
+      ((not (Recovery.equal_lineage predecessor successor))
+       && (match
+             Store.apply ~review:stale_review store discard ~still_current:current
+           with
+           | Error Changed -> true
+           | _ -> false)
+       && Recovery.equal_lineage successor (lineage original)
+       && Recovery.equal_lineage reviewed_sibling (lineage sibling))
+      "a concurrent Studio replacement accepted the earlier Discard review";
+    require
+      (Result.is_error
+         (Recovery.prepare_changes
+            (folder ())
+            ~origin:Local
+            ~initial:None
+            ~lineages:[ predecessor ]
+            (`Keep [ original, record ])))
+      "Keep replaced a newer Studio checkpoint";
+    apply Local reviewed (`Discard [ original; sibling ]);
+    require
+      (Recovery.equal_lineage successor (lineage original) && not (remains sibling))
+      "Discard removed the replacement or kept the matching Studio checkpoint";
+    apply Local [ successor ] (`Discard [ original ]);
+    apply Local [ successor ] (`Discard [ original ]);
+    require (not (remains original)) "Discard brought back an absent Studio checkpoint";
     let digest = Chatml_source.Digest.of_contents "synthetic scope" ~checkpoint:ignore in
     let named : Recovery.origin =
       Named
@@ -334,6 +368,7 @@ let check_retained_studio_lineage env fixture =
     let named_lineage = lineage original in
     let stale = ok (Store.review store) in
     apply Local [] (`Discard [ original ]);
+    apply Local [ successor ] (`Discard [ original ]);
     require
       (Recovery.equal_lineage named_lineage (lineage original)
        && Option.equal Recovery.equal_origin (Recovery.origin (folder ())) (Some named)
