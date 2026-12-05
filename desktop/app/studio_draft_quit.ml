@@ -14,7 +14,7 @@ type copy =
   ; origin :
       action:[ `Keep | `Discard ]
       -> Recovery.member list
-      -> (Recovery.origin, string) result
+      -> (Recovery.origin option, string) result
   }
 
 type t =
@@ -108,14 +108,16 @@ let prepare store ~native ~backups ~current ~copies action =
          let%bind origin =
            copy.origin ~action (List.map drafts ~f:(fun entry -> entry.member))
          in
-         (match action with
-          | `Discard ->
+         (match action, origin with
+          | `Discard, None -> Recovery.discard_unrecorded folder
+          | `Keep, None -> Error available
+          | `Discard, Some origin ->
             Recovery.prepare_changes
               folder
               ~origin
               ~initial:None
               (`Discard (List.map drafts ~f:(fun entry -> entry.member)))
-          | `Keep ->
+          | `Keep, Some origin ->
             let initial =
               List.find_map drafts ~f:(fun entry ->
                 Option.some_if entry.selected entry.member.path)

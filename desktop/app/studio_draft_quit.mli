@@ -11,7 +11,7 @@ type copy =
   ; origin :
       action:[ `Keep | `Discard ]
       -> Recovery.member list
-      -> (Recovery.origin, string) result
+      -> (Recovery.origin option, string) result
   }
 
 type t

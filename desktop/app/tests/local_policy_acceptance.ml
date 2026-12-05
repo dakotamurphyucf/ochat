@@ -205,7 +205,41 @@ let create_workspace_session connection ~key ~workspace_name ~prompt_name ~name 
   | _ -> failwith "the desktop-owned runtime returned a different creation method"
 ;;
 
+let check_retained_studio_record () =
+  let module Draft = Studio_draft_record in
+  let module Document = Gpuio.Editor_document in
+  let module Selection = Gpuio.Text_input.Selection in
+  let saved = "original\r\n" in
+  let body = "é😀\r\nselected" in
+  let contents = Document.Contents.of_string body |> Or_error.ok_exn in
+  let backing = "local-v1:synthetic" in
+  let selection =
+    Selection.create ~anchor:(String.length body) ~head:2 |> Or_error.ok_exn
+  in
+  let round_trip =
+    Draft.create ~backing ~saved ~draft:contents ~selection
+    |> Result.map ~f:Draft.encode
+    |> Result.bind ~f:Draft.decode
+  in
+  require
+    (match round_trip with
+     | Ok draft ->
+       String.equal saved (Draft.saved draft)
+       && Document.Contents.equal contents (Draft.draft draft)
+       && Selection.equal selection (Draft.selection draft)
+     | Error _ -> false)
+    "the retained Studio draft lost exact bytes or directed Unicode selection";
+  List.iter [ 3; 7 ] ~f:(fun head ->
+    let selection =
+      Selection.create ~anchor:(String.length body) ~head |> Or_error.ok_exn
+    in
+    require
+      (Result.is_error (Draft.create ~backing ~saved ~draft:contents ~selection))
+      "retained Studio selection split a UTF-8 scalar or CRLF")
+;;
+
 let verify ?app env root =
+  check_retained_studio_record ();
   let home = Filename.concat root "home" in
   require
     (Option.equal String.equal (Sys.getenv "HOME") (Some home))
