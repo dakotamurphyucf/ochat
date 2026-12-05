@@ -708,6 +708,7 @@ let%expect_test
   let module Features = P.Authoring.Features in
   let without_handlers =
     [ Features.core
+    ; Features.root_recovery
     ; Features.semantic
     ; Features.binding_navigation
     ; Features.diagnostic_repairs
@@ -751,6 +752,7 @@ let%expect_test
        assert (List.is_empty capability.encodings);
        assert (P.Authoring.Capabilities.supports capability Bundle_begin);
        assert (not (P.Authoring.Capabilities.supports capability Context_open));
+       assert (not (P.Authoring.Capabilities.supports capability Root_recovery));
        assert (not (P.Authoring.Capabilities.supports capability Lexical));
        (match authoring transport P.Authoring.Wire.Request.Roots with
         | Error failure -> assert (P.Error.equal_code failure.code Method_not_found)

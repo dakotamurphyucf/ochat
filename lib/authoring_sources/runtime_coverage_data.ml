@@ -1291,7 +1291,7 @@ let implementation_sources =
   ; ( "lib/agent_server/dispatcher.ml"
     , "1edbf5fd8ece7c493174afb3d1e1db5f2206410c36a460d4b98c482d6077bae7" )
   ; ( "lib/agent_server/authoring_installation.ml"
-    , "43b1fb1297d8f7db15942f14337dc5e74ea2e7c47656d6d720d9737c5b89cd57" )
+    , "74f5cc9f085368c2c28b206b9171e1259da220b494c87764737b5681e75b863d" )
   ; ( "lib/agent_server/connection_context.ml"
     , "92f956d3a350cec1533f450cfd050e72bb8527ead460c876a74d482cc3d04571" )
   ; ( "lib/agent_server/startup_cleanup.ml"
@@ -1359,7 +1359,7 @@ let implementation_sources =
   ; ( "lib/agent_session/administration.ml"
     , "7d3232cf693b995c471ab7fc22fa8f3a450623b36dd3fcc2b918eb6a1ac3cad5" )
   ; ( "lib/agent_server/command_handler.ml"
-    , "9159524d5f1b3b9ee4865d6fde4522f427f642b215a2f8a50f76f89efa62ace3" )
+    , "664f968127a9246d1eb74d93eb4b791cce53789226f098decfdfc53d4a9d2cd6" )
   ; ( "lib/agent_session/preparation_tracking.ml"
     , "101b922ff06365f9592e1b168a7e4267ddc74f769ae48d4a26ca204865a13732" )
   ; ( "lib/agent_session/turn_admission_staging.ml"
@@ -1457,7 +1457,7 @@ let implementation_sources =
   ; ( "lib/agent_store/developer_command_row.ml"
     , "c7fe85fb222c80450fdc512732c9ad9fc2fd8ab8e12e65eeb64302e4904a5809" )
   ; ( "lib/agent_server/authoring_source_host.ml"
-    , "be77493aab4933e7006ff68e21eee97a4724c8390a8fd25f05eb2e6a276b0271" )
+    , "b90c7eacad3eef7e4dceda20aea77c6cc842bf346f9263580d39bd47dbaac7ca" )
   ; ( "lib/agent_server/authoring_context_owner.ml"
     , "84b73d26e621292e087645cbfa587ddd9f1cae887c22cae3f058a17a50ed3584" )
   ; ( "lib/agent_server/developer_capture_host.ml"
@@ -1619,9 +1619,9 @@ let implementation_sources =
   ; ( "lib/agent_server/developer_historical_source.ml"
     , "57397ec74cd606e528c2c5954fe150decc65834cee02504bd3e3b67e3ccce0c5" )
   ; ( "lib/agent_server/authoring_context_service_core.ml"
-    , "55f07cb5810a456160e1408f72dc26924d65b70c079b2f6f7cdff882296acd3e" )
+    , "bda8b6ca81b7f23e02fbae6d3fc9b0a38586e4e6d76b6899710631eb7d318008" )
   ; ( "lib/agent_server/authoring_context_service.ml"
-    , "514a11a719d6156fcda7bb5c71348a17b45c3863ab5f966baa5053c93d29213c" )
+    , "7501825029732ebd1e7917aaacf35ab09db79b797c73cd9c0413f9078efd9c65" )
   ; ( "lib/agent_server/authoring_semantic_query.ml"
     , "159c985e8c28d53885b020c3d78c1112bb2bbed466094dd7f6d751ec81009aec" )
   ; ( "lib/agent_server/authoring_semantic_service.ml"
