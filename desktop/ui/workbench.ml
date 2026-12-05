@@ -392,6 +392,11 @@ let title_controls
     |> Or_error.ok_exn
   in
   let brand_name = Float.(Layout.width layout > 280.) in
+  let brand_width =
+    if compact
+    then Style.Property.Width (px (if brand_name then 70. else 24.))
+    else Min_width (px (Layout.rail_width layout -. 72.))
+  in
   let brand =
     View.row
       ~style:
@@ -399,11 +404,7 @@ let title_controls
            [ Align_items Center
            ; Gap (px (if compact then 5. else 8.))
            ; Shrink 0.
-           ; Width
-               (px
-                  (if compact
-                   then if brand_name then 70. else 24.
-                   else Layout.rail_width layout -. 72.))
+           ; brand_width
            ])
       ([ Resources.icon
            resources
