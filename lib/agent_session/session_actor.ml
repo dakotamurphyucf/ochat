@@ -28248,6 +28248,32 @@ let request_permission_with_review_internal
   | (false | true), _, _ -> Ok (Eio.Promise.await response)
 ;;
 
+let waiting_only_on_foreground_siblings (t : t) ~operation_id ~invocation_id displayed =
+  let module P = Agent_protocol in
+  let pending =
+    List.filter t.state.permissions ~f:(fun permission ->
+      P.Permission.equal_state permission.state Pending)
+  in
+  List.exists pending ~f:(fun permission -> P.Id.Permission.equal permission.id displayed)
+  && List.for_all pending ~f:(fun permission ->
+    match permission.owner with
+    | Operation _ -> false
+    | Invocation owner ->
+      (not (P.Id.Invocation.equal owner invocation_id))
+      && P.Id.Session.equal permission.session_id t.state.identity.session_id
+      && Int.equal permission.generation t.state.identity.generation
+      && Map.mem !(t.permission_waiters) permission.id
+      && List.exists t.invocation_executions ~f:(fun sibling ->
+        sibling.accepts_children
+        && Atomic.get sibling.authority_live
+        && P.Id.Invocation.equal sibling.dispatched.context.id owner
+        && Int.equal sibling.dispatched.context.generation permission.generation
+        &&
+        match sibling.owner with
+        | Foreground id -> P.Id.Operation.equal id operation_id
+        | Background_job _ | Invocation_moderator _ | Event_moderator _ -> false))
+;;
+
 let check_invocation_effect_owner t execution invocation =
   let open Result.Let_syntax in
   let%bind () =
@@ -28270,7 +28296,18 @@ let check_invocation_effect_owner t execution invocation =
   let%bind owner_current =
     match execution.owner with
     | Foreground id ->
-      let%map _ = running_operation t id in
+      (* A displayed sibling wait can mask an operation-wide or own approval. *)
+      let allow_waiting_permission =
+        match t.state.lifecycle.observed with
+        | Waiting_for_permission displayed ->
+          waiting_only_on_foreground_siblings
+            t
+            ~operation_id:id
+            ~invocation_id:invocation.context.id
+            displayed
+        | _ -> false
+      in
+      let%map _ = running_operation ~allow_waiting_permission t id in
       fun () -> true
     | Background_job scope ->
       let%map () = job_scope_can_execute t scope in

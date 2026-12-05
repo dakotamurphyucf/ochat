@@ -785,7 +785,7 @@ let with_handoff_actor ?reject ?inference ?timeout_scope ~make_worker f =
     f
 ;;
 
-let publication_call caps ?(custom = false) () =
+let publication_call caps ?(custom = false) ?(call_id = "reused") () =
   let id =
     History_entry.Id_source.allocate
       caps.Agent_session.Operation_worker.Capabilities.id_source
@@ -797,7 +797,7 @@ let publication_call caps ?(custom = false) () =
       Openai.Responses.Item.Custom_tool_call
         { name = "read_file"
         ; input = "{}"
-        ; call_id = "reused"
+        ; call_id
         ; _type = "custom_tool_call"
         ; id = None
         }
@@ -805,7 +805,7 @@ let publication_call caps ?(custom = false) () =
       Openai.Responses.Item.Function_call
         { name = "read_file"
         ; arguments = "{}"
-        ; call_id = "reused"
+        ; call_id
         ; _type = "function_call"
         ; id = None
         ; status = None
@@ -817,7 +817,7 @@ let publication_call caps ?(custom = false) () =
       { (invocation_fixture ()).context with
         id = Agent_protocol.Id.Invocation.create ()
       ; origin = Model
-      ; provider_call_id = Some "reused"
+      ; provider_call_id = Some call_id
       ; call_entry_id = Some id
       }
     |> protocol_ok
@@ -828,6 +828,7 @@ let publication_call caps ?(custom = false) () =
 let publication_output
       caps
       ?(custom = false)
+      ?(call_id = "reused")
       ?(text = "{\"type\":\"complete\",\"value\":\"done\"}")
       ()
   =
@@ -840,15 +841,11 @@ let publication_output
     if custom
     then
       Openai.Responses.Item.Custom_tool_call_output
-        { output = Text text
-        ; call_id = "reused"
-        ; _type = "custom_tool_call_output"
-        ; id = None
-        }
+        { output = Text text; call_id; _type = "custom_tool_call_output"; id = None }
     else
       Openai.Responses.Item.Function_call_output
         { output = Text text
-        ; call_id = "reused"
+        ; call_id
         ; _type = "function_call_output"
         ; id = None
         ; status = None

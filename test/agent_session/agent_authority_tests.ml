@@ -1624,3 +1624,188 @@ let%expect_test
   [%expect
     {| genuine initialization/Run-constructor admissions; failed ACK retries; exact claims; Model and Async retries preserve original custody |}]
 ;;
+
+let run_sibling_approvals ~operation_permission =
+  let approved_first = P.Id.Permission.create () in
+  let approved_second = P.Id.Permission.create () in
+  let entered = Eio.Stream.create 2 in
+  let open_permissions, open_permissions_u = Eio.Promise.create () in
+  let first_result, first_result_u = Eio.Promise.create () in
+  let second_result, second_result_u = Eio.Promise.create () in
+  let calls = ref 0 in
+  let registry = native_registry calls ~raises:false in
+  with_handoff_actor
+    ~make_worker:(fun _env actor_ready ->
+      Agent_session.Operation_worker.create ~run:(fun ~sw:_ ~input caps ->
+        let actor = Eio.Promise.await actor_ready in
+        let prepare call_id =
+          let call, invocation = publication_call caps ~call_id () in
+          let reference, invocation = native_context registry invocation in
+          caps.commit_invocation_call ~invocation call |> protocol_ok;
+          reference, invocation
+        in
+        let first = prepare "first-read" in
+        let second = prepare "second-read" in
+        let run permission_id result_u (reference, invocation) =
+          let authorize (dispatched : I.t) _ =
+            (* Both invocations are already admitted before either can open its prompt. *)
+            let scope = N.borrow () |> protocol_ok in
+            Eio.Stream.add entered scope;
+            Eio.Promise.await open_permissions;
+            let permission : P.Permission.t =
+              { (Job_fixtures.permission dispatched) with
+                id = permission_id
+              ; session_id = input.session_id
+              ; generation = input.session_generation
+              ; call_id = Option.value_exn dispatched.context.provider_call_id
+              ; invocation_display = "read_file"
+              }
+            in
+            let decision =
+              caps.request_permission
+                ~permission
+                ~timeout_seconds:None
+                ~fallback:Deny
+                ~review_on_timeout:None
+              |> protocol_ok
+            in
+            [%test_eq: P.Permission.choice] decision.choice Approve_once;
+            Ok ()
+          in
+          let resolved =
+            N.run_scoped
+              ~execute:caps.with_invocation
+              ~registry:(fun () -> registry)
+              ~reference
+              ~invocation
+              ~is_halted:(fun () -> false)
+              ~authorize
+              ~prepare_output:(fun _ -> Ok (`String "read"))
+            |> protocol_ok
+          in
+          let outcome =
+            match resolved.status with
+            | Resolved outcome -> outcome
+            | _ -> failwith "native sibling did not resolve"
+          in
+          let text = I.outcome_to_json outcome |> Jsonaf.to_string in
+          caps.publish_invocation_output
+            ~invocation_id:resolved.context.id
+            (publication_output
+               caps
+               ~call_id:(Option.value_exn resolved.context.provider_call_id)
+               ~text
+               ())
+          |> protocol_ok;
+          Eio.Promise.resolve result_u outcome
+        in
+        Eio.Fiber.both
+          (fun () -> run approved_first first_result_u first)
+          (fun () -> run approved_second second_result_u second);
+        let state = A.state actor |> protocol_ok in
+        Agent_session.Operation_worker.Completed
+          { final_history =
+              Agent_session.History_codec.all_of_protocol
+                state.conversation.canonical_history
+              |> protocol_ok
+          ; moderator_snapshot = None
+          ; runtime_requests = []
+          }))
+    (fun _env actor writer backend ->
+       let check_scope () = Eio.Stream.take entered in
+       let scopes = [ check_scope (); check_scope () ] in
+       let pending state id =
+         List.exists state.Agent_session.Session_state.permissions ~f:(fun permission ->
+           P.Id.Permission.equal id permission.id
+           && P.Permission.equal_state Pending permission.state)
+       in
+       let rec await_prompts ids =
+         let state = A.state actor |> protocol_ok in
+         match state.active_operation, state.failure with
+         | _, Some failure ->
+           raise_s [%sexp "worker failed before approvals", (failure : P.Error.t)]
+         | None, None -> failwith "the turn ended before both permission requests"
+         | Some _, None ->
+           if not (List.for_all ids ~f:(pending state))
+           then (
+             Eio.Fiber.yield ();
+             await_prompts ids)
+       in
+       let approve id =
+         A.respond_permission
+           actor
+           ~attachment_id:writer.id
+           ~principal_id:(Some principal_id)
+           ~permission_id:id
+           ~permission_generation:0
+           ~choice:Approve_once
+           ~reason:None
+         |> protocol_ok
+         |> ignore
+       in
+       let approve_siblings ?operation_wait () =
+         Option.iter operation_wait ~f:(fun id -> await_prompts [ id ]);
+         Eio.Promise.resolve open_permissions_u ();
+         await_prompts [ approved_first; approved_second ];
+         List.iter scopes ~f:(fun scope ->
+           assert (Result.is_error (N.check_borrowed_effect_current scope)));
+         approve approved_first;
+         let first = await_worker_checkpoint actor first_result in
+         let waiting = A.state actor |> protocol_ok in
+         Option.iter operation_wait ~f:(fun id -> assert (pending waiting id));
+         (match waiting.lifecycle.observed, waiting.active_operation with
+          | Waiting_for_permission id, Some { state = Running; _ }
+            when P.Id.Permission.equal id approved_second && pending waiting id -> ()
+          | _ -> failwith "the live turn must still be waiting for the second sibling");
+         let calls_before_second_approval = !calls in
+         Option.iter operation_wait ~f:approve;
+         approve approved_second;
+         let second = Eio.Promise.await second_result in
+         let state = await_idle actor in
+         assert_same_session_snapshot state (Agent_session.Memory_backend.state backend);
+         List.iter scopes ~f:(fun scope ->
+           assert (Result.is_error (N.check_borrowed_effect_current scope)));
+         let describe = function
+           | I.Complete (`String "read") -> "complete"
+           | Fail { code; _ } -> code
+           | _ -> "unexpected outcome"
+         in
+         print_s
+           [%sexp
+             (describe first : string)
+           , (calls_before_second_approval : int)
+           , (describe second : string)
+           , (!calls : int)]
+       in
+       if operation_permission
+       then (
+         let call = N.borrowed_invocation (List.hd_exn scopes) in
+         let state = A.state actor |> protocol_ok in
+         let operation = Option.value_exn state.active_operation in
+         let permission : P.Permission.t =
+           { (Job_fixtures.permission call) with
+             owner = Operation operation.id
+           ; call_id = "turn-wide-review"
+           }
+         in
+         Eio.Fiber.both
+           (fun () ->
+              let resolved =
+                A.request_permission
+                  actor
+                  ~permission
+                  ~timeout_seconds:None
+                  ~fallback:Deny
+                |> protocol_ok
+              in
+              [%test_eq: P.Permission.choice] Approve_once resolved.choice)
+           (fun () -> approve_siblings ~operation_wait:permission.id ()))
+       else approve_siblings ())
+;;
+
+let%expect_test "approved native siblings execute while another permission is pending" =
+  run_sibling_approvals ~operation_permission:false;
+  [%expect {| (complete 1 complete 2) |}];
+  run_sibling_approvals ~operation_permission:true;
+  [%expect {| (invocation.session_ended 0 complete 1) |}]
+;;
