@@ -81,6 +81,13 @@ runtime** for assistive technology), and press Return. Under **Conversation
 matches**, select a passage to review its **Conversation context**. Choose
 **Open in conversation** when offered to go to that passage.
 
+<div>
+<img src="../../assets/desktop-session-search.png" alt="Sessions showing a message match and its surrounding conversation in the selected runtime" width="1440" height="901" loading="lazy" decoding="async"/>
+</div>
+
+The preview shows the messages around the match. Use **Open in conversation**
+to jump to the matching message.
+
 When available, choose **All hosts** from the same picker and use **Find a
 session…** (labeled **Search all hosts** for assistive technology) to find
 sessions or saved messages across catalogs you can access. Use the host shown

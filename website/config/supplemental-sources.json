@@ -47,6 +47,16 @@
       "reason": "Reviewed illustration copied only to the exact assets.json destination; not evidence of current runtime behavior."
     },
     {
+      "source": "assets/desktop-session-search.png",
+      "disposition": "media",
+      "reason": "Reviewed Sessions guide screenshot from the synthetic installed workflow."
+    },
+    {
+      "source": "assets/desktop-studio-completion.png",
+      "disposition": "media",
+      "reason": "Reviewed Agent Studio guide screenshot from the synthetic installed workflow."
+    },
+    {
       "source": "LICENSE.txt",
       "disposition": "example-download",
       "reason": "P06 exact source download approval; only the destinations and complete file sets declared by docs-src/examples/catalog.json may be copied."

@@ -82,6 +82,13 @@ draft, suggestions may be marked **Provisional** or **Syntax only**.
 After editing the draft or switching Project, environment or runtime, open
 completions again for the new context.
 
+<div>
+<img src="../../assets/desktop-studio-completion.png" alt="Agent Studio editor with a menu of provisional ChatML member suggestions beside the caret" width="1280" height="801" loading="lazy" decoding="async"/>
+</div>
+
+Agent Studio shows **Provisional** suggestions while you edit an unsaved
+ChatML draft.
+
 If you scroll the caret offscreen while the editor stays focused, use the same
 shortcut or Assistance menu. The list opens along the top edge of the editor
 when the visible editor has room for a complete suggestion.
