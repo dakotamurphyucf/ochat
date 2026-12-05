@@ -143,9 +143,14 @@ def qualify_adopted_history(mac, child, daemon_dir, capture, *, cold_reading=Fal
         session.scroll_to_history_controls(mac, child, "Load older history")
         assert not contains(READING_MARKERS[0]), "The earlier marker was in the bounded live tail"
         press(mac, child, "Load older history")
-        wait(lambda: session.enabled_button(mac, "Jump to latest"),
-             "the verified independent earlier history page", child)
-    reveal(corrected_history, "continued transcript keeps the correction and private draft", 1)
+        wait(lambda: session.enabled_button(mac, "Jump to latest")
+             and contains("Turn completed")
+             and session.field_equals(mac, "Message", "AXTextArea", DRAFT),
+             "the completed Named turn and unchanged draft on the earlier page", child)
+    else:
+        reveal(corrected_history, "continued transcript keeps the correction and private draft", 1)
+    # Dense history can move the corrected row outside the mounted native rows.
+    # The actual continuation input still proves the exact canonical correction.
     after = provider_requests(daemon_dir)
     continued = after.pop("provider-request-4")
     assert after == before, "Continue did not admit exactly one additional provider request"
