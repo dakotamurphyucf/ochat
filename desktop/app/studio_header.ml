@@ -43,8 +43,8 @@ let title
       (css
          [ Width (pct 100.)
          ; Min_height (px 68.)
-         ; Padding_top (px 11.)
-         ; Padding_bottom (px 11.)
+         ; Padding_top (px (if compact then 9. else 11.))
+         ; Padding_bottom (px (if compact then 9. else 11.))
          ; Padding_left (px inset)
          ; Padding_right (px inset)
          ; Align_items Center
@@ -83,13 +83,13 @@ let title
             ]
         ]
     ; View.row
-        ~style:(css [ Wrap Wrap; Gap (px 7.); Align_items Center ])
+        ~style:
+          (css [ Wrap Wrap; Gap (px (if compact then 5. else 7.)); Align_items Center ])
         (Option.to_list runtime_selector
          @ file_actions
-         @
-         (Option.map open_working_copy ~f:(fun on_press ->
-            Theme.button ~compact ~kind:Quiet ~label:"Open working copy…" ~on_press ())
-          |> Option.to_list))
+         @ (Option.map open_working_copy ~f:(fun on_press ->
+              Theme.button ~compact ~kind:Quiet ~label:"Open working copy…" ~on_press ())
+            |> Option.to_list))
     ]
 ;;
 

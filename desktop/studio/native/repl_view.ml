@@ -161,7 +161,7 @@ let is_idle snapshot =
   | Sending _ | Uncertain _ -> false
 ;;
 
-let header
+let header_parts
       ~placement
       ~compact
       ~resources
@@ -270,19 +270,18 @@ let header
       ~style:(style [ Gap (px 7.); Grow 1.; Min_width (px 120.) ])
       (heading @ [ wrapped_row evidence ])
   in
-  wrapped_row
-    ~key:(key "studio-repl-header")
-    ~properties:
-      (inert
-       @ [ Min_height (px (if compact then 36. else 43.))
-         ; Padding_bottom (px 5.)
-         ; Justify_content End
-         ])
-    [ metadata
-    ; wrapped_row
-        ~properties:(inert @ [ Justify_content End; Max_width (Length.percent_exn 100.) ])
-        controls
-    ]
+  let actions =
+    wrapped_row
+      ~key:(key "studio-repl-header-actions")
+      ~properties:
+        (inert
+         @ [ Justify_content End
+           ; Max_width (Length.percent_exn 100.)
+           ; Column_gap (px 4.)
+           ])
+      controls
+  in
+  metadata, actions
 ;;
 
 let code ?ink ~size ~tone text =
@@ -480,7 +479,7 @@ let transcript
   let view =
     View.virtual_list
       ~key:(key "studio-repl-transcript")
-      ~style:(style (grow @ [ Min_height (px 32.) ]))
+      ~style:(style grow)
       ~config
       ?scroll
       ~on_viewport:(fun state -> on_action (Transcript_viewport state))
@@ -506,11 +505,14 @@ let transcript
     then [ button "Latest output" (fun () -> on_action Show_latest) ]
     else []
   in
-  View.column
-    ~key:(key "studio-repl-log")
-    ~style:(style grow)
-    ([ wrapped_row ~properties:inert captions; view ]
-     @ Option.to_list (Option.map main_task ~f:render_task))
+  let log =
+    View.column
+      ~key:(key "studio-repl-log")
+      ~style:(style (grow @ [ Min_height (px 32.); Overflow_y Hidden ]))
+      ((if List.is_empty captions then [] else [ wrapped_row ~properties:inert captions ])
+       @ [ view ])
+  in
+  log, Option.map main_task ~f:render_task
 ;;
 
 let status
@@ -567,7 +569,10 @@ let status
       (Option.map message ~f:(fun text ->
          ax (Theme.text ~size:12. ~tone:Attention text) Status text))
   in
-  wrapped_row ~key:(key "studio-repl-status") ~properties:inert (message @ action_status)
+  match message @ action_status with
+  | [] -> None
+  | children ->
+    Some (wrapped_row ~key:(key "studio-repl-status") ~properties:inert children)
 ;;
 
 let render
@@ -600,7 +605,8 @@ let render
   let details = if withheld then No_details else details in
   let expanded = Repl_placement.expanded placement in
   let compact = Float.(width <= 420.) in
-  let compact_dock = Repl_placement.equal placement Docked && Float.(width <= 570.) in
+  let narrow = Float.(width <= 570.) in
+  let compact_dock = Repl_placement.equal placement Docked && narrow in
   let inset =
     match placement with
     | _ when Float.(width <= 570.) ->
@@ -617,7 +623,8 @@ let render
     Option.value_map focus_header ~default:view ~f:(fun request ->
       View.focus_scope
         ~key:(key (sprintf "studio-repl-header-focus-%d" request))
-        ~style:(style [ Width (Length.percent_exn 100.) ])
+        ~style:
+          (style (inert @ if narrow then [] else [ Width (Length.percent_exn 100.) ]))
         ~config:(Focus_scope.create ~auto_focus:true ())
         [ view ])
   in
@@ -683,7 +690,7 @@ let render
       List.map names ~f:(fun name ->
         button name (fun () -> on_action (Accept_completion name)))
   in
-  let body =
+  let body, task =
     if has_instance
     then
       transcript
@@ -698,34 +705,34 @@ let render
         ~on_action
         ~trace
     else if withheld
-    then View.column ~style:(style grow) []
+    then View.column ~style:(style grow) [], None
     else
-      View.column
-        ~style:(style (grow @ [ Gap (px 8.); Align_items Start; Padding_top (px 8.) ]))
-        [ Theme.text ~size:13. ~weight:650 "Open a captured REPL"
-        ; Theme.text
-            ~size:12.
-            ~tone:Secondary
-            "Create an instance on this revision before submitting ChatML."
-        ; button
-            ~primary:true
-            ~enabled:(enabled && create_available)
-            "Create REPL"
-            (fun () -> on_action Create)
-        ]
+      ( View.column
+          ~style:(style (grow @ [ Gap (px 8.); Align_items Start; Padding_top (px 8.) ]))
+          [ Theme.text ~size:13. ~weight:650 "Open a captured REPL"
+          ; Theme.text
+              ~size:12.
+              ~tone:Secondary
+              "Create an instance on this revision before submitting ChatML."
+          ; button
+              ~primary:true
+              ~enabled:(enabled && create_available)
+              "Create REPL"
+              (fun () -> on_action Create)
+          ]
+      , None )
   in
-  let header =
-    enter_header
-      (header
-         ~placement
-         ~compact
-         ~resources
-         ~active
-         ~capture
-         ~host_name
-         ~enabled
-         ~close_enabled:(enabled && close_supported)
-         ~on_action)
+  let metadata, actions =
+    header_parts
+      ~placement
+      ~compact
+      ~resources
+      ~active
+      ~capture
+      ~host_name
+      ~enabled
+      ~close_enabled:(enabled && close_supported)
+      ~on_action
   in
   let status =
     status
@@ -737,35 +744,92 @@ let render
       ~notice
       ~on_action
   in
-  let chrome = [ header; status ] @ Option.to_list setup in
-  let assistance =
-    wrapped_row ~key:(key "studio-repl-assistance") ~properties:inert detail
+  let draft_details =
+    continuation
+    @
+    if List.is_empty detail
+    then []
+    else [ wrapped_row ~key:(key "studio-repl-assistance") ~properties:inert detail ]
   in
-  let chrome, below_transcript =
-    if compact_dock
+  let chrome, draft_details =
+    if narrow
     then (
-      (* Keep the retained transcript and composer outside the scrollable
-         controls. Wrapped host names, recovery and source controls can take
-         their full height inside that viewport. *)
-      let scroll key_name max_percent children =
+      (* Wrap and scroll capture details without clipping the placement actions.
+         The transcript, latest Task and composer are independent siblings. *)
+      let scroll key_name ~max_height ?(min_height = 0.) children =
         View.column
           ~key:(key key_name)
           ~style:
             (style
-               [ Max_height (Length.percent_exn max_percent)
-               ; Min_height (px 0.)
+               [ Max_height max_height
+               ; Min_height (px min_height)
+               ; Min_width (px 0.)
+               ; Shrink 1.
                ; Overflow_y Scroll
                ; Gap (px 5.)
                ])
           children
       in
-      let below_transcript =
-        if List.is_empty continuation && List.is_empty detail
+      let draft_details =
+        if List.is_empty draft_details
         then []
-        else [ scroll "studio-repl-draft-details" 17. (continuation @ [ assistance ]) ]
+        else
+          [ scroll
+              "studio-repl-draft-details"
+              ~max_height:(Length.percent_exn 17.)
+              draft_details
+          ]
       in
-      [ scroll "studio-repl-controls" 42. chrome ], below_transcript)
-    else chrome, continuation @ [ assistance ]
+      let chrome =
+        if has_instance
+        then (
+          let full_row = px 44. in
+          let ancillary =
+            match Option.to_list status @ Option.to_list setup with
+            | [] -> []
+            | children ->
+              [ View.column
+                  ~style:
+                    (style
+                       [ Grow 1.
+                       ; Min_width (px 0.)
+                       ; Max_height full_row
+                       ; Gap (px 4.)
+                       ; Overflow_y Scroll
+                       ])
+                  children
+              ]
+          in
+          [ scroll
+              "studio-repl-capture"
+              ~min_height:(if compact_dock then 41. else 63.)
+              ~max_height:(px (if compact_dock then 44. else 92.))
+              [ metadata ]
+          ; View.row
+              ~key:(key "studio-repl-action-row")
+              ~style:
+                (style (inert @ [ Gap (px 5.); Align_items Center; Justify_content End ]))
+              (ancillary @ [ enter_header actions ])
+          ])
+        else
+          [ scroll
+              "studio-repl-controls"
+              ~max_height:(Length.percent_exn 55.)
+              (metadata :: (Option.to_list status @ Option.to_list setup))
+          ; enter_header actions
+          ]
+      in
+      chrome, draft_details)
+    else
+      ( enter_header
+          (wrapped_row
+             ~key:(key "studio-repl-header")
+             ~properties:
+               (inert
+                @ [ Min_height (px 43.); Padding_bottom (px 5.); Justify_content End ])
+             [ metadata; actions ])
+        :: (Option.to_list status @ Option.to_list setup)
+      , draft_details )
   in
   let glow =
     if expanded
@@ -844,20 +908,29 @@ let render
                    ; Padding_right (px inset)
                    ; Padding_top
                        (px
-                          (if expanded
+                          (if compact_dock
+                           then 3.
+                           else if expanded
                            then 24.
                            else if Repl_placement.equal placement Editor_tab
                            then 16.
                            else 5.))
                    ; Padding_bottom
                        (px
-                          (if expanded
+                          (if compact_dock
+                           then 5.
+                           else if expanded
                            then 22.
                            else if Repl_placement.equal placement Editor_tab
                            then 18.
                            else 10.))
-                   ; Gap (px 5.)
+                   ; Gap (px (if compact_dock then 2. else 5.))
+                   ; Overflow_y Scroll
                    ]))
-           (chrome @ [ body ] @ below_transcript @ Option.to_list composer)
+           (chrome
+            @ [ body ]
+            @ draft_details
+            @ Option.to_list task
+            @ Option.to_list composer)
        ])
 ;;

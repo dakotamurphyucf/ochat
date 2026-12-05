@@ -189,8 +189,8 @@ let header ~width ~selected ~expanded ~available ~resources ~on_select ~on_toggl
 
 let height ~selected ~width ~window_height =
   let minimum, fraction, maximum =
-    if Float.(width <= 570.) && Panel.equal selected Repl
-    then 230., 0.36, 280.
+    if Panel.equal selected Repl
+    then if Float.(width <= 570.) then 260., 0.36, 280. else 218., 0.36, 296.
     else if Float.(window_height <= 700.)
     then 182., 0.32, 230.
     else 198., 0.30, 268.

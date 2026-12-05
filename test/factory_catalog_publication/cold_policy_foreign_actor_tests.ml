@@ -558,6 +558,23 @@ let%expect_test "Cell cleanup identity follows actual ordinary loans and replace
     {| ordinary Product/pin share one target; full cleanup releases only that unit |}]
 ;;
 
+let with_native_cleanup_construction (host : Host.t) native f =
+  let mono_clock, pause, resume, _ = controlled_monotonic_clock host.env#mono_clock in
+  (* Pause only the native preparation's fixture clock. The cleanup assertions
+     and the caller's real watchdog keep their ordinary time sources. *)
+  Exn.protect ~finally:resume ~f:(fun () ->
+    pause ();
+    let paused_at = Eio.Time.Mono.now mono_clock in
+    Host.with_native_construction
+      ~native_mono_clock:mono_clock
+      host
+      native
+      (fun constructed ->
+         assert (Mtime.equal (Eio.Time.Mono.now mono_clock) paused_at);
+         resume ();
+         f constructed))
+;;
+
 let%expect_test
     "native publication and repeated Product attachment share the full cleanup target"
   =
@@ -578,7 +595,7 @@ let%expect_test
        <- { Host.no_hooks with on_physical_release = (fun () -> Int.incr releases) };
        Eio.Time.with_timeout_exn (Eio.Stdenv.clock host.env) 10. (fun () ->
          with_request ~original (fun (native : Cold.native_request) ->
-           Host.with_native_construction host native (fun constructed ->
+           with_native_cleanup_construction host native (fun constructed ->
              let target = Resource.Native.target constructed.native in
              let prepared_identity = ref None in
              assert (

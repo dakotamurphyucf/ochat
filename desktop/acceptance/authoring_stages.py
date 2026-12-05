@@ -9,9 +9,11 @@ import json
 from pathlib import Path
 from time import monotonic
 
-from authoring_fixture import EXTERNAL_SCRIPT, HOST, SOURCE_READ, read_session_state, terminal
+from authoring_fixture import (
+    EXTERNAL_SCRIPT, HOST, SOURCE_READ, TASK_RECEIPTS, TESTING_SUBMIT, read_session_state, terminal,
+)
 from conversation_input import provider_requests, request_users
-from qualification import digest
+from qualification import digest, write_json
 
 from inspector import press_tab, selected as selected_tab
 import library
@@ -21,6 +23,7 @@ import studio_assistance as assistance
 import studio_completion_lease as leases
 import studio_files as files
 import studio_publication as publication
+import studio_repl
 import studio_testing_dock as testing
 import studio_workspace as studio
 from smoke import COMMAND, KEY_ESCAPE, TITLE, find, verify_focus, wait
@@ -31,6 +34,7 @@ CANCEL = "Hold this authoring turn for cancellation."
 DRAFT = "Retain this conversation draft through Studio and reconnect."
 LATEST = "Authoring history receipt 33."
 OLDEST = "Authoring history receipt 01."
+SOURCE_TAB_LIMIT = "Close an unused source tab before opening another file."
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,12 @@ def prepare_fixture(output):
     workspace, policy = assistance.fixture(output, lease_checks=True)
     files.prepare_source_kinds(workspace, policy)
     return workspace, policy
+
+
+def source_tabs(mac, child, *labels):
+    wait(lambda: all(find(mac, label, studio.TAB_ROLE) for label in labels),
+         f"the open source tabs {', '.join(labels)}", child)
+    return list(labels)
 
 
 def local_source(mac, child, output, width, workspace):
@@ -272,6 +282,8 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire, *, server):
     publication.open_capture(mac, child, compact)
     wait(lambda: find(mac, "Read-only capture", "AXStaticText"),
          "the authorized captured source is read-only", child)
+    retained = [] if compact else source_tabs(
+        mac, child, document.name, f"Captured {publication.ROOT}")
     if compact and not find(mac, "Project environment", "AXPopUpButton"):
         if find(mac, "Hide Explorer", "AXButton"):
             files.close_pane(mac, child, "Explorer", "Toggle Explorer")
@@ -283,7 +295,7 @@ def named_sources(mac, child, output, width, daemon_root, pin, wire, *, server):
         files.close_pane(mac, child, "Agent definition", "Toggle agent definition")
     return {"hostDocument": document.name, "hostDocumentSha256": admitted_document["digest"],
             "host": HOST, "projectEnvironment": "default", "capturedMember": publication.ROOT,
-            "capturedReadOnly": True, "runtimeCompletionLease": lease,
+            "capturedReadOnly": True, "runtimeCompletionLease": lease, "sourceTabs": retained,
             "hostRead": wire.named_source(server=server, document=admitted_document, after=project_start), **scripts}
 
 
@@ -312,10 +324,11 @@ def save_named_copy(mac, child, output, width, daemon_root):
     publication.local_root(mac, child, compact)
     studio.expect_editor(mac, child, publication.ROOT_BYTES.decode("utf-8"))
     publication.save(mac, child, local / publication.ROOT, publication.EDITED_ROOT)
+    retained = [] if compact else source_tabs(mac, child, publication.UTILITY, publication.ROOT)
     if any(digest(remote / member) != sha for member, sha in before.items()):
         raise RuntimeError("Saving the working copy changed the remote captured project")
     screenshot(mac, output / "named-working-copy-saved.png", title=TITLE)
-    return local, {"originalMembers": before,
+    return local, {"originalMembers": before, "sourceTabs": retained,
                    "savedMembers": {member: digest(local / member) for member in sorted(expected)}}
 
 
@@ -508,6 +521,8 @@ def local_edits(mac, child, output, width, workspace):
         replaced=saved + "<!-- actual external overwrite -->\r\n"
     )
     local["sourceKinds"] = files.exercise_source_kinds(mac, child, output, width, workspace)
+    if width > 510:
+        local["sourceTabs"] = source_tabs(mac, child, analysis.ENTRY, analysis.DOCUMENT)
     return local
 
 
@@ -716,6 +731,142 @@ def verify_published_runs(mac, child, output, local, wire):
             "overlaySelection": overlay_selection, "fixtureTrace": wire_trace, "exactSource": site,
             "fixtureActionGeometry": fixture_action, "sourceActionGeometry": source_action,
             "sourceFocusReturn": focus_return}
+
+
+def verify_post_repl_fixture(mac, child, output, local, daemon_root, wire, runs, repl, tabs):
+    from test_canvas import screenshot
+    from test_gallery import element_rect
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Geometry, Selection, utf16
+
+    composer = studio_repl.COMPOSER
+    draft = studio_repl.DRAFT
+    location, length = studio_repl.DRAFT_RANGE
+    selector = Selection(mac)
+    opener = "Configure fixture…"
+    seventh = f"Edit {publication.PROJECT}"
+    saved = local / publication.ROOT
+    saved_digest = digest(saved)
+    assert len(set(tabs)) == 6
+
+    overlay = runs["overlaySelection"]
+
+    def select_source(location, length, text):
+        with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as source:
+            selector.set(source, location, length)
+            selector.expect(source, text, location, length)
+
+    def source_viewport():
+        with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as source:
+            x, y, width, height = bounds = element_rect(mac, source)
+            position = Geometry(mac, source).at_point(x + min(55, width / 3), y + min(55, height / 3))
+        return {"bounds": bounds, "topSampleUtf16": position["location"]}
+
+    def retained(source_text):
+        wait(lambda: studio_repl.instance(mac) == repl["identity"]
+             and session.field_equals(mac, composer, "AXTextField", draft)
+             and session.transcript_contains(mac, "Task succeeded 8"),
+             "the same REPL, unsent draft and settled Task", child)
+        assert studio_repl.composer_count(mac) == 1
+        studio.expect_editor(mac, child, source_text)
+        with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as source:
+            source_selection = selector.expect(source, overlay["text"], *overlay["range_utf16"])
+        with session.retained(mac, mac.wait_find(TITLE, composer, "AXTextField")) as field:
+            repl_selection = selector.expect(field, draft[location:location + length], location, length)
+        assert digest(saved) == saved_digest
+        return {"identity": studio_repl.instance(mac), "draftSelection": repl_selection,
+                "sourceSelection": source_selection, "savedSourceSha256": saved_digest,
+                "completedTask": "Task succeeded 8"}
+
+    def at_capacity():
+        assert not find(mac, SOURCE_TAB_LIMIT, "AXStaticText")
+        assert not find(mac, publication.PROJECT, studio.TAB_ROLE)
+        library.press(mac, child, seventh)
+        wait(lambda: find(mac, SOURCE_TAB_LIMIT, "AXStaticText"),
+             "the source tab limit refuses a seventh document with the real REPL active", child)
+        assert not find(mac, publication.PROJECT, studio.TAB_ROLE)
+        source_tabs(mac, child, publication.UTILITY, publication.ROOT)
+        library.activate(mac, publication.UTILITY, studio.TAB_ROLE)
+        wait(lambda: selected_tab(mac, publication.UTILITY), "the retained utility tab", child)
+        library.activate(mac, publication.ROOT, studio.TAB_ROLE)
+        wait(lambda: selected_tab(mac, publication.ROOT) and not find(mac, SOURCE_TAB_LIMIT, "AXStaticText"),
+             "the retained source tab clears the admission message", child)
+
+    provider_admissions = set(provider_requests(daemon_root))
+    checkpoint = wire.mark()
+    assert selected_tab(mac, "REPL")
+    if not find(mac, "Hide Explorer", "AXButton"):
+        library.press(mac, child, "Toggle Explorer")
+    if not session.enabled_button(mac, seventh):
+        library.press(mac, child, "Up to parent folder")
+    at_capacity()
+    original = retained(publication.NEWER)
+    # Long enough to move the viewport without touching the saved or published source.
+    scrollable_draft = publication.NEWER + "(*\n" + "".join(
+        f"   retained viewport line {line:02d}\n" for line in range(48)) + "*)\n"
+    files.editor_text(mac, scrollable_draft)
+    studio.expect_editor(mac, child, scrollable_draft)
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    marker = scrollable_draft.index("newer local draft")
+    select_source(utf16(scrollable_draft[:marker]), 0, "")
+    panel_key(mac, files.KEY_X)
+    edited = scrollable_draft[:marker] + "x" + scrollable_draft[marker:]
+    studio.expect_editor(mac, child, edited)
+    select_source(*overlay["range_utf16"], overlay["text"])
+    unscrolled = source_viewport()
+    x, y, width, height = unscrolled["bounds"]
+    session.scroll_owned(mac, (x + width / 2, y + min(80, height / 2)), -270)
+    viewport = wait(
+        lambda: (sample if (sample := source_viewport())["topSampleUtf16"]
+                 > unscrolled["topSampleUtf16"] + 180 else None),
+        "the source viewport moves before opening Fixture Setup", child)
+    before = retained(edited)
+    assert before == original
+    evidence = {"sourceTabs": tabs, "seventhRejected": publication.PROJECT,
+                "before": before, "basis": runs["basis"], "unscrolledViewport": unscrolled,
+                "beforeViewport": viewport}
+    write_json(output / "post-repl-fixture-before.json", evidence)
+
+    library.activate(mac, "Testing", testing.RADIO)
+    wait(lambda: selected_tab(mac, "Testing") and find(mac, f'Published {runs["basis"][:12]} · verified')
+         and not find(mac, composer, "AXTextField"), "Testing with the retained REPL hidden", child)
+    if not selected_tab(mac, "Fixture"):
+        library.activate(mac, "Fixture", testing.RADIO)
+    studio.focus(mac, child, opener, "AXButton")
+    library.press(mac, child, opener)
+    wait(lambda: find(mac, "Configure fixture") and session.enabled_button(mac, "Cancel")
+         and session.field_equals(mac, testing.INPUT, "AXTextArea", testing.FIXTURE_INPUT),
+         "the configured Fixture sheet above all retained editors", child)
+    screenshot(mac, output / "post-repl-fixture-sheet.png", title=TITLE)
+    library.press(mac, child, "Cancel")
+    wait(lambda: not find(mac, testing.INPUT, "AXTextArea") and session.focused(mac, opener, "AXButton")
+         and session.enabled_button(mac, "Run fixture"), "Cancel returns to configured Fixture", child)
+
+    library.activate(mac, "REPL", studio_repl.RADIO)
+    wait(lambda: selected_tab(mac, "REPL") and find(mac, "Open REPL as tab", "AXButton"),
+         "the original docked REPL after dismissing Fixture Setup", child)
+    after = retained(edited)
+    assert before == after
+    after_viewport = source_viewport()
+    assert all(abs(a - b) <= 2 for a, b in zip(viewport["bounds"], after_viewport["bounds"])), (
+        viewport, after_viewport)
+    assert abs(viewport["topSampleUtf16"] - after_viewport["topSampleUtf16"]) < 20, (viewport, after_viewport)
+    at_capacity()
+    assert after == retained(edited)
+
+    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+    panel_key(mac, studio.UNDO, COMMAND)
+    studio.expect_editor(mac, child, scrollable_draft)
+    files.editor_text(mac, publication.NEWER)
+    studio.expect_editor(mac, child, publication.NEWER)
+    select_source(*overlay["range_utf16"], overlay["text"])
+    assert retained(publication.NEWER) == original
+    assert not any(wire.reports(method, after=checkpoint) for method in (TESTING_SUBMIT, *TASK_RECEIPTS))
+    assert set(provider_requests(daemon_root)) == provider_admissions
+    screenshot(mac, output / "post-repl-fixture-return.png", title=TITLE)
+    return {**evidence, "after": after, "afterViewport": after_viewport, "nativeUndo": True,
+            "fixtureInputRetained": True,
+            "focusReturned": True, "testingTaskAndProviderAdmissionsUnchanged": True}
 
 
 def reconnect(mac, child, output, set_online, pins, pin, *, cut_link, width):

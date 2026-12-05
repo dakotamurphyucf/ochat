@@ -286,16 +286,17 @@ let comparison edit review ~resources ~compact =
     ()
 ;;
 
-let menu_style =
+let menu_style ~compact =
   css
-    [ Min_height (px 34.)
-    ; Padding_left (px 8.)
-    ; Padding_right (px 8.)
-    ; Border_width 1.
-    ; Radius 6.
-    ; Border_color Theme.line
-    ; Background (Background.solid Theme.raised)
-    ]
+    ([ Min_height (px 34.)
+     ; Padding_left (px (if compact then 5. else 8.))
+     ; Padding_right (px (if compact then 5. else 8.))
+     ; Border_width 1.
+     ; Radius 6.
+     ; Border_color Theme.line
+     ; Background (Background.solid Theme.raised)
+     ]
+     @ if compact then [ Width (px 88.); Shrink 0.; Font_size 12. ] else [])
   |> fun style -> Style.with_state_exn style Focused [ Border_color Theme.focus ]
 ;;
 
@@ -386,16 +387,18 @@ let controls studio forms serial ~open_copy ~publish_revision ~compact =
   let publish =
     Option.some_if (Studio.has_imported_project studio) ()
     |> Option.map ~f:(fun () ->
-      Theme.button
+      Studio_widgets.header_action
         ~key:(key "studio-publish")
         ~compact
+        ~width:80.
+        ~kind:Default
         ~enabled:
           (enabled && Option.is_some (Studio.review_publication studio ~independent:false))
         ~label:"Publish…"
         ~on_press:publish_revision
         ())
   in
-  ( View.menu_button ~key:(key "studio-file-actions") ~style:menu_style ~menu ()
+  ( View.menu_button ~key:(key "studio-file-actions") ~style:(menu_style ~compact) ~menu ()
     :: Option.to_list publish
   , Command.Registry.create commands |> Or_error.ok_exn )
 ;;

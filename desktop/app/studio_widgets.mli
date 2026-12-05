@@ -14,6 +14,24 @@ val choice
   -> changed:('item -> Ochat_desktop_ui.Workbench.action)
   -> Ochat_desktop_ui.Workbench.action Gpuio.View.t
 
+val runtime_choice
+  :  compact:bool
+  -> values:(string * 'item) list
+  -> selected:int option
+  -> changed:('item -> Ochat_desktop_ui.Workbench.action)
+  -> Ochat_desktop_ui.Workbench.action Gpuio.View.t
+
+val header_action
+  :  ?key:Gpuio.Key.t
+  -> ?enabled:bool
+  -> compact:bool
+  -> width:float
+  -> kind:Ochat_desktop_ui.Desktop_theme.button_kind
+  -> label:string
+  -> on_press:(unit -> 'action)
+  -> unit
+  -> 'action Gpuio.View.t
+
 val selected_index : 'item list -> 'item option -> ('item -> 'item -> bool) -> int option
 
 val button

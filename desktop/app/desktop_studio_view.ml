@@ -46,11 +46,11 @@ type dock =
   ; focus_request : int option
   }
 
-let runtime_selector studio (view : Studio.view) =
+let runtime_selector studio (view : Studio.view) ~compact =
   Option.some_if (not (List.is_empty view.endpoints)) view.endpoints
   |> Option.map ~f:(fun endpoints ->
-    choice
-      ~label:"Studio runtime"
+    runtime_choice
+      ~compact
       ~values:
         (List.map endpoints ~f:(fun endpoint -> Studio.Endpoint.name endpoint, endpoint))
       ~selected:(selected_index endpoints view.endpoint Studio.Endpoint.equal)
@@ -245,8 +245,9 @@ let render
   in
   let file_actions, file_commands = files.Studio_file_view.controls ~compact in
   let testing =
-    Desktop_theme.button
+    header_action
       ~compact
+      ~width:88.
       ~kind:Primary_button
       ~label:"Run & test"
       ~on_press:(fun () -> Studio.open_testing studio)
@@ -257,9 +258,9 @@ let render
       resources
       ~width
       ~title_detail
-      ~runtime_selector:(runtime_selector studio view)
+      ~runtime_selector:(runtime_selector studio view ~compact)
       ~file_actions:(file_actions @ [ testing ])
-      ~open_working_copy:(Option.some_if (not compact_local) open_copy)
+      ~open_working_copy:(Option.some_if (not compact) open_copy)
       ~origin
       ~origin_note:(if compact_local then None else origin_note)
   in

@@ -64,6 +64,7 @@ let () =
         app
         ~focus:true
         ~chrome:Custom
+        ~retained_tree_profile:Editor_workspace
         ~title:"OChat Desktop"
         ~width:!width
         ~height:!height

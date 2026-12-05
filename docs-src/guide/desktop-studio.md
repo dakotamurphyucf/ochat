@@ -2,16 +2,45 @@
 
 Open **Agent Studio** from the sidebar, or open a conversation's **Session
 inspector** → **Details** → **Open Agent Studio** to work on its source.
-**Back to** the conversation returns you to the same session. In Studio, check
-**Studio runtime**, then choose a source root and a Project entry or ChatMD file
-authorized on that runtime. A local Developer policy or a named runtime's
+When you enter Studio from a conversation, **Back to [session name]** returns
+to that conversation. If its named runtime disconnects, the link reads
+**Return to session**. Follow it and choose **Reconnect** to resume access
+through the original runtime pairing.
+
+Studio initially selects the originating conversation’s runtime. Check
+**Studio runtime**, then choose a source root and a Project entry or ChatMD
+file authorized on that runtime. A local Developer policy or a named runtime’s
 account grants determine which source and execution actions are available.
 
-Opening Studio from a conversation selects that conversation’s runtime. To
-return to a local working copy you already opened in this app session, choose
-**Open working copy…**, select its name under **Working copy source**, and
-choose **Open**. Its existing tabs reopen. You can also select it from
-**Local working copy** in Explorer. Saving there writes to the local folder.
+## Open a working copy
+
+To edit an existing folder on your Mac, click **Choose local folder…** in
+**Explorer**. If Explorer is hidden, use **Toggle Explorer**. Select the folder
+in the picker and confirm with **Choose folder**.
+
+To edit a Project from a named runtime, open its authorized capture and copy
+it to your Mac.
+
+1. Select the named runtime in the header’s runtime picker, labeled **Studio
+   runtime**. In **Explorer**, choose its source root and use **Select** beside
+   the Project JSON file. In **Agent definition**, choose the Project entry and
+   environment, then choose **Open Project**. Use **Toggle agent definition** if
+   the pane is hidden.
+2. In the Studio header, choose **File actions** → **Open working copy…**. On
+   wider windows, you can also use the separate **Open working copy…** button
+   beside the header actions. Under **Source**, choose **Remote Project
+   capture** when offered.
+3. Pick the first file under **Open member** and enter a **Local folder name**.
+   Choose **Create local copy and open**, then select its parent folder and
+   confirm with **Choose folder**.
+
+**Save** writes to the new local folder. To make your edits available to the
+runtime, publish a revision as described below.
+
+To return to a working copy you already opened in this app session, choose
+**File actions** → **Open working copy…**, select its name under **Source**,
+and choose **Open**. Its existing tabs reopen. You can also select it from
+**Local working copy** in Explorer.
 
 ## Read and edit source files
 
@@ -37,6 +66,11 @@ background. Large or dense files can have colors only at the beginning.
 Checked diagnostics, types, and navigation are separate from syntax colors.
 They require a selected ChatMD script or ChatML Project and current authoring
 access.
+
+Studio retains up to six source tabs across working copies. To free a slot,
+close an unused tab after saving any edits you want to keep. **Keep draft and
+close** still uses a slot. You can reopen that draft from **Explorer** to save
+and close it.
 
 To complete a module member in a ChatML working copy, place the caret after
 the dot (for example, `Helpers.`) and press **Control-Space** or choose
@@ -139,9 +173,13 @@ remains available for the earlier request.
 Open **Testing**, choose **Run & test** in the header, or choose **Open Testing**
 from **⌘K**. **Run check** compiles the capture without executing initializers.
 For **Fixture**, use **Configure fixture…** to supply the input expected by the
-entry. **Run fixture** uses the admitted deterministic environment. **Review
-Live run** shows the exact capture and target before **Run Live**. Run Live only
-when you intend to use that runtime's real provider and tool policy.
+entry. **Run fixture** uses the admitted deterministic environment. You can
+configure Fixture with all six source tabs open. If you switched from the REPL
+to Testing, choose **Apply input** or **Cancel** to close the form, then select
+the **REPL** dock tab to resume the same unsent expression and selection.
+
+**Review Live run** shows the exact capture and target before **Run Live**. Run
+Live only when you intend to use that runtime's real provider and tool policy.
 
 See [Authoring and Developer services](chatml-development-services.md) for
 the capture, Check, Fixture and Live contracts.

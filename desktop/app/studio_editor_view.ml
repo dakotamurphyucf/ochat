@@ -686,9 +686,7 @@ let render
     | Hidden -> [ Display Hidden ]
     | Docked ->
       let height = Dock.height ~selected:Repl ~width:editor_width ~window_height in
-      [ Height (px (height -. Dock.tab_strip_height))
-      ; Shrink (if compact_repl then 1. else 0.)
-      ]
+      [ Height (px (height -. Dock.tab_strip_height)); Shrink 1. ]
     | Editor_tab | Expanded _ -> [ Grow 1. ]
   in
   (* A placement changes the same console slot's layout. Its input and

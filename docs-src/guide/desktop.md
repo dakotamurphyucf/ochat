@@ -2,9 +2,9 @@
 
 OChat Desktop is a development beta for Apple Silicon Macs. If you have an
 `OChat.app.zip` package, extract it and open `OChat.app` in Finder on the Mac
-where its native libraries are installed. The build's `package.json` records
-its minimum macOS version. To build and provision your own copy, follow
-[Build and open](https://github.com/dakotamurphyucf/ochat/blob/main/desktop/README.md#build-and-open).
+where its native libraries are installed. The `package.json` alongside the ZIP
+records the build's minimum macOS version. To build and provision your own copy,
+follow [Build and open](https://github.com/dakotamurphyucf/ochat/blob/main/desktop/README.md#build-and-open).
 
 On first launch, OChat opens **Sessions**. If the sidebar is hidden, use
 **Toggle sidebar** in the title bar. Choose **Sessions** for conversations,
@@ -43,7 +43,8 @@ Plain HTTP is for literal loopback addresses such as `127.0.0.1` or `[::1]`.
 A local Unix socket is also supported.
 
 Choose **Browse sessions** on the selected runtime to open its catalog, or
-select the paired runtime from the **Runtime host** selector in **Sessions**.
+open the picker showing the current runtime in **Sessions** and choose the
+paired runtime.
 Create a session using a workspace and definition from that runtime's catalog.
 A read-only attachment lets you inspect authorized history. Sending uses a
 writable attachment with the host's current grant. If disconnected, use
@@ -73,9 +74,17 @@ See [sessions and workspaces](../agent-server/sessions-and-workspaces.md) and
 To continue a conversation, open its row in **Sessions** under the same
 runtime and account. Use **Start** for a stopped session when the app offers it.
 
-When available, choose **All hosts** from **Runtime host** and use **Search all
-hosts** to find sessions or saved messages across catalogs you can access. Use
-the host shown with a match to tell conversations with the same name apart.
+To find an earlier message on one runtime, open the picker showing the current
+selection, such as **This Mac**. Its accessibility label is **Runtime host**.
+Choose the runtime, enter a phrase in **Find a session…** (labeled **Search this
+runtime** for assistive technology), and press Return. Under **Conversation
+matches**, select a passage to review its **Conversation context**. Choose
+**Open in conversation** when offered to go to that passage.
+
+When available, choose **All hosts** from the same picker and use **Find a
+session…** (labeled **Search all hosts** for assistive technology) to find
+sessions or saved messages across catalogs you can access. Use the host shown
+with a match to tell conversations with the same name apart.
 Press **⌘K** for commands, or type a session name or words from an earlier
 message. Use the arrow keys and Return to open a result. A message result opens
 at the matching passage. Use **Find** to search just the current conversation.

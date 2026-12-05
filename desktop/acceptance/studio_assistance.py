@@ -7,6 +7,7 @@ from functools import partial
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
+from time import monotonic
 
 import library
 import session
@@ -16,7 +17,7 @@ import studio_files as files
 import studio_testing_dock as testing
 import studio_workspace as studio
 from qualification import BINARY, FIXTURE_CLI, REPO, digest, extract, verified_fixture, write_json
-from smoke import COMMAND, KEY_ESCAPE, TITLE, find, wait
+from smoke import COMMAND, KEY_ESCAPE, TITLE, find, retry_missing_ax_enabled, wait
 
 CONTROL, TAB, F12, DOWN = 1 << 18, 48, 111, 125
 ENTRY = ("(* é 😀 *)\r\n"
@@ -184,10 +185,40 @@ def exercise_assistance(mac, child, output, width, workspace, *, lease_checks=Fa
         return bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
 
     def menu(label):
-        with session.retained(mac, mac.wait_find(TITLE, "Assistance")) as node:
-            mac.perform(node, "AXPress")
-        with session.retained(mac, mac.wait_find(TITLE, label)) as node:
-            mac.perform(node, "AXPress")
+        def expanded(button):
+            with session.retained(mac, mac.attr(button, "AXExpanded")) as value:
+                if value:
+                    boolean = mac.cf.CFBooleanGetValue
+                    boolean.restype, boolean.argtypes = C.c_bool, [C.c_void_p]
+                    return bool(boolean(value))
+            return None
+
+        with session.retained(mac, mac.wait_find(TITLE, "Assistance", "AXButton")) as button:
+            if not session.enabled(mac, button) or expanded(button) is not False:
+                raise RuntimeError("Expected a closed, enabled Assistance menu")
+            mac.perform(button, "AXPress")
+
+        timeout = 35  # Preserve the stock AX lookup budget for the menu item.
+        deadline = monotonic() + timeout
+
+        def current_item():
+            with session.retained(mac, mac.find(TITLE, label, "AXMenuItem", deadline=deadline)) as item:
+                if item and session.enabled(mac, item):
+                    # Reacquire the trigger after reading the row. Opening the menu can redraw both.
+                    with session.retained(mac, mac.find(TITLE, "Assistance", "AXButton",
+                                                        deadline=deadline)) as button:
+                        if button and expanded(button) is True:
+                            return mac.retain(item)
+            return None
+
+        with retry_missing_ax_enabled():
+            item = wait(current_item, f"enabled {label!r} in the expanded Assistance menu", child,
+                        timeout=timeout)
+        with session.retained(mac, item):
+            try:
+                mac.perform(item, "AXPress")
+            except RuntimeError as error:
+                raise RuntimeError(f"Could not press {label!r} in the Assistance menu") from error
 
     def expect_completion(label, detail):
         wait(lambda: belongs("Completions") and belongs(label), label, child)

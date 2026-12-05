@@ -21,7 +21,7 @@ let heading ?(size = 13.) label =
 
 let choice_id value = Choice.Id.of_string value |> Or_error.ok_exn
 
-let choice ~label ~values ~selected ~changed =
+let choice_control ~compact ~label ~values ~selected ~changed =
   let options =
     List.mapi values ~f:(fun index (name, _) ->
       Choice.create ~id:(choice_id (Int.to_string index)) ~label:name ()
@@ -33,15 +33,25 @@ let choice ~label ~values ~selected ~changed =
   let config = Choice.Config.create ~label ~options ~selected () |> Or_error.ok_exn in
   let style =
     css
-      [ Min_height (px 32.)
-      ; Padding_left (px 7.)
-      ; Padding_right (px 7.)
-      ; Radius 6.
-      ; Border_width 1.
-      ; Border_color rule
-      ; Foreground (Theme.color Primary)
-      ; fill base
-      ]
+      ([ Min_height (px 32.)
+       ; Padding_left (px 7.)
+       ; Padding_right (px 7.)
+       ; Radius 6.
+       ; Border_width 1.
+       ; Border_color rule
+       ; Foreground (Theme.color Primary)
+       ; fill base
+       ]
+       @
+       if compact
+       then
+         [ Width (px 88.)
+         ; Shrink 0.
+         ; Font_size 12.
+         ; White_space No_wrap
+         ; Text_overflow Ellipsis
+         ]
+       else [])
   in
   View.select
     ~key:(Key.of_string_exn label)
@@ -56,6 +66,32 @@ let choice ~label ~values ~selected ~changed =
           ~f:(fun (_, value) -> changed value)
       | None -> Effect.Ignore)
     ()
+;;
+
+let choice ~label ~values ~selected ~changed =
+  choice_control ~compact:false ~label ~values ~selected ~changed
+;;
+
+let runtime_choice ~compact = choice_control ~compact ~label:"Studio runtime"
+
+let header_action ?key ?(enabled = true) ~compact ~width ~kind ~label ~on_press () =
+  let style = Theme.button_style ~compact ~kind in
+  let style =
+    if compact
+    then
+      Style.merge
+        [ style
+        ; css
+            [ Width (px width)
+            ; Shrink 0.
+            ; Font_size 12.
+            ; Padding_left (px 5.)
+            ; Padding_right (px 5.)
+            ]
+        ]
+    else style
+  in
+  View.button ?key ~style ~disabled:(not enabled) ~on_click:on_press label
 ;;
 
 let button ?(compact = false) ?(kind = Theme.Quiet) ?(enabled = true) label on_press =

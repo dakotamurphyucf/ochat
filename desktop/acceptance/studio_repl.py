@@ -1,5 +1,6 @@
 """Exercise the installed REPL and routed traces after a real Studio publication."""
 
+import ctypes as C
 import re
 
 import library
@@ -77,6 +78,74 @@ def open_repl(mac, child):
     wait(lambda: not find(mac, LAUNCHER, "AXComboBox"), "REPL command closed its launcher", child)
     wait(lambda: selected(mac, "REPL") and find(mac, "Open REPL as tab", "AXButton"),
          "the installed REPL dock opened", child)
+
+
+def compact_controls(mac, placement, composer, element_rect):
+    """Read unobscured targets in the fixture app without moving the pointer."""
+    movement = {
+        "dock": ("Open REPL as tab", "Expand REPL"),
+        "tab": ("Dock REPL", "Expand REPL"),
+        "expanded": ("Return to tab",),
+    }[placement.removeprefix("returned-")]
+    actions = ("Complete", "Reset REPL", "Close REPL", *movement)
+    trace = "View Task trace"
+    system = mac.ax.AXUIElementCreateSystemWide
+    system.restype, system.argtypes = C.c_void_p, []
+    hit_at = mac.ax.AXUIElementCopyElementAtPosition
+    hit_at.restype = C.c_int
+    hit_at.argtypes = [C.c_void_p, C.c_float, C.c_float, C.POINTER(C.c_void_p)]
+    equal = mac.cf.CFEqual
+    equal.restype, equal.argtypes = C.c_bool, [C.c_void_p, C.c_void_p]
+    get_pid = mac.ax.AXUIElementGetPid
+    get_pid.restype, get_pid.argtypes = C.c_int, [C.c_void_p, C.POINTER(C.c_int)]
+
+    def contains_button(node, button, remaining):
+        if equal(button, node):
+            return True
+        if not remaining:
+            return False
+        with session.retained(mac, mac.attr(node, "AXParent")) as parent:
+            return bool(parent and contains_button(parent, button, remaining - 1))
+
+    def hits(root, x, y, button):
+        hit, owner = C.c_void_p(), C.c_int()
+        result = hit_at(root, x, y, C.byref(hit))
+        with session.retained(mac, hit.value) as target:
+            return bool(result == 0 and target and get_pid(target, C.byref(owner)) == 0
+                        and owner.value == mac.pid and contains_button(target, button, 4))
+
+    bounds = {}
+    uncovered = {}
+    with session.retained(mac, system()) as root:
+        assert root, "The acceptance runner could not read native hit targets"
+        for label in (*actions, trace, "Submit"):
+            with session.retained(mac, mac.find(TITLE, label, "AXButton")) as button:
+                if not button:
+                    continue
+                x, y, width, height = bounds[label] = element_rect(mac, button)
+                inset = min(3, height / 4)
+                uncovered[label] = [
+                    width > 0 and height > 0 and hits(root, x + width / 2, edge, button)
+                    for edge in (y + inset, y + height - inset)
+                ]
+
+    status = "· Succeeded"
+    with session.retained(mac, mac.find(TITLE, status, "AXStaticText")) as task:
+        if task:
+            bounds[status] = element_rect(mac, task)
+    report = {"bounds": bounds, "insetHits": uncovered}
+    if len(bounds) != len(actions) + 3 or not all(all(hits) for hits in uncovered.values()):
+        return False, report
+    wx, wy, ww, wh = composer["window"]
+    form_top = min(composer[COMPOSER][1], composer["Submit"][1])
+    task_top = min(bounds[status][1], bounds[trace][1])
+    ordered = (all(bounds[label][1] + bounds[label][3] <= task_top for label in actions)
+               and all(bounds[label][1] + bounds[label][3] <= form_top
+                       for label in (status, trace)))
+    inside = all(w > 0 and h > 0 and wx <= x <= x + w <= wx + ww
+                 and wy <= y <= y + h <= wy + wh - 26
+                 for x, y, w, h in bounds.values())
+    return ordered and inside, report
 
 
 def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
@@ -187,6 +256,10 @@ def exercise(mac, child, output, width, *, source, prompt="restart.prompt",
         assert composer_count(mac) == 1, placement
         bounds = wait(composer_bounds, f"the visible composer and Submit in {placement}", child)
         facts["placements"][placement] = {"composerCount": 1, "bounds": bounds, **evidence}
+        if width <= 510:
+            clear, layout = compact_controls(mac, placement, bounds, element_rect)
+            facts["placements"][placement]["compactLayout"] = layout
+            assert clear, (placement, "REPL controls are clipped or overlap", layout, bounds)
         screenshot(mac, output / f"repl-{placement}.png", title=TITLE)
         record(placement)
 

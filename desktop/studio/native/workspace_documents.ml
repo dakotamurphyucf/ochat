@@ -134,9 +134,8 @@ let create app ~clock ~domain_mgr =
   }
 ;;
 
-(* A mounted source reserves 8 MiB in GPUIO's 64 MiB window tree, in
-   addition to other native controls and view payloads. Leave room for
-   both the workbench and one auxiliary editor. *)
+(* Leave room in the workbench's editor workspace profile for the retained
+   REPL composer and a secondary input alongside the source placements. *)
 let capacity = Int.min Value.Limits.max_open_documents 6
 let changes t = Var.value t.changes
 let error t = t.error

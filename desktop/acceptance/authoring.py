@@ -24,7 +24,7 @@ from qualification import BINARY, PINS, check_host, digest, extract, write_json
 import runtime_hosts
 from send_receipt_relay import fault_link
 import session
-from smoke import TITLE, wait, window_dimensions
+from smoke import TITLE, retry_missing_ax_enabled, wait, window_dimensions
 import studio_analysis as analysis
 import studio_completion_lease as lease
 import studio_files as files
@@ -34,6 +34,26 @@ from studio_sensitive_input import clipboard_phase, controlled_interrupts, ime_p
 import studio_workspace as studio
 
 SIZES = ((1280, 800), (390, 760))
+NAMED_ORIGIN = f"Back to {NAME}"
+UNAVAILABLE_ORIGIN = "Return to session"
+
+
+def return_to_origin(mac, child, *, unavailable=False):
+    """Press the exact origin button in the fixture window after its route state settles."""
+    label = UNAVAILABLE_ORIGIN if unavailable else NAMED_ORIGIN
+
+    def press():
+        if unavailable and not session.find(mac, "Runtime unavailable", "AXStaticText"):
+            return False
+        with session.retained(mac, mac.find(TITLE, label, "AXButton")) as button:
+            if not button or not session.enabled(mac, button):
+                return False
+            mac.perform(button, "AXPress")
+            return True
+
+    with retry_missing_ax_enabled():
+        wait(press, f"the Studio origin button {label}", child, timeout=30)
+    return label
 
 
 def restore_publication_copy(mac, child, output, screenshot, wire, denied):
@@ -180,11 +200,23 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
             assert all(not session.enabled_button(mac, label) for label in (
                 "Open published bundle", "Resume publication", "Review new publication…", "Publish…"))
             screenshot(mac, output / "upload-denied.png", title=TITLE)
+            wait(lambda: session.enabled_button(mac, NAMED_ORIGIN),
+                 "the admitted Studio origin before disconnect", child)
             online(False)
-            library.press(mac, child, f"Back to {NAME}")
+            returned = return_to_origin(mac, child, unavailable=True)
             control = allow_upload()
             stages.reconnect(mac, child, output, online, wire.pins, pin, cut_link=False, width=width)
             assert profile_identity(output / "home", server, endpoint) == approval
+            readback = terminal(daemon_root, pin, control, child, name="authoring-terminal-after-origin-return.json")
+            before, after = before_turns["session"], readback["session"]
+            assert after["generation"] == before["generation"]
+            assert before["desired_state"] == after["desired_state"] == "running"
+            assert readback["events"] == before_turns["events"]
+            write_json(output / "studio-origin-return.json", {
+                "admittedLabel": NAMED_ORIGIN, "unavailableLabel": returned,
+                "pin": asdict(pin), "generation": after["generation"],
+                "desiredState": after["desired_state"], "approval": approval,
+            })
             restore_publication_copy(mac, child, output, screenshot, wire, denied)
 
         if wide:
@@ -215,11 +247,17 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
         assert all(trace["capturePrefix"] == runs["basis"][:8] for trace in repl["traces"].values())
         statement = repl["traces"]["Statement"]["hostReceipt"]["locator"]
         assert {key: statement[key] for key in ("instance", "epoch")} == repl["identity"]
+        fixture_overlap = None
+        if wide:
+            fixture_overlap = stages.verify_post_repl_fixture(
+                mac, child, output, copy, daemon_root, wire, runs, repl,
+                local["sourceTabs"] + source["sourceTabs"] + saved["sourceTabs"])
+            write_json(output / "post-repl-fixture.json", fixture_overlap)
         library.press(mac, child, "Close REPL")
         wait(lambda: session.enabled_button(mac, "Create REPL")
              and not studio_repl.instance(mac), "the original REPL closed", child)
 
-        library.press(mac, child, f"Back to {NAME}")
+        return_to_origin(mac, child)
         stages.wait_for_conversation(mac, child, width, lambda: stages.conversation_ready(mac),
                                      "the original Conversation and its unsubmitted draft")
         stages.assert_known_pin(mac, child, pin)
@@ -238,6 +276,7 @@ def scenario(mac, child, output, width, workspace, *, runtime, online, wire, end
             assert stages.DRAFT not in list(request_users(provider)), "The private draft reached inference"
         return {"local": local, "namedSource": source, "workingCopy": saved,
                 "uploadDenied": denied, "publication": published, "testing": runs, "repl": repl,
+                "postReplFixture": fixture_overlap,
                 "sessionPin": asdict(pin), "server": server, "approval": approval,
                 "originalTurns": turns, "reconnected": asdict(pin),
                 "runningCapture": running_capture,
@@ -313,6 +352,18 @@ def validate_journeys(results):
             assert row["ime"] == {"status": "marked text retained native ownership", "sourceRestored": True,
                                   "visibleOfferRetired": True, "acceptedCompletionWhileMarked": False}
             assert seen["local"]["documentBound"]["bytes"] == 256 * 1024 + 1
+            overlap = seen["postReplFixture"]
+            assert len(set(overlap["sourceTabs"])) == 6 and overlap["seventhRejected"] == publication.PROJECT
+            assert overlap["before"] == overlap["after"]
+            assert overlap["after"]["identity"] == seen["repl"]["identity"]
+            assert overlap["basis"] == seen["testing"]["basis"]
+            assert overlap["fixtureInputRetained"] and overlap["focusReturned"]
+            assert overlap["nativeUndo"]
+            start = overlap["unscrolledViewport"]["topSampleUtf16"]
+            before = overlap["beforeViewport"]["topSampleUtf16"]
+            after = overlap["afterViewport"]["topSampleUtf16"]
+            assert before > start + 180 and abs(after - before) < 20
+            assert overlap["testingTaskAndProviderAdmissionsUnchanged"]
         assert seen["namedSource"]["hostDocumentSha256"] and len(seen["workingCopy"]["savedMembers"]) == 4
         assert seen["namedSource"]["host"] == HOST
         assert seen["namedSource"]["runtimeCompletionLease"]["named"] == HOST
@@ -342,6 +393,7 @@ def validate_journeys(results):
             assert int(retained["startedSequence"]) > 0
             assert re.fullmatch(r"[0-9a-f]{64}", retained["providerRequestSha256"])
         else:
+            assert seen["postReplFixture"] is None
             assert recovered is None and running is None
             earlier = seen["publication"]["retainedOriginal"]
             assert earlier == {"key": seen["uploadDenied"]["key"], "checks": 3}

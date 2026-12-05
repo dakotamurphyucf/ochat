@@ -11,6 +11,11 @@ Open the **Testing** dock tab, **Run & test** in the Studio header, or **Open Te
 from the command palette. Each opens the same dock. The editor and its draft
 remain in Studio while you choose whether to run.
 
+Studio retains up to six source tabs across working copies. To free a slot,
+close an unused tab after saving any edits you want to keep. **Keep draft and
+close** still uses a slot. You can reopen that draft from **Explorer** to save
+and close it.
+
 For a local Project, select the entry and environment, **Capture saved sources**, then
 choose the authorized **Testing source root** on the selected runtime and select
 **Verify saved capture**. The runtime Project must match the saved working copy.
@@ -27,6 +32,10 @@ the capture, host and environment and shows when draft edits are excluded.
 - **Fixture** uses **Configure fixture…** to set a JSON object such as
   `{"input":"example"}`. Add `"fixtures":{"steps":[…]}` to supply the host’s
   expected tool calls. With no `fixtures` field the run expects zero tool calls.
+  You can configure Fixture with all six source tabs open. If you switched from
+  the REPL to Testing, choose **Apply input** or **Cancel** to close the form,
+  then select the **REPL** dock tab to resume the same unsent expression and
+  selection.
 - **Live** requires an authorized prompt and workspace from that runtime and an
   explicit JSON input. **Review Live run** shows the exact capture and selected
   target before **Run Live**. The runtime’s execution and approval policy applies.

@@ -169,9 +169,14 @@ def save(mac, child, file, contents):
 
 def local_root(mac, child, compact):
     studio.reopen_explorer(mac, child, compact=compact)
-    for _ in range(3):
+    wait(lambda: session.enabled_button(mac, f"Open {UTILITY}"),
+         "the working-copy utility directory", child)
+    source_folder = Path(UTILITY).parent
+    for folder in (source_folder, source_folder.parent, Path(ROOT).parent):
         library.press(mac, child, "Up to parent folder")
-    library.press(mac, child, "Browse folder src")
+        label = f"Browse folder {folder.as_posix()}"
+        wait(lambda: session.enabled_button(mac, label), label, child)
+    library.press(mac, child, f"Browse folder {Path(ROOT).parent.as_posix()}")
     library.press(mac, child, f"Open {ROOT}")
 
 
