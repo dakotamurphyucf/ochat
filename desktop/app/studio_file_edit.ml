@@ -46,12 +46,31 @@ module Review = struct
   let notice t = t.problem
 end
 
-type backup =
-  { copy : int
-  ; member : Path.t
-  ; contents : Value.Contents.t
-  ; selection : Gpuio.Text_input.Selection.t
-  }
+module Retained_review = struct
+  type t =
+    { target : target
+    ; draft : string
+    ; current : unit -> bool
+    ; restore : unit -> unit Effect.t
+    ; discard : unit -> unit Effect.t
+    }
+
+  let member t = Path.to_string (member t.target)
+  let draft t = t.draft
+  let on_disk t = Observed.contents t.target.expected
+end
+
+module Draft_backup = struct
+  type t =
+    { copy : int
+    ; member : Path.t
+    ; backing : Observed.t
+    ; contents : Value.Contents.t
+    ; selection : Gpuio.Text_input.Selection.t
+    }
+end
+
+type backup = Draft_backup.t
 
 type notice =
   | Saved
@@ -61,12 +80,19 @@ type t =
   { documents : Documents.t
   ; changed : unit -> unit
   ; mutable review : Review.t option
+  ; mutable retained_review : Retained_review.t option
   ; mutable notice : (Tab.t * notice) option
   ; mutable backups : backup list
   }
 
 let create documents ~changed =
-  { documents; changed; review = None; notice = None; backups = [] }
+  { documents
+  ; changed
+  ; review = None
+  ; retained_review = None
+  ; notice = None
+  ; backups = []
+  }
 ;;
 
 let current t target =
@@ -101,6 +127,38 @@ let dismiss t request =
     then (
       t.review <- None;
       t.changed ()))
+;;
+
+let retained_review t =
+  Option.filter t.retained_review ~f:(fun request ->
+    request.current () && current t request.target)
+;;
+
+let review_retained t target ~draft ~still_current ~restore ~discard =
+  if current t target && still_current ()
+  then (
+    t.retained_review <- Some { target; draft; current = still_current; restore; discard };
+    t.changed ())
+;;
+
+let decide_retained t request action =
+  let open Effect.Let_syntax in
+  let%bind admitted =
+    Effect.of_thunk (fun () ->
+      if Option.exists (retained_review t) ~f:(phys_equal request)
+      then (
+        t.retained_review <- None;
+        t.changed ();
+        true)
+      else false)
+  in
+  if admitted
+  then (
+    match action with
+    | `Cancel -> Effect.Ignore
+    | `Restore -> request.restore ()
+    | `Discard -> request.discard ())
+  else Effect.Ignore
 ;;
 
 let name_collision_message = "This name already exists in the working copy."
@@ -289,14 +347,24 @@ let save_using t target ~replace =
             let%bind acknowledged =
               acknowledge (Persisted (Documents.backing observed))
             in
+            let%bind retirement =
+              match acknowledged with
+              | Ok (Saved_current | Saved_earlier) ->
+                Documents.retire_draft_checkpoint target.tab ~current:(fun () ->
+                  current t { target with expected = observed })
+              | Ok (Failure_recorded | Conflict_recorded) | Error _ ->
+                Effect.return (Ok ())
+            in
             let%bind read = Native.read doc in
             Effect.of_thunk (fun () ->
               Result.iter read ~f:(Documents.update_status t.documents target.tab);
               let notice =
-                match acknowledged with
-                | Ok Saved_earlier when Result.is_error read -> Message saved_earlier
-                | Ok (Saved_current | Saved_earlier) -> Saved
-                | Ok (Failure_recorded | Conflict_recorded) | Error _ ->
+                match retirement, acknowledged with
+                | Error message, _ -> Message ("The file was saved. " ^ message)
+                | Ok (), Ok Saved_earlier when Result.is_error read ->
+                  Message saved_earlier
+                | Ok (), Ok (Saved_current | Saved_earlier) -> Saved
+                | Ok (), (Ok (Failure_recorded | Conflict_recorded) | Error _) ->
                   Message
                     "The file was saved. The editor could not confirm its checkpoint."
               in
@@ -323,6 +391,7 @@ let matching_backup (target : target) (backup : backup) =
 let backup t target = List.find t.backups ~f:(matching_backup target)
 let has_backup t target = Option.is_some (backup t target)
 let has_backups t = not (List.is_empty t.backups)
+let draft_backups t = t.backups
 
 let save_backup t target snapshot =
   let contents = contents snapshot in
@@ -333,6 +402,7 @@ let save_backup t target snapshot =
     t.backups
     <- { copy = target.copy
        ; member = member target
+       ; backing = target.expected
        ; contents
        ; selection = Value.Snapshot.selection (value snapshot)
        }

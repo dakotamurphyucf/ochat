@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
+#include <caml/alloc.h>
 #include <caml/memory.h>
 #include <caml/mlvalues.h>
 #include <caml/unixsupport.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -15,9 +17,21 @@
 #include <sys/acl.h>
 #include <sys/attr.h>
 #include <sys/mount.h>
-#elif defined(__linux__)
-#include <sys/syscall.h>
 #endif
+#include "descriptor_birth.h"
+
+CAMLprim value ochat_workspace_file_birth(value descriptor) {
+  CAMLparam1(descriptor);
+  int fd = Int_val(descriptor);
+  struct stat status;
+  int64_t seconds, nanoseconds;
+  if (fstat(fd, &status) < 0 ||
+      !ochat_descriptor_birth(fd, &status, &seconds, &nanoseconds))
+    CAMLreturn(caml_copy_string(""));
+  char text[48];
+  snprintf(text, sizeof(text), "%" PRId64 ".%09" PRId64, seconds, nanoseconds);
+  CAMLreturn(caml_copy_string(text));
+}
 
 /* Keep unsupported extended metadata on the original object. Never silently
    discard ACLs, file flags or extended attributes when replacing a file. */

@@ -33,6 +33,12 @@ val prepare
 val provenance : plan -> Provenance.t
 val members : plan -> Path.t list
 
+(** Exact stable metadata from a fresh, initially unedited capture, including
+    the generated lock. The local spelling is never used as host authority. *)
+val inventory_fingerprint : plan -> Chatml_source.Digest.t
+
+val verify_member : plan -> Path.t -> (unit, P.Error.t) result
+
 type error =
   | Remote of P.Error.t
   | Local of Files.Error.t

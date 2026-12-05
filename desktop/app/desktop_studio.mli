@@ -11,7 +11,14 @@ module Saved = Studio_workspace_files.Workspace_saved_capture
 module Endpoint : sig
   type t
 
-  val create : ?borrowed:bool -> name:string -> Runtime.t -> current:(unit -> bool) -> t
+  val create
+    :  ?borrowed:bool
+    -> ?draft_profile:Ochat_desktop_hosts.Runtime_profile.t
+    -> name:string
+    -> Runtime.t
+    -> current:(unit -> bool)
+    -> t
+
   val name : t -> string
   val is_borrowed : t -> bool
   val admits : t -> Runtime.t -> bool
@@ -20,7 +27,28 @@ end
 
 type t
 
-val create : Gpuio_eio.App.t -> env:Eio_unix.Stdenv.base -> t
+val create
+  :  ?draft_checkpoint:Desktop_draft_checkpoint.t
+  -> Gpuio_eio.App.t
+  -> env:Eio_unix.Stdenv.base
+  -> t
+
+val draft_review_current : t -> unit -> bool
+
+module Draft_quit_plan : sig
+  type t
+
+  val changes : t -> Desktop_draft_checkpoint.change list
+  val still_current : t -> bool
+  val recheck : t -> bool Bonsai.Effect.t
+end
+
+val draft_quit_plan
+  :  t
+  -> Desktop_draft_checkpoint.t
+  -> [ `Keep | `Discard ]
+  -> (Draft_quit_plan.t, string) result Bonsai.Effect.t
+
 val changes : t -> int Bonsai.Cont.t
 val visible : t -> bool
 
@@ -47,6 +75,8 @@ val analysis_request : t -> Studio_analysis.request option
 val analysis_requester : t -> (unit -> Studio_analysis.request option) option
 
 val file_edits : t -> Studio_file_edit.t
+val has_retained_backup : t -> bool
+val review_retained_backup : t -> unit Bonsai.Effect.t
 val file_target : t -> Studio_file_edit.target option
 val can_rename : t -> bool
 

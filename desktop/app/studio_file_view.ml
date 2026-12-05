@@ -8,6 +8,7 @@ module Tab = Docs.Tab
 module Edits = Studio_file_edit
 module Name_error = Edits.Name_error
 module Review = Edits.Review
+module Retained_review = Edits.Retained_review
 module Files = Docs.Files
 module Input = Gpuio_eio.Text_input
 module Var = Bonsai.Cont.Expert.Var
@@ -226,9 +227,7 @@ let changed_line before after =
   first 0 (String.split_lines before) (String.split_lines after)
 ;;
 
-let comparison edit review ~resources ~compact =
-  let draft = Review.draft review in
-  let disk = Review.on_disk review in
+let comparison_body ~compact ~draft_label ~draft ~disk =
   let line = changed_line draft disk in
   let example label bytes =
     View.column
@@ -254,6 +253,12 @@ let comparison edit review ~resources ~compact =
           [ Theme.mono ~size:10.5 ~tone:Secondary (excerpt bytes ~line) ]
       ]
   in
+  (if compact then View.column else View.row)
+    ~style:(css [ Gap (px 7.) ])
+    [ example draft_label draft; example "On disk" disk ]
+;;
+
+let comparison edit review ~resources ~compact =
   let dirty = Review.dirty review in
   let title = if Review.conflict review then "File changed on disk" else "Reload file?" in
   let description =
@@ -270,16 +275,45 @@ let comparison edit review ~resources ~compact =
     ?consequence:(Review.notice review)
     ~body_max_height:(if compact then 262. else 320.)
     ~content:
-      ((if compact then View.column else View.row)
-         ~style:(css [ Gap (px 7.) ])
-         [ example (if dirty then "Your draft" else "Current editor") draft
-         ; example "On disk" disk
-         ])
+      (comparison_body
+         ~compact
+         ~draft_label:(if dirty then "Your draft" else "Current editor")
+         ~draft:(Review.draft review)
+         ~disk:(Review.on_disk review))
     ~cancel_label:"Keep editing"
     ~focus_cancel:true
     ~cancel:(fun () -> Edits.dismiss edit review)
     ~confirm_label:(if dirty then "Back up and reload" else "Reload file")
     ~confirm:(fun () -> Edits.reload edit review)
+    ~confirm_enabled:true
+    ~destructive:false
+    ~compact
+    ()
+;;
+
+let retained_comparison edit review ~resources ~compact =
+  let decide choice () = Edits.decide_retained edit review choice in
+  Confirmation_sheet.create_with_content
+    ~key:(key "studio-kept-draft")
+    ~title:"Review retained Studio draft"
+    ~width:416.
+    ~leading:(Studio_widgets.sheet_glyph resources File_text)
+    ~subtitle:(Retained_review.member review)
+    ~consequence:"Restoring puts these edits in the editor. Save writes them to disk."
+    ~body_max_height:(if compact then 262. else 320.)
+    ~content:
+      (comparison_body
+         ~compact
+         ~draft_label:"Retained draft"
+         ~draft:(Retained_review.draft review)
+         ~disk:(Retained_review.on_disk review))
+    ~cancel_label:"Keep for later"
+    ~cancel:(decide `Cancel)
+    ~secondary_action:
+      (Studio_widgets.button ~compact "Discard retained draft" (decide `Discard))
+    ~focus_cancel:true
+    ~confirm_label:"Restore unsaved draft"
+    ~confirm:(decide `Restore)
     ~confirm_enabled:true
     ~destructive:false
     ~compact
@@ -312,6 +346,7 @@ let controls studio forms serial ~open_copy ~publish_revision ~compact =
        || Docs.busy docs
        || Option.exists (Var.get forms) ~f:(mounted studio)
        || Option.is_some (Edits.review edit)
+       || Option.is_some (Edits.retained_review edit)
        || Option.is_some (Docs.pending_close docs))
   in
   let open_form operation initial =
@@ -376,6 +411,12 @@ let controls studio forms serial ~open_copy ~publish_revision ~compact =
         (Option.exists target ~f:(Edits.has_backup edit))
         None
         (with_target Edits.restore)
+    ; action
+        "retained-backup"
+        "Review retained backup…"
+        (Studio.has_retained_backup studio)
+        None
+        (fun () -> Studio.review_retained_backup studio)
     ; action "capture" "Capture saved sources" (Studio.can_capture studio) None (fun () ->
         Studio.capture_saved studio)
     ; action "close" "Close source tab" (Option.is_some doc) (shortcut "w") (fun () ->
@@ -473,7 +514,10 @@ let component studio ~window graph =
             (Option.first_some
                (copy.sheet ~resources ~compact)
                (publication.sheet ~resources ~compact))
-            (Option.map (Edits.review edit) ~f:(fun review ->
-               comparison edit review ~resources ~compact)))
+            (Option.first_some
+               (Option.map (Edits.retained_review edit) ~f:(fun review ->
+                  retained_comparison edit review ~resources ~compact))
+               (Option.map (Edits.review edit) ~f:(fun review ->
+                  comparison edit review ~resources ~compact))))
   }
 ;;

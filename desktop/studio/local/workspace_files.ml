@@ -91,6 +91,7 @@ module Observation = struct
     ; contents : string
     ; metadata : Metadata.t
     ; digest : Digest.t
+    ; birth : string
     }
 
   let member t = t.member
@@ -110,6 +111,10 @@ module Observation = struct
       (Digest.to_hex t.digest)
   ;;
 
+  let recovery_version t =
+    Option.some_if (not (String.is_empty t.birth)) (backing_version t ^ ":" ^ t.birth)
+  ;;
+
   let same_backing a b =
     phys_equal a.owner b.owner
     && Metadata.equal a.metadata b.metadata
@@ -121,9 +126,12 @@ type t =
   { root : [ `Close | Eio.Fs.dir_ty ] Eio.Path.t
   ; owner : unit ref
   ; directory : Metadata.t
+  ; recovery_identity : string option
   ; mutex : Eio.Mutex.t
   ; max_bytes : int
   }
+
+external file_birth : Native_unix.file_descr -> string = "ochat_workspace_file_birth"
 
 external plain_metadata
   :  Native_unix.file_descr
@@ -222,10 +230,22 @@ let create root ~max_bytes =
         io (fun () -> Low.fstat ~buf:stat fd);
         match Low.kind stat with
         | `Directory ->
+          let directory = Metadata.of_stat stat in
+          let birth = in_native_thread fd "workbench directory birth" file_birth in
+          let recovery_identity =
+            Option.some_if
+              (not (String.is_empty birth))
+              (sprintf
+                 "local-directory-v1:%Lx:%Lx:%s"
+                 directory.device
+                 directory.inode
+                 birth)
+          in
           Ok
             { root
             ; owner = ref ()
-            ; directory = Metadata.of_stat stat
+            ; directory
+            ; recovery_identity
             ; mutex = Eio.Mutex.create ()
             ; max_bytes
             }
@@ -236,6 +256,7 @@ let create root ~max_bytes =
 ;;
 
 let same_directory t other = Metadata.same_identity t.directory other.directory
+let recovery_identity t = t.recovery_identity
 
 let capture_package t project ~request ~limits =
   Chatml_local_capture.capture
@@ -438,6 +459,7 @@ let read_file ?(before_open = ignore) t ~sw parent member name =
   if Int64.compare size 0L < 0 || Int64.compare size (Int64.of_int t.max_bytes) > 0
   then raise (Refused Limit_exceeded);
   let contents = read_bytes fd (Int64.to_int_exn size) in
+  let birth = in_native_thread fd "workbench member birth" file_birth in
   let after = stat_fd fd in
   let current = stat_entry parent.fd name in
   parent.verify ();
@@ -450,6 +472,7 @@ let read_file ?(before_open = ignore) t ~sw parent member name =
   ; contents
   ; metadata = Metadata.of_stat after
   ; digest = Digest.of_contents contents ~checkpoint:Eio.Fiber.check
+  ; birth
   }
 ;;
 

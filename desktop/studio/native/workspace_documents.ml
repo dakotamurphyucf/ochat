@@ -62,6 +62,9 @@ module Tab = struct
     ; document : Native.t
     ; authorized : unit -> bool
     ; mutable status : Value.Status.t
+    ; mutable draft_checkpoint :
+        (bool * ((unit -> bool) -> (unit, string) result Effect.t)) option
+    ; mutable draft_authority : (unit -> bool) option
     ; mutable source_guard : Value.Guard.t option
     ; mutable attachment : Value.Attachment.t option
     ; mutable visible : bool
@@ -155,10 +158,14 @@ let set_busy t busy =
   publish t
 ;;
 
+let may_show (tab : Tab.t) =
+  tab.authorized () && Option.for_all tab.draft_authority ~f:(fun gate -> gate ())
+;;
+
 let belongs t (tab : Tab.t) =
   Option.exists t.copy ~f:(Int.equal tab.copy)
   && Option.exists (Map.find t.entries tab.id) ~f:(phys_equal tab)
-  && tab.authorized ()
+  && may_show tab
 ;;
 
 let tabs t =
@@ -166,7 +173,7 @@ let tabs t =
 ;;
 
 let mountable_tabs t =
-  Map.data t.entries |> List.filter ~f:(fun tab -> tab.visible && tab.authorized ())
+  Map.data t.entries |> List.filter ~f:(fun tab -> tab.visible && may_show tab)
 ;;
 
 let current t =
@@ -191,11 +198,144 @@ let confirm_quit t =
        | Ok snapshot
          when Value.Status.equal
                 (Value.Snapshot.status (Native.Snapshot.value snapshot))
-                Clean -> check rest
+                Clean
+              && Option.is_none
+                   (Value.Snapshot.composition (Native.Snapshot.value snapshot)) ->
+         check rest
        | Ok _ | Error _ -> Effect.return true)
   in
   check (Map.data t.entries)
 ;;
+
+module Draft_review = struct
+  type documents = t
+
+  type entry =
+    { tab : Tab.t
+    ; local : Files.Observation.t
+    ; guard : Value.Guard.t
+    ; selection : Gpuio.Text_input.Selection.t
+    ; dirty : bool
+    ; contents : Value.Contents.t option
+    ; journal_guard : Value.Guard.t option
+    ; selected : bool
+    }
+
+  type t =
+    { documents : documents
+    ; selection_revision : int
+    ; entries : entry list
+    }
+
+  let copy entry = entry.tab.copy
+  let local entry = entry.local
+  let selected entry = entry.selected
+  let dirty entry = entry.dirty
+  let contents entry = entry.contents
+  let selection entry = entry.selection
+
+  let from_backup entry =
+    Option.value_map entry.tab.draft_checkpoint ~default:false ~f:fst
+  ;;
+
+  let entries t = t.entries
+  let can_review t = not (t.busy || Option.is_some t.close_requested)
+
+  let still_current t =
+    let documents = t.documents in
+    can_review documents
+    && Int.equal t.selection_revision documents.selection_revision
+    && Int.equal
+         (List.length t.entries)
+         (Map.data documents.entries
+          |> List.count ~f:(fun tab -> Option.is_some (Tab.local tab)))
+    && List.for_all t.entries ~f:(fun entry ->
+      let tab = entry.tab in
+      Option.exists (Map.find documents.entries tab.id) ~f:(phys_equal tab)
+      && Option.exists (Tab.local tab) ~f:(phys_equal entry.local)
+      && Option.equal Value.Guard.equal entry.journal_guard (Tab.source_guard tab))
+  ;;
+
+  let read tab =
+    let open Effect.Let_syntax in
+    let%map result = Native.read (Tab.document tab) in
+    match result with
+    | Error _ -> Error "Studio could not confirm a working-copy draft."
+    | Ok snapshot ->
+      let value = Native.Snapshot.value snapshot in
+      if
+        Value.Status.equal (Value.Snapshot.status value) Composing
+        || Option.is_some (Value.Snapshot.composition value)
+      then Error "Finish or cancel the current Studio text composition before quitting."
+      else Ok value
+  ;;
+
+  let prepare documents ~keep =
+    let open Effect.Let_syntax in
+    let%bind source =
+      Effect.of_thunk (fun () ->
+        if not (can_review documents)
+        then Error "Finish the current Studio file operation before quitting."
+        else
+          Ok (documents.selection_revision, documents.active, Map.data documents.entries))
+    in
+    let rec collect selected rev entries = function
+      | [] ->
+        let state = { documents; selection_revision = rev; entries = List.rev entries } in
+        Effect.return
+          (if still_current state
+           then Ok state
+           else Error "Studio changed while reviewing drafts. Review Quit again.")
+      | tab :: rest ->
+        (match Tab.local tab with
+         | None -> collect selected rev entries rest
+         | Some local ->
+           let%bind snapshot = read tab in
+           (match snapshot with
+            | Error error -> Effect.return (Error error)
+            | Ok value ->
+              let dirty = Value.Status.equal (Value.Snapshot.status value) Dirty in
+              let entry =
+                { tab
+                ; local
+                ; guard = Value.Snapshot.guard value
+                ; selection = Value.Snapshot.selection value
+                ; dirty
+                ; contents =
+                    Option.some_if (keep && dirty) (Value.Snapshot.contents value)
+                ; journal_guard = Tab.source_guard tab
+                ; selected =
+                    Option.exists (Map.find selected tab.copy) ~f:(Int.equal tab.id)
+                }
+              in
+              collect selected rev (entry :: entries) rest))
+    in
+    match source with
+    | Error error -> Effect.return (Error error)
+    | Ok (rev, selected, tabs) -> collect selected rev [] tabs
+  ;;
+
+  let recheck t =
+    let open Effect.Let_syntax in
+    let rec check = function
+      | [] -> Effect.return (still_current t)
+      | entry :: rest ->
+        let%bind snapshot = read entry.tab in
+        (match snapshot with
+         | Ok value
+           when Value.Guard.equal entry.guard (Value.Snapshot.guard value)
+                && Gpuio.Text_input.Selection.equal
+                     entry.selection
+                     (Value.Snapshot.selection value)
+                && Bool.equal
+                     entry.dirty
+                     (Value.Status.equal (Value.Snapshot.status value) Dirty) ->
+           check rest
+         | Ok _ | Error _ -> Effect.return false)
+    in
+    if still_current t then check t.entries else Effect.return false
+  ;;
+end
 
 let selection_changed ?(focus_current = fun () -> true) t ~focus_editor =
   t.selection_revision <- t.selection_revision + 1;
@@ -336,7 +476,7 @@ let paint_lexical (tab : Tab.t) snapshot ~quality ~current spans =
   Eio.Mutex.use_rw ~protect:true tab.lexical_lock (fun () ->
     if
       current ()
-      && tab.authorized ()
+      && may_show tab
       && Lexical_paint.admits tab.lexical ~revision ~quality
       && Option.is_some (Value.Snapshot.attachment value)
       && Option.is_none (Value.Snapshot.composition value)
@@ -555,6 +695,8 @@ let open_document
             ; document
             ; authorized
             ; status = Clean
+            ; draft_checkpoint = None
+            ; draft_authority = None
             ; source_guard = None
             ; attachment = None
             ; visible = true
@@ -721,6 +863,24 @@ let update_status t (tab : Tab.t) snapshot =
   publish t
 ;;
 
+let guard_draft_authority (tab : Tab.t) guard = tab.draft_authority <- Some guard
+
+let retain_draft_checkpoint (tab : Tab.t) ~from_backup retire =
+  tab.draft_checkpoint <- Some (from_backup, retire)
+;;
+
+let retire_draft_checkpoint (tab : Tab.t) ~current =
+  let open Effect.Let_syntax in
+  match tab.draft_checkpoint with
+  | None -> Effect.return (Ok ())
+  | Some (_, retire) as original ->
+    let%bind result = retire current in
+    Effect.of_thunk (fun () ->
+      if Result.is_ok result && phys_equal tab.draft_checkpoint original
+      then tab.draft_checkpoint <- None;
+      result)
+;;
+
 let hide t (tab : Tab.t) =
   let neighbors =
     tabs t |> List.filter ~f:(fun other -> not (Int.equal tab.id other.id))
@@ -864,26 +1024,52 @@ let review_discard t request =
 ;;
 
 let discard t request =
-  Effect.of_thunk (fun () ->
-    if
-      request.discard
-      && (not t.busy)
-      && Option.exists (pending_close t) ~f:(phys_equal request)
-    then (
-      t.close_requested <- None;
-      set_busy t true;
-      retire_tab
-        t
-        request.tab
-        ~guard:request.guard
-        ~policy:Discard
-        ~restore:(fun message ->
-          set_busy t false;
-          request.tab.visible <- true;
-          if belongs t request.tab
-          then (
-            show t request.tab ~focus_editor:true;
-            fail t message))))
+  let open Effect.Let_syntax in
+  let%bind admitted =
+    Effect.of_thunk (fun () ->
+      let current () = Option.exists (pending_close t) ~f:(phys_equal request) in
+      if request.discard && (not t.busy) && current ()
+      then (
+        set_busy t true;
+        Some current)
+      else None)
+  in
+  match admitted with
+  | None -> Effect.Ignore
+  | Some current ->
+    let%bind snapshot = Native.read request.tab.document in
+    let%bind retired =
+      match snapshot with
+      | Ok snapshot
+        when current ()
+             && Value.Guard.equal
+                  request.check
+                  (Value.Snapshot.guard (Native.Snapshot.value snapshot))
+             && Value.Status.equal (read_status snapshot) Dirty ->
+        retire_draft_checkpoint request.tab ~current
+      | Ok _ | Error _ ->
+        Effect.return (Error "This draft changed. Review the tab before closing it.")
+    in
+    Effect.of_thunk (fun () ->
+      match retired with
+      | Error message ->
+        set_busy t false;
+        if current () then fail t message
+      | Ok () when current () ->
+        t.close_requested <- None;
+        retire_tab
+          t
+          request.tab
+          ~guard:request.guard
+          ~policy:Discard
+          ~restore:(fun message ->
+            set_busy t false;
+            request.tab.visible <- true;
+            if belongs t request.tab
+            then (
+              show t request.tab ~focus_editor:true;
+              fail t message))
+      | Ok () -> set_busy t false)
 ;;
 
 let reveal t ?current:(allowed = fun () -> true) tab ~snapshot location =

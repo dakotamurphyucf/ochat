@@ -60,6 +60,10 @@ module Observation : sig
   (** Opaque backing evidence for the editor. Stable across a successful rename
       that preserves backing identity, bytes and mode. *)
   val backing_version : t -> string
+
+  (** The saved checkpoint plus its backing object's verified birth time.
+      Recovery refuses to identify a saved backing if this is unavailable. *)
+  val recovery_version : t -> string option
 end
 
 (** Admit an already-open empty-path Eio directory. The caller keeps its switch
@@ -73,6 +77,11 @@ val create
 (** Compare the live directory objects borrowed by the callers. Does not depend
     on a display name or an absolute pathname. *)
 val same_directory : t -> t -> bool
+
+(** An opaque cold-recovery address obtained only from the admitted live
+    directory object. It contains no path and confers no file access. A
+    filesystem with no reliable birth time has no recovery address. *)
+val recovery_identity : t -> string option
 
 (** Read a bounded manifest-selected source inventory through the retained
     directory. The returned package owns only immutable sources. *)

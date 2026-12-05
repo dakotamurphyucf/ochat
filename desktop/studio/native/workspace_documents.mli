@@ -64,6 +64,30 @@ val clear_error : t -> unit
 val has_dirty : t -> bool
 val confirm_quit : t -> bool Bonsai.Effect.t
 
+module Draft_review : sig
+  type documents = t
+  type t
+  type entry
+
+  (** Review every retained local document, including hidden tabs. A composing
+      or unreadable document prevents a successful review. Contents are kept
+      only for dirty entries when [keep] is requested. *)
+  val prepare : documents -> keep:bool -> (t, string) result Bonsai.Effect.t
+
+  val entries : t -> entry list
+  val copy : entry -> int
+  val local : entry -> Files.Observation.t
+  val selected : entry -> bool
+  val from_backup : entry -> bool
+  val dirty : entry -> bool
+  val contents : entry -> Gpuio.Editor_document.Contents.t option
+  val selection : entry -> Gpuio.Text_input.Selection.t
+  val still_current : t -> bool
+
+  (** Reobserve exact native document versions and directed selections. *)
+  val recheck : t -> bool Bonsai.Effect.t
+end
+
 (** A copy's integer identity is assigned by its one workspace owner.
     Files with the same source ID in separate copies get separate drafts.
     [on_selected] runs only after revealing the admitted document. *)
@@ -197,3 +221,18 @@ val reveal
   -> snapshot:Native.Snapshot.t
   -> Chatml_source.Location.t
   -> (Native.Snapshot.t, Native.Error.t) result Bonsai.Effect.t
+
+(** Scope a kept draft's private checkpoint to successful Save or explicit
+    Discard. Opening or hiding the editor leaves the checkpoint in place. *)
+val guard_draft_authority : Tab.t -> (unit -> bool) -> unit
+
+val retain_draft_checkpoint
+  :  Tab.t
+  -> from_backup:bool
+  -> ((unit -> bool) -> (unit, string) result Bonsai.Effect.t)
+  -> unit
+
+val retire_draft_checkpoint
+  :  Tab.t
+  -> current:(unit -> bool)
+  -> (unit, string) result Bonsai.Effect.t
