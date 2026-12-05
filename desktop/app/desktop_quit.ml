@@ -186,7 +186,7 @@ let commit_drafts store ~review ~scope ~drafts ~studio ~mounted choice ~still_cu
   let still_current () =
     still_current ()
     && Option.equal phys_equal mount (mounted ())
-    && Conversation.still_current conversation
+    && Conversation.still_current conversation ()
     && Studio.still_current studio
   in
   let recheck () =
