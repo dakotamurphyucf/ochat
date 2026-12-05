@@ -2,7 +2,7 @@
     owner may load it. The key and unsalted comparison inputs stay host-local. *)
 type t
 
-val load_or_create : [> Eio.Fs.dir_ty ] Eio.Path.t -> (t, Store_error.t) result
+val load_or_create : Eio.Fs.dir_ty Eio.Path.t -> (t, Store_error.t) result
 
 val bind
   :  t
