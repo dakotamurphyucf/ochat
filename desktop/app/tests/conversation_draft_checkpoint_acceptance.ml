@@ -212,6 +212,18 @@ let run env home =
   absent reapproved named_origin;
   absent (embedded first ~generation:5 ~principal) embedded_origin;
   absent (embedded first ~generation:4 ~principal:other) embedded_origin;
+  let restore entry payload =
+    let restored_bookmark =
+      Option.map (Draft.Payload.bookmark payload) ~f:(fun bookmark ->
+        Draft.Bookmark.anchor bookmark, Draft.Bookmark.offset bookmark)
+    in
+    Entry.restore
+      entry
+      ~text:(Draft.Payload.text payload)
+      ~selection:(Draft.Payload.selection payload)
+      ~bookmark:restored_bookmark;
+    assert (Entry.restored entry)
+  in
   let recovered key origin =
     let entry, authority = admit cold ~key ~reference:first ~origin ~unsent:yes in
     let load () = Draft.load (store ()) authority entry ~still_mounted:mounted in
@@ -224,6 +236,7 @@ let run env home =
     assert (Input.Selection.equal (Draft.Payload.selection payload) directed);
     assert (Option.is_some (Draft.Payload.bookmark payload));
     Entry.set_checkpoint entry checkpoint;
+    restore entry payload;
     entry, load
   in
   apply (Draft.plan_quit discarded (store ()) ~keep:true |> ok);
@@ -237,11 +250,7 @@ let run env home =
   let payload = Option.value_exn payload in
   Entry.set_checkpoint restored checkpoint;
   assert (not (Drafts.requires_quit_review cleared));
-  Entry.restore
-    restored
-    ~text:(Draft.Payload.text payload)
-    ~selection:(Draft.Payload.selection payload)
-    ~bookmark:None;
+  restore restored payload;
   Entry.update restored (snapshot ~text:"" 2L (selection ~anchor:0 ~head:0));
   assert (not (Entry.restored restored));
   assert (Drafts.requires_quit_review cleared);
