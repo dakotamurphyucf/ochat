@@ -290,11 +290,6 @@ let verify_read_only_catalog_attach env daemon row ~authority =
 ;;
 
 let verify_catalog_conflict peers ~current ~other ~other_initialized other_daemon =
-  let seed_visible n =
-    let key = sprintf "catalog-page-%02d" n in
-    seed ~key ~name:key other_daemon
-  in
-  List.init 11 ~f:seed_visible |> (ignore : P.Session.t list -> unit);
   let authority profile = Peers.authority peers profile in
   let sources =
     List.map [ current; other ] ~f:(fun profile ->
@@ -306,8 +301,17 @@ let verify_catalog_conflict peers ~current ~other ~other_initialized other_daemo
   let previous = first () in
   let prior = Aggregate.current previous in
   let prior_keys = List.map prior.rows ~f:Aggregate.row_key in
+  let from profile (row : Aggregate.row) =
+    String.equal (Aggregate.label row.source) (Profile.name profile)
+  in
+  assert (List.exists prior.rows ~f:(from current));
+  assert (List.exists prior.rows ~f:(from other));
   let cursor = Option.value_exn prior.next in
-  let newest = seed_visible 11 in
+  let next = Aggregate.read cursor |> Aggregate.current in
+  assert (List.is_empty next.unavailable && List.exists next.rows ~f:(from other));
+  let newest =
+    seed ~key:"catalog-page-conflict" ~name:"catalog-page-conflict" other_daemon
+  in
   let attempted = Aggregate.read cursor in
   let retained =
     Aggregate.preserve_on_conflict ~previous ~attempted |> Option.value_exn
@@ -328,9 +332,11 @@ let verify_catalog_conflict peers ~current ~other ~other_initialized other_daemo
       P.Id.Session.equal row.summary.session.id newest.id));
   Peers.disconnect peers other other_initialized ~still_selecting:live |> ok;
   assert (
-    not
-      (List.exists (Aggregate.current retained).rows ~f:(fun row ->
-         String.equal (Aggregate.label row.source) (Profile.name other))));
+    List.equal
+      String.equal
+      (List.map (Aggregate.current retained).rows ~f:Aggregate.row_key)
+      (List.filter_map prior.rows ~f:(fun row ->
+         Option.some_if (from current row) (Aggregate.row_key row))));
   assert (Option.is_some (authority current))
 ;;
 
@@ -989,15 +995,35 @@ let test_peers
         ~term;
       verify_catalog_conflict
         peers
-        ~current:replacement
-        ~other:b
-        ~other_initialized:b_initialized
-        beta_daemon)
+        ~current:b
+        ~other:replacement
+        ~other_initialized:repaired
+        alpha_daemon)
+;;
+
+let report_duration clock phase f =
+  let started = Eio.Time.Mono.now clock in
+  let result = f () in
+  let elapsed = Mtime.span started (Eio.Time.Mono.now clock) in
+  printf
+    "Library peer fixture %s completed in %.3fs\n%!"
+    phase
+    (Mtime.Span.to_float_ns elapsed /. 1e9);
+  result
+;;
+
+let with_peer_host env sw ~clock ~root ~name scopes f =
+  let host, daemon = start_host env sw ~root ~name scopes in
+  Exn.protect
+    ~f:(fun () -> f host daemon)
+    ~finally:(fun () ->
+      report_duration clock (name ^ " shutdown") (fun () -> Daemon.shutdown daemon |> ok))
 ;;
 
 let () =
   Mirage_crypto_rng_unix.use_default ();
   Eio_main.run (fun env ->
+    let clock = Eio.Stdenv.mono_clock env in
     let suffix = P.Id.Transaction.(create () |> to_string) in
     let root = Filename.concat "/tmp" ("och-catalog-" ^ suffix) in
     let directory = Eio.Path.(Eio.Stdenv.fs env / root) in
@@ -1005,39 +1031,49 @@ let () =
     Exn.protect
       ~finally:(fun () -> Eio.Path.rmtree ~missing_ok:true directory)
       ~f:(fun () ->
-        Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 20. (fun () ->
-          Eio.Switch.run (fun sw ->
-            let alpha, first =
-              start_host
-                env
-                sw
-                ~root
-                ~name:"alpha"
-                [ List_workspaces
-                ; List_prompts
-                ; Create_sessions
-                ; View_session_transcript
-                ]
-            in
-            Exn.protect
-              ~finally:(fun () -> Daemon.shutdown first |> ok)
-              ~f:(fun () ->
-                let beta, second =
-                  start_host env sw ~root ~name:"beta" [ View_session_transcript ]
-                in
-                Exn.protect
-                  ~finally:(fun () -> Daemon.shutdown second |> ok)
-                  ~f:(fun () ->
-                    test_peers
-                      env
-                      sw
-                      ~root
-                      alpha
-                      beta
-                      (seed first)
-                      (seed second)
-                      ~alpha_daemon:first
-                      ~beta_daemon:second)))));
+        let open Eio.Time.Timeout in
+        run_exn (seconds clock 60.) (fun () ->
+          Eio.Switch.run (fun host_sw ->
+            with_peer_host
+              env
+              host_sw
+              ~clock
+              ~root
+              ~name:"alpha"
+              [ List_workspaces; List_prompts; Create_sessions; View_session_transcript ]
+              (fun alpha first ->
+                 with_peer_host
+                   env
+                   host_sw
+                   ~clock
+                   ~root
+                   ~name:"beta"
+                   [ View_session_transcript ]
+                   (fun beta second ->
+                      let a_session, b_session =
+                        report_duration clock "seed" (fun () -> seed first, seed second)
+                      in
+                      (* The interaction timer owns the clients only. Hosts must still be
+                       live to checkpoint and close sessions after a timed-out client. *)
+                      report_duration clock "interactions" (fun () ->
+                        match
+                          run (seconds clock 20.) (fun () ->
+                            Ok
+                              (Eio.Switch.run (fun peer_sw ->
+                                 test_peers
+                                   env
+                                   peer_sw
+                                   ~root
+                                   alpha
+                                   beta
+                                   a_session
+                                   b_session
+                                   ~alpha_daemon:first
+                                   ~beta_daemon:second)))
+                        with
+                        | Ok () -> ()
+                        | Error `Timeout ->
+                          failwith "Library peer fixture interaction deadline"))))));
     print_endline
       "Two stock peers kept exact grants; disconnect, late reply and re-pair never \
        redialed or retired the other peer. An authenticated conflicting catalog cursor \
