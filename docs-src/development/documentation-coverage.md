@@ -1141,6 +1141,7 @@ and [executable references](../bin/chat_tui.doc.md) own operator settings.
 | `lib/agent_store/audit_event_document.mli` | [contract](../../lib/agent_store/audit_event_document.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/audit_evidence_document.mli` | [contract](../../lib/agent_store/audit_evidence_document.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
 | `lib/agent_store/audit_store.mli` | [contract](../../lib/agent_store/audit_store.mli) | [integration](../agent-server/operations.md) | Public interface + current host guide. |
+| `lib/agent_store/authoring_root_recovery_key.mli` | [contract](../../lib/agent_store/authoring_root_recovery_key.mli) | [integration](../agent-server/extensibility-foundations.md) | Public interface + current host guide. |
 | `lib/agent_store/authoring_upload_files.mli` | [contract](../../lib/agent_store/authoring_upload_files.mli) | [integration](../agent-server/extensibility-foundations.md) | Public interface + current host guide. |
 | `lib/agent_store/authoring_upload_publication.mli` | [contract](../../lib/agent_store/authoring_upload_publication.mli) | [integration](../agent-server/extensibility-foundations.md) | Public interface + current host guide. |
 | `lib/agent_store/authoring_upload_store.mli` | [contract](../../lib/agent_store/authoring_upload_store.mli) | [integration](../agent-server/extensibility-foundations.md) | Public interface + current host guide. |
@@ -1853,6 +1854,8 @@ are qualified in entry points, with complete current tutorials in agent-server.
 | [page](../guide/chatml-tables.md) | `docs-src/guide/chatml-tables.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../guide/chatml-task-effects.md) | `docs-src/guide/chatml-task-effects.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../guide/delegated-tools.md) | `docs-src/guide/delegated-tools.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
+| [page](../guide/desktop-studio.md) | `docs-src/guide/desktop-studio.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
+| [page](../guide/desktop.md) | `docs-src/guide/desktop.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../guide/general-agent-workflow.md) | `docs-src/guide/general-agent-workflow.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../guide/native-goal-metadata.md) | `docs-src/guide/native-goal-metadata.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
 | [page](../guide/search-and-indexing.md) | `docs-src/guide/search-and-indexing.md` | Retained reference; host-sensitive entry points reconciled; unrelated algorithms not rewritten. |
