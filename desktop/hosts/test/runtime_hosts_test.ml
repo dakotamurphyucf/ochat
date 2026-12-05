@@ -340,19 +340,26 @@ let authenticate_fixture _ token =
       Runtime_prompt_upgrade_fixture.scopes
   | Some token when String.equal token Runtime_studio_publication_fixture.authoring_token
     ->
-    actor
-      "pri_named_fixture"
-      "synthetic.bearer"
-      [ List_prompts
-      ; List_workspaces
-      ; Create_sessions
-      ; View_session_transcript
-      ; Send_messages
-      ; Developer_check
-      ; Developer_fixture_run
-      ; Developer_live_run
-      ; Developer_repl
-      ]
+    let principal =
+      principal
+        "pri_named_fixture"
+        "synthetic.bearer"
+        [ List_prompts
+        ; List_workspaces
+        ; Create_sessions
+        ; View_session_transcript
+        ; Send_messages
+        ; Developer_check
+        ; Developer_fixture_run
+        ; Developer_live_run
+        ; Developer_repl
+        ]
+    in
+    (* This exact synthetic token also exercises durable named Studio recovery. *)
+    let token_digest =
+      Digestif.SHA256.digest_string token |> Digestif.SHA256.to_raw_string
+    in
+    Ok (Operator_authorization.static_bearer ~principal ~token_digest ~expires_at:None)
   | Some "fixture-daemon-publication" ->
     actor
       "pri_named_fixture"
