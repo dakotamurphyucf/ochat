@@ -155,6 +155,10 @@ places the edit in the editor. **Keep for later** dismisses the review and
 keeps the draft available. Choose **Discard retained draft** to remove that
 copy. The disk file changes only when you choose **Save**.
 
+If you restore a draft and then undo its edits back to the saved file,
+**Keep drafts and quit** removes the old recovery copy. The file will reopen
+with its saved text.
+
 ## Choose the revision to test
 
 Studio's editor analyzes your current draft. Execution uses a saved or published
