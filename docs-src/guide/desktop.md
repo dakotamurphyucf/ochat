@@ -27,7 +27,8 @@ permissions.
 3. Enter a request such as “Summarize this project’s README.” Use **Send** or
    **⌘Return**. Return alone adds a line. Review any tool approval in context
    before granting it. Choose **Allow once** only if the specific action matches
-   what you want to authorize.
+   what you want to authorize. If two tool requests are waiting, the one you
+   approve can continue while the other still waits for your decision.
 
 See [provider setup](../agent-server/quickstart.md#provider-environment),
 [writing an agent definition](../chatmd/README.md), and

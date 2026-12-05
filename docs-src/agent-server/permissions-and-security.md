@@ -69,6 +69,10 @@ internally installed v1 moderator tools wait for approval while the session has
 no model operation. The actor requires a live invocation callback and resolves
 outstanding requests on stop or callback cancellation. Resolution restores the
 remaining permission wait, or the prior execution state when none remain.
+An already approved foreground tool can continue while sibling tools from the
+same turn await their own approvals. Nested tools must share the same parent
+invocation for this rule to apply. Each tool still needs its own authorization.
+A pending operation-wide request continues to block tool effects.
 The `call_id` field remains a request correlation key; an invocation-owned script
 request may use its invocation ID without creating a provider tool-call item.
 
