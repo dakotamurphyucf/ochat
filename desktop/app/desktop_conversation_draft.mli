@@ -1,10 +1,14 @@
 open! Core
 
 module Bookmark : sig
-  type t
+  type t = Desktop_drafts.Entry.bookmark
 
   (** A canonical history occurrence and its logical-point viewport offset. *)
-  val create : Agent_protocol.History.Window_request.anchor -> offset:float -> t option
+  val create
+    :  ?trailing:Agent_protocol.History.Window_request.anchor
+    -> Agent_protocol.History.Window_request.anchor
+    -> offset:float
+    -> t option
 
   val anchor : t -> Agent_protocol.History.Window_request.anchor
   val offset : t -> float

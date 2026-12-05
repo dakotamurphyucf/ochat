@@ -1262,7 +1262,26 @@ let reconcile_original t original =
 
 let reconcile t = reconcile_original t None
 
-let read_history ?(on_read = ignore) ?offset ?(quiet = false) t ~position ~reveal ~failure
+let history_matches ~generation (anchor : P.History.Window_request.anchor) entry =
+  let entry : P.Public.History.t = entry in
+  Int.equal generation anchor.generation
+  && P.History.Id.equal entry.id anchor.id
+  && P.History.Content_revision.equal entry.content_revision anchor.content_revision
+;;
+
+let history_contains (page : C.Session_handle.history_page) anchor =
+  List.exists page.window.entries ~f:(history_matches ~generation:page.generation anchor)
+;;
+
+let read_history
+      ?(on_read = ignore)
+      ?offset
+      ?(quiet = false)
+      ?fallback
+      t
+      ~position
+      ~reveal
+      ~failure
   =
   Effect.bind
     (Effect.of_thunk (fun () ->
@@ -1274,24 +1293,24 @@ let read_history ?(on_read = ignore) ?offset ?(quiet = false) t ~position ~revea
            t
            ~retain:false
            ~request:(fun local ~view ->
-             Controller.history_page
-               (Desktop_session.controller local)
-               ~binding:view
-               ~position)
+             let fetch position =
+               Controller.history_page
+                 (Desktop_session.controller local)
+                 ~binding:view
+                 ~position
+             in
+             let result = fetch position in
+             match fallback, result with
+             | Some position, Error { code = Cursor_expired; _ } -> fetch position
+             | Some position, Ok page
+               when not (Option.for_all reveal ~f:(history_contains page)) ->
+               fetch position
+             | _ -> result)
            ~deliver:(fun result ->
              publish_read t ~apply:(fun allowed ->
                t.history_pending <- false;
                match Result.bind allowed ~f:(fun () -> Result.join result) with
-               | Ok page
-                 when Option.for_all
-                        reveal
-                        ~f:(fun (anchor : P.History.Window_request.anchor) ->
-                          Int.equal page.generation anchor.generation
-                          && List.exists page.window.entries ~f:(fun entry ->
-                            P.History.Id.equal entry.id anchor.id
-                            && P.History.Content_revision.equal
-                                 entry.content_revision
-                                 anchor.content_revision)) ->
+               | Ok page when Option.for_all reveal ~f:(history_contains page) ->
                  t.history_page <- Some page;
                  t.history_reveal <- Option.map reveal ~f:(fun anchor -> anchor, offset);
                  on_read page;
@@ -1355,6 +1374,19 @@ let recovery_session t =
     | _ -> None)
 ;;
 
+let active_history t =
+  let open Option.Let_syntax in
+  let%bind state = state t in
+  match Controller.State.view state with
+  | Ready { projection; _ } ->
+    (match C.Projection.synchronization projection with
+     | Current ->
+       let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
+       Some (fields.canonical_history.entries, fields.session.generation)
+     | Snapshot_required _ -> None)
+  | _ -> None
+;;
+
 let sample_reading t =
   let open Option.Let_syntax in
   let earlier = history_page t in
@@ -1364,40 +1396,59 @@ let sample_reading t =
   let%bind entries, generation =
     match earlier with
     | Some page -> Some (page.window.entries, page.generation)
-    | None ->
-      let%bind state = state t in
-      (match Controller.State.view state with
-       | Ready { projection; _ } ->
-         let fields = P.Public.Snapshot.fields (C.Projection.snapshot projection) in
-         Some (fields.canonical_history.entries, fields.session.generation)
-       | _ -> None)
+    | None -> active_history t
   in
-  List.find_map entries ~f:(fun (entry : P.Public.History.t) ->
-    if
-      String.equal
-        (Gpuio.Key.to_string row)
-        (Ochat_desktop_conversation.Transcript_view.history_key entry.id)
-    then (
-      let anchor : P.History.Window_request.anchor =
-        { id = entry.id; content_revision = entry.content_revision; generation }
-      in
-      Option.map (Draft_checkpoint.Bookmark.create anchor ~offset) ~f:(fun bookmark ->
-        ( Draft_checkpoint.Bookmark.anchor bookmark
-        , Draft_checkpoint.Bookmark.offset bookmark )))
-    else None)
+  let after =
+    List.drop_while entries ~f:(fun (entry : P.Public.History.t) ->
+      not
+        (String.equal
+           (Gpuio.Key.to_string row)
+           (Ochat_desktop_conversation.Transcript_view.history_key entry.id)))
+  in
+  let occurrence (entry : P.Public.History.t) : P.History.Window_request.anchor =
+    { id = entry.id; content_revision = entry.content_revision; generation }
+  in
+  match after with
+  | [] -> None
+  | first :: rest ->
+    let trailing = Option.map (List.last rest) ~f:occurrence in
+    Draft_checkpoint.Bookmark.create ?trailing (occurrence first) ~offset
 ;;
 
 let restore_draft_reading t =
   match t.restored_reading with
-  | Some (anchor, offset) when not t.history_pending ->
+  | Some { anchor; offset; trailing } when not t.history_pending ->
     t.restored_reading <- None;
-    read_history
-      t
-      ~position:(fun () -> Some (P.History.Window_request.At anchor))
-      ~reveal:(Some anchor)
-      ~offset
-      ~quiet:true
-      ~failure:"Reading place unavailable"
+    let live_matches =
+      Option.exists (active_history t) ~f:(fun (entries, generation) ->
+        match
+          List.drop_while entries ~f:(fun row ->
+            not (history_matches ~generation anchor row))
+        with
+        | [] -> false
+        | _ :: following ->
+          Option.for_all trailing ~f:(fun last ->
+            List.exists following ~f:(history_matches ~generation last)))
+    in
+    if live_matches
+    then (
+      Reading.restore_latest (D.Entry.reading t.draft) anchor.id ~offset;
+      Effect.Ignore)
+    else (
+      (* At ends with the requested occurrence. Read through the previously
+         seen trailing boundary to leave room below the focal row. *)
+      let fallback =
+        Option.map trailing ~f:(fun _ -> P.History.Window_request.At anchor)
+      in
+      read_history
+        t
+        ~position:(fun () ->
+          Some (P.History.Window_request.At (Option.value trailing ~default:anchor)))
+        ~reveal:(Some anchor)
+        ?fallback
+        ~offset
+        ~quiet:true
+        ~failure:"Reading place unavailable")
   | Some _ | None -> Effect.Ignore
 ;;
 
@@ -1489,11 +1540,7 @@ let observe_draft_checkpoint t store ~target ~authority_current ~check_authority
                          (Option.filter payload ~f:(fun _ -> can_install))
                          ~f:(fun payload ->
                            let module Payload = Draft_checkpoint.Payload in
-                           let bookmark =
-                             Option.map (Payload.bookmark payload) ~f:(fun bookmark ->
-                               ( Draft_checkpoint.Bookmark.anchor bookmark
-                               , Draft_checkpoint.Bookmark.offset bookmark ))
-                           in
+                           let bookmark = Payload.bookmark payload in
                            D.Entry.restore
                              t.draft
                              ~text:(Payload.text payload)
