@@ -119,8 +119,9 @@ let%test_unit "a superseded Quit cannot bring back a discarded draft" =
     ok (C.apply ~review store keep ~still_current);
     let previous = ok (C.observe store key) in
     ok (C.apply (reopen ()) [ Discard { key; previous } ] ~still_current);
-    (match C.apply ~review store keep ~still_current with
-     | Error Changed -> ()
-     | _ -> assert false);
+    List.iter [ []; keep ] ~f:(fun delayed ->
+      match C.apply ~review store delayed ~still_current with
+      | Error Changed -> ()
+      | _ -> assert false);
     assert (Option.is_none (ok (C.observe store key))))
 ;;

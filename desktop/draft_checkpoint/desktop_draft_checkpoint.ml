@@ -209,7 +209,13 @@ let apply_with ~publish ?review t changes ~still_current =
   let admitted () = if still_current () then Ok () else Error Changed in
   let%bind () = admitted () in
   if List.is_empty changes
-  then Ok ()
+  then (
+    match review with
+    | None -> Ok ()
+    | Some expected ->
+      with_lease t ~mode:Shared (fun dir ->
+        let%bind actual, _ = load dir in
+        if equal_review expected actual then admitted () else Error Changed))
   else if List.length changes > 2 * Index.capacity
   then Error Limit
   else
