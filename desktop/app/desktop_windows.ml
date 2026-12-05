@@ -187,7 +187,7 @@ let confirm_quit t review ~commit ~refresh =
 let request_quit t ~prepare ~reveal ~review ~finish ~changed =
   Effect.Expert.of_fun ~f:(fun ~callback ->
     match t.quit with
-    | Some _ -> callback Keep_open
+    | Some _ -> callback Gpuio.Window.Close_decision.Keep_open
     | None ->
       let pending = { phase = Deciding; complete = callback; changed } in
       t.quit <- Some pending;
