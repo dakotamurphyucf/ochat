@@ -1951,6 +1951,21 @@ let%expect_test "named root recovery compares fresh admitted roots across daemon
       in
       different scope_changed);
     run both (fun sw daemon ->
+      let module Issuer = Agent_store.Session_store.Authoring_root_recovery in
+      let issuer =
+        match Issuer.create (S.Daemon.store daemon) ~sw with
+        | Ok issuer -> issuer
+        | Error failure -> raise_s [%sexp (failure : Agent_store.Store_error.t)]
+      in
+      let local_binding () =
+        Issuer.bind
+          issuer
+          ~credential:
+            (Chatml_source.Digest.of_contents "synthetic-account" ~checkpoint:ignore)
+          ~configured_root:source
+          ~directory:"synthetic-descriptor"
+      in
+      let before = Option.value_exn (local_binding ()) in
       with_http sw daemon principal ~recovery:true (fun _ _ client ->
         let root_id = one_root client in
         let data = Eio.Path.(Eio.Stdenv.fs env / root / "data") in
@@ -1962,7 +1977,13 @@ let%expect_test "named root recovery compares fresh admitted roots across daemon
             Eio.Path.rename moved data)
           ~f:(fun () ->
             Eio.Path.mkdir ~perm:0o700 data;
-            assert (Option.is_none (binding client root_id)))));
+            assert (Option.is_none (local_binding ()));
+            match Agent_client.Authoring.root_recovery_binding client ~root:root_id with
+            | Ok None -> ()
+            | Error failure when P.Error.equal_code failure.code Persistence_error -> ()
+            | Error failure -> raise_s [%sexp (failure : P.Error.t)]
+            | Ok (Some _) -> failwith "replacement Store issued a root binding"));
+      assert (Option.exists (local_binding ()) ~f:(Chatml_source.Digest.equal before)));
     run (configure [ other ]) (fun sw daemon ->
       with_http sw daemon principal ~recovery:true (fun _ _ client ->
         assert (List.is_empty (roots client))));
