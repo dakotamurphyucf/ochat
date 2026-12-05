@@ -78,7 +78,7 @@ module Draft_review : sig
   val copy : entry -> int
   val local : entry -> Files.Observation.t
   val selected : entry -> bool
-  val from_backup : entry -> bool
+  val tab : entry -> Tab.t
   val dirty : entry -> bool
   val contents : entry -> Gpuio.Editor_document.Contents.t option
   val selection : entry -> Gpuio.Text_input.Selection.t
@@ -205,6 +205,7 @@ type close_request
 
 val pending_close : t -> close_request option
 val closing_tab : close_request -> Tab.t
+val closing_clean_retained_draft : close_request -> bool
 val cancel_close : t -> close_request -> unit Bonsai.Effect.t
 val keep_draft : t -> close_request -> unit Bonsai.Effect.t
 val is_discard : close_request -> bool
@@ -228,9 +229,10 @@ val guard_draft_authority : Tab.t -> (unit -> bool) -> unit
 
 val retain_draft_checkpoint
   :  Tab.t
-  -> from_backup:bool
   -> ((unit -> bool) -> (unit, string) result Bonsai.Effect.t)
   -> unit
+
+val release_draft_checkpoint : Tab.t -> unit
 
 val retire_draft_checkpoint
   :  Tab.t

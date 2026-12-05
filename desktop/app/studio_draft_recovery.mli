@@ -33,6 +33,15 @@ type member =
 type t
 type candidate
 
+type lineage = private
+  { member : member
+  ; key : Checkpoint.Key.t
+  ; revision : Checkpoint.revision
+  }
+[@@deriving equal]
+
+val lineage : candidate -> lineage
+
 (** Look up only the small manifest for the freshly admitted directory. No
     source bytes are read. An unrecognized old schema remains unavailable. *)
 val open_folder : Checkpoint.t -> Files.t -> (t option, string) result
@@ -51,13 +60,12 @@ val read : candidate -> current:(unit -> bool) -> (Studio_draft_record.t, string
     Discard. Reading, opening and hiding never retire an earlier checkpoint. *)
 val retire : candidate -> current:(unit -> bool) -> (unit, string) result
 
-(** Advance the review generation after discarding a live copy which was never
-    eligible for Keep, without deleting another authority's stored drafts. *)
-val discard_unrecorded : t -> (Checkpoint.change list, string) result
-
+(** Discard fences the review even if no retained record was associated with
+    the live draft. Exact lineages are the only retained records it can retire. *)
 val prepare_changes
   :  t
   -> origin:origin
   -> initial:member option
+  -> lineages:lineage list
   -> [ `Keep of (member * Studio_draft_record.t) list | `Discard of member list ]
   -> (Checkpoint.change list, string) result

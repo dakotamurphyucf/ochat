@@ -30,6 +30,7 @@ type draft =
   ; contents : Gpuio.Editor_document.Contents.t option
   ; selection : Gpuio.Text_input.Selection.t
   ; selected : bool
+  ; lineage : Recovery.lineage option
   }
 
 let changes t = t.changes
@@ -56,47 +57,59 @@ let record entry =
   | Some _, None -> Error changed
 ;;
 
-let collect native backups =
+let collect native edits =
   let editors =
     Review.entries native
     |> List.filter_map ~f:(fun entry ->
-      if not (Review.dirty entry)
+      let lineage = Studio_file_edit.draft_lineage edits (Review.tab entry) in
+      if not (Review.dirty entry || Option.is_some lineage)
       then None
       else (
         let observed = Review.local entry in
         Some
           { copy = Review.copy entry
-          ; member =
-              { path = Observed.member observed
-              ; placement = (if Review.from_backup entry then Backup else Editor)
-              }
+          ; member = { path = Observed.member observed; placement = Editor }
           ; observed
           ; contents = Review.contents entry
           ; selection = Review.selection entry
           ; selected = Review.selected entry
+          ; lineage
           }))
   in
   let backups =
-    List.map backups ~f:(fun (backup : Backup.t) ->
+    List.map (Studio_file_edit.draft_backups edits) ~f:(fun (backup : Backup.t) ->
       { copy = backup.copy
       ; member = { path = backup.member; placement = Backup }
       ; observed = backup.backing
       ; contents = Some backup.contents
       ; selection = backup.selection
       ; selected = false
+      ; lineage = Backup.lineage backup
       })
   in
   editors @ backups
 ;;
 
-let prepare store ~native ~backups ~current ~copies action =
+let prepare store ~native ~edits ~current ~copies action =
   let open Result.Let_syntax in
-  let drafts = collect native backups in
+  let drafts = collect native edits in
   let prepare_copy (copy : copy) =
     let drafts = List.filter drafts ~f:(fun entry -> Int.equal entry.copy copy.id) in
     match drafts with
     | [] -> Ok []
     | _ ->
+      let lineages = List.filter_map drafts ~f:(fun entry -> entry.lineage) in
+      let action, retained =
+        match action with
+        | `Discard -> `Discard, []
+        | `Keep ->
+          (* A recovered editor returned to its saved backing has no body
+             to Keep. Retire its exact predecessor with any other changes. *)
+          let retained =
+            List.filter drafts ~f:(fun entry -> Option.is_some entry.contents)
+          in
+          if List.is_empty retained then `Discard, [] else `Keep, retained
+      in
       let%bind folder = Recovery.open_folder store copy.files in
       (match folder with
        | None
@@ -105,30 +118,35 @@ let prepare store ~native ~backups ~current ~copies action =
               | `Keep -> false -> Ok []
        | None -> Error "This file system cannot verify the original Studio working copy."
        | Some folder ->
-         let%bind origin =
-           copy.origin ~action (List.map drafts ~f:(fun entry -> entry.member))
+         let members = List.map drafts ~f:(fun entry -> entry.member) in
+         let admitted =
+           match action with
+           | `Discard -> members
+           | `Keep -> List.map retained ~f:(fun entry -> entry.member)
          in
+         let%bind origin = copy.origin ~action admitted in
          (match action, origin with
-          | `Discard, None -> Recovery.discard_unrecorded folder
+          | `Discard, None when not (List.is_empty lineages) -> Error available
           | `Keep, None -> Error available
-          | `Discard, Some origin ->
+          | `Discard, origin ->
             Recovery.prepare_changes
               folder
-              ~origin
+              ~origin:(Option.value origin ~default:Recovery.Local)
               ~initial:None
-              (`Discard (List.map drafts ~f:(fun entry -> entry.member)))
+              ~lineages
+              (`Discard members)
           | `Keep, Some origin ->
             let initial =
-              List.find_map drafts ~f:(fun entry ->
+              List.find_map retained ~f:(fun entry ->
                 Option.some_if entry.selected entry.member)
             in
             let%bind entries =
-              List.map drafts ~f:(fun entry ->
+              List.map retained ~f:(fun entry ->
                 let%map record = record entry in
                 entry.member, record)
               |> Result.all
             in
-            Recovery.prepare_changes folder ~origin ~initial (`Keep entries)))
+            Recovery.prepare_changes folder ~origin ~initial ~lineages (`Keep entries)))
   in
   if not (current () && Review.still_current native)
   then Error changed

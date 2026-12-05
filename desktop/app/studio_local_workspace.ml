@@ -79,8 +79,10 @@ let draft_review_current t =
     List.map copies ~f:(fun copy -> copy, copy.draft_origin, copy.draft_authority)
   in
   let backups = Studio_file_edit.draft_backups t.file_edits in
+  let checkpoints_current = Studio_file_edit.checkpoint_current t.file_edits in
   fun () ->
-    phys_equal t.local_copies copies
+    checkpoints_current ()
+    && phys_equal t.local_copies copies
     && phys_equal t.local selected
     && phys_equal (Studio_file_edit.draft_backups t.file_edits) backups
     && List.for_all origins ~f:(fun (copy, origin, authority) ->
@@ -259,6 +261,9 @@ let open_local_member
     let authorized () = admitted () && ((not restoring) || source_current ()) in
     Documents.open_local t.documents ~copy:copy.id base ~authorized ~still_current:visible
   in
+  let observe files =
+    Files.observe files member |> Result.map_error ~f:Studio_file_edit.describe
+  in
   let get_recovery files =
     match t.draft_checkpoint with
     | None -> Ok None
@@ -269,9 +274,6 @@ let open_local_member
     copy
     ~f:(fun files ->
       let open Result.Let_syntax in
-      let%bind observed =
-        Files.observe files member |> Result.map_error ~f:Studio_file_edit.describe
-      in
       let draft =
         match get_recovery files with
         | Error _ as error -> error
@@ -302,7 +304,8 @@ let open_local_member
            | Some _ ->
              Error "Connect to the original Studio runtime to recover this draft.")
       in
-      Ok (observed, draft))
+      let%map observed = observe files in
+      observed, draft)
     ~on_result:(function
       | Ok (Ok (observed, Error message)) when visible () ->
         selected ~restoring:false observed ~on_selected:(fun () -> report t copy message)
@@ -347,12 +350,13 @@ let open_local_member
                     ~scope:(Studio_local_copy.scope copy.folder)
                     ~clock:t.env#mono_clock
                     ~disk
+                    ~observe:(fun () -> observe (Studio_local_copy.files copy.folder))
                     ~record
-                    ~from_backup:(Recovery.equal_placement placement Backup)
                     ~authority:
                       (Option.map copy.draft_authority ~f:(fun _ -> source_current))
                     candidate
                     ~current
+                    ~remember:(Studio_file_edit.remember_checkpoint t.file_edits tab)
               in
               match installed with
               | Ok () -> on_selected ()
@@ -370,28 +374,17 @@ let open_local_member
                     copy
                     ~f:(fun files ->
                       let open Result.Let_syntax in
-                      let%bind latest =
-                        Files.observe files member
-                        |> Result.map_error ~f:Studio_file_edit.describe
+                      let%bind () =
+                        match copy.draft_authority with
+                        | None -> Ok ()
+                        | Some authority -> authority.recheck [ member ]
                       in
-                      if
-                        (not (current ()))
-                        || not
-                             (Option.equal
-                                String.equal
-                                (Files.Observation.recovery_version observed)
-                                (Files.Observation.recovery_version latest))
-                      then
-                        Error
-                          "The backing file changed again. Reopen it to review the \
-                           retained draft."
-                      else (
-                        let%bind () =
-                          match copy.draft_authority with
-                          | None -> Ok ()
-                          | Some authority -> authority.recheck [ member ]
-                        in
-                        Recovery.read candidate ~current))
+                      let%bind latest = Recovery.read candidate ~current in
+                      let%map () =
+                        Studio_draft_restore.verify_backing observed ~observe:(fun () ->
+                          observe files)
+                      in
+                      latest)
                     ~on_result:(function
                       | Ok (Ok latest) when current () -> install latest
                       | Ok (Error message) -> report t copy message

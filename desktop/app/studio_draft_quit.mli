@@ -19,7 +19,7 @@ type t
 val prepare
   :  Checkpoint.t
   -> native:Documents.Draft_review.t
-  -> backups:Studio_file_edit.Draft_backup.t list
+  -> edits:Studio_file_edit.t
   -> current:(unit -> bool)
   -> copies:copy list
   -> [ `Keep | `Discard ]

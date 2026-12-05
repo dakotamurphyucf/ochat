@@ -7,6 +7,7 @@
   core
   eio
   eio_main
+  mirage-crypto-rng.unix
   gpuio
   gpuio.eio
   bonsai
@@ -15,6 +16,8 @@
   agent_server
   ochat_desktop_local_host
   ochat_desktop_session
+  ochat_desktop_draft_checkpoint
+  studio_workspace_files
   studio_testing
   studio_saved_project
   studio_analysis_backend

@@ -62,8 +62,7 @@ module Tab = struct
     ; document : Native.t
     ; authorized : unit -> bool
     ; mutable status : Value.Status.t
-    ; mutable draft_checkpoint :
-        (bool * ((unit -> bool) -> (unit, string) result Effect.t)) option
+    ; mutable draft_checkpoint : ((unit -> bool) -> (unit, string) result Effect.t) option
     ; mutable draft_authority : (unit -> bool) option
     ; mutable source_guard : Value.Guard.t option
     ; mutable attachment : Value.Attachment.t option
@@ -95,6 +94,7 @@ type close_request =
   { tab : Tab.t
   ; guard : Native.Guard.t
   ; check : Value.Guard.t
+  ; status : Value.Status.t
   ; discard : bool
   }
 
@@ -185,7 +185,8 @@ let current t =
 
 let has_dirty t =
   Map.exists t.entries ~f:(fun tab ->
-    not (Value.Status.equal (Tab.status tab) Value.Status.Clean))
+    Option.is_some tab.draft_checkpoint
+    || not (Value.Status.equal (Tab.status tab) Value.Status.Clean))
 ;;
 
 let confirm_quit t =
@@ -199,6 +200,7 @@ let confirm_quit t =
          when Value.Status.equal
                 (Value.Snapshot.status (Native.Snapshot.value snapshot))
                 Clean
+              && Option.is_none tab.draft_checkpoint
               && Option.is_none
                    (Value.Snapshot.composition (Native.Snapshot.value snapshot)) ->
          check rest
@@ -233,11 +235,7 @@ module Draft_review = struct
   let dirty entry = entry.dirty
   let contents entry = entry.contents
   let selection entry = entry.selection
-
-  let from_backup entry =
-    Option.value_map entry.tab.draft_checkpoint ~default:false ~f:fst
-  ;;
-
+  let tab entry = entry.tab
   let entries t = t.entries
   let can_review t = not (t.busy || Option.is_some t.close_requested)
 
@@ -864,16 +862,14 @@ let update_status t (tab : Tab.t) snapshot =
 ;;
 
 let guard_draft_authority (tab : Tab.t) guard = tab.draft_authority <- Some guard
-
-let retain_draft_checkpoint (tab : Tab.t) ~from_backup retire =
-  tab.draft_checkpoint <- Some (from_backup, retire)
-;;
+let retain_draft_checkpoint (tab : Tab.t) retire = tab.draft_checkpoint <- Some retire
+let release_draft_checkpoint (tab : Tab.t) = tab.draft_checkpoint <- None
 
 let retire_draft_checkpoint (tab : Tab.t) ~current =
   let open Effect.Let_syntax in
   match tab.draft_checkpoint with
   | None -> Effect.return (Ok ())
-  | Some (_, retire) as original ->
+  | Some retire as original ->
     let%bind result = retire current in
     Effect.of_thunk (fun () ->
       if Result.is_ok result && phys_equal tab.draft_checkpoint original
@@ -960,7 +956,14 @@ let close t (tab : Tab.t) =
       | Ok snapshot ->
         (match read_status snapshot with
          | Composing -> restore "Finish composing text before closing the tab."
-         | Dirty ->
+         | Clean when Option.is_none tab.draft_checkpoint ->
+           retire_tab
+             t
+             tab
+             ~guard:(Native.Snapshot.guard snapshot)
+             ~policy:Require_clean
+             ~restore
+         | (Dirty | Clean) as status ->
            set_busy t false;
            if belongs t tab
            then (
@@ -969,16 +972,10 @@ let close t (tab : Tab.t) =
                   { tab
                   ; guard = Native.Snapshot.guard snapshot
                   ; check = Value.Snapshot.guard (Native.Snapshot.value snapshot)
-                  ; discard = false
+                  ; status
+                  ; discard = Value.Status.equal status Clean
                   };
-             publish t)
-         | Clean ->
-           retire_tab
-             t
-             tab
-             ~guard:(Native.Snapshot.guard snapshot)
-             ~policy:Require_clean
-             ~restore)))
+             publish t))))
 ;;
 
 let pending_close t =
@@ -986,6 +983,7 @@ let pending_close t =
 ;;
 
 let closing_tab request = request.tab
+let closing_clean_retained_draft request = Value.Status.equal request.status Clean
 
 let cancel_close t request =
   Effect.of_thunk (fun () ->
@@ -999,7 +997,7 @@ let keep_draft t request =
   let open Effect.Let_syntax in
   let%bind result = Native.read (Tab.document request.tab) in
   Effect.of_thunk (fun () ->
-    if Option.exists (pending_close t) ~f:(phys_equal request)
+    if (not request.discard) && Option.exists (pending_close t) ~f:(phys_equal request)
     then (
       t.close_requested <- None;
       match result with
@@ -1007,7 +1005,7 @@ let keep_draft t request =
         let latest = Native.Snapshot.value snapshot in
         if
           Value.Guard.equal request.check (Value.Snapshot.guard latest)
-          && Value.Status.equal (Value.Snapshot.status latest) Dirty
+          && Value.Status.equal (Value.Snapshot.status latest) request.status
         then hide t request.tab
         else fail t "This draft changed. Review the tab before closing it."
       | Error _ -> fail t "This draft could not be checked. Its tab was retained."))
@@ -1045,7 +1043,7 @@ let discard t request =
              && Value.Guard.equal
                   request.check
                   (Value.Snapshot.guard (Native.Snapshot.value snapshot))
-             && Value.Status.equal (read_status snapshot) Dirty ->
+             && Value.Status.equal (read_status snapshot) request.status ->
         retire_draft_checkpoint request.tab ~current
       | Ok _ | Error _ ->
         Effect.return (Error "This draft changed. Review the tab before closing it.")
@@ -1061,7 +1059,8 @@ let discard t request =
           t
           request.tab
           ~guard:request.guard
-          ~policy:Discard
+          ~policy:
+            (if Value.Status.equal request.status Clean then Require_clean else Discard)
           ~restore:(fun message ->
             set_busy t false;
             request.tab.visible <- true;

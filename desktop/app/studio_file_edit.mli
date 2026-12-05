@@ -27,6 +27,18 @@ val restore : t -> target -> unit Bonsai.Effect.t
 val has_backup : t -> target -> bool
 val has_backups : t -> bool
 
+type draft_checkpoint
+
+val draft_lineage : t -> Documents.Tab.t -> Studio_draft_recovery.lineage option
+val checkpoint_current : t -> unit -> bool
+
+val remember_checkpoint
+  :  t
+  -> Documents.Tab.t
+  -> Studio_draft_recovery.lineage
+  -> retire:(current:(unit -> bool) -> (unit, string) result Bonsai.Effect.t)
+  -> unit
+
 module Draft_backup : sig
   type t = private
     { copy : int
@@ -34,7 +46,10 @@ module Draft_backup : sig
     ; backing : Files.Observation.t
     ; contents : Gpuio.Editor_document.Contents.t
     ; selection : Gpuio.Text_input.Selection.t
+    ; checkpoint : draft_checkpoint option
     }
+
+  val lineage : t -> Studio_draft_recovery.lineage option
 end
 
 val draft_backups : t -> Draft_backup.t list
