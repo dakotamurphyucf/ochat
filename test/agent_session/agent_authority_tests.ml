@@ -1625,7 +1625,7 @@ let%expect_test
     {| genuine initialization/Run-constructor admissions; failed ACK retries; exact claims; Model and Async retries preserve original custody |}]
 ;;
 
-let run_sibling_approvals ~operation_permission =
+let run_sibling_approvals ~operation_permission ~lineage =
   let approved_first = P.Id.Permission.create () in
   let approved_second = P.Id.Permission.create () in
   let entered = Eio.Stream.create 2 in
@@ -1644,9 +1644,7 @@ let run_sibling_approvals ~operation_permission =
           caps.commit_invocation_call ~invocation call |> protocol_ok;
           reference, invocation
         in
-        let first = prepare "first-read" in
-        let second = prepare "second-read" in
-        let run permission_id result_u (reference, invocation) =
+        let run call_id permission_id result_u (reference, invocation) =
           let authorize (dispatched : I.t) _ =
             (* Both invocations are already admitted before either can open its prompt. *)
             let scope = N.borrow () |> protocol_ok in
@@ -1657,7 +1655,7 @@ let run_sibling_approvals ~operation_permission =
                 id = permission_id
               ; session_id = input.session_id
               ; generation = input.session_generation
-              ; call_id = Option.value_exn dispatched.context.provider_call_id
+              ; call_id
               ; invocation_display = "read_file"
               }
             in
@@ -1688,20 +1686,51 @@ let run_sibling_approvals ~operation_permission =
             | Resolved outcome -> outcome
             | _ -> failwith "native sibling did not resolve"
           in
-          let text = I.outcome_to_json outcome |> Jsonaf.to_string in
-          caps.publish_invocation_output
-            ~invocation_id:resolved.context.id
-            (publication_output
-               caps
-               ~call_id:(Option.value_exn resolved.context.provider_call_id)
-               ~text
-               ())
-          |> protocol_ok;
+          Option.iter resolved.context.provider_call_id ~f:(fun call_id ->
+            let text = I.outcome_to_json outcome |> Jsonaf.to_string in
+            caps.publish_invocation_output
+              ~invocation_id:resolved.context.id
+              (publication_output caps ~call_id ~text ())
+            |> protocol_ok);
           Eio.Promise.resolve result_u outcome
         in
-        Eio.Fiber.both
-          (fun () -> run approved_first first_result_u first)
-          (fun () -> run approved_second second_result_u second);
+        let first = run "first-read" approved_first first_result_u in
+        let second = run "second-read" approved_second second_result_u in
+        let with_parent f =
+          let parent =
+            I.create
+              { (invocation_fixture ()).context with id = P.Id.Invocation.create () }
+            |> protocol_ok
+          in
+          caps.with_invocation ~invocation:parent (fun ~dispatched ~capabilities:_ ->
+            f dispatched.context.id;
+            Ok (I.Complete `Null))
+          |> protocol_ok
+          |> ignore
+        in
+        let nested parent =
+          I.create
+            { (invocation_fixture ()).context with
+              id = P.Id.Invocation.create ()
+            ; parent_invocation = Some parent
+            }
+          |> protocol_ok
+          |> native_context registry
+        in
+        (match lineage with
+         | `Top_level ->
+           let first_call = prepare "first-read" in
+           let second_call = prepare "second-read" in
+           Eio.Fiber.both (fun () -> first first_call) (fun () -> second second_call)
+         | `Same_parent ->
+           with_parent (fun parent ->
+             Eio.Fiber.both
+               (fun () -> first (nested parent))
+               (fun () -> second (nested parent)))
+         | `Different_parents ->
+           Eio.Fiber.both
+             (fun () -> with_parent (fun parent -> first (nested parent)))
+             (fun () -> with_parent (fun parent -> second (nested parent))));
         let state = A.state actor |> protocol_ok in
         Agent_session.Operation_worker.Completed
           { final_history =
@@ -1804,8 +1833,12 @@ let run_sibling_approvals ~operation_permission =
 ;;
 
 let%expect_test "approved native siblings execute while another permission is pending" =
-  run_sibling_approvals ~operation_permission:false;
+  run_sibling_approvals ~operation_permission:false ~lineage:`Top_level;
   [%expect {| (complete 1 complete 2) |}];
-  run_sibling_approvals ~operation_permission:true;
+  run_sibling_approvals ~operation_permission:true ~lineage:`Top_level;
+  [%expect {| (invocation.session_ended 0 complete 1) |}];
+  run_sibling_approvals ~operation_permission:false ~lineage:`Same_parent;
+  [%expect {| (complete 1 complete 2) |}];
+  run_sibling_approvals ~operation_permission:false ~lineage:`Different_parents;
   [%expect {| (invocation.session_ended 0 complete 1) |}]
 ;;

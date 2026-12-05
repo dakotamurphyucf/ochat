@@ -28248,7 +28248,12 @@ let request_permission_with_review_internal
   | (false | true), _, _ -> Ok (Eio.Promise.await response)
 ;;
 
-let waiting_only_on_foreground_siblings (t : t) ~operation_id ~invocation_id displayed =
+let waiting_only_on_foreground_siblings
+      (t : t)
+      ~operation_id
+      ~(context : Agent_protocol.Invocation.context)
+      displayed
+  =
   let module P = Agent_protocol in
   let pending =
     List.filter t.state.permissions ~f:(fun permission ->
@@ -28259,7 +28264,7 @@ let waiting_only_on_foreground_siblings (t : t) ~operation_id ~invocation_id dis
     match permission.owner with
     | Operation _ -> false
     | Invocation owner ->
-      (not (P.Id.Invocation.equal owner invocation_id))
+      (not (P.Id.Invocation.equal owner context.id))
       && P.Id.Session.equal permission.session_id t.state.identity.session_id
       && Int.equal permission.generation t.state.identity.generation
       && Map.mem !(t.permission_waiters) permission.id
@@ -28268,6 +28273,10 @@ let waiting_only_on_foreground_siblings (t : t) ~operation_id ~invocation_id dis
         && Atomic.get sibling.authority_live
         && P.Id.Invocation.equal sibling.dispatched.context.id owner
         && Int.equal sibling.dispatched.context.generation permission.generation
+        && Option.equal
+             P.Id.Invocation.equal
+             context.parent_invocation
+             sibling.dispatched.context.parent_invocation
         &&
         match sibling.owner with
         | Foreground id -> P.Id.Operation.equal id operation_id
@@ -28303,7 +28312,7 @@ let check_invocation_effect_owner t execution invocation =
           waiting_only_on_foreground_siblings
             t
             ~operation_id:id
-            ~invocation_id:invocation.context.id
+            ~context:invocation.context
             displayed
         | _ -> false
       in
