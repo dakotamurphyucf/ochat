@@ -36,7 +36,9 @@ type appearance =
     [body_max_height] limits scrolling to the body and keeps the actions visible.
     [promote_cancel] highlights the safe action at the trailing edge and keeps
     it first in native focus order. [focus_cancel] keeps standard action styling
-    and focuses Cancel ahead of body actions in an alert. *)
+    and focuses Cancel ahead of body actions in an alert. [cancel_enabled]
+    controls button admission. The caller also guards [cancel] when Escape
+    should leave an active decision onscreen. *)
 val create_with_content
   :  key:Gpuio.Key.t
   -> title:string
@@ -52,6 +54,7 @@ val create_with_content
   -> content:'action Gpuio.View.t
   -> ?secondary_action:'action Gpuio.View.t
   -> ?cancel_label:string
+  -> ?cancel_enabled:bool
   -> ?promote_cancel:bool
   -> ?focus_cancel:bool
   -> cancel:(unit -> 'action)

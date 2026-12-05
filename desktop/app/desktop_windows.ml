@@ -3,9 +3,28 @@ module App = Gpuio_eio.App
 module Scope = Gpuio_eio.Scope
 module Controller = Desktop_session.Controller
 module Effect = Bonsai.Effect
+module Review_id = Unique_id.Int ()
+
+type review =
+  { id : Review_id.t
+  ; details : Desktop_quit.review
+  ; window : App.Window.t
+  }
+
+let make_review window details = { id = Review_id.create (); details; window }
+
+let review_key review =
+  Gpuio.Key.of_string_exn ("quit-owned-runtime-" ^ Review_id.to_string review.id)
+;;
+
+type phase =
+  | Deciding
+  | Reviewing of review * string option
+  | Committing of review
 
 type pending_quit =
-  { complete : Gpuio.Window.Close_decision.t -> unit
+  { mutable phase : phase
+  ; complete : Gpuio.Window.Close_decision.t -> unit
   ; changed : unit -> unit
   }
 
@@ -31,15 +50,22 @@ let settle_quit t decision =
     pending.complete decision)
 ;;
 
+let retire_quit_review t =
+  match Option.map t.quit ~f:(fun pending -> pending.phase) with
+  | Some (Committing _) -> ()
+  | None | Some (Deciding | Reviewing _) -> settle_quit t Keep_open
+;;
+
 let bind t window ~on_close =
+  if Option.is_some t.window && not (is_current t window) then retire_quit_review t;
   retire_observer t;
   t.window <- Some window;
   let (_unregister : unit -> unit) =
     Scope.on_cancel (App.Window.scope window) (fun () ->
       if is_current t window
       then (
-        settle_quit t Keep_open;
         t.window <- None;
+        retire_quit_review t;
         retire_observer t;
         on_close ()))
     |> Or_error.ok_exn
@@ -83,27 +109,126 @@ let observe t ~window ~session ~is_current:mounted ~changed ~failed =
     |> ignore
 ;;
 
-let confirming_quit t = Option.is_some t.quit
-let keep_open t = Effect.of_thunk (fun () -> settle_quit t Keep_open)
-let confirm_quit t = Effect.of_thunk (fun () -> settle_quit t Allow)
+type review_status =
+  | Ready of string option
+  | Working
 
-let request_quit t ~needs_confirmation ~reveal ~changed =
+let review t =
+  match Option.map t.quit ~f:(fun pending -> pending.phase) with
+  | Some (Reviewing (review, error)) when is_current t review.window ->
+    Some (review, review.details, Ready error)
+  | Some (Committing review) when is_current t review.window ->
+    Some (review, review.details, Working)
+  | None | Some (Deciding | Reviewing _ | Committing _) -> None
+;;
+
+let current_quit t pending = Option.exists t.quit ~f:(phys_equal pending)
+
+let current_review t review =
+  is_current t review.window && not (App.Window.is_closed review.window)
+;;
+
+let keep_open t review =
+  Effect.of_thunk (fun () ->
+    match Option.map t.quit ~f:(fun pending -> pending.phase) with
+    | Some (Reviewing (current, _)) when Review_id.equal review.id current.id ->
+      settle_quit t Keep_open
+    | None | Some (Deciding | Reviewing _ | Committing _) -> ())
+;;
+
+let confirm_quit t review ~commit ~refresh =
+  let open Effect.Let_syntax in
+  let%bind pending =
+    Effect.of_thunk (fun () ->
+      Option.bind t.quit ~f:(fun pending ->
+        match pending.phase with
+        | Reviewing (current, _)
+          when Review_id.equal review.id current.id && current_review t review ->
+          pending.phase <- Committing review;
+          pending.changed ();
+          Some pending
+        | Deciding | Reviewing _ | Committing _ -> None))
+  in
+  match pending with
+  | None -> Effect.Ignore
+  | Some pending ->
+    let still_current () = current_quit t pending && current_review t review in
+    let%bind result = commit ~still_current in
+    let%bind failure =
+      Effect.of_thunk (fun () ->
+        if not (current_quit t pending)
+        then None
+        else if not (current_review t review)
+        then (
+          settle_quit t Keep_open;
+          None)
+        else (
+          match result with
+          | Ok admitted when admitted () ->
+            settle_quit t Allow;
+            None
+          | Ok _ -> Some Desktop_quit.draft_changed
+          | Error message -> Some message))
+    in
+    (match failure with
+     | None -> Effect.Ignore
+     | Some message ->
+       let%bind details = refresh () in
+       Effect.of_thunk (fun () ->
+         if current_quit t pending
+         then
+           if still_current ()
+           then (
+             pending.phase <- Reviewing (make_review review.window details, Some message);
+             pending.changed ())
+           else settle_quit t Keep_open))
+;;
+
+let request_quit t ~prepare ~reveal ~finish ~changed =
   Effect.Expert.of_fun ~f:(fun ~callback ->
-    if needs_confirmation
-    then (
-      let pending = { complete = callback; changed } in
+    match t.quit with
+    | Some _ -> callback Keep_open
+    | None ->
+      let pending = { phase = Deciding; complete = callback; changed } in
       t.quit <- Some pending;
-      Effect.Expert.handle
-        (Effect.map (reveal ()) ~f:(fun revealed ->
-           if Option.exists t.quit ~f:(phys_equal pending)
-           then if revealed then changed () else settle_quit t Keep_open)))
-    else callback Allow)
+      let open Effect.Let_syntax in
+      let show details =
+        let%bind revealed = reveal () in
+        Effect.of_thunk (fun () ->
+          if current_quit t pending
+          then (
+            match t.window with
+            | Some window when revealed && not (App.Window.is_closed window) ->
+              pending.phase <- Reviewing (make_review window details, None);
+              changed ()
+            | Some _ | None -> settle_quit t Keep_open))
+      in
+      let decide =
+        let%bind details = prepare () in
+        if not (current_quit t pending)
+        then Effect.Ignore
+        else if Desktop_quit.needs_confirmation details
+        then show details
+        else (
+          let%bind details = finish () in
+          if not (current_quit t pending)
+          then Effect.Ignore
+          else if Desktop_quit.needs_confirmation details
+          then show details
+          else
+            Effect.of_thunk (fun () -> if current_quit t pending then settle_quit t Allow))
+      in
+      Effect.Expert.handle decide)
 ;;
 
 let close_window t reason =
   Effect.of_thunk (fun () ->
-    (match reason with
-     | Gpuio.Window.Close_reason.Application_quit -> ()
-     | _ -> settle_quit t Keep_open);
-    Gpuio.Window.Close_decision.Allow)
+    match (reason : Gpuio.Window.Close_reason.t) with
+    | Application_quit -> Gpuio.Window.Close_decision.Allow
+    | _ ->
+      (match Option.map t.quit ~f:(fun pending -> pending.phase) with
+       | Some (Committing _) -> Keep_open
+       | None | Some (Deciding | Reviewing _) ->
+         settle_quit t Keep_open;
+         Allow))
 ;;

@@ -18,17 +18,40 @@ val observe
   -> failed:(Agent_protocol.Error.t -> unit)
   -> unit
 
-val confirming_quit : t -> bool
+type review
 
+(** A refreshed review starts a new modal focus scope. *)
+val review_key : review -> Gpuio.Key.t
+
+type review_status =
+  | Ready of string option
+  | Working
+
+val review : t -> (review * Desktop_quit.review * review_status) option
+
+(** Claim the single app Quit decision before any effect is dispatched.
+    [finish] flushes ordinary route metadata and rechecks when there is
+    initially nothing to review. *)
 val request_quit
   :  t
-  -> needs_confirmation:bool
+  -> prepare:(unit -> Desktop_quit.review Bonsai.Effect.t)
   -> reveal:(unit -> bool Bonsai.Effect.t)
+  -> finish:(unit -> Desktop_quit.review Bonsai.Effect.t)
   -> changed:(unit -> unit)
   -> Gpuio.Window.Close_decision.t Bonsai.Effect.t
 
-val keep_open : t -> unit Bonsai.Effect.t
-val confirm_quit : t -> unit Bonsai.Effect.t
+val keep_open : t -> review -> unit Bonsai.Effect.t
+
+(** Dispatch [commit] at most once for the current window review. The reviewed
+    window and admission guard must still be current at Allow. Refresh creates
+    a new review after a failure. Old actions cannot use the new review. *)
+val confirm_quit
+  :  t
+  -> review
+  -> commit:
+       (still_current:(unit -> bool) -> (unit -> bool, string) result Bonsai.Effect.t)
+  -> refresh:(unit -> Desktop_quit.review Bonsai.Effect.t)
+  -> unit Bonsai.Effect.t
 
 val close_window
   :  t
