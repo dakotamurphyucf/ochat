@@ -133,7 +133,7 @@ def drive(binary, directory, size, sandbox, endpoint, revisions, next_revision):
         session.dock_quit(Mac, binary, child)
         session.wait(lambda: session.focused(mac, "Keep OChat open", "AXButton"),
                      "ordinary Quit preserves the draft until consent", child)
-        press(mac, child, "Quit OChat")
+        press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)
         if child.wait(timeout=20) != 0:
             raise RuntimeError("The packaged app did not quit cleanly")
     except Exception:

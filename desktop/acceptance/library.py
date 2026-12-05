@@ -627,7 +627,7 @@ def drive(app, out, dimensions, endpoint, arrivals, sandbox, *, lifecycle_only, 
         in_sidebar(mac, child, RENAMED_COLLECTION)
         session.dock_quit(Mac, app, child)
         session.wait(lambda: session.focused(mac, "Keep OChat open", "AXButton")
-                     and session.transcript_contains(mac, "Quit with local work and unsent drafts?"),
+                     and session.transcript_contains(mac, "Quit with local work and unsaved drafts?"),
                      "safe Quit while a different session owns the running turn", child)
         screenshot(mac, run_dir / "background-quit.png", title=session.TITLE)
         press(mac, child, "Keep OChat open")

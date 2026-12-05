@@ -267,6 +267,22 @@ val close_window
   -> Gpuio.Window.Close_reason.t
   -> Gpuio.Window.Close_decision.t Bonsai.Effect.t
 
-val quit_confirmation : t -> (string * string) option
-val keep_open : t -> Workbench.action
-val confirm_quit : t -> Workbench.action
+type quit_actions =
+  | Stop_review
+  | Confirm_quit of Workbench.action
+  | Choose_drafts of
+      { keep : Workbench.action
+      ; discard : Workbench.action
+      }
+
+type quit_confirmation =
+  { key : Gpuio.Key.t
+  ; title : string
+  ; description : string
+  ; error : string option
+  ; working : bool
+  ; keep_open : Workbench.action
+  ; actions : quit_actions
+  }
+
+val quit_confirmation : t -> quit_confirmation option

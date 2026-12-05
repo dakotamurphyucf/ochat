@@ -10,6 +10,7 @@ module Setup = Desktop_setup
 module Route = Workbench.Route
 module Creation = Desktop_setup.Creation
 module Windows = Desktop_windows
+module Quit = Desktop_quit
 module Conversation = Desktop_conversation
 module Drafts = Desktop_drafts
 module Pool = Desktop_session_pool
@@ -93,6 +94,7 @@ type t =
   ; mutable active : Conversation.t option
   ; provider_receipts : Provider_receipts.t
   ; drafts : Drafts.t
+  ; draft_checkpoint : Desktop_draft_checkpoint.t
   ; studio : Desktop_studio.t
   ; windows : Windows.t
   ; mutable route : Workbench.Route.t
@@ -113,6 +115,7 @@ let create ~env ~app ~local_startup =
   let library = Library_browser.create () in
   let owned = Pool.create ~capacity:Drafts.capacity in
   let drafts = Drafts.create () in
+  let draft_checkpoint = Desktop_draft_checkpoint.create ~env ~home in
   let library_hosts = Library_hosts.create ~env () in
   let borrowed = Borrowed.create ~env ~scope:(App.scope app) ~pool:owned ~drafts in
   let rec t =
@@ -189,7 +192,8 @@ let create ~env ~app ~local_startup =
     ; active = None
     ; provider_receipts = Provider_receipts.create ()
     ; drafts
-    ; studio = Desktop_studio.create app ~env
+    ; draft_checkpoint
+    ; studio = Desktop_studio.create app ~draft_checkpoint ~env
     ; windows = Windows.create ()
     ; route
     ; route_epoch = Pool.Selection.create ()
@@ -1499,6 +1503,7 @@ let visit_studio t route =
         let host = destination.Borrowed.host in
         Desktop_studio.Endpoint.create
           ~borrowed:true
+          ~draft_profile:(Borrowed_host.profile host)
           ~name:(Borrowed_host.Profile.name (Borrowed_host.profile host))
           (Borrowed_host.runtime host)
           ~current:(fun () ->
@@ -3523,82 +3528,165 @@ let has_unresolved_operator_request t =
   || Pool.exists_any t.owned ~f:Conversation.has_unresolved_operator_request
 ;;
 
-let quit_confirmation t =
-  if Windows.confirming_quit t.windows
-  then (
-    let check_request =
-      "Keep OChat open to check it if the original runtime and approval are available."
-    in
-    let title, detail =
-      match
-        ( has_owned_work t
-        , Drafts.has_unsent t.drafts
-          || Desktop_studio.Documents.has_dirty (Desktop_studio.documents t.studio)
-          || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio) )
-      with
-      | true, true ->
-        ( "Quit with local work and unsent drafts?"
-        , "Quitting ends the runtime owned by this Mac app. Local work can be \
-           interrupted, and unsent drafts will be discarded." )
-      | true, false ->
-        let title =
-          if Pool.exists t.owned ~origin:local_origin ~f:Conversation.has_active_turn
-          then "Quit while a local turn is running?"
-          else "Quit while local work is unresolved?"
-        in
-        ( title
-        , "Quitting ends the runtime owned by this Mac app. Local work can be \
-           interrupted." )
-      | false, true when has_unresolved_operator_request t ->
-        ( "Quit with an unresolved session request and unsent drafts?"
-        , "Quitting discards this app's request record and unsent drafts. "
-          ^ check_request )
-      | false, false when has_unresolved_operator_request t ->
-        ( "Quit with an unresolved session request?"
-        , "Quitting discards this app's request record. " ^ check_request )
-      | false, true ->
-        ( "Quit with unsent drafts?"
-        , "Quitting discards unsent drafts. Keep OChat open to return to them." )
-      | false, false when Library_organizer.in_flight (organizer t) ->
-        ( "Quit with an unresolved Library change?"
-        , "After quitting, this window cannot check the original change receipt." )
-      | false, false -> "Quit OChat?", "Your local session work has finished."
-    in
-    Some (title, detail))
-  else None
+let quit_consequences t =
+  { Quit.Consequences.local_work = has_owned_work t
+  ; local_turn = Pool.exists t.owned ~origin:local_origin ~f:Conversation.has_active_turn
+  ; session_request = has_unresolved_operator_request t
+  ; library_change = Library_organizer.in_flight (organizer t)
+  }
 ;;
 
-let keep_open t = Windows.keep_open t.windows
-let confirm_quit t = Windows.confirm_quit t.windows
+module Studio_drafts = Desktop_studio.Documents.Draft_review
+
+let inspect_quit t =
+  let open Effect.Let_syntax in
+  let%bind conversation = Quit.prepare_conversation (mounted t) in
+  match conversation with
+  | Error message -> Effect.return (Error message)
+  | Ok () -> Studio_drafts.prepare (Desktop_studio.documents t.studio) ~keep:false
+;;
+
+let has_quit_drafts t documents =
+  Drafts.has_unsent t.drafts
+  || List.exists (Studio_drafts.entries documents) ~f:Studio_drafts.dirty
+  || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)
+;;
+
+let quit_requires_review t =
+  let open Effect.Let_syntax in
+  let%map inspected = inspect_quit t in
+  match inspected with
+  | Error _ -> true
+  | Ok documents ->
+    has_quit_drafts t documents || not (Quit.Consequences.empty (quit_consequences t))
+;;
+
+let prepare_quit t =
+  let open Effect.Let_syntax in
+  let route = Pool.Selection.capture t.route_epoch in
+  let%bind inspected = inspect_quit t in
+  let%map drafts =
+    match inspected with
+    | Error message -> Effect.return (Quit.Unavailable message)
+    | Ok documents when has_quit_drafts t documents ->
+      let mount = mounted t in
+      Quit.review_drafts
+        t.draft_checkpoint
+        ~scope:(App.scope t.app)
+        ~documents
+        ~drafts:t.drafts
+        ~studio:t.studio
+        ~still_current:(fun () ->
+          Pool.Selection.is_current t.route_epoch route
+          && Option.equal phys_equal mount (mounted t))
+    | Ok _ -> Effect.return Quit.No_drafts
+  in
+  { Quit.consequences = quit_consequences t; drafts }
+;;
+
+let confirm_quit t review details choice =
+  Windows.confirm_quit
+    t.windows
+    review
+    ~refresh:(fun () -> prepare_quit t)
+    ~commit:(fun ~still_current ->
+      let still_current () =
+        still_current ()
+        && Quit.Consequences.covers
+             details.Quit.consequences
+             ~current:(quit_consequences t)
+      in
+      let open Effect.Let_syntax in
+      let%bind () = Quit.flush_route t.route_writer ~scope:(App.scope t.app) in
+      if not (still_current ())
+      then Effect.return (Error Quit.draft_changed)
+      else (
+        match choice with
+        | Some (store_review, choice) ->
+          Quit.commit_drafts
+            t.draft_checkpoint
+            ~review:store_review
+            ~scope:(App.scope t.app)
+            ~drafts:t.drafts
+            ~studio:t.studio
+            ~mounted:(fun () -> mounted t)
+            choice
+            ~still_current
+        | None ->
+          let%map inspected = inspect_quit t in
+          Result.bind inspected ~f:(fun documents ->
+            let current () =
+              still_current ()
+              && Studio_drafts.still_current documents
+              && not (has_quit_drafts t documents)
+            in
+            if current () then Ok current else Error Quit.draft_changed)))
+;;
+
+type quit_actions =
+  | Stop_review
+  | Confirm_quit of Workbench.action
+  | Choose_drafts of
+      { keep : Workbench.action
+      ; discard : Workbench.action
+      }
+
+type quit_confirmation =
+  { key : Gpuio.Key.t
+  ; title : string
+  ; description : string
+  ; error : string option
+  ; working : bool
+  ; keep_open : Workbench.action
+  ; actions : quit_actions
+  }
+
+let quit_confirmation t =
+  Option.map (Windows.review t.windows) ~f:(fun (review, details, status) ->
+    let title, description = Quit.describe details in
+    let error, working =
+      match status with
+      | Ready error ->
+        let unavailable =
+          match details.drafts with
+          | Unavailable message -> Some message
+          | No_drafts | Drafts _ -> None
+        in
+        Option.first_some unavailable error, false
+      | Working -> None, true
+    in
+    let confirm choice = confirm_quit t review details choice in
+    let actions =
+      match details.drafts with
+      | Unavailable _ -> Stop_review
+      | Drafts store_review ->
+        Choose_drafts
+          { keep = confirm (Some (store_review, Keep))
+          ; discard = confirm (Some (store_review, Discard))
+          }
+      | No_drafts -> Confirm_quit (confirm None)
+    in
+    { key = Windows.review_key review
+    ; title
+    ; description
+    ; error
+    ; working
+    ; keep_open = Windows.keep_open t.windows review
+    ; actions
+    })
+;;
+
 let close_window t = Windows.close_window t.windows
 
 let request_quit t ~reveal =
-  let open Effect.Let_syntax in
-  let%bind source_drafts =
-    Desktop_studio.Documents.confirm_quit (Desktop_studio.documents t.studio)
-  in
-  let needs_confirmation =
-    has_owned_work t
-    || has_unresolved_operator_request t
-    || Drafts.has_unsent t.drafts
-    || source_drafts
-    || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)
-    || Library_organizer.in_flight (organizer t)
-  in
-  let%bind decision =
-    Windows.request_quit t.windows ~needs_confirmation ~reveal ~changed:(fun () ->
-      publish t)
-  in
-  match decision with
-  | Gpuio.Window.Close_decision.Allow ->
-    Effect.Expert.of_fun ~f:(fun ~callback ->
-      match
-        Scope.start
-          (App.scope t.app)
-          ~f:(fun () -> Route_store.Writer.flush t.route_writer)
-          ~on_result:(fun _ -> Effect.of_thunk (fun () -> callback decision))
-      with
-      | Ok _ -> ()
-      | Error _ -> callback decision)
-  | Keep_open -> Effect.return decision
+  Windows.request_quit
+    t.windows
+    ~reveal
+    ~prepare:(fun () -> quit_requires_review t)
+    ~review:(fun () -> prepare_quit t)
+    ~finish:(fun () ->
+      let open Effect.Let_syntax in
+      let%bind () = Quit.flush_route t.route_writer ~scope:(App.scope t.app) in
+      quit_requires_review t)
+    ~changed:(fun () -> publish t)
 ;;

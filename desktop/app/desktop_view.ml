@@ -14,6 +14,56 @@ let key = Gpuio.Key.of_string_exn
 let style = Gpuio.Style.create_exn
 let ignore_result operation = Effect.map operation ~f:ignore
 
+let quit_sheet (quit : State.quit_confirmation) ~compact =
+  let enabled = not quit.working in
+  let confirm_label, confirm, confirm_enabled, secondary_action =
+    match quit.actions with
+    | Stop_review -> "Quit OChat", Effect.Ignore, false, None
+    | Confirm_quit action -> "Quit OChat", action, enabled, None
+    | Choose_drafts { keep; discard } ->
+      let discard =
+        Desktop_theme.button
+          ~key:(key "discard-drafts-and-quit")
+          ~kind:Danger_button
+          ~label:"Discard drafts and quit"
+          ~on_press:(fun () -> discard)
+          ~compact
+          ~enabled
+          ()
+      in
+      "Keep drafts and quit", keep, enabled, Some discard
+  in
+  let content =
+    Gpuio.View.column
+      ~style:(style [ Gap (px 8.) ])
+      (List.filter_opt
+         [ Option.some_if
+             (not (String.is_empty quit.description))
+             (Desktop_theme.text ~tone:Secondary quit.description)
+         ; Option.map quit.error ~f:(Desktop_theme.text ~tone:Danger)
+         ; Option.some_if
+             quit.working
+             (Desktop_theme.text ~tone:Secondary "Checking drafts before quitting…")
+         ])
+  in
+  Confirmation_sheet.create_with_content
+    ~key:quit.key
+    ~title:quit.title
+    ~width:490.
+    ~content
+    ?secondary_action
+    ~cancel_label:"Keep OChat open"
+    ~cancel_enabled:enabled
+    ~promote_cancel:true
+    ~cancel:(fun () -> quit.keep_open)
+    ~confirm_label
+    ~confirm:(fun () -> confirm)
+    ~confirm_enabled
+    ~destructive:true
+    ~compact
+    ()
+;;
+
 let name_field state window changes graph =
   let config =
     Text.Config.create
@@ -843,22 +893,7 @@ let component t ~env ~app ~resources ~window ~width ~height graph =
     fun ~layout ~resources ->
       let compact = Workbench.Layout.compact layout in
       match State.quit_confirmation t, State.form t with
-      | Some (title, description), _ ->
-        Some
-          (Confirmation_sheet.create_with_content
-             ~key:(key "quit-owned-runtime")
-             ~title
-             ~width:490.
-             ~content:(Desktop_theme.text ~tone:Secondary description)
-             ~cancel_label:"Keep OChat open"
-             ~promote_cancel:true
-             ~cancel:(fun () -> State.keep_open t)
-             ~confirm_label:"Quit OChat"
-             ~confirm:(fun () -> State.confirm_quit t)
-             ~confirm_enabled:true
-             ~destructive:true
-             ~compact
-             ())
+      | Some quit, _ -> Some (quit_sheet quit ~compact)
       | None, Some form ->
         let fields = State.form_fields t form in
         let submission = Desktop_setup.submission form in

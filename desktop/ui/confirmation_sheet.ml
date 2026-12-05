@@ -53,6 +53,7 @@ let create_with_content
       ~content
       ?secondary_action
       ?(cancel_label = "Cancel")
+      ?(cancel_enabled = true)
       ?(promote_cancel = false)
       ?(focus_cancel = false)
       ~cancel
@@ -265,6 +266,32 @@ let create_with_content
       Some (Button.Config.create ~focus:(Focusable order) ()))
     else None
   in
+  let actions =
+    [ View.button
+        ~key:(Key.of_string_exn "cancel")
+        ~style:
+          (Desktop_theme.button_style
+             ~kind:(if promote_cancel then Primary_button else Default)
+             ~compact)
+        ?config:cancel_config
+        ~disabled:(not cancel_enabled)
+        ~on_click:cancel
+        cancel_label
+    ; Desktop_theme.button
+        ~key:(Key.of_string_exn "confirm")
+        ~kind:
+          (if promote_cancel
+           then Quiet
+           else if destructive
+           then Danger_button
+           else Primary_button)
+        ~label:confirm_label
+        ~on_press:confirm
+        ~compact
+        ~enabled:confirm_enabled
+        ()
+    ]
+  in
   let footer =
     View.row
       ~style:
@@ -279,37 +306,20 @@ let create_with_content
             ; Padding_right inset
             ]
             @ keep_visible
-            @ (if host_access || fixed_actions || compact_decision
+            @ (if
+                 host_access
+                 || fixed_actions
+                 || compact_decision
+                 || (promote_cancel && Option.is_some secondary_action)
                then [ Style.Property.Wrap Wrap ]
                else [])
             @
             if host_access || promote_cancel || Option.is_some removal_header
             then []
             else [ Border_top_width 1.; Border_color Desktop_theme.line ]))
-      (Option.to_list secondary_action
-       @ [ View.button
-             ~key:(Key.of_string_exn "cancel")
-             ~style:
-               (Desktop_theme.button_style
-                  ~kind:(if promote_cancel then Primary_button else Default)
-                  ~compact)
-             ?config:cancel_config
-             ~on_click:cancel
-             cancel_label
-         ; Desktop_theme.button
-             ~key:(Key.of_string_exn "confirm")
-             ~kind:
-               (if promote_cancel
-                then Quiet
-                else if destructive
-                then Danger_button
-                else Primary_button)
-             ~label:confirm_label
-             ~on_press:confirm
-             ~compact
-             ~enabled:confirm_enabled
-             ()
-         ])
+      (if promote_cancel
+       then actions @ Option.to_list secondary_action
+       else Option.to_list secondary_action @ actions)
   in
   let backdrop = Color.rgba ~red:11 ~green:12 ~blue:22 ~alpha:150 |> Or_error.ok_exn in
   let content_style =

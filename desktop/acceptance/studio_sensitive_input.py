@@ -429,8 +429,8 @@ def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, quit_k
                 quit_key(mac, child)
             deadline = monotonic() + 8
             while child.poll() is None:
-                if session.enabled_button(mac, "Quit OChat"):
-                    library.press(mac, child, "Quit OChat")
+                if label := session.quit_without_keeping_button(mac):
+                    library.press(mac, child, label)
                     break
                 if monotonic() >= deadline:
                     raise RuntimeError("Disposable input app did not acknowledge Quit.")

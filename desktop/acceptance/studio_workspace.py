@@ -404,7 +404,7 @@ def drive(binary, output, dimensions, endpoint, arrivals, named):
         assert (workspace / "review.chatmd").read_text() == DEFINITION
         panel_key(mac, 12, COMMAND)
         wait(lambda: session.enabled_button(mac, "Keep OChat open"), "safe application Quit", child)
-        library.press(mac, child, "Quit OChat")
+        library.press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)
         assert child.wait(timeout=20) == 0
         assert arrivals.empty(), "Opening a working copy unexpectedly called a provider"
         return {"requested": dimensions, "actual": measured, "sources": 3,

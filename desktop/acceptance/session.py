@@ -155,6 +155,15 @@ def enabled_button(mac, label):
     return False
 
 
+DISCARD_DRAFTS_AND_QUIT = "Discard drafts and quit"
+
+
+def quit_without_keeping_button(mac):
+    """Only for disposable fixtures that may offer either Quit review."""
+    return next((label for label in (DISCARD_DRAFTS_AND_QUIT, "Quit OChat")
+                 if enabled_button(mac, label)), None)
+
+
 def await_request(arrivals, child):
     def take():
         try:
@@ -589,10 +598,12 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
              "safe initial quit focus on a real reopened workbench", child)
-        wait(lambda: transcript_contains(mac, "Quit with local work and unsent drafts?"),
+        wait(lambda: transcript_contains(mac, "Quit with local work and unsaved drafts?"),
              "the contextual question for work and an unsent draft", child)
-        wait(lambda: transcript_contains(mac, "Local work can be interrupted, and unsent drafts will be discarded"),
-             "both real quit consequences", child)
+        wait(lambda: transcript_contains(mac, "Local work can be interrupted.")
+             and enabled_button(mac, "Keep drafts and quit")
+             and enabled_button(mac, DISCARD_DRAFTS_AND_QUIT),
+             "the local runtime consequence and both explicit draft choices", child)
         screenshot(mac, run_dir / "quit-owned-work.png", title=TITLE)
         mac.close(TITLE)
         wait(lambda: not mac.has_window(TITLE), "close-box denial to retire only the window", child)
@@ -638,8 +649,10 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
              "safe quit focus with a background draft and no active operation", child)
-        wait(lambda: transcript_contains(mac, "Quitting discards unsent drafts. Keep OChat open to return to them."),
-             "draft-only quit copy", child)
+        wait(lambda: transcript_contains(mac, "Keep saves unsent messages and unsaved file edits on this Mac.")
+             and enabled_button(mac, "Keep drafts and quit")
+             and enabled_button(mac, DISCARD_DRAFTS_AND_QUIT),
+             "draft-only review and explicit draft choices", child)
         screenshot(mac, run_dir / "quit-unsent-draft.png", title=TITLE)
         mac.press(TITLE, "Keep OChat open")
         wait(lambda: not find(mac, "Keep OChat open"), "draft-only quit denial", child)
@@ -648,7 +661,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
              "returning to the untouched background draft", child)
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"), "repeat draft-only quit", child)
-        mac.press(TITLE, "Quit OChat")
+        mac.press(TITLE, DISCARD_DRAFTS_AND_QUIT)
         if child.wait(timeout=20) != 0:
             raise RuntimeError("Embedded host did not close cleanly")
     finally:
@@ -700,7 +713,9 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         if not pressure:
             wait(lambda: transcript_contains(mac, "Quitting ends the runtime owned by this Mac app"),
                  "quit copy for active work with an empty draft store", restored)
-        mac.press(TITLE, "Quit OChat")
+        quit_label = (wait(lambda: quit_without_keeping_button(mac), "the explicit Quit action", restored)
+                      if pressure else "Quit OChat")
+        mac.press(TITLE, quit_label)
         if restored.wait(timeout=20) != 0:
             raise RuntimeError("The reattached Embedded host did not close cleanly")
         active_at_quit.perform(None)

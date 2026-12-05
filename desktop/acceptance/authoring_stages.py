@@ -910,8 +910,8 @@ def quit_confirmed(mac, child, output):
 
     assert session.field_equals(mac, "Message", "AXTextArea", DRAFT)
     session.dock_quit(Mac, Path(child.args[0]), child)
-    wait(lambda: session.transcript_contains(mac, "Quit with unsent drafts?")
+    wait(lambda: session.transcript_contains(mac, "Quit with unsaved drafts?")
          and session.focused(mac, "Keep OChat open", "AXButton"),
          "the fixture-owned quit review and safe focus", child)
     screenshot(mac, output / "quit-draft-review.png", title=TITLE)
-    library.press(mac, child, "Quit OChat")
+    library.press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)

@@ -84,8 +84,8 @@ def quit_fixture(mac, child):
     panel_key(mac, KEY_Q, COMMAND)
     deadline = monotonic() + 10
     while child.poll() is None:
-        if session.enabled_button(mac, "Quit OChat"):
-            library.press(mac, child, "Quit OChat")
+        if label := session.quit_without_keeping_button(mac):
+            library.press(mac, child, label)
             break
         if monotonic() >= deadline:
             raise TimeoutError("Studio neither exited nor offered its Quit review")
