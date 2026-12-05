@@ -48,6 +48,13 @@ def open_local(mac, child, directory):
     )
 
 
+def expect_cold_draft_shell(mac, child):
+    wait(lambda: find(mac, "Studio", "AXHeading")
+         and session.enabled_button(mac, "Browse source roots"),
+         "the cold Studio shell before authorizing its folder", child)
+    assert not find(mac, studio.EDITOR, studio.ROLE), "Cold Studio showed a source before folder selection"
+
+
 def open_file(mac, child, name, *, narrow):
     studio.reopen_explorer(mac, child, compact=narrow)
     library.press(mac, child, f"Open {name}")
@@ -536,9 +543,7 @@ def drive_draft_quit(binary, path, dimensions, denied):
                 review(mac, child)
                 library.press(mac, child, "Keep drafts and quit")
             else:
-                wait(lambda: find(mac, "Studio", "AXStaticText"),
-                     "the cold Studio shell before authorizing its folder", child)
-                assert not find(mac, studio.EDITOR, studio.ROLE), "Cold Studio showed a source before folder selection"
+                expect_cold_draft_shell(mac, child)
                 open_working_copy(mac, child)
                 if phase == retire:
                     if not compact:

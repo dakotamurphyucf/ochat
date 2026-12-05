@@ -260,8 +260,7 @@ def drive(binary, path, candidate, scripts):
         assert profile_identity(home, server, stable_endpoint) == approval
 
     def cold_shell(mac, child):
-        wait(lambda: find(mac, "Studio", "AXStaticText"), "cold Studio before folder admission", child)
-        assert not find(mac, studio.EDITOR, studio.ROLE)
+        files.expect_cold_draft_shell(mac, child)
         assert not session.transcript_contains(mac, DRAFT_MARKER)
 
     try:
