@@ -51,6 +51,10 @@ val read : candidate -> current:(unit -> bool) -> (Studio_draft_record.t, string
     Discard. Reading, opening and hiding never retire an earlier checkpoint. *)
 val retire : candidate -> current:(unit -> bool) -> (unit, string) result
 
+(** Advance the review generation after discarding a live copy which was never
+    eligible for Keep, without deleting another authority's stored drafts. *)
+val discard_unrecorded : t -> (Checkpoint.change list, string) result
+
 val prepare_changes
   :  t
   -> origin:origin

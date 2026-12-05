@@ -91,16 +91,18 @@ let draft_copies t ~readmit =
   List.map t.local_copies ~f:(fun copy ->
     let origin ~action (members : Recovery.member list) =
       match copy.draft_origin, action with
-      | Some Local, _ -> Ok Recovery.Local
-      | Some (Named named), `Discard -> Ok (Recovery.Named named)
+      | Some Local, _ -> Ok (Some Recovery.Local)
+      | Some (Named named), `Discard -> Ok (Some (Recovery.Named named))
       | Some (Named named), `Keep ->
         let open Result.Let_syntax in
         let%bind authority = readmit named in
         let%map () =
           authority.recheck (List.map members ~f:(fun member -> member.path))
         in
-        Recovery.Named named
-      | None, _ -> Error "The original Studio runtime cannot verify this working copy."
+        Some (Recovery.Named named)
+      | None, `Discard -> Ok None
+      | None, `Keep ->
+        Error "The original Studio runtime cannot verify this working copy."
     in
     ({ id = copy.id; files = Studio_local_copy.files copy.folder; origin }
      : Studio_draft_quit.copy))

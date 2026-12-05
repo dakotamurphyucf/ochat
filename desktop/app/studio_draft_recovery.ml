@@ -307,6 +307,13 @@ let retire saved ~current =
       Error "A newer retained Studio draft is available. Open the working copy again.")
 ;;
 
+let discard_unrecorded (t : t) =
+  match t.manifest with
+  | None ->
+    Ok [ Checkpoint.Discard { key = manifest_key t.directory; previous = t.previous } ]
+  | Some _ -> Error unavailable
+;;
+
 let prepare_changes (t : t) ~origin ~initial request =
   let open Result.Let_syntax in
   let old =
