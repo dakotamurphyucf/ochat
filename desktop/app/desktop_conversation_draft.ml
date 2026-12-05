@@ -4,51 +4,73 @@ module J = P.Json_codec
 module Document = Document_schema.Document
 module Selection = Gpuio.Text_input.Selection
 module Checkpoint = Desktop_draft_checkpoint
+module Entry = Desktop_drafts.Entry
 
 let invalid () = P.Error.invalid_request "Invalid private Conversation draft."
 
 module Bookmark = struct
-  type t =
-    { anchor : P.History.Window_request.anchor
-    ; offset : float
-    }
+  type t = Entry.bookmark
 
-  let create (anchor : P.History.Window_request.anchor) ~offset =
+  let create ?trailing (anchor : P.History.Window_request.anchor) ~offset =
     Option.some_if
       (anchor.generation >= 0
        && Float.is_finite offset
-       && Float.(offset >= 0. && offset <= 1_000_000.))
-      { anchor; offset }
+       && Float.(offset >= 0. && offset <= 1_000_000.)
+       && Option.for_all trailing ~f:(fun (last : P.History.Window_request.anchor) ->
+         Int.equal last.generation anchor.generation
+         && not (P.History.Id.equal last.id anchor.id)))
+      { Entry.anchor; offset; trailing }
   ;;
 
-  let anchor t = t.anchor
-  let offset t = t.offset
+  let anchor (t : t) = t.anchor
+  let offset (t : t) = t.offset
 
-  let to_json t =
+  let occurrence (anchor : P.History.Window_request.anchor) =
+    [ "id", P.History.Id.to_json anchor.id
+    ; "revision", P.History.Content_revision.to_json anchor.content_revision
+    ]
+  ;;
+
+  let to_json (t : t) =
     `Object
-      [ "id", P.History.Id.to_json t.anchor.id
-      ; "revision", P.History.Content_revision.to_json t.anchor.content_revision
-      ; "generation", `Number (Int.to_string t.anchor.generation)
-      ; "offset", `String (Float.to_string t.offset)
-      ]
+      (occurrence t.anchor
+       @ [ "generation", `Number (Int.to_string t.anchor.generation)
+         ; "offset", `String (Float.to_string t.offset)
+         ]
+       @ Option.value_map t.trailing ~default:[] ~f:(fun last ->
+         [ "trailing", `Object (occurrence last) ]))
+  ;;
+
+  let parse_occurrence fields ~generation =
+    let open Result.Let_syntax in
+    let%bind id = J.required_as fields "id" P.History.Id.of_json in
+    let%map content_revision =
+      J.required_as fields "revision" P.History.Content_revision.of_json
+    in
+    { P.History.Window_request.id; content_revision; generation }
   ;;
 
   let of_json json =
     let open Result.Let_syntax in
     let%bind fields = J.fields json in
     let%bind () =
-      J.check_allowed_fields fields ~allowed:[ "id"; "revision"; "generation"; "offset" ]
-    in
-    let%bind id = J.required_as fields "id" P.History.Id.of_json in
-    let%bind content_revision =
-      J.required_as fields "revision" P.History.Content_revision.of_json
+      J.check_allowed_fields
+        fields
+        ~allowed:[ "id"; "revision"; "generation"; "offset"; "trailing" ]
     in
     let%bind generation =
       J.required_as fields "generation" (J.bounded_int ~min:0 ~max:Int.max_value)
     in
     let%bind offset = J.required_as fields "offset" J.string in
+    let%bind anchor = parse_occurrence fields ~generation in
+    let%bind trailing =
+      J.optional_as fields "trailing" (fun json ->
+        let%bind fields = J.fields json in
+        let%bind () = J.check_allowed_fields fields ~allowed:[ "id"; "revision" ] in
+        parse_occurrence fields ~generation)
+    in
     Option.try_with (fun () -> Float.of_string offset)
-    |> Option.bind ~f:(fun offset -> create { id; content_revision; generation } ~offset)
+    |> Option.bind ~f:(fun offset -> create ?trailing anchor ~offset)
     |> Result.of_option ~error:(invalid ())
   ;;
 end
@@ -139,8 +161,6 @@ let key session =
     Checkpoint.Key.conversation ~identity:(Bytes.to_string bytes))
   |> Result.map_error ~f:(fun _ -> invalid ())
 ;;
-
-module Entry = Desktop_drafts.Entry
 
 let unavailable = "Conversation drafts could not be verified. OChat is still open."
 let composing = "Finish composing your message before quitting."
@@ -261,8 +281,10 @@ let plan_quit drafts store ~keep =
                      Entry.selection entry |> Result.of_option ~error:unavailable
                    in
                    let bookmark =
-                     Option.bind (Entry.bookmark entry) ~f:(fun (anchor, offset) ->
-                       Bookmark.create anchor ~offset)
+                     Option.bind
+                       (Entry.bookmark entry)
+                       ~f:(fun { anchor; offset; trailing } ->
+                         Bookmark.create ?trailing anchor ~offset)
                    in
                    let%map contents =
                      Payload.create ~text ~selection ~bookmark

@@ -117,6 +117,11 @@ let reveal_latest t row =
   issue t ~latest:None ~earlier:None ~reveal:(Some (Live_tail, row, None))
 ;;
 
+let restore_latest t id ~offset =
+  let row = Key.of_string_exn (Transcript_view.history_key id) in
+  issue t ~latest:None ~earlier:None ~reveal:(Some (Live_tail, row, Some offset))
+;;
+
 let is_open t row = List.mem t.expanded row ~equal:String.equal
 
 let toggle t row =

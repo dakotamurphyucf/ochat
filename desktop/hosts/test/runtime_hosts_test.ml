@@ -1320,7 +1320,7 @@ let serve_recovery_chooser env root =
   serve_conversation ~configure env root
 ;;
 
-let serve_input_workflow env root =
+let serve_input_workflow ?(cold_reading = false) env root =
   let profile : Agent_server.Config.Permission_profile.t =
     { id = "native-input.permission"
     ; tool_default = Ask
@@ -1346,7 +1346,22 @@ let serve_input_workflow env root =
           Some marker)
         else None)
   in
-  serve_conversation ~profile ~prompt_source ~tool_approval env root
+  let module Witness = Runtime_command_center_fixture in
+  let witness = Witness.create ~root:Eio.Path.(Eio.Stdenv.fs env / root) in
+  serve_conversation
+    ~profile
+    ~prompt_source
+    ~tool_approval
+    ~history_receipts:(fun operation ->
+      if cold_reading && Int.equal operation 4
+      then
+        List.init 32 ~f:(fun index -> sprintf "Cold reading receipt %02d." (index + 1))
+        @ [ "Borrowed host completed operation 4." ]
+      else [])
+    ~before_listening:(fun ~sw:_ -> Witness.observe witness)
+    ~control:(Witness.control witness)
+    env
+    root
 ;;
 
 let serve_managed_runs env root =
@@ -1545,6 +1560,8 @@ let () =
       serve_recovery_chooser env root
     | [ _; "--serve-input-workflow"; root ] when Filename.is_absolute root ->
       serve_input_workflow env root
+    | [ _; "--serve-input-workflow"; root; "--cold-reading" ]
+      when Filename.is_absolute root -> serve_input_workflow ~cold_reading:true env root
     | [ _; "--serve-goals"; root; definition ]
       when Filename.is_absolute root && Filename.is_absolute definition ->
       let prompt_source = Eio.Path.load Eio.Path.(Eio.Stdenv.fs env / definition) in

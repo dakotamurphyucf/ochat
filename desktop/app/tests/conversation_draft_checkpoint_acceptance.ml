@@ -25,7 +25,8 @@ let bookmark =
 ;;
 
 let payload () =
-  let saved = Draft.Bookmark.create bookmark ~offset:29.25 in
+  let trailing = { bookmark with id = P.History.Id.of_string "4:test:8" |> ok } in
+  let saved = Draft.Bookmark.create ~trailing bookmark ~offset:29.25 in
   let expected = Draft.Payload.create ~text ~selection:directed ~bookmark:saved |> ok in
   let bytes = Draft.Payload.encode expected |> ok in
   let actual = Draft.Payload.decode bytes |> ok in
@@ -38,6 +39,10 @@ let payload () =
     P.History.Content_revision.equal bookmark.content_revision anchor.content_revision);
   assert (Int.equal bookmark.generation anchor.generation);
   assert (Float.equal 29.25 (Draft.Bookmark.offset restored));
+  assert (
+    Option.exists restored.trailing ~f:(fun after ->
+      P.History.Id.equal trailing.id after.id));
+  assert (Option.is_none (Draft.Bookmark.create ~trailing:bookmark bookmark ~offset:29.25));
   let split = selection ~anchor:6 ~head:2 in
   assert (Result.is_error (Draft.Payload.create ~text ~selection:split ~bookmark:None));
   assert (Result.is_error (Draft.Payload.decode (bytes ^ "\000")));
@@ -154,7 +159,7 @@ let run env home =
   List.iter [ a_entry; b_entry; n_entry ] ~f:(fun entry ->
     Entry.set_checkpoint entry (Known None);
     Entry.update entry (snapshot 1L directed);
-    Entry.set_bookmark entry (Some (bookmark, 29.25)));
+    Entry.set_bookmark entry (Draft.Bookmark.create bookmark ~offset:29.25));
   assert (Option.is_none (Store.observe (store ()) a |> ok));
   let captured = Draft.plan_quit drafts (store ()) ~keep:true |> ok in
   assert (Draft.still_current captured ());
@@ -213,15 +218,11 @@ let run env home =
   absent (embedded first ~generation:5 ~principal) embedded_origin;
   absent (embedded first ~generation:4 ~principal:other) embedded_origin;
   let restore entry payload =
-    let restored_bookmark =
-      Option.map (Draft.Payload.bookmark payload) ~f:(fun bookmark ->
-        Draft.Bookmark.anchor bookmark, Draft.Bookmark.offset bookmark)
-    in
     Entry.restore
       entry
       ~text:(Draft.Payload.text payload)
       ~selection:(Draft.Payload.selection payload)
-      ~bookmark:restored_bookmark;
+      ~bookmark:(Draft.Payload.bookmark payload);
     assert (Entry.restored entry)
   in
   let recovered key origin =

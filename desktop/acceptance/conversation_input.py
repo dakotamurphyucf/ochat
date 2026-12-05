@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from time import monotonic, sleep
 import traceback
 
 import runtime_hosts
@@ -27,6 +28,8 @@ EDITED = "Review the previews from cafés 🧪.\nThen verify the exact receipt."
 CORRECTED = "Review the published previews from cafés 🧪.\nUse the corrected source."
 REMOVED = "Remove this queued instruction before admission."
 DRAFT = "Keep this unsent composer text."
+CONTINUED = "Borrowed host completed operation 4."
+READING_MARKERS = ("Cold reading receipt 04.", "Cold reading receipt 05.")
 
 
 def parse_host_timestamp(value):
@@ -74,7 +77,7 @@ def reselect(mac, child):
                  "same approved session restores only its own composer draft", child)
 
 
-def qualify_adopted_history(mac, child, daemon_dir, capture):
+def qualify_adopted_history(mac, child, daemon_dir, capture, *, cold_reading=False):
     from library import press
 
     wait = session.wait
@@ -85,7 +88,6 @@ def qualify_adopted_history(mac, child, daemon_dir, capture):
     prefix_reply = "Borrowed host completed operation 2."
     suffix_reply = "Borrowed host completed operation 3."
     continuation = "Continue saved history"
-    continue_reply = "Borrowed host completed operation 4."
 
     def contains(text):
         return session.transcript_contains(mac, text)
@@ -135,8 +137,14 @@ def qualify_adopted_history(mac, child, daemon_dir, capture):
     wait(lambda: session.enabled_button(mac, "Send")
          and (daemon_dir / "provider-request-4").is_file(),
          "explicit continuation settles and the composer returns to Send", child)
-    reveal(lambda: contains(continue_reply), "the separate continuation's saved reply", -1)
+    reveal(lambda: contains(CONTINUED), "the separate continuation's saved reply", -1)
     capture("adopted-history-continued")
+    if cold_reading:
+        session.scroll_to_history_controls(mac, child, "Load older history")
+        assert not contains(READING_MARKERS[0]), "The earlier marker was in the bounded live tail"
+        press(mac, child, "Load older history")
+        wait(lambda: session.enabled_button(mac, "Jump to latest"),
+             "the verified independent earlier history page", child)
     reveal(corrected_history, "continued transcript keeps the correction and private draft", 1)
     after = provider_requests(daemon_dir)
     continued = after.pop("provider-request-4")
@@ -146,6 +154,68 @@ def qualify_adopted_history(mac, child, daemon_dir, capture):
     return {"adoptedProviderRequest": 3, "providerCallsDuringSaveAndReselect": 0,
             "continuationProviderRequest": 4, "exactCanonicalPrefixAndCorrection": True,
             "retiredSuffixAbsent": True, "privateDraftAcrossReselectAndContinue": True}
+
+
+def earlier_reading_position(mac, child, expected=None):
+    from test_gallery import element_rect
+
+    def measure():
+        with session.retained(mac, mac.find(TITLE, "", "AXList")) as timeline:
+            if not timeline:
+                return None
+            x, y, width, height = element_rect(mac, timeline)
+        offsets = []
+        for label in READING_MARKERS:
+            with session.retained(mac, mac.find(TITLE, label, "AXStaticText")) as marker:
+                if not marker:
+                    return None
+                left, top, w, h = element_rect(mac, marker)
+            if not (w > 0 and h > 0 and x <= left < x + width
+                    and y + 16 <= top < top + h <= y + height - 16):
+                return None
+            offsets.append(round(top - y, 2))
+        return offsets
+
+    if expected is None:
+        with session.retained(mac, mac.wait_find(TITLE, "", "AXList")) as timeline:
+            x, y, width, height = element_rect(mac, timeline)
+        assert width > 0 and height > 0
+        point = (x + width / 2, y + height / 2)
+        for _ in range(12):
+            offsets = measure()
+            if offsets and not session.transcript_contains(mac, "Conversation history"):
+                assert not session.transcript_contains(mac, CONTINUED)
+                return offsets
+            session.scroll_owned(mac, point, -96)
+            sleep(0.08)
+        raise RuntimeError("Could not position two earlier receipts in the scrolled reading area")
+
+    def restored():
+        offsets = measure()
+        return offsets if offsets and all(abs(x - y) <= 5 for x, y in zip(offsets, expected)) else None
+
+    result = session.wait(restored, "the exact earlier receipts at the saved viewport offset", child)
+    assert not session.transcript_contains(mac, CONTINUED), "Restoration returned the latest page"
+    return result
+
+
+def terminal_checkpoint(control, daemon_dir, run_dir, phase):
+    path = daemon_dir / "terminal.json"
+    assert not path.exists()
+    control("read-terminal")
+    deadline = monotonic() + 5
+    while not path.is_file():
+        if monotonic() >= deadline:
+            raise RuntimeError(f"Named terminal read did not finish for {phase}")
+        sleep(0.02)
+    retained = run_dir / f"checkpoint-host-{phase}.json"
+    path.rename(retained)
+    [row] = json.loads(retained.read_text())["sessions"]
+    summary, events = row["session"], row["events"]
+    assert summary["spec"]["display_name"] == NAME
+    assert summary["observed_state"]["type"] == "idle" and "active_operation" not in summary
+    assert {"operation.started", "operation.completed"} <= {event["kind"] for event in events}
+    return summary["id"], summary["generation"], events
 
 
 def qualify_named_header(mac, child, host, capture):
@@ -183,7 +253,8 @@ def qualify_named_header(mac, child, host, capture):
 
 
 def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint, *,
-          cli=None, joined_history=False, header_layout=False, draft_recovery=False):
+          cli=None, joined_history=False, header_layout=False, draft_recovery=False,
+          daemon_control=None):
     from library import choose, in_sidebar, press
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -198,6 +269,7 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
     wait = session.wait
     dimensions = {}
     host = "Command center fixture" if header_layout else HOST
+    cold_reading = draft_recovery and size[0] > 510
 
     def capture(name):
         bounds = window_dimensions(mac)
@@ -341,7 +413,8 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
         capture("adopted")
 
         if joined_history:
-            outcome = {"joinedSavedHistory": qualify_adopted_history(mac, child, daemon_dir, capture)}
+            outcome = {"joinedSavedHistory": qualify_adopted_history(
+                mac, child, daemon_dir, capture, cold_reading=cold_reading)}
         else:
             reselect(mac, child)
             send("Send", EXPIRE)
@@ -364,6 +437,14 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
             from conversation_drafts import round_trip
 
             previous = provider_requests(daemon_dir)
+            reading = {}
+
+            def before_keep(app, process):
+                reading["before"] = earlier_reading_position(app, process)
+                reading["terminal"] = terminal_checkpoint(daemon_control, daemon_dir, run_dir, "before")
+
+            def after_restore(app, process):
+                reading["restored"] = earlier_reading_position(app, process, reading["before"])
 
             def reconnect(app, process):
                 wait(lambda: session.transcript_contains(app, "Previous conversation")
@@ -381,7 +462,16 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
 
             outcome["draftCheckpoint"] = round_trip(
                 binary, run_dir, env, size, sandbox, child, mac, origin="named",
-                reconnect=reconnect, assert_no_send=assert_no_send)
+                reconnect=reconnect, assert_no_send=assert_no_send,
+                before_keep=before_keep if cold_reading else None,
+                after_restore=after_restore if cold_reading else None)
+            if cold_reading:
+                assert terminal_checkpoint(daemon_control, daemon_dir, run_dir, "after") == reading["terminal"], (
+                    "Cold reading recovery changed the original named operation history")
+                outcome["draftCheckpoint"]["readingPlace"] = {
+                    "markers": list(READING_MARKERS), "beforeOffsets": reading["before"],
+                    "restoredOffsets": reading["restored"], "hostOperationsUnchanged": True,
+                }
         else:
             session.dock_quit(Mac, binary, child)
             if joined_history:
@@ -469,13 +559,14 @@ def main():
     cases = []
     for size in sizes:
         daemon_dir = output / f"daemon-{size[0]}x{size[1]}"
-        with (runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-input-workflow") as
-              (daemon_endpoint, _server_id, _shutdown),
+        arguments = ("--cold-reading",) if args.draft_recovery and size[0] > 510 else ()
+        with (runtime_hosts.daemon(fixture, daemon_dir, mode="--serve-input-workflow", arguments=arguments) as
+              (daemon_endpoint, _server_id, control),
               serving() as (provider_endpoint, _arrivals)):
             cases.append(drive(binary, output, size, sandbox, daemon_endpoint,
                                daemon_dir, provider_endpoint, cli=args.embedded_cli,
                                joined_history=args.joined_history, header_layout=args.header_layout,
-                               draft_recovery=args.draft_recovery))
+                               draft_recovery=args.draft_recovery, daemon_control=control))
     write_json(output / "conversation-input.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

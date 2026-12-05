@@ -41,7 +41,8 @@ def confirm(mac, child, binary, label):
 
 
 def round_trip(binary, run_dir, environment, size, sandbox, child, mac, *,
-               origin, reconnect, assert_no_send, clear_restored=False):
+               origin, reconnect, assert_no_send, clear_restored=False,
+               before_keep=None, after_restore=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
     from test_gallery_desktop_macos import panel_key
@@ -59,6 +60,8 @@ def round_trip(binary, run_dir, environment, size, sandbox, child, mac, *,
     with session.retained(mac, mac.wait_find(TITLE, MESSAGE, ROLE)) as editor:
         selection.set(editor, start, length)
         before = selection.expect(editor, SELECTED, start, length)
+    if before_keep:
+        before_keep(mac, child)
     capture("before-keep", mac)
     original_pid = child.pid
     confirm(mac, child, binary, KEEP)
@@ -76,6 +79,8 @@ def round_trip(binary, run_dir, environment, size, sandbox, child, mac, *,
         with session.retained(readmitted, readmitted.wait_find(TITLE, MESSAGE, ROLE)) as editor:
             after = Selection(readmitted).expect(editor, SELECTED, start, length)
         assert after == before
+        if after_restore:
+            after_restore(readmitted, restored)
         assert_no_send()
         capture("restored", readmitted)
         if clear_restored:

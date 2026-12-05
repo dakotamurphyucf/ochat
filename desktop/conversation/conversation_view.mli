@@ -79,6 +79,8 @@ module Reading : sig
   (** Reveal a still offered approval on the current live timeline. *)
   val reveal_latest : t -> Gpuio.Key.t -> unit
 
+  val restore_latest : t -> Agent_protocol.History.Id.t -> offset:float -> unit
+
   (** Reveal an exact history row after the mounted canonical page is verified. *)
   val reveal : t -> Agent_protocol.History.Id.t -> unit
 

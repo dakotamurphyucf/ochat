@@ -28,7 +28,12 @@ end
 
 module Entry = struct
   type edit = unit ref
-  type bookmark = P.History.Window_request.anchor * float
+
+  type bookmark =
+    { anchor : P.History.Window_request.anchor
+    ; offset : float
+    ; trailing : P.History.Window_request.anchor option
+    }
 
   type authority =
     { key : Checkpoint.Key.t
@@ -169,14 +174,19 @@ module Entry = struct
     t.restoration <- Restored
   ;;
 
-  let same_bookmark
-        ((left : P.History.Window_request.anchor), left_offset)
-        ((right : P.History.Window_request.anchor), right_offset)
+  let same_anchor
+        (left : P.History.Window_request.anchor)
+        (right : P.History.Window_request.anchor)
     =
     P.History.Id.equal left.id right.id
     && P.History.Content_revision.equal left.content_revision right.content_revision
     && Int.equal left.generation right.generation
-    && Float.equal left_offset right_offset
+  ;;
+
+  let same_bookmark left right =
+    same_anchor left.anchor right.anchor
+    && Float.equal left.offset right.offset
+    && Option.equal same_anchor left.trailing right.trailing
   ;;
 
   let has_unkept_edit t =

@@ -24,7 +24,11 @@ module Entry : sig
   val update : t -> Gpuio.Text_input.Snapshot.t -> unit
   val clear_if_unchanged : t -> Stamp.t -> unit
 
-  type bookmark = Agent_protocol.History.Window_request.anchor * float
+  type bookmark =
+    { anchor : Agent_protocol.History.Window_request.anchor
+    ; offset : float
+    ; trailing : Agent_protocol.History.Window_request.anchor option
+    }
 
   (** The mounted adapter supplies exact current admission and outgoing-action
       checks. [current] samples known custody without IO. [check] also confirms
