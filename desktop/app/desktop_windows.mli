@@ -31,12 +31,14 @@ val review : t -> (review * Desktop_quit.review * review_status) option
 
 (** Claim the single app Quit decision before any effect is dispatched.
     [finish] flushes ordinary route metadata and rechecks when there is
-    initially nothing to review. *)
+    initially nothing to review. Capture [review] only after revealing the
+    window, so remounts do not predate the reviewed scope. *)
 val request_quit
   :  t
-  -> prepare:(unit -> Desktop_quit.review Bonsai.Effect.t)
+  -> prepare:(unit -> bool Bonsai.Effect.t)
   -> reveal:(unit -> bool Bonsai.Effect.t)
-  -> finish:(unit -> Desktop_quit.review Bonsai.Effect.t)
+  -> review:(unit -> Desktop_quit.review Bonsai.Effect.t)
+  -> finish:(unit -> bool Bonsai.Effect.t)
   -> changed:(unit -> unit)
   -> Gpuio.Window.Close_decision.t Bonsai.Effect.t
 

@@ -19,9 +19,11 @@ module Consequences : sig
   val covers : t -> current:t -> bool
 end
 
+type draft_review
+
 type drafts_review =
   | No_drafts
-  | Drafts of Desktop_draft_checkpoint.review
+  | Drafts of draft_review
   | Unavailable of string
 
 type review =
@@ -29,14 +31,18 @@ type review =
   ; drafts : drafts_review
   }
 
-val needs_confirmation : review -> bool
 val describe : review -> string * string
 val draft_changed : string
 
-(** Capture the exact metadata revision before reviewing either draft owner. *)
+(** Capture the exact store and live owner revisions for the displayed sheet.
+    No draft body is retained in this review. *)
 val review_drafts
   :  Desktop_draft_checkpoint.t
   -> scope:Gpuio_eio.Scope.t
+  -> documents:Desktop_studio.Documents.Draft_review.t
+  -> drafts:Desktop_drafts.t
+  -> studio:Desktop_studio.t
+  -> still_current:(unit -> bool)
   -> drafts_review Bonsai.Effect.t
 
 val prepare_conversation
@@ -44,13 +50,12 @@ val prepare_conversation
   -> (unit, string) result Bonsai.Effect.t
 
 (** Review both native owners and perform one local transaction in the
-    application scope. On uncertainty, reobserve only the affected revisions.
-    The action stays unconfirmed and any explicit retry reviews both owners
-    again. [mounted] exposes the current Conversation view, if there is one.
+    application scope. On error or uncertainty, keep the live drafts and
+    require a freshly observed store and owner review before the next choice. [mounted] exposes the current Conversation view, if there is one.
     On success the returned guard belongs to this exact reviewed decision. *)
 val commit_drafts
   :  Desktop_draft_checkpoint.t
-  -> review:Desktop_draft_checkpoint.review
+  -> review:draft_review
   -> scope:Gpuio_eio.Scope.t
   -> drafts:Desktop_drafts.t
   -> studio:Desktop_studio.t

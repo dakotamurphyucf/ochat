@@ -184,7 +184,7 @@ let confirm_quit t review ~commit ~refresh =
            else settle_quit t Keep_open))
 ;;
 
-let request_quit t ~prepare ~reveal ~finish ~changed =
+let request_quit t ~prepare ~reveal ~review ~finish ~changed =
   Effect.Expert.of_fun ~f:(fun ~callback ->
     match t.quit with
     | Some _ -> callback Keep_open
@@ -192,29 +192,35 @@ let request_quit t ~prepare ~reveal ~finish ~changed =
       let pending = { phase = Deciding; complete = callback; changed } in
       t.quit <- Some pending;
       let open Effect.Let_syntax in
-      let show details =
+      let show () =
         let%bind revealed = reveal () in
-        Effect.of_thunk (fun () ->
-          if current_quit t pending
-          then (
-            match t.window with
-            | Some window when revealed && not (App.Window.is_closed window) ->
-              pending.phase <- Reviewing (make_review window details, None);
-              changed ()
-            | Some _ | None -> settle_quit t Keep_open))
+        match t.window with
+        | Some window when revealed && current_quit t pending ->
+          let%bind details = review () in
+          Effect.of_thunk (fun () ->
+            if current_quit t pending
+            then
+              if is_current t window && not (App.Window.is_closed window)
+              then (
+                pending.phase <- Reviewing (make_review window details, None);
+                changed ())
+              else settle_quit t Keep_open)
+        | Some _ | None ->
+          Effect.of_thunk (fun () ->
+            if current_quit t pending then settle_quit t Keep_open)
       in
       let decide =
-        let%bind details = prepare () in
+        let%bind needed = prepare () in
         if not (current_quit t pending)
         then Effect.Ignore
-        else if Desktop_quit.needs_confirmation details
-        then show details
+        else if needed
+        then show ()
         else (
-          let%bind details = finish () in
+          let%bind needed = finish () in
           if not (current_quit t pending)
           then Effect.Ignore
-          else if Desktop_quit.needs_confirmation details
-          then show details
+          else if needed
+          then show ()
           else
             Effect.of_thunk (fun () -> if current_quit t pending then settle_quit t Allow))
       in

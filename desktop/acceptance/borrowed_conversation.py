@@ -524,7 +524,7 @@ def drive(binary, fixture, output, size, sandbox, daemon_endpoint, daemon_dir, s
         press(mac, child, "Close inspector")
 
         session.dock_quit(Mac, binary, child)
-        wait(lambda: contains(mac, "Quit with unsent drafts?")
+        wait(lambda: contains(mac, "Quit with unsaved drafts?")
              and session.focused(mac, "Keep OChat open", "AXButton"),
              "Quit custody is the previous private draft alone", child)
         press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)

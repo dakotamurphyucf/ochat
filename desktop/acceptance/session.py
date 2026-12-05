@@ -598,7 +598,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
              "safe initial quit focus on a real reopened workbench", child)
-        wait(lambda: transcript_contains(mac, "Quit with local work and unsent drafts?"),
+        wait(lambda: transcript_contains(mac, "Quit with local work and unsaved drafts?"),
              "the contextual question for work and an unsent draft", child)
         wait(lambda: transcript_contains(mac, "Local work can be interrupted.")
              and enabled_button(mac, "Keep drafts and quit")
@@ -649,7 +649,7 @@ def drive(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
              "safe quit focus with a background draft and no active operation", child)
-        wait(lambda: transcript_contains(mac, "Keep stores the unsent drafts on this Mac.")
+        wait(lambda: transcript_contains(mac, "Keep saves unsent messages and unsaved file edits on this Mac.")
              and enabled_button(mac, "Keep drafts and quit")
              and enabled_button(mac, DISCARD_DRAFTS_AND_QUIT),
              "draft-only review and explicit draft choices", child)

@@ -3501,21 +3501,50 @@ let quit_consequences t =
   }
 ;;
 
-let prepare_quit t =
+module Studio_drafts = Desktop_studio.Documents.Draft_review
+
+let inspect_quit t =
   let open Effect.Let_syntax in
   let%bind conversation = Quit.prepare_conversation (mounted t) in
-  let%bind source_drafts =
-    Desktop_studio.Documents.confirm_quit (Desktop_studio.documents t.studio)
-  in
+  match conversation with
+  | Error message -> Effect.return (Error message)
+  | Ok () -> Studio_drafts.prepare (Desktop_studio.documents t.studio) ~keep:false
+;;
+
+let has_quit_drafts t documents =
+  Drafts.has_unsent t.drafts
+  || List.exists (Studio_drafts.entries documents) ~f:Studio_drafts.dirty
+  || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)
+;;
+
+let quit_requires_review t =
+  let open Effect.Let_syntax in
+  let%map inspected = inspect_quit t in
+  match inspected with
+  | Error _ -> true
+  | Ok documents ->
+    has_quit_drafts t documents || not (Quit.Consequences.empty (quit_consequences t))
+;;
+
+let prepare_quit t =
+  let open Effect.Let_syntax in
+  let route = Pool.Selection.capture t.route_epoch in
+  let%bind inspected = inspect_quit t in
   let%map drafts =
-    match conversation with
+    match inspected with
     | Error message -> Effect.return (Quit.Unavailable message)
-    | Ok ()
-      when Drafts.has_unsent t.drafts
-           || source_drafts
-           || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio) ->
-      Quit.review_drafts t.draft_checkpoint ~scope:(App.scope t.app)
-    | Ok () -> Effect.return Quit.No_drafts
+    | Ok documents when has_quit_drafts t documents ->
+      let mount = mounted t in
+      Quit.review_drafts
+        t.draft_checkpoint
+        ~scope:(App.scope t.app)
+        ~documents
+        ~drafts:t.drafts
+        ~studio:t.studio
+        ~still_current:(fun () ->
+          Pool.Selection.is_current t.route_epoch route
+          && Option.equal phys_equal mount (mounted t))
+    | Ok _ -> Effect.return Quit.No_drafts
   in
   { Quit.consequences = quit_consequences t; drafts }
 ;;
@@ -3549,11 +3578,14 @@ let confirm_quit t review details choice =
             choice
             ~still_current
         | None ->
-          let%map current = prepare_quit t in
-          (match current.drafts with
-           | Unavailable message -> Error message
-           | No_drafts when still_current () -> Ok still_current
-           | No_drafts | Drafts _ -> Error Quit.draft_changed)))
+          let%map inspected = inspect_quit t in
+          Result.bind inspected ~f:(fun documents ->
+            let current () =
+              still_current ()
+              && Studio_drafts.still_current documents
+              && not (has_quit_drafts t documents)
+            in
+            if current () then Ok current else Error Quit.draft_changed)))
 ;;
 
 type quit_actions =
@@ -3615,10 +3647,11 @@ let request_quit t ~reveal =
   Windows.request_quit
     t.windows
     ~reveal
-    ~prepare:(fun () -> prepare_quit t)
+    ~prepare:(fun () -> quit_requires_review t)
+    ~review:(fun () -> prepare_quit t)
     ~finish:(fun () ->
       let open Effect.Let_syntax in
       let%bind () = Quit.flush_route t.route_writer ~scope:(App.scope t.app) in
-      prepare_quit t)
+      quit_requires_review t)
     ~changed:(fun () -> publish t)
 ;;

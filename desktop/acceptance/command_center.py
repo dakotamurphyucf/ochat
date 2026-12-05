@@ -224,7 +224,7 @@ def drive(binary, output, provider_endpoint, arrivals, size, sandbox, *, fixture
                 capture("permission-denied")
                 assert arrivals.empty(), "The Embedded provider was unexpectedly invoked"
                 session.dock_quit(Mac, binary, child)
-                wait_for(lambda: contains("Quit with unsent drafts?") and session.focused(mac, "Keep OChat open", "AXButton"),
+                wait_for(lambda: contains("Quit with unsaved drafts?") and session.focused(mac, "Keep OChat open", "AXButton"),
                          "safe default for the remaining isolated draft")
                 press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)
                 assert child.wait(timeout=20) == 0, "The installed command center did not quit normally"

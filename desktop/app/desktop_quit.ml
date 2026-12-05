@@ -25,21 +25,23 @@ module Consequences = struct
   ;;
 end
 
+module Documents = Desktop_studio.Documents.Draft_review
+
+type draft_review =
+  { store : Store.review
+  ; documents : Documents.t
+  ; still_current : unit -> bool
+  }
+
 type drafts_review =
   | No_drafts
-  | Drafts of Store.review
+  | Drafts of draft_review
   | Unavailable of string
 
 type review =
   { consequences : Consequences.t
   ; drafts : drafts_review
   }
-
-let needs_confirmation t =
-  match t.drafts with
-  | Drafts _ | Unavailable _ -> true
-  | No_drafts -> not (Consequences.empty t.consequences)
-;;
 
 let describe t =
   let { Consequences.local_work; local_turn; session_request; library_change } =
@@ -52,14 +54,14 @@ let describe t =
   in
   let title =
     match local_work, session_request, drafts with
-    | true, _, true -> "Quit with local work and unsent drafts?"
+    | true, _, true -> "Quit with local work and unsaved drafts?"
     | true, _, false ->
       if local_turn
       then "Quit while a local turn is running?"
       else "Quit while local work is unresolved?"
-    | false, true, true -> "Quit with an unresolved session request and unsent drafts?"
+    | false, true, true -> "Quit with an unresolved session request and unsaved drafts?"
     | false, true, false -> "Quit with an unresolved session request?"
-    | false, false, true -> "Quit with unsent drafts?"
+    | false, false, true -> "Quit with unsaved drafts?"
     | false, false, false when library_change -> "Quit with an unresolved Library change?"
     | false, false, false -> "Quit OChat?"
   in
@@ -78,9 +80,9 @@ let describe t =
           "After quitting, this window cannot check the original Library change receipt."
       ; Option.some_if
           drafts
-          "Keep stores the unsent drafts on this Mac. To restore them, reopen their \
-           original session or working copy with current access. Discard removes the \
-           drafts and their saved copies."
+          "Keep saves unsent messages and unsaved file edits on this Mac. To restore \
+           them, reopen their original session or working copy with current access. \
+           Discard removes these drafts and their recovery copies."
       ]
     |> String.concat ~sep:"\n\n"
   in
@@ -104,12 +106,26 @@ let inspect_drafts scope f =
     | Error _ -> callback (Error unavailable))
 ;;
 
-let review_drafts store ~scope =
-  inspect_drafts scope (fun () ->
-    Result.map_error (Store.review store) ~f:(fun _ -> unavailable))
-  |> Effect.map ~f:(function
-    | Ok review -> Drafts review
-    | Error message -> Unavailable message)
+let review_drafts store ~scope ~documents ~drafts ~studio ~still_current =
+  let entries = Desktop_drafts.entries drafts in
+  let unchanged = List.map entries ~f:Desktop_drafts.Entry.unchanged in
+  let studio_current = Desktop_studio.draft_review_current studio in
+  let still_current () =
+    still_current ()
+    && studio_current ()
+    && List.equal phys_equal entries (Desktop_drafts.entries drafts)
+    && List.for_all unchanged ~f:(fun is_current -> is_current ())
+  in
+  let open Effect.Let_syntax in
+  let%map store =
+    inspect_drafts scope (fun () ->
+      Store.review store |> Result.map_error ~f:(fun _ -> unavailable))
+  in
+  match store with
+  | Error message -> Unavailable message
+  | Ok store when still_current () && Documents.still_current documents ->
+    Drafts { store; documents; still_current }
+  | Ok _ -> Unavailable draft_changed
 ;;
 
 let apply_drafts store ~review ~scope changes ~still_current =
@@ -126,17 +142,7 @@ let apply_drafts store ~review ~scope changes ~still_current =
        available."
   in
   inspect_drafts scope (fun () ->
-    let result = Store.apply store ~review changes ~still_current in
-    (match result with
-     | Ok () | Error (Unavailable | Busy | Corrupt | Limit | Changed) -> ()
-     | Error Durability_unknown ->
-       List.iter changes ~f:(fun change ->
-         let key =
-           match change with
-           | Store.Keep { key; _ } | Discard { key; _ } -> key
-         in
-         ignore (Store.observe store key : (Store.revision option, Store.error) result)));
-    Result.map_error result ~f:error)
+    Store.apply ~review store changes ~still_current |> Result.map_error ~f:error)
 ;;
 
 let prepare_conversation = function
@@ -158,6 +164,20 @@ let commit_drafts store ~review ~scope ~drafts ~studio ~mounted choice ~still_cu
       | Ok value -> f value
       | Error message -> Effect.return (Error message))
   in
+  let still_current () =
+    still_current ()
+    && review.still_current ()
+    && Documents.still_current review.documents
+  in
+  let check_displayed_review () =
+    let open Effect.Let_syntax in
+    if not (still_current ())
+    then Effect.return (Error draft_changed)
+    else (
+      let%map unchanged = Documents.recheck review.documents in
+      if unchanged && still_current () then Ok () else Error draft_changed)
+  in
+  let* () = check_displayed_review () in
   let* () = prepare_conversation mount in
   let* studio = Desktop_studio.draft_quit_plan studio store studio_choice in
   let* conversation =
@@ -181,7 +201,7 @@ let commit_drafts store ~review ~scope ~drafts ~studio ~mounted choice ~still_cu
   in
   let* () = recheck () in
   let changes = Conversation.changes conversation @ Studio.changes studio in
-  let* () = apply_drafts store ~review ~scope changes ~still_current in
+  let* () = apply_drafts store ~review:review.store ~scope changes ~still_current in
   let* () = recheck () in
   Effect.return (Ok still_current)
 ;;
