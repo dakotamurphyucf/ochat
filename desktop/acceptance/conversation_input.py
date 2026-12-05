@@ -183,7 +183,7 @@ def qualify_named_header(mac, child, host, capture):
 
 
 def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint, *,
-          cli=None, joined_history=False, header_layout=False):
+          cli=None, joined_history=False, header_layout=False, draft_recovery=False):
     from library import choose, in_sidebar, press
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -360,13 +360,37 @@ def drive(binary, output, size, sandbox, endpoint, daemon_dir, provider_endpoint
             capture("approval-timeout-fallback")
             assert not (daemon_dir / "expired-marker.txt").exists()
             outcome = {"offeredDenialAndHostDeadlineFallback": True}
-        session.dock_quit(Mac, binary, child)
-        if joined_history:
-            wait(lambda: contains("Quit with unsent drafts?")
-                 and focused("Keep OChat open") and session.enabled_button(mac, "Quit OChat"),
-                 "safe Quit confirmation for the retained composer draft", child)
-            press(mac, child, "Quit OChat")
-        assert child.wait(timeout=20) == 0
+        if draft_recovery:
+            from conversation_drafts import round_trip
+
+            previous = provider_requests(daemon_dir)
+
+            def reconnect(app, process):
+                wait(lambda: session.transcript_contains(app, "Previous conversation")
+                     and session.enabled_button(app, "Reconnect")
+                     and not session.find(app, "Message", "AXTextArea"),
+                     "cold Named conversation fenced before verifying the original pairing", process)
+                press(app, process, "Reconnect")
+                wait(lambda: session.transcript_contains(app, NAME)
+                     and session.transcript_contains(app, HOST)
+                     and session.find(app, "Message", "AXTextArea"),
+                     "the original verified Named writable conversation", process, timeout=25)
+
+            def assert_no_send():
+                assert provider_requests(daemon_dir) == previous, "Draft recovery admitted inference"
+
+            outcome["draftCheckpoint"] = round_trip(
+                binary, run_dir, env, size, sandbox, child, mac, origin="named",
+                reconnect=reconnect, assert_no_send=assert_no_send)
+        else:
+            session.dock_quit(Mac, binary, child)
+            if joined_history:
+                wait(lambda: contains("Quit with unsaved drafts?")
+                     and focused("Keep OChat open")
+                     and session.enabled_button(mac, "Discard drafts and quit"),
+                     "safe Quit confirmation for the retained composer draft", child)
+                press(mac, child, "Discard drafts and quit")
+            assert child.wait(timeout=20) == 0
     except Exception:
         if child.poll() is None and not pairing:
             try:
@@ -418,7 +442,11 @@ def main():
     parser.add_argument("--gpuio-prefix", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--size", action="append")
+    parser.add_argument("--draft-recovery", action="store_true",
+                        help="Keep and cold-recover the original named composer, then discard")
     args = parser.parse_args()
+    if args.draft_recovery and not args.joined_history:
+        parser.error("--draft-recovery requires --joined-history")
     check_host()
     sys.path.insert(0, str(args.gpuio_scripts.resolve(strict=True)))
     from test_agent_chat import Mac
@@ -446,7 +474,8 @@ def main():
               serving() as (provider_endpoint, _arrivals)):
             cases.append(drive(binary, output, size, sandbox, daemon_endpoint,
                                daemon_dir, provider_endpoint, cli=args.embedded_cli,
-                               joined_history=args.joined_history, header_layout=args.header_layout))
+                               joined_history=args.joined_history, header_layout=args.header_layout,
+                               draft_recovery=args.draft_recovery))
     write_json(output / "conversation-input.json", {
         "outcome": "pass", "revision": manifest["revision"],
         "artifactSha256": manifest["artifactSha256"], "cases": cases,

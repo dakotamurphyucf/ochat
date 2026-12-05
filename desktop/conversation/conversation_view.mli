@@ -16,6 +16,7 @@ type identity =
 type composer =
   { editor : style:Gpuio.Style.t -> Workbench.action Gpuio.View.t
   ; has_text : bool
+  ; draft_restored : bool
   ; command_line : bool
   ; command_button : Workbench.action Gpuio.View.t option
   ; command_menu : Workbench.action Gpuio.View.t option
@@ -80,6 +81,10 @@ module Reading : sig
 
   (** Reveal an exact history row after the mounted canonical page is verified. *)
   val reveal : t -> Agent_protocol.History.Id.t -> unit
+
+  val reveal_at_offset : t -> Agent_protocol.History.Id.t -> offset:float -> unit
+  val bookmark : t -> earlier:bool -> (Gpuio.Key.t * float) option
+  val position_unchanged : t -> unit -> bool
 end
 
 (** An older page is a read result for the same verified session and generation.

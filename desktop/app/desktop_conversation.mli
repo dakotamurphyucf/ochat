@@ -71,6 +71,10 @@ val session : owned -> Desktop_session.t
 val remember_run : owned -> Agent_protocol.Run_receipt.t -> unit
 val set_editor : t -> Gpuio_eio.Text_input.t -> unit
 
+(** Read the currently mounted native draft, without reconnecting or opening
+    checkpoint data. Known preedit blocks Quit until composition is resolved. *)
+val prepare_draft_quit : t -> (unit, string) result Bonsai.Effect.t
+
 (** Transfer requested focus once the receiving editor and any modal dismissal are displayed. *)
 val focus_draft_after_display : t -> Gpuio_eio.Text_input.t -> Workbench.action
 
@@ -85,6 +89,15 @@ val state : t -> Controller.State.t option
 val refresh_observation : t -> unit
 val suspend_observation : t -> unit
 
+(** Called only from the current Conversation route's admitted observation. *)
+val observe_draft_checkpoint
+  :  t
+  -> Desktop_draft_checkpoint.t
+  -> target:(int -> Desktop_route_checkpoint.Session.t option)
+  -> authority_current:(unit -> bool)
+  -> check_authority:(unit -> bool)
+  -> unit
+
 val inspector
   :  t
   -> Controller.State.t option
@@ -93,6 +106,7 @@ val inspector
 val notice : t -> notice option
 val can_show_draft : t -> bool
 val draft : t -> string
+val draft_restored : t -> bool
 
 val reading_presentation
   :  t
