@@ -132,14 +132,7 @@ def drive(binary, output, provider_endpoint, arrivals, size, sandbox, *, fixture
                          and session.focused(mac, "Search this runtime", "AXTextField"), "native search query ownership")
                 panel_key(mac, session.RETURN)
 
-            def reopen(name, draft, *, clear_search=False):
-                library()
-                if clear_search:
-                    wait_for(lambda: session.find(mac, "Conversation matches", "AXHeading")
-                             and session.field_equals(mac, "Search this runtime", "AXTextField", LATEST_RECEIPT),
-                             "the committed transcript search on return to Library")
-                    search("")
-
+            def reopen(name, draft):
                 def ready_catalog_row():
                     # The count witnesses a ready, unsearched page with both fixture sessions.
                     # The native text field can already be empty before Return is handled.
@@ -204,7 +197,14 @@ def drive(binary, output, provider_endpoint, arrivals, size, sandbox, *, fixture
                 capture("library-search-preview")
                 press(mac, child, "Open in conversation")
                 wait_for(lambda: contains(FIRST) and check_draft(DRAFT), "exact matched Conversation and draft")
-                reopen(SECOND, OTHER_DRAFT, clear_search=True)
+                press(mac, child, "Go back")
+                wait_for(lambda: session.field_equals(mac, "Runtime host", "AXPopUpButton", HOST)
+                         and session.find(mac, "Conversation matches", "AXHeading")
+                         and session.field_equals(mac, "Search this runtime", "AXTextField", LATEST_RECEIPT),
+                         "the original named transcript search after Back")
+                search("")
+                reopen(SECOND, OTHER_DRAFT)
+                library()
                 reopen(FIRST, DRAFT)
 
                 session.scroll_to_history_controls(mac, child, "Load older history")
