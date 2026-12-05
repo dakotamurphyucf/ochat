@@ -147,6 +147,12 @@ runtime, reconnect under the same account so Studio can check current access
 to that working copy. Kept edits stay on this Mac. Choose **Save** in Studio
 when you want to write the file.
 
+If the file changed while OChat was closed, **Review retained Studio draft**
+shows the retained text alongside the file on disk. **Restore unsaved draft**
+places the edit in the editor. **Keep for later** dismisses the review and
+keeps the draft available. Choose **Discard retained draft** to remove that
+copy. The disk file changes only when you choose **Save**.
+
 ## Choose the revision to test
 
 Studio's editor analyzes your current draft. Execution uses a saved or published

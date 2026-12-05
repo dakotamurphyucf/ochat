@@ -108,7 +108,8 @@ should happen to your drafts:
 
 To recover a kept message, reopen the original conversation. For a named
 runtime, reconnect with access to the same account and session. The draft
-returns to the composer for you to review and send.
+returns to the composer with **Draft restored from this Mac**. Review it
+before sending.
 
 After Quit, OChat can reopen **Sessions**, **Runtime hosts** or the **Agent Studio**
 shell. An eligible last conversation on **This Mac** opens recent saved
