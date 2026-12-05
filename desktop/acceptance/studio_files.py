@@ -15,7 +15,10 @@ import library
 import session
 import studio_workspace as studio
 from qualification import BINARY, REPO, check_host, digest, extract, run, write_json
-from smoke import COMMAND, KEY_ESCAPE, KEY_Q, TITLE, deny_profile, find, wait, window_dimensions
+from smoke import (
+    COMMAND, KEY_ESCAPE, KEY_Q, TITLE, deny_profile, find, retry_missing_ax_enabled, wait,
+    window_dimensions,
+)
 
 STARTER = "<developer>\n\n</developer>\n"
 SAVED = "<developer>Review π.</developer>\n"
@@ -62,8 +65,28 @@ def open_local(mac, child, directory, *, compact=None):
 def expect_cold_draft_shell(mac, child):
     wait(lambda: find(mac, "Studio", "AXHeading")
          and session.enabled_button(mac, "Browse source roots"),
-         "the cold Studio shell before authorizing its folder", child)
-    assert not find(mac, studio.EDITOR, studio.ROLE), "Cold Studio showed a source before folder selection"
+         "the Studio shell before authorizing its folder", child)
+    assert not find(mac, studio.EDITOR, studio.ROLE), "Studio showed a source before folder selection"
+
+
+def enter_fresh_draft_studio(mac, child, width):
+    compact_rail = width <= 660
+    first_action = "Toggle sidebar" if compact_rail else "Agent Studio"
+    with retry_missing_ax_enabled():
+        wait(lambda: find(mac, "Session overview", "AXHeading")
+             and session.enabled_button(mac, "Connect This Mac")
+             and session.enabled_button(mac, first_action),
+             "the fresh Sessions page with its navigation available", child)
+        if compact_rail:
+            library.press(mac, child, "Toggle sidebar")
+            wait(lambda: session.enabled_button(mac, "Close")
+                 and session.enabled_button(mac, "Agent Studio"),
+                 "the open compact navigation drawer", child)
+        library.press(mac, child, "Agent Studio")
+        expect_cold_draft_shell(mac, child)
+        if compact_rail:
+            wait(lambda: not find(mac, "Close", "AXButton"),
+                 "the compact navigation drawer dismisses after entering Studio", child)
 
 
 def open_file(mac, child, name, *, narrow):
@@ -528,7 +551,7 @@ def drive_draft_quit(binary, path, dimensions, denied):
                        for actual, expected in zip(size, dimensions)), size
             sizes.append(size)
             if phase == "keep":
-                library.in_sidebar(mac, child, "Agent Studio")
+                enter_fresh_draft_studio(mac, child, size[0])
                 open_local(mac, child, folder, compact=compact)
                 open_file(mac, child, member.name, narrow=compact)
                 editor_status(mac, child, SAVED, "Opened source")
