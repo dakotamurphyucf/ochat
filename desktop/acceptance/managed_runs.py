@@ -353,7 +353,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon, faults):
         assert len(list(daemon.glob("provider-request-*"))) == 4
         session.dock_quit(Mac, binary, child)
         wait(lambda: current("Keep OChat open", "AXButton"), "safe Quit with private draft")
-        click("Quit OChat")
+        click(session.DISCARD_DRAFTS_AND_QUIT)
         if child.wait(timeout=20) != 0:
             raise RuntimeError("Managed Runs app did not quit cleanly")
     except Exception:

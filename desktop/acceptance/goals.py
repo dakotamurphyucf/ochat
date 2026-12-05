@@ -347,7 +347,7 @@ def drive(binary, directory, size, sandbox, *, env, connect, provider, named_acc
         fill("Message", "AXTextArea", DRAFT)
         session.dock_quit(Mac, binary, child)
         wait(lambda: focused("Keep OChat open"), "the independent draft belongs to the ordinary composer")
-        click("Quit OChat")
+        click(session.DISCARD_DRAFTS_AND_QUIT)
         assert child.wait(timeout=20) == 0
     except Exception:
         if may_capture and child.poll() is None:

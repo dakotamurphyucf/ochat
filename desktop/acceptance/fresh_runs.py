@@ -506,8 +506,9 @@ def drive(binary, output, size, sandbox, endpoint, daemon):
             assert not enabled("Allow once")
             capture("foreign-approval")
             session.dock_quit(Mac, binary, child)
-            wait(lambda: enabled("Quit OChat"), "safe Quit for the retained named parent draft")
-            click("Quit OChat")
+            wait(lambda: enabled(session.DISCARD_DRAFTS_AND_QUIT),
+                 "explicit Discard for the retained named parent draft")
+            click(session.DISCARD_DRAFTS_AND_QUIT)
             assert child.wait(timeout=25) == 0
         except Exception:
             if child.poll() is None:
@@ -627,8 +628,9 @@ def embedded(binary, output, size, sandbox, cli):
             assert (ids("ses_") & family) == child_ids
             assert arrivals.empty(), "authored start unexpectedly submitted a provider turn"
             session.dock_quit(Mac, binary, child)
-            wait(lambda: enabled("Quit OChat"), "safe Quit for the retained embedded parent draft")
-            press(mac, child, "Quit OChat")
+            wait(lambda: enabled(session.DISCARD_DRAFTS_AND_QUIT),
+                 "explicit Discard for the retained embedded parent draft")
+            press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)
             assert child.wait(timeout=25) == 0
             return {"parent": next(iter(family - child_ids)), "child": next(iter(child_ids)),
                     "run": run_id, "size": list(size)}

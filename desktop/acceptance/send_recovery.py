@@ -204,7 +204,8 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults,
         wait(lambda: child.poll() is not None or focus("Keep OChat open"),
              "the stale approval cannot intercept native Quit")
         if child.poll() is None:
-            click("Quit OChat")
+            label = wait(lambda: session.quit_without_keeping_button(mac), "the explicit Quit action")
+            click(label)
         if child.wait(timeout=20) != 0:
             raise RuntimeError("The packaged app did not quit cleanly")
         return {"requestedContentSize": list(size), "windowDimensions": dimensions,
@@ -342,7 +343,7 @@ def drive(binary, directory, size, sandbox, endpoint, daemon_dir, faults,
 
         session.dock_quit(Mac, binary, child)
         wait(lambda: focus("Keep OChat open"), "native Quit keeps the newer draft by default")
-        click("Quit OChat")
+        click(session.DISCARD_DRAFTS_AND_QUIT)
         if child.wait(timeout=20) != 0:
             raise RuntimeError("The packaged app did not quit cleanly")
     except Exception:
