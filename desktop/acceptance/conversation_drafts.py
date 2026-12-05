@@ -138,9 +138,16 @@ def drive_embedded(binary, output, endpoint, arrivals, size, sandbox, *, cli=Non
         stream.perform(lambda provider: provider.message(reply, finalize=True))
         stream.perform(lambda provider: provider.complete())
         stream.perform(None)
-        session.wait(lambda: session.transcript_contains(mac, reply)
-                     and session.enabled_button(mac, "Send"),
-                     "the one settled Embedded fixture turn", child)
+
+        def settled_seed_turn():
+            if not (session.transcript_contains(mac, reply)
+                    and session.transcript_contains(mac, "Turn completed")
+                    and session.field_equals(mac, MESSAGE, ROLE, "")):
+                return False
+            with session.retained(mac, mac.find(TITLE, "Send", "AXButton")) as send:
+                return bool(send) and not session.enabled(mac, send)
+
+        session.wait(settled_seed_turn, "the completed seed turn and cleared composer", child)
 
         def reconnect(app, process):
             session.wait(lambda: session.transcript_contains(app, "Saved history")
