@@ -2,17 +2,19 @@
 """Qualify native local Studio writes in an extracted, sealed app."""
 
 import argparse
+from contextlib import suppress
 import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 from time import monotonic
 
 import library
 import session
 import studio_workspace as studio
-from qualification import BINARY, REPO, digest, extract, run, write_json
-from smoke import COMMAND, KEY_ESCAPE, KEY_Q, TITLE, find, wait
+from qualification import BINARY, REPO, check_host, digest, extract, run, write_json
+from smoke import COMMAND, KEY_ESCAPE, KEY_Q, TITLE, deny_profile, find, wait, window_dimensions
 
 STARTER = "<developer>\n\n</developer>\n"
 SAVED = "<developer>Review π.</developer>\n"
@@ -407,21 +409,179 @@ def drive(binary, path, dimensions, endpoint, arrivals):
         session.stop_owned(child)
 
 
+def drive_draft_quit(binary, path, dimensions, denied):
+    """Observe a local fixture file across the two explicit cold Quit choices."""
+    from test_agent_chat import Mac
+    from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
+    from test_macos_text_selection import Selection, utf16
+
+    assert len(dimensions) == 2, dimensions
+    if any(root == Path("/") or binary.is_relative_to(root) for root in denied):
+        raise ValueError("The native package must run outside the development roots")
+    sandbox = ["/usr/bin/sandbox-exec", "-p", deny_profile(denied) + "(deny network-outbound)\n"]
+    path.mkdir(mode=0o700)
+    home, temporary, folder = (path / name for name in ("home", "tmp", "Draft recovery fixture"))
+    for directory in (home, temporary, folder):
+        directory.mkdir(mode=0o700)
+    member = folder / "restart-draft.chatmd"
+    member.write_bytes(SAVED.encode("utf-8"))
+    draft = "<developer>Keep π and 🎛 plus Qt across Quit.</developer>\n"
+    offset = utf16(draft.split("Qt", 1)[0])
+    environment = {"HOME": str(home), "TMPDIR": str(temporary),
+                   "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+    compact = dimensions[0] <= 510
+    processes = []
+    sizes = []
+
+    def backing():
+        status = member.stat()
+        return (status.st_dev, status.st_ino, status.st_mode, status.st_mtime_ns, member.read_bytes())
+
+    original = backing()
+
+    def editor_status(mac, child, text, status):
+        studio.expect_editor(mac, child, text)
+        wait(lambda: find(mac, status, "AXStaticText")
+             and find(mac, member.name, studio.TAB_ROLE),
+             f"the exact open source and its {status.lower()} status", child)
+        assert backing() == original, "Quit or reopening changed the fixture file on disk"
+
+    def selection(mac, selected, start, length):
+        with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as node:
+            return Selection(mac).expect(node, selected, start, length)
+
+    def review(mac, child, image=None):
+        panel_key(mac, KEY_Q, COMMAND)
+        wait(lambda: find(mac, "Quit with unsaved drafts?", "AXStaticText")
+             and session.focused(mac, "Keep OChat open", "AXButton")
+             and session.enabled_button(mac, "Keep drafts and quit")
+             and session.enabled_button(mac, session.DISCARD_DRAFTS_AND_QUIT),
+             "the complete draft Quit review with safe initial focus", child)
+        if image is not None:
+            screenshot(mac, path / image, title=TITLE)
+
+    def open_working_copy(mac, child):
+        if compact:
+            action(mac, child, "Open working copy…")
+        else:
+            library.press(mac, child, "Open working copy…")
+        wait(lambda: find(mac, "Open working copy", "AXStaticText")
+             and session.enabled_button(mac, "Choose folder"),
+             "the local working-copy review", child)
+        session.choose(mac, child, folder, label="Choose folder", accept="Choose folder")
+
+    for phase in ("keep", "discard", "verify-discard"):
+        child = session.launch(binary, path, environment, phase, dimensions, sandbox)
+        mac = None
+        try:
+            assert child.pid not in processes, "Cold draft recovery reused an app process"
+            processes.append(child.pid)
+            mac = Mac(child.pid, child)
+            size = wait(lambda: window_dimensions(mac), "the actual desktop window size", child)
+            assert all(abs(actual - expected) <= 2
+                       for actual, expected in zip(size, dimensions)), size
+            sizes.append(size)
+            if phase == "keep":
+                library.in_sidebar(mac, child, "Agent Studio")
+                open_local(mac, child, folder)
+                open_file(mac, child, member.name, narrow=compact)
+                editor_status(mac, child, SAVED, "Opened source")
+                editor_text(mac, draft)
+                editor_status(mac, child, draft, "Unsaved draft")
+                studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+                with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as node:
+                    native = Selection(mac)
+                    native.set(node, offset + 2, 0)
+                    wait(lambda: native.read(node) == [offset + 2, 0], "the initial source caret", child)
+                    panel_key(mac, studio.LEFT, studio.SHIFT)
+                    native.expect(node, "t", offset + 1, 1)
+                    panel_key(mac, studio.LEFT, studio.SHIFT)
+                    native.expect(node, "Qt", offset, 2)
+
+                review(mac, child, "draft-quit-review.png")
+                panel_key(mac, KEY_ESCAPE)
+                wait(lambda: not find(mac, "Keep OChat open", "AXButton")
+                     and session.focused(mac, studio.EDITOR, studio.ROLE),
+                     "Escape keeps the app open and restores source focus", child)
+                editor_status(mac, child, draft, "Unsaved draft")
+                selection(mac, "Qt", offset, 2)
+                review(mac, child)
+                library.press(mac, child, "Keep drafts and quit")
+            else:
+                wait(lambda: find(mac, "Studio", "AXStaticText"),
+                     "the cold Studio shell before authorizing its folder", child)
+                assert not find(mac, studio.EDITOR, studio.ROLE), "Cold Studio showed a source before folder selection"
+                open_working_copy(mac, child)
+                if phase == "discard":
+                    editor_status(mac, child, draft, "Unsaved draft")
+                    selection(mac, "Qt", offset, 2)
+                    studio.focus(mac, child, studio.EDITOR, studio.ROLE)
+                    panel_key(mac, studio.RIGHT, studio.SHIFT)
+                    selection(mac, "t", offset + 1, 1)
+                    panel_key(mac, studio.LEFT, studio.SHIFT)
+                    selection(mac, "Qt", offset, 2)
+                    screenshot(mac, path / "draft-quit-restored.png", title=TITLE)
+                    review(mac, child, "draft-quit-discard.png")
+                    library.press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)
+                else:
+                    open_file(mac, child, member.name, narrow=compact)
+                    editor_status(mac, child, SAVED, "Opened source")
+                    assert not find(mac, "Unsaved draft", "AXStaticText")
+                    screenshot(mac, path / "draft-quit-discarded.png", title=TITLE)
+                    panel_key(mac, KEY_Q, COMMAND)
+            assert child.wait(timeout=20) == 0, f"Studio did not exit normally during {phase}"
+            assert backing() == original, f"Studio wrote the working copy during {phase}"
+        except Exception:
+            if mac is not None and child.poll() is None:
+                with suppress(Exception):
+                    screenshot(mac, path / f"draft-quit-{phase}-failure.png", title=TITLE)
+            raise
+        finally:
+            session.stop_owned(child)
+    return {"requested": dimensions, "actual": sizes, "pids": processes,
+            "safe_focus_and_escape": True, "kept_dirty_source": True,
+            "reverse_selection_utf16": [offset, 2], "discarded_recovery": True,
+            "backing_unchanged": True, "local_working_copy_only": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--size", action="append")
+    parser.add_argument("--draft-quit", action="store_true",
+                        help="Exercise local Studio draft Keep and Discard across cold launches")
+    parser.add_argument("--gpuio-scripts", type=Path)
+    parser.add_argument("--gpuio-prefix", type=Path)
     args = parser.parse_args()
+    if args.draft_quit:
+        if not args.gpuio_scripts or not args.gpuio_prefix:
+            parser.error("--draft-quit requires --gpuio-scripts and --gpuio-prefix")
+        check_host()
+        scripts = args.gpuio_scripts.resolve(strict=True)
+        prefix = args.gpuio_prefix.resolve(strict=True)
+        sys.path.insert(0, str(scripts))
+        from test_agent_chat import Mac
+        Mac.require_accessibility()
+    elif args.gpuio_scripts is not None or args.gpuio_prefix is not None:
+        parser.error("--gpuio-scripts and --gpuio-prefix require --draft-quit")
     output = args.output.resolve()
     output.mkdir(mode=0o700)
-    manifest = extract(args.package.resolve(), output / "extracted")
+    package = args.package.resolve(strict=True)
+    manifest = extract(package, output / "extracted")
     app = output / "extracted" / BINARY
     results = []
-    for size in args.size or ["1440x900", "390x780"]:
-        dimensions = tuple(map(int, size.split("x")))
-        with session.serving() as (endpoint, arrivals):
-            results.append(drive(app, output / size, dimensions, endpoint, arrivals))
+    if args.draft_quit:
+        denied = sorted({REPO, package, scripts.parent, prefix})
+        for size in args.size or ["1280x800", "390x760"]:
+            dimensions = tuple(map(int, size.split("x")))
+            results.append(drive_draft_quit(app, output / size, dimensions, denied))
+    else:
+        for size in args.size or ["1440x900", "390x780"]:
+            dimensions = tuple(map(int, size.split("x")))
+            with session.serving() as (endpoint, arrivals):
+                results.append(drive(app, output / size, dimensions, endpoint, arrivals))
     write_json(output / "receipt.json",
                {"package": manifest, "binary_sha256": digest(app), "results": results})
 
