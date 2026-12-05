@@ -3,7 +3,7 @@ module C = Desktop_draft_checkpoint
 
 let () =
   let home, target =
-    match Array.to_list Sys.argv with
+    match Array.to_list (Sys.get_argv ()) with
     | [ _; home; "body" ] -> home, `Body
     | [ _; home; "head" ] -> home, `Head
     | _ -> failwith "Expected the disposable checkpoint directory and fault step"
