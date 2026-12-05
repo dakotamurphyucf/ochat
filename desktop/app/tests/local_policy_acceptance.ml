@@ -238,12 +238,132 @@ let check_retained_studio_record () =
       "retained Studio selection split a UTF-8 scalar or CRLF")
 ;;
 
+let check_retained_studio_lineage env fixture =
+  let module Draft = Studio_draft_record in
+  let module Recovery = Studio_draft_recovery in
+  let module Store = Desktop_draft_checkpoint in
+  let module Files = Studio_workspace_files.Workspace_files in
+  let path name = Eio.Path.(Eio.Stdenv.fs env / fixture / name) in
+  let directory name = Eio.Path.mkdir ~perm:0o700 (path name) in
+  let saved = "saved\r\n" in
+  let create name = Eio.Path.save ~create:(`Exclusive 0o600) (path name) saved in
+  directory "studio-draft-home";
+  directory "studio-draft-copy";
+  create "studio-draft-copy/original.chatmd";
+  let member name placement : Recovery.member =
+    { path = Source.Portable_path.create name |> Or_error.ok_exn; placement }
+  in
+  let original = member "original.chatmd" Editor in
+  let sibling = member "separate.chatmd" Editor in
+  let store =
+    Store.create ~env ~home:(Some (Filename.concat fixture "studio-draft-home"))
+  in
+  Mirage_crypto_rng_unix.use_default ();
+  let ok result = Result.ok result |> Option.value_exn in
+  Eio.Path.with_open_dir (path "studio-draft-copy") (fun directory ->
+    let files = ok (Files.create directory ~max_bytes:262_144) in
+    let observe () = Files.observe files original.path in
+    let disk = ok (observe ()) in
+    let backing = Files.Observation.recovery_version disk |> Option.value_exn in
+    let draft =
+      Gpuio.Editor_document.Contents.of_string "unsaved edit" |> Or_error.ok_exn
+    in
+    let selection =
+      Gpuio.Text_input.Selection.create ~anchor:12 ~head:0 |> Or_error.ok_exn
+    in
+    let record =
+      Draft.create ~backing ~saved ~draft ~selection |> Result.ok_or_failwith
+    in
+    let current () = true in
+    let folder () =
+      Recovery.open_folder store files |> Result.ok_or_failwith |> Option.value_exn
+    in
+    let candidate member =
+      Recovery.candidate (folder ()) member |> Result.ok_or_failwith
+    in
+    let lineage member = candidate member |> Option.value_exn |> Recovery.lineage in
+    let prepare origin lineages action =
+      Recovery.prepare_changes (folder ()) ~origin ~initial:None ~lineages action
+      |> Result.ok_or_failwith
+    in
+    let apply origin lineages action =
+      let review = ok (Store.review store) in
+      let changes = prepare origin lineages action in
+      ok (Store.apply ~review store changes ~still_current:current)
+    in
+    apply Local [] (`Keep [ original, record; sibling, record ]);
+    let sibling_lineage = lineage sibling in
+    let remains member = Option.is_some (candidate member) in
+    let unchanged_sibling () = Recovery.equal_lineage sibling_lineage (lineage sibling) in
+    let backup = { original with placement = Backup } in
+    apply Local [ lineage original ] (`Discard [ backup ]);
+    require
+      ((not (remains original)) && (not (remains backup)) && unchanged_sibling ())
+      "discarding a backed-up editor reopened its original checkpoint";
+    let renamed = member "renamed.chatmd" Editor in
+    apply Local [] (`Keep [ original, record ]);
+    apply Local [ lineage original ] (`Keep [ renamed, record ]);
+    require
+      ((not (remains original)) && remains renamed && unchanged_sibling ())
+      "keeping renamed edits left a second checkpoint under the original name";
+    apply Local [ lineage renamed ] (`Keep [ backup, record ]);
+    require
+      ((not (remains renamed)) && remains backup && unchanged_sibling ())
+      "keeping another draft retained the cleared editor's predecessor";
+    apply Local [ lineage backup; sibling_lineage ] (`Discard [ backup; sibling ]);
+    let digest = Chatml_source.Digest.of_contents "synthetic scope" ~checkpoint:ignore in
+    let named : Recovery.origin =
+      Named
+        { profile = digest
+        ; server = P.Id.Server.create ()
+        ; root = digest
+        ; project = (member "chatml.project.json" Editor).path
+        ; selection =
+            P.Authoring.Context.Selection.create ~target:Library ~environment:None |> get
+        ; inventory = digest
+        }
+    in
+    apply named [] (`Keep [ original, record ]);
+    let named_lineage = lineage original in
+    let stale = ok (Store.review store) in
+    apply Local [] (`Discard [ original ]);
+    require
+      (Recovery.equal_lineage named_lineage (lineage original)
+       && Option.equal Recovery.equal_origin (Recovery.origin (folder ())) (Some named)
+       &&
+       match
+         Store.apply
+           ~review:stale
+           store
+           [ Store.Discard
+               { key = named_lineage.key; previous = Some named_lineage.revision }
+           ]
+           ~still_current:current
+       with
+       | Error Changed -> true
+       | _ -> false)
+      "discarding a local edit touched a named checkpoint or left a prior review valid";
+    let check_backing () =
+      Studio_draft_restore.verify_backing disk ~observe:(fun () ->
+        Result.map_error (observe ()) ~f:(fun _ -> "fixture observation failed"))
+    in
+    require (Result.is_ok (check_backing ())) "unchanged draft backing was unrecognized";
+    Eio.Path.rename
+      (path "studio-draft-copy/original.chatmd")
+      (path "studio-draft-copy/previous.chatmd");
+    create "studio-draft-copy/original.chatmd";
+    require
+      (Result.is_error (check_backing ()))
+      "recovery admitted new backing with the same bytes")
+;;
+
 let verify ?app env root =
   check_retained_studio_record ();
   let home = Filename.concat root "home" in
   require
     (Option.equal String.equal (Sys.getenv "HOME") (Some home))
     "set HOME to the private fixture home";
+  check_retained_studio_lineage env root;
   let path name = Filename.concat root name in
   let file name = Eio.Path.(Eio.Stdenv.fs env / path name) in
   let save name text = Eio.Path.save ~create:(`Exclusive 0o600) (file name) text in

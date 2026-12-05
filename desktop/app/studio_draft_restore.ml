@@ -29,17 +29,30 @@ let await action =
   Eio.Promise.await receipt
 ;;
 
+let verify_backing disk ~observe =
+  let open Result.Let_syntax in
+  let%bind latest = observe () in
+  let original = Files.Observation.recovery_version disk in
+  if
+    Option.is_some original
+    && Option.equal String.equal original (Files.Observation.recovery_version latest)
+    && String.equal (Files.Observation.contents disk) (Files.Observation.contents latest)
+  then Ok ()
+  else Error "The backing file changed. Reopen it to review the retained draft."
+;;
+
 let install
       documents
       tab
       ~scope
       ~clock
       ~disk
+      ~observe
       ~record
-      ~from_backup
       ~authority
       candidate
       ~current
+      ~remember
   =
   let current () =
     current ()
@@ -77,6 +90,7 @@ let install
   scoped scope (fun () ->
     let open Result.Let_syntax in
     let%bind snapshot = attached 0.01 in
+    let%bind () = if current () then verify_backing disk ~observe else unavailable in
     let%bind () = if current () then Ok () else unavailable in
     Option.iter authority ~f:(Documents.guard_draft_authority tab);
     let edit =
@@ -97,7 +111,7 @@ let install
       |> Result.map_error ~f:(fun _ ->
         "The editor changed. The retained Studio draft is still available.")
     in
-    Documents.retain_draft_checkpoint tab ~from_backup (fun current ->
+    remember (Recovery.lineage candidate) ~retire:(fun ~current ->
       scoped scope (fun () -> Recovery.retire candidate ~current));
     Documents.update_status documents tab snapshot)
 ;;

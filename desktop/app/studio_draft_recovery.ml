@@ -52,6 +52,13 @@ type candidate =
   ; revision : Checkpoint.revision
   }
 
+type lineage =
+  { member : member
+  ; key : Checkpoint.Key.t
+  ; revision : Checkpoint.revision
+  }
+[@@deriving equal]
+
 let private_error = function
   | Checkpoint.Unavailable -> "Private Studio draft storage is unavailable."
   | Busy -> "Private Studio draft storage is busy. Try again."
@@ -148,6 +155,17 @@ let document_key directory origin member =
     ; origin_json origin
     ; member_json member
     ]
+;;
+
+let lineage (candidate : candidate) =
+  { member = candidate.member
+  ; key =
+      document_key
+        candidate.folder.directory
+        candidate.manifest.source_origin
+        candidate.member
+  ; revision = candidate.revision
+  }
 ;;
 
 let encode manifest =
@@ -300,58 +318,132 @@ let retire saved ~current =
       Error "A newer retained Studio draft is available. Open the working copy again.")
 ;;
 
-let discard_unrecorded (t : t) =
-  match t.manifest with
-  | None ->
-    Ok [ Checkpoint.Discard { key = manifest_key t.directory; previous = t.previous } ]
-  | Some _ -> Error unavailable
-;;
-
-let prepare_changes (t : t) ~origin ~initial request =
+let prepare_changes (t : t) ~origin ~initial ~lineages request =
   let open Result.Let_syntax in
   let old =
     Option.value_map t.manifest ~default:[] ~f:(fun manifest -> manifest.members)
   in
+  let changed = "A retained Studio draft changed. Open the working copy again." in
+  let duplicate = "A separate retained draft already occupies this file and placement." in
+  let key member = document_key t.directory origin member in
+  let discard_absent key =
+    let%bind previous = observe t.store key in
+    if Option.is_some previous
+    then Error changed
+    else Ok (Checkpoint.Discard { key; previous })
+  in
+  let known member =
+    List.find lineages ~f:(fun lineage -> equal_member member lineage.member)
+  in
+  let is_retained member = List.mem old member ~equal:equal_member in
+  let validate lineage =
+    if
+      not
+        (is_retained lineage.member
+         && Checkpoint.Key.equal lineage.key (key lineage.member))
+    then Error changed
+    else (
+      let%bind previous = observe t.store lineage.key in
+      if Option.exists previous ~f:(Checkpoint.equal_revision lineage.revision)
+      then Ok ()
+      else Error changed)
+  in
+  let remove lineage =
+    Checkpoint.Discard { key = lineage.key; previous = Some lineage.revision }
+  in
+  let finish members initial changes =
+    let%map manifest = manifest_change t { source_origin = origin; members; initial } in
+    manifest :: changes
+  in
   if
     Option.exists t.manifest ~f:(fun manifest ->
       not (equal_origin manifest.source_origin origin))
-  then Error unavailable
+  then (
+    match request, lineages with
+    | `Discard targets, [] ->
+      (* Ordinary local edits need not readmit a different retained origin.
+         Admit absent keys in the live origin only and leave its index alone. *)
+      List.map targets ~f:(fun member -> discard_absent (key member)) |> Result.all
+    | _ -> Error unavailable)
   else (
-    let member_change member contents =
-      let key = document_key t.directory origin member in
-      let%map previous = observe t.store key in
-      match contents with
-      | Some record ->
-        Checkpoint.Keep { key; previous; contents = Studio_draft_record.encode record }
-      | None -> Checkpoint.Discard { key; previous }
+    let lineages =
+      List.remove_consecutive_duplicates
+        (List.stable_sort lineages ~compare:(fun a b -> compare_member a.member b.member))
+        ~equal:equal_lineage
     in
-    let final members initial changes =
-      let%bind changes = Result.all changes in
-      let%map manifest = manifest_change t { source_origin = origin; members; initial } in
-      manifest :: changes
+    let%bind () =
+      if List.contains_dup lineages ~compare:(fun a b -> compare_member a.member b.member)
+      then Error changed
+      else Ok ()
     in
+    let%bind () =
+      List.fold_result lineages ~init:() ~f:(fun () lineage -> validate lineage)
+    in
+    let superseded = List.map lineages ~f:(fun lineage -> lineage.member) in
     match request with
     | `Keep entries ->
-      let new_members = List.map entries ~f:fst in
-      let members = new_members @ without old new_members in
+      let targets = List.map entries ~f:fst in
+      let%bind writes =
+        List.map entries ~f:(fun (member, record) ->
+          match known member with
+          | Some lineage ->
+            Ok
+              (Checkpoint.Keep
+                 { key = lineage.key
+                 ; previous = Some lineage.revision
+                 ; contents = Studio_draft_record.encode record
+                 })
+          | None when is_retained member -> Error duplicate
+          | None ->
+            let key = key member in
+            let%bind previous = observe t.store key in
+            if Option.is_some previous
+            then Error changed
+            else
+              Ok
+                (Checkpoint.Keep
+                   { key; previous; contents = Studio_draft_record.encode record }))
+        |> Result.all
+      in
+      let moved =
+        List.filter lineages ~f:(fun lineage ->
+          not (List.mem targets lineage.member ~equal:equal_member))
+      in
+      let members = targets @ without old (superseded @ targets) in
       let initial =
         Option.first_some
           initial
           (Option.bind t.manifest ~f:(fun manifest -> remaining_initial manifest members))
       in
-      final
-        members
-        initial
-        (List.map entries ~f:(fun (member, record) -> member_change member (Some record)))
-    | `Discard members ->
-      let remaining = without old members in
-      let initial =
-        Option.bind t.manifest ~f:(fun manifest -> remaining_initial manifest remaining)
+      finish members initial (writes @ List.map moved ~f:remove)
+    | `Discard targets ->
+      let%bind absent =
+        List.filter targets ~f:(fun member -> not (is_retained member))
+        |> List.map ~f:(fun member -> discard_absent (key member))
+        |> Result.all
       in
-      (* Include the reviewed keys even if no old checkpoint exists. A prior
-         generation must not publish after an explicit Discard. *)
-      final
-        remaining
-        initial
-        (List.map members ~f:(fun member -> member_change member None)))
+      (match lineages, absent with
+       | [], [] when not (List.is_empty targets) ->
+         (* All selected placements have independent retained drafts. A
+            disjoint absent key still fences any earlier Quit review. *)
+         let fence =
+           Checkpoint.Key.studio
+             ~identity:
+               (Jsonaf.to_string
+                  (`Array
+                      [ `String "studio-discard-v1"
+                      ; `String t.directory
+                      ; origin_json origin
+                      ]))
+         in
+         let%map discard = discard_absent fence in
+         [ discard ]
+       | [], _ -> Ok absent
+       | _ ->
+         let remaining = without old superseded in
+         let initial =
+           Option.bind t.manifest ~f:(fun manifest ->
+             remaining_initial manifest remaining)
+         in
+         finish remaining initial (List.map lineages ~f:remove @ absent)))
 ;;

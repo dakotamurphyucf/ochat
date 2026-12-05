@@ -820,7 +820,11 @@ let close_sheet studio ~resources ~compact =
       let tab = Docs.closing_tab request in
       let discard = Docs.is_discard request in
       let description =
-        if discard
+        if Docs.closing_clean_retained_draft request
+        then
+          "Your editor matches the file on disk. Discard the draft previously kept on \
+           this Mac and close its tab?"
+        else if discard
         then sprintf "Discard the unsaved edits in %s and close its tab?" (Tab.label tab)
         else
           "Keep this draft available from Explorer until you quit OChat. Use Save to \

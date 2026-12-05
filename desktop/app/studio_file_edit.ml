@@ -60,6 +60,11 @@ module Retained_review = struct
   let on_disk t = Observed.contents t.target.expected
 end
 
+type draft_checkpoint =
+  { lineage : Studio_draft_recovery.lineage
+  ; retire : current:(unit -> bool) -> (unit, string) result Effect.t
+  }
+
 module Draft_backup = struct
   type t =
     { copy : int
@@ -67,7 +72,10 @@ module Draft_backup = struct
     ; backing : Observed.t
     ; contents : Value.Contents.t
     ; selection : Gpuio.Text_input.Selection.t
+    ; checkpoint : draft_checkpoint option
     }
+
+  let lineage t = Option.map t.checkpoint ~f:(fun checkpoint -> checkpoint.lineage)
 end
 
 type backup = Draft_backup.t
@@ -81,6 +89,7 @@ type t =
   ; changed : unit -> unit
   ; mutable review : Review.t option
   ; mutable retained_review : Retained_review.t option
+  ; mutable checkpoints : draft_checkpoint Int.Map.t
   ; mutable notice : (Tab.t * notice) option
   ; mutable backups : backup list
   }
@@ -90,6 +99,7 @@ let create documents ~changed =
   ; changed
   ; review = None
   ; retained_review = None
+  ; checkpoints = Int.Map.empty
   ; notice = None
   ; backups = []
   }
@@ -99,6 +109,47 @@ let current t target =
   target.still_current ()
   && Option.exists (Documents.current t.documents) ~f:(phys_equal target.tab)
   && Option.exists (Tab.local target.tab) ~f:(phys_equal target.expected)
+;;
+
+let draft_lineage t tab =
+  Map.find t.checkpoints (Tab.id tab)
+  |> Option.map ~f:(fun checkpoint -> checkpoint.lineage)
+;;
+
+let checkpoint_current t =
+  let checkpoints = t.checkpoints in
+  fun () -> phys_equal checkpoints t.checkpoints
+;;
+
+let attach_checkpoint t tab checkpoint =
+  let id = Tab.id tab in
+  t.checkpoints <- Map.set t.checkpoints ~key:id ~data:checkpoint;
+  Documents.retain_draft_checkpoint tab (fun current ->
+    let open Effect.Let_syntax in
+    let%map result = checkpoint.retire ~current in
+    if
+      Result.is_ok result
+      && Option.exists (Map.find t.checkpoints id) ~f:(phys_equal checkpoint)
+    then t.checkpoints <- Map.remove t.checkpoints id;
+    result)
+;;
+
+let remember_checkpoint t tab lineage ~retire =
+  attach_checkpoint t tab { lineage; retire }
+;;
+
+let move_checkpoint_to_backup t (target : target) =
+  let id = Tab.id target.tab in
+  match Map.find t.checkpoints id with
+  | None -> ()
+  | Some checkpoint ->
+    t.backups
+    <- List.map t.backups ~f:(fun backup ->
+         if Int.equal target.copy backup.copy && Path.equal (member target) backup.member
+         then { backup with checkpoint = Some checkpoint }
+         else backup);
+    t.checkpoints <- Map.remove t.checkpoints id;
+    Documents.release_draft_checkpoint target.tab
 ;;
 
 let saved_earlier = "Saved the earlier revision. Newer edits remain unsaved."
@@ -396,7 +447,15 @@ let draft_backups t = t.backups
 let save_backup t target snapshot =
   let contents = contents snapshot in
   match backup t target with
-  | Some previous -> Value.Contents.equal previous.contents contents
+  | Some previous ->
+    Value.Contents.equal previous.contents contents
+    && Gpuio.Text_input.Selection.equal
+         previous.selection
+         (Value.Snapshot.selection (value snapshot))
+    && Option.equal
+         phys_equal
+         previous.checkpoint
+         (Map.find t.checkpoints (Tab.id target.tab))
   | None when List.length t.backups >= 6 -> false
   | None ->
     t.backups
@@ -405,6 +464,7 @@ let save_backup t target snapshot =
        ; backing = target.expected
        ; contents
        ; selection = Value.Snapshot.selection (value snapshot)
+       ; checkpoint = None
        }
        :: t.backups;
     t.changed ();
@@ -446,6 +506,7 @@ let install_reload t (request : Review.t) observed =
       | Error _ -> changed ()
       | Ok snapshot ->
         Effect.of_thunk (fun () ->
+          if dirty then move_checkpoint_to_backup t target;
           ignore
             (Documents.update_local t.documents target.tab ~from:target.expected observed
              : bool);
@@ -517,6 +578,7 @@ let restore t target =
                    failure t target "The editor changed. The backup is still available."
                  | Ok snapshot ->
                    Effect.of_thunk (fun () ->
+                     Option.iter saved.checkpoint ~f:(attach_checkpoint t target.tab);
                      t.backups
                      <- List.filter t.backups ~f:(fun candidate ->
                           not (phys_equal candidate saved));

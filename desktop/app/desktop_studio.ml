@@ -277,14 +277,14 @@ let draft_quit_plan t store action =
   | Error message -> Effect.return (Error message)
   | Ok native ->
     Effect.Expert.of_fun ~f:(fun ~callback ->
-      let backups = Studio_file_edit.draft_backups (Local.file_edits t.local) in
+      let edits = Local.file_edits t.local in
       let failed = Error "Studio draft review was interrupted." in
       let copies = Local.draft_copies t.local ~readmit:(readmit_draft t) in
       let launched =
         Scope.start
           (App.scope t.app)
           ~f:(fun () ->
-            Draft_quit_plan.prepare store ~native ~copies ~backups ~current action)
+            Draft_quit_plan.prepare store ~native ~copies ~edits ~current action)
           ~on_result:(fun result ->
             Effect.of_thunk (fun () ->
               callback (Result.ok result |> Option.value ~default:failed)))
