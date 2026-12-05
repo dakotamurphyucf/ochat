@@ -69,7 +69,7 @@ def round_trip(binary, run_dir, environment, size, sandbox, child, mac, *,
         readmitted = Mac(restored.pid, restored)
         reconnect(readmitted, restored)
         session.wait(lambda: session.field_equals(readmitted, MESSAGE, ROLE, TEXT)
-                     and session.transcript_contains(readmitted, "Draft saved on this device"),
+                     and session.transcript_contains(readmitted, "Draft restored from this Mac"),
                      "readmitted exact saved draft and recovery status", restored)
         with session.retained(readmitted, readmitted.wait_find(TITLE, MESSAGE, ROLE)) as editor:
             after = Selection(readmitted).expect(editor, SELECTED, start, length)
@@ -89,7 +89,7 @@ def round_trip(binary, run_dir, environment, size, sandbox, child, mac, *,
         session.wait(lambda: session.field_equals(readmitted, MESSAGE, ROLE, "")
                      and session.enabled_button(readmitted, "Send") is False,
                      "the explicitly discarded composer opens empty", discarded)
-        assert not session.transcript_contains(readmitted, "Draft saved on this device")
+        assert not session.transcript_contains(readmitted, "Draft restored from this Mac")
         assert_no_send()
         capture("discarded", readmitted)
         session.dock_quit(Mac, binary, discarded)
