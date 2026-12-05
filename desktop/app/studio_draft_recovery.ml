@@ -24,13 +24,13 @@ type origin =
 type placement =
   | Editor
   | Backup
-[@@deriving equal]
+[@@deriving compare, equal]
 
 type member =
   { path : Member.t
   ; placement : placement
   }
-[@@deriving equal]
+[@@deriving compare, equal]
 
 type manifest =
   { source_origin : origin
@@ -167,22 +167,12 @@ let encode manifest =
 ;;
 
 let valid manifest =
-  let unique =
-    List.dedup_stable manifest.members ~compare:(fun a b ->
-      let path = Member.compare a.path b.path in
-      if path <> 0
-      then path
-      else (
-        match a.placement, b.placement with
-        | Editor, Editor | Backup, Backup -> 0
-        | Editor, Backup -> -1
-        | Backup, Editor -> 1))
-  in
-  List.length unique = List.length manifest.members
-  && (not (List.is_empty unique))
-  && List.length unique <= max_members
+  let members = manifest.members in
+  (not (List.is_empty members))
+  && List.length members <= max_members
+  && (not (List.contains_dup members ~compare:compare_member))
   && Option.for_all manifest.initial ~f:(fun path ->
-    List.exists unique ~f:(fun member -> Member.equal member.path path))
+    List.exists members ~f:(fun member -> Member.equal member.path path))
 ;;
 
 let decode encoded =
