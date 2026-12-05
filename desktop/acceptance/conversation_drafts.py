@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import session
-from smoke import TITLE
+from smoke import COMMAND, TITLE
 
 
 TEXT = "  Keep cafés 🧪 before leaving.\nKeep this exact second line.  \n"
@@ -13,6 +13,7 @@ MESSAGE, ROLE = "Message", "AXTextArea"
 QUIT_TITLE = "Quit with unsaved drafts?"
 KEEP = "Keep drafts and quit"
 DISCARD = "Discard drafts and quit"
+SELECT_ALL, BACKSPACE = 0, 51
 
 
 def route_identity(run_dir, environment, origin):
@@ -40,9 +41,10 @@ def confirm(mac, child, binary, label):
 
 
 def round_trip(binary, run_dir, environment, size, sandbox, child, mac, *,
-               origin, reconnect, assert_no_send):
+               origin, reconnect, assert_no_send, clear_restored=False):
     from test_agent_chat import Mac
     from test_canvas import screenshot
+    from test_gallery_desktop_macos import panel_key
     from test_macos_text_selection import Selection, utf16
 
     def capture(name, app):
@@ -76,22 +78,34 @@ def round_trip(binary, run_dir, environment, size, sandbox, child, mac, *,
         assert after == before
         assert_no_send()
         capture("restored", readmitted)
-        confirm(readmitted, restored, binary, DISCARD)
+        if clear_restored:
+            with session.retained(readmitted, readmitted.wait_find(TITLE, MESSAGE, ROLE)) as editor:
+                readmitted.set(editor, "AXFocused", readmitted.true)
+                session.wait(lambda: session.focused(readmitted, MESSAGE, ROLE),
+                             "focus on the restored composer", restored)
+                panel_key(readmitted, SELECT_ALL, COMMAND)
+                Selection(readmitted).expect(editor, TEXT, 0, utf16(TEXT))
+                panel_key(readmitted, BACKSPACE)
+            session.wait(lambda: session.field_equals(readmitted, MESSAGE, ROLE, ""),
+                         "the restored composer cleared by the keyboard", restored)
+            assert_no_send()
+        confirm(readmitted, restored, binary, KEEP if clear_restored else DISCARD)
         assert route_identity(run_dir, environment, origin) == identity
     finally:
         session.stop_owned(restored)
 
-    discarded = session.launch(binary, run_dir, environment, "checkpoint-discarded", size, sandbox)
+    final_phase = "checkpoint-cleared" if clear_restored else "checkpoint-discarded"
+    discarded = session.launch(binary, run_dir, environment, final_phase, size, sandbox)
     try:
         assert discarded.pid not in (original_pid, restored.pid)
         readmitted = Mac(discarded.pid, discarded)
         reconnect(readmitted, discarded)
         session.wait(lambda: session.field_equals(readmitted, MESSAGE, ROLE, "")
                      and session.enabled_button(readmitted, "Send") is False,
-                     "the explicitly discarded composer opens empty", discarded)
+                     "the composer opens empty after the explicit Quit decision", discarded)
         assert not session.transcript_contains(readmitted, "Draft restored from this Mac")
         assert_no_send()
-        capture("discarded", readmitted)
+        capture("cleared" if clear_restored else "discarded", readmitted)
         session.dock_quit(Mac, binary, discarded)
         assert discarded.wait(timeout=20) == 0, "Empty composer did not quit normally"
         assert route_identity(run_dir, environment, origin) == identity
@@ -101,7 +115,8 @@ def round_trip(binary, run_dir, environment, size, sandbox, child, mac, *,
     return {"origin": origin, "session": identity, "size": list(size),
             "processes": [original_pid, restored.pid, discarded.pid],
             "selection": after, "providerRequestsDuringRecovery": 0,
-            "exactDraftRestored": True, "discardRetiredDraft": True}
+            "exactDraftRestored": True, "discardRetiredDraft": not clear_restored,
+            "keepRetiredClearedDraft": clear_restored}
 
 
 def drive_embedded(binary, output, endpoint, arrivals, size, sandbox, *, cli=None):
@@ -139,6 +154,7 @@ def drive_embedded(binary, output, endpoint, arrivals, size, sandbox, *, cli=Non
             assert arrivals.empty(), "Reopening or discarding sent another Embedded message"
 
         return round_trip(binary, run_dir, environment, size, sandbox, child, mac,
-                          origin="embedded", reconnect=reconnect, assert_no_send=assert_no_send)
+                          origin="embedded", reconnect=reconnect, assert_no_send=assert_no_send,
+                          clear_restored=size[0] <= 510)
     finally:
         session.stop_owned(child)

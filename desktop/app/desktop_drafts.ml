@@ -42,6 +42,12 @@ module Entry = struct
     | Unavailable
     | Known of Checkpoint.revision option
 
+  type restoration =
+    | Unrestored
+    | Restored
+    | Edited_after_restore
+  [@@deriving equal]
+
   type t =
     { mutable text : string
     ; mutable edit : edit
@@ -50,7 +56,7 @@ module Entry = struct
     ; mutable preedit : bool
     ; mutable authority : authority option
     ; mutable checkpoint : checkpoint
-    ; mutable restored : bool
+    ; mutable restoration : restoration
     ; mutable bookmark : bookmark option
     ; reading : Reading.t
     ; inspector : Inspector.t
@@ -67,7 +73,7 @@ module Entry = struct
     ; preedit = false
     ; authority = None
     ; checkpoint = Pending
-    ; restored = false
+    ; restoration = Unrestored
     ; bookmark = None
     ; reading = Reading.create ~on_change ()
     ; inspector = Inspector.create ()
@@ -86,7 +92,8 @@ module Entry = struct
     then (
       t.text <- text;
       t.edit <- ref ();
-      t.restored <- false)
+      if equal_restoration t.restoration Restored
+      then t.restoration <- Edited_after_restore)
   ;;
 
   let selection t = t.selection
@@ -117,11 +124,21 @@ module Entry = struct
   let set_checkpoint t checkpoint =
     t.checkpoint <- checkpoint;
     match checkpoint with
-    | Known None -> t.restored <- false
+    | Known None -> t.restoration <- Unrestored
     | Pending | Unavailable | Known (Some _) -> ()
   ;;
 
-  let restored t = t.restored
+  let restored t = equal_restoration t.restoration Restored
+
+  let has_cleared_restored_draft t =
+    String.is_empty t.text
+    &&
+    match t.checkpoint, t.restoration with
+    | Known (Some _), Edited_after_restore -> true
+    | (Pending | Unavailable | Known None), _ | Known (Some _), (Unrestored | Restored) ->
+      false
+  ;;
+
   let bookmark t = t.bookmark
   let set_bookmark t bookmark = t.bookmark <- bookmark
 
@@ -137,6 +154,7 @@ module Entry = struct
       t.stamp <- None;
       t.preedit <- false;
       t.checkpoint <- Pending;
+      t.restoration <- Unrestored;
       t.bookmark <- None;
       t.history_edit <- None;
       t.pending_edit <- None;
@@ -148,7 +166,7 @@ module Entry = struct
     set_text t text;
     t.selection <- Some selection;
     t.bookmark <- bookmark;
-    t.restored <- true
+    t.restoration <- Restored
   ;;
 
   let same_bookmark
@@ -168,7 +186,19 @@ module Entry = struct
   ;;
 
   let editor_unchanged t =
-    let { edit; stamp; selection; preedit; authority; checkpoint; bookmark; _ } = t in
+    let { edit
+        ; stamp
+        ; selection
+        ; preedit
+        ; authority
+        ; checkpoint
+        ; restoration
+        ; bookmark
+        ; _
+        }
+      =
+      t
+    in
     let history () = Option.map t.history_edit ~f:(fun form -> form, form.text) in
     let pending () =
       Option.map t.pending_edit ~f:(fun form -> form, Desktop_pending_review.text form)
@@ -182,6 +212,7 @@ module Entry = struct
       && Bool.equal preedit t.preedit
       && Option.equal phys_equal authority t.authority
       && phys_equal checkpoint t.checkpoint
+      && equal_restoration restoration t.restoration
       && Option.equal same_bookmark bookmark t.bookmark
       && Option.equal
            (fun (original, text) (current, updated) ->
@@ -216,14 +247,18 @@ type t = { mutable recent : (Key.t * Entry.t) list }
 let capacity = 8
 let create () = { recent = [] }
 
-let is_empty entry =
+let is_evictable entry =
   String.is_empty (Entry.text entry)
+  && (not (Entry.has_cleared_restored_draft entry))
   && Option.is_none (Entry.pending_edit entry)
   && Option.is_none (Entry.history_edit entry)
 ;;
 
 let entries t = List.map t.recent ~f:snd
-let has_unsent t = List.exists t.recent ~f:(fun (_, entry) -> not (is_empty entry))
+
+let requires_quit_review t =
+  List.exists t.recent ~f:(fun (_, entry) -> not (is_evictable entry))
+;;
 
 let forget t ~origin ~principal reference =
   let key = Key.create ~origin ~principal ~reference in
@@ -233,7 +268,7 @@ let forget t ~origin ~principal reference =
 let can_open t ~origin ~principal ~reference =
   List.length t.recent < capacity
   || List.exists t.recent ~f:(fun (key, entry) ->
-    is_empty entry
+    is_evictable entry
     || Option.exists reference ~f:(fun reference ->
       Key.equal key (Key.create ~origin ~principal ~reference)))
 ;;
@@ -251,7 +286,7 @@ let open_entry t ~origin ~principal ~reference ~on_change =
     keep entry (List.filter t.recent ~f:(Fn.non matches))
   | None when List.length t.recent < capacity -> keep (Entry.create ~on_change) t.recent
   | None ->
-    (match List.find (List.rev t.recent) ~f:(fun (_, entry) -> is_empty entry) with
+    (match List.find (List.rev t.recent) ~f:(fun (_, entry) -> is_evictable entry) with
      | Some (evicted, _) ->
        keep
          (Entry.create ~on_change)

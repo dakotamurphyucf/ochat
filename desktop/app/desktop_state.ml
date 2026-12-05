@@ -3547,7 +3547,7 @@ let inspect_quit t =
 ;;
 
 let has_quit_drafts t documents =
-  Drafts.has_unsent t.drafts
+  Drafts.requires_quit_review t.drafts
   || List.exists (Studio_drafts.entries documents) ~f:Studio_drafts.dirty
   || Studio_file_edit.has_backups (Desktop_studio.file_edits t.studio)
 ;;

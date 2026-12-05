@@ -223,6 +223,8 @@ let plan_quit drafts store ~keep =
          then
            Error
              "Finish or close the history or queued message edit before keeping drafts."
+         else if String.is_empty text && not (Entry.has_cleared_restored_draft entry)
+         then Ok None
          else (
            match Entry.authority entry, Entry.checkpoint entry with
            | None, _ ->
