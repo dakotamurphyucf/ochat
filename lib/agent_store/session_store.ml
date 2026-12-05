@@ -488,7 +488,9 @@ module Authoring_root_recovery = struct
       ~finally:(fun () -> if not !retained then Eio.Resource.close (fst directory))
       ~f:(fun () ->
         let%bind () = if matches store directory then Ok () else Error unavailable in
-        let%bind key = Authoring_root_recovery_key.load_or_create directory in
+        let%bind key =
+          Authoring_root_recovery_key.load_or_create (directory :> Eio.Fs.dir_ty Eio.Path.t)
+        in
         if matches store directory
         then (
           retained := true;
