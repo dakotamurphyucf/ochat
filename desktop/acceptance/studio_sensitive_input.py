@@ -417,23 +417,36 @@ def ime_phase(binary, dimensions, cli, parent):
 def _quiet_phase(binary, dimensions, cli, parent, name, prepare, edit, *, quit_key=None):
     import library
     import session
-    from smoke import COMMAND, KEY_Q
+    from smoke import AxEnabledUnavailable, retry_missing_ax_enabled
     import studio_analysis as analysis
-    from test_gallery_desktop_macos import panel_key
+    from test_agent_chat import Mac
 
     def finish(mac, child, _output):
-        with private_step("Could not close the disposable Studio input fixture."):
+        with private_step("Could not request Quit for the disposable Studio input fixture."):
             if quit_key is None:
-                panel_key(mac, KEY_Q, COMMAND)
+                # Resolve the exact fixture bundle without depending on keyboard focus.
+                session.dock_quit(Mac, binary, child)
             else:
                 quit_key(mac, child)
+
+        with private_step("Could not read the disposable Studio Quit review."):
             deadline = monotonic() + 8
             while child.poll() is None:
-                if label := session.quit_without_keeping_button(mac):
-                    library.press(mac, child, label)
-                    break
+                try:
+                    label = session.quit_without_keeping_button(mac)
+                except AxEnabledUnavailable:
+                    label = None
+                if label:
+                    with (
+                        private_step("Could not confirm the disposable Studio Quit review."),
+                        retry_missing_ax_enabled(),
+                    ):
+                        library.press(mac, child, label)
+                    return
                 if monotonic() >= deadline:
-                    raise RuntimeError("Disposable input app did not acknowledge Quit.")
+                    raise PrivateInputFailure(
+                        "The disposable Studio input fixture did not exit or offer an available Quit decision."
+                    )
                 sleep(.05)
 
     with (
