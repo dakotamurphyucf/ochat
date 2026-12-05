@@ -439,13 +439,14 @@ def drive_draft_quit(binary, path, dimensions, denied):
         return (status.st_dev, status.st_ino, status.st_mode, status.st_mtime_ns, member.read_bytes())
 
     original = backing()
+    expected_backing = original
 
     def editor_status(mac, child, text, status):
         studio.expect_editor(mac, child, text)
         wait(lambda: find(mac, status, "AXStaticText")
              and find(mac, member.name, studio.TAB_ROLE),
              f"the exact open source and its {status.lower()} status", child)
-        assert backing() == original, "Quit or reopening changed the fixture file on disk"
+        assert backing() == expected_backing, "Quit or reopening changed the fixture file on disk"
 
     def selection(mac, selected, start, length):
         with session.retained(mac, mac.wait_find(TITLE, studio.EDITOR, studio.ROLE)) as node:
@@ -470,6 +471,31 @@ def drive_draft_quit(binary, path, dimensions, denied):
              and session.enabled_button(mac, "Choose folder"),
              "the local working-copy review", child)
         session.choose(mac, child, folder, label="Choose folder", accept="Choose folder")
+
+    def restore_changed_backing(mac, child):
+        title = "Review retained Studio draft"
+        labels = (title, "Retained draft", "On disk", draft.rstrip("\n"), EXTERNAL.rstrip("\n"))
+
+        def comparison():
+            wait(lambda: all(find(mac, label, "AXStaticText") for label in labels)
+                 and session.focused(mac, "Keep for later", "AXButton")
+                 and session.enabled_button(mac, "Restore unsaved draft")
+                 and session.enabled_button(mac, "Discard retained draft"),
+                 "the retained draft and separately observed disk version", child)
+            assert backing() == expected_backing, "The comparison changed the working-copy file"
+
+        comparison()
+        screenshot(mac, path / "draft-quit-changed-backing.png", title=TITLE)
+        library.press(mac, child, "Keep for later")
+        wait(lambda: not find(mac, title, "AXStaticText"), "the deferred retained draft", child)
+        editor_status(mac, child, EXTERNAL, "Opened source")
+        screenshot(mac, path / "draft-quit-deferred.png", title=TITLE)
+        library.press(mac, child, f"Close {member.name}")
+        wait(lambda: not find(mac, member.name, studio.TAB_ROLE), "the clean source tab closed", child)
+        open_file(mac, child, member.name, narrow=False)
+        comparison()
+        library.press(mac, child, "Restore unsaved draft")
+        wait(lambda: not find(mac, title, "AXStaticText"), "the comparison dismissed after Restore", child)
 
     retire = "keep-after-undo" if compact else "discard"
     for phase in ("keep", retire, "verify-retired"):
@@ -515,6 +541,8 @@ def drive_draft_quit(binary, path, dimensions, denied):
                 assert not find(mac, studio.EDITOR, studio.ROLE), "Cold Studio showed a source before folder selection"
                 open_working_copy(mac, child)
                 if phase == retire:
+                    if not compact:
+                        restore_changed_backing(mac, child)
                     editor_status(mac, child, draft, "Unsaved draft")
                     selection(mac, "Qt", offset, 2)
                     studio.focus(mac, child, studio.EDITOR, studio.ROLE)
@@ -537,15 +565,23 @@ def drive_draft_quit(binary, path, dimensions, denied):
                         library.press(mac, child, "Keep drafts and quit")
                     else:
                         review(mac, child, "draft-quit-discard.png")
+                        library.press(mac, child, "Keep OChat open")
+                        wait(lambda: not find(mac, "Quit with unsaved drafts?", "AXStaticText"),
+                             "the canceled Discard review", child)
+                        editor_status(mac, child, draft, "Unsaved draft")
+                        selection(mac, "Qt", offset, 2)
+                        review(mac, child)
                         library.press(mac, child, session.DISCARD_DRAFTS_AND_QUIT)
                 else:
                     open_file(mac, child, member.name, narrow=compact)
-                    editor_status(mac, child, SAVED, "Opened source")
+                    editor_status(mac, child, SAVED if compact else EXTERNAL, "Opened source")
                     assert not find(mac, "Unsaved draft", "AXStaticText")
+                    if not compact:
+                        assert not find(mac, "Review retained Studio draft", "AXStaticText")
                     screenshot(mac, path / "draft-quit-saved-only.png", title=TITLE)
                     panel_key(mac, KEY_Q, COMMAND)
             assert child.wait(timeout=20) == 0, f"Studio did not exit normally during {phase}"
-            assert backing() == original, f"Studio wrote the working copy during {phase}"
+            assert backing() == expected_backing, f"Studio wrote the working copy during {phase}"
         except Exception:
             if mac is not None and child.poll() is None:
                 with suppress(Exception):
@@ -553,11 +589,22 @@ def drive_draft_quit(binary, path, dimensions, denied):
             raise
         finally:
             session.stop_owned(child)
-    return {"requested": dimensions, "actual": sizes, "pids": processes,
-            "safe_focus_and_escape": True, "kept_dirty_source": True,
-            "reverse_selection_utf16": [offset, 2], "discarded_recovery": not compact,
-            "undo_reselect_and_keep_retired_recovery": compact,
-            "backing_unchanged": True, "local_working_copy_only": True}
+        if phase == "keep" and not compact:
+            external = EXTERNAL.encode("utf-8")
+            member.write_bytes(external)
+            expected_backing = backing()
+            assert expected_backing[:3] == original[:3] and expected_backing[-1] == external != original[-1], (
+                "The fixture edit must change the bytes of the same backing file")
+    result = {"requested": dimensions, "actual": sizes, "pids": processes,
+              "safe_focus_and_escape": True, "kept_dirty_source": True,
+              "reverse_selection_utf16": [offset, 2], "discarded_recovery": not compact,
+              "undo_reselect_and_keep_retired_recovery": compact,
+              "backing_unchanged": True, "local_working_copy_only": True}
+    if not compact:
+        result.update(changed_backing_compared=True, keep_for_later_preserved_draft=True,
+                      restored_against_changed_backing=True, discard_canceled_once=True,
+                      changed_backing_preserved=True)
+    return result
 
 
 def main():
