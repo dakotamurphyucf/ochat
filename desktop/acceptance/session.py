@@ -2,7 +2,7 @@
 """Qualify installed local and named sessions with isolated host fixtures."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import ctypes as C
 import os
 from pathlib import Path
@@ -770,6 +770,27 @@ def open_saved(mac, child, name):
          f"the exact conversation for {name}", child)
 
 
+def background_reopen_controls(mac, child, second):
+    assert mac.pid == child.pid
+    deadline = time.monotonic() + 2
+    headings = ("Session overview", "Session library", "Collection sessions")
+    buttons = ("Connect This Mac", "New session", NAME, second,
+               f"{NAME} · This Mac", f"{second} · This Mac")
+    visible = {}
+    for role, labels in (("AXHeading", headings), ("AXButton", buttons)):
+        for label in labels:
+            if time.monotonic() >= deadline:
+                return {"pid": child.pid, "truncated": True, "controls": visible}
+            with retained(mac, mac.find(TITLE, label, role, deadline=deadline)) as node:
+                if node:
+                    status = {"role": role}
+                    if role == "AXButton":
+                        with suppress(Exception):
+                            status["enabled"] = enabled(mac, node)
+                    visible[label] = status
+    return {"pid": child.pid, "truncated": False, "controls": visible}
+
+
 def drive_background(binary, output, endpoint, arrivals, dimensions, sandbox, *, cli=None):
     from test_agent_chat import Mac
     from test_canvas import screenshot
@@ -872,9 +893,18 @@ def drive_background(binary, output, endpoint, arrivals, dimensions, sandbox, *,
         wait(lambda: not find(mac, "Keep OChat open"), "Escape keeps the application open", child)
         wait(lambda: transcript_contains(mac, second) and not enabled_button(mac, "Cancel operation"),
              "the same second conversation after denial", child)
-        open_saved(mac, child, NAME)
-        wait(lambda: transcript_contains(mac, CANCEL_TEXT) and enabled_button(mac, "Cancel operation"),
-             "the original background operation survived denial", child)
+        try:
+            open_saved(mac, child, NAME)
+            wait(lambda: transcript_contains(mac, CANCEL_TEXT) and enabled_button(mac, "Cancel operation"),
+                 "the original background operation survived denial", child)
+        except (AssertionError, RuntimeError, TimeoutError):
+            if child.poll() is None and mac.pid == child.pid:
+                with suppress(Exception):
+                    screenshot(mac, run_dir / "background-reopen-failure.png", title=TITLE)
+                with suppress(Exception):
+                    write_json(run_dir / "background-reopen-failure.json",
+                               background_reopen_controls(mac, child, second))
+            raise
         open_saved(mac, child, second)
         dock_quit(Mac, binary, child)
         wait(lambda: focused(mac, "Keep OChat open", "AXButton"),
