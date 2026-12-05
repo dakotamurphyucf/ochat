@@ -308,8 +308,7 @@ let connect_studio_services t ~features =
 let connect_studio t =
   let features =
     authoring_features
-    @ [ P.Authoring.Features.root_recovery
-      ; P.Authoring.Features.bundle
+    @ [ P.Authoring.Features.bundle
       ; P.Developer_common.Features.run
       ; P.Developer_common.Features.approvals
       ; P.Developer_common.Features.events
